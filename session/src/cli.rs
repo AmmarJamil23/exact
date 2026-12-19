@@ -141,12 +141,10 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         suite: Some(&suite),
     };
     for test in tests {
+        let explain = |id, why: &str| explained(id, format!("{}: {why}", test.name));
         if let Some(reason) = test_driver::host_requirement(&test) {
             unknown += 1;
-            findings.push(explained(
-                ids::VERIFY_INCOMPLETE,
-                format!("{}: {reason}", test.name),
-            ));
+            findings.push(explain(ids::VERIFY_INCOMPLETE, &reason));
             rows.push(json!({
                 "name": test.name, "unknown": reason, "failures": [], "injected": [],
                 "carrier_asks": 0, "inputs": [], "checkpoint": null,
@@ -158,11 +156,8 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
             refused.failures.push(why);
             (refused, vec![])
         });
-        let inputs: Vec<_> = result
-            .turns
-            .into_iter()
-            .map(|turn| turn.input.to_string())
-            .collect();
+        let turns = result.turns.into_iter();
+        let inputs: Vec<_> = turns.map(|turn| turn.input.to_string()).collect();
         let hits: Vec<_> = result
             .hits
             .into_iter()
@@ -173,15 +168,22 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         // What the session's end said that fails nothing: beside the test's row, and a
         // warning.
         for sentence in &said {
-            let mut finding = explained(ids::SESSION_REFUSED, format!("{}: {sentence}", test.name));
+            let mut finding = explain(ids::SESSION_REFUSED, sentence);
             finding.severity = exact_diag::Severity::Warning;
             findings.push(finding);
         }
-        for why in &result.failures {
-            findings.push(explained(
-                ids::VERIFY_FALSE,
-                format!("{}: {why}", test.name),
-            ));
+        // A launch preference can fail at the initial checkpoint, before any input.
+        let end = result.checkpoint.as_deref().filter(|_| !inputs.is_empty());
+        for (index, why) in result.failures.iter().enumerate() {
+            let mut finding = explain(ids::VERIFY_FALSE, why);
+            if let Some(checkpoint) = end {
+                finding = finding.lost("The test failed.");
+                if index == 0 {
+                    let trace = format!("{} -> checkpoint {checkpoint}", inputs.join("; "));
+                    finding = finding.actual(trace);
+                }
+            }
+            findings.push(finding);
         }
         let mut row = json!({
             "name": test.name, "failures": result.failures, "injected": hits,

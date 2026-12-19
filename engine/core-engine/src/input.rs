@@ -52,6 +52,8 @@ pub(super) fn native_kind(kind: exact_scene::NativeEvent) -> Option<exact_plan::
         NativeEvent::PointerDown => EventKind::Pointerdown,
         NativeEvent::PointerMove => EventKind::Pointermove,
         NativeEvent::PointerUp => EventKind::Pointerup,
+        NativeEvent::Wheel => EventKind::Wheel,
+        NativeEvent::HistorySwipe => EventKind::Historyswipe,
         NativeEvent::SwipeRight => EventKind::Swiperight,
         NativeEvent::SwipeLeft => EventKind::Swipeleft,
         NativeEvent::DetentRelease => EventKind::Detentrelease,
@@ -73,7 +75,8 @@ pub(super) fn native_kind(kind: exact_scene::NativeEvent) -> Option<exact_plan::
         NativeEvent::LocalEnter => EventKind::Dragenter,
         NativeEvent::LocalOver => EventKind::Dragover,
         NativeEvent::LocalLeave => EventKind::Dragleave,
-        NativeEvent::ControlInput => EventKind::Input,
+        NativeEvent::SelectionChange => EventKind::Selectionchange,
+        NativeEvent::ControlInput | NativeEvent::RangeReplacement => EventKind::Input,
         NativeEvent::ControlChange => EventKind::Change,
         NativeEvent::Load => EventKind::Load,
         NativeEvent::ImageError => EventKind::Error,
@@ -112,7 +115,6 @@ pub(super) fn mask(event: &mut Event, writes: &mut [Write]) {
             record.value_count = 0;
             value.clear();
         }
-        #[cfg(exact_native)]
         Event::Native { value, .. } => value.clear(),
         _ => {}
     }
@@ -190,16 +192,15 @@ where
     /// The event types into a password field.
     #[cfg(exact_native)]
     pub(super) fn secure(&self, event: &Event) -> bool {
+        use exact_scene::NativeEvent as E;
         let node = match event {
             Event::Text { node, .. } | Event::Paste { node, .. } => *node,
             Event::Shown { input, .. } => return self.secure(input),
-            #[cfg(exact_native)]
             Event::Native {
                 target,
-                kind: exact_scene::NativeEvent::Key,
+                kind: E::Key | E::SelectionChange | E::RangeReplacement,
                 ..
             } => target.node,
-            #[cfg(exact_native)]
             Event::Observed { record, .. }
                 if matches!(
                     exact_scene::Observed::of(record.kind),
@@ -219,14 +220,13 @@ where
         let Some(session) = &self.session else {
             return false;
         };
-        let id = self.view.numbers.resolve(&session.reader(), node);
-        id.and_then(|id| {
-            self.view
-                .sites
-                .site(session.core(), id)
-                .map(|(_, s)| (id, s))
-        })
-        .is_some_and(|(id, site)| self.is_secure_slot(session, id, site))
+        let Some(id) = self.view.numbers.resolve(&session.reader(), node) else {
+            return false;
+        };
+        self.view
+            .sites
+            .site(session.core(), id)
+            .is_some_and(|(_, site)| self.is_secure_slot(session, id, site))
     }
 
     pub(super) fn test_target(&self, name: &str) -> Option<exact_core::SlotId> {
@@ -306,9 +306,11 @@ where
             if finish.is_some() {
                 return true;
             }
+            let field_event = matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
+                || cfg!(exact_selection_events)
+                    && matches!(kind, E::SelectionChange | E::RangeReplacement);
             let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
-                || matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
-                    && node.kind == Kind::Field as u32;
+                || field_event && node.kind == Kind::Field as u32;
             let refused = &self.receiver.refused;
             node.flags & exact_scene::flag::DISABLED == 0
                 && (node.kind != Kind::NativeView as u32
@@ -486,7 +488,6 @@ where
             | Event::Enter { node }
             | Event::Paste { node, .. }
             | Event::ContextMenu { node } => {
-                use exact_plan::EventKind::{Input, Press};
                 let session = self.session.as_ref().expect("mounted target");
                 let reader = session.reader();
                 let Some(id) = self.view.numbers.resolve(&reader, *node) else {
@@ -504,7 +505,7 @@ where
                     };
                     let props = &row.properties;
                     let site = self.view.sites.site(session.core(), id);
-                    let kind = self.edit_kind(id).unwrap_or(Input);
+                    let kind = self.edit_kind(id).unwrap_or(EventKind::Input);
                     #[cfg(all(
                         feature = "development",
                         not(exact_core_no_std),
@@ -546,7 +547,7 @@ where
                     if !matches!(event, Event::Press { .. }) {
                         return Verdict::AppRefused;
                     }
-                    if session.handler(id, Press).is_none() {
+                    if session.handler(id, EventKind::Press).is_none() {
                         let href_and_target = session.reader().get(id).and_then(|row| {
                             let target = carried::target_prop(&row.properties).unwrap_or_default();
                             let href = row
@@ -586,11 +587,19 @@ where
                             return verdict;
                         }
                     }
-                    (Press, None)
+                    (EventKind::Press, None)
                 };
+                #[cfg(exact_selection_events)]
+                if matches!(event, Event::Text { .. }) {
+                    self.session.as_mut().unwrap().forget_selection_frame();
+                }
                 self.deliver_action(id, kind, payload, writes)
             }
             Event::Back if self.plan.router.is_none() => Verdict::Accepted,
+            #[cfg(all(exact_native, exact_host_appkit))]
+            Event::Back if self.view.sites.history_policy && self.back_withheld() => {
+                Verdict::Dropped
+            }
             #[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
             Event::Back if back_guard::enabled(self.view.sites.back_guards, &self.plan) => {
                 self.dispatch_back_guard(writes)
@@ -646,6 +655,10 @@ where
         let Some(event_kind) = native_kind(kind) else {
             return self.dispatch_native_size(target, request, value);
         };
+        let listener = || {
+            self.live_native_slot(target, true)
+                .filter(|&id| session.handler(id, event_kind).is_some())
+        };
         match kind {
             NativeEvent::Navigate => {
                 let Some(id) = self.live_native_slot(target, true) else {
@@ -677,6 +690,8 @@ where
                 let Some(id) = self.live_native_slot(target, check) else {
                     return Verdict::Dropped;
                 };
+                #[cfg(exact_selection_events)]
+                self.session.as_mut().unwrap().forget_selection_frame();
                 self.dispatch_focus(id, check, writes, Verdict::Accepted)
             }
             NativeEvent::LocalDrop
@@ -726,15 +741,6 @@ where
                 };
                 self.deliver_action(id, event_kind, None, writes)
             }
-            NativeEvent::Contextmenu => {
-                let Some(id) = self.live_native_slot(target, true) else {
-                    return Verdict::Dropped;
-                };
-                if session.handler(id, EventKind::Contextmenu).is_none() {
-                    return Verdict::Accepted;
-                }
-                self.deliver_action(id, EventKind::Contextmenu, None, writes)
-            }
             NativeEvent::Load
             | NativeEvent::ImageError
             | NativeEvent::Message
@@ -765,6 +771,10 @@ where
                 };
                 self.deliver_action(id, event_kind, payload, writes)
             }
+            #[cfg(exact_selection_events)]
+            NativeEvent::SelectionChange | NativeEvent::RangeReplacement => {
+                self.dispatch_selection(target, event_kind, request, value, writes)
+            }
             #[cfg(exact_geometry_observers)]
             NativeEvent::Resize | NativeEvent::Intersect => {
                 self.observe(target, event_kind, request, value, writes)
@@ -772,48 +782,23 @@ where
             NativeEvent::Refresh | NativeEvent::ScrollDragStart => {
                 self.dispatch_scroll_action(target, event_kind, request, value, writes)
             }
-            NativeEvent::ControlInput | NativeEvent::ControlChange => {
+            NativeEvent::Contextmenu | NativeEvent::ControlInput | NativeEvent::ControlChange => {
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;
                 };
                 if session.handler(id, event_kind).is_none() {
                     return Verdict::Accepted;
                 }
+                if kind == NativeEvent::Contextmenu {
+                    return self.deliver_action(id, event_kind, None, writes);
+                }
                 let Some((payload, input_record)) = self.control_value(id, value) else {
                     return Verdict::CommitRefused;
                 };
-                self.deliver_control_event(id, event_kind, payload, input_record, writes)
+                self.deliver_action_args(id, event_kind, &[payload, input_record], writes)
             }
-            NativeEvent::SwipeRight
-            | NativeEvent::SwipeLeft
-            | NativeEvent::PointerDown
-            | NativeEvent::PointerMove
-            | NativeEvent::PointerUp
-            | NativeEvent::DetentRelease
-            | NativeEvent::HeightRelease
-            | NativeEvent::TransformRelease
-            | NativeEvent::TransformGeometry
-            | NativeEvent::DoubleTap
-            | NativeEvent::LongPress
-            | NativeEvent::Pan
-            | NativeEvent::PanCancel
-            | NativeEvent::PanRelease => {
-                let Some((event_kind, args)) =
-                    gesture_commit::parse_core_gesture_commit(kind, value)
-                else {
-                    return Verdict::AppRefused;
-                };
-                let Some(id) = self.live_native_slot(target, true) else {
-                    return Verdict::Dropped;
-                };
-                if session.handler(id, event_kind).is_none()
-                    || (kind == NativeEvent::HeightRelease
-                        && !gesture_commit::height_release_allowed(session, id))
-                {
-                    return Verdict::Dropped;
-                }
-                self.deliver_action_args(id, event_kind, &args, writes)
-            }
+            #[cfg(exact_host_appkit)]
+            NativeEvent::HistorySwipe => self.history_swipe(target, request, value, writes),
             NativeEvent::Key => {
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;
@@ -829,18 +814,28 @@ where
                 self.deliver_key(id, EventKind::Key, event, writes)
             }
             NativeEvent::HoverEnter | NativeEvent::HoverLeave => {
-                let Some(id) = self
-                    .live_native_slot(target, true)
-                    .filter(|&id| session.handler(id, EventKind::Hover).is_some())
-                else {
+                let Some(id) = listener() else {
                     return Verdict::Dropped;
                 };
                 let entered = kind == NativeEvent::HoverEnter;
-                self.deliver_action(id, EventKind::Hover, Some(Value::Bool(entered)), writes)
+                self.deliver_action(id, event_kind, Some(Value::Bool(entered)), writes)
             }
             NativeEvent::ReorderDrop => self.dispatch_native_reorder_drop(target, value, writes),
-            #[allow(unreachable_patterns)]
-            _ => Verdict::Dropped,
+            // Only the gesture parser admits the remaining native records.
+            _ => {
+                let Some(args) = gesture_commit::parse_core_gesture_commit(kind, value) else {
+                    return Verdict::AppRefused;
+                };
+                let Some(id) = listener() else {
+                    return Verdict::Dropped;
+                };
+                if kind == NativeEvent::HeightRelease
+                    && !gesture_commit::height_release_allowed(session, id)
+                {
+                    return Verdict::Dropped;
+                }
+                self.deliver_action_args(id, event_kind, &args, writes)
+            }
         }
     }
 
@@ -1382,6 +1377,9 @@ where
     }
 }
 
+#[cfg(all(exact_native, exact_host_appkit))]
+pub(crate) mod wheel;
+
 #[path = "input_scroll.rs"]
 pub(crate) mod input_scroll;
 
@@ -1399,3 +1397,6 @@ pub(super) mod controls;
 
 #[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
 mod back_guard;
+
+#[cfg(exact_selection_events)]
+mod selection;

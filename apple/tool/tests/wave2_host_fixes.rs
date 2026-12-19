@@ -869,6 +869,9 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
     }
 }
 
+#[path = "navigation/bar_item_seeds.rs"]
+mod bar_item_seeds;
+
 const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
     include_str!("navigation/BarItemScene.swift"),
     include_str!("navigation/BarTitles.swift"),
@@ -945,125 +948,8 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         "expected missing bar items to fail: {seeded_err}"
     );
     let badge_src = fs::read_to_string(&badge_path).unwrap();
-    let bar_seeds = [
-        (
-            "orderParents.contains(ObjectIdentifier(parent))\n        {",
-            "true\n        {",
-            "navigation raised the document above native scroll chrome",
-        ),
-        (
-            "barButton.applyTint(id, in: s, host: self)",
-            "_ = id",
-            "symbol item lost its authored foreground",
-        ),
-        (
-            "guard next != foreground else { return }",
-            "guard foreground == nil else { return }",
-            "foreground change missed or replaced the symbol item",
-        ),
-        (
-            "s.role(id) == .group ? id : group",
-            "group",
-            "nested toolbar group lost its boundary",
-        ),
-        (
-            "item is ProjectedBarButton ? replacements.next() : item",
-            "item is ProjectedBarButton ? replacements.next() : nil",
-            "scoped update lost a trailing menu",
-        ),
-        (
-            "replacingProjectedButtons(bar.leftBarButtonItems, with: [])",
-            "nil",
-            "withdrawing a header must leave module items in place",
-        ),
-        (
-            "bar.rightBarButtonItems, with: sig.trailing.reversed()",
-            "nil, with: sig.trailing.reversed()",
-            "scoped update lost a trailing menu",
-        ),
-        (
-            "bar.leftBarButtonItems, with: leftItems",
-            "nil, with: leftItems",
-            "scoped update lost a leading menu",
-        ),
-        (
-            "pending ?? controller.navigationController?.navigationBar",
-            "controller.navigationController?.navigationBar",
-            "unattached item lost the destination bar",
-        ),
-        (
-            "let next = row?.title_weight ?? 0",
-            "let next: UInt32 = 0",
-            "inline heading lost its weight",
-        ),
-        (
-            "touched.contains(title.subtitle)",
-            "false",
-            "subtitle update lost nonbreaking space",
-        ),
-        (
-            "let clear = index >= 2 && transparent",
-            "let clear = false",
-            "styled edge stopped being transparent",
-        ),
-        (
-            "item.image = face.render()",
-            "item.image = nil",
-            "a loading badge became a text button",
-        ),
-        (
-            "scene.node(id)?.generation == generation",
-            "true",
-            "stale image generation reached a badge",
-        ),
-        (
-            "projectChromeBadge(host, button, item)",
-            "_ = item",
-            "a late photo missed or replaced its items",
-        ),
-        (
-            "cornerRadius: radius).addClip()",
-            "cornerRadius: 0).addClip()",
-            "photo lost its circle or cover crop",
-        ),
-        (
-            "case .scaleAspectFill: factor = max",
-            "case .scaleAspectFill: factor = min",
-            "photo lost its circle or cover crop",
-        ),
-        (
-            "let hides = face != nil && !glass",
-            "let hides = false",
-            "plain badge gained a glass background",
-        ),
-        (
-            "let glass = barHasGlass(host, id)",
-            "let glass = false",
-            "badge needs its own glass",
-        ),
-        (
-            "item.sharesBackground = !glass",
-            "item.sharesBackground = false",
-            "removed glass left a separate item",
-        ),
-        (
-            "guard old?.face != face else { return }",
-            "guard face.picture != nil || old?.face != face else { return }",
-            "unchanged photo redrew",
-        ),
-        (
-            "text = value",
-            "text = \"A\"",
-            "updated badge initial did not draw",
-        ),
-        (
-            "item.image = old.image",
-            "_ = old.image",
-            "removed badge retained a stale image",
-        ),
-    ];
     readout_bar_seeds::run_seeds(
-        &bar_seeds,
+        bar_item_seeds::SEEDS,
         &stdout,
         &chrome_src,
         &badge_src,
@@ -1108,14 +994,59 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
         .unwrap();
     let bars = navigation.find("  func barsMoving(").unwrap();
     let end = bars + navigation[bars..].find("\n  }").unwrap() + 4;
+    let applier = fs::read_to_string(root.join("apple/swift/ApplierApply.swift")).unwrap();
+    let search = applier.find("    prepareHeaderSearch(").unwrap();
+    let after = search + applier[search..].find("\n    var ancestors").unwrap();
     let text = format!(
-        "{}\nextension SessionView {{\n{}\n}}\n@inline(__always) private func isRefreshControlHook<T: UIView>(_: T, _: UIView) -> Bool {{ false }}\n",
+        r#"{}
+extension SessionView {{
+{}
+  func applySearchRemoval(_ snapshot: Snapshot) {{
+    let navChanged = false, generations: Set<UInt32> = [], itemRoutes: Set<UInt32> = [10]
+    var revision = Revision()
+    revision.header.whole = 0
+    revision.removals = [.init(table: SceneTable.node.rawValue)]
+    var touched = Set<UInt32>(), gates = Set<UInt32>(), geometry = [UInt32]()
+{}
+  }}
+}}
+@inline(__always) private func isRefreshControlHook<T: UIView>(_: T, _: UIView) -> Bool {{ false }}
+"#,
         fs::read_to_string(&source).unwrap(),
-        &navigation[start..end]
+        &navigation[start..end],
+        &applier[search..after]
+    );
+    // Exercise the mounted child without requiring the arrangement container SDK.
+    let arrangement = include_str!("../../swift/ArrangementHost.swift");
+    let pane = arrangement
+        .find("private final class MeasuredPane:")
+        .unwrap();
+    let end = arrangement[pane..].find("@available(iOS 27.1, *)").unwrap() + pane;
+    let sidebar = include_str!("../../swift/TabSidebar.swift");
+    let report = sidebar.find("@MainActor func reportTabOwners(").unwrap();
+    let text = format!(
+        r#"{text}
+@MainActor
+{}
+@MainActor func arrangedPane(_ host: SessionView) -> UIViewController {{
+  MeasuredPane(host, 30, 1)
+}}
+@MainActor private struct Arrangements {{
+  let roots: [UInt32: MeasuredPane]
+  static func installed(_ host: SessionView) -> Arrangements? {{
+    guard let pane = host.views[30]?.next as? MeasuredPane else {{ return nil }}
+    return Arrangements(roots: [30: pane])
+  }}
+}}
+{}
+"#,
+        &arrangement[pane..end],
+        &sidebar[report..]
     );
     let seed = tmp.path().join("SearchResults.swift");
     fs::write(&seed, &text).unwrap();
-    compile_swift(&[&seed, &header, &probe], &[], &bin);
+    let margins = root.join("apple/swift/ControllerMargins.swift");
+    compile_swift(&[&seed, &header, &margins, &probe], &[], &bin);
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
         return;
@@ -1135,7 +1066,7 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
         assert_eq!(defaults.matches(from).count(), 1);
         fs::write(&changed, defaults.replace(from, "true")).unwrap();
         let mutant = tmp.path().join("forced_defaults");
-        compile_swift(&[&seed, &changed, &probe], &[], &mutant);
+        compile_swift(&[&seed, &changed, &margins, &probe], &[], &mutant);
         let result = run_on_sim(&sim, &mutant);
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
@@ -1144,6 +1075,36 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
         );
     }
     for (from, to, failure) in [
+        (
+            "view.isHidden = true\n    watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "view.isHidden = true",
+            "missed or repeated pane bar edge",
+        ),
+        (
+            "view.backgroundColor = .systemBackground\n    watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "view.backgroundColor = .systemBackground",
+            "missed or repeated pane bar edge",
+        ),
+        (
+            "_ = applyControllerMinimum(host, root, pane)",
+            "",
+            "search ignored its root minimum",
+        ),
+        (
+            "where applyControllerMinimum(host, root, pane)",
+            "where false",
+            "unset left results opted out",
+        ),
+        (
+            "reportSearchOwners(host, in: tabs)",
+            "",
+            "sidebar skipped a mounted pane",
+        ),
+        (
+            "reportSearchOwners(host, in: tabs)",
+            "reportSearchOwners(host)",
+            "another tab controller refreshed the panes",
+        ),
         (
             "return [pane] + pages.dropFirst(index + 1)",
             "return [pane] + pages",
@@ -1170,6 +1131,11 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
             "missing native results title",
         ),
         (
+            "host?.refreshChromeTitles(nil, restored: nav)",
+            "",
+            "dismissal skipped the restored title",
+        ),
+        (
             "nav.setNavigationBarHidden(priorBar.hidden, animated: false)",
             "nav.setNavigationBarHidden(false, animated: false)",
             "dismissal changed the covered page",
@@ -1184,11 +1150,16 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
             "nav.navigationBar.window == nil",
             "visible bar released publication",
         ),
+        (
+            " || !itemRoutes.isEmpty",
+            "",
+            "a removed field retained its search controller",
+        ),
     ] {
         assert_eq!(text.matches(from).count(), 1, "{from}");
         fs::write(&seed, text.replace(from, to)).unwrap();
         let mutant = tmp.path().join("mutant");
-        compile_swift(&[&seed, &header, &probe], &[], &mutant);
+        compile_swift(&[&seed, &header, &margins, &probe], &[], &mutant);
         let result = run_on_sim(&sim, &mutant);
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(

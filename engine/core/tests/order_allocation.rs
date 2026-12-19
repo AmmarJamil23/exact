@@ -820,8 +820,11 @@ fn staging_host_numbers_shares_both_indexes_and_keeps_the_old_generation() {
             session
                 .turn(|t| old.iter().try_for_each(|&id| t.remove(id)))
                 .unwrap();
+            REQUEST.set(Some((0, usize::MAX)));
             let epoch = session.take_revision().unwrap().epoch;
             session.acknowledge(epoch).unwrap();
+            let (_, left) = REQUEST.replace(None).unwrap();
+            assert_eq!(usize::MAX - left, 0, "freezing and acknowledging removals");
         }
         let ids = session
             .turn(|t| {
@@ -1139,6 +1142,7 @@ fn a_fresh_child_only_copies_its_label_into_the_scene() {
             fields: vec![],
             children: vec![],
         };
+        let update = node.clone();
         let parent = s
             .turn(|turn| {
                 let id = turn.layout_node(
@@ -1174,7 +1178,7 @@ fn a_fresh_child_only_copies_its_label_into_the_scene() {
             row.fields(),
             &[
                 Scalar::Utf8("key".into()),
-                Scalar::Utf8(label),
+                Scalar::Utf8(label.clone()),
                 Scalar::Bool(name.is_some()),
                 Scalar::Utf8(name.unwrap_or_default().into()),
                 Scalar::Bool(true),
@@ -1182,5 +1186,288 @@ fn a_fresh_child_only_copies_its_label_into_the_scene() {
                 Scalar::U32(LayoutKind::Text as u32)
             ]
         );
+
+        let edits = vec![tree::Placed::Update {
+            id: child,
+            node: update,
+        }];
+        s.turn(|turn| {
+            REQUEST.set(Some((label.len(), usize::MAX)));
+            let result = tree::place(
+                turn,
+                parent,
+                edits,
+                &Instances::default(),
+                &mut Instances::default(),
+                String::as_str,
+                String::eq,
+                |_, _, _, _| Ok(()),
+            );
+            let (_, left) = REQUEST.replace(None).unwrap();
+            result?;
+            assert_eq!(
+                usize::MAX - left,
+                0,
+                "copied an unchanged label for {name:?}"
+            );
+            Ok(())
+        })
+        .unwrap();
     }
+}
+
+#[test]
+fn reordering_rows_borrows_their_keys() {
+    use exact_core::keyed::text::{mount, reconcile, Row};
+    let mut session = exact_core::CoreSession::new(23);
+    session.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let mut rows: Vec<_> = (0..257)
+        .map(|i| Row {
+            key: format!("{i:01013}"),
+            text: Some(String::from("row")),
+            test_id: None,
+        })
+        .collect();
+    let parent = session
+        .turn(|t| mount(t, SPACE, rows.clone(), String::as_str))
+        .unwrap();
+    let first = session.collection(parent).unwrap().iter().next().unwrap();
+    rows.rotate_left(1);
+    session
+        .turn(|t| {
+            REQUEST.set(Some((rows[0].key.len(), usize::MAX)));
+            let result = reconcile(t, parent, rows, String::as_str);
+            let (_, left) = REQUEST.replace(None).unwrap();
+            result?;
+            assert_eq!(usize::MAX - left, 0, "cloned keys during the move");
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        session.collection(parent).unwrap().iter().last(),
+        Some(first)
+    );
+}
+
+#[test]
+fn removing_a_single_site_needs_no_traversal_buffer() {
+    use exact_core::keyed::instances::{Context, Instances};
+    let mut live = Instances::<u32>::default();
+    live.bind("/0/0".into(), 1, &Context::default());
+    let replaced = ["/0".into()];
+    REQUEST.set(Some((0, usize::MAX)));
+    live.patch(&replaced, &[], Instances::default());
+    let (_, left) = REQUEST.replace(None).unwrap();
+    assert!(live.is_empty());
+    assert_eq!(usize::MAX - left, 0);
+}
+
+#[test]
+fn style_encoding_reserves_room_for_the_rules_and_subscriptions() {
+    use exact_core::style_ir::*;
+    let rule = StyleRule {
+        selector: Selector {
+            hover: true,
+            ..Selector::default()
+        },
+        specificity: 1,
+        order: 0,
+        property: StylePropId::HEIGHT,
+        operand: StyleOperand::Value(StyleValue::Length(64)),
+    };
+    let mut bytes = Vec::new();
+    for count in [1, 128] {
+        let ir = StyleIr::compile(&vec![rule; count]).unwrap();
+        let (encoded, grew) = refuse(0, 1, || ir.encode());
+        assert!(!grew, "grew the output buffer for {count} rules");
+        bytes = encoded.unwrap();
+        assert_eq!(StyleIr::decode(&bytes).unwrap(), ir);
+    }
+    bytes[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    let (decoded, allocated) = refuse(0, 0, || StyleIr::decode(&bytes));
+    assert!(!allocated, "reserved space for an impossible rule count");
+    assert_eq!(decoded, Err(CoreFault::MalformedStyle));
+}
+
+#[test]
+fn multi_split_and_move_preserve_ranks_and_snapshot_isolation() {
+    use exact_core::{order_tree::CountedOrderTree, CoreFault, SlotId};
+
+    let mut tree = CountedOrderTree::default();
+    let mut model = Vec::new();
+    for i in 0..160u32 {
+        let id = SlotId::initial(i);
+        let at = if i % 5 == 0 { i / 2 } else { i };
+        let before = tree.insert_at(at, id, 1).unwrap();
+        assert_eq!(before, at);
+        model.insert(at as usize, id);
+    }
+    let snapshot = tree.clone();
+
+    let (result, allocated) = refuse(0, 0, || {
+        tree.insert_at(tree.len() + 1, SlotId::initial(999), 1)
+    });
+    assert!(!allocated, "allocated a new root for an invalid edit");
+    assert_eq!(result, Err(CoreFault::OutOfBounds));
+    assert_eq!(
+        tree.move_to_post_removal(model[0], tree.len()),
+        Err(CoreFault::OutOfBounds)
+    );
+    assert_eq!(tree.remove(SlotId::initial(999)), Err(CoreFault::StaleBase));
+
+    let original = model.clone();
+    for step in 0..24u32 {
+        let idx = (step as usize * 7) % model.len();
+        let id = model.remove(idx);
+        let dest = (step as usize * 11) % (model.len() + 1);
+        let (from, to, w) = tree.move_to_post_removal(id, dest as u32).unwrap();
+        assert_eq!((from, to, w), (idx as u32, dest as u32, 1));
+        model.insert(dest, id);
+    }
+    for _ in 0..40 {
+        let mid = model.len() / 2;
+        let id = model.remove(mid);
+        let (before, w) = tree.remove(id).unwrap();
+        assert_eq!((before, w), (mid as u32, 1));
+    }
+    assert_eq!(tree.iter().collect::<Vec<_>>(), model);
+    assert!(snapshot.iter().eq(original));
+}
+
+#[test]
+fn encoding_interleaved_children_allocates_only_the_output() {
+    use exact_core::layout_seam::LayoutKind::{Container, Text};
+    let mut s = exact_core::CoreSession::new(23);
+    s.set_layout_driver(Some(Box::new(Fixed::new())));
+    let root = s
+        .turn(|t| {
+            let root = t.layout_node("", None, Container, SPACE, Default::default())?;
+            for _ in 0..48 {
+                let parent = t.layout_node("", Some(root), Container, SPACE, Default::default())?;
+                t.layout_node("a", Some(parent), Text, SPACE, Default::default())?;
+                t.layout_node("b", Some(parent), Text, SPACE, Default::default())?;
+            }
+            Ok(root)
+        })
+        .unwrap();
+    let revision = s.take_revision().unwrap();
+    let delta = &revision.delta;
+    REQUEST.set(Some((0, usize::MAX)));
+    let encoded = delta.encode();
+    let (_, left) = REQUEST.replace(None).unwrap();
+    let encoded = encoded.unwrap();
+    let splices: Vec<_> = delta.child_splices().collect();
+    assert_eq!(splices.len(), 49);
+    assert_eq!(splices[0].parent, root);
+    assert_eq!(splices[0].inserted_slice.len(), 48);
+    let mut tail = Vec::new();
+    for splice in splices {
+        tail.push(9);
+        for n in [
+            splice.parent.slot,
+            splice.parent.generation,
+            splice.index,
+            splice.remove_count,
+            splice.inserted_slice.len() as u32,
+        ] {
+            tail.extend(n.to_le_bytes());
+        }
+        for id in splice.inserted_slice {
+            tail.extend(id.slot.to_le_bytes());
+            tail.extend(id.generation.to_le_bytes());
+        }
+    }
+    assert!(encoded.ends_with(&tail));
+    assert_eq!(usize::MAX - left, 1);
+}
+
+#[test]
+fn creations_skip_the_update_buffer() {
+    let mut session = exact_core::CoreSession::new(11);
+    session.turn(|t| t.create_text("mounted")).unwrap();
+    REQUEST.set(Some((0, usize::MAX)));
+    let updates = session.pending_updates();
+    let (_, left) = REQUEST.replace(None).unwrap();
+    assert!(updates.is_none());
+    assert_eq!(usize::MAX - left, 0);
+}
+
+#[test]
+fn nested_update_visits_can_release_a_revision_without_allocating() {
+    use exact_core::scene_delta::PendingItem;
+    let mut session = exact_core::CoreSession::new(1);
+    let ids = session
+        .turn(|t| {
+            (0..32)
+                .map(|_| t.create_text("first"))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap();
+    let mut first = session.take_revision();
+    session.acknowledge(first.as_ref().unwrap().epoch).unwrap();
+
+    // Leave the first revision as the sole owner of two pages of old rows.
+    session
+        .turn(|t| ids.iter().try_for_each(|&id| t.set_text(id, "second")))
+        .unwrap();
+    let epoch = session.take_revision().unwrap().epoch;
+    session.acknowledge(epoch).unwrap();
+    session.turn(|t| t.set_text(ids[0], "third")).unwrap();
+
+    REQUEST.set(Some((0, usize::MAX)));
+    let result = session.visit_pending(|outer| {
+        let nested = session.visit_pending(|inner| {
+            drop(first.take().unwrap());
+            matches!(inner, PendingItem::Updated(row) if row.text == "third")
+        });
+        nested == Some(true) && matches!(outer, PendingItem::Updated(row) if row.id == ids[0])
+    });
+    let (_, left) = REQUEST.replace(None).unwrap();
+    assert_eq!(result, Some(true));
+    assert!(first.is_none());
+    assert_eq!(usize::MAX - left, 0);
+}
+
+#[test]
+fn dense_directories_pack_entries_and_iterate_without_allocating() {
+    fn requests<T: Clone>(value: impl Fn(u32) -> T) -> (usize, usize) {
+        let mut dir = exact_core::Directory::default();
+        REQUEST.set(Some((0, usize::MAX)));
+        for i in 0..1024 {
+            dir.put(u64::from(i), value(i));
+        }
+        let (_, left) = REQUEST.replace(Some((0, usize::MAX))).unwrap();
+        let ordered = dir.iter().map(|(key, _)| key).eq(0..1024);
+        let (_, remaining) = REQUEST.replace(None).unwrap();
+        assert!(ordered);
+        (usize::MAX - left, usize::MAX - remaining)
+    }
+
+    let bits = requests(|_| ());
+    let slots = requests(SlotId::initial);
+    assert!(bits.0 <= 32 && slots.0 <= 512, "{bits:?} {slots:?}");
+    assert_eq!((bits.1, slots.1), (0, 0));
+}
+
+#[test]
+fn zero_sized_values_with_destructors_live_until_their_key_is_removed() {
+    thread_local! {
+        static DROPS: Cell<usize> = const { Cell::new(0) };
+    }
+    #[derive(Clone)]
+    struct Token;
+    impl Drop for Token {
+        fn drop(&mut self) {
+            DROPS.set(DROPS.get() + 1);
+        }
+    }
+    let mut dir = exact_core::Directory::default();
+    DROPS.set(0);
+    dir.put(0, Token);
+    dir.put(1, Token);
+    assert_eq!(DROPS.get(), 0);
+    dir.remove(1);
+    assert_eq!(DROPS.get(), 1);
+    drop(dir);
+    assert_eq!(DROPS.get(), 2);
 }

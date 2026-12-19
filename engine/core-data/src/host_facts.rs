@@ -46,6 +46,9 @@ pub fn validate_surface_record(plan: &Plan, name: &str, text: &str) -> bool {
     matched || JsonReader::run(plan, None, text, None, false).is_some()
 }
 
+/// Wire order for the generated Swift check status and the Contract projection.
+pub const DELIVERY_CHECK_STATES: [&str; 5] = ["idle", "checking", "current", "selected", "failed"];
+
 /// Host-supplied delivery metadata observed by `exactDelivery()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryFacts {
@@ -53,6 +56,9 @@ pub struct DeliveryFacts {
     pub seq: u64,
     pub embedded_seq: u64,
     pub staged: bool,
+    /// Only a host with a known binary flavor can supply this fact (LLP 1172.014 E8).
+    pub production: Option<bool>,
+    pub check_status: u8,
     pub sunset: String,
     pub interpreted: Vec<String>,
     pub compatibility_id: String,
@@ -67,6 +73,8 @@ impl Default for DeliveryFacts {
             seq: 0,
             embedded_seq: 0,
             staged: false,
+            production: cfg!(target_os = "ios").then_some(!cfg!(exact_ios_development)),
+            check_status: 0,
             sunset: String::new(),
             interpreted: Vec::new(),
             compatibility_id: String::new(),
@@ -155,24 +163,9 @@ pub fn project(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Val
         return None;
     }
     match plan.str(row.source) {
-        "exactTime" => {
-            if row.args.len != 0 {
-                return None;
-            }
-            project_time(plan, row.ty, facts)
-        }
-        "exactDelivery" => {
-            if row.args.len != 0 {
-                return None;
-            }
-            project_delivery(plan, row.ty, &facts.delivery)
-        }
-        "exactActivities" => {
-            if row.args.len != 0 {
-                return None;
-            }
-            project_activities(plan, row.ty, facts)
-        }
+        "exactTime" if row.args.len == 0 => project_time(plan, row.ty, facts),
+        "exactDelivery" if row.args.len == 0 => project_delivery(plan, row.ty, &facts.delivery),
+        "exactActivities" if row.args.len == 0 => project_activities(plan, row.ty, facts),
         "exactSurface" => {
             let name = surface_name(plan, row)?;
             project_surface(plan, row.ty, facts.surfaces.get(name).map(String::as_str))
@@ -181,35 +174,35 @@ pub fn project(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Val
     }
 }
 
-fn project_time(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
+fn project_record(plan: &Plan, ty: TypesId, read: impl Fn(&str) -> Option<Value>) -> Option<Value> {
     let record = plan.type_(ty);
-    if record.kind != TypeKind::Record {
-        return None;
+    let members = (record.kind == TypeKind::Record).then_some(record.fields)?;
+    let mut fields = Vec::with_capacity(members.len as usize);
+    for index in members.iter() {
+        let field = plan.field(index);
+        fields.push(read(plan.str(field.name)).filter(|v| v.conforms(plan, field.ty))?);
     }
+    Some(Value::record(fields))
+}
+
+fn project_time(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
     let format_locale = if facts.format_locale.is_empty() {
         facts.locale.as_str()
     } else {
         facts.format_locale.as_str()
     };
-    let fields = record
-        .fields
-        .iter()
-        .map(|index| {
-            let field = plan.field(index);
-            let value = match plan.str(field.name) {
-                "epochAtZero" => Value::Number(facts.epoch_at_zero),
-                "utcOffset" => Value::Number(facts.utc_offset),
-                "locale" => Value::str(&facts.locale),
-                "formatLocale" => Value::str(format_locale),
-                "resolvedLocale" => Value::str(&facts.resolved_locale),
-                "timeZone" => Value::str(&facts.time_zone),
-                "seed" => Value::Number(facts.seed),
-                _ => return None,
-            };
-            value.conforms(plan, field.ty).then_some(value)
+    project_record(plan, ty, |name| {
+        Some(match name {
+            "epochAtZero" => Value::Number(facts.epoch_at_zero),
+            "utcOffset" => Value::Number(facts.utc_offset),
+            "locale" => Value::str(&facts.locale),
+            "formatLocale" => Value::str(format_locale),
+            "resolvedLocale" => Value::str(&facts.resolved_locale),
+            "timeZone" => Value::str(&facts.time_zone),
+            "seed" => Value::Number(facts.seed),
+            _ => return None,
         })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Value::record(fields))
+    })
 }
 
 /// At link time select any window field. At delivery refresh only the rows
@@ -243,67 +236,48 @@ pub const NATIVE_SHARE: bool = cfg!(all(
 ));
 
 pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Value> {
-    let record = plan.type_(row.ty);
-    if plan.str(row.source) != exact_plan::page::SOURCE
-        || row.args.len != 0
-        || row.each.len != 0
-        || record.kind != TypeKind::Record
-    {
+    if plan.str(row.source) != exact_plan::page::SOURCE || row.args.len != 0 || row.each.len != 0 {
         return None;
     }
     let page = facts.window_page.unwrap_or_default();
     let window_name = if cfg!(exact_host_appkit) { "main" } else { "" };
     #[cfg(any(exact_host_appkit, not(exact_core_product)))]
     let window_name = facts.window_name.as_deref().unwrap_or(window_name);
-    let fields = record
-        .fields
-        .iter()
-        .map(|i| {
-            let field = plan.field(i);
-            let name = plan.str(field.name);
-            let value = match name {
-                "name" => Value::str(window_name),
-                "canShare" if NATIVE_SHARE => Value::Bool(true),
-                "platform" if cfg!(target_os = "ios") => Value::str("ios"),
-                "platform" if cfg!(target_os = "macos") => Value::str("macos"),
-                "platform" if cfg!(target_os = "android") => Value::str("android"),
-                #[cfg(not(exact_core_no_std))]
-                "platform" if !cfg!(target_arch = "wasm32") => Value::str(std::env::consts::OS),
-                "platform" if !cfg!(target_arch = "wasm32") => return None,
-                _ => page.field(name)?,
-            };
-            value.conforms(plan, field.ty).then_some(value)
+    project_record(plan, row.ty, |name| {
+        Some(match name {
+            "name" => Value::str(window_name),
+            "canShare" if NATIVE_SHARE => Value::Bool(true),
+            "platform" if cfg!(target_os = "ios") => Value::str("ios"),
+            "platform" if cfg!(target_os = "macos") => Value::str("macos"),
+            "platform" if cfg!(target_os = "android") => Value::str("android"),
+            #[cfg(not(exact_core_no_std))]
+            "platform" if !cfg!(target_arch = "wasm32") => Value::str(std::env::consts::OS),
+            "platform" if !cfg!(target_arch = "wasm32") => return None,
+            _ => page.field(name)?,
         })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Value::record(fields))
+    })
 }
 
+pub const PRODUCTION: &str = "production";
+
 fn project_delivery(plan: &Plan, ty: TypesId, d: &DeliveryFacts) -> Option<Value> {
-    let record = plan.type_(ty);
-    if record.kind != TypeKind::Record {
-        return None;
-    }
-    let fields = record
-        .fields
-        .iter()
-        .map(|index| {
-            let field = plan.field(index);
-            let value = match plan.str(field.name) {
-                "stream" => Value::str(&d.stream),
-                "seq" => Value::Number(d.seq as f64),
-                "embeddedSeq" => Value::Number(d.embedded_seq as f64),
-                "staged" => Value::Bool(d.staged),
-                "sunset" => Value::str(&d.sunset),
-                "interpreted" => Value::list(d.interpreted.iter().map(|s| Value::str(s)).collect()),
-                "compatibilityId" => Value::str(&d.compatibility_id),
-                "version" => Value::str(&d.version),
-                "buildNumber" => Value::str(&d.build_number),
-                _ => return None,
-            };
-            value.conforms(plan, field.ty).then_some(value)
+    project_record(plan, ty, |name| {
+        Some(match name {
+            "stream" => Value::str(&d.stream),
+            "seq" => Value::Number(d.seq as f64),
+            "embeddedSeq" => Value::Number(d.embedded_seq as f64),
+            "staged" => Value::Bool(d.staged),
+            PRODUCTION => Value::Bool(d.production?),
+            #[cfg(any(not(exact_core_product), exact_delivery_check))]
+            "checkStatus" => Value::str(DELIVERY_CHECK_STATES.get(d.check_status as usize)?),
+            "sunset" => Value::str(&d.sunset),
+            "interpreted" => Value::list(d.interpreted.iter().map(|s| Value::str(s)).collect()),
+            "compatibilityId" => Value::str(&d.compatibility_id),
+            "version" => Value::str(&d.version),
+            "buildNumber" => Value::str(&d.build_number),
+            _ => return None,
         })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Value::record(fields))
+    })
 }
 
 fn project_activities(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {

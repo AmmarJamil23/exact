@@ -36,10 +36,12 @@ fn uikit_focus_commands_bind_only_the_core_turn_and_revision_drains() {
             sources.iter().any(|p| p.ends_with("FieldFocus.swift")),
             expected || !attribute.is_empty()
         );
-        for entry in ["take_host_commands", "acknowledge_host_commands"] {
-            let symbol = format!("exact_clock_shown_{entry}");
-            assert_eq!(header.contains(&symbol), expected, "{action}: {header}");
-            assert_eq!(swift.contains(&symbol), expected, "{action}: {swift}");
+        for symbol in [
+            "exact_clock_shown_take_host_commands",
+            "exact_images_clock_shown_acknowledge_host_commands",
+        ] {
+            assert_eq!(header.contains(symbol), expected, "{action}: {header}");
+            assert_eq!(swift.contains(symbol), expected, "{action}: {swift}");
         }
         assert_eq!(
             sources.iter().any(|p| p.ends_with("FieldCommands.swift")),
@@ -103,4 +105,16 @@ fn canvas_capture_requires_the_secure_field_and_shown_text() {
             secure && shown
         );
     }
+}
+
+#[test]
+fn date_picker_in_a_scroll_without_handlers_needs_shown_input() {
+    let plan = contract::compile(
+        "component App:\n  view:\n    scroll height=120:\n      input type=\"date\" aria-label=\"Due\"\n",
+    )
+    .unwrap();
+    let scroll = crate::selection::native(&plan, "Scroll");
+    assert!(scroll && plan.handlers.is_empty());
+    let captured = CapturedInputs::for_plan(&plan, false, scroll, false, false).unwrap();
+    assert!(captured.shown);
 }

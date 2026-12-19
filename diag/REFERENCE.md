@@ -789,6 +789,7 @@ Failing input:
     view:
       text("Title", aria-level=2)
   $ exact check --strict app.contract
+exact build ios --release --plan --strict
 
 Its record:
   warning[check.warning] finding: Contract compiler check reported a warning
@@ -1220,6 +1221,11 @@ without writing them (LLP 1172.024 V4). A fact is false only with a
 counterexample a fresh session replayed to the state the walk reached: its
 inputs from launch, and the checkpoint they reach. Replay them in a session
 that has no other journal, and change the app so the fact holds there.
+
+For `exact test`, each finding names the test and the failed check. The
+first finding shows the test's recorded inputs and final checkpoint if
+any input ran. The test can continue after a failed check. Rerun it with
+the same fixtures and compare the app's state at that step.
 
 Failing input:
   --- app.contract
@@ -2138,9 +2144,10 @@ It has no machine-applicable fix: its fixes are steps to complete.
 Code signing is unavailable on this host. environment, error; emitted by cli.
 
 ```text
-Apple `/usr/bin/codesign` is available on macOS only (`LLP 1242` D3). Pass
-`--unsigned` on Linux or non-Mac hosts to emit a deterministic unsigned `.app`
-bundle and `entitlements.plist` for external signing.
+For a stamped iOS development bundle, macOS uses `/usr/bin/codesign`. On Linux
+set `EXACT_IOS_SIGNER` to the path of `rcodesign` or install it on `PATH`.
+Pass `--unsigned` to emit the `.app` and `entitlements.plist` for external
+signing (LLP 1242 D3).
 
 Failing input:
   --- signing-unavailable
@@ -2182,6 +2189,32 @@ Its record:
     lost      No iOS development bundle was stamped.
     fix       Inspect structured blockers with --plan --json: exact build ios --plan --json [a step to complete]
     doc       diag/REFERENCE.md#build.stamp-refused
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="build.android-refused"></a>
+### `build.android-refused`
+
+The Android builder could not package the app. finding, error; emitted by cli.
+
+```text
+Check the builder's report. For an app-owned module, use libraries with
+supported contributions and list only permissions the app approves in
+`app.json` under `android.permissions` (LLP 1172.008.003 D3).
+
+Failing input:
+  --- android-stderr
+  exact-android-tool: local/scan -> reader.aar!/proguard.txt: unsupported Android library contribution. Use a library without consumer shrinker rules.
+  local/scan -> reader.aar!/AndroidManifest.xml: missing approval for android.permission.CAMERA. Approve it in app.json android.permissions or use a library without it.
+
+Its record:
+  error[build.android-refused] finding: The Android builder could not package the app
+    local/scan -> reader.aar!/proguard.txt: unsupported Android library contribution. Use a library without consumer shrinker rules.
+  local/scan -> reader.aar!/AndroidManifest.xml: missing approval for android.permission.CAMERA. Approve it in app.json android.permissions or use a library without it.
+    lost      No new Android APK was published.
+    fix       Retry after resolving the build errors: exact build android --json [a step to complete]
+    doc       diag/REFERENCE.md#build.android-refused
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```

@@ -70,7 +70,7 @@ const SEEDS: &[Seed] = &[
         file: GLASS,
         find: "if entries[id] != nil { retire(id, restoringTo: hostView, on: session) }",
         replace: "retire(id, restoringTo: hostView, on: session)",
-        expected: "Updated configuration was nil",
+        expected: "handler did not re-run on live configuration update",
     },
     Seed {
         name: "no_configured_button_guard",
@@ -108,6 +108,176 @@ fn glass_button_seeds_match_their_sources_once() {
     for seed in SEEDS {
         seed.apply();
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn clearing_styled_button_drops_update_handler_before_nil_configuration() -> Result<()> {
+    let sdk = sdk_tool("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))?;
+    let ios_support = Path::new(&sdk).join("System/iOSSupport");
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let target = format!("{arch}-apple-ios17.0-macabi");
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let probe = tmp.path().join("ClearStyleProbe.swift");
+    fs::write(
+        &probe,
+        r#"import UIKit
+enum SceneTable: UInt32 { case material = 1, effect = 2, textcolour = 3, slop = 4 }
+enum SceneFlag { static let pressable: UInt32 = 1; static let disabled: UInt32 = 2 }
+typealias SceneButtonBase = UIButton
+struct ExactSceneNode { var node: UInt32; var flags: UInt32 = 0 }
+struct ExactSceneMaterial {
+  var node: UInt32; var material: UInt32 = 0; var group: UInt32 = 0; var interactive: UInt32 = 0
+  var tinted: UInt32 = 0; var tint_light: UInt32 = 0; var tint_dark: UInt32 = 0
+  var group_spacing: Float = 0; var button_style: UInt32 = 0; var control_size: UInt32 = 0
+}
+struct ExactSceneEffect { var node: UInt32; var disabled_styled: UInt32 = 0 }
+struct ExactSceneSlop { var top: Float = 0; var left: Float = 0; var bottom: Float = 0; var right: Float = 0 }
+func packedControlColour(_: UInt32, _: UInt32) -> UIColor { .label }
+final class Snapshot {
+  var nodes: [UInt32: ExactSceneNode] = [:]
+  var materials: [UInt32: ExactSceneMaterial] = [:]
+  func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
+  func children(_ id: UInt32) -> [UInt32] { [] }
+  func subtree(_ roots: [UInt32]) -> [UInt32] { roots }
+  func font(_ id: UInt32) -> Float? { nil }
+  func buttonCaption(_ ids: [UInt32]) -> (first: UInt32?, title: String) { (nil, "Go") }
+  func buttonTitleInk(_ caption: UInt32?, button: UInt32) -> (light: UInt32, dark: UInt32)? { nil }
+  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    table == .material ? materials[id] as? T : nil
+  }
+}
+final class SessionView: UIView {
+  var snapshot: Snapshot?
+  var views: [UInt32: UIView] = [:]
+  var layers: [UInt32: CALayer] = [:]
+  func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
+  func mount(_ id: UInt32, ordering: Bool, framing: Bool) {}
+}
+@main @MainActor struct ClearStyleProbe {
+  static func main() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 200, height: 80))
+    let snap = Snapshot()
+    host.snapshot = snap
+    let btn = SceneButton(type: .system)
+    btn.frame = CGRect(x: 0, y: 0, width: 120, height: 40)
+    host.addSubview(btn)
+    host.views[1] = btn
+    snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable)
+    for clear in [
+      { host.retireMaterialView(1, btn) },
+      { snap.materials.removeValue(forKey: 1); host.prepareButtonMaterial(1) },
+    ] {
+      snap.materials[1] = ExactSceneMaterial(node: 1, button_style: 4)
+      host.syncMaterialFace(1)
+      btn.layoutIfNeeded()
+      btn.configurationUpdateHandler = { b in _ = b.configuration }
+      btn.setNeedsUpdateConfiguration()
+      btn.layoutIfNeeded()
+      clear()
+      precondition(btn.configuration == nil && btn.configurationUpdateHandler == nil)
+    }
+    btn.configuration = .filled()
+    btn.layoutIfNeeded()
+    btn.configurationUpdateHandler = { b in _ = b.configuration }
+    btn.setNeedsUpdateConfiguration()
+    btn.layoutIfNeeded()
+    host.resetRecycledButton(btn)
+    precondition(btn.configuration == nil && btn.configurationUpdateHandler == nil)
+    print("CLEAR_STYLE_OK")
+  }
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let compile = |name: &str, glass_src: &Path, button_src: &Path| -> Result<PathBuf> {
+        let out = tmp.path().join(name);
+        let mut args = strings(&[
+            "swiftc",
+            "-parse-as-library",
+            "-sdk",
+            &sdk,
+            "-target",
+            &target,
+            "-swift-version",
+            "5",
+            "-D",
+            "BUTTON",
+            "-Fsystem",
+        ]);
+        args.push(
+            ios_support
+                .join("System/Library/Frameworks")
+                .display()
+                .to_string(),
+        );
+        args.push("-L".into());
+        args.push(ios_support.join("usr/lib").display().to_string());
+        for src in [glass_src, &root().join(CONFIGURATION), button_src, &probe] {
+            args.push(src.display().to_string());
+        }
+        args.extend(["-o".into(), out.display().to_string()]);
+        run_swift(&args, tmp.path())?;
+        Ok(out)
+    };
+    let glass_path = root().join(GLASS);
+    let button_path = root().join(BUTTON);
+    let ok_bin = compile("clear_ok", &glass_path, &button_path)?;
+    let out = std::process::Command::new(&ok_bin)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("CLEAR_STYLE_OK"),
+        "expected clean retirement: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for (name, seed) in [
+        (
+            "glass_seed",
+            Seed {
+                name: "clear_style_keeps_update_handler",
+                file: GLASS,
+                find: "button.configurationUpdateHandler = nil",
+                replace: "",
+                expected: "Updated configuration was nil",
+            },
+        ),
+        (
+            "button_seed",
+            Seed {
+                name: "reset_button_keeps_update_handler",
+                file: BUTTON,
+                find: "if button.configurationUpdateHandler != nil { button.configurationUpdateHandler = nil }",
+                replace: "",
+                expected: "Updated configuration was nil",
+            },
+        ),
+    ] {
+        let mutated = tmp.path().join(format!("{name}.swift"));
+        fs::write(&mutated, seed.apply()).map_err(|e| e.to_string())?;
+        let bad_bin = if seed.file == GLASS {
+            compile(name, &mutated, &button_path)?
+        } else {
+            compile(name, &glass_path, &mutated)?
+        };
+        let bad_out = std::process::Command::new(&bad_bin)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let stderr = String::from_utf8_lossy(&bad_out.stderr);
+        assert!(
+            !bad_out.status.success() && stderr.contains(seed.expected),
+            "{}: seeded failure must reproduce UIKit crash `{}`: status={:?} stderr={stderr}",
+            seed.name,
+            seed.expected,
+            bad_out.status
+        );
+    }
+    Ok(())
 }
 
 fn compile_probe(

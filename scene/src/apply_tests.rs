@@ -252,6 +252,8 @@ pub(super) fn populate_all_sides_for_node(
     crate::populate_images(sides, node);
     #[cfg(exact_audio)]
     sides.audio_playback.insert(key, (AudioPlayback::new(node, 0.5, 1.5), String::new()));
+    #[cfg(exact_hatches)]
+    sides.hatches.insert(key, (Hatch::new(node), "marker\0{}".into()));
     #[cfg(exact_native)]
     {
         sides
@@ -348,7 +350,9 @@ pub(super) fn populate_all_sides_for_node(
             (TabBarItem { node, bar: outlet, ..TabBarItem::default() }, String::new()),
         );
         sides.shadows.insert(key, (BoxShadow { node, ..BoxShadow::default() }, String::new()));
-        sides.pointer_targets.insert(key, (PointerTarget::new(node, 1, 0, 0), "pointer".into()));
+        sides
+            .pointer_targets
+            .insert(key, (PointerTarget::new(node, 1, 0, 0, 0, 0, 0), "pointer".into()));
         sides.drag_offers.insert(
             key,
             (DragOffer::new(node, 4, 4, 4, 4, 4, 0, 1, 1, 1, 2., 6., 2), "Link".into()),
@@ -392,7 +396,9 @@ pub(super) fn populate_all_sides_for_node(
                 crate::motion::encode_base64_wire(&[], &[]).unwrap(),
             ),
         );
-        sides.pointer_targets.insert(key, (PointerTarget::new(node, 1, 0, 1), "pointer".into()));
+        sides
+            .pointer_targets
+            .insert(key, (PointerTarget::new(node, 1, 0, 1, 0, 0, 0), "pointer".into()));
         sides.viewports.insert(key, (ViewportFit { node, cover: 0 }, String::new()));
         sides.covered.insert(key, (Covered { node, whole: 0 }, String::new()));
     }

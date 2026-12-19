@@ -1261,6 +1261,14 @@
         {"name": "mutation", "codec": "idx:mutations"},
         {"name": "action", "codec": "idx:actions"}
       ]
+    },
+    {
+      "name": "timer_delays", "format_extension": true, "timer_extension": true,
+      "_comment": "LLP 1172.013 E11. In timer order, one delay expression for each gated or keyed after with interval_ms zero.",
+      "fields": [
+        {"name": "timer", "codec": "idx:timers"},
+        {"name": "delay", "codec": "code"}
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",

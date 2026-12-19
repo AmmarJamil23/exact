@@ -59,6 +59,10 @@ Without one of the two, a reviewer refuses the change.
   `host/web/`, `host/web-capabilities/`, `markdown/editor/`, and exact2-only `tools/browser/`
   scripts): `8f99fc310` (shared `web/serve/`, `web/motion/`, `store/collection-host/typed-slab.js`,
   `modules/web/`, and `tools/browser/` browser/schema/test helpers remain).
+- **Server rendering of web routes at request time** (LLP 1153.004, LLP 1207 D8).
+  No shipping app needs it. Reopen when a shipping app declares a `render=request` route
+  and names its serving entry point and a delivery date. Static publication keeps serving
+  the route's shell.
 - **Further investment in Thin Hermes** (`js/hermes`, `js/hermes-sys`, `tools/hermes-thin`). Retired
   in favor of `ibex3` behind `js/api` (LLP 1207 D3, LLP 1208).
 - **The earlier custom JavaScript prototype** (`js/vm`, `js/builtins`, LLP 1189) and W3 interim
@@ -95,6 +99,11 @@ Without one of the two, a reviewer refuses the change.
 
 ## Authoring and verification
 
+- **Compile-time selection of `page.platform` branches** ([LLP 1258.003 D4](../llp/1258.003-button-sizing-layered-shadows-and-admission-parity.rfc.md)).
+  Both arms remain subject to target admission in the beta. Reopen selection
+  after beta once every reader shares one resolved tree, both arms pass the
+  language checks now in lowering, and the migration preserves plan bytes,
+  web output and diagnostics across the app corpus.
 - **Verification-only syntax in ordinary app source** (`Id<T, carrier>`, `parseId`, `formatId`;
   LLP 1196). It stays opt-in until real apps show it earns its place (D6).
 - **A second primary authoring surface.** Contract is the primary surface (LLP 1207 D6).
@@ -112,13 +121,19 @@ Without one of the two, a reviewer refuses the change.
   waiver. A package directory that is a schema and a reducer double with no native code is not a
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
-## Recorded beta waivers (2026-12-04, amended 2026-12-18)
+## Recorded beta waivers (2026-12-04, amended 2026-12-19)
 
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,
   pending the owner's ratification. Refuse `persist` on routed web pages
   with an account operation until restoration can prove that the draft
   belongs to the confirmed login. A draft can contain a private reply.
+
+- **Computed one-shot delays** (LLP 1172.013 E11, LLP 1217.000 D4).
+  The 2026-12-18 beta waiver covers `after(expr, action)` on a task with
+  `when` or `key=` for the C1 client’s reconnect backoff. Native and static
+  web sessions read the delay once per arm. Mount tasks, repeating intervals
+  and scheduling options keep their literal rules.
 
 - **Mutation failure handlers** (LLP 1217.000 D4, LLP 1172.013 E11), granted 2026-12-18 under the owner's delegation, pending ratification.
   The waiver covers only `on failed(e)` on mutations. Answers keep `then`.
@@ -129,6 +144,11 @@ Without one of the two, a reviewer refuses the change.
   the owner's ratification. A changing value may use `formatNumber(n, "decimal")`
   in the default `en-US` locale. Explicit fraction digits, other styles and
   other format locales remain deferred for live calls.
+
+- **Manual iOS update checks** (LLP 1207 D8, LLP 1172.014 E8), granted 2026-12-18 under the owner's delegation, pending ratification.
+  The food log settings screen can call `deliveryCheck()` when the app
+  links signed delivery. It reads the result through `exactDelivery()`.
+  The host keeps the installed origin and the next-launch policy.
 
 - **Request counts and header presence in authored tests** (LLP 1172.025.000 §1.1). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the
@@ -194,6 +214,10 @@ Without one of the two, a reviewer refuses the change.
 - **Runtime-directed Vulkan creation and borrowed presentation** (owner waiver,
   LLP 1187.003). Each operation is a separate opt-in for the external OpenXR
   host. Exact owns the device and queue, and the host owns the presentation images.
+
+- **UIKit Markdown selection menu** (LLP 1207 D8, LLP 1253.000 D5, waiver granted 2026-12-19).
+  Only an already admitted writable Markdown field may offer Format actions
+  in the selection menu. These actions use the same edit path as AppKit.
 
 - **UIKit transition choices** (LLP 1207 D8, LLP 1172.012 E1), granted 2026-12-18 under the owner's delegation, pending ratification.
   The food-log voice control fixture selects a duration and easing for each

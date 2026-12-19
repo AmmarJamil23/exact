@@ -331,6 +331,7 @@ fn plan_tables_require_a_decision_for_new_input_surfaces() {
         ("source_params", "ty"),
         ("params", "name ty"),
         ("timers", "change wait max_ms tolerance_ms interval_ms action once frame name gated gate keyed key"),
+        ("timer_delays", "timer delay"),
         ("sequences", "name gated gate keyed key tracks bpm from count_in clock clock_out ended"),
         ("activity_slots", "name root"),
         ("handlers", "event action args"),
@@ -506,4 +507,29 @@ fn callback_nesting_remedy_names_the_followup_analysis() {
             .contains("then rebuild: what the limit hid is reported next"),
         "{warning:?}"
     );
+}
+
+#[test]
+fn a_computed_delay_counts_toward_the_timer_bound() {
+    let plan = compile(
+        r#"component App:
+  state n = 1
+  action tick:
+    n = n + 1
+  task retry key=n:
+    after(range(12).map(x => x + n).length, tick)
+  view:
+    text n.toString()
+"#,
+    );
+    let check = Check::new(&plan);
+    for (name, visited, expected) in check.coverage().rows() {
+        assert_eq!(visited, expected, "{name}");
+    }
+    let timer = check
+        .bounds()
+        .iter()
+        .find(|b| b.site == Site::Timer(TimersId(0)))
+        .unwrap();
+    assert_eq!(timer.steps, Bound::AtMost(24));
 }

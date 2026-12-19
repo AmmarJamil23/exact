@@ -28,12 +28,28 @@ pub fn join_into(
     limit: usize,
     out: &mut String,
 ) -> Result<(), JoinError> {
+    if items.len() > 2 {
+        let sample = match &items[0] {
+            exact_plan::str_value!() => items[0].text_len(),
+            Value::Number(_) => 6,
+            Value::Bool(b) => 5 - usize::from(*b),
+            _ => 0,
+        };
+        // Only the separator cost is certain. A long first item can precede empty strings.
+        let separators = (items.len() - 1).saturating_mul(separator.len());
+        let estimate = items.len().saturating_mul(sample).min(16 * 1024);
+        out.reserve(
+            separators
+                .saturating_add(estimate)
+                .min(limit.saturating_sub(out.len())),
+        );
+    }
     for (i, item) in items.iter().enumerate() {
         if i > 0 {
             out.push_str(separator);
         }
         match item {
-            v if v.is_str() => out.push_str(v.as_str().unwrap_or_default()),
+            exact_plan::str_value!() => out.push_str(item.text()),
             Value::Number(n) => exact_num::push_js(*n, out),
             Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             _ => return Err(JoinError::Type),
@@ -61,32 +77,40 @@ pub fn slice(xs: &[Value], start: f64, end: f64) -> &[Value] {
     &xs[from..to.max(from)]
 }
 
+#[inline]
+fn find_eq<const NAN_EQ: bool>(xs: &[Value], x: &Value) -> Option<usize> {
+    match x {
+        Value::Number(b) if b.is_nan() && !NAN_EQ => None,
+        Value::Number(b) if b.is_nan() => xs
+            .iter()
+            .position(|item| matches!(item, Value::Number(a) if a.is_nan())),
+        Value::Number(b) => xs
+            .iter()
+            .position(|item| matches!(item, Value::Number(a) if a == b)),
+        Value::Bool(b) => xs
+            .iter()
+            .position(|item| matches!(item, Value::Bool(a) if a == b)),
+        exact_plan::str_value!() => {
+            let len = x.text_len();
+            xs.iter()
+                .position(|item| item.is_str() && item.text_len() == len && item == x)
+        }
+        _ => None,
+    }
+}
+
 /// Where `xs.includes(x)` finds `x`: the first item SameValueZero equal to
 /// it — strings and bools by value, numbers by `==` with NaN equal to NaN
 /// (`-0` is `0`). The checker gives `includes` only strings, numbers and
 /// bools.
 pub fn position(xs: &[Value], x: &Value) -> Option<usize> {
-    xs.iter().position(|item| match (item, x) {
-        (Value::Number(a), Value::Number(b)) => a == b || (a.is_nan() && b.is_nan()),
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (exact_plan::str_value!(), exact_plan::str_value!()) => {
-            item.text_len() == x.text_len() && item == x
-        }
-        _ => false,
-    })
+    find_eq::<true>(xs, x)
 }
 
 /// Where `xs.indexOf(x)` finds `x`: the first item IsStrictlyEqual to it —
 /// as [`position`], but NaN is never found (`-0` is still `0`).
 pub fn index_of(xs: &[Value], x: &Value) -> Option<usize> {
-    xs.iter().position(|item| match (item, x) {
-        (Value::Number(a), Value::Number(b)) => a == b,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (exact_plan::str_value!(), exact_plan::str_value!()) => {
-            item.text_len() == x.text_len() && item == x
-        }
-        _ => false,
-    })
+    find_eq::<false>(xs, x)
 }
 
 /// How many items `xs.flat()` keeps; `None` when an item is not a list.
@@ -120,37 +144,26 @@ pub fn sum(xs: &[Value]) -> Option<f64> {
         .try_fold(0.0, |total, x| Some(total + x.as_number()?))
 }
 
-/// Merge adjacent runs of doubling width. Taking the left index on a tie
-/// preserves input order in either direction, including ties at NaN and zero.
-#[inline]
-fn merge_sort_indices(n: usize, before: impl Fn(usize, usize) -> bool) -> Vec<usize> {
-    let mut src: Vec<usize> = (0..n).collect();
-    let mut dst: Vec<usize> = vec![0; n];
-    let mut width = 1;
-    while width < n {
-        let mut lo = 0;
-        while lo < n {
-            let (mid, hi) = ((lo + width).min(n), (lo + 2 * width).min(n));
-            let (mut i, mut j, mut k) = (lo, mid, lo);
-            while i < mid && j < hi {
-                if before(src[j], src[i]) {
-                    dst[k] = src[j];
-                    j += 1;
-                } else {
-                    dst[k] = src[i];
-                    i += 1;
-                }
-                k += 1;
+fn sort_pairs<'a, T: Copy>(
+    xs: &[Value],
+    keys: &'a [Value],
+    get: impl Fn(&'a Value) -> Option<T>,
+    order: impl Fn(T, T) -> core::cmp::Ordering,
+) -> Option<Vec<Value>> {
+    let mut prev = get(&keys[0])?;
+    for key in &keys[1..] {
+        let cur = get(key)?;
+        if order(prev, cur).is_gt() {
+            let mut pairs = Vec::with_capacity(keys.len());
+            for (i, k) in keys.iter().enumerate() {
+                pairs.push((get(k)?, i));
             }
-            dst[k..k + (mid - i)].copy_from_slice(&src[i..mid]);
-            k += mid - i;
-            dst[k..k + (hi - j)].copy_from_slice(&src[j..hi]);
-            lo = hi;
+            pairs.sort_by(|&(a, _), &(b, _)| order(a, b));
+            return Some(pairs.into_iter().map(|(_, i)| xs[i].clone()).collect());
         }
-        core::mem::swap(&mut src, &mut dst);
-        width *= 2;
+        prev = cur;
     }
-    src
+    Some(xs.to_vec())
 }
 
 /// @ref LLP 1116.016 §5 — `sortBy(xs, x => key, direction)` once its keys
@@ -165,38 +178,29 @@ pub fn sort_by(xs: &[Value], keys: &[Value], descending: bool) -> Option<Vec<Val
     let Some(first) = keys.first() else {
         return Some(Vec::new());
     };
-    let order = if first.as_number().is_some() {
-        let nums: Vec<f64> = keys
-            .iter()
-            .map(|k| k.as_number().map(|n| if n.is_nan() { 0.0 } else { n }))
-            .collect::<Option<_>>()?;
-        if nums.len() <= 1 {
-            return Some(xs.to_vec());
-        }
-        merge_sort_indices(nums.len(), |b, a| {
-            if descending {
-                nums[a] < nums[b]
+    if first.as_number().is_some() {
+        let norm = |k: &Value| {
+            let n = k.as_number()?;
+            Some(if n.is_nan() || n == 0.0 {
+                0.0
+            } else if descending {
+                -n
             } else {
-                nums[b] < nums[a]
+                n
+            })
+        };
+        sort_pairs(xs, keys, norm, |a, b| a.total_cmp(&b))
+    } else if first.is_str() {
+        sort_pairs(xs, keys, Value::as_str, |a, b| {
+            if descending {
+                crate::strings::order(b, a)
+            } else {
+                crate::strings::order(a, b)
             }
         })
-    } else if first.is_str() {
-        let texts: Vec<&str> = keys.iter().map(Value::as_str).collect::<Option<_>>()?;
-        if texts.len() <= 1 {
-            return Some(xs.to_vec());
-        }
-        merge_sort_indices(texts.len(), |b, a| {
-            let (l, r) = if descending {
-                (texts[a], texts[b])
-            } else {
-                (texts[b], texts[a])
-            };
-            crate::strings::order(l, r).is_lt()
-        })
     } else {
-        return None;
-    };
-    Some(order.into_iter().map(|i| xs[i].clone()).collect())
+        None
+    }
 }
 
 #[cfg(test)]

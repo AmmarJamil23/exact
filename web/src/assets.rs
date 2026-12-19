@@ -105,6 +105,7 @@ pub(crate) type Cache = BTreeMap<String, Fingerprint>;
 #[derive(Default)]
 pub(crate) struct Collected {
     pub head: String,
+    pub warnings: Vec<exact_diag::Diagnostic>,
     pub files: BTreeMap<String, Vec<u8>>,
     pub fingerprints: Cache,
     pub reads: usize,
@@ -131,28 +132,25 @@ impl Collected {
 /// `assets/dir/hero.svg` -> `assets/dir/hero.<12hex>.svg`, or `assets/dir/blob.<12hex>` if extensionless.
 pub(crate) fn hashed_path(name: &str, digest: &str) -> String {
     let short = &digest[..12.min(digest.len())];
-    match name.rsplit_once('/') {
-        Some((dir, file)) => match file.rsplit_once('.') {
-            Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
-                format!("{dir}/{stem}.{short}.{ext}")
-            }
-            _ => format!("{dir}/{file}.{short}"),
-        },
-        None => match name.rsplit_once('.') {
-            Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
-                format!("{stem}.{short}.{ext}")
-            }
-            _ => format!("{name}.{short}"),
-        },
+    let (dir, file) = name.split_at(name.rfind('/').map_or(0, |i| i + 1));
+    match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            format!("{dir}{stem}.{short}.{ext}")
+        }
+        _ => format!("{name}.{short}"),
     }
 }
 
-fn local_asset_literal(s: &str) -> bool {
-    if s.starts_with("//") {
-        return false;
+fn local_asset(source: &str) -> Option<(&str, &str)> {
+    let path = source.strip_prefix('/').unwrap_or(source);
+    if !path.starts_with("assets/") {
+        return None;
     }
-    let trimmed = s.trim_start_matches('/').split(['?', '#']).next().unwrap();
-    trimmed.starts_with("assets/") && trimmed.len() > "assets/".len() && !trimmed.ends_with('/')
+    Some(path.split_at(path.find(['?', '#']).unwrap_or(path.len())))
+}
+
+fn local_asset_literal(s: &str) -> bool {
+    local_asset(s).is_some_and(|(name, _)| !name.ends_with('/'))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -1134,8 +1132,7 @@ pub(crate) fn collect(
     resolve: &mut crate::ResolveInput,
 ) -> Result<Collected, String> {
     let mut result = Collected::default();
-    let head = head::Head::read(manifest)?;
-    let mut sources = head.sources();
+    let mut sources = Vec::new();
     let mut dynamic_seeds: Vec<(Code, Option<ArmsId>)> = Vec::new();
     for (site, node) in plan.view_nodes() {
         for bid in node.bindings.iter() {
@@ -1164,20 +1161,9 @@ pub(crate) fn collect(
     if !dynamic_seeds.is_empty() {
         sources.extend(dynamic_asset_sources(plan, &dynamic_seeds));
     }
-    for face in plan.faces.iter() {
-        sources.push(plan.str(face.source).to_owned());
-    }
-    for source in sources {
-        if source.starts_with("//") {
-            continue;
-        }
-        let name = source
-            .trim_start_matches('/')
-            .split(['?', '#'])
-            .next()
-            .unwrap();
-        if !name.starts_with("assets/") || result.fingerprints.contains_key(name) {
-            continue;
+    let mut add = |result: &mut Collected, name: &str| -> Result<(), String> {
+        if result.fingerprints.contains_key(name) {
+            return Ok(());
         }
         if name
             .split('/')
@@ -1204,7 +1190,7 @@ pub(crate) fn collect(
             asset.stamp == stamp && asset.dims.is_some() && (!emit || asset.emitted.is_some())
         }) {
             result.fingerprints.insert(name.into(), previous.clone());
-            continue;
+            return Ok(());
         }
         let bytes = fs::read(&path).map_err(refused)?;
         if Stamp::read(&path, true).map_err(refused)? != stamp {
@@ -1233,8 +1219,16 @@ pub(crate) fn collect(
         if emit {
             result.files.insert(published_path, bytes);
         }
+        Ok(())
+    };
+    if let Some(m) = manifest {
+        head::emit(plan, m, &mut result, &mut add)?;
     }
-    head.emit(&mut result);
+    let fonts = plan.faces.iter().map(|face| plan.str(face.source));
+    let urls = sources.iter().map(String::as_str).chain(fonts);
+    for (name, _) in urls.filter_map(local_asset) {
+        add(&mut result, name)?;
+    }
     Ok(result)
 }
 
@@ -1263,17 +1257,10 @@ pub(crate) fn url(source: &str) -> std::borrow::Cow<'_, str> {
 /// Resolve an authored image source against the plan's content-hashed asset map (`LLP 1240.006` D1),
 /// preserving any `?query` or `#fragment` suffix.
 pub(crate) fn url_for<'a>(plan: &Plan, source: &'a str) -> std::borrow::Cow<'a, str> {
-    if source.starts_with("//") {
-        return source.into();
-    }
-    let trimmed = source.trim_start_matches('/');
-    if !trimmed.starts_with("assets/") {
-        return url(source);
-    }
-    let split = trimmed.find(['?', '#']).unwrap_or(trimmed.len());
-    let (name, suffix) = trimmed.split_at(split);
-    if let Some(published) = plan.facts.asset_urls.get(name) {
-        return format!("/{published}{suffix}").into();
+    if let Some((name, suffix)) = local_asset(source) {
+        if let Some(published) = plan.facts.asset_urls.get(name) {
+            return format!("/{published}{suffix}").into();
+        }
     }
     url(source)
 }

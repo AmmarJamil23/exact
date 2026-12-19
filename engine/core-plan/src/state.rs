@@ -35,6 +35,11 @@ pub use selection::{direct, needs_session, plain_text_root};
 mod terminal_reload;
 pub use terminal_reload::{is_carryable_root_slot, types_compatible, CarryReport, TerminalCarry};
 
+/// Keep ordinary trims in place. After a burst, stage room for the survivors alone.
+fn compact_after_trim(capacity: usize, len: usize) -> bool {
+    len == 0 || (capacity > 64 && len * 4 < capacity)
+}
+
 pub const MAX_CLOCK: f64 = 9_007_199_254_740_991.;
 #[derive(Clone, Copy)]
 struct Derived {
@@ -143,7 +148,7 @@ struct State {
     #[cfg(not(exact_core_no_std))]
     pending_direct_slots: Vec<(SlotsId, Value)>,
     #[cfg(not(exact_core_no_std))]
-    geometry_frames: hooks::ActionFrames,
+    geometry_frames: hooks::Geometry,
     #[cfg(not(exact_core_no_std))]
     running_action: core::cell::Cell<Option<u32>>,
     #[cfg(not(exact_core_no_std))]
@@ -196,6 +201,8 @@ pub struct Session<const DATA: bool = true, const SELECT: u32 = { u32::MAX }> {
 pub type ActionError = exact_core::vm::action::ActionFault<ActionsId, EventError, Trap>;
 
 mod actions;
+#[cfg(exact_host_appkit)]
+pub use actions::HistoryStep;
 mod columns;
 mod data;
 pub(crate) mod geometry;
@@ -208,7 +215,8 @@ pub(crate) mod scheduled;
 mod settlement;
 mod splits;
 pub use geometry::{
-    geometry_chrome, geometry_keyboard, geometry_keyboard_guide, geometry_view, NativeBand,
+    geometry_bar, geometry_chrome, geometry_keyboard, geometry_keyboard_guide,
+    geometry_keyboard_tracking, geometry_view, NativeBand,
 };
 pub use splits::OwnerBlock;
 mod timers;
@@ -247,6 +255,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         crate::paint::Reader {
             windows: self.window_reader(),
             core: &self.core,
+            plan: &self.plan,
             paint: self.styles.as_ref().and_then(|s| s.paint()),
         }
     }
@@ -312,6 +321,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         }
         Some(&state.graph.slots[state.derives.get(id.0 as usize)?.as_ref()?.slot.0 as usize].value)
+    }
+    /// Read a repeated declaration and the test name from the same keyed row.
+    pub fn display_site(&self, id: SlotId) -> (Option<u32>, Option<&str>) {
+        let row = self.core.repeated_row(id);
+        let role = self.mounted.names.role(id).or_else(|| row?.text_role());
+        let name = role.and_then(|(_, name)| name);
+        (row.and_then(|r| r.declaration()), name)
     }
     pub fn role(&self, id: SlotId) -> Option<(bool, Option<&str>)> {
         let role = self
@@ -573,91 +589,23 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     ) -> Result<Vec<SlotsId>, ActionError> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
-            // A component can bind more arguments on the way to its caller.
             // Only the resolved action determines whether it takes a trailing record.
-            let (bound, mouse) = if kind == EventKind::Press {
-                (None, payload)
+            let input = payload.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
+            let (action, mut args, context) = if kind == EventKind::Press {
+                s.press_invocation(target, payload)?
             } else {
-                (payload, None)
+                s.invocation(target, kind, payload)?
             };
-            let input = bound.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
-            let (action, mut args, context) = s.invocation(target, kind, bound)?;
-            if kind == EventKind::Press && args.len() < s.plan.action(action).params.len as usize {
-                args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0., 0.)));
-            } else if input && args.len() + 1 == s.plan.action(action).params.len as usize {
+            if input && args.len() + 1 == s.plan.action(action).params.len as usize {
                 if let Some(value) = args.last().filter(|v| v.is_str()) {
                     // A full value alone supplies neither a caret nor an insertion.
-                    args.push(crate::input_record(value, false, 0, "", None));
+                    args.push(crate::input_record(value, false, [0, 0], "none", "", None));
                 }
             }
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
     }
 
-    /// Sample live time for a multi-argument event delivery (`LLP 1215.003` D3).
-    pub fn dispatch_at_args(
-        &mut self,
-        target: SlotId,
-        kind: EventKind,
-        extra_args: &[Value],
-        now: Option<f64>,
-    ) -> Result<Vec<SlotsId>, ActionError> {
-        let missing = ActionError::Event(EventError::UnknownTarget(target));
-        self.sampled(now, missing, |s| {
-            let (action, mut args, context) = s.invocation(target, kind, None)?;
-            let remaining = (s.plan.action(action).params.len as usize).saturating_sub(args.len());
-            args.extend_from_slice(selection::event_args(kind, extra_args, remaining));
-            s.invoke(action, &args, context, |_, _| Ok(()))
-        })
-    }
-
-    /// Dispatches a control `input`/`change` event, appending the typed scalar payload after
-    /// bound arguments and appending an optional trailing `InputEvent` record strictly when the
-    /// handler action's declared parameter count expects it (`LLP 1258.001` D1).
-    pub fn dispatch_control_event(
-        &mut self,
-        target: SlotId,
-        kind: EventKind,
-        payload: Value,
-        input_record: Value,
-        now: Option<f64>,
-    ) -> Result<Vec<SlotsId>, ActionError> {
-        let missing = ActionError::Event(EventError::UnknownTarget(target));
-        self.sampled(now, missing, |s| {
-            let (action, mut args, context) = s.invocation(target, kind, None)?;
-            let declared = s.plan.action(action).params.len as usize;
-            if declared > args.len() {
-                args.push(payload);
-            }
-            if declared > args.len() {
-                args.push(input_record);
-            }
-            s.invoke(action, &args, context, |_, _| Ok(()))
-        })
-    }
-
-    /// Dispatches `reorderdrop`, appending `(item, before)` and optionally `ReorderEvent`
-    /// only when the handler action declares the trailing record parameter (`LLP 1215.004` D3).
-    pub fn dispatch_reorder_drop(
-        &mut self,
-        target: SlotId,
-        item: Value,
-        before: Value,
-        record: Value,
-        now: Option<f64>,
-    ) -> Result<Vec<SlotsId>, ActionError> {
-        let missing = ActionError::Event(EventError::UnknownTarget(target));
-        self.sampled(now, missing, |s| {
-            let (action, mut args, context) = s.invocation(target, EventKind::Reorderdrop, None)?;
-            args.push(item);
-            args.push(before);
-            let declared = s.plan.action(action).params.len as usize;
-            if declared > args.len() {
-                args.push(record);
-            }
-            s.invoke(action, &args, context, |_, _| Ok(()))
-        })
-    }
     /// Run one turn at the sampled live time; a refused turn keeps the earlier time.
     fn sampled<T>(
         &mut self,
@@ -1165,7 +1113,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         if let Some(parts) = &mut self.siblings {
             parts.invalidate();
         }
-        hooks::eval_geometry(&self.state.geometry_frames, op, args, pc)
+        self.state.geometry_frames.read(op, args, pc)
     }
     fn reads(&mut self) -> Option<&mut BTreeSet<usize>> {
         Some(&mut self.reads)

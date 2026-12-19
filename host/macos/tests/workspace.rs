@@ -119,55 +119,83 @@ fn only_workspace_apps_declare_the_document_class() {
 }
 
 #[cfg(target_os = "macos")]
-#[test]
-#[ignore = "executes the native Swift rules without a window server"]
-fn seeded_workspace_native_rules() {
+fn run_swift(dir: &std::path::Path, sources: &[&str]) {
     use std::process::Command;
-    let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("rules");
+    let bin = dir.join("check");
     let status = Command::new("xcrun")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args([
-            "swiftc",
-            "swift/WorkspaceRules.swift",
-            "tests/WorkspaceRulesTests.swift",
-            "-o",
-        ])
+        .args(["swiftc", "-o"])
         .arg(&bin)
+        .args(sources)
         .status()
         .unwrap();
     assert!(status.success());
-    assert!(Command::new(&bin).status().unwrap().success());
+    assert!(Command::new(bin).status().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "executes the native Swift rules without a window server"]
+fn seeded_workspace_native_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = "swift/WorkspaceRules.swift";
+    run_swift(dir.path(), &[rules, "tests/WorkspaceRulesTests.swift"]);
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "executes native AppKit layer, placement, key-listener and scroll-extent parity"]
 fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
-    use std::{fs, process::Command};
+    use exact_macos::build::{emit_links, select_for_plan};
+    // A plain scroll view has no placement table in its scene catalogue.
+    let plan =
+        contract::compile("component App:\n  view:\n    scroll height=180:\n      text \"Row\"\n")
+            .unwrap();
+    let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("plain"), true);
+    assert!(selected.scroll && !selected.native_hints);
+    let (_, plain) = emit_links(&selected);
+    let scroll_links = plain
+        .lines()
+        .filter(|line| line.contains("func appList") || line.contains("func setAppScrollActive("))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let host = include_str!("../swift/SessionView.swift");
+    let focus = &host[host.find("  func acceptsMacEditor(").unwrap()
+        ..host.find("  func deliverMacNodeFocus(").unwrap()];
     let text = include_str!("../swift/Text.swift");
     let zoom = include_str!("../swift/PageZoom.swift");
-    let ap_start = text.find("func macViewAppearance(").unwrap();
-    let appearance = &text[ap_start..];
+    let appearance = &text[text.find("func macViewAppearance(").unwrap()..];
     let links = include_str!("../src/links_optional.rs");
-    let key_start = links
-        .find("typealias MacKeyListeners = MacProjectionIndex<UInt32>")
-        .unwrap();
-    let key_end = links[key_start..].find("\n\"#").unwrap();
-    let key_sync = &links[key_start..key_start + key_end];
-    let wire = exact_scene::shadow::encode_base64_wire(&[exact_scene::shadow::ShadowLayer {
+    let alias = "typealias MacKeyListeners = MacProjectionIndex<UInt32>";
+    let keys = &links[links.find(alias).unwrap()..];
+    let (key_sync, _) = keys.split_once("\n\"#").unwrap();
+    use exact_scene::shadow::{encode_base64_wire, ShadowLayer};
+    let outer = ShadowLayer {
         inset: false,
-        offset_x: 0.,
-        offset_y: 6.,
-        blur: 20.,
-        spread: 0.,
-        light_rgba: 0x80,
-        dark_rgba: 0x80,
-    }])
+        offset_x: 1.,
+        offset_y: 2.,
+        blur: 8.,
+        spread: 1.5,
+        light_rgba: 0x28,
+        dark_rgba: 0x55,
+    };
+    let wire = encode_base64_wire(&[outer]).unwrap();
+    let inset = ShadowLayer {
+        inset: true,
+        ..outer
+    };
+    let layered = encode_base64_wire(&[
+        inset,
+        outer,
+        ShadowLayer {
+            offset_x: -3.,
+            ..inset
+        },
+    ])
     .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
-    fs::write(
+    std::fs::write(
         &source,
         [
             &zoom[zoom.find("@MainActor func macRasterScale(").unwrap()..],
@@ -175,6 +203,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/Borders.swift"),
             include_str!("../swift/Controls.swift"),
             include_str!("../swift/WorkspaceRules.swift"),
+            &scroll_links,
             include_str!("../swift/Scroll.swift"),
             include_str!("../swift/ScrollReports.swift"),
             include_str!("../swift/StripReader.swift"),
@@ -186,31 +215,27 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/Applier.swift"),
             appearance,
             key_sync,
+            "extension SessionView {",
+            focus,
+            "}",
             include_str!("../swift/Router.swift"),
             include_str!("../swift/Transform.swift"),
+            include_str!("../swift/BitmapCache.swift"),
             include_str!("../swift/BoxShadow.swift"),
             exact_scene::SHADOW_SWIFT,
-            &format!("let shadowWire = {wire:?}"),
+            &format!("let shadowWire = {wire:?}, layeredWire = {layered:?}"),
             &format!(
                 "let macDisplayNoneMask: UInt32 = {}",
                 exact_scene::state::DISPLAYNONE
             ),
             include_str!("HiddenViews.swift"),
+            include_str!("HotPathReuse.swift"),
             include_str!("HotPathParity.swift"),
         ]
         .join("\n"),
     )
     .unwrap();
-    let output = Command::new("xcrun")
-        .arg("swift")
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    run_swift(dir.path(), &[source.to_str().unwrap()]);
 }
 
 #[test]

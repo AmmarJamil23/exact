@@ -9,11 +9,22 @@ use crate::{
 };
 
 mod alignment;
+pub(crate) mod auto_placement;
 mod baselines;
+mod buttons;
+pub(crate) mod containment;
+pub(crate) mod first_line;
+mod flex_lines;
+pub(crate) mod flex_percentages;
+pub(crate) mod flex_relayout;
+mod margins;
+mod replaced;
 mod sizing;
 mod stretch;
+mod subgrid;
 mod tables;
 mod track_pairs;
+pub(crate) mod track_resizing;
 
 const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
 const READY: &str = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
@@ -472,11 +483,10 @@ fn grid_template_changes_recompute_names_and_clear_areas() {
     ] {
         refuse(&page.replace(from, to), "", "script");
     }
-    refuse(
-        &page.replace("</style>", "[data-offset-x]{height:5px}</style>"),
-        "",
-        "script",
-    );
+    for selector in ["[data-offset-x]", "body > div:last-child #probe"] {
+        let unstable = page.replace("</style>", &format!("{selector}{{height:5px}}</style>"));
+        refuse(&unstable, "", "script");
+    }
     refuse(
         &page.replace("display:grid", "display:grid;grid-template-areas:'x y'"),
         "",
@@ -562,6 +572,7 @@ fn grid_template_auto_repeat_rechecks_each_item_after_collapsing_tracks() {
     let run = fixture(page, script, crate::seeds::HARNESS);
     assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
     assert_eq!((run.reading.calls, run.reading.expectations), (2, 4));
+    admit(&format!(r#"<div id="log"></div>{page}"#), script);
     let stale = fixture(
         page,
         &script.replace("auto-fit", "auto-fill"),
@@ -686,7 +697,7 @@ fn seeded_calc_cancels_before_it_narrows() {
     );
     // Every additive calculation over these terms is exact in f64.
     let units = Units {
-        em: 16.,
+        em: Some(16.),
         rem: 16.,
         ahem: false,
     };

@@ -1660,6 +1660,23 @@ component A:
 1:1 [analyze-root-props] the root component (the first in the file) takes no props
 ```
 
+### `analyze-task-delay-clock`
+
+```contract
+component App:
+  state count = 0
+  action retry:
+    count = count + 1
+  task backoff key=count:
+    after(performanceNow(), retry)
+  view:
+    text count.toString()
+```
+
+```text
+6:11 [analyze-task-delay-clock] `task backoff`'s computed `after` delay reads `performanceNow()`. Use a duration from state such as `after(backoffMs, …)`. The timer measures from the commit that arms it.
+```
+
 ### `analyze-task-gate-clock`
 
 ```contract
@@ -1924,7 +1941,24 @@ component A:
 ```
 
 ```text
-6:5 [lower-timer-literal] `every` needs a literal number of milliseconds (`every(1000, …)`). For bounded retry backoff, use one gated task per step: `task retry1 when waiting and attempt == 1` with `after(250, again)`, then steps with `after(500, again)` and `after(1000, again)` (docs/contract-for-agents.md, "Retry backoff"). For a wait that follows a continuous value, gate an `every(frame, check)` task and compare `performanceNow()` with the wait; a tempo follows the transport ("Following the transport")
+6:11 [lower-timer-literal] `every` needs a literal interval such as `every(1000, …)`. For a delay that changes between attempts, use `after(delay, action)` on a task keyed by the attempt.
+```
+
+### `lower-timer-computed`
+
+```contract
+component App:
+  state delay = 250
+  action retry:
+    delay = delay * 2
+  task backoff mount:
+    after(delay, retry)
+  view:
+    text delay.toString()
+```
+
+```text
+6:11 [lower-timer-computed] Give `task backoff` a `when` or `key=` to read the delay when it arms. For a mount task, write a literal such as `after(1000, …)`.
 ```
 
 ### `lower-timer-interval`

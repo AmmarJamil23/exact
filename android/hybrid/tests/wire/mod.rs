@@ -66,6 +66,7 @@ pub struct Node {
     pub placeholder: String,
     pub picker: Option<(u8, i32, i32)>,
     pub field_insets: [f32; 4],
+    pub field_margins: [f32; 2],
     pub field_hints: Option<exact_android::fields::DecodedFieldHints>,
 }
 
@@ -275,22 +276,24 @@ impl Mirror {
                 node.placeholder = r.string();
                 let has_hints = r.u8();
                 node.picker = None;
-                node.field_insets = [0.; 4];
                 node.field_hints = match has_hints {
-                    0 => None,
-                    1 | 3 => {
-                        let packed = r.u32();
-                        let color = r.u32();
-                        if has_hints == 3 {
-                            node.field_insets = std::array::from_fn(|_| r.f32());
-                        }
-                        Some(exact_android::fields::unpack_traits(packed, color))
-                    }
+                    0 | 4 => None,
+                    1 | 3 | 5 | 6 => Some(exact_android::fields::unpack_traits(r.u32(), r.u32())),
                     2 => {
                         node.picker = Some((has_hints, r.u32() as i32, r.u32() as i32));
                         None
                     }
                     other => panic!("unexpected field_hints tag {other}"),
+                };
+                node.field_margins = if matches!(has_hints, 5 | 6) {
+                    [r.f32(), r.f32()]
+                } else {
+                    [0.; 2]
+                };
+                node.field_insets = if matches!(has_hints, 3 | 4 | 6) {
+                    std::array::from_fn(|_| r.f32())
+                } else {
+                    [0.; 4]
                 };
             }
         }

@@ -63,6 +63,7 @@ private final class MeasuredPane: UIViewController {
     view = UIView()
     view.clipsToBounds = true
     view.backgroundColor = .systemBackground
+    watchOwnerEdge(view) { [weak self] in self?.report() }
   }
 
   override func viewDidLayoutSubviews() {
@@ -111,6 +112,14 @@ private final class MeasuredPane: UIViewController {
       else { return }
       if exact_session_update_owner(session, id, nil) > 0 { host.take() }
     }
+  }
+}
+
+@MainActor
+func reportArrangedOwners(_ host: SessionView, in tabs: UITabBarController? = nil) {
+  guard #available(iOS 27.1, *), let state = Arrangements.installed(host) else { return }
+  for pane in state.roots.values where tabs == nil || pane.tabBarController === tabs {
+    pane.report()
   }
 }
 

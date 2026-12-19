@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod apple;
-pub use apple::{apple_access, AppleAccess};
+pub use apple::{apple_access, AppleAccess, AppleAccessError};
 mod linux;
 pub use linux::{linux_access, LinuxAccess};
 mod parse;
@@ -516,34 +516,40 @@ pub fn inputs(app: &Path, package_id: &str) -> Result<Vec<PathBuf>, String> {
 pub fn android_permissions(
     app: &Path,
     schema: &mut ModuleSchema,
-    permissions: &[String],
-) -> Result<(), String> {
-    if permissions.is_empty() {
-        return Ok(());
+    requests: &BTreeSet<(String, String)>,
+) -> Result<Vec<String>, String> {
+    if requests.is_empty() {
+        return Ok(Vec::new());
     }
     let file = child(app, "app.json")?;
     let manifest: Value = serde_json::from_slice(&fs::read(file).map_err(|e| e.to_string())?)
         .map_err(|e| format!("app.json: {e}"))?;
     let allowed = manifest["android"]["permissions"].as_array();
-    for name in permissions {
+    let mut missing = Vec::new();
+    let mut names = BTreeSet::new();
+    for (name, source) in requests {
         if name.is_empty() || !allowed.is_some_and(|a| a.iter().any(|v| v.as_str() == Some(name))) {
-            return Err(format!(
-                "{} requires {name} in app.json android.permissions",
+            missing.push(format!(
+                "{} -> {source}: missing approval for {name}. Approve it in app.json android.permissions or use a library without it.",
                 schema.package_id
             ));
         }
+        names.insert(name.clone());
+    }
+    if !missing.is_empty() {
+        return Err(missing.join("\n"));
     }
     let slice = schema
         .slices
         .first_mut()
         .ok_or("missing app capability slice")?;
-    for name in permissions {
+    for name in &names {
         let contribution = BundleContribution::AndroidPermission { name: name.clone() };
         if !slice.contributions.contains(&contribution) {
             slice.contributions.push(contribution);
         }
     }
-    Ok(())
+    Ok(names.into_iter().collect())
 }
 
 pub fn load(app: &Path, package_id: &str, target: Target) -> Result<ModuleSchema, String> {

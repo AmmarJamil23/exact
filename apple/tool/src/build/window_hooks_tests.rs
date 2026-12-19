@@ -199,6 +199,7 @@ static inline void exact_app_destroy(void *app) {}
     )
     .unwrap();
     let fixture = include_str!("../../tests/haptics/Routed.swift");
+    let checks = include_str!("../../../delivery/swift/Checks.swift");
     for ibex_carrier in [false, true] {
         let mut links = String::new();
         SwiftHooks {
@@ -218,7 +219,7 @@ static inline void exact_app_destroy(void *app) {}
             .find(|line| line.contains("func prepareIbexCarrier("))
             .unwrap();
         let screen = format!("extension ScreenController {{\n{prepare}\n}}");
-        std::fs::write(&source, format!("{fixture}\n{hooks}\n{screen}")).unwrap();
+        std::fs::write(&source, format!("{fixture}\n{checks}\n{hooks}\n{screen}")).unwrap();
         let mut build = Command::new("xcrun");
         build.args(["swiftc", "-parse-as-library", "-warnings-as-errors"]);
         build.arg("-import-objc-header").arg(&header);
@@ -281,7 +282,7 @@ component Huge
             && out.contains("CGFloat(2.4e2)")
             && out.contains("exact.route.3.pct.1")
             && out.contains("exact.route.3.fit.2")
-            && out.contains("$0.visit == visit")
+            && out.contains("fittedRouteDetent(self, visit, ")
             && out.contains(".large()")
             && out.contains("CGFloat(1e70)"),
         "{out}"
@@ -730,4 +731,32 @@ fn a_strip_shares_the_padding_reader_selection() {
             assert_eq!(out.contains(name), scroll && viewport && padding, "{name}");
         }
     }
+}
+
+#[test]
+fn document_region_padding_selects_scroll_clearance_without_owner_regions() {
+    use super::super::SwiftHooks;
+
+    let plan = contract::compile(
+        r#"component App
+  view
+    scroll width="100%" height="100%" padding-left="env(-exact-layout-margins-inset-left)" padding-right="env(-exact-layout-margins-inset-right)"
+      column height=900
+"#,
+    )
+    .unwrap();
+    assert!(crate::selection::fold_env(&plan));
+    let mut links = String::new();
+    SwiftHooks {
+        owner: owner_policy(&plan),
+        viewport: true,
+        window_host: true,
+        scroll: true,
+        ..Default::default()
+    }
+    .emit(&mut links);
+    assert!(links.contains("func usesScrollPadding("));
+    assert!(links.contains("exact_session_scroll_clearance("));
+    assert!(!links.contains("func usesOwnerRegions("));
+    assert!(!links.contains("exact_session_next_view_geometry("));
 }

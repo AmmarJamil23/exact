@@ -147,6 +147,53 @@ component App:
     assert_eq!(sites("host.macos.video-controls"), 2);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn image_events_links_typecheck_with_host_sources() {
+    let config = super::MacosAppConfig::defaults_for("Images");
+    let plan = contract::compile(
+        r#"component App:
+  state status = ""
+  action loaded:
+    status = "loaded"
+  action failed(message: string):
+    status = message
+  view:
+    column:
+      image "assets/sample.png" load=loaded error=failed
+      text status
+"#,
+    )
+    .unwrap();
+    let selected = super::select_for_plan(&plan, &config, true);
+    assert!(selected.image_events.load && selected.image_events.error);
+    let tmp = tempfile::tempdir().unwrap();
+    let work = compiler_work_dir(tmp.path()).unwrap();
+    super::write_host_headers(&work, &selected, super::emit_links(&selected), false).unwrap();
+    let mut compile = std::process::Command::new("xcrun");
+    compile
+        .args([
+            "--sdk",
+            "macosx",
+            "swiftc",
+            "-typecheck",
+            "-whole-module-optimization",
+            "-target",
+        ])
+        .arg(super::swift_target_triple(&config.minimum_os))
+        .args(super::swift_imports(&work))
+        .args(super::host_sources(&selected, &work, false));
+    if selected.captured.is_some_and(|c| c.shown) {
+        compile.args(["-D", "CAPTURED_SHOWN"]);
+    }
+    let output = compile.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn seeded_mac_swift_job_requires_all_cache_options() {
     let work = std::path::Path::new("/work/one");
@@ -533,6 +580,11 @@ fn page_zoom_template_provides_the_command_and_popover_transform() {
 #[test]
 fn missing_native_features_prevent_reuse() {
     let host = dynamic_dev_selection("14.0");
+    assert!(host.video);
+    assert!(host.dialog_commands);
+    assert!(host.field_selection);
+    assert!(!host.archive_plan.delivery_check);
+    assert!(host.archive_plan.appkit_host);
     assert!(host.capabilities().contains("core.bound_path"));
     assert!(host.capabilities().contains("vector_metrics"));
     let mut app = host.clone();
@@ -601,4 +653,36 @@ fn a_provider_free_app_can_share_compilers_without_a_reusable_host() {
     let packages = super::local::Packages::default();
     assert!(packages.shares_compiler_work());
     assert!(!packages.can_reuse_host());
+}
+
+#[test]
+fn route_heights_select_the_first_detent_and_a_dedicated_host() {
+    let source = include_str!("../tests/mail/route-heights.contract");
+    let plain = source
+        .replace(" detents=\"fit-content large\"", "")
+        .replace(" detents=\"50%,large\"", "");
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let config = super::MacosAppConfig::defaults_for("Sheet");
+    for (text, sized) in [(source, true), (plain.as_str(), false)] {
+        fs::write(dir.join("app.contract"), text).unwrap();
+        let app = super::compile_presented_app(dir, None).unwrap();
+        for release in [true, false] {
+            let selected = super::select_for_plan(&app.plan, &config, release);
+            assert!(selected.route_sheets && !selected.dialogs);
+            let (_, swift) = super::emit_links(&selected);
+            assert_eq!(
+                swift.contains(include_str!("../swift/RouteHeight.swift")),
+                sized
+            );
+            assert_eq!(swift.contains("enum MacSheetHeight"), sized);
+            if sized {
+                assert!(swift.contains("case 2: return MacSheetHeight(\"fit-content\","));
+                assert!(swift.contains("case 3: return MacSheetHeight(\"50%\","));
+            }
+        }
+        let (_, report) = super::compatibility::requirements(&app, &config, dir, false);
+        let missing = report["missing"].as_array().unwrap();
+        assert_eq!(missing.iter().any(|key| key == "route_heights"), sized);
+    }
 }

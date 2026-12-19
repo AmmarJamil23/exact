@@ -28,6 +28,7 @@ macro_rules! admission {
         lists { $(($list:literal, $list_rule:expr),)* }
         mutation_work { $($mutation:literal,)* }
         native { $($native:literal,)* }
+        appkit_selection { $($selection:literal,)* }
         field_events { $($field:literal,)* }
     ) => {
         fn admission(image_nodes: bool, native: bool, field_events: bool, metadata: bool) -> String {
@@ -119,8 +120,10 @@ macro_rules! admission {
             $($(writeln!(out, "{} => {},", PropId::$reader as u16, $bit).unwrap();)*)*
             $($(writeln!(out, "{} if metadata => {},", PropId::$scene_reader as u16, $scene_bit).unwrap();)*)*
             out.push_str("_ => 0, } }\n");
+            writeln!(out, "pub const DELIVERY_CHECK: &str = {DELIVERY_CHECK:?};\npub const DELIVERY_CHECK_KEY: &str = \"command.{DELIVERY_CHECK}\";").unwrap();
             writeln!(out, "pub const PAGE_ZOOM_COMMAND: &str = {PAGE_ZOOM_COMMAND:?};").unwrap();
             writeln!(out, "pub(crate) const ROOT_FONT_COMMAND: &str = {ROOT_FONT_COMMAND:?};\npub(crate) const ROOT_FONT_KEY: &str = \"command.{ROOT_FONT_COMMAND}\";").unwrap();
+            writeln!(out, "pub(crate) const APPKIT_WHEEL_EVENTS: &[&str] = &{APPKIT_WHEEL_EVENTS:?};").unwrap();
             out.push_str("pub(crate) const LIST_SUPPORT: &[(&str, Lower)] = &[\n");
             $(writeln!(out, "({:?}, {}),", $list, stringify!($list_rule)).unwrap();)*
             out.push_str("];\n");
@@ -132,6 +135,7 @@ macro_rules! admission {
                 writeln!(out, "({id}, {kind}),").unwrap();
             }
             out.push_str("];\n");
+            writeln!(out, "pub(crate) const APPKIT_SELECTION: &[&str] = &{:?};", &[$($selection),*]).unwrap();
             unread(&mut out, &[$(StyleId::$unread),*], &[$(StyleId::$none),*]);
             let uikit_none: &[(u8, u16)] = &[
                 $($( (NodeType::$uikit_node as u8, StyleId::$none as u16), )?)*
@@ -160,12 +164,13 @@ fn binding_index(out: &mut String, keys: &[String], kind: &str, rows: &[(u16, &s
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rerun-if-changed=tables/admission.in");
     println!("cargo:rerun-if-changed=src/paint_field.rs");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let schema = "../../plan/tables/format.json";
     println!("cargo:rerun-if-changed={schema}");
-    let format: Value = serde_json::from_slice(&fs::read(schema).unwrap()).unwrap();
+    let mut format: Value = serde_json::from_slice(&fs::read(schema).unwrap()).unwrap();
     assert_eq!(format["formatVersion"], 7);
     let mut out = format!("pub const KERNEL_DIGEST: u64 = {SCHEMA_DIGEST};\n");
     // Only names are needed at admission. The links already carry each column's values.
@@ -182,6 +187,8 @@ fn main() {
     let level = rows(&heading["fields"]).find(|f| f[0] == "level").unwrap();
     let bounds = &level[2];
     writeln!(out, "pub const HEADING_LEVEL: [u32; 2] = {bounds};").unwrap();
+    println!("cargo:rustc-check-cfg=cfg(exact_delivery_check)");
+    println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");
@@ -264,7 +271,10 @@ fn main() {
         "STYLES",
         StyleId::ALL.map(|v| (v as u16, v.name())),
     );
-    let tables = rows(&format["tables"]);
+    let tables = format["tables"].as_array_mut().unwrap();
+    if env::var_os("CARGO_CFG_EXACT_LITERAL_TIMERS").is_some() {
+        tables.retain(|t| t["timer_extension"] != true);
+    }
     writeln!(
         out,
         "pub fn section_counts(p: &Plan) -> [(&'static str, usize); {}] {{ [",
@@ -272,7 +282,7 @@ fn main() {
     )
     .unwrap();
     let mut page_tables = Vec::new();
-    for row in tables {
+    for row in tables.iter() {
         let name = row["name"].as_str().unwrap();
         let key = format!("table.{name}");
         writeln!(out, "({key:?}, p.{name}.len()),").unwrap();

@@ -3,6 +3,16 @@ use windows::Win32::UI::Accessibility::*;
 
 const CLIENT: &str = "EXACT_TEST_REVIEW_BUTTON";
 
+#[cfg(all(feature = "gpu-fields", feature = "markdown"))]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with hardware Direct2D"]
+fn seeded_markdown_restores_the_field_device() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("textarea value", r#"textarea markup="markdown" value"#)
+        .replace("A walk by the river?", "*Rain* after ~~lunch~~ **today**");
+    reflow::run(&source, Trial::Recovery)
+}
+
 #[test]
 #[ignore = "run alone on Windows with the form window hidden"]
 fn seeded_hidden_submit_honors_key_order_and_undo() {
@@ -210,6 +220,84 @@ unsafe fn inspect(button: HWND, pid: u32) -> Result<()> {
     Ok(())
 }
 
+pub(super) unsafe fn text_provider(note: &Control) -> Result<ITextProvider2> {
+    note.automation()
+        .GetPatternProvider(UIA_TextPattern2Id)?
+        .cast()
+}
+
+#[cfg(feature = "markdown")]
+pub(super) unsafe fn check_styles(
+    text: &ITextProvider2,
+    words: &[ITextRangeProvider; 3],
+    expected: &str,
+) -> Result<()> {
+    use windows::Win32::System::Variant::VARIANT;
+    let full = text.DocumentRange()?;
+    assert_eq!(full.GetText(-1)?.to_string(), expected);
+    let prose = expected.starts_with("``\n");
+    let cases = [
+        (
+            UIA_IsItalicAttributeId,
+            "future",
+            VARIANT::from(false),
+            VARIANT::from(true),
+        ),
+        (
+            UIA_StrikethroughStyleAttributeId,
+            "past",
+            0.into(),
+            1.into(),
+        ),
+        (UIA_FontWeightAttributeId, "now", 400.into(), 700.into()),
+    ];
+    for (word, (id, label, plain, styled)) in words.iter().zip(cases) {
+        let read = |r: &ITextRangeProvider| r.GetAttributeValue(id);
+        assert_eq!(word.GetText(-1)?.to_string(), label);
+        if !prose {
+            assert_eq!(read(word)?, plain);
+            assert_eq!(read(&full)?, plain);
+            assert!(full.FindAttribute(id, &styled, false).is_err());
+            continue;
+        }
+        assert_eq!(read(word)?, styled);
+        let mixed = IUnknown::try_from(&read(&full)?)?;
+        assert_eq!(mixed, UiaGetReservedMixedAttributeValue()?);
+        let middle = &label[1..label.len() - 1];
+        let part = word.FindText(&middle.into(), false, false)?;
+        let (left, right) = expected.split_once(label).unwrap();
+        for backward in [false, true] {
+            let found = full.FindAttribute(id, &styled, backward)?;
+            assert!(found.Compare(word)?.as_bool());
+            let clipped = part.FindAttribute(id, &styled, backward)?;
+            assert!(clipped.Compare(&part)?.as_bool());
+            assert!(part.FindAttribute(id, &plain, backward).is_err());
+            let edge = full.FindAttribute(id, &plain, backward)?;
+            assert_eq!(
+                edge.GetText(-1)?.to_string(),
+                if backward { right } else { left }
+            );
+        }
+        for (to, from, value) in [
+            (
+                TextPatternRangeEndpoint_End,
+                TextPatternRangeEndpoint_Start,
+                styled,
+            ),
+            (
+                TextPatternRangeEndpoint_Start,
+                TextPatternRangeEndpoint_End,
+                plain,
+            ),
+        ] {
+            let caret = word.Clone()?;
+            caret.MoveEndpointByRange(to, word, from)?;
+            assert_eq!(read(&caret)?, value);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "run alone on Windows with the form window hidden"]
 fn seeded_search_finds_the_first_and_last_windows_text_ranges() -> Result<()> {
@@ -221,10 +309,7 @@ pub(super) unsafe fn check_search(window: &Window) -> Result<()> {
     window.activate(1);
     let note = &window.children().fields[1];
     let store = note.store();
-    let text: ITextProvider2 = note
-        .automation()
-        .GetPatternProvider(UIA_TextPattern2Id)?
-        .cast()?;
+    let text = text_provider(note)?;
     // The first block ends inside the first fox going forward and
     // starts inside the last fox going backward.
     let left = "a".repeat(4099);

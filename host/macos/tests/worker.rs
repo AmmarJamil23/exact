@@ -152,7 +152,7 @@ fn editor_keys_link_only_for_fields_with_key_handlers() {
             assert!(!selected.key_capture && !swift.contains("SceneFlag.keyCapture"));
             assert_eq!(selected.editor_keys, expected, "{tag} {handler}");
             assert_eq!(
-                swift.contains("host.editorKeys.delivered = event"),
+                swift.contains("host.editorData.delivered = event"),
                 expected
             );
         }
@@ -958,13 +958,21 @@ fn routed_lists_post_navigation_and_read_only_the_shown_viewport() {
         assert!(swift.contains("final class AppRoutePane"));
         assert!(swift.contains("pane(node, source.generation) === current"));
         assert!(swift.contains("final class MacRouteSheet: NSWindow"));
-        let pushes = contract::compile(
-            &include_str!("mail/navigation.contract")
-                .replace(" modal:", ":")
-                .replace(" modal\n", "\n"),
-        )
-        .unwrap();
-        let (header, swift) = emit_links(&select_for_plan(&pushes, &config, true));
+        let pushes = |source: &str| {
+            let plan = contract::compile(&source.replace(" modal:", ":").replace(" modal\n", "\n"))
+                .unwrap();
+            let selected = select_for_plan(&plan, &config, true);
+            assert_eq!(selected.worker_engine, worker);
+            emit_links(&selected)
+        };
+        // The preview and send buttons still present ordinary dialog sheets.
+        let (header, swift) = pushes(include_str!("mail/navigation.contract"));
+        assert_eq!(header.contains("exact_worker_update_owner"), worker);
+        assert!(swift.contains("final class AppRoutePane"));
+        assert!(!swift.contains("reportSheet"));
+        assert!(!swift.contains("MacRouteSheet"));
+
+        let (header, swift) = pushes(include_str!("mail/sheet-chain.contract"));
         assert!(!header.contains("exact_worker_update_owner"));
         assert!(!swift.contains("exact_worker_update_owner"));
         assert!(!swift.contains("reportSheet"));

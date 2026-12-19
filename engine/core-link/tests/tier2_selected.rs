@@ -1043,6 +1043,9 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
     let full = |v: &Value| (exact_core_link::DYNAMIC.styles.unwrap().parse)(&plan, &line, v);
     for (value, expected) in [
         (Value::str("0px"), Set(Length(0))),
+        (Value::str("1.1px"), Set(Length(70))),
+        (Value::str("1.1015625px"), Set(Length(71))),
+        (Value::str("3.0192px"), Set(Length(193))),
         (Value::str(" 40.5PX "), Set(Length(2592))),
         (Value::str("1.25e1px"), Set(Length(800))),
         (Value::str("40.0000001px"), Set(Length(2560))),
@@ -1064,11 +1067,9 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
         assert_eq!(open(&value), Some(expected), "{value:?}");
         assert_eq!(open(&value), full(&value), "{value:?}");
     }
-    for word in ["1.1px", "33554432px"] {
-        let value = Value::str(word);
-        assert_eq!(open(&value), None);
-        assert_eq!(full(&value), None);
-    }
+    let overflow = Value::str("33554432px");
+    assert_eq!(open(&overflow), None);
+    assert_eq!(full(&overflow), None);
     for word in [
         "-1px", "40.px", "NaNpx", "1e999px", "40pxpx", "4é", "40%", "1.5",
     ] {
@@ -1226,4 +1227,55 @@ fn video_controls_predicate_and_cli_query_gate_opt_in_linking() {
         assert_eq!(String::from_utf8(out.stdout).unwrap(), expected, "{src}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn logical_bar_lengths_emit_distinct_controller_operands() {
+    let source = r#"
+component App
+  state gap = 3
+  view
+    column width="var(--exact-bar-inset-start)" height=`max(${gap}px, var(--exact-bar-inset-end, 5px))`
+"#;
+    let plan = contract::compile(source).unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    for op in ["Op::Bar(false)", "Op::Bar(true)"] {
+        assert!(emitted.contains(op), "{op}");
+    }
+    for edge in ["left", "right", "top", "middle"] {
+        assert!(
+            contract::compile(&source.replace("inset-start", &format!("inset-{edge}"))).is_err()
+        );
+    }
+}
+
+#[test]
+fn inline_safe_area_and_region_lengths_wait_for_the_computed_direction() {
+    let source = r#"
+component App
+  state gap = 4
+  view
+    column width="var(--exact-safe-area-inset-start)" height=`max(${gap}px, var(--exact-readable-content-corners-inset-end, 5px))`
+      column padding-top="var(--exact-window-content-safe-area-inset-end, 1px)" padding-bottom="var(--exact-screen-safe-area-inset-start, 3px)"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    for op in [
+        "Op::LocalInset(4)",
+        "Op::LocalRegion(4, 5)",
+        "Op::WindowInset(false, 5, Some(1.0))",
+        "Op::WindowInset(true, 4, Some(3.0))",
+    ] {
+        assert!(emitted.contains(op), "{op}");
+    }
+    for bad in [
+        "var(--exact-safe-area-inset-middle)",
+        "env(safe-area-inset-start)",
+        "var(--exact-layout-margins-inset-end, red)",
+    ] {
+        assert!(
+            contract::compile(&source.replace("var(--exact-safe-area-inset-start)", bad)).is_err(),
+            "{bad}"
+        );
+    }
 }

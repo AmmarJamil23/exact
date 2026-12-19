@@ -205,12 +205,8 @@ impl Store {
             .as_ref()
             .and_then(|h| h.groups.back().map(|g| g.after.revision));
         let result = grant();
-        if let Some(group) = self
-            .history
-            .borrow_mut()
-            .as_mut()
-            .and_then(|h| h.groups.back_mut())
-        {
+        let mut slot = self.history.borrow_mut();
+        if let Some(group) = slot.as_mut().and_then(|h| h.groups.back_mut()) {
             let after = &mut group.after;
             let doc = self.document.borrow();
             if Some(after.revision) != previous
@@ -226,9 +222,7 @@ impl Store {
     }
 
     pub fn enable_history(&self) {
-        self.history
-            .borrow_mut()
-            .get_or_insert_with(History::default);
+        self.history.borrow_mut().get_or_insert_default();
     }
 
     pub fn stop_group(&self) {
@@ -252,10 +246,7 @@ impl Store {
     }
 
     fn replay(&self, redo: bool) -> Result<bool> {
-        self.finish_appends()?;
-        if self.lock.get() != 0 {
-            return Err(TS_E_SYNCHRONOUS.into());
-        }
+        self.begin_host_action()?;
         if self.is_composing() {
             return Ok(false);
         }
@@ -265,11 +256,7 @@ impl Store {
                 return Ok(false);
             };
             history.joining = None;
-            let index = if redo {
-                history.cursor
-            } else if history.cursor > 0 {
-                history.cursor - 1
-            } else {
+            let Some(index) = history.cursor.checked_sub(usize::from(!redo)) else {
                 return Ok(false);
             };
             let Some(group) = history.groups.get(index) else {
@@ -285,18 +272,13 @@ impl Store {
             }
             let text = span.to_string();
             let revision = doc.revision();
-            let edit = doc.replace(at.clone(), &text).map_err(position)?;
+            let edit = doc.replace(at, &text).map_err(position)?;
             history.keep = revision;
             doc.select(target.selection.clone()).map_err(position)?;
-            self.style.set(target.style);
+            self.place_caret(target.style);
             self.trailing.set(target.trailing);
-            self.column.take();
-            self.reveal.set(super::Reveal::Caret);
             history.cursor = index + usize::from(redo);
-            edit.map(|edit| {
-                self.record_edit(edit);
-                super::text_change(&at, target.units() - change.suffix)
-            })
+            edit.map(|edit| self.record_edit(edit, target.units() - change.suffix))
         };
         self.notify(change, true)?;
         Ok(true)

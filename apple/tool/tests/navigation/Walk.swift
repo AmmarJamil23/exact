@@ -306,6 +306,12 @@ extension FrameObserver {
       }),
         let parent = nav.view.superview, let top = nav.topViewController?.view
       {
+        if #available(iOS 27.0, *), let item = nav.topViewController?.navigationItem {
+          let bar = item.navigationBarMinimization
+          reading["barPolicy"] = [
+            bar.minimizationBehavior.rawValue, bar.safeAreaAdjustment.rawValue,
+          ]
+        }
         if let port = nav.topViewController?.contentScrollView(for: .top) {
           let adjusted = port.adjustedContentInset
           let track = port.verticalScrollIndicatorInsets

@@ -79,7 +79,7 @@ fn snapshots_refuse_wrong_order_session_and_generation() {
         Snapshot { header, ..Snapshot::default() }.apply(r).is_ok()
     };
     let change = Revision { header, ..Revision::default() };
-    for schema in [220, 222, 223, 224, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238] {
+    for schema in [220, 222, 223, 224].into_iter().chain(227..=240).chain(243..=274) {
         let old = Revision { header: Header { schema, ..header }, ..Revision::default() };
         assert!(!follows(&old, (4, 2, 7)), "accepted obsolete native schema {schema}");
     }
@@ -752,7 +752,8 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     assert_eq!(pos("ScrollPosition"), 68);
     assert_eq!(pos("MarkdownRuns"), 69);
     assert_eq!(pos("AudioPlayback"), 70);
-    assert_eq!(pos("ColourRoles"), 71);
+    assert_eq!(pos("Hatch"), 71);
+    assert_eq!(pos("ColourRoles"), 72);
     assert_eq!(tables[pos("KeyframeAnim")]["text_codec"].as_str(), Some("exka"));
 
     // The runtime catalogue includes the selected tables. The vectors header always

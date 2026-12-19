@@ -54,7 +54,7 @@ final class SessionView: SessionViewBase {
   let sessionId: UInt64
   let isPrimaryWindow, rootedWindow: Bool
   var keyListeners = MacKeyListeners()
-  var editorKeys = MacEditorKeys()
+  var editorData = MacEditorData()
   var editorIdle = AppEditorIdle()
   var isWindowKey = false {
     didSet {
@@ -144,6 +144,7 @@ final class SessionView: SessionViewBase {
     retireMacStatusItems(self)
     scrollReports.cancel()
     fieldStorage = nil
+    boxShadowHostStorage = nil
     retiredViews = MacRetiredViews()
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
@@ -190,8 +191,7 @@ final class SessionView: SessionViewBase {
 
   /// AppKit propagates the window's appearance on the next display pass.
   var isDarkAppearance: Bool {
-    let ap = window?.appearance ?? appearance ?? effectiveAppearance
-    return ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    macAppearanceIsDark(window?.appearance ?? appearance ?? effectiveAppearance)
   }
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -448,6 +448,7 @@ final class SessionView: SessionViewBase {
         if accepted {
           scrollGeometry.schedule(self)
           drainAppHostCommands(self, session, ack)
+          refreshAppSelection(self)
         }
       }
       drainClipboardWrites(self)
@@ -497,9 +498,11 @@ final class SessionView: SessionViewBase {
   func applyMacHostCommands(_ commands: [(UInt32, UInt32)]) {
     var reveal = MacReveal()
     var url = MacURLCommand()
-    var replacement = MacTextReplacement()
+    var field = MacFieldCommand()
+    var replacement = MacTextReplacement(self, commands.compactMap { $0.0 == 61 ? $0.1 : nil })
     for (kind, arg) in commands {
-      if replacement.consume(self, kind, arg) { continue }
+      let selection = field.consume(self, kind, arg, replacement)
+      if replacement.consume(self, kind, arg) || selection { continue }
       if !url.consume(self, kind, arg) {
         applyMacHostCommand(kind, arg, &reveal)
       }
@@ -521,6 +524,7 @@ final class SessionView: SessionViewBase {
     case 16...52, 54...56, Float.leastNormalMagnitude.bitPattern...: reveal.apply(self, arg, kind)
     case 2: focusMacNodeById(arg, notifyEngine: true)
     case 60: selectMacFieldText(self, arg)
+    case 66: clearMacDocumentSelection(self)
     case 3:
       let prevId = activeFocusedMacNodeId()
       let owner = macInputWindow(self)
@@ -531,8 +535,7 @@ final class SessionView: SessionViewBase {
   }
 
   func activeFocusedMacNodeId() -> UInt32? {
-    guard let responder = macInputWindow(self)?.firstResponder as? NSView else { return nil }
-    var cur: NSView? = responder
+    var cur = macInputWindow(self)?.firstResponder as? NSView
     while let v = cur {
       if let fid = macFieldNodeId(v) { return fid }
       if let cid = macFormControlNodeId(v) { return cid }
@@ -549,28 +552,26 @@ final class SessionView: SessionViewBase {
     return node.kind == SceneKind.field.rawValue && appSearchField(self, node.node) != nil
   }
 
-  /// Focuses `nodeId` in AppKit (and optionally dispatches `NativeEvent.focus (4)` to the engine).
   @discardableResult func focusMacNodeById(_ nodeId: UInt32, notifyEngine: Bool) -> Bool {
     if let focused = focusAppSearchField(self, nodeId, notifyEngine) { return focused }
     guard let snapshot, let node = snapshot.node(nodeId),
       acceptsMacEditor(node, snapshot), let v = views[nodeId]
     else { return false }
     let responderView = macTabKeyView(v.superview) ?? macFocusTargetView(v)
-    guard !responderView.isHiddenOrHasHiddenAncestor,
+    guard responderView.acceptsFirstResponder, !responderView.isHiddenOrHasHiddenAncestor,
       let owner = responderView.window, owner === macInputWindow(self)
+    else { return false }
+    if node.kind == SceneKind.field.rawValue, activeFocusedMacNodeId() == nodeId { return true }
+    // AppKit can return true and focus the window after a refusal. A field can use its editor.
+    guard owner.makeFirstResponder(responderView), let focused = owner.firstResponder as? NSView,
+      focused.isDescendant(of: responderView)
     else { return false }
     if owner !== window && owner.initialFirstResponder == nil {
       owner.initialFirstResponder = responderView
     }
-    if node.kind == SceneKind.field.rawValue, activeFocusedMacNodeId() == nodeId { return true }
-    let ok = owner.makeFirstResponder(responderView)
-    if ok, node.kind == SceneKind.field.rawValue {
-      revealMacKeyView(self, expecting: v)
-    }
-    if notifyEngine && (ok || ProcessInfo.processInfo.arguments.contains("--exact-background")) {
-      deliverMacNodeFocus(nodeId, focused: true)
-    }
-    return ok
+    if node.kind == SceneKind.field.rawValue { revealMacKeyView(self, expecting: v) }
+    if notifyEngine { deliverMacNodeFocus(nodeId, focused: true) }
+    return true
   }
 
   func deliverMacNodeFocus(_ nodeId: UInt32, focused: Bool) {

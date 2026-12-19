@@ -1458,7 +1458,7 @@
       "uikit_refusal": {
         "key": "host.ios.unpresented-iframe",
         "description": "an `iframe`",
-        "guidance": "Replace the frame with Contract content for iOS."
+        "guidance": "Use Contract content or an app-owned widget. For hosted pages, see “Build a widget” in `modules/AUTHORING.md`."
       },
       "uikit_catalogue": "native"
     },
@@ -1691,6 +1691,12 @@
         [
           "presented_stack",
           "u32"
+        ],
+        [
+          "back_withheld",
+          "u32",
+          [0, 1],
+          "The navigation root withholds the Mac Back command."
         ]
       ],
       "key": [
@@ -2395,6 +2401,12 @@
           "LLP 1253.000 D5. Style the source of a Markdown text area."
         ],
         [
+          "selection_change",
+          "u32",
+          [0, 1],
+          "Report the multiline editor's UTF-16 selection with its source text."
+        ],
+        [
           "content_sizing",
           "u32",
           [0, 1],
@@ -2408,6 +2420,15 @@
             7
           ],
           "LLP 1253.000 D3. Disable smart quotes (1), smart dashes (2) or text replacement (4)."
+        ],
+        [
+          "search",
+          "u32",
+          [
+            0,
+            1
+          ],
+          "An authored search input (`input type=\"search\"`), independent of keyboard or return-key overrides."
         ],
         [
           "secure",
@@ -2433,6 +2454,8 @@
           "dark",
           "u32"
         ],
+        ["scroll_margin_top", "f32"],
+        ["scroll_margin_bottom", "f32"],
         [
           "placeholder",
           "str"
@@ -2674,6 +2697,14 @@
         [
           "owner",
           "u32"
+        ],
+        [
+          "stop_always",
+          "u32",
+          [
+            0,
+            1
+          ]
         ],
         [
           "x_align",
@@ -3839,6 +3870,26 @@
           ]
         ],
         [
+          "wheel",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "history",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ],
+        [
+          "history_visit",
+          "u64"
+        ],
+        [
           "text",
           "str"
         ]
@@ -4678,6 +4729,34 @@
       }
     },
     {
+      "name": "Hatch",
+      "rows": "hatches",
+      "feature": "hatches",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "payload",
+          "str"
+        ]
+      ],
+      "rules": {
+        "payload": "hatch name NUL dataset_json (LLP 1075.003.000)"
+      },
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      }
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -5433,8 +5512,9 @@
     ]
   },
   "audio_version_bit": 65536,
-  "native_version": 245,
-  "admission_version": 246,
+  "hatches_version_bit": 131072,
+  "native_version": 279,
+  "admission_version": 280,
   "field_traits": {
     "content": [
       [
@@ -5897,6 +5977,22 @@
     [
       "toggle",
       41
+    ],
+    [
+      "selection-change",
+      44
+    ],
+    [
+      "range-replacement",
+      45
+    ],
+    [
+      "wheel",
+      46
+    ],
+    [
+      "history-swipe",
+      47
     ]
   ],
   "geometry_events": [
@@ -5939,6 +6035,7 @@
     "scrollbar_width": "indicators",
     "scroll_snap_type": "snap",
     "scroll_snap_align": "snap",
+    "scroll_snap_stop": "snap",
     "glass_tint": "material",
     "box_shadow": "shadows",
     "background_image": "gradients",
@@ -6074,8 +6171,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 247,
-  "admission_vector_version": 248,
+  "native_vector_version": 281,
+  "admission_vector_version": 282,
   "vector_kinds": [
     {
       "name": "Svg",

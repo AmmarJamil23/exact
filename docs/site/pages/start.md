@@ -88,7 +88,7 @@ cp apps/hello/app.json apps/hello/app.contract ../my-app
 cd ../my-app
 ```
 
-In `app.json`, replace `Hello` with your app's name and `com.exact.hello` with an identifier you own, such as `com.example.myapp`. `app.id` is the app's identity on every platform. The table lists the files you can add as your app grows.
+In `app.json`, replace `Hello` with your app's name and `com.exact.hello` with an identifier you own, such as `com.example.myapp`. The [app manifest](../../@main/contract/reference/APP-JSON.md#identity-and-install) lets you keep one `app.id` even if the stores use different identifiers. The table lists the files you can add as your app grows.
 
 | File | Contents |
 | --- | --- |

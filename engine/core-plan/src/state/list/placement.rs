@@ -21,6 +21,8 @@ pub(super) struct Placement {
     pub(super) revealed: bool,
     /// A reveal ran since the last host report.
     directed: bool,
+    /// An element reveal may leave a prepared window ahead of the clip.
+    resume_at_clip: bool,
     /// AppKit can reuse mounted rows when it measures the next nearest reveal.
     pub(super) nearest: bool,
     #[cfg(exact_host_appkit)]
@@ -47,6 +49,7 @@ impl Placement {
             published: None,
             revealed: false,
             directed: false,
+            resume_at_clip: false,
             nearest: false,
             #[cfg(exact_host_appkit)]
             top: None,
@@ -156,6 +159,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         (!settled).then(|| (end + index.leading()).max(0.))
     }
 
+    /// A visible target can leave the clip still. Mark its lists for the
+    /// next projection so it can withdraw any published requests.
+    pub fn reveal_list_ancestors(&mut self, mut target: SlotId) {
+        while let Some(id) = self.core.layout_output(target).and_then(|row| row.parent) {
+            if let Some(placement) = self.placement_mut(id) {
+                placement.resume_at_clip |= placement.planner.gesture_epoch().is_some();
+                placement.reveal(false);
+            }
+            target = id;
+        }
+    }
+
     /// Run the planner and record the request this projection carries.
     /// Return whether it changed since the previous projection.
     pub fn publish_list(&mut self, id: SlotId, pixel: f64, offer_end: bool) -> bool {
@@ -212,7 +227,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.virtualized_list_slots().into_iter().any(|id| {
             self.list(id).is_some_and(|list| {
                 let p = &list.placement;
-                p.planner.pending() != p.published || (offer_end && p.planner.measured_end_wanted())
+                p.planner.pending() != p.published
+                    || (p.revealed && self.core.scroll_port(id).is_some())
+                    || (offer_end && p.planner.measured_end_wanted())
             })
         })
     }
@@ -244,7 +261,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         placement.planner.set_pixel(pixel);
         // A gesture's epoch notice marks its reports as the reader's, though the
         // host suppressed the live ones.
-        let origin = if live || placement.planner.gesture() {
+        let origin = if live || placement.planner.gesture_epoch().is_some() {
             Origin::User
         } else if placement.echo == Some(offset) {
             placement.echo = None;
@@ -256,6 +273,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         placement.nearest &= origin == Origin::Directed;
         placement.directed = false;
+        placement.resume_at_clip = false;
         placement.planner.report(Report {
             epoch: 0,
             offset,
@@ -267,17 +285,25 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     /// Record a host's answer to a request, or with sequence 0 the input epoch
-    /// a gesture began or ended in. Returns whether the outstanding request changed.
-    pub fn acknowledge_list(&mut self, id: SlotId, ack: Ack) -> bool {
+    /// a gesture began or ended in. Return whether the request changed and
+    /// the window offset to prepare when the reveal left the clip still.
+    pub fn acknowledge_list(&mut self, id: SlotId, ack: Ack) -> (bool, Option<f64>) {
         let Some(placement) = self.placement_mut(id) else {
-            return false;
+            return (false, None);
         };
         let before = placement.planner.pending();
-        // Only an answer core records sets the offset its echo will carry.
-        if ack.sequence != 0 && placement.planner.accepts(&ack) {
+        if !placement.planner.accepts(&ack) {
+            return (false, None);
+        }
+        let resume = (ack.supersedes_end(before)
+            || (ack.sequence == 0
+                && placement.planner.gesture_epoch() == Some(ack.epoch)
+                && core::mem::take(&mut placement.resume_at_clip)))
+        .then(|| placement.planner.observed(ack.offset));
+        if ack.sequence != 0 {
             placement.echo = Some(ack.offset);
         }
         placement.planner.acknowledge(ack);
-        placement.planner.pending() != before
+        (placement.planner.pending() != before, resume)
     }
 }

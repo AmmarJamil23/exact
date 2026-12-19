@@ -69,6 +69,8 @@ seeded = "cargo test -p exact-static-web seeded_"
 interface = "web/src/lib.rs"
 ceiling = 46250
 grow = [
+  [44, "Bind inline clearance to the local safe edges at sheet and direction boundaries (LLP 1263.000 D2)."],
+  [2, "Preserve CSS fallbacks for the two logical bar widths (LLP 1263.000 D2)."],
   [19, "Bind local calls to the active resource and dispatch typed providers alongside browser module exports (LLP 1172.008.003 D2)."],
   [79, "Cancel idle streams and retire per-resource TypeScript calls while keeping local code out of legacy hosts (LLP 1172.008.003 D4)."],
   [28, "Keep eligible local providers on shared route documents and guard pinned imports (LLP 1172.008.003 D5–D6)."],
@@ -379,6 +381,7 @@ grow = [
   [10, "Observe the CSS bottom band for selected viewport reads without a window resize (LLP 1263.000 D2)."],
   [34, "Share one observer across selected document edges and preserve fractional CSS insets (LLP 1263.000 D2)."],
   [99, "Clip covered route panes and restore focus and pointer input on traversal (LLP 1172.007.000 D6)."],
+  [-169, "Share activation flags, input checks and route emitters. Retain 150 of the 319 lines saved (LLP 1177.010 W5)."],
 ]
 
 [[piece]]
@@ -644,6 +647,15 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [34, "Share the native cell inset between grouped list layout and separator painting in selected products (LLP 1263.004 D5)."],
+  [14, "Refresh presented sheets when the window root changes and reuse unchanged document readings (LLP 1263.000 D6)."],
+  [14, "Follow UIKit presentation through enclosing controllers for nested routes and dialogs (LLP 1263.000 D6)."],
+  [11, "Refresh a presented UIKit dialog’s native chain when its presenter reports layout (LLP 1263.000 D6)."],
+  [7, "Measure fitted navigation sheets on route and controller changes, including bottom-only insets (LLP 1245.000 S3)."],
+  [16, "Fit UIKit dialogs to additional controller insets without counting the system bottom band twice (LLP 1245.000 S3)."],
+  [137, "Share controller samples between routes and ordinary UIKit sheets and bind reports to a live dialog (LLP 1245.000 S3)."],
+  [59, "Apply shared navigation item settings to opted-in routes without mounting pane controllers (LLP 1245.000 S4)."],
+  [3, "Select adjacent navigation measurements for logical style readers (LLP 1263.000 D2)."],
   [9, "Refresh mounted pane measurements when the keyboard or viewport fit changes at fixed bounds (LLP 1245.000 S3)."],
   [15, "Keep the first card when a fitting gallery gains side bands and honor horizontal requests at a clamp (LLP 1245.000 S3)."],
   [6, "Honor a changed scrollTop when a UIKit inspector fits without moving its offset (LLP 1245.000 S3)."],
@@ -1374,6 +1386,9 @@ grow = [
   [16, "Keep the outgoing tab visible during a native crossfade of the shared navigation stack (LLP 1172.007 E7)."],
   [53, "Pin requested scroll identities and prior clip readings to the displayed AppKit worker frame (LLP 1263.000 D5)."],
   [64, "Observe native scroll guides, ignore motion for size reads and request layout for a tab bar covering its container (LLP 1263.000 D5)."],
+  [15, "Constrain a stale editor reveal to a fitting document during a fold (LLP 1263.002 D2)."],
+  [97, "Measure the visible navigation beside a UIKit controller for bar readers (LLP 1263.000 D5)."],
+  [95, "Track the keyboard guide’s physical edges and retain confirmed floating frames through a pinch (LLP 1263.000 D5)."],
   [92, "Report the keyboard guide in each UIKit allocation and follow undocked movement without resizing (LLP 1263.000 D5)."],
   [79, "Read the preferred vertical bar edge with its UIKit owner and omit the hierarchy walk for edge-only readers (LLP 1263.000 D5)."],
   [40, "Read sidebar availability on request and coalesce changes with the mounted UIKit page report (LLP 1263.000 D5)."],
@@ -1412,6 +1427,13 @@ grow = [
   [9, "Respect UIKit gestures along the editor’s scroll path before revealing a docked caret (LLP 1263.002 D2)."],
   [174, "Emit opt-in pre-scene AppDelegate BGTaskScheduler slot registration hooks and physical slot tables in exact-apple-tool while refusing prebuilt hosts (LLP 1266.003)."],
   [233, "Link ExactBackgroundAdapter and apple/background/BackgroundHost.swift, validate declared handlers and bundled app.ibc exports against compiled Contract app sources, and report refused BGTaskScheduler slot registration (LLP 1266.003)."],
+  [15, "Resolve iOS background task slot prefixes against Info.plist BGTaskSchedulerPermittedIdentifiers at launch (LLP 1266.003)."],
+  [537, "Wire local/* async modules into iOS background tasks via wake-scoped LocalBridge FFI, BackgroundModules.swift, and P9 background_calls selection (LLP 1266.003)."],
+  [880, "Add opt-in UIKit element hatches (HatchHost.swift, ExactHatchProvider.swift, Hatch table selection, retained editor/prompt restoration, and TestIdentifiers cursor lifetime fix; LLP 1075.003.000)."],
+  [19, "Read the local list margin with the UIKit cell inset (LLP 1263.004 D6)."],
+  [6, "Distinguish active bar motion from previous geometry during display changes (LLP 1245.000 S3)."],
+  [11, "Order a pending page measurement after its window resize while preserving the mount (LLP 1245.000 S3)."],
+  [19, "Restore a fixed navigation outlet after a display resize publishes no new placement (LLP 1245.000 S3)."],
 ]
 
 [[piece]]
@@ -1490,6 +1512,13 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [24, "Bind the host row inset to implicit cell and section padding while preserving fixed card margins (LLP 1263.004 D5)."],
+  [38, "Use the mounted dialog as its solver viewport while preserving explicit dimensions and intrinsic height (LLP 1245.000 S3)."],
+  [1, "Carry raw AppKit pane insets independently of the zoomed layout allocation (LLP 1263.000 D6)."],
+  [3, "Publish the selected route’s navigation settings through its existing native data row (LLP 1245.000 S4)."],
+  [20, "Resolve inline insets before physical clipping and scroll credit (LLP 1263.000 D2)."],
+  [24, "Resolve controller navigation widths in the reading direction before layout (LLP 1263.000 D2)."],
+  [278, "Accumulate AppKit wheel deltas per listener and commit a history swipe with its navigation after checking the visit and Back policy (LLP 1250.001 D2 and LLP 1252)."],
   [9, "Keep measured content in controller coordinates across static ancestors and recheck its origin on attachment and withdrawal (LLP 1245.000 S3)."],
   [76, "Read ordered text commands and drain them independently of collection dialogs (LLP 1231.000 D22)."],
   [19, "Check the shown mount and pointer eligibility before a collection hover action writes (LLP 1231.000 D10)."],
@@ -2189,6 +2218,8 @@ grow = [
   [15, "Share the validated pre-mount reading across admission, fixed answers and web publication (LLP 1263.000 D5)."],
   [30, "Project scroll readings with the frame and admit revision-bound updates through the existing worker queue (LLP 1263.000 D5)."],
   [74, "Share one mounted measurement of the native scroll adjustment and guide rectangles across readers (LLP 1263.000 D5)."],
+  [34, "Carry the adjacent physical bar in the existing allocation sample (LLP 1263.000 D5)."],
+  [25, "Validate and project independent near and away states with the measured keyboard (LLP 1263.000 D5)."],
   [84, "Separate keyboard docking, occupancy, guide and local floating overlap in geometry readers (LLP 1263.000 D5)."],
   [39, "Keep the measured controller edge separate from document preference and physical layout (LLP 1263.000 D5)."],
   [30, "Keep sidebar availability independent of the bar edge and omit unmeasured chrome fields (LLP 1263.000 D5)."],
@@ -2202,6 +2233,8 @@ grow = [
   [15, "Move changed scratch rows during the comparison and keep structural rows for installation (LLP 1250.003 D1)."],
   [85, "Preserve the cutoff and fire count across replies in an authored clock advance (LLP 1172.025.000 §1.1)."],
   [470, "Resolve committed orientation requests and share route visibility with wake (LLP 1172.008.001 D3)."],
+  [43, "Reconcile engine headroom shared with main for opt-in UIKit Hatch side-table projection in carried.rs and publication.rs (LLP 1075.003.000)."],
+  [68, "Share the remaining controller margins across each inset list’s cards and section labels (LLP 1263.004 D6)."],
 ]
 
 [[piece]]
@@ -3225,6 +3258,8 @@ seeded = "cargo test -p exact-core --test slot_identity seeded_refused_turn"
 interface = "engine/api"
 ceiling = 28000
 grow = [
+  [16, "Resolve reserved safe edges and keyboard overlap once for pane sizing and dialog placement (LLP 1245.000 S3)."],
+  [2, "Carry adjacent navigation with the owner allocation (LLP 1263.000 D2)."],
   [24, "Check current turn text before allocating an equal replacement."],
   [49, "Safe-area visibility subscriptions, per-axis grid limits and compact text measurement."],
   [45, "Read candidate document order and prepare instance retirements before commit."],
@@ -3282,6 +3317,7 @@ grow = [
   [5, "Inspect pending scene work without discarding unobserved geometry changes (LLP 1263.000 D6)."],
   [37, "Carry the view reader edge mask and generation through the layout driver (LLP 1263.000 D2)."],
   [12, "Track changes to the reporting axis in the existing layout flags (LLP 1172.002 E7)."],
+  [2, "Carry the host’s local list margin with the controller allocation (LLP 1263.004 D6)."],
 ]
 
 [[piece]]
@@ -4074,7 +4110,19 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [-32, "Let AppKit inherit safe areas from the zoomed session and remove the per-scroll projection and duplicate pane reading (LLP 1252 D3)."],
+  [1, "Exclude the UIKit grouped cell reading from the AppKit archive (LLP 1263.004 D5)."],
+  [6, "Share the AppKit presenter height observation between dialog and route sheets (LLP 1252 D3)."],
+  [11, "Track the native height of the immediate AppKit route presenter until a manual resize or dismissal (LLP 1252 D3)."],
+  [93, "Resolve declared heights against each AppKit route presenter and fit intrinsic pages until a native resize (LLP 1252 D3)."],
+  [33, "Fit AppKit dialog content above changing native insets even when the scene has no layout delta (LLP 1252 D3)."],
+  [76, "Share native pane measurements and worker retries with ordinary AppKit dialog sheets (LLP 1252 D3)."],
+  [1, "Keep the UIKit sheet entry points out of the AppKit link selection (LLP 1245.000 S3)."],
+  [37, "Share zoomed window and local clearance between AppKit columns and lists and follow the acknowledged split frame (LLP 1252 D3)."],
+  [-6, "Resolve zoomed AppKit clearance in each parent’s coordinates without searching for an ancestor with extra insets (LLP 1252 D3)."],
+  [23, "Convert primary scroll clearance to page coordinates before AppKit adjusts the clip (LLP 1252 D3)."],
   [63, "Restore a horizontal strip after AppKit clamps its reading position during a pane or safe area resize (LLP 1252 D3)."],
+  [121, "Route AppKit wheel input before native scrolling and track history swipes through release or cancellation (LLP 1252)."],
   [2, "Include the focused AppKit segmented control in window Tab traversal (LLP 1252 D3)."],
   [1, "Keep the focused AppKit view with a moving inspector while identifying shared field editors separately (LLP 1263.001 D1)."],
   [3, "Translate the AppKit document on both axes for uniform safe area changes (LLP 1253.000 D1)."],
@@ -4432,6 +4480,7 @@ grow = [
   [91, "Select a standalone AppKit wake reader and share one display assertion across visible windows (LLP 1172.008.001 D2)."],
   [5, "Preserve inspector reading distance across local changes to either vertical inset (LLP 1263.001 D1)."],
   [53, "Apply AppKit list placements from the scene and send gesture notices and answers before scroll reports (LLP 1172.002.001 D2, D3)."],
+  [348, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3.1)."],
 ]
 
 [[piece]]

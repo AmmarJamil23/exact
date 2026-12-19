@@ -51,11 +51,12 @@ The preview shows an error if it cannot open a plan.
 
 In a signed-in Windows session, [check the launcher](form/tests/desktop/runner.rs)
 alone on a private desktop. The test edits fields through UI Automation
-from another process and checks the heading after Back. It sends no
-system input.
+from another process and checks the heading after Back. With `markdown`
+it also finds italic, bold and struck-through text at each end of a
+long draft. It sends no system input.
 
 ```powershell
-cargo test -p exact-windows-form --features apps,exact-windows/directwrite --test mixed runner::seeded_launch -- --ignored
+cargo test -p exact-windows-form --features apps,markdown,exact-windows/directwrite --test mixed runner::seeded_launch -- --ignored
 ```
 
 ## Run the tally
@@ -284,9 +285,22 @@ while the first is still wrapping. The editor can [reuse the first
 layout](editor/src/tsf/prepare.rs) across several keystrokes. Narrow
 the window and check that both paragraphs wrap to the new width.
 
+Paste several paragraphs into Notes. End the last one with a long
+run of English and Hebrew words ending in `parcel`. While the text
+wraps, press Ctrl+Left and Enter. The last word should start a new
+paragraph. Press Ctrl+Z to rejoin it. Check the earlier paragraphs
+for changes.
+
 When a key needs the positions of wrapped lines, the field queues
 the key and following text while Windows measures the paragraph.
 The caret hides until the field paints. A drag can pause for layout.
+
+Paste a long paragraph of English words into Notes. Immediately
+press Home, then Ctrl+Shift+Left, and type X. Home goes to the start
+of the last wrapped line. The shortcut selects the preceding word.
+If the keys arrive while the paragraph is wrapping, the field should
+show the replacement without flashing the selection first. Press
+Ctrl+Z to restore the word and its selection.
 
 In a single-line input an arrow can move between simple letters in
 the same direction while layout runs. It can also cross numbers,
@@ -306,6 +320,18 @@ Typing X should give “Xcole”. Undo should restore the letter with
 its accent. Try the first letter of “סֵפֶר” or “كُتب” with Left
 and Shift+Right. Check that replacing or restoring the letter also
 replaces or restores its vowel mark.
+
+Paste a paragraph ending in “किताब” or “বিকেল”. Press Ctrl+Left,
+then Right. The vowel sign appears to the left of the consonant.
+Right moves over both. Press Shift+Left, type X and check for
+“Xताब” or “Xকেল”. Ctrl+Z should restore the word with “कि” or
+“বি” selected. With “বাংলা” at the end, press Shift+Left alone
+to select “লা”. Type X to get “বাংX”.
+
+Try a paragraph ending in “2048”. Press Ctrl+Left, Right and
+Shift+Left, then type X. Check for “X048”. Undo should restore
+“2048” with the 2 selected. Repeat with “٢٠٤٨” using the same
+arrows, even after Arabic text.
 
 Repeat with a separate first paragraph containing a direction
 override. The edit can still go through while the word wraps.
@@ -400,6 +426,17 @@ select in the other direction. **Ctrl+Backspace** and **Ctrl+Delete** remove
 text up to the previous or next word boundary. These commands treat the
 code as a single unit.
 
+In Notes, type enough words to wrap onto a second line. Double-click
+the empty space after the first line. The last word on that line
+should be selected. Drag down to include the next word, then back
+to the empty space. Type X and undo. Press **Home** to return to
+the start of the first line.
+
+In Notes, paste two words separated by a tab. Put the caret just after
+the tab and press **Ctrl+Backspace**. Both words should remain. Undo,
+then press **Ctrl+Shift+Left** to select just the tab. Try two tabs in
+a row. Each takes one step. A run of thin spaces takes a single step.
+
 Hold **Backspace** or **Delete** across a line break or a sequence
 of joined emoji. When Windows sends several presses at once, the
 first removes any selection. The rest remove whole characters, or
@@ -486,11 +523,23 @@ while focus stays on **Review**. Check that `IsOffscreen` changes
 to false when the field appears. It should stay false while any part
 of the field is visible, including just the border.
 
+Replace **Message** with `A🚆 Platform_24 19.45`. On the document range,
+`GetText(2)` should return `A` because the train needs two UTF-16 units.
+`GetText(3)` should include the train. Check that `GetText(-1)` keeps
+the underscore and the decimal point.
+
 In a long draft, put **🦊Oak** near the start and **🦊OAK** near the
 end. Ask UI Automation for **🦊oak** with case ignored. Check that
 forward search returns the first spelling and backward search returns
 the second. Replace the first match and search again. Both directions
 should now find the second match. Undo should restore both spellings.
+
+In a Markdown draft, type `*Sunday* at ~~noon~~ **three**`. Ask UI
+Automation for italic text, single strikethrough and font weight 700
+in Message. The matches should be “Sunday”, “noon” and “three” without
+the punctuation. The whole line should report a mixed value for each
+attribute. Remove the star after “Sunday”. The same word should now
+report upright text. Undo to restore italics.
 
 On a wrapped line, compare the text from the caret to the start of the line with
 the selection after **Shift+Home**. Outside the paragraphs DirectWrite
@@ -594,8 +643,11 @@ cargo run -p exact-windows-form --features apps,markdown,exact-windows/directwri
 In **Message**, type `*future*` on the third line. Enter three backticks
 on the first line. The word changes from italics to code. Press Ctrl+Z
 to restore italics. All the punctuation stays visible and editable.
-Links are text and never open a browser. Markdown uses software drawing
-even with `gpu-fields`.
+Links are text and never open a browser. To try hardware drawing, add
+`gpu-fields` to the feature list in the second command. Strike out a word
+by typing `~~old~~`. Select the word and switch on a Windows contrast
+theme. The line through the word should match the text before and
+after you clear the selection.
 
 Paste a long paragraph ending in `**Monday**`. Type two letters
 immediately. Windows can accept the letters while DirectWrite wraps
@@ -609,10 +661,27 @@ close the block and change the meaning of everything below it. In
 ordinary text, keep blank lines between paragraphs to limit how far
 the editor looks for a missing link bracket or emphasis marker.
 
+Try `*Report* for order_id: count * price ~20` on many consecutive
+lines. Only “Report” should be italic. Change `order_id` to `_id` on
+one line and to `order_` several lines below. The words between the
+underscores become italic. Undo the second edit to remove that span.
+
 In a long checklist, try two consecutive tasks. Type `- [ ] *Visit`
 on one line and `the museum*` on the next. The words on both lines
 are italic. Start the second line with `- [ ] ` to make a separate
 task. The stars no longer pair. Undo to restore the continuation.
+
+Try a table between two long sections. Paste these lines together
+without a blank line. Delete the middle line and its line break.
+The tildes now open a code block and the heading loses its bold
+weight. Undo to restore the table and heading.
+
+```text
+City | Visits
+--- | ---
+~~~ | *two*
+## Next stop
+```
 
 ## Compare hardware and software field painting
 
@@ -634,19 +703,33 @@ paragraph, at the end of a note and above a line that crosses the
 edited columns. The tests also check each row of the highlight as
 the selection grows over color emoji and right-to-left text, shrinks,
 crosses the anchor and switches ends of the paragraph.
-The third compares software and hardware pixels, selection and
-accessibility geometry. The fourth times local editing through the
-window copy in a single line and a five-line note. The fifth sends
-display and session messages to the form and checks that a selection
-and Undo survive a switch to software and back. All except the first
-require hardware rendering.
+Compare software and hardware pixels, selection and accessibility
+geometry in plain and Markdown fields. Time local editing through the
+window copy in a single line, a five-line note and an italic phrase.
+The last two tests send display and session messages to the form and
+check that selection and Undo survive a switch to software and back.
+All except the first require hardware rendering.
 
 ```powershell
 cargo test --profile host-dev -p exact-windows-form --test mixed device::seeded_tail_repaint_matches_a_fresh_field -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::seeded_hardware_repaint_matches_a_fresh_field -- --ignored --nocapture
 cargo test -p exact-windows-form --features gpu-fields --test mixed device::seeded_device_field -- --ignored --nocapture
-cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --test mixed device::seeded_markdown_field_keeps_ink_on_the_device -- --ignored --nocapture
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin exact-windows-form seeded_display_change_recovers -- --ignored
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --bin exact-windows-form seeded_markdown_restores_the_field_device -- --ignored
+```
+
+For [wrapped color text](form/tests/desktop/device.rs), scroll down two
+rows and back. Repeat after one edit, then two. Undo should recover
+the earlier text, caret, visible ranges and pixels. The software test
+below and the hardware repaint test above check both a Korean paragraph
+with emoji and a longer one with Latin, Hebrew and Arabic. Both fresh
+paint tests also extend a selection from one emoji into a long line of
+mixed text at 100%, 125%, 150% and 200% scale.
+
+```powershell
+cargo test --profile host-dev -p exact-windows-form --test mixed device::seeded_reverse_scroll_reuses_wrapped_color_text -- --ignored
 ```
 
 ## Check the editor
@@ -809,17 +892,27 @@ cargo test -p exact-windows-editor
 
 On Windows, compare word movement with a native Rich Edit control. The
 test and the apps use the same Windows compatibility and DPI manifest.
+Insert each sample into an empty control and check the full text. On
+Windows 11 ARM64, passing `3 500 kg` as the window title during creation
+can drop the leading digit.
+
 Run with and without Chinese and Japanese language support. With both
-dictionaries present, expect 270 matching movements. When Windows
+dictionaries present, expect 766 matching movements. When Windows
 reports language-neutral rules for either language, Rich Edit can move
 by character. The test checks those steps and the editor's ICU word
 boundaries independently and reports how many moves differ. It also
 checks Japanese movement after an editor closes and a new thread opens
 another editor.
 
+The first command also checks a Japanese phrase between long runs of
+tab-separated text. The phrase has the same word boundaries as it does
+on its own. In the surrounding text, check that Ctrl+Right in
+`ab_3.14` stops before and after the underscore.
+
 The second command measures the first Ctrl+Left on a long line and 100
-repeats. A field remembers word positions for one unchanged line, up
-to 65,536 positions. These measurements exclude keyboard delivery,
+repeats. The first move prepares the whole line for Windows. The field
+remembers up to 65,536 word positions for one unchanged line. Editing it
+invalidates those positions. The timings exclude keyboard delivery,
 layout and paint.
 
 ```powershell

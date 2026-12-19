@@ -146,18 +146,17 @@ fn platform_dependencies_are_inputs_and_permissions_need_app_approval() {
         app.file(&format!("modules/barcode/android/{name}"), "");
     }
     let mut schema = load(&app.0, "local/barcode", Target::Android).unwrap();
-    let names = ["android.permission.CAMERA".to_owned()];
-    assert!(android_permissions(&app.0, &mut schema, &names).is_err());
+    let name = "android.permission.CAMERA".to_owned();
+    let requests = BTreeSet::from([(name.clone(), "Camera.aar!/AndroidManifest.xml".into())]);
+    assert!(android_permissions(&app.0, &mut schema, &requests).is_err());
     app.file(
         "app.json",
         r#"{"packages":["local/barcode"],"android":{"permissions":["android.permission.CAMERA"]}}"#,
     );
-    android_permissions(&app.0, &mut schema, &names).unwrap();
+    android_permissions(&app.0, &mut schema, &requests).unwrap();
     assert!(schema.slices[0]
         .contributions
-        .contains(&BundleContribution::AndroidPermission {
-            name: names[0].clone()
-        }));
+        .contains(&BundleContribution::AndroidPermission { name }));
     let files = inputs(&app.0, "local/barcode").unwrap();
     for name in [
         "Reader.kt",
@@ -615,6 +614,51 @@ fn seeded_linux_provider_is_one_rooted_source_bound_to_the_release() {
     {
         std::os::unix::fs::symlink("../module.contract", dir.join("lib.rs")).unwrap();
         assert!(linux().is_err());
+    }
+}
+
+#[test]
+fn ios_location_requires_when_in_use_and_pins_its_purpose() {
+    let app = App::new();
+    let key = "NSLocationWhenInUseUsageDescription";
+    let mut doc = serde_json::json!({
+        "packages":["local/scanner"], "grants":["geolocation"],
+        "apple":{"permissions":{(key):"Show nearby items."}}
+    });
+    let record = |doc: &Value| {
+        app.file("app.json", &doc.to_string());
+        release_for(&app.0, Target::Ios, "shop", &["local/scanner"])
+    };
+    let require = |grant: &str| {
+        app.file(
+            "modules/scanner/module.contract",
+            &format!("module:\n  requires {grant}\n  async allowed() -> bool\n"),
+        );
+    };
+    require("geolocation");
+    let linked = record(&doc).unwrap();
+    doc["apple"]["permissions"][key] = "Center the map.".into();
+    assert!(linked.check(&record(&doc).unwrap()).is_err());
+    for always in [
+        "NSLocationAlwaysUsageDescription",
+        "NSLocationAlwaysAndWhenInUseUsageDescription",
+    ] {
+        let mut other = doc.clone();
+        other["apple"]["permissions"][always] = "Track visits.".into();
+        let error = record(&other).unwrap_err();
+        assert!(error.contains("When In Use") && error.contains(always));
+    }
+    let mut background = doc.clone();
+    background["host"]["ios"]["backgroundModes"] = serde_json::json!(["location"]);
+    assert!(record(&background).unwrap_err().contains("When In Use"));
+    doc["apple"]["permissions"][key] = "  ".into();
+    assert!(record(&doc).unwrap_err().contains(key));
+    doc["grants"] = serde_json::json!([]);
+    assert!(record(&doc).unwrap_err().contains("Add geolocation"));
+    for grant in ["geolocation-background", "geolocation.always"] {
+        require(grant);
+        doc["grants"] = serde_json::json!([grant]);
+        assert!(record(&doc).unwrap_err().contains("When In Use"));
     }
 }
 

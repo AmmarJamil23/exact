@@ -13,7 +13,7 @@ import UIKit
 /// (`no-store`, `must-revalidate`, `no-cache`, `Vary: *`, `Age`, `ETag`/`304`,
 /// `stale-while-revalidate`).
 final class ImageDiskCache: @unchecked Sendable {
-  static let encodedLimit = 16 * 1024 * 1024
+  static let encodedLimit = ImagePixels.encodedLimit
 
   struct EntryMeta {
     let url: String
@@ -87,6 +87,7 @@ final class ImageDiskCache: @unchecked Sendable {
     label: "exact.image.lookup", qos: .userInitiated, attributes: .concurrent)
   private let lock = NSLock()
   private var bytesUntilSweep: Int64 = 0
+  private var pendingWrites: [String: Int] = [:]
   private var activeLookups = 0
   private var pendingLookups: [(URL, (CachedEntry?) -> Void)] = []
   private let maxConcurrentLookups = 4
@@ -116,6 +117,13 @@ final class ImageDiskCache: @unchecked Sendable {
   /// off-main without waiting on the main run loop.
   func lookupAsync(_ url: URL, completion: @escaping (CachedEntry?) -> Void) {
     lock.lock()
+    // A decoded image can leave memory before its encoded bytes reach disk.
+    // Wait for that URL's write without occupying a lookup slot.
+    if pendingWrites[url.absoluteString] != nil {
+      lock.unlock()
+      io.async { self.lookupAsync(url, completion: completion) }
+      return
+    }
     pendingLookups.append((url, completion))
     lock.unlock()
     drainLookups()
@@ -147,7 +155,7 @@ final class ImageDiskCache: @unchecked Sendable {
   }
 
   func lookup(_ url: URL) -> CachedEntry? {
-    readEntry(url, deferTouch: false)
+    io.sync { readEntry(url, deferTouch: false) }
   }
 
   private func readEntry(_ url: URL, deferTouch: Bool) -> CachedEntry? {
@@ -217,10 +225,20 @@ final class ImageDiskCache: @unchecked Sendable {
       let meta = Self.parseMeta(
         url: url.absoluteString, headers: headers, byteLen: data.count, nowWallMs: nowWallMs)
     else { return }
-    let target = entryURL(for: url.absoluteString)
+    enqueueWrite(meta, data)
+  }
+
+  private func enqueueWrite(_ meta: EntryMeta, _ data: Data) {
+    lock.lock()
+    pendingWrites[meta.url, default: 0] += 1
     io.async { [self] in
-      writeAtomic(target: target, meta: meta, body: data)
+      writeAtomic(target: entryURL(for: meta.url), meta: meta, body: data)
+      lock.lock()
+      pendingWrites[meta.url]? -= 1
+      if pendingWrites[meta.url] == 0 { pendingWrites.removeValue(forKey: meta.url) }
+      lock.unlock()
     }
+    lock.unlock()
   }
 
   func storeSync(
@@ -240,7 +258,6 @@ final class ImageDiskCache: @unchecked Sendable {
     nowWallMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
   ) {
     let headers = Self.extractHeaders(response)
-    let target = entryURL(for: url.absoluteString)
     guard
       let merged = Self.parseMeta(
         url: url.absoluteString,
@@ -249,12 +266,10 @@ final class ImageDiskCache: @unchecked Sendable {
         nowWallMs: nowWallMs,
         prior: existing.meta)
     else {
-      io.async { try? FileManager.default.removeItem(at: target) }
+      remove(url)
       return
     }
-    io.async { [self] in
-      writeAtomic(target: target, meta: merged, body: existing.data)
-    }
+    enqueueWrite(merged, existing.data)
   }
 
   func remove(_ url: URL) {
@@ -513,77 +528,40 @@ final class ImageDiskCache: @unchecked Sendable {
 
   // Only a bundle lookup can fall back to a named UIKit asset.
   static func decodeAsset(_ name: String, appFile: Bool, bucket: Int) throws -> LoadedImage? {
-    func decode(_ source: CGImageSource?) throws -> LoadedImage {
-      let (cg, natural) = try decodeImage(source) {
+    func decode(_ source: CGImageSource?, scale: CGFloat = 1) throws -> LoadedImage {
+      let (cg, size) = try decodeImage(source) {
         min(CGFloat(bucket), max($0.width, $0.height))
       }
+      let natural = CGSize(width: size.width / scale, height: size.height / scale)
       return LoadedImage(cg, natural: natural, mode: .automatic)
     }
-    if appFile { return try decode(appImageSource(name)) }
-    // A computed URL can first become known here. Keep its payload out of asset names and logs.
+    if appFile {
+      let files = ImagePixels.AppFiles(home: NSHomeDirectory(), mac: nil)
+      return try decode(files.source(name))
+    }
+    if let source = try imageDataURL(name, limit: encodedLimit) { return try decode(source) }
+    // A computed source can supply a scheme absent from the plan.
     let scheme = name.utf8.drop(while: { $0 == UInt8(ascii: " ") }).prefix(5)
     if String(decoding: scheme, as: UTF8.self).lowercased() == "data:" {
-      throw URLError(
-        .unsupportedURL,
-        userInfo: [
-          NSLocalizedDescriptionKey:
-            "iOS images cannot load data URLs. Use an inline `svg` or a PNG asset."
-        ])
+      throw URLError(.unsupportedURL)
+    }
+    if name.suffix(4).lowercased() == ".svg" {
+      for (suffix, scale) in [(".3x.png", 3), (".png", 1)] {
+        if let url = Bundle.main.url(
+          forResource: "ExactImages/\(name)\(suffix)", withExtension: nil)
+        {
+          return try decode(CGImageSourceCreateWithURL(url as CFURL, nil), scale: CGFloat(scale))
+        }
+      }
     }
     guard let url = Bundle.main.url(forResource: name, withExtension: nil) else { return nil }
     return try? decode(CGImageSourceCreateWithURL(url as CFURL, nil))
   }
 
-  // The host can preview its own files (LLP 1069.002 D7). Paths are literal filesystem
-  // components. Split on bytes so a combining mark cannot hide a separator.
-  private static func appImageSource(_ name: String) throws -> CGImageSource? {
-    let parts = name.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
-      .map { String(decoding: $0, as: UTF8.self) }
-    guard parts.count >= 3, parts[0] == "app:",
-      !name.utf8.contains(0), !name.utf8.contains(UInt8(ascii: "\\")),
-      !name.utf8.contains(UInt8(ascii: "%")),
-      parts.dropFirst(2).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
-    else { throw CocoaError(.fileReadInvalidFileName) }
-
-    // Resolve the system's /var alias before opening anything inside the container.
-    guard let container = realpath(NSHomeDirectory(), nil) else {
-      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-    }
-    defer { free(container) }
-    let home = String(cString: container)
-    let root: String
-    switch parts[1] {
-    case "data": root = home + "/Library/Application Support/data/"
-    case "cache": root = home + "/Library/Caches/cache/"
-    case "tmp": root = home + "/tmp/"
-    default: throw CocoaError(.fileReadInvalidFileName)
-    }
-    let path = root + parts.dropFirst(2).joined(separator: "/")
-    guard let resolved = realpath(path, nil) else {
-      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-    }
-    defer { free(resolved) }
-    guard String(cString: resolved).utf8.starts(with: root.utf8) else {
-      throw CocoaError(.fileReadNoPermission)
-    }
-    // A component can change after realpath. Refuse links throughout the open and pass
-    // ImageIO bytes from that descriptor so it never reopens a mutable path.
-    let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
-    guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-    defer { try? file.close() }
-    var info = stat()
-    guard fstat(fd, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-      info.st_size > 0, info.st_size <= encodedLimit,
-      let data = try file.read(upToCount: Int(info.st_size)), data.count == Int(info.st_size)
-    else { throw CocoaError(.fileReadCorruptFile) }
-    return CGImageSourceCreateWithData(data as CFData, nil)
-  }
-
   static func decodeRemote(_ data: Data, pixels: CGSize, fit: UInt32, scale: CGFloat) throws
     -> LoadedImage
   {
-    let (cg, natural) = try ImagePixels.decode(data, pixels: pixels, fit: fit)
+    let (cg, natural) = try ImagePixels.decode(ImagePixels.source(data), pixels: pixels, fit: fit)
     if fit == 4 {
       let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0
       let boxW = max(1, pixels.width.isFinite ? pixels.width : 1)

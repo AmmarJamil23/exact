@@ -35,8 +35,11 @@ struct ProbeSheets {
   let navigation: [UInt32: UINavigationController] = [:]
 }
 
+@MainActor func settleWindowPlacement(_ host: SessionView, from previous: CGSize) {
+  host.restoredPlacements.append(previous)
+}
+
 extension SessionView {
-  var acknowledgement: UInt64? { nil }
   var modals: ProbeSheets { ProbeSheets() }
   func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
     fatalError("unexpected sheet dismissal")
@@ -58,6 +61,35 @@ let readsVerticalBarEdge = true
 }
 
 extension FoldHostProbeMain {
+  static func verifyBarWidths() {
+    let content = CGRect(x: 80, y: 10, width: 600, height: 700)
+    let left = CGRect(x: 0, y: 50, width: 80, height: 600)
+    let right = left.offsetBy(dx: 680, dy: 0)
+    let first = CGRect(x: 80, y: 0, width: 300, height: 720)
+    let last = first.offsetBy(dx: 300, dy: 0)
+    func side(_ page: CGRect, _ rail: CGRect) -> UInt32 {
+      adjoiningSide(page: page, content: content, rail: rail, pixel: 0.5)
+    }
+    check(side(first, left) == 2 && side(first, right) == 1, "first pane saw a distant bar")
+    check(side(last, left) == 1 && side(last, right) == 3, "last pane saw a distant bar")
+    check(side(last.offsetBy(dx: -0.5, dy: 0), right) == 3, "lost a pixel at the edge")
+    check(side(last.offsetBy(dx: -1, dy: 0), right) == 1, "crossed the adjoining pixel")
+    check(side(last, right.offsetBy(dx: 0, dy: 660)) == 1, "no vertical overlap")
+    check(side(content, .null) == 1 && side(content, content) == 1, "covered or hidden bar")
+    let bounds = CGRect(x: 0, y: 0, width: 760, height: 720)
+    for onLeft in [true, false] {
+      func inset(_ n: CGFloat) -> UIEdgeInsets {
+        UIEdgeInsets(top: 0, left: onLeft ? n : 0, bottom: 0, right: onLeft ? 0 : n)
+      }
+      for (shift, safe): (CGFloat, CGFloat) in [(80, 12), (0, 116), (16, 84)] {
+        let split = sidebarSplit(
+          bounds, child: bounds.inset(by: inset(shift)),
+          inherited: inset(24), safe: inset(safe), extra: inset(12))
+        check(split.remainder == bounds.inset(by: inset(80)), "wrong sidebar edge or width")
+      }
+    }
+  }
+
   static func verifyNativeChain(_ host: SessionView, _ content: UIView) {
     let owner = probe_band(0)
     let raw = content.safeAreaInsets
@@ -98,6 +130,16 @@ extension FoldHostProbeMain {
       probe_band(2).relation == 2 && probe_band(3).relation == 3 && probe_band(4).relation == 4
         && probe_band(4).available == 1 && probe_band(4).frame.width == Float(window.bounds.width),
       "related views did not follow parents")
+    verifyBarWidths()
+    if #available(iOS 18.0, *) {
+      check(
+        probe_band(0).bar_side == 1 && probe_band(0).bar_width == 0
+          && probe_band(1).bar_side == 0, "clear allocation or parent was misreported")
+      var empty = ExactNativeBand()
+      let unloaded = UIViewController()
+      readAdjacentBar(unloaded, &empty)
+      check(!unloaded.isViewLoaded && empty.bar_side == 0, "loaded an offscreen page")
+    }
     check(probe_band(0).sidebar_available == 0, "invented a sidebar outside tabs")
     #if compiler(>=6.4)
       if #available(iOS 27.0, *), hasHingeSDK {
@@ -140,6 +182,43 @@ extension FoldHostProbeMain {
 }
 
 extension FoldHostProbeMain {
+  static func verifyKeyboardEdges(_ root: UIView, _ child: UIView) {
+    let keyboard = root.keyboardLayoutGuide
+    let existing = root.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
+    keyboard.setConstraints([existing], activeWhenNearEdge: .top)
+    _ = KeyboardEdges.update(root)
+    let nearTop = keyboard.constraints(activeWhenNearEdge: .top)
+    check(nearTop.count == 2 && nearTop.contains(existing), "replaced a host constraint")
+    let count = root.layoutGuides.count
+    // Control the independent decisions on each side of UIKit's tracking boundary.
+    for edge: NSDirectionalRectEdge in [.top, .trailing, .bottom, .leading] {
+      keyboard.constraints(activeWhenNearEdge: edge).last!.isActive = edge == .leading
+      keyboard.constraints(activeWhenAwayFrom: edge).last!.isActive = edge == .bottom
+    }
+    // A floating drag can change the active constraints without laying out the root.
+    var moved = ExactNativeBand()
+    KeyboardEdges.read(child, into: &moved)
+    check(moved.keyboard_near == 8 && moved.keyboard_away == 4, "drag waited for root layout")
+    func sample(_ direction: UISemanticContentAttribute, expected: UInt8) {
+      root.semanticContentAttribute = direction
+      _ = KeyboardEdges.update(root)
+      var band = ExactNativeBand()
+      KeyboardEdges.read(child, into: &band)
+      check(
+        band.keyboard_tracking == 1 && band.keyboard_near == expected && band.keyboard_away == 4,
+        "tracking lost the physical side or inferred the opposite state")
+      check(
+        !KeyboardEdges.update(root) && root.layoutGuides.count == count,
+        "duplicate markers or update")
+    }
+    sample(.forceLeftToRight, expected: 8)
+    sample(.forceRightToLeft, expected: 2)
+    root.semanticContentAttribute = .unspecified
+    var detached = ExactNativeBand()
+    KeyboardEdges.read(UIView(), into: &detached)
+    check(detached.keyboard_tracking == 0, "detached view reported tracking")
+  }
+
   static func verifyDocumentChain() {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let root = UIViewController()
@@ -173,6 +252,7 @@ extension FoldHostProbeMain {
         && probe_band(3).insets.bottom == Float(window.safeAreaInsets.bottom)
         && probe_band(3).insets.top == Float(window.safeAreaInsets.top),
       "wrong document relations")
+    verifyKeyboardEdges(root.view, host)
     verifyViewMargins(host)
     verifyViewGeometry(host)
     let calls = probe_sample_calls()
@@ -235,6 +315,120 @@ extension FoldHostProbeMain {
 
 extension FoldHostProbeMain {
   // The first layout enqueues a report. Its take can enqueue a second one.
+  static func displayOwner(_ host: SessionView, _ page: SceneContent) {
+    host.rotatingFrom = nil
+    let prior = probe_owner_calls()
+    for replacing in [false, true] {
+      host.viewport = CGSize(width: 466, height: 678)
+      host.viewportUpdatePending = true
+      host.scheduleOwnerReport(page)
+      let before = probe_owner_calls()
+      DispatchQueue.main.async {
+        check(probe_owner_calls() == before, "page ran ahead of a pending display resize")
+        host.viewport = host.bounds.size
+        host.viewportUpdatePending = false
+        if replacing {
+          host.controllers[42] = nil
+        } else {
+          host.scheduleOwnerReport(page)
+        }
+      }
+      drainOwnerReports()
+      check(probe_owner_calls() == prior + 1, "display resize repeated or lost the mounted page")
+    }
+  }
+
+  private static func windowPadding() {
+    func update(
+      _ mode: UIScrollView.ContentInsetAdjustmentBehavior,
+      motion: ResizingStrip.Motion = .idle, left: Float = 172, top: Float = 278
+    ) -> CGPoint {
+      let host = SessionView(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
+      host.snapshot?.header.revision = 9
+      let list = ResizingStrip(frame: host.bounds)
+      list.contentSize = CGSize(width: 900, height: 1600)
+      host.addSubview(list)
+      host.views[11] = list
+      host.locateScrollInset(11, under: host)
+      host.policy = .init(mode: mode)
+      host.used = ExactSafeAreaInsets(top: 140, right: 0, bottom: 90, left: 100)
+      host.terms.overlap.top = 86
+      host.terms.overlap.left = 84
+      host.padding.top = 28
+      host.padding.left = 32
+      host.applyReportedInsets()
+      let requests = Snapshot()
+      requests.publish(host, left: 172, top: 278)
+      check(list.contentOffset == CGPoint(x: 120, y: 220), "wrong initial padded position")
+
+      // UIKit can move both axes before the window report. A gesture
+      // can finish or a new request can arrive in that interval.
+      list.motion = motion
+      host.viewportInsets.top = 28
+      host.viewportInsets.left = 32
+      host.scheduleViewportUpdate()
+      list.contentOffset = CGPoint(x: 124, y: 224)
+      list.motion = .idle
+      requests.publish(host, left: left, top: top)
+      host.terms.overlap.top = 82
+      host.terms.overlap.left = 80
+      host.padding.top = 0
+      host.padding.left = 0
+      host.applyReportedInsets()
+      drainOwnerReports()
+      return list.contentOffset
+    }
+    let start = CGPoint(x: 120, y: 220)
+    let moved = CGPoint(x: 124, y: 224)
+    for mode in [UIScrollView.ContentInsetAdjustmentBehavior.automatic, .always, .scrollableAxes] {
+      check(update(mode) == start, "window padding moved an adjusted reader")
+    }
+    check(update(.never) == moved, "window padding undid a manual scroll")
+    for motion in [ResizingStrip.Motion.tracking, .dragging, .decelerating] {
+      check(update(.always, motion: motion) == moved, "window padding replayed live motion")
+    }
+    check(update(.always, left: 300) == CGPoint(x: 248, y: 220), "window padding lost scrollLeft")
+    check(update(.always, top: 400) == CGPoint(x: 120, y: 342), "window padding lost scrollTop")
+    check(update(.always, left: 176, top: 282) == moved, "window padding lost a matching request")
+    check(
+      update(.always, left: 0) == CGPoint(x: -80, y: 220), "window padding lost the first column")
+    check(update(.always, top: 0) == CGPoint(x: 120, y: -82), "window padding lost the first row")
+  }
+
+  static func unchangedPlacement() {
+    windowPadding()
+    let old = CGSize(width: 466, height: 678)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
+    let host = SessionView(frame: window.bounds)
+    window.addSubview(host)
+    defer { FoldHost.detach(from: host) }
+    func resize() {
+      host.viewport = old
+      host.scheduleViewportUpdate()
+      drainOwnerReports()
+    }
+    probe_set_sample_result(1)
+    resize()
+    check(host.restoredPlacements == [old], "unchanged placement kept the temporary window size")
+    host.nextTake = { [weak host] in host?.acknowledgement = 1 }
+    resize()
+    check(host.acknowledgement == 1, "resize did not take the new scene")
+    check(host.restoredPlacements == [old], "pending scene replayed an old placement")
+    host.acknowledgement = nil
+    host.rotatingFrom = old
+    resize()
+    check(host.restoredPlacements == [old], "rotation lost its window placement")
+    host.rotatingFrom = nil
+    host.viewportInsets.top += 1
+    host.scheduleViewportUpdate()
+    drainOwnerReports()
+    check(host.restoredPlacements == [old], "safe edge change replayed a placement")
+    probe_set_sample_result(0)
+    resize()
+    check(host.restoredPlacements == [old, old], "unchanged resize skipped its placement")
+    probe_set_sample_result(1)
+  }
+
   static func drainOwnerReports() {
     var finished = false
     DispatchQueue.main.async {

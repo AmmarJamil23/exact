@@ -194,7 +194,7 @@ pub(super) fn select_opt_in_hosts(
     resident: bool,
     dynamic_core: bool,
     sources: &mut Vec<PathBuf>,
-    own: &mut core_product::Selected,
+    own: &core_product::Selected,
 ) -> Result<swift_hooks::SwiftHooks> {
     if own.audio {
         sources.push(root().join("apple/video/Audio.swift"));
@@ -215,10 +215,6 @@ pub(super) fn select_opt_in_hosts(
             sources.push(root().join("apple/video/PlaybackControls.swift"));
         }
     }
-    own.packages = native_views::select(plan, app_dir, canvas, resident)?;
-    if own.module_host {
-        own.packages.enable_installed_abi();
-    }
     let native_views = own.packages.views;
     let select_control = crate::selection::select_control(plan, canvas, resident || dynamic_core);
     let slider = crate::selection::slider(plan, canvas, resident || dynamic_core);
@@ -233,6 +229,10 @@ pub(super) fn select_opt_in_hosts(
     for (selected, source) in [
         (radio_segments, "apple/controls/RadioSegments.swift"),
         (native_views, "apple/native-views/NativeViewHost.swift"),
+        (
+            own.packages.has_hatches(),
+            "apple/native-views/HatchHost.swift",
+        ),
         (select_control, "apple/swift/Select.swift"),
         (slider, "apple/swift/Slider.swift"),
         (switch_control, "apple/swift/Switch.swift"),
@@ -289,6 +289,7 @@ pub(super) fn select_opt_in_hosts(
         radio_segments,
         video,
         native_views,
+        hatches: own.packages.has_hatches(),
         select_control,
         slider,
         switch_control,
@@ -494,6 +495,9 @@ pub(super) fn compile_and_link(
     }
     if ctx.own.background_tasks {
         sources.push(root().join("apple/background/BackgroundHost.swift"));
+        if ctx.own.packages.background_calls {
+            sources.push(root().join("apple/background/BackgroundModules.swift"));
+        }
         super::swift_hooks::background::attach(
             ctx.out,
             ctx.sdk,
@@ -743,6 +747,114 @@ pub(super) fn compile_and_link(
     link_and_finalize(ctx, &package_build, piece, &names, args, action)
 }
 
+/// Compile the macOS host object and retain its DWARF for dsymutil.
+pub fn compile_macos_release(
+    packages: &native_views::local::Packages,
+    has_launch_parts: bool,
+    unsigned: bool,
+    work: &Path,
+    mut args: Vec<String>,
+) -> Result<Vec<String>> {
+    let app_swift = has_app_swift(packages, has_launch_parts);
+    let obj_dir = work.join("obj");
+    if obj_dir.exists() {
+        fs::remove_dir_all(&obj_dir).map_err(|e| e.to_string())?;
+    }
+    fs::create_dir_all(&obj_dir).map_err(|e| e.to_string())?;
+    let object = obj_dir.join("host_swift.o");
+    args.extend(macos_release_swift_flags(app_swift));
+    args.extend(["-o".into(), object.display().to_string()]);
+    run_swift(&args, work)?;
+
+    let mut inputs = packages.provider_archives(work);
+    if app_swift {
+        inputs.push(object.clone());
+    }
+    let mut link = macos_release_link_flags(unsigned, &inputs)?;
+    link.push(object.display().to_string());
+    Ok(link)
+}
+
+fn has_app_swift(packages: &native_views::local::Packages, launch: bool) -> bool {
+    launch || !packages.legacy.is_empty()
+}
+
+fn macos_release_swift_flags(app_swift: bool) -> Vec<String> {
+    let mut compile = Vec::new();
+    for flag in [
+        "-internalize-at-link",
+        "-conditional-runtime-records",
+        "-mergeable-traps",
+    ] {
+        compile.extend(strings(&["-Xfrontend", flag]));
+    }
+    // App code sharing the host object can inspect stored fields with Mirror.
+    if !app_swift {
+        compile.extend(strings(&["-Xfrontend", "-disable-reflection-metadata"]));
+    }
+    compile
+}
+
+fn macos_release_link_flags(unsigned: bool, inputs: &[PathBuf]) -> Result<Vec<String>> {
+    let mut link = strings(&["-no-stdlib-rpath"]);
+    for flag in [
+        "-dead_strip_dylibs",
+        "-objc_stubs_small",
+        "-no_function_starts",
+    ] {
+        link.extend(strings(&["-Xlinker", flag]));
+    }
+    // An unsigned arm64 build still needs the linker's ad hoc signature to launch.
+    if !unsigned {
+        link.extend(strings(&["-Xlinker", "-no_adhoc_codesign"]));
+    }
+
+    let mut exports = macos_swift_exports(inputs)?;
+    if exports.is_empty() {
+        link.extend(strings(&["-Xlinker", "-no_exported_symbols"]));
+    } else {
+        exports.insert("_main".into());
+        for symbol in exports {
+            link.extend(strings(&[
+                "-Xlinker",
+                "-exported_symbol",
+                "-Xlinker",
+                &symbol,
+            ]));
+        }
+    }
+    Ok(link)
+}
+
+// Let Swift resolve conditional compilation and visibility. Only public C
+// functions can be app hooks. The two AppKit callbacks belong to the host.
+fn macos_swift_exports(inputs: &[PathBuf]) -> Result<std::collections::BTreeSet<String>> {
+    if inputs.is_empty() {
+        return Ok(Default::default());
+    }
+    let mut args = strings(&["-gUm"]);
+    args.extend(inputs.iter().map(|p| p.display().to_string()));
+    let symbols = run("/usr/bin/nm", &args)?;
+    Ok(symbols
+        .lines()
+        .filter_map(|line| {
+            let (_, definition) = line.split_once("(__TEXT,__text) external ")?;
+            // nm can print attributes such as [no dead strip] before the name.
+            let symbol = definition.split_whitespace().next_back()?;
+            let name = symbol.strip_prefix('_')?;
+            if matches!(
+                name,
+                "main" | "exact_mac_bundled_plan" | "exact_mac_probe_failure"
+            ) {
+                return None;
+            }
+            let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+            valid.then(|| symbol.to_owned())
+        })
+        .collect())
+}
+
 fn dsym_path(executable: &Path) -> PathBuf {
     let mut path = executable.as_os_str().to_os_string();
     path.push(".dSYM");
@@ -826,6 +938,7 @@ fn link_and_finalize(
                 piece,
                 (ctx.probe.is_some(), origin, ctx.hooks.clock),
                 ctx.delivery_json.is_some(),
+                development,
             )?;
             origin_product::link(&mut args, (ctx.bundle, ctx.identifier, simulator), origin)?;
             archive
@@ -1167,10 +1280,14 @@ mod tests;
 
 impl CapturedInputs {
     pub fn prefix(self) -> &'static str {
-        "exact_clock_shown_"
+        Self::publisher(false)
     }
 
-    pub fn image_prefix(self) -> &'static str {
-        "exact_images_clock_shown_"
+    pub fn publisher(companion: bool) -> &'static str {
+        if companion {
+            "exact_images_clock_shown_"
+        } else {
+            "exact_clock_shown_"
+        }
     }
 }

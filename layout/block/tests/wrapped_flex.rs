@@ -1,7 +1,113 @@
-//! Hypothetical cross sizes of wrapped flex items.
+//! Cross sizes of flex items and their descendants.
 mod common;
 use common::*;
 use exact_layout::*;
+
+#[test]
+fn an_empty_orthogonal_items_inline_minimum_sizes_the_flex_line() {
+    use LengthValue::Px;
+    for budget in [1, u32::MAX] {
+        for (mode, sizing, height) in [
+            (WritingMode::VerticalRl, BoxSizing::ContentBox, 18),
+            (WritingMode::VerticalLr, BoxSizing::BorderBox, 14),
+        ] {
+            let mut tree = SimpleTree::default();
+            let row = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    ..block()
+                },
+            );
+            tree.insert(
+                Some(row),
+                BoxStyle {
+                    writing: Writing {
+                        mode,
+                        ..Default::default()
+                    },
+                    box_sizing: sizing,
+                    min_size: [Px(14.), Px(12.)],
+                    padding: [Px(2.); 4],
+                    margin: [Px(3.); 4],
+                    ..block()
+                },
+            );
+            let mut job = session(tree);
+            job.start(row, space(125), Solver::Flex).unwrap();
+            let id = finish(&mut job, budget).root;
+            let line = job.arena().get(id);
+            assert_eq!(line.size.height, px(height + 6), "{mode:?} {budget}");
+            let child = line.children.get(0).unwrap();
+            assert_eq!(job.arena().get(child.fragment).size.height, px(height));
+        }
+    }
+}
+
+#[test]
+fn percentage_height_through_auto_blocks_uses_the_stretched_item_only_in_quirks_mode() {
+    use LengthValue::{Auto, Percent, Px};
+    for budget in [1, u32::MAX] {
+        for (quirks, wrapper, expected) in [
+            (false, Auto, 7),
+            (false, Px(40.), 7),
+            (true, Auto, 36),
+            (true, Px(40.), 20),
+        ] {
+            let mut tree = SimpleTree::default();
+            let row = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    ..block()
+                },
+            );
+            let item = tree.insert(Some(row), block());
+            tree.insert(Some(row), sized(30., 72.));
+            let outer = tree.insert(
+                Some(item),
+                BoxStyle {
+                    size: [Auto, wrapper],
+                    ..block()
+                },
+            );
+            let inner = tree.insert(Some(outer), block());
+            tree.insert(
+                Some(inner),
+                BoxStyle {
+                    size: [Px(20.), Percent(0.5)],
+                    min_size: [Auto, Px(7.)],
+                    ..block()
+                },
+            );
+            let mut registry = registry();
+            if quirks {
+                registry.block = |_, kind| {
+                    Ok(Box::new(
+                        exact_layout_block::BlockFrame::new(kind)
+                            .with_quirks_percentage_heights(true),
+                    ))
+                };
+            }
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry);
+            job.start(row, space(240), Solver::Flex).unwrap();
+            let mut id = finish(&mut job, budget).root;
+            for height in [
+                72,
+                if wrapper == Auto { expected } else { 40 },
+                expected,
+                expected,
+            ] {
+                id = job.arena().get(id).children.get(0).unwrap().fragment;
+                assert_eq!(
+                    job.arena().get(id).size.height,
+                    px(height),
+                    "{quirks} {wrapper:?}, budget {budget}"
+                );
+            }
+        }
+    }
+}
 
 /// Every item's hypothetical cross size is fit-content at its resolved main
 /// size (CSS Flexbox 1 §9.4), stretched or not: a wrapping column item with a

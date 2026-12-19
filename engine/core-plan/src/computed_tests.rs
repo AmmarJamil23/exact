@@ -110,16 +110,14 @@ fn open_paint_and_text_bindings_parse_runtime_values() {
 
 #[test]
 fn open_line_height_rejects_unitless_text_without_publishing() {
-    let plan = contract::compile(
-        r#"component App
+    let source = r#"component App
   state unit = "40px"
   action change(next: string)
     unit = next
   view
     text "A" line-height=(unit)
-"#,
-    )
-    .unwrap();
+"#;
+    let plan = contract::compile(source).unwrap();
     let links = Links {
         styles: Some(&StyleUnit {
             parse: parse_scalar_open_with::<false>,
@@ -131,18 +129,27 @@ fn open_line_height_rejects_unitless_text_without_publishing() {
         ..DYNAMIC
     };
     let space = exact_core::layout_seam::Constraints::new(320 * 64, 640 * 64);
+    let invalid = contract::compile(&source.replace("40px", "40.px")).unwrap();
+    let Err(error) = boot_selected(&invalid, 1, space, "/", 0., links) else {
+        panic!("invalid initial height mounted");
+    };
+    assert!(
+        error.contains("line-height") && !error.contains("40.px"),
+        "{error}"
+    );
     let mut session = boot_selected(&plan, 1, space, "/", 0., links).unwrap();
     let epoch = session.reader().epoch();
-    for word in ["1.5", "40.px", "1.1px", "3e37rem", "-1em"] {
-        assert!(
-            session
-                .action(exact_plan::ActionsId(0), &[Value::str(word)])
-                .is_err(),
-            "{word}"
-        );
+    for word in ["1.5", "40.px", "-0.001px", "33554432px", "3e37rem", "-1em"] {
+        let error = session
+            .action(exact_plan::ActionsId(0), &[Value::str(word)])
+            .unwrap_err();
+        let ActionError::MalformedStyle { binding } = error else {
+            panic!("{word}: {error:?}")
+        };
+        assert!(crate::style_refusal(&plan, binding).contains("line-height"));
         assert_eq!(session.reader().epoch(), epoch);
     }
-    for word in ["1.5em", "1.25rem", "normal", "inherit", "40px"] {
+    for word in ["1.1px", "1.5em", "1.25rem", "normal", "inherit", "40px"] {
         session
             .action(exact_plan::ActionsId(0), &[Value::str(word)])
             .unwrap();

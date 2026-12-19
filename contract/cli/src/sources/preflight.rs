@@ -28,6 +28,7 @@ pub(crate) fn load_admitted(
     super::LOADS.with(|loads| loads.set(loads.get() + 1));
     let EntrySource { key, text } = source;
     let mut loader = Loader::new(cx, source_root, path, path.to_path_buf(), text, key);
+    loader.manifest_root = app;
     loader.sources.admission_root = crate::module_targets::relative_source_root(app, source_root)
         .ok_or_else(|| {
         vec![source_diagnostic(

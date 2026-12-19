@@ -6,10 +6,10 @@
 use exact_js_admit::GrantedCapabilities;
 use exact_js_prelude::check_forbidden_globals;
 use exact_js_ts_build::{
-    build, BuildMode, BuildRequest, Tools, TARGET_ECMASCRIPT_EDITION, TOOLS_DIR_ENV,
+    build, build_with_output, BuildMode, BuildRequest, Tools, TARGET_ECMASCRIPT_EDITION,
+    TOOLS_DIR_ENV,
 };
 use sha2::{Digest, Sha256};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -81,6 +81,29 @@ fn corpus_missing_tools_refusal_names_tool_directory() {
     assert!(!msg.contains("toolchain install"), "{msg}");
 }
 
+fn run_release_driver(
+    app: &Path,
+    dts: &str,
+    sources: &[String],
+    dep_root: Option<&Path>,
+) -> [String; 3] {
+    let mut driver = Command::new(env!("CARGO_BIN_EXE_exact-ts-build"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = serde_json::json!({
+        "app_dir": app, "contract_dts": dts, "sources": sources,
+        "dep_root": dep_root, "dev": false, "skip_typecheck": false
+    });
+    serde_json::to_writer(driver.stdin.take().unwrap(), &request).unwrap();
+    let response = driver.wait_with_output().unwrap();
+    assert!(response.status.success());
+    let files: Result<[String; 3], serde_json::Value> =
+        serde_json::from_slice(&response.stdout).unwrap();
+    files.unwrap()
+}
+
 #[test]
 fn corpus_web_fixture_and_repo_fixture_build_identically() {
     let Some(tools) = resolve_tools_or_skip("corpus_web_fixture") else {
@@ -126,26 +149,7 @@ fn corpus_web_fixture_and_repo_fixture_build_identically() {
     assert!(!built.bundle_mjs.contains("import("));
     assert!(check_forbidden_globals(&built.bundle_mjs).is_ok());
 
-    let mut driver = Command::new(env!("CARGO_BIN_EXE_exact-ts-build"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let request = serde_json::json!({
-        "app_dir": dir, "contract_dts": dts, "sources": sources,
-        "dep_root": null, "dev": false, "skip_typecheck": false
-    });
-    driver
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.to_string().as_bytes())
-        .unwrap();
-    let response = driver.wait_with_output().unwrap();
-    assert!(response.status.success());
-    let files: Result<[String; 3], serde_json::Value> =
-        serde_json::from_slice(&response.stdout).unwrap();
-    let [module, manifest, bytecode] = files.unwrap();
+    let [module, manifest, bytecode] = run_release_driver(&dir, &dts, &sources, None);
     assert_eq!(module, &*built.bundle_mjs);
     assert_eq!(manifest, built.manifest_json);
     let ibc = exact_js_ts_build::compile_to_ibc(&built).unwrap();
@@ -673,45 +677,16 @@ fn corpus_helper_diagnostic_names_authored_file() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn corpus_checker_and_bundler_read_one_snapshot() {
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
 
-    let Some(real) = std::env::var_os(TOOLS_DIR_ENV).and_then(|path| fs::canonicalize(path).ok())
-    else {
-        eprintln!("SKIP: set {TOOLS_DIR_ENV} to exercise a save between the native tools");
+    let Some(tools) = resolve_tools_or_skip("corpus_checker_and_bundler_read_one_snapshot") else {
         return;
     };
-    let real_lib = real.join("lib");
-    if !real_lib.join("tsc").is_file() {
-        eprintln!("SKIP: this checker fixture needs the native lib/tsc layout");
-        return;
-    }
     let app = tempfile::tempdir().unwrap();
     let helper = app.path().join("helper.ts");
     fs::write(&helper, "export function value(): number { return 73; }\n").unwrap();
-    let tools_dir = tempfile::tempdir().unwrap();
-    let lib = tools_dir.path().join("lib");
-    let bin = tools_dir.path().join("bin");
-    fs::create_dir(&lib).unwrap();
-    fs::create_dir(&bin).unwrap();
-    std::os::unix::fs::symlink(real.join("bin/esbuild"), bin.join("esbuild")).unwrap();
-    fs::copy(real_lib.join("tsc"), lib.join("real-tsc")).unwrap();
-    for entry in fs::read_dir(real_lib).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name().to_string_lossy().ends_with(".d.ts") {
-            fs::copy(entry.path(), lib.join(entry.file_name())).unwrap();
-        }
-    }
-    let checker = lib.join("tsc");
-    fs::write(&checker, format!(
-        "#!/bin/sh\n\"$(dirname \"$0\")/real-tsc\" \"$@\" || exit $?\n\
-         if [ \"$1\" = --noEmit ]; then printf '%s\\n' \"export function value(): number {{ return 'changed'; }}\" > '{}'; fi\n",
-        helper.display()
-    )).unwrap();
-    fs::set_permissions(&checker, fs::Permissions::from_mode(0o755)).unwrap();
-    let tools = Tools::resolve_in(tools_dir.path()).unwrap();
     with_source(
         app.path(),
         concat!(
@@ -719,16 +694,25 @@ fn corpus_checker_and_bundler_read_one_snapshot() {
             "export function countLetters(text: string) { return text.length + value(); }\n",
         ),
         |req| {
-            let built =
-                build(&tools, &req).expect("a save after checking cannot change the bundle");
-            assert!(fs::read_to_string(&helper).unwrap().contains("'changed'"));
+            let edit = "export function value(): number { return 'changed'; }\n";
+            let built = build_with_output(&tools, &req, &|command| {
+                let output = command.output()?;
+                if command.get_program() == tools.checker()
+                    && command.get_args().any(|arg| arg == "--noEmit")
+                {
+                    fs::write(&helper, edit)?;
+                }
+                Ok(output)
+            })
+            .expect("a save after checking cannot change the bundle");
+            assert_eq!(fs::read_to_string(&helper).unwrap(), edit);
             assert!(
                 built.bundle_mjs.contains("return 73"),
                 "{}",
                 &*built.bundle_mjs
             );
             assert!(
-                !built.bundle_mjs.contains("'changed'"),
+                !built.bundle_mjs.contains("changed"),
                 "{}",
                 &*built.bundle_mjs
             );
@@ -1012,6 +996,47 @@ fn mounted_source_errors_name_the_authored_file() {
                 assert_eq!(err.code(), code);
                 assert_eq!(err.location.unwrap().file, file);
                 assert!(err.message.contains(file.to_str().unwrap()));
+            }
+        },
+    );
+}
+
+#[test]
+fn driver_without_a_dependency_root_resolves_workspace_packages() {
+    use std::fs;
+
+    let Some(_) = resolve_tools_or_skip("driver_workspace_packages") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path();
+    let app = workspace.join("apps/demo");
+    for (root, name, word) in [
+        (workspace, "shared-word", "workspace-word"),
+        (workspace, "suffix", "workspace-suffix"),
+        (app.as_path(), "suffix", "app-suffix"),
+    ] {
+        let package = root.join("node_modules").join(name);
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("index.ts"),
+            format!("export const word = '{word}';\n"),
+        )
+        .unwrap();
+    }
+    with_source(
+        &app,
+        r#"
+import { word } from "shared-word";
+import { word as suffix } from "suffix";
+export function countLetters(text: string) { return text.length + word.length + suffix.length }
+"#,
+        |req| {
+            for (root, expected) in [(None, "app-suffix"), (Some(workspace), "workspace-suffix")] {
+                let [module, ..] =
+                    run_release_driver(&app, req.contract_dts, req.expected_sources, root);
+                assert!(module.contains("workspace-word"), "{module}");
+                assert!(module.contains(expected), "{module}");
             }
         },
     );

@@ -60,7 +60,7 @@ fn self_only_style_change(
         || old_s.aspect_ratio != new_s.aspect_ratio
         || old_s.aspect_ratio_content_box != new_s.aspect_ratio_content_box
         || old_s.grid_item != new_s.grid_item
-        || old_s.columns != new_s.columns
+        || old_s.block != new_s.block
         || old_s.absolute_clearance != new_s.absolute_clearance
         || old_s.inset_credit != new_s.inset_credit
         || old_s.resolved_deps != new_s.resolved_deps
@@ -327,7 +327,7 @@ impl SimpleTree {
         };
         let index = self.free.pop().unwrap_or_else(|| {
             let i = self.slots.len().try_into().expect("node table exhausted");
-            self.slots.push((0, None));
+            self.slots.push((self.min_generation, None));
             i
         });
         let slot = &mut self.slots[index as usize];
@@ -767,6 +767,7 @@ impl SimpleTree {
                 && s.position != Position::Sticky
                 && s.writing.mode == WritingMode::HorizontalTb
                 && !s.establishes_columns()
+                && s.size_containment().is_none()
                 && matches!(
                     s.leaf_sizing,
                     crate::LeafSizing::Intrinsic | crate::LeafSizing::BlockText
@@ -840,7 +841,7 @@ impl SimpleTree {
             && s.flex_item_keywords == FlexItemKeywords::default()
             && matches!(s.overflow[0], Overflow::Visible | Overflow::Clip)
             && matches!(s.overflow[1], Overflow::Visible | Overflow::Clip)
-            && s.columns.is_none()
+            && s.block.is_none()
             && deps.percentage[1] == 0
             && deps.calc[1] == 0
             && !s.gap[1].reads_basis(calc);
@@ -849,7 +850,7 @@ impl SimpleTree {
             intrinsic_depends_on_block: u32::from(
                 s.aspect_ratio.is_some()
                     || s.writing.mode != WritingMode::HorizontalTb
-                    || s.columns.is_some()
+                    || s.block.is_some()
                     || (matches!(s.display, Display::Flex | Display::InlineFlex)
                         && matches!(
                             s.flex_direction,
@@ -917,6 +918,43 @@ impl SimpleTree {
     }
     pub(crate) fn will_grow_slots(&self) -> bool {
         self.free.is_empty()
+    }
+    /// Rebuild the free list from high to low so the next insert takes the
+    /// lowest hole. Only a committed turn can change the order of reuse.
+    pub(crate) fn trim_post_burst(&mut self, start: bool, commit: bool) -> bool {
+        if start && commit && !self.free.is_empty() {
+            self.free.clear();
+            self.trim_cursor = self.slots.len() as u32;
+        }
+        if !start && self.trim_cursor == 0 {
+            return true;
+        }
+        let stop = self.trim_cursor.saturating_sub(256);
+        while self.trim_cursor > stop {
+            self.trim_cursor -= 1;
+            let i = self.trim_cursor as usize;
+            let (generation, node) = &self.slots[i];
+            if node.is_none() {
+                if i + 1 == self.slots.len() {
+                    self.min_generation = self.min_generation.max(*generation);
+                    self.slots.pop();
+                } else {
+                    self.free.push(self.trim_cursor);
+                }
+            }
+        }
+        if stop != 0 {
+            return false;
+        }
+        fn shrink<T>(buffer: &mut Vec<T>) {
+            let keep = (buffer.len() + 32).max(64);
+            if buffer.capacity() > keep * 2 {
+                buffer.shrink_to(keep);
+            }
+        }
+        shrink(&mut self.slots);
+        shrink(&mut self.free);
+        true
     }
     /// Remove a single node while capturing everything needed for exact O(1) rollback.
     /// Its children are orphaned after, by `orphan_children`.

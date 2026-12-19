@@ -368,6 +368,14 @@ impl Plan {
                 edges(action, row.key, None);
             }
         }
+        #[cfg(not(exact_literal_timers))]
+        for row in &self.timer_delays {
+            edges(
+                actions + self.timer(row.timer).action.0 as usize,
+                row.delay,
+                None,
+            );
+        }
         for row in self.sequences.iter() {
             let Some(ended) = row.ended else {
                 continue;

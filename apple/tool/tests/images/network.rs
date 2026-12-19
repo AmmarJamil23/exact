@@ -97,9 +97,14 @@ impl Server {
                     let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
                     if path.is_empty() { return; }
                     if let Some(prefix) = path.strip_suffix("/arrived") {
-                        let count = seen.lock().unwrap().keys().filter(|key| {
-                            key.starts_with(prefix) && key.as_bytes().get(prefix.len()) == Some(&b'/')
-                        }).count();
+                        let count = {
+                            let seen = seen.lock().unwrap();
+                            seen.get(prefix).copied().unwrap_or_else(|| {
+                                seen.keys().filter(|key| {
+                                    key.starts_with(prefix) && key.as_bytes().get(prefix.len()) == Some(&b'/')
+                                }).count()
+                            })
+                        };
                         let body = count.to_string();
                         let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
                         return;

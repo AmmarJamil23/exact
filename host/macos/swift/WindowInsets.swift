@@ -96,7 +96,7 @@ final class WindowSource: NSObject {
         Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left))
     }
     if readsNativeChain, let content = window.contentView {
-      let safe = content === host ? hostSafe : content.safeAreaInsets
+      let safe = content === host ? hostSafe : (macSessionInsets(content) ?? content.safeAreaInsets)
       let session = topDown(host.convert(host.bounds, to: nil), in: window)
       result.frames = WindowSample.Frames(
         session: session,

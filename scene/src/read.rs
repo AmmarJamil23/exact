@@ -147,8 +147,14 @@ impl Snapshot {
 
     /// The applied tables, in preorder, as a fresh walk would make them.
     pub fn tables(&self) -> Tables {
-        let ids = self.roots.iter().flat_map(|&r| self.preorder(r, false));
-        let items = ids.map(|n| self.items[&n].clone()).collect();
+        let mut items = Vec::with_capacity(self.items.len());
+        let mut stack = Vec::new();
+        for &r in &self.roots {
+            self.walk_preorder_with(r, false, &mut stack, &mut |_| {}, &mut |item| {
+                items.push(item.clone());
+                true
+            });
+        }
         Tables { roots: self.roots.clone(), items, sides: self.sides.clone() }
     }
 
@@ -353,11 +359,7 @@ impl Snapshot {
         .unwrap_or(inherited)
     }
 
-    /// The subtree under `node` in preorder, without inert subtrees when `live`.
-    fn preorder(&self, node: u32, live: bool) -> Vec<u32> {
-        self.preorder_visiting(node, live, &mut || {})
-    }
-
+    #[cfg(test)]
     fn preorder_visiting(&self, node: u32, live: bool, visit: &mut impl FnMut()) -> Vec<u32> {
         let mut out = Vec::new();
         self.walk_preorder(node, live, &mut |_| visit(), &mut |item| {
@@ -376,13 +378,25 @@ impl Snapshot {
         visit: &mut impl FnMut(usize),
         enter: &mut impl FnMut(&Item) -> bool,
     ) {
+        let mut stack = Vec::new();
+        self.walk_preorder_with(node, live, &mut stack, visit, enter);
+    }
+
+    fn walk_preorder_with(
+        &self,
+        node: u32,
+        live: bool,
+        stack: &mut Vec<u32>,
+        visit: &mut impl FnMut(usize),
+        enter: &mut impl FnMut(&Item) -> bool,
+    ) {
         if live && self.authored_inert != 0 {
             return self.preorder_live(node, visit, enter);
         }
         // Keep only later siblings on the stack. A single caption can
         // descend through its entire chain without reserving any slots.
+        stack.clear();
         let mut next = Some(node);
-        let mut stack = Vec::new();
         while let Some(id) = next.take().or_else(|| stack.pop()) {
             visit(stack.capacity());
             if let Some(item) =
@@ -426,18 +440,38 @@ impl Snapshot {
     /// Reading order, which is also sequential focus order: the child lists in preorder,
     /// without inert entries.
     pub fn reading_order(&self) -> Vec<u32> {
-        self.roots.iter().flat_map(|&r| self.preorder(r, true)).collect()
+        self.reading_order_visiting(|| {})
     }
 
     /// Reading order with one observation per traversal step, including covered roots.
     #[doc(hidden)]
     pub fn reading_order_visiting(&self, mut visit: impl FnMut()) -> Vec<u32> {
-        self.roots.iter().flat_map(|&r| self.preorder_visiting(r, true, &mut visit)).collect()
+        let mut out = if !self.has_coverage() && self.authored_inert == 0 {
+            Vec::with_capacity(self.items.len())
+        } else {
+            Vec::new()
+        };
+        let mut stack = Vec::new();
+        for &r in &self.roots {
+            self.walk_preorder_with(r, true, &mut stack, &mut |_| visit(), &mut |item| {
+                out.push(item.node.node);
+                true
+            });
+        }
+        out
     }
 
     /// All nodes in structural reading order, including covered entries for inspection.
     pub fn all_reading_order(&self) -> Vec<u32> {
-        self.roots.iter().flat_map(|&r| self.preorder(r, false)).collect()
+        let mut out = Vec::with_capacity(self.items.len());
+        let mut stack = Vec::new();
+        for &r in &self.roots {
+            self.walk_preorder_with(r, false, &mut stack, &mut |_| {}, &mut |item| {
+                out.push(item.node.node);
+                true
+            });
+        }
+        out
     }
 
     /// A frame in window coordinates before live scrolling or transforms.
@@ -502,21 +536,40 @@ impl Snapshot {
         self.item(node).is_some_and(|i| takes(i.node.flags) && !self.inert(node))
     }
 
-    /// Preorder with each sibling list stably sorted by the producer's stacking rank.
-    pub fn paint_order(&self) -> Vec<u32> {
-        let mut out = Vec::new();
-        let mut stack: Vec<_> = self.roots.iter().rev().copied().collect();
-        while let Some(n) = stack.pop() {
-            out.push(n);
-            stack.extend(self.ordered_children(n).into_iter().rev());
-        }
-        out
+    #[inline]
+    fn paint_rank(&self, node: u32) -> i64 {
+        self.row::<PaintOrder>(node).map_or(0, |(r, _)| r.rank)
     }
 
-    fn ordered_children(&self, node: u32) -> Vec<u32> {
-        let mut children = self.items[&node].children.clone();
-        children.sort_by_key(|&c| self.row::<PaintOrder>(c).map_or(0, |(r, _)| r.rank));
-        children
+    // Keep the structural order when it already matches paint order.
+    fn rank_children(&self, children: &[u32], ranked: &mut Vec<(i64, u32)>) {
+        ranked.clear();
+        if children.len() <= 1
+            || self.rows::<PaintOrder>().is_empty()
+            || children.iter().map(|&c| self.paint_rank(c)).is_sorted()
+        {
+            return;
+        }
+        ranked.extend(children.iter().map(|&c| (self.paint_rank(c), c)));
+        ranked.sort_by_key(|&(rank, _)| rank);
+    }
+
+    /// Preorder with each sibling list stably sorted by the producer's stacking rank.
+    pub fn paint_order(&self) -> Vec<u32> {
+        let mut out = Vec::with_capacity(self.items.len());
+        let mut stack: Vec<_> = self.roots.iter().rev().copied().collect();
+        let mut ranked: Vec<(i64, u32)> = Vec::new();
+        while let Some(n) = stack.pop() {
+            out.push(n);
+            let children = &self.items[&n].children;
+            self.rank_children(children, &mut ranked);
+            if ranked.is_empty() {
+                stack.extend(children.iter().rev().copied());
+            } else {
+                stack.extend(ranked.iter().rev().map(|&(_, c)| c));
+            }
+        }
+        out
     }
 
     /// The topmost node that takes input whose hit region (its frame and slop) holds the
@@ -552,36 +605,47 @@ impl Snapshot {
         if inert && self.modals.is_empty() {
             return None;
         }
-        let (n, s) = (&item.node, self.row::<Slop>(id).map_or(Slop::default(), |(s, _)| *s));
+        let n = &item.node;
         let (ox, oy) = (origin.0 + n.x, origin.1 + n.y);
         let within =
             |x: f32, y: f32, w: f32, h: f32| at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h;
-        let scrolls = n.flags & flag::SCROLLS != 0;
         // A ClipRect bounds descendants only, in the owner's box before its own offset (R16).
         let open = |(c, _): &(ClipRect, String)| within(ox + c.x, oy + c.y, c.width, c.height);
-        if self.row(id).is_none_or(open) {
-            let (sx, sy) = if scrolls { offset(id) } else { (0., 0.) };
-            let mut hits = self.ordered_children(id).into_iter().rev().filter_map(|c| {
+        if !item.children.is_empty() && self.row::<ClipRect>(id).is_none_or(open) {
+            let (sx, sy) = if n.flags & flag::SCROLLS != 0 { offset(id) } else { (0., 0.) };
+            let child_origin = (ox - sx, oy - sy);
+            let check = |child| {
                 self.hit_in(
-                    c,
-                    (ox - sx, oy - sy),
+                    child,
+                    child_origin,
                     at,
                     offset,
                     inert,
                     #[cfg(test)]
                     visit,
                 )
-            });
-            if let Some(hit) = hits.next() {
-                return Some(hit);
+            };
+            let mut ranked = Vec::new();
+            self.rank_children(&item.children, &mut ranked);
+            let hit = if ranked.is_empty() {
+                item.children.iter().rev().copied().find_map(check)
+            } else {
+                ranked.iter().rev().find_map(|&(_, c)| check(c))
+            };
+            if hit.is_some() {
+                return hit;
             }
         }
         #[cfg(exact_native)]
         if !self.native_pointer(id) {
             return None;
         }
+        if !takes(n.flags) || inert {
+            return None;
+        }
+        let s = self.row::<Slop>(id).map_or(Slop::default(), |(s, _)| *s);
         let (w, h) = (n.width + s.left + s.right, n.height + s.top + s.bottom);
-        (takes(n.flags) && within(ox - s.left, oy - s.top, w, h) && !inert).then_some(id)
+        within(ox - s.left, oy - s.top, w, h).then_some(id)
     }
 
     /// The node an input names, if it is still what was shown: held at the generation the

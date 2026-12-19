@@ -71,9 +71,9 @@ impl Index {
     fn retain(&mut self, text: &Rope, group: Range<usize>, marked: bool) -> bool {
         let end = text.len_lines() - (self.blocks.len_chars() - group.end);
         let size = end - group.start;
-        // A deletion from a marked section can run through the opening
-        // fence. Its old closer may now open a different code block.
-        if size > 2 * GROUP || self.blocks.slice(group.clone()).chars().any(|c| c == FENCE) {
+        // Deleting across a fence or table can change the following rows.
+        let old = self.blocks.slice(group.clone());
+        if size > 2 * GROUP || old.chars().any(|c| matches!(c, FENCE | RULE)) {
             return false;
         }
         let part = lines(text, group.start..end).to_string();
@@ -84,18 +84,13 @@ impl Index {
         }
         let spaces = || " ".repeat(size - 1);
         let marks = if marked {
-            let Some(marks) = marked_breaks(&part, spaces()) else {
-                return false;
-            };
-            marks
-        } else if independent(&part) {
-            if size == group.len() {
-                return true;
-            }
-            spaces()
+            marked_breaks(&part, spaces())
+        } else if size == group.len() {
+            return independent(&part);
         } else {
-            return false;
+            independent(&part).then(spaces)
         };
+        let Some(marks) = marks else { return false };
         // The last break belongs to the unchanged suffix.
         let before = group.start..group.end - 1;
         if self.blocks.slice(before.clone()) != marks {
@@ -169,8 +164,17 @@ impl Index {
 fn independent(source: &str) -> bool {
     let mut markers = 0;
     let mut brackets = 0;
-    for byte in source.bytes() {
+    // Between letters or digits an underscore cannot open or close
+    // emphasis. A star between spaces has neither flank. A single
+    // tilde cannot pair with a strikethrough delimiter.
+    for (i, byte) in source.bytes().enumerate() {
+        // Slice only at the ASCII markers below, on UTF-8 boundaries.
+        let before = || source[..i].chars().next_back().unwrap_or(' ');
+        let after = || source[i + 1..].chars().next().unwrap_or(' ');
         match byte {
+            b'_' if before().is_alphanumeric() && after().is_alphanumeric() => (),
+            b'*' if before().is_whitespace() && after().is_whitespace() => (),
+            b'~' if before() != '~' && after() != '~' => (),
             b'[' | b']' => brackets += 1,
             b'\\' | b'<' | b'>' => return false,
             b'`' | b'*' | b'_' | b'~' => markers += 1,
@@ -185,12 +189,8 @@ fn independent(source: &str) -> bool {
     }
     let parsed = style(source);
     // A URL on a line by itself can become an embed only after a split.
-    if brackets != 2 * parsed.links.len()
-        || parsed
-            .paragraphs
-            .iter()
-            .any(|p| p.kind == md::ParagraphKind::Embed)
-    {
+    let embed = |p: &md::Paragraph| p.kind == md::ParagraphKind::Embed;
+    if brackets != 2 * parsed.links.len() || parsed.paragraphs.iter().any(embed) {
         return false;
     }
     // Code delimiters include padding spaces. Counting those spaces as
@@ -198,15 +198,11 @@ fn independent(source: &str) -> bool {
     let units: Vec<_> = source.encode_utf16().collect();
     let paired = parsed
         .delimiters
-        .iter()
+        .into_iter()
         .flat_map(|(open, close)| [open, close])
-        .map(|range| {
-            units[range.start as usize..range.end as usize]
-                .iter()
-                .filter(|&&unit| unit != u16::from(b' '))
-                .count()
-        })
-        .sum::<usize>();
+        .flat_map(|r| &units[r.start as usize..r.end as usize])
+        .filter(|&&unit| unit != u16::from(b' '))
+        .count();
     markers == paired
 }
 
@@ -229,16 +225,21 @@ fn groups(text: RopeSlice<'_>, source: &str, breaks: &str) -> (String, String) {
     let mut marks = breaks.to_owned();
     let slice = |lo, hi| &source[text.line_to_byte(lo)..text.line_to_byte(hi)];
     let mut next = 0;
-    for block in breaks.split_inclusive('\n') {
+    for block in breaks.split_inclusive(['\n', RULE, ROW]) {
         let start = next;
         next += block.len();
-        // The opener ends all inline spans, but must stay in the
-        // same block as the preceding text in case it is edited.
-        let block = block.split_once(FENCE).map_or(block, |(prose, _)| prose);
-        if block.len() <= 2 * GROUP || block.contains(RULE) {
+        // Prose ends before a fence or the two-line table header. Keep
+        // the header with the last group in case a new pipe moves it.
+        let table = block.ends_with(RULE);
+        let prose = if table {
+            &block[..block.len() - 2]
+        } else {
+            block.split_once(FENCE).map_or(block, |(before, _)| before)
+        };
+        if prose.len() <= 2 * GROUP {
             continue;
         }
-        let end = start + block.len();
+        let end = start + prose.len();
         let part = slice(start, end);
         // One marker per full chunk bounds a section to less than two
         // chunks. These breaks survive unfinished emphasis while typing.
@@ -246,17 +247,17 @@ fn groups(text: RopeSlice<'_>, source: &str, breaks: &str) -> (String, String) {
         let chunk = |i| slice(i, (i + GROUP).min(end));
         let dense = chunks
             .clone()
-            .take(block.len() / GROUP)
+            .take(prose.len() / GROUP)
             .all(|i| chunk(i).lines().any(md::starts_marked_block));
         if !dense && chunks.clone().all(|i| independent(chunk(i))) {
             for line in chunks.skip(1) {
                 marks.replace_range(line - 1..line, "\n");
             }
-        } else if let Some(cuts) = marked_breaks(part, block.to_owned()) {
+        } else if let Some(cuts) = marked_breaks(part, prose.to_owned()) {
             blocks.replace_range(start..end, &cuts);
             marks.replace_range(start..end, &cuts);
         }
-        if end < next {
+        if end < next && !table {
             marks.replace_range(end - 1..end, "\n");
         }
     }
@@ -305,6 +306,68 @@ pub struct Markdown {
 }
 
 impl Markdown {
+    /// Search the same UTF-16 runs that DirectWrite receives. A caret
+    /// uses the style to its right. Hard breaks have no ink.
+    pub fn find_style(
+        &mut self,
+        mut at: Range<usize>,
+        present: bool,
+        backward: bool,
+        style: fn(&Decoration) -> bool,
+    ) -> Option<Range<usize>> {
+        fn step<I: DoubleEndedIterator>(iter: &mut I, backward: bool) -> Option<I::Item> {
+            let next = if backward { I::next_back } else { I::next };
+            next(iter)
+        }
+
+        let row = |p| self.text.char_to_line(self.text.utf16_cu_to_char(p));
+        let caret = at.is_empty();
+        let mut rows = row(at.start)..=row(at.clone().last().unwrap_or(at.start));
+        while let Some(n) = step(&mut rows, backward) {
+            // All markup is visible, so even a heading has a marker
+            // span. A parsed group without spans has no style runs.
+            if !caret && self.lines.contains(&n) && self.styled.spans.is_empty() {
+                continue;
+            }
+            let mut marks = self.line(n);
+            marks.retain(style);
+            let base = self.text.char_to_utf16_cu(self.text.line_to_char(n));
+            if caret {
+                let found = marks.iter().any(|d| d.range.contains(&(at.start - base)));
+                return (found == present).then_some(at);
+            }
+            // A heading's weight covers its inline spans. A color change
+            // can also split one continuous style into adjacent ranges.
+            marks.dedup_by(|next, prev| {
+                if next.range.start > prev.range.end {
+                    return false;
+                }
+                prev.range.end = prev.range.end.max(next.range.end);
+                true
+            });
+            let mut runs = marks.into_iter();
+            while let Some(run) = step(&mut runs, backward) {
+                let start = at.start.max(base + run.range.start);
+                let end = at.end.min(base + run.range.end);
+                if start >= end {
+                    continue;
+                }
+                if present {
+                    return Some(start..end);
+                }
+                let gap = if backward {
+                    end..std::mem::replace(&mut at.end, start)
+                } else {
+                    std::mem::replace(&mut at.start, end)..start
+                };
+                if !gap.is_empty() {
+                    return Some(gap);
+                }
+            }
+        }
+        (!present && !at.is_empty()).then_some(at)
+    }
+
     pub fn context(&self, line: usize) -> Range<usize> {
         around(&self.index.groups, line)
     }

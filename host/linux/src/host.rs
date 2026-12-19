@@ -10,7 +10,7 @@ use crate::answer::{Answer, HttpAnswer, Mail, Mailbox, Typed};
 use crate::font;
 use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
-use crate::paint::{field_value, paint_with, Effect, Painted, View};
+use crate::paint::{field_value, paint_with, scroll_limit, Effect, Painted, View};
 use crate::remote::{nearest, Direction};
 pub use exact_core_engine::ExactApp;
 use exact_core_engine::{Capability, CoreEngine, DataPath, HostInputs, TerminalCompanion};
@@ -20,7 +20,7 @@ use exact_engine_api::{
     ScrollPosition, Verdict, Viewport,
 };
 use exact_plan::{Plan, Value};
-use exact_scene::{flag, Kind, Snapshot};
+use exact_scene::{flag, ClipRect, Kind, Snapshot};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -1304,18 +1304,21 @@ where
         let mut at = self.snapshot.parent(node);
         while let Some(scroller) = at {
             at = self.snapshot.parent(scroller);
-            let Some((port_top, port, content)) = self.port(scroller) else {
+            let Some((clip, most)) = self.port(scroller) else {
                 continue;
             };
-            let (within, offset) = (top - port_top, self.offset(scroller));
+            let Some((_, y, _, _)) = self.snapshot.window_frame(scroller) else {
+                continue;
+            };
+            let (within, offset) = (top - (y + clip.y), self.offset(scroller));
             let wanted = if within < offset {
                 within
-            } else if within + height > offset + port {
-                within + height - port
+            } else if within + height > offset + clip.height {
+                within + height - clip.height
             } else {
                 offset
             };
-            self.scroll_to(scroller, wanted, port, content);
+            self.scroll_to(scroller, wanted, most);
             top -= self.offset(scroller);
         }
     }
@@ -1358,35 +1361,29 @@ where
     /// Move the single root scroller to an absolute display position.
     pub fn scroll_root(&mut self, offset: u32) -> Result<(), String> {
         if let &[root] = self.snapshot.roots() {
-            if let Some((_, port, content)) = self.port(root) {
-                self.scroll_to(root, offset as f32, port, content);
+            if let Some((_, most)) = self.port(root) {
+                self.scroll_to(root, offset as f32, most);
                 return self.settle();
             }
         }
         Ok(())
     }
 
-    /// A scroller's top in the window, its port's height and its content's.
-    fn port(&self, node: u32) -> Option<(f32, f32, f32)> {
+    /// The scroller's inner clip and maximum offset.
+    fn port(&self, node: u32) -> Option<(&ClipRect, f32)> {
         let item = self.snapshot.item(node)?;
         if item.node.flags & flag::SCROLLS == 0 {
             return None;
         }
-        let (_, top, _, port) = self.snapshot.window_frame(node)?;
-        let content = self
-            .companion
-            .nodes
-            .get(&node)
-            .and_then(|m| m.content_bottom);
-        Some((top, port, content.unwrap_or(port)))
+        let (clip, _) = self.snapshot.row::<ClipRect>(node)?;
+        Some((clip, scroll_limit(&self.snapshot, &item.node)))
     }
 
     fn offset(&self, scroller: u32) -> f32 {
         self.scroll.get(&scroller).copied().unwrap_or(0.0)
     }
 
-    fn scroll_to(&mut self, scroller: u32, wanted: f32, port: f32, content: f32) {
-        let most = (content - port).max(0.0);
+    fn scroll_to(&mut self, scroller: u32, wanted: f32, most: f32) {
         let next = wanted.clamp(0.0, most);
         if next == self.offset(scroller) {
             return;
@@ -1406,31 +1403,30 @@ where
 
     /// Whether `scroller` can move `by` pixels: it is not at that end of its content.
     fn room(&self, scroller: u32, by: f32) -> bool {
-        let Some((_, port, content)) = self.port(scroller) else {
+        let Some((_, most)) = self.port(scroller) else {
             return false;
         };
         let before = self.offset(scroller);
-        (before + by).clamp(0.0, (content - port).max(0.0)) != before
+        (before + by).clamp(0.0, most) != before
     }
 
     /// Move `scroller` by `by` pixels, as far as its content goes.
     fn scroll_node(&mut self, scroller: u32, by: f32) {
-        if let Some((_, port, content)) = self.port(scroller) {
-            self.scroll_to(scroller, self.offset(scroller) + by, port, content);
+        if let Some((_, most)) = self.port(scroller) {
+            self.scroll_to(scroller, self.offset(scroller) + by, most);
         }
     }
 
     /// Scroll the presented frame's first scroller that can move, by the pixels `by`
     /// gives for its port's height.
     fn scroll_by(&mut self, by: impl Fn(f32) -> f32) {
-        let shown = self.presented.as_ref();
-        let scrollers: Vec<u32> = shown
-            .map(|painted| painted.scrollers.iter().map(|s| s.node).collect())
-            .unwrap_or_default();
-        for scroller in scrollers {
-            let by = self.port(scroller).map_or(0.0, |(_, port, _)| by(port));
-            if self.room(scroller, by) {
-                return self.scroll_node(scroller, by);
+        for s in self.presented.iter().flat_map(|p| &p.scrollers) {
+            if let Some((clip, most)) = self.port(s.node) {
+                let before = self.offset(s.node);
+                let next = (before + by(clip.height)).clamp(0., most);
+                if next != before {
+                    return self.scroll_to(s.node, next, most);
+                }
             }
         }
     }

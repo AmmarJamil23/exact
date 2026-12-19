@@ -14,6 +14,34 @@ extension Snapshot {
   func childCount(_ id: UInt32) -> Int { children(id).count }
 }
 
+func queryAppScrollQuiet(
+  _ raw: UnsafeMutableRawPointer, _ id: UInt32, _ lo: inout Double, _ hi: inout Double
+) -> Bool {
+  if id == 5 { return false }
+  lo = -.infinity
+  hi = .infinity
+  return true
+}
+func postAppScrolled(
+  _ raw: UnsafeMutableRawPointer, _ identity: UInt64, _ generation: UInt32,
+  _ target: inout ExactSceneTarget, _ offset: Double, _ maximum: Double, _ completed: Bool
+) -> Bool {
+  let host = Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue()
+  if host.full { return false }
+  host.reportModes.append(host.reportInteractive)
+  host.wire.append("report \(target.node)")
+  if target.node == 33 { host.lastStrip = (offset, maximum) }
+  if target.node == 5 || target.node == 8 { host.changes.append(offset) }
+  if completed { host.ends.append(offset) }
+  return true
+}
+func setAppScrollInteractive(_ raw: UnsafeMutableRawPointer, _ active: Bool) {
+  Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().reportInteractive = active
+}
+func setAppScrollActive(_ raw: UnsafeMutableRawPointer, _ active: Bool) {
+  Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().scrollActivity.append(active)
+}
+
 protocol MacAccessibilityLeaf: AnyObject { var axHidden: Bool { get set } }
 
 extension MacWheelState {
@@ -901,7 +929,7 @@ MainActor.assumeIsolated {
   pane.addSubview(scroll)
   scroll.updateExtent(CGSize(width: 900, height: 700))
   let host = SessionView()
-  host.window = window
+  host.testWindow = window
   host.views[7] = scroll
   host.snapshot?.frames[7] = rect
   let clip = scroll.contentView
@@ -1004,7 +1032,7 @@ MainActor.assumeIsolated {
   pane.layoutSubtreeIfNeeded()
   precondition(NSEdgeInsetsEqual(nested.documentCredit, zero))
   let host = SessionView()
-  host.window = sheet
+  host.testWindow = sheet
   host.views[1] = list
   host.views[2] = nested
   let target = NSMakeRect(370, 310, 45, 36)
@@ -1272,13 +1300,13 @@ MainActor.assumeIsolated {
   }
 }
 
-// Queue the drag and release together. AppKit can move the clip for the first
-// time during mouse-up, while the scroller still reports its knob.
+// Enter tracking mode before queuing the first drag and release together.
+// AppKit can move the clip on mouse-up while the scroller still reports its knob.
 MainActor.assumeIsolated {
   let frame = NSMakeRect(0, 0, 400, 300)
   let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-  let pane = NSView(frame: frame)
-  window.contentView = pane
+  let pane = window.contentView!
+  _ = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .eventTracking, dequeue: false)
   pane.additionalSafeAreaInsets = NSEdgeInsets(top: 40, left: 42, bottom: 48, right: 56)
   let size = CGSize(width: 396, height: 290)
   @MainActor func track(_ page: NSScrollView, horizontal: Bool, distance: CGFloat) -> CGPoint {
@@ -1361,11 +1389,13 @@ MainActor.assumeIsolated {
     owner.flushMacScrollReports()
   }
   precondition(reports.quietHitCount == 8 && reports.postedCount == 0 && owner.ends.isEmpty)
+  precondition(owner.scrollActivity == [true], "one wheel burst must suspend relief once")
   let deadline = Date(timeIntervalSinceNow: 5)
   while list.isLiveScrolling && Date() < deadline {
     RunLoop.main.run(mode: .default, before: deadline)
   }
   precondition(!list.isLiveScrolling && owner.ends == [80] && reports.postedCount == 1)
+  precondition(owner.scrollActivity == [true, false])
   list.scrollWheel(with: wheel)
   list.contentView.scrollToPosition(CGPoint(x: 0, y: 90))
   NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
@@ -1375,4 +1405,5 @@ MainActor.assumeIsolated {
   list.scrollWheel(with: wheel)
   list.resetForRecycle(oldId: 9, newId: 10, host: owner)
   precondition(!list.isLiveScrolling)
+  precondition(owner.scrollActivity == [true, false, true, false, true, false])
 }

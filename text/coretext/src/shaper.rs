@@ -4,16 +4,13 @@
 use crate::{
     certify::{is_safe_cjk_or_kana_slice, is_safe_space_neighbor, is_safe_thai_base, FaceSafety},
     ffi::*,
-    Fonts,
+    FastHashMap, FastHashSet, Fonts,
 };
 use exact_layout::{
     BidiLevel, FeatureSetId, FontId, FontMetrics, FontStyle, Glyph, Lang, Segmentation,
     ShapeRequest, ShapedRun, Shaper, ShaperCapabilities,
 };
-use std::{
-    collections::{HashMap, VecDeque},
-    ops::Range,
-};
+use std::{collections::VecDeque, ops::Range};
 
 mod word_cache;
 use word_cache::{WordCache, WordCacheKey};
@@ -25,6 +22,10 @@ const MAX_FALLBACK_WINDOW_BYTES: usize = 4096;
 /// Maximum number of cached isolated single-scalar shaping results per session.
 const MAX_SINGLE_CHAR_CACHE: usize = 2048;
 
+/// High-water element capacity above which transient `ShapeScratch` vectors
+/// are released after a burst run so steady-state RAM stays bounded.
+const SCRATCH_HIGH_WATER: usize = 2048;
+
 #[derive(Default)]
 struct ShapeScratch {
     utf16: Utf16,
@@ -35,6 +36,28 @@ struct ShapeScratch {
     overhang_batch: Vec<CGGlyph>,
     clusters: Vec<(usize, usize, usize)>,
     candidates: Vec<(usize, CGGlyph)>,
+}
+
+impl ShapeScratch {
+    #[inline]
+    fn trim_oversized(&mut self) {
+        if [
+            self.utf16.units.capacity(),
+            self.utf16.bytes.capacity(),
+            self.glyphs.capacity(),
+            self.positions.capacity(),
+            self.advances.capacity(),
+            self.indices.capacity(),
+            self.clusters.capacity(),
+            self.overhang_batch.capacity(),
+            self.candidates.capacity(),
+        ]
+        .into_iter()
+        .any(|capacity| capacity > SCRATCH_HIGH_WATER)
+        {
+            *self = Self::default();
+        }
+    }
 }
 
 struct CachedFallbackRun {
@@ -56,6 +79,7 @@ struct FallbackWindow {
     lang: Lang,
     features: FeatureSetId,
     runs: Vec<CachedFallbackRun>,
+    remaining: usize,
     cursor: usize,
 }
 
@@ -96,17 +120,17 @@ pub struct CoreTextShaper {
     /// Bounded session-local cache for isolated single-scalar shaping runs
     /// (`target == context`, 1 Unicode scalar), exact on all faces including
     /// AAT and emoji because no neighbor context exists.
-    single_char_cache: HashMap<(FontId, Lang, BidiLevel, FeatureSetId, char), ShapedRun>,
+    single_char_cache: FastHashMap<(FontId, Lang, BidiLevel, FeatureSetId, char), ShapedRun>,
     /// Exact isolated runs and words certified for assembly across spaces.
     word_cache: WordCache,
     /// Cached Core Text typesetter option dictionaries: `[None, Some(0), Some(1)]`.
     typesetter_opts: [Option<CfDictionary>; 3],
     /// Cached options for rare forced embedding levels `>= 2`.
-    extra_opts: HashMap<u8, CfDictionary>,
+    extra_opts: FastHashMap<u8, CfDictionary>,
     /// Cached empty `CFString` used to release paragraph text from reused tokenizers.
     empty_cf: Option<CfString>,
     /// Reused per-language `CFStringTokenizer` handles avoiding dictionary reloads.
-    tokenizers: HashMap<Lang, Option<CfTokenizer>>,
+    tokenizers: FastHashMap<Lang, Option<CfTokenizer>>,
     /// Reusable extraction buffers avoiding per-call heap allocations.
     scratch: ShapeScratch,
     /// Bounded transient buffer of recent `fallback()` `CTLine` runs reused by
@@ -114,10 +138,10 @@ pub struct CoreTextShaper {
     fallback_windows: VecDeque<FallbackWindow>,
     /// Session-local `(requested_font, lang)` -> exact `char -> FontId` cascade map
     /// learned directly from Core Text `fallback()` runs for space-separated scripts.
-    cascade_chars: HashMap<(FontId, Lang), HashMap<char, FontId>>,
+    cascade_chars: FastHashMap<(FontId, Lang), FastHashMap<char, FontId>>,
     /// Session-local `(requested_font, lang, CoalesceScript)` -> unique learned
     /// fallback `FontId` (`None` if conflicting faces were ever observed).
-    cascade_scripts: HashMap<(FontId, Lang, CoalesceScript), Option<FontId>>,
+    cascade_scripts: FastHashMap<(FontId, Lang, CoalesceScript), Option<FontId>>,
 }
 
 /// `text` in one font and language, as an attributed string.
@@ -215,12 +239,14 @@ impl CoreTextShaper {
     /// host environment change (Dynamic Type, Bold Text, locale, or registered
     /// font change) so subsequent layouts re-shape with fresh system faces (`P12`).
     pub fn reset_session_caches(&mut self) {
-        self.single_char_cache.clear();
-        self.word_cache.clear();
-        self.fallback_windows.clear();
-        self.cascade_chars.clear();
-        self.cascade_scripts.clear();
-        self.tokenizers.clear();
+        self.single_char_cache = FastHashMap::default();
+        self.word_cache = WordCache::default();
+        self.fallback_windows = VecDeque::new();
+        self.cascade_chars = FastHashMap::default();
+        self.cascade_scripts = FastHashMap::default();
+        self.tokenizers = FastHashMap::default();
+        self.extra_opts = FastHashMap::default();
+        self.scratch = ShapeScratch::default();
         self.fonts.clear_environment_caches();
     }
 
@@ -269,6 +295,10 @@ impl CoreTextShaper {
                         g.cluster += target_start;
                     }
                     win.cursor = (r_idx + 1) % n;
+                    win.remaining -= 1;
+                    if win.remaining == 0 {
+                        self.fallback_windows.remove(w_idx);
+                    }
                     let safety_bits = if single_clean && glyphs.len() > 1 {
                         self.certify_ltr_boundaries(req.font, req.paragraph, &req.target, &glyphs)
                     } else {
@@ -508,6 +538,7 @@ impl Shaper for CoreTextShaper {
         let rtl = req.level.0 & 1 == 1;
         if is_isolated && single_char != Some(' ') {
             if let Some(reused) = self.try_reuse_fallback(req, rtl) {
+                self.scratch.trim_oversized();
                 return reused;
             }
         }
@@ -652,12 +683,7 @@ impl Shaper for CoreTextShaper {
                     .0
                     .opentype_safe_space_gid();
                 if let Some(sp_gid) = sp_gid {
-                    let key = WordCacheKey {
-                        font: resolved_font,
-                        lang: req.lang,
-                        level: req.level,
-                        features: req.features,
-                    };
+                    let key = WordCacheKey::from_req(req);
                     harvested = self.harvest_ltr_words_from_run(
                         key,
                         sp_gid,
@@ -672,6 +698,7 @@ impl Shaper for CoreTextShaper {
                 self.insert_isolated_run(req, &shaped);
             }
         }
+        self.scratch.trim_oversized();
         shaped
     }
     fn metrics(&mut self, font: FontId) -> FontMetrics {
@@ -748,6 +775,7 @@ impl Shaper for CoreTextShaper {
         }
         if out.is_empty() {
             out.push((0..text.len(), requested));
+            self.scratch.trim_oversized();
             return out;
         }
 
@@ -900,6 +928,7 @@ impl Shaper for CoreTextShaper {
                     text: text.to_owned(),
                     lang,
                     features: style.features,
+                    remaining: cached_runs.len(),
                     runs: cached_runs,
                     cursor: 0,
                 });
@@ -934,17 +963,18 @@ impl Shaper for CoreTextShaper {
                 }
             }
         }
+        self.scratch.trim_oversized();
         out
     }
     fn word_boundaries(&mut self, text: &str, lang: Lang) -> Option<Segmentation> {
-        self.scratch.utf16.fill(text);
-        let cf_str = CfString::new(&self.scratch.utf16.units);
         let empty = self.empty_cf.get_or_insert_with(|| CfString::new(&[]));
         let tokenizer = self.tokenizers.entry(lang).or_insert_with(|| {
             let locale = self.fonts.lang_tag(lang).and_then(CfLocale::new);
             CfTokenizer::new(empty, locale.as_ref())
         });
         let tokenizer = tokenizer.as_mut()?;
+        self.scratch.utf16.fill(text);
+        let cf_str = CfString::new(&self.scratch.utf16.units);
         let tokens = tokenizer.words(&cf_str, empty);
         let mut boundaries = Vec::with_capacity(tokens.len() * 2);
         for token in tokens {
@@ -953,6 +983,7 @@ impl Shaper for CoreTextShaper {
         }
         boundaries.sort_unstable();
         boundaries.dedup();
+        self.scratch.trim_oversized();
         Some(Segmentation {
             boundaries,
             provider: "CFStringTokenizer".into(),

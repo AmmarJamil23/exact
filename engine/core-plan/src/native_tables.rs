@@ -1,5 +1,5 @@
 //! Optional native scene readers selected from property and style declarations.
-use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, StrId};
+use exact_plan::{BindingKind, BindingsRow, EventKind, NodesId, NodesRow, Opcode, Plan, StrId};
 use exact_schema::{NodeType, PropId};
 
 /// Ordinals of the lift background on a native DragOffer (LLP 1263.003).
@@ -132,13 +132,21 @@ pub struct KeyListeners {
     pub multiple: bool,
 }
 
+/// Preserve declaration identity for admission and host feature selection.
+pub fn listeners(plan: &Plan, event: EventKind) -> impl Iterator<Item = (NodesId, NodesRow)> + '_ {
+    (0..)
+        .zip(plan.nodes.iter())
+        .filter_map(move |(index, node)| {
+            node.handlers
+                .iter()
+                .any(|h| plan.handler(h).event == event)
+                .then_some((NodesId(index), node))
+        })
+}
+
 pub fn key_listeners(plan: &Plan) -> KeyListeners {
     let mut keys = KeyListeners::default();
-    for node in plan.nodes.iter().filter(|node| {
-        node.handlers
-            .iter()
-            .any(|h| plan.handler(h).event == exact_plan::EventKind::Key)
-    }) {
+    for (_, node) in listeners(plan, EventKind::Key) {
         keys.editor |= node.node_type == NodeType::TextInput as u8;
         // Even one listener under a repeated template can have several instances.
         keys.multiple = keys.any
@@ -303,7 +311,8 @@ fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u
         }
         BindingKind::Style
             if b.id == StyleId::ScrollSnapType as u16
-                || b.id == StyleId::ScrollSnapAlign as u16 =>
+                || b.id == StyleId::ScrollSnapAlign as u16
+                || b.id == StyleId::ScrollSnapStop as u16 =>
         {
             SNAP
         }
@@ -1004,7 +1013,7 @@ mod rows {
         port: Option<(u32, u8, [f32; 2])>,
         sides: &mut Sides,
     ) {
-        let (x, y, mandatory) = exact_core::style_ir::literal::scroll_snap_type_axes(snap & 0x0f);
+        let (x, y, mandatory) = exact_core::style_ir::literal::scroll_snap_type_axes(snap);
         if x || y {
             let [top, right, bottom, left] =
                 super::scroll_edges(core, slot, false).map(|v| v as f32 / 64.);
@@ -1043,6 +1052,7 @@ mod rows {
             let row = exact_scene::SnapArea::new(
                 node,
                 owner,
+                u32::from(snap & exact_core::style_ir::literal::SNAP_STOP_ALWAYS != 0),
                 x_align,
                 y_align,
                 dx - left,
@@ -1066,14 +1076,12 @@ pub fn scroll_edges(
     let Some(style) = core.computed_style(slot) else {
         return [0; 4];
     };
-    let props = if margin {
-        P::SCROLL_MARGIN
-    } else {
-        P::SCROLL_PADDING
-    };
+    if margin {
+        return style.scroll_margins();
+    }
     let mut edges = [0; 4];
     let mut port = None;
-    for (i, prop) in props.into_iter().enumerate() {
+    for (i, prop) in P::SCROLL_PADDING.into_iter().enumerate() {
         let Some(value) = style.extension(prop) else {
             continue;
         };
@@ -1083,10 +1091,18 @@ pub fn scroll_edges(
         let basis = if i % 2 == 0 { port.height } else { port.width };
         let units = crate::vocab::f64_round(f64::from(basis * 64.)) as i32;
         if let Ok(Some(length)) = value.length(units) {
-            edges[i] = if margin { length } else { length.max(0) };
+            edges[i] = length.max(0);
         }
     }
     edges
+}
+
+/// A fixed multiline editor is the only owner of the UIKit selection callback.
+/// Dynamic tags can become a different control while retaining the handler.
+pub(super) fn is_textarea(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    node.node_type == crate::vocab::NodeType::TextInput as u8
+        && crate::sites::literal_prop(plan, node, crate::vocab::PropId::SemanticTag)
+            .is_some_and(|id| plan.str(id) == "textarea")
 }
 
 /// Whether `node_type` is a `<scroll>` or `<list>` node eligible for pull-to-refresh.

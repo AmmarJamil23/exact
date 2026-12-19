@@ -14,25 +14,15 @@ pub(super) enum Seed {
     Reorder,
     Unbounded,
 }
-pub(super) fn wake_on_acceptance(seed: Seed, n: Option<&Notification>) -> bool {
-    seed == Seed::AcceptedWake
-        && matches!(
-            n,
-            Some(Notification::Verdict {
-                verdict: Verdict::Accepted,
-                ..
-            })
-        )
-}
-pub(super) fn quiet_delay(seed: Seed, n: Option<&Notification>) -> bool {
-    seed == Seed::QuietDelay
-        && matches!(
-            n,
-            Some(Notification::Verdict {
-                verdict: Verdict::Delayed,
-                ..
-            })
-        )
+pub(super) fn seed_wake(seed: Seed, note: &Notification, wake: bool) -> bool {
+    let Notification::Verdict { verdict, .. } = note else {
+        return wake;
+    };
+    match (seed, verdict) {
+        (Seed::AcceptedWake, Verdict::Accepted) => true,
+        (Seed::QuietDelay, Verdict::Delayed) => false,
+        _ => wake,
+    }
 }
 pub(super) fn after_drain<C>(s: &mut State<C>) {
     // A stale drain races a queued publication and leaves its wake marked as sent.
@@ -275,6 +265,48 @@ fn pending_input_and_unread_revisions_hold_close_review() {
     assert!(!h.worker.is_settled());
     h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(h.worker.drain().revision_through, second);
+    assert!(h.worker.is_settled());
+}
+
+#[cfg(not(exact_mac_replacements))]
+#[test]
+fn seeded_dialog_worker_publishes_without_reading_edit_holds() {
+    let h = harness(4, false, Seed::None);
+    // A barrier after publication would request another take behind the unread update.
+    barrier(&h.worker);
+    // Poison the test-only slot. A dialog-only archive has no such state.
+    h.worker.mailbox.shared.state.lock().unwrap().revision_holds = 1;
+    h.sibling.send(Revision::default()).unwrap();
+    let through = h.worker.set_presented_dialogs(vec![7]).unwrap();
+    h.wakes
+        .recv_timeout(Duration::from_secs(2))
+        .expect("expected a dialog update even with an edit hold");
+    assert_eq!(h.log.try_recv().unwrap(), "dialogs [7]");
+    let update = h.worker.drain();
+    assert!(update.revision.unwrap().is_some());
+    assert_eq!(update.revision_through, through);
+    assert!(h.worker.is_settled());
+}
+
+#[cfg(exact_mac_replacements)]
+#[test]
+fn a_command_batch_runs_each_turn_before_publishing_through_the_last() {
+    let h = harness(4, false, Seed::None);
+    let batch = h.worker.hold_revisions();
+    h.sibling.send(Revision::default()).unwrap();
+    h.worker.post(Event::Press { node: 1 }).unwrap();
+    barrier(&h.worker);
+    assert!(h.worker.drain().revision.unwrap().is_none());
+    assert!(!h.worker.is_settled());
+    let last = h.worker.post(Event::Press { node: 2 }).unwrap();
+    barrier(&h.worker);
+    assert_eq!(h.log.try_iter().count(), 2);
+    assert!(h.worker.drain().revision.unwrap().is_none());
+    drop(batch);
+    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    let published = h.worker.drain();
+    assert!(published.revision.unwrap().is_some());
+    assert_eq!(published.revision_through, last);
     assert!(h.worker.is_settled());
 }
 
@@ -1007,13 +1039,15 @@ fn scroll_coalesce_keeps_publication_generations_apart() {
     );
 }
 
-#[test]
-fn scroll_coalesce_refused_time_keeps_the_last_accepted_sample() {
+fn held_clock_worker(
+    capacity: usize,
+    times: impl Iterator<Item = f64> + Send + 'static,
+) -> (Worker<Probe>, mpsc::Sender<()>, Receiver<String>) {
     let (release, wait) = channel();
     let (tx, log) = channel();
-    let times = Mutex::new([10., 11., f64::NAN].into_iter());
+    let times = Mutex::new(times);
     let worker = Worker::start_with_clock(
-        2,
+        capacity,
         move || {
             wait.recv_timeout(Duration::from_secs(2)).unwrap();
             Probe {
@@ -1033,6 +1067,12 @@ fn scroll_coalesce_refused_time_keeps_the_last_accepted_sample() {
         |probe, event, at| probe.record(format!("{at} {event:?}")),
     )
     .unwrap();
+    (worker, release, log)
+}
+
+#[test]
+fn scroll_coalesce_refused_time_keeps_the_last_accepted_sample() {
+    let (worker, release, log) = held_clock_worker(2, [10., 11., f64::NAN].into_iter());
     let first = worker.post_scroll_coalesced(motion(1, 1, 10.)).unwrap();
     let newer = worker.post_scroll_coalesced(motion(1, 2, 20.)).unwrap();
     let refused = worker.post_scroll_coalesced(motion(1, 3, 300.));
@@ -1332,17 +1372,27 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
 }
 
 #[cfg(exact_native)]
-fn moved(node: u32, x: u32) -> Event {
+fn native(target: Target, kind: NativeEvent, request: u64, value: &str) -> Event {
     Event::Shown {
-        revision: 4,
-        generation: 1,
+        revision: target.revision,
+        generation: target.generation,
         input: Box::new(Event::Native {
-            target: exact_scene::Target::new(4, node, 1),
-            kind: exact_scene::NativeEvent::PointerMove,
-            request: 0,
-            value: x.to_string(),
+            target,
+            kind,
+            request,
+            value: value.into(),
         }),
     }
+}
+
+#[cfg(exact_native)]
+fn moved(node: u32, x: u32) -> Event {
+    native(
+        Target::new(4, node, 1),
+        NativeEvent::PointerMove,
+        0,
+        &x.to_string(),
+    )
 }
 
 #[cfg(exact_native)]
@@ -1381,6 +1431,15 @@ fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
     assert_eq!(h.log.try_iter().collect::<Vec<_>>(), expected);
 }
 
+#[cfg(all(exact_native, exact_host_appkit))]
+mod wheel;
+
 #[cfg(exact_host_appkit)]
 #[path = "scroll_publish_tests.rs"]
 mod scroll_publish_tests;
+
+#[path = "tests/retention.rs"]
+mod retention;
+
+#[path = "deliver_batch_tests.rs"]
+mod deliver_batch_tests;

@@ -248,7 +248,8 @@ export function readManifest(dir, name, { path, bytes } = captureManifest(dir), 
   const selected = authSchema
     ? { ...manifestSchema, properties: { ...manifestSchema.properties, auth: authSchema } }
     : manifestSchema;
-  const problems = validate(exact, selected, '', manifestSchema).filter(p => !/^host\.(ios|macos|android|linux|windows)[.:]/.test(p));
+  const problems = validate(exact, selected, '', manifestSchema).filter(p =>
+    /^host\.(ios|android)\.id:/.test(p) || !/^host\.(ios|macos|android|linux|windows)[.:]/.test(p));
   if (authSchema) {
     for (const key of ['issuer', 'authorizationEndpoint', 'tokenEndpoint']) {
       const endpoint = parsed.auth[key];
@@ -342,7 +343,7 @@ export function validate(value, node, at, root) {
     if (!matches.length || (exactlyOne && matches.length !== 1)) problems.push(`${where}: use a value allowed by the manifest schema`);
     return problems;
   }
-  if (node.not && !validate(value, node.not, at, root).length) problems.push(`${where}: use a value allowed by the manifest schema`);
+  if (node.not && !validate(value, node.not, at, root).length) problems.push(`${where}: ${node['x-hint'] ?? 'use a value allowed by the manifest schema'}`);
   if (Object.hasOwn(node, 'const') && node.const !== value) problems.push(`${where}: expected ${JSON.stringify(node.const)}`);
   const types = node.type ? [].concat(node.type) : null;
   // A BigInt is an integer parseExactJson kept exact.

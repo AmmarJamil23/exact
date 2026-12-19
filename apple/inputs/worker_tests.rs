@@ -1223,6 +1223,10 @@ fn button_metrics_reach_the_worker_before_its_first_open() {
     assert_eq!(probe.released.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(all(exact_native, exact_host_appkit))]
+#[path = "worker_motion_tests.rs"]
+mod motion;
+
 static WORKER_CLOCK_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 unsafe extern "C" fn test_worker_uptime() -> f64 {
     f64::from_bits(WORKER_CLOCK_BITS.load(Ordering::SeqCst))
@@ -1367,3 +1371,9 @@ mod wakelock;
 #[cfg(all(exact_native, exact_host_appkit))]
 #[path = "tests/system_scheme.rs"]
 mod system_scheme;
+
+#[path = "worker_retention_tests.rs"]
+mod retention;
+
+#[path = "worker_batch_tests.rs"]
+mod batch_tests;

@@ -426,3 +426,39 @@ impl<T: LayoutTree> LayoutJob<T> {
         Poll::NeedsShaping(batch)
     }
 }
+
+impl JobState {
+    pub(crate) fn trim_post_burst(&mut self) -> bool {
+        let live = self.caches.len();
+        self.caches_peak = self.caches_peak.max(live);
+        if self.caches_peak >= 128 && live.saturating_mul(2) < self.caches_peak {
+            self.caches_peak = live;
+            if let Some(work) = &mut self.spare_work {
+                work.dirty_prev.shrink_to(32);
+                work.stack.shrink_to(16);
+                work.cold_obs.records.shrink_to(64);
+                work.cold_obs.bookmarks.shrink_to(32);
+                work.frame_pool = Default::default();
+            }
+            core::mem::take(&mut self.leaf_memos).retire(&self.arena);
+            self.trim_idle_shaping();
+            return true;
+        }
+        false
+    }
+
+    // Prepared paragraphs are evicted with their nodes. The shaping cache
+    // shares results across nodes and can also hold outstanding tickets.
+    pub(super) fn trim_idle_shaping(&mut self) {
+        if self.shaping.as_ref().is_some_and(|s| {
+            let tables = s.tables();
+            tables.pending.is_empty() && tables.checking.is_empty()
+        }) {
+            self.shaping.take().unwrap().close(&self.arena);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "shaping_tests.rs"]
+mod tests;

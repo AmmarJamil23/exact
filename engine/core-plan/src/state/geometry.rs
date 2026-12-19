@@ -22,6 +22,7 @@ pub(crate) struct Reading {
     guide: Option<[i32; 4]>,
     vertical_bar_edge: u8,
     sidebar_available: u8,
+    bar: Option<[i32; 4]>,
     generation: u64,
 }
 
@@ -32,6 +33,7 @@ struct Keyboard {
     bottom: i32,
     guide: Option<[f64; 4]>,
     followed: Option<[i32; 4]>,
+    tracking: Option<[u8; 2]>,
 }
 
 impl Keyboard {
@@ -43,6 +45,8 @@ impl Keyboard {
             _ => return,
         });
         self.docked = owner.keyboard_kind == 2;
+        self.tracking =
+            (owner.keyboard_tracking != 0).then_some([owner.keyboard_near, owner.keyboard_away]);
         self.followed = Some(match owner.keyboard_kind {
             2 => [0, 0, self.bottom, 0],
             3 => floating_overlap([x, y, w, h], rect),
@@ -140,10 +144,25 @@ pub fn geometry_chrome(plan: &Plan) -> (bool, bool) {
     (reads("verticalBarEdge"), reads("sidebarAvailable"))
 }
 
+pub fn geometry_bar(plan: &Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|row| wants(plan, row, "observations", "bar"))
+}
+
+fn wants_tracking(plan: &Plan, row: &ResourcesRow) -> bool {
+    wants(plan, row, "keyboard", "near") || wants(plan, row, "keyboard", "away")
+}
+
+pub fn geometry_keyboard_tracking(plan: &Plan) -> bool {
+    plan.resources.iter().any(|row| wants_tracking(plan, row))
+}
+
 fn wants_guide(plan: &Plan, row: &ResourcesRow) -> bool {
     wants(plan, row, "keyboard", "guide")
         || wants(plan, row, "keyboard", "docked")
         || wants(plan, row, "observations", "keyboardUndocked")
+        || wants_tracking(plan, row)
 }
 
 pub fn geometry_keyboard_guide(plan: &Plan) -> bool {
@@ -243,6 +262,7 @@ fn keyboard(fields: Projection<'_>, ty: TypesId, keys: Option<Keyboard>) -> Opti
     fields.optional(ty, keys.is_some(), |inner| {
         let rect = keys.map_or([0; 4], |k| k.occupancy);
         let guide = keys.and_then(|k| k.guide);
+        let tracking = keys.and_then(|k| k.tracking);
         record(plan, inner, |name, field| match name {
             "docked" => fields.optional(field, true, |_| {
                 Some(Value::Bool(keys.is_some_and(|k| k.docked)))
@@ -258,9 +278,11 @@ fn keyboard(fields: Projection<'_>, ty: TypesId, keys: Option<Keyboard>) -> Opti
             "occupancy" => fields.optional(field, true, |ty| {
                 lengths(plan, ty, ["x", "y", "width", "height"], rect)
             }),
-            "near" | "away" => fields.optional(field, false, |ty| {
+            "near" | "away" => fields.optional(field, tracking.is_some(), |ty| {
+                let mask = tracking.unwrap_or_default()[usize::from(name == "away")];
                 record(plan, ty, |edge, _| {
-                    EDGES.contains(&edge).then_some(Value::Bool(false))
+                    let i = EDGES.iter().position(|&key| key == edge)?;
+                    Some(Value::Bool(mask & (1 << i) != 0))
                 })
             }),
             _ => None,
@@ -308,7 +330,7 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
                     "keyboard" => reading.keyboard.map(|k| [0, 0, k.bottom, 0]),
                     "readableContentGuide" => reading.guide,
                     "keyboardUndocked" => reading.keyboard.and_then(|k| k.followed),
-                    "bar" => None,
+                    "bar" => reading.bar,
                     _ => return None,
                 };
                 fields.optional(edges, band.is_some(), |ty| {
@@ -422,6 +444,7 @@ struct Entry {
     wants_guide: bool,
     wants_edge: bool,
     wants_sidebar: bool,
+    wants_bar: bool,
     reading: Reading,
     answer: Value,
 }
@@ -454,9 +477,11 @@ impl Samples {
             if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
                 let wants_guide = wants_guide(plan, row);
                 let wants_edge = wants(plan, row, "chrome", "verticalBarEdge");
+                let wants_bar = wants(plan, row, "observations", "bar");
                 let wants_sidebar = wants(plan, row, "chrome", "sidebarAvailable");
                 chain |= plan.str(row.source) == "exactNativeChain"
                     || wants_edge
+                    || wants_bar
                     || wants_sidebar
                     || wants_guide;
                 safe |= plan
@@ -478,6 +503,7 @@ impl Samples {
                         wants_guide,
                         wants_edge,
                         wants_sidebar,
+                        wants_bar,
                         scroll,
                         reading: Reading::default(),
                         answer,
@@ -766,6 +792,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             guide: None,
             vertical_bar_edge: 0,
             sidebar_available: 0,
+            bar: None,
             frame: Some(frame.rect.map(|v| v as f64 / 64.)),
             safe: frame.owner.map(|owner| clip(owner, owner.band)),
             minimum: frame.owner.and_then(|owner| {
@@ -779,6 +806,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     occupancy: [0, owner.size.height - depth, owner.size.width, depth],
                     guide: None,
                     followed: None,
+                    tracking: None,
                     bottom: clip(owner, [0, 0, depth, 0])[2],
                 })
             }),
@@ -840,10 +868,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         .and_then(|id| self.read_box(id, document))
                         .unwrap_or_default()
                 };
-                if let Some(frame) = reading
-                    .frame
-                    .filter(|_| entry.wants_edge || entry.wants_sidebar || entry.wants_guide)
-                {
+                if let Some(frame) = reading.frame.filter(|_| {
+                    entry.wants_bar || entry.wants_edge || entry.wants_sidebar || entry.wants_guide
+                }) {
                     if let Some(owner) = target
                         .and_then(|id| self.native_chain(id, bands.as_ref()))
                         .and_then(|chain| chain.first().copied())
@@ -852,6 +879,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             if let Some(keys) = &mut reading.keyboard {
                                 keys.follow(&owner, frame);
                             }
+                        }
+                        if entry.wants_bar {
+                            reading.bar =
+                                owner.bar_widths().map(|[left, right]| [0, right, 0, left]);
                         }
                         if entry.wants_edge {
                             reading.vertical_bar_edge = owner.vertical_bar_edge;
@@ -912,6 +943,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         wants_guide: entry.wants_guide,
                         wants_edge: entry.wants_edge,
                         wants_sidebar: entry.wants_sidebar,
+                        wants_bar: entry.wants_bar,
                         answer: project(&reading),
                         reading,
                     },

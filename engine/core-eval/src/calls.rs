@@ -165,6 +165,7 @@ roster! {
     FormatNumber => format_number,
     FormatDay => format_day,
     Frame => frame,
+    RangeFrame => range_frame,
     Measure => measure,
 }
 
@@ -278,6 +279,10 @@ impl Args<'_> {
             .clock()
             .map(Value::Number)
             .ok_or_else(|| self.mismatch())
+    }
+    fn range_frame(&mut self) -> Result<Value, Trap> {
+        self.scope
+            .geometry(Stdlib::RangeFrame, self.values, self.pc)
     }
     fn frame(&mut self) -> Result<Value, Trap> {
         self.scope.geometry(Stdlib::Frame, self.values, self.pc)
@@ -440,13 +445,7 @@ impl Args<'_> {
                 return Ok(only.clone());
             }
         }
-        let est = items.iter().fold(
-            separator
-                .len()
-                .saturating_mul(items.len().saturating_sub(1)),
-            |n, v| n.saturating_add(v.text_len().max(4)),
-        );
-        let mut out = String::with_capacity(est.min(MAX_STRING).min(4096));
+        let mut out = String::new();
         lists::join_into(items, separator, MAX_STRING, &mut out).map_err(|e| match e {
             lists::JoinError::Type => self.mismatch(),
             lists::JoinError::TooLong => Trap::StringTooLong { pc: self.pc },

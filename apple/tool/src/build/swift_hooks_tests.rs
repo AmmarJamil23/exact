@@ -460,9 +460,9 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
     for editor in [&plain, &wired] {
         assert!(!editor.contains("func retireTextArea("));
         assert!(!editor.contains("func disposeTextArea("));
-        assert!(editor.contains("func applyTextInputHints(_ id: UInt32"));
-        assert!(editor.contains("func textInputAlignmentFor(_ id: UInt32"));
-        assert!(editor.contains("func applyTextInputDirection(_ id: UInt32"));
+        assert!(editor.contains(super::TEXT_INPUT_HINTS));
+        assert!(editor.contains(super::TEXT_INPUT_ALIGNMENT));
+        assert!(editor.contains(super::TEXT_INPUT_DIRECTION));
     }
     assert!(wired.contains("view is UITextView"));
 
@@ -1016,7 +1016,7 @@ component App:
             window_host: true,
             ..Default::default()
         };
-        hooks.select_header_search(crate::selection::header_search(&plan), &mut sources);
+        hooks.select_editors(crate::selection::header_search(&plan), true, &mut sources);
         hooks.emit(&mut links);
         assert_eq!(
             sources.iter().any(|p| p.ends_with("HeaderSearch.swift")),
@@ -1063,7 +1063,7 @@ component App:
             ..Default::default()
         };
         let mut sources = Vec::new();
-        hooks.select_header_search(crate::selection::header_search(&plan), &mut sources);
+        hooks.select_editors(crate::selection::header_search(&plan), true, &mut sources);
         let mut links = String::new();
         hooks.emit(&mut links);
         assert_eq!(
@@ -1116,7 +1116,7 @@ component App:
             ..Default::default()
         };
         let mut sources = Vec::new();
-        hooks.select_header_search(false, &mut sources);
+        hooks.select_editors(false, false, &mut sources);
         assert_eq!(
             sources.iter().any(|p| p.ends_with("Inspector.swift")),
             selected
@@ -1348,6 +1348,7 @@ fn reorder_reads_applied_credit_only_with_scroll_padding() {
             .emit(&mut out);
             let active = scroll && viewport && padding && (snap || (gestures && handle));
             assert_eq!(out.contains("struct SnapAreas {"), snap);
+            assert_eq!(out.contains("typealias SnapScrollBase = "), snap);
             assert_eq!(out.contains("func reorderCredit("), gestures || snap);
             assert_eq!(out.contains("scrollInsets.applied["), active);
             assert_eq!(out.contains("let edges: UIEdgeInsets"), active);

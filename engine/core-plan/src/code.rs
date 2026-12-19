@@ -1,21 +1,22 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use exact_plan::{bytes::Reader, BindingsRow, Opcode, Plan, Stdlib, StrId};
+use exact_plan::{bytecode::Instruction, bytes::Reader, BindingsRow, Opcode, Plan, Stdlib, StrId};
 
-pub(crate) struct Instruction {
-    pub op: Opcode,
-    pub operand: u64,
-    #[cfg_attr(exact_core_no_std, allow(dead_code))]
-    pub second: u64,
-    pub third: u64,
-    pub string: Option<StrId>,
-    pub function: Option<Stdlib>,
-}
 #[derive(Default)]
 pub(crate) struct Scan {
     #[cfg(test)]
     pub instructions: usize,
+}
+
+pub(crate) fn any_instruction(plan: &Plan, mut pred: impl FnMut(Instruction) -> bool) -> bool {
+    let mut hit = false;
+    plan.each_code(&mut |code| {
+        if !hit {
+            hit = Scan::instructions(&plan.code_at(code)).any(&mut pred);
+        }
+    });
+    hit
 }
 
 // Contract inlines ordinary action calls. Inspect the resulting body once at
@@ -25,15 +26,14 @@ fn action_command(
     id: exact_plan::ActionsId,
     matches: impl Fn(&str) -> bool,
 ) -> bool {
-    let (bytes, _) = plan.read_code_at(plan.action(id).body);
-    let mut hit = false;
-    Scan::default().walk(&bytes, |ins| {
-        if ins.op == Opcode::Command {
-            hit |= matches(plan.str(ins.string.unwrap()));
-        }
-    });
-    hit
+    Scan::instructions(&plan.read_code_at(plan.action(id).body).0)
+        .any(|ins| ins.op == Opcode::Command && matches(plan.str(StrId(ins.args[0] as u32))))
 }
+
+#[path = "code_wheel.rs"]
+mod wheel;
+pub(crate) use wheel::conditional_wheel_veto;
+pub use wheel::wheel_consumption;
 
 pub(crate) fn non_key_stop(plan: &exact_plan::Plan) -> bool {
     use exact_plan::EventKind::{Key, Keycapture};
@@ -127,17 +127,10 @@ fn clipboard_required_for<const PACKAGES: bool>(plan: &exact_plan::Plan) -> bool
     if plan.modules.is_empty() && !plan.strings.iter().any(|s| s == "copyText") {
         return false;
     }
-    let mut scan = Scan::default();
     native_action_entries(plan).any(|action| {
-        let (bytes, _) = plan.read_code_at(plan.action(action).body);
-        let mut writes = false;
-        scan.walk(&bytes, |ins| {
-            writes |= ins.op == Opcode::Command
-                && ins
-                    .string
-                    .is_some_and(|id| clipboard_command_for::<PACKAGES>(plan, plan.str(id)));
-        });
-        writes
+        action_command(plan, action, |name| {
+            clipboard_command_for::<PACKAGES>(plan, name)
+        })
     })
 }
 
@@ -197,23 +190,13 @@ impl Scan {
         }
     }
 
-    pub fn walk(&mut self, bytes: &[u8], mut f: impl FnMut(Instruction)) {
+    pub(crate) fn instructions(bytes: &[u8]) -> impl Iterator<Item = Instruction> + '_ {
         // Called only on a row range accepted by Plan::validate.
-        let mut r = Reader::new(bytes);
-        while !r.is_empty() {
-            let (op, args) = exact_core_eval::instruction(&mut r).expect("validated instruction");
-            let i = Instruction {
-                op,
-                operand: args[0],
-                second: args[1],
-                third: args[2],
-                string: op
-                    .operands()
-                    .iter()
-                    .position(|o| matches!(o, exact_plan::Operand::Str))
-                    .map(|at| StrId(args[at] as u32)),
-                function: (op == Opcode::Call).then(|| Stdlib::from_wire(args[0] as u8).unwrap()),
-            };
+        exact_plan::bytecode::instructions(bytes).map(|step| step.expect("validated instruction"))
+    }
+
+    pub fn walk(&mut self, bytes: &[u8], mut f: impl FnMut(Instruction)) {
+        for i in Self::instructions(bytes) {
             #[cfg(test)]
             {
                 self.instructions += 1;
@@ -229,9 +212,9 @@ impl Scan {
             count += 1;
             returned = i.op == Opcode::Return;
             match i.op {
-                Opcode::Bool => value = Some(Value::Bool(i.operand != 0)),
-                Opcode::Str => value = i.string.map(Value::Str),
-                Opcode::Number => value = Some(Value::Number(f64::from_bits(i.operand))),
+                Opcode::Bool => value = Some(Value::Bool(i.args[0] != 0)),
+                Opcode::Str => value = Some(Value::Str(StrId(i.args[0] as u32))),
+                Opcode::Number => value = Some(Value::Number(i.number)),
                 Opcode::Return => {}
                 op => error = ExpressionError::Opcode(op),
             }
@@ -262,12 +245,12 @@ fn settlement_order<const DATA: bool, const SELECT: u32>(
         let mut reads_producer = false;
         Scan::default().walk(&p.code_at(body), |s| {
             let source = match s.op {
-                Opcode::LoadDerive => s.operand as usize,
+                Opcode::LoadDerive => s.args[0] as usize,
                 Opcode::LoadResource
                 | Opcode::CurrentResource
                 | Opcode::FailedResource
                 | Opcode::FailureResource
-                    if DATA && deferred(s.operand as usize) =>
+                    if DATA && deferred(s.args[0] as usize) =>
                 {
                     return
                 }
@@ -283,7 +266,7 @@ fn settlement_order<const DATA: bool, const SELECT: u32>(
                 | Opcode::FailureMoreResource
                     if DATA =>
                 {
-                    n + s.operand as usize
+                    n + s.args[0] as usize
                 }
                 _ => return,
             };

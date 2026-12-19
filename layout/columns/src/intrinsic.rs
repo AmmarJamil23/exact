@@ -55,10 +55,11 @@ impl Intrinsic {
             .max(width.unwrap_or(0))
             .saturating_mul(count)
             .saturating_add(gaps);
-        Ok(metrics.inline_contribution(MinMaxSizes {
+        let sizes = MinMaxSizes {
             min_content: unit(min),
             max_content: unit(max.max(min)),
-        }))
+        };
+        Ok(metrics.inline_contribution_for(style, &space, calc, sizes)?)
     }
 }
 
@@ -77,16 +78,24 @@ impl SolverFrame for Intrinsic {
             }
             self.checked += 1;
         }
+        // An explicit intrinsic inner width replaces the whole column set,
+        // including its gaps. The block answer then sizes the box directly.
+        let override_width = ctx
+            .tree
+            .style(ctx.node)
+            .size_containment()
+            .is_some_and(|c| c.inline.is_some());
         if !self.asked {
             self.asked = true;
+            let mut input = self.input;
+            if !override_width {
+                input.ignore_preferred_inline_size = true;
+                input.ignore_inline_bounds = true;
+            }
             return FrameStep::Ask(Question {
                 node: ctx.node,
                 solver: Solver::Block,
-                kind: QuestionKind::Intrinsic(IntrinsicInput {
-                    ignore_preferred_inline_size: true,
-                    ignore_inline_bounds: true,
-                    ..self.input
-                }),
+                kind: QuestionKind::Intrinsic(input),
             });
         }
         let content = match ctx.child.take() {
@@ -94,6 +103,9 @@ impl SolverFrame for Intrinsic {
             Some(Err(refusal)) => return FrameStep::Refuse(refusal),
             _ => panic!("expected the content's intrinsic sizes"),
         };
+        if override_width {
+            return FrameStep::Finish(FrameAnswer::Intrinsic(content));
+        }
         match self.finish(ctx, content) {
             Ok(sizes) => FrameStep::Finish(FrameAnswer::Intrinsic(sizes)),
             Err(refusal) => FrameStep::Refuse(refusal),

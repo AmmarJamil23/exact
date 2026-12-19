@@ -161,6 +161,32 @@ impl<E: Engine> SessionState<E> {
         Self::prepare_with_url(engine, open.then_some("/"))
     }
 
+    fn new(
+        engine: Option<SessionLoader<E>>,
+        error: String,
+        #[cfg(not(exact_core_no_std))] clock_origin: Option<std::time::Instant>,
+    ) -> Self {
+        Self {
+            engine,
+            error,
+            #[cfg(not(exact_core_no_std))]
+            carried: BTreeMap::new(),
+            #[cfg(feature = "app-modules")]
+            modules: None,
+            #[cfg(not(exact_core_no_std))]
+            window_io: window::WindowIo::default(),
+            #[cfg(not(exact_core_no_std))]
+            clock_origin,
+            #[cfg(all(feature = "ibex-carrier", not(exact_core_no_std)))]
+            uptime_at_zero: None,
+            output: String::new(),
+            settle: |_| {},
+            turns: TurnRetention::Forgetting,
+            #[cfg(exact_apple_canvas)]
+            canvas: None,
+        }
+    }
+
     #[doc(hidden)]
     pub fn prepare_with_url(engine: E, open_url: Option<&str>) -> Result<Self, String> {
         #[cfg(not(exact_core_no_std))]
@@ -181,48 +207,22 @@ impl<E: Engine> SessionState<E> {
         if let Some(url) = open_url {
             engine.open(url).map_err(|e| format!("{e:?}"))?;
         }
-        Ok(Self {
-            engine: Some(engine),
-            error: String::new(),
-            #[cfg(not(exact_core_no_std))]
-            carried: BTreeMap::new(),
-            #[cfg(feature = "app-modules")]
-            modules: None,
-            #[cfg(not(exact_core_no_std))]
-            window_io: window::WindowIo::default(),
+        Ok(Self::new(
+            Some(engine),
+            String::new(),
             #[cfg(not(exact_core_no_std))]
             clock_origin,
-            #[cfg(all(feature = "ibex-carrier", not(exact_core_no_std)))]
-            uptime_at_zero: None,
-            output: String::new(),
-            settle: |_| {},
-            turns: TurnRetention::Forgetting,
-            #[cfg(exact_apple_canvas)]
-            canvas: None,
-        })
+        ))
     }
 
     #[doc(hidden)]
     pub fn failed(error: String) -> Self {
-        Self {
-            engine: None,
+        Self::new(
+            None,
             error,
             #[cfg(not(exact_core_no_std))]
-            carried: BTreeMap::new(),
-            #[cfg(feature = "app-modules")]
-            modules: None,
-            #[cfg(not(exact_core_no_std))]
-            window_io: window::WindowIo::default(),
-            #[cfg(not(exact_core_no_std))]
-            clock_origin: None,
-            #[cfg(all(feature = "ibex-carrier", not(exact_core_no_std)))]
-            uptime_at_zero: None,
-            output: String::new(),
-            settle: |_| {},
-            turns: TurnRetention::Forgetting,
-            #[cfg(exact_apple_canvas)]
-            canvas: None,
-        }
+            None,
+        )
     }
 
     /// Borrow the loaded engine without mutating it.
@@ -315,12 +315,13 @@ impl<E: Engine> SessionState<E> {
 
     /// Borrow the session engine exclusively for one platform turn.
     pub fn engine(&mut self) -> Result<&mut SessionLoader<E>, String> {
-        let fallback = if self.error.is_empty() {
-            "session did not boot; recreate it with a valid plan".into()
-        } else {
-            self.error.clone()
-        };
-        self.engine.as_mut().ok_or(fallback)
+        self.engine.as_mut().ok_or_else(|| {
+            if self.error.is_empty() {
+                "session did not boot; recreate it with a valid plan".into()
+            } else {
+                self.error.clone()
+            }
+        })
     }
 
     #[cfg(any(exact_mac_store, feature = "ibex-carrier"))]
@@ -376,20 +377,6 @@ impl<E: Engine> SessionState<E> {
     pub fn settler(&self) -> impl FnOnce(&mut SessionLoader<E>) + use<E> {
         let (turns, hook) = (self.turns, self.settle);
         move |loaded| turns.settle(loaded, hook)
-    }
-
-    #[doc(hidden)]
-    pub fn run(&mut self) -> bool {
-        let settle = self.settler();
-        let result = self.engine().and_then(|e| {
-            let verdict = e.run();
-            settle(e);
-            match verdict {
-                Verdict::Accepted | Verdict::Idle | Verdict::Dropped => Ok(()),
-                v => Err(format!("turn {v:?}; inspect the engine record")),
-            }
-        });
-        self.record(result)
     }
 
     #[doc(hidden)]
@@ -528,17 +515,7 @@ impl Session {
             Err("create this product with its selected canvas constructor".into())
         }
         #[cfg(not(exact_apple_canvas))]
-        Self::boot_core(
-            bytes,
-            id,
-            Viewport {
-                width,
-                height,
-                font,
-            },
-            measure,
-            OPEN,
-        )
+        Self::boot_core(bytes, id, host_viewport(width, height, font), measure, OPEN)
     }
 
     /// The session of a product on the incremental core: the engine the product's links
@@ -553,8 +530,8 @@ impl Session {
         measure: Box<dyn Platform>,
         open: bool,
     ) -> Result<Self, String> {
-        let column = core_product::COLUMN;
-        let engine = core_product::engine(bytes, id, measure, viewport, column)?;
+        let engine =
+            core_product::engine(bytes, id, measure, viewport, core_product::COLUMN, false)?;
         Self::prepare(engine, open)
     }
 
@@ -567,8 +544,8 @@ impl Session {
         measure: Box<dyn StyledPlatform>,
         open: bool,
     ) -> Result<Self, String> {
-        let column = core_product::COLUMN;
-        let engine = core_product::engine_styled(bytes, id, measure, viewport, column)?;
+        let engine =
+            core_product::engine_styled(bytes, id, measure, viewport, core_product::COLUMN, false)?;
         Self::prepare(engine, open)
     }
 
@@ -587,11 +564,15 @@ impl Session {
         }
         #[cfg(not(exact_apple_canvas))]
         {
-            #[cfg(not(exact_core_no_std))]
-            links.check_session_bytes(bytes)?;
-            let column = core_product::COLUMN;
             #[allow(unused_mut)]
-            let mut engine = core_product::engine(bytes, id, measure, viewport, column)?;
+            let mut engine = core_product::engine(
+                bytes,
+                id,
+                measure,
+                viewport,
+                core_product::COLUMN,
+                !links.list_seek,
+            )?;
             #[cfg(not(target_os = "android"))]
             links.configure::<true>(&mut engine);
             Self::prepare(engine, links.open_at_creation)
@@ -622,11 +603,7 @@ pub unsafe fn create<const INPUTS: bool>(
         Err("empty plan; embed a compiled plan".into())
     } else if let Some(m) = measure {
         let plan = slice::from_raw_parts(bytes, len);
-        let viewport = Viewport {
-            width,
-            height,
-            font,
-        };
+        let viewport = host_viewport(width, height, font);
         #[cfg(exact_core_product)]
         {
             Session::boot_core(plan, id, viewport, Box::new(PlatformMeasure(m)), open)
@@ -680,6 +657,37 @@ pub unsafe extern "C" fn exact_session_text(
         }),
         Err(error) => s.record(Err(error)),
     }
+}
+
+/// # Safety
+/// The session is live and exclusive for this call.
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+pub unsafe extern "C" fn exact_session_take_delivery_check(raw: *mut Session) -> bool {
+    (*raw)
+        .engine
+        .as_mut()
+        .is_some_and(|s| s.engine.take_delivery_check())
+}
+
+/// # Safety
+/// The session is live and exclusive for this call.
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+pub unsafe extern "C" fn exact_session_delivery_checked(
+    raw: *mut Session,
+    status: u8,
+    seq: u64,
+    staged: bool,
+) -> bool {
+    let session = &mut *raw;
+    let settle = session.settler();
+    let result = session.engine().and_then(|loaded| {
+        if loaded.engine.delivery_checked(status, seq, staged) != Verdict::Accepted {
+            return Err("delivery state refused by exactDelivery()".into());
+        }
+        settle(loaded);
+        Ok(())
+    });
+    session.record(result)
 }
 
 pub type ClipboardEmit = Option<extern "C" fn(*mut c_void, *const u8, usize)>;
@@ -952,7 +960,10 @@ macro_rules! input_constructors {
 }
 input_constructors!(exact_session_create, false);
 
-#[cfg(all(exact_host_appkit, not(exact_core_no_std)))]
+#[cfg(all(
+    any(exact_host_appkit, target_os = "ios", test),
+    not(exact_core_no_std)
+))]
 mod mac_markdown;
 #[cfg(exact_native)]
 mod native;
@@ -1077,7 +1088,7 @@ pub fn core_engine(
     measure: Box<dyn Platform>,
     viewport: Viewport,
 ) -> Result<CoreEngine, String> {
-    core_product::engine(bytes, id, measure, viewport, core_product::COLUMN)
+    core_product::engine(bytes, id, measure, viewport, core_product::COLUMN, false)
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -1088,7 +1099,50 @@ pub fn core_styled_engine(
     measure: Box<dyn StyledPlatform>,
     viewport: Viewport,
 ) -> Result<CoreEngine, String> {
-    core_product::engine_styled(bytes, id, measure, viewport, core_product::COLUMN)
+    core_product::engine_styled(bytes, id, measure, viewport, core_product::COLUMN, false)
+}
+
+/// Decode host-reported natural image sizes from a C record array and UTF-8 arena (`P11`).
+///
+/// # Safety
+/// `records` is readable for `n` items and `arena` is readable for `len` bytes when non-empty.
+#[cfg(all(exact_canvas_images, not(exact_core_no_std)))]
+#[doc(hidden)]
+pub unsafe fn decode_image_sizes(
+    records: *const exact_scene::NaturalImageSize,
+    n: usize,
+    arena: *const u8,
+    len: usize,
+) -> Result<Vec<exact_image_api::ImageSize>, &'static str> {
+    if records.is_null() || (arena.is_null() && len != 0) {
+        return Err("image size records and source arena must be present; report the shown source");
+    }
+    let recs = slice::from_raw_parts(records, n);
+    let bytes = if len == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(arena, len)
+    };
+    let mut decoded = Vec::with_capacity(n);
+    for r in recs {
+        let Some(source) = bytes
+            .get(r.source_offset as usize..)
+            .and_then(|b| b.get(..r.source_count as usize))
+            .and_then(|b| core::str::from_utf8(b).ok())
+        else {
+            return Err("image size source is outside its UTF-8 arena; report the shown source");
+        };
+        decoded.push(exact_image_api::ImageSize {
+            session: r.session,
+            revision: r.revision,
+            node: r.node,
+            generation: r.generation,
+            source: source.into(),
+            width: r.width,
+            height: r.height,
+        });
+    }
+    Ok(decoded)
 }
 
 /// Report host-decoded natural image sizes to a CoreEngine session (used by Core products
@@ -1109,41 +1163,12 @@ pub unsafe extern "C" fn exact_session_image_sizes(
     if n == 0 {
         return true;
     }
-    if records.is_null() || (arena.is_null() && len != 0) {
-        return s.record(Err(
-            "image size records and source arena must be present; report the shown source".into(),
-        ));
-    }
-    let recs = slice::from_raw_parts(records, n);
-    let bytes = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(arena, len)
+    let decoded = match decode_image_sizes(records, n, arena, len) {
+        Ok(d) => d,
+        Err(msg) => return s.record(Err(msg.into())),
     };
     let verdict = match s.engine() {
         Ok(loaded) => {
-            let mut decoded = Vec::with_capacity(n);
-            for r in recs {
-                let Some(source) = bytes
-                    .get(r.source_offset as usize..)
-                    .and_then(|b| b.get(..r.source_count as usize))
-                    .and_then(|b| core::str::from_utf8(b).ok())
-                else {
-                    return s.record(Err(
-                        "image size source is outside its UTF-8 arena; report the shown source"
-                            .into(),
-                    ));
-                };
-                decoded.push(exact_image_api::ImageSize {
-                    session: r.session,
-                    revision: r.revision,
-                    node: r.node,
-                    generation: r.generation,
-                    source: source.into(),
-                    width: r.width,
-                    height: r.height,
-                });
-            }
             let v = CoreEngine::image_sizes(&mut loaded.engine, &decoded);
             if v == Verdict::Accepted {
                 let _ = loaded.engine.run();
@@ -1222,26 +1247,37 @@ pub mod mac_calls;
 #[cfg(all(feature = "tier2-text", exact_core_product, exact_tier2_text))]
 pub mod tier2_text;
 
-#[cfg(not(exact_core_no_std))]
-impl SessionState<CoreEngine> {
-    /// The selected field adapter asks without running another turn.
-    #[inline]
-    #[doc(hidden)]
-    pub fn field_edit_queued(&self, target: Target) -> bool {
-        self.engine
-            .as_ref()
-            .is_some_and(|loaded| loaded.engine.field_edit_queued(target))
-    }
+macro_rules! selected_session {
+    ($engine:ty) => {
+        impl SessionState<$engine> {
+            #[doc(hidden)]
+            pub fn run(&mut self) -> bool {
+                let settle = self.settler();
+                let result = self.engine().and_then(|e| {
+                    let verdict = e.run();
+                    let result = match verdict {
+                        Verdict::Accepted | Verdict::Idle | Verdict::Dropped => Ok(()),
+                        v => Err(e.engine.turn_error(v)),
+                    };
+                    settle(e);
+                    result
+                });
+                self.record(result)
+            }
+
+            /// The selected field adapter asks without running another turn.
+            #[cfg(not(exact_core_no_std))]
+            #[inline]
+            #[doc(hidden)]
+            pub fn field_edit_queued(&self, target: Target) -> bool {
+                self.engine
+                    .as_ref()
+                    .is_some_and(|loaded| loaded.engine.field_edit_queued(target))
+            }
+        }
+    };
 }
 
+selected_session!(CoreEngine);
 #[cfg(exact_apple_canvas)]
-impl SessionState<canvas::Interim> {
-    /// The selected field adapter asks without running another turn.
-    #[inline]
-    #[doc(hidden)]
-    pub fn field_edit_queued(&self, target: Target) -> bool {
-        self.engine
-            .as_ref()
-            .is_some_and(|loaded| loaded.engine.field_edit_queued(target))
-    }
-}
+selected_session!(canvas::Interim);

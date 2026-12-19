@@ -220,6 +220,7 @@ pub struct TerminalCompanion {
     pub revision: u64,
     pub open_modals: Vec<String>,
     pub nodes: BTreeMap<u32, TerminalNodeMeta>,
+    pub insets: BTreeMap<u32, [f32; 4]>,
     pub scopes: BTreeMap<u32, exact_core_plan::paint::ColourScope>,
 }
 
@@ -393,7 +394,7 @@ where
         self.session
             .as_ref()
             .and_then(|s| s.open_modals())
-            .map(|m| m.iter().cloned().collect())
+            .map(<[String]>::to_vec)
             .unwrap_or_default()
     }
 
@@ -523,11 +524,14 @@ where
                 || paint.as_ref().and_then(|p| p.glass_tint) != prev.glass_tint
                 || paint.as_ref().and_then(|p| tint(row, p)) != prev.tint
                 || paint.as_ref().and_then(|p| p.colour_scope()) != previous.scopes.get(&node_num).copied()
+                || reader.reader_extended(row.id).and_then(|e| e.content_insets()) != previous.insets.get(&node_num).copied()
                 || carried_bool(row, PropId::Destructive) != prev.destructive
             {
                 return true;
             }
+            let mut opacity = 1.0;
             if let Some(style) = reader.computed_style(row.id) {
+                opacity = style.opacity();
                 let mut next = TerminalNodeMeta::default();
                 presentation::<SPARSE>(session.core(), row, &style, &mut next);
                 if next.paragraph != prev.paragraph
@@ -542,10 +546,7 @@ where
                     return true;
                 }
             }
-            let next = paint
-                .and_then(|paint| paint.opacity)
-                .or_else(|| reader.computed_style(row.id).map(|style| style.opacity()))
-                .unwrap_or(1.0);
+            let next = paint.and_then(|p| p.opacity).unwrap_or(opacity);
             if next.to_bits() != prev.opacity.to_bits() {
                 return true;
             }
@@ -565,6 +566,8 @@ where
                     crate::state::PendingHostCommand::Share(_)
                     | crate::state::PendingHostCommand::SetPageZoom(_)
                     | crate::state::PendingHostCommand::RevealInsets(..)
+                    | crate::state::PendingHostCommand::TextRange(..)
+                    | crate::state::PendingHostCommand::RemoveAllRanges
                     | crate::state::PendingHostCommand::ScrollBy(..)
                     | crate::state::PendingHostCommand::Reveal(..) => continue,
                     crate::state::PendingHostCommand::FocusWindow => {
@@ -856,17 +859,10 @@ where
         let Some(p) = exact_scene::parse_reorder_drop_payload(payload) else {
             return Ok(());
         };
-        let Some((target, item, before, record)) = self.prepare_drop(node, generation, p) else {
+        let Some((target, args)) = self.prepare_drop(node, generation, p) else {
             return Ok(());
         };
-        let Some(session) = self.session.as_mut() else {
-            return Ok(());
-        };
-        let changed = session
-            .dispatch_reorder_drop(target, item, before, record, None)
-            .map_err(|e| format!("reorder dispatch failed: {e:?}"))?;
-        self.after_companion_event(&changed);
-        Ok(())
+        self.companion_dispatch_at(target, exact_plan::EventKind::Reorderdrop, None, &args)
     }
 
     pub fn terminal_gesture(
@@ -1044,70 +1040,67 @@ where
         &self,
         revision: u64,
     ) -> TerminalCompanion {
-        let Some(session) = self.session.as_ref() else {
-            return TerminalCompanion {
-                revision,
-                ..Default::default()
-            };
+        let mut companion = TerminalCompanion {
+            revision,
+            open_modals: self.open_modals(),
+            ..Default::default()
         };
-        let open_modals = session
-            .open_modals()
-            .map(<[String]>::to_vec)
-            .unwrap_or_default();
+        let Some(session) = self.session.as_ref() else {
+            return companion;
+        };
         let reader = session.style_reader();
         let raw_reader = session.reader();
-        let mut nodes = BTreeMap::new();
-        let mut scopes = BTreeMap::new();
         let mut sheets = Vec::new();
         let plain = TerminalNodeMeta::plain();
         let mut append = |item: &exact_scene::Item, row: &TextNode| {
             let node_num = item.node.node;
             let box_size = [item.node.width, item.node.height];
             let slot_id = row.id;
-            let site_info = self.view.sites.site(session.core(), slot_id);
             let mut meta = TerminalNodeMeta::plain();
             meta.id = string(row, StringProperty::Id);
-            meta.test_id = string(row, StringProperty::TestId).or_else(|| {
-                session
-                    .role(slot_id)
-                    .and_then(|(_, name)| name.map(str::to_owned))
-            });
+            meta.test_id = string(row, StringProperty::TestId);
+            let sites = &self.view.sites;
+            let mut site_info = sites.authored(slot_id);
+            if site_info.is_none() {
+                let (decl, name) = session.display_site(slot_id);
+                site_info = decl.and_then(|d| sites.repeated_site(d));
+                meta.test_id = meta.test_id.or_else(|| name.map(str::to_owned));
+            } else if meta.test_id.is_none() {
+                meta.test_id = session.role(slot_id).and_then(|r| r.1).map(str::to_owned);
+            }
             meta.href = href(row);
             let carried = carried_metadata(row, &mut meta);
             meta.placeholder = string(row, StringProperty::Placeholder);
             meta.value = string(row, StringProperty::Value);
             meta.image_source = string(row, StringProperty::ImageSource);
             meta.semantic_tag = string(row, StringProperty::SemanticTag);
-            let role_tokens = string(row, StringProperty::RoleTokens);
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)
-                || role_tokens
-                    .as_deref()
-                    .is_some_and(|r| r.split_ascii_whitespace().any(|t| t == "log"));
+                || row.properties.has_role_token("log");
             if let Some((_, site)) = site_info {
                 let ctrl = self.view.sites.control(site);
                 meta.secure = ctrl.is_some_and(|t| t.eq_ignore_ascii_case("password"));
                 if site.declaration != exact_core_plan::lists::VIEW {
-                    let decl = exact_plan::NodesId(site.declaration);
-                    let declaration = self.plan.node(decl);
-                    let target = carried_str(row, PropId::Popovertarget);
-                    if target.is_some() || carried_str(row, PropId::Popover).is_some() {
-                        meta.popover = Some(Box::new(terminal_menus::Popover {
-                            site: site.declaration,
-                            target,
-                            hide: carried_str(row, PropId::Popovertargetaction).as_deref()
-                                == Some("hide"),
-                            right: declaration.bindings.iter().any(|id| {
-                                let b = self.plan.binding(id);
-                                b.kind == exact_plan::BindingKind::Style
-                                    && b.id == exact_schema::StyleId::PositionArea as u16
-                            }),
-                        }));
+                    let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
+                    if carried {
+                        let target = carried_str(row, PropId::Popovertarget);
+                        if target.is_some() || carried_str(row, PropId::Popover).is_some() {
+                            meta.popover = Some(Box::new(terminal_menus::Popover {
+                                site: site.declaration,
+                                target,
+                                hide: carried_str(row, PropId::Popovertargetaction).as_deref()
+                                    == Some("hide"),
+                                right: declaration.bindings.iter().any(|id| {
+                                    let b = self.plan.binding(id);
+                                    b.kind == exact_plan::BindingKind::Style
+                                        && b.id == exact_schema::StyleId::PositionArea as u16
+                                }),
+                            }));
+                        }
+                        meta.has_gesture = meta.dataset.is_some()
+                            && exact_core_plan::presentation::has_gesture(&self.plan, &declaration);
                     }
-                    meta.has_gesture = meta.dataset.is_some()
-                        && exact_core_plan::presentation::has_gesture(&self.plan, &declaration);
                     for h in declaration.handlers.iter() {
-                        let hr = self.plan.handler(h);
-                        match hr.event {
+                        match self.plan.handler(h).event {
                             exact_plan::EventKind::Press => meta.has_press = true,
                             exact_plan::EventKind::Hover => meta.has_hover = true,
                             exact_plan::EventKind::Key => meta.has_key = true,
@@ -1125,7 +1118,7 @@ where
             let paint =
                 site_info.and_then(|(_, site)| reader.paint(site.declaration, row, box_size));
             if let Some(scope) = paint.as_ref().and_then(|p| p.colour_scope()) {
-                scopes.insert(node_num, scope);
+                companion.scopes.insert(node_num, scope);
             }
             meta.navigation = navigation(row);
             if meta.has_gesture {
@@ -1152,6 +1145,8 @@ where
             if let Some(ext) = reader.reader_extended(slot_id) {
                 if let Some(scroll) = ext.scroll() {
                     meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);
+                } else if let Some(edges) = ext.content_insets() {
+                    companion.insets.insert(node_num, edges);
                 }
             }
             use exact_scene::{flag, Kind};
@@ -1164,7 +1159,7 @@ where
                 return None;
             }
             let handle = meta.height_drag.then_some(slot_id);
-            nodes.insert(node_num, meta);
+            companion.nodes.insert(node_num, meta);
             handle
         };
         for item in self.view.last.iter().flat_map(|p| p.tables.items.iter()) {
@@ -1179,16 +1174,11 @@ where
             }
         }
         for owner in sheets {
-            if let Some(meta) = nodes.get_mut(&owner) {
+            if let Some(meta) = companion.nodes.get_mut(&owner) {
                 meta.height_owner = true;
             }
         }
-        TerminalCompanion {
-            revision,
-            open_modals,
-            nodes,
-            scopes,
-        }
+        companion
     }
 }
 

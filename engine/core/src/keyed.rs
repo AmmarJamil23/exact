@@ -13,7 +13,7 @@ use crate::{
     order_tree::{CountedOrderTree, OrderCursor, OrderPool},
     scene_delta::SpliceBatch,
     splices::{SceneBase, SpliceEdit},
-    style_ir::StyleSite,
+    style_ir::{InlineStyle, StyleSite},
     CoreFault, CoreSession, SlotId, Turn,
 };
 use alloc::{borrow::Cow, boxed::Box, rc::Rc, string::String, vec, vec::Vec};
@@ -269,7 +269,7 @@ impl KeyedRow {
             RowFields::Generic(s) => s.get(key_field),
         }
     }
-    pub(super) fn declaration(&self) -> Option<u32> {
+    pub fn declaration(&self) -> Option<u32> {
         match &self.fields {
             RowFields::Declared(d) => Some(d.declaration),
             RowFields::Generic(s) => match s.get(5)? {
@@ -715,7 +715,7 @@ pub(crate) struct Collections {
     session: u64,
     pub(crate) window_owners: Directory<SlotId>,
     pub(crate) windows: Directory<crate::window::Window>,
-    orders: OrderPool,
+    pub(crate) orders: OrderPool,
     parents: Directory<CountedOrderTree>,
     items: Directory<CollectionGroup>,
     /// The style program every row of a declared tree starts from, compiled once.
@@ -751,8 +751,11 @@ impl Collections {
         ((slot / GROUP) as u64, slot % GROUP)
     }
     pub fn get(&self, parent: SlotId) -> Option<&KeyedCollection> {
+        Self::lookup(&self.items, parent)
+    }
+    fn lookup(items: &Directory<CollectionGroup>, parent: SlotId) -> Option<&KeyedCollection> {
         let (group, index) = Self::address(parent);
-        let item = match self.items.get(group)? {
+        let item = match items.get(group)? {
             CollectionGroup::One(item) => item,
             CollectionGroup::Many(items) => items[index].as_deref()?,
         };
@@ -932,7 +935,7 @@ impl Turn<'_> {
         self.apply_keyed(receipt)
     }
     pub fn apply_keyed(&mut self, mut receipt: KeyedReceipt) -> Result<(), CoreFault> {
-        self.apply_batch(receipt.base, &mut receipt.edits, None)
+        self.apply_batch(receipt.base, &mut receipt.edits, None, None)
     }
 
     fn apply_batch(
@@ -940,6 +943,7 @@ impl Turn<'_> {
         base: ReceiptBase,
         edits: &mut Vec<KeyedEdit>,
         inserted: Option<&mut Vec<SlotId>>,
+        initial: Option<InlineStyle>,
     ) -> Result<(), CoreFault> {
         let p = base.parent;
         self.stage(|s| {
@@ -959,7 +963,7 @@ impl Turn<'_> {
             }
             Ok(())
         })?;
-        let result = self.apply_edits(p, edits, inserted);
+        let result = self.apply_edits(p, edits, inserted, initial);
         if let Err(e) = result {
             self.fault = Some(e)
         }
@@ -994,6 +998,8 @@ impl Turn<'_> {
         text: &str,
         kind: LayoutKind,
         site: Option<StyleSite>,
+        inline: InlineStyle,
+        peer: Option<SlotId>,
     ) -> Result<SlotId, CoreFault> {
         let site = match site.or_else(|| self.session.keyed.row_site.clone()) {
             Some(site) => site,
@@ -1010,6 +1016,8 @@ impl Turn<'_> {
             kind,
             Constraints::default(),
             site,
+            inline,
+            peer,
             Some(before),
         )
     }
@@ -1053,6 +1061,7 @@ impl Turn<'_> {
         p: SlotId,
         edits: &mut Vec<KeyedEdit>,
         mut inserted: Option<&mut Vec<SlotId>>,
+        mut initial: Option<InlineStyle>,
     ) -> Result<(), CoreFault> {
         let positioned = self
             .session
@@ -1063,6 +1072,7 @@ impl Turn<'_> {
             .render_with_position
             .is_some();
         let detached = self.session.detach_leading_rows(p, edits, positioned)?;
+        let mut peer = None;
         let mut next = None;
         for (i, edit) in edits.drain(..).enumerate() {
             let prior = next.take();
@@ -1087,7 +1097,12 @@ impl Turn<'_> {
                     } else {
                         (LayoutKind::Text, Some(StyleSite::default()))
                     };
-                    let id = self.mount_row(p, &mut point, &text, kind, site)?;
+                    let inline = match &initial {
+                        Some(shared @ InlineStyle::Shared(_)) => shared.clone(),
+                        _ => initial.take().unwrap_or_default(),
+                    };
+                    let id = self.mount_row(p, &mut point, &text, kind, site, inline, peer)?;
+                    peer = Some(id);
                     next = Some((at + 1, point));
                     if named {
                         self.stage_row_name::<true>(id, &fields)?;

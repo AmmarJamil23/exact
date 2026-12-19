@@ -892,11 +892,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if measure().is_err() {
             return Err(fault(CoreFault::InvalidPlan));
         }
+        let refused_style = crate::field::RefusedStyle::default();
         let publish_row = crate::field::repeated::<SELECT>(
             &self.plan,
             state.columns::<SELECT>(),
             self.styles.as_deref(),
             region.descriptions,
+            &refused_style,
         );
         let program = rows::Program::new(
             state,
@@ -993,6 +995,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             })
         });
         let (change, feedback, journal) = result.map_err(|verdict| {
+            if let Some(exact_plan::BindingsId(binding)) = refused_style.get() {
+                return ActionError::MalformedStyle { binding };
+            }
             diagnostic.map_or(ActionError::Core(verdict), |trap| {
                 super::super::settlement::region_refusal(&self.plan, trap)
             })

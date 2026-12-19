@@ -68,9 +68,9 @@ fn length(property: P, n: f64, signed: bool) -> Option<V> {
     }
 }
 
-/// Pixel line heights must fit the nonnegative fixed-point leading on a text run.
+/// Literal and bound pixel line heights use the same grid as measured text.
 pub fn pixel_line_height(px: f32) -> Option<V> {
-    length(P::LINE_HEIGHT, f64::from(px), false)
+    crate::layout_seam::point_units(px).ok().map(V::Length)
 }
 
 fn text_number(number: &str) -> Option<f32> {
@@ -485,6 +485,8 @@ pub fn value_in(
         },
         (P::SCROLLBAR_WIDTH, Literal::Str(s)) => scrollbar_width(s).map(V::Keyword),
         (P::SCROLL_SNAP_TYPE, Literal::Str(s)) => scroll_snap_type(s).map(V::Keyword),
+        (P::SCROLL_SNAP_STOP, Literal::Str("always")) => Some(V::Keyword(1)),
+        (P::SCROLL_SNAP_STOP, Literal::Str("normal")) => Some(V::Keyword(0)),
         (P::SCROLL_SNAP_ALIGN, Literal::Str(s)) => scroll_snap_align(s).map(V::Keyword),
         (P::ASPECT_RATIO, Literal::Number(n)) if n.is_finite() && n >= 0. => {
             Some(V::Ratio(ratio_bits(n, 1.)))
@@ -715,8 +717,11 @@ fn aspect_ratio(css: &str) -> Option<super::StyleValue> {
     }
 }
 
-/// `(snap_x, snap_y, mandatory)` for a packed `ScrollSnapType` discriminant `0..=6`.
+pub const SNAP_STOP_ALWAYS: u8 = 1 << 3;
+
+/// `(snap_x, snap_y, mandatory)` from the type bits of the packed snap state.
 pub fn scroll_snap_type_axes(code: u8) -> (bool, bool, bool) {
+    let code = code & 7;
     (
         matches!(code, 1 | 3 | 4 | 6),
         matches!(code, 2 | 3 | 5 | 6),

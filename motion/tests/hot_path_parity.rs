@@ -1,0 +1,131 @@
+//! Parity and edge-case regression tests for CSS transition, animation, and
+//! `@keyframes` parsing and serialization hot paths.
+
+use exact_motion::animation::{easing_css, value_css, Animations, Keyframes};
+use exact_motion::easing::{Easing, StepPosition};
+use exact_motion::parse::ParseError;
+use exact_motion::property::{Property, Value};
+use exact_motion::transition::{TimingFunction, TransitionProperty, Transitions};
+
+#[test]
+fn transition_shorthand_parsing_edge_cases_and_case_folding() {
+    let parsed = Transitions::parse(
+        "OPACITY 250MS EASE-IN-OUT 50MS, Border-Color 0.4S Cubic-Bezier(0.2, 0.0, 0.0, 1.0), \
+         translate -EXACT-SPRING(240, 22, 1), scale 1s STEPS(4, Jump-Both), \
+         background-color 600ms LINEAR(0, 0.4 30%, 0.8 70% 90%, 1)",
+    )
+    .unwrap();
+    assert_eq!(parsed.0.len(), 5);
+    assert_eq!(
+        parsed.0[0].property,
+        TransitionProperty::Property(Property::Opacity)
+    );
+    assert_eq!(parsed.0[0].duration, 0.25);
+    assert_eq!(parsed.0[0].delay, 0.05);
+    assert_eq!(
+        parsed.0[0].timing,
+        TimingFunction::Easing(Easing::EaseInOut)
+    );
+
+    assert_eq!(parsed.0[1].property, TransitionProperty::BorderColor);
+    assert_eq!(
+        parsed.0[1].timing,
+        TimingFunction::Easing(Easing::CubicBezier {
+            x1: 0.2,
+            y1: 0.0,
+            x2: 0.0,
+            y2: 1.0,
+        })
+    );
+    assert!(matches!(parsed.0[2].timing, TimingFunction::Spring(s) if s.stiffness == 240.0));
+    assert_eq!(
+        parsed.0[3].timing,
+        TimingFunction::Easing(Easing::Steps {
+            count: 4,
+            position: StepPosition::JumpBoth,
+        })
+    );
+    let TimingFunction::Easing(Easing::PiecewiseLinear(stops)) = &parsed.0[4].timing else {
+        panic!("expected piecewise linear");
+    };
+    assert_eq!(stops.len(), 5);
+    assert_eq!((stops[0].input, stops[0].output), (0.0, 0.0));
+    assert_eq!((stops[1].input, stops[1].output), (0.3, 0.4));
+    assert_eq!((stops[2].input, stops[2].output), (0.7, 0.8));
+    assert_eq!((stops[3].input, stops[3].output), (0.9, 0.8));
+    assert_eq!((stops[4].input, stops[4].output), (1.0, 1.0));
+
+    // `none` combined with another declaration is refused.
+    assert!(matches!(
+        Transitions::parse("none, opacity 1s"),
+        Err(ParseError::BadShape(_))
+    ));
+    assert!(matches!(
+        Transitions::parse("opacity 1s, none"),
+        Err(ParseError::BadShape(_))
+    ));
+    // Over-long property name never panics or misparses.
+    assert_eq!(
+        Transitions::parse("very-long-unknown-css-property-name-over-32-bytes 1s"),
+        Err(ParseError::UnknownProperty(
+            "very-long-unknown-css-property-name-over-32-bytes".into()
+        ))
+    );
+    // >4 parts refused cleanly.
+    assert!(matches!(
+        Transitions::parse("opacity 1s ease 0s extra"),
+        Err(ParseError::BadShape(_))
+    ));
+    // Empty spring uses default config.
+    let def = Transitions::parse("opacity -exact-spring()").unwrap();
+    assert!(matches!(def.0[0].timing, TimingFunction::Spring(_)));
+}
+
+#[test]
+fn animations_and_keyframes_roundtrip_and_css_serialization_parity() {
+    let anims = Animations::parse(
+        "fade 0.3s cubic-bezier(0.2, 0, 0, 1) 50ms 2 alternate forwards running, \
+         spin 1s linear(0, 0.5 40%, 1) infinite paused, \
+         \"123name\" 200ms steps(3, start) both",
+    )
+    .unwrap();
+    let css = anims.css();
+    assert_eq!(
+        css,
+        "0.3s cubic-bezier(0.2, 0, 0, 1) 0.05s 2 alternate forwards running fade, \
+         1s linear(0 0%, 0.5 40%, 1 100%) 0s infinite normal none paused spin, \
+         0.2s steps(3, jump-start) 0s 1 normal both running \"123name\""
+    );
+    assert_eq!(Animations::parse(&css).unwrap(), anims);
+    assert_eq!(Animations::parse("none").unwrap().css(), "none");
+    assert!(matches!(
+        Animations::parse("a 1s ease 0s 1 normal both running extra"),
+        Err(ParseError::BadShape(_))
+    ));
+
+    let kf_src = concat!(
+        "from { opacity: 0; translate: 0px 10%; box-shadow: none; background-color: light-dark(#fff, #000); font-variation-settings: \"wght\" 400, \"wdth\" 100; animation-timing-function: ease-out }",
+        "25%, 75% { opacity: 0.5; translate: 12px 24px; box-shadow: 0px 4px 12px rgba(0, 0, 0, 0.25) }",
+        "to { opacity: 1; translate: 50% 0px; box-shadow: 0px 8px 16px light-dark(#111, #eee); background-color: #ff0000; font-variation-settings: \"wght\" 700, \"wdth\" 125 }",
+    );
+    let kf = Keyframes::parse(kf_src).unwrap();
+    assert_eq!(kf.0.len(), 4);
+    let css = kf.css();
+    let reparsed = Keyframes::parse(&css).unwrap();
+    assert_eq!(reparsed.css(), css);
+
+    // Individual value_css and easing_css helpers match direct serialization.
+    assert_eq!(
+        value_css(Property::Translate, Value::four(10.0, 0.0, 0.0, 50.0)),
+        "10px 50%"
+    );
+    assert_eq!(
+        easing_css(&Easing::CubicBezier {
+            x1: 0.4,
+            y1: 0.0,
+            x2: 0.2,
+            y2: 1.0,
+        }),
+        "cubic-bezier(0.4, 0, 0.2, 1)"
+    );
+}

@@ -29,7 +29,7 @@ fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
 
 /// The dynamic loader's links, for this crate's own tests.
 pub(crate) const DYNAMIC: Links = Links {
-    decoder: Decoder::with_failures(u32::MAX, true),
+    decoder: Decoder::with_timer_delays(u32::MAX, true, true),
     product: None,
     clipboard: Some(admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -48,6 +48,7 @@ pub(crate) const DYNAMIC: Links = Links {
         | SCROLL_ACTIONS
         | TIMERS,
     style_column: Some(StyleColumn::Web),
+    uikit_row_inset: None,
     layout: Some(exact_core_layout::driver_all_without_inline),
     body: Bodies {
         admits: None,
@@ -295,6 +296,21 @@ fn seeded_opcode_claim_is_refused_by_translation() {
     println!("{reason}");
 }
 
+const APPKIT_WHEEL_KEYS: &str =
+    "prop.navigationHistory handlers.event.wheel handlers.event.historyswipe";
+
+#[test]
+fn appkit_wheel_events_require_native_rows_in_products() {
+    let lookup = DYNAMIC.target_lookup::<UNREAD_ROWS>(AdmissionHost::AppKit);
+    for key in APPKIT_WHEEL_KEYS.split_whitespace() {
+        assert_eq!(
+            lookup(key).is_some(),
+            cfg!(any(not(exact_core_product), exact_native)),
+            "{key}"
+        );
+    }
+}
+
 #[test]
 fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
     use exact_core::style_ir::StylePropId;
@@ -479,6 +495,8 @@ component App:
     change(tick)
   task frameBeat mount:
     every(frame, tick)
+  task retry key=count:
+    after(count + 1, tick)
   view:
     column contextmenu=tick:
       text `${count}/${reading.timestamp}`
@@ -508,7 +526,17 @@ component App:
     let poll_plan = Plan::decode(&poll_builder.finish().unwrap().encode()).unwrap();
     let clock = &poll_plan.resources[0];
     assert_eq!((clock.args.len, clock.context), (1, 1));
+    let literals = Links {
+        decoder: Decoder::new(TIMERS, false),
+        ..DYNAMIC
+    };
+    assert_eq!(
+        literals.admitted_tables_mask() & exact_plan::table_id::TIMER_MASK,
+        0
+    );
+    assert!(literals.admit(&poll_plan).is_err());
     let poll_adm = DYNAMIC.admit(&poll_plan).unwrap();
+    assert_eq!(poll_adm.used.get("table.timer_delays"), Some(&1));
     assert_eq!(poll_adm.used.get("resources.context"), Some(&1));
     assert!(poll_adm.missing.is_empty(), "{:?}", poll_adm.missing);
     keys.extend(
@@ -600,6 +628,7 @@ component App:
     );
     let pan = ["handlers.event.pan", "handlers.event.pancancel"];
     keys.extend(pan.map(String::from));
+    keys.extend(APPKIT_WHEEL_KEYS.split_whitespace().map(String::from));
     for host in [
         AdmissionHost::AppKit,
         AdmissionHost::UIKit,
@@ -668,7 +697,11 @@ component App:
                 lookup("style.press_haptic"),
                 Some(Lower::Metadata)
             ));
-            for key in ["style.filter", "style.control_size"] {
+            for key in [
+                "style.filter",
+                "style.control_size",
+                "style.scroll_snap_stop",
+            ] {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }
@@ -677,11 +710,17 @@ component App:
                 lookup("style.control_size"),
                 Some(Lower::Style(StylePropId::CONTROL_SIZE))
             ));
+            assert!(matches!(
+                lookup("style.scroll_snap_stop"),
+                Some(Lower::Style(StylePropId::SCROLL_SNAP_STOP))
+            ));
         }
         if !matches!(host, AdmissionHost::AppKit | AdmissionHost::Gtk) {
             assert!(expected.remove("style.caret_color"));
         }
         if host != AdmissionHost::AppKit {
+            assert!(expected.remove("stdlib.rangeFrame"));
+            assert!(lookup("stdlib.rangeFrame").is_none());
             for key in appkit_keys {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
@@ -689,6 +728,9 @@ component App:
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {
+            if cfg!(any(not(exact_core_product), exact_native)) {
+                expected.extend(APPKIT_WHEEL_KEYS.split_whitespace().map(String::from));
+            }
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
         if host == AdmissionHost::Portable {
@@ -767,9 +809,8 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
     for n in [8, 64] {
         p.bindings.to_mut().resize(n, one);
         p.nodes.to_mut()[0].bindings.len = n as u32;
-        // For I instructions across referenced bodies and B in mapped binding
-        // rows, the census and literal check decode I+B after Plan::validate.
-        // Translation adds the N instructions attached to emitted nodes.
+        // The census recognizes a scalar directly. Only the literal check walks
+        // its two instructions per binding. Translation walks them once more.
         let mut scan = code::Scan::default();
         let probes = std::cell::Cell::new(0);
         let lookup = |key: &str| {
@@ -788,13 +829,13 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             "{} probes for {n} bindings",
             probes.get()
         );
-        let within_admission = |scan: &code::Scan| scan.instructions <= 2 + 2 * n;
+        let within_admission = |scan: &code::Scan| scan.instructions <= 2 * n;
         assert!(within_admission(&scan));
-        assert_eq!(scan.instructions, 2 + 2 * n);
+        assert_eq!(scan.instructions, 2 * n);
         p.each_code(&mut |c| scan.walk(p.code(c), |_| {}));
         assert!(
             !within_admission(&scan),
-            "a second census of every body exceeds distinct code + B"
+            "walking every scalar again exceeds the binding budget"
         );
         let mut scan = code::Scan::default();
         translate::with_support(
@@ -805,7 +846,7 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             DYNAMIC,
         )
         .unwrap();
-        assert_eq!(scan.instructions, 2 + 4 * n);
+        assert_eq!(scan.instructions, 4 * n);
     }
 }
 

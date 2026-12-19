@@ -34,6 +34,7 @@ extern crate alloc;
 use alloc::{borrow::Cow, collections::BTreeMap, string::String, vec, vec::Vec};
 mod components;
 mod mutation_failures;
+mod timers;
 
 pub mod asm;
 #[cfg(not(exact_core_no_std))]
@@ -323,6 +324,11 @@ pub enum PlanError {
     },
     /// A frame timer (LLP 1073) carries no interval and repeats.
     FrameTimer {
+        timer: u32,
+    },
+    /// Only a gated or keyed one-shot with a zero interval can own a delay expression.
+    #[cfg(not(exact_literal_timers))]
+    TimerDelay {
         timer: u32,
     },
     /// A mutation's result slot is row-owned, but mutation results are global.
@@ -762,32 +768,7 @@ impl Plan {
                 }
             }
         }
-        for (i, t) in self.timers.iter().enumerate() {
-            if t.change
-                && (!t.keyed
-                    || !t.once
-                    || t.frame
-                    || t.interval_ms != 0
-                    || t.wait != 0
-                    || t.max_ms != 0
-                    || t.tolerance_ms != 0)
-            {
-                return Err(PlanError::TimerWait { timer: i as u32 });
-            }
-            if (t.tolerance_ms != 0 && (t.wait != 0 || t.frame))
-                || t.wait > 4
-                || (t.wait != 0 && t.frame)
-                || (t.max_ms != 0 && t.wait < 3)
-            {
-                return Err(PlanError::TimerWait { timer: i as u32 });
-            }
-            if t.frame && (t.interval_ms != 0 || t.once) {
-                return Err(PlanError::FrameTimer { timer: i as u32 });
-            }
-            if !t.frame && !t.change && t.interval_ms == 0 {
-                return Err(PlanError::ZeroInterval { timer: i as u32 });
-            }
-        }
+        self.validate_timers()?;
         for i in 0..self.mutations.len() {
             self.validate_mutation_slot(MutationsId(i as u32))?;
         }

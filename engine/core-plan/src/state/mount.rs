@@ -89,8 +89,11 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
     if SELECT & crate::MOUNTED_STYLE != 0 {
         session.styles = crate::baked::mount_operands(&session.plan, links, stateful_flag);
         if let Some(paint) = session.styles.as_ref().and_then(|s| s.paint()) {
+            if !p.theme.is_empty() && links.theme.is_some_and(|t| t.batch.is_some()) {
+                paint.warm(p, &order);
+            }
             if let Some(link) = paint.link_body {
-                link(paint, core, &order);
+                link(paint, p, core, &order);
             }
         }
     }
@@ -574,16 +577,21 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     }
     let mut links = links;
     let headers = crate::baked::sheet_headers::<SELECT>(session.styles.as_deref());
+    let refused_style = crate::field::RefusedStyle::default();
+    let paint = session.styles.as_ref().and_then(|s| s.paint());
     let publish_row = crate::field::repeated::<SELECT>(
         p,
         links.selected_columns::<SELECT>(),
         session.styles.as_deref(),
         links.regions.and_then(|r| r.descriptions),
+        &refused_style,
     );
     let mut region = if let Some((parent, cut)) = marker {
         let link = links.regions.ok_or("link the declared region")?;
         let columns = links.selected_columns::<SELECT>();
-        let template = if links.selects_list_shape::<SELECT>(p) {
+        let has_lists = used.contains_key("node.List");
+        let select_lists = has_lists && SELECT & links.property_mask & crate::LISTS != 0;
+        let template = if select_lists {
             Some(crate::regions::shape::<true, SELECT> as crate::regions::RegionTemplate)
         } else if SELECT & links.property_mask & crate::IMAGES != 0 {
             Some(crate::regions::shape::<false, SELECT> as crate::regions::RegionTemplate)
@@ -591,19 +599,19 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             None
         };
         let program = (link.lower)(p, lower, links.styles, columns, template)?;
-        let (mut link, program) =
-            if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
-                crate::lists::cells::select(p, &links, link, program)
-            } else {
-                (link, program)
-            };
+        let (mut link, program) = if select_lists {
+            crate::lists::cells::select(p, &links, link, program)
+        } else {
+            (link, program)
+        };
         let window_link = if const { SELECT & crate::WINDOWS != 0 } {
             crate::tabs::window_link(crate::lists::cells::authored(program.as_ref()))
         } else {
             None
         };
         let contextual = crate::theme::contextual(links);
-        let windowed = windowed_parent::<SELECT>(p, parent)
+        let windowed = has_lists
+            && windowed_parent::<SELECT>(p, parent)
             && !(contextual && crate::lists::fallback_eager(p, parent, &links));
         let direct = windowed && window_link.is_none();
         if direct {
@@ -616,7 +624,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             .kept
             .and_then(|k| (k.rows)(program.as_ref()))
             .filter(|_| !windowed || direct);
-        let regions = if const { SELECT & crate::WINDOWS != 0 } && !direct {
+        let regions = if const { SELECT & crate::WINDOWS != 0 } && has_lists && !direct {
             crate::lists::window_regions(p, &links)
                 .map(|(i, _)| i)
                 .collect()
@@ -770,18 +778,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
             for (field, value, patched_body, reads, forms, binding) in bindings.drain(..) {
                 let target = if let Some(forms) = forms {
-                    let view = index as u32 + 1;
-                    forms.publish(
-                        p,
-                        session.styles.as_ref().and_then(|s| s.paint()),
-                        turn,
-                        site,
-                        field,
-                        value.as_ref().ok_or(CoreFault::TypeMismatch)?,
-                        &mut journal,
-                        view,
-                    )?;
-                    Destination::Style(Box::new(StyleTarget(site, field, forms, view, binding)))
+                    let style = StyleTarget(site, field, forms, index as u32 + 1, binding);
+                    style.publish(p, paint, turn, value.as_ref(), &mut journal, &refused_style)?;
+                    Destination::Style(Box::new(style))
                 } else {
                     let value = match links.theme {
                         Some(t) => value.map(|v| (t.themed)(p, field, v)),
@@ -933,6 +932,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     let (work, live_times) = core
         .turn(|turn| turn.with_baked_styles(baked, publish))
         .map_err(|verdict| {
+            if let Some(exact_plan::BindingsId(binding)) = refused_style.get() {
+                return crate::style_refusal(p, binding);
+            }
             boot_trap.map_or_else(|| crate::boot_refused(verdict), |trap| trap.message(p))
         })?;
     if let Some(live_times) = live_times {

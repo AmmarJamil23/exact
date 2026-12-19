@@ -37,7 +37,8 @@
 # 60: An offline push check cannot report a successful OTA publication (LLP 1209.002 D2).
 # 61: Report an incompatible OTA candidate as a release finding.
 # Mobile producer and signed update refusals (LLP 1209.002.000).
-ids = 63
+# 64: An installed Android builder can refuse module inputs (LLP 1172.008.003 D3).
+ids = 64
 
 # The reference page's sections, in order. A section lists the ids that start
 # with each of its prefixes, in prefix order then table order. Every id matches
@@ -534,6 +535,11 @@ without writing them (LLP 1172.024 V4). A fact is false only with a
 counterexample a fresh session replayed to the state the walk reached: its
 inputs from launch, and the checkpoint they reach. Replay them in a session
 that has no other journal, and change the app so the fact holds there.
+
+For `exact test`, each finding names the test and the failed check. The
+first finding shows the test's recorded inputs and final checkpoint if
+any input ran. The test can continue after a failed check. Rerun it with
+the same fixtures and compare the app's state at that step.
 """
 
 [[diagnostic]]
@@ -785,9 +791,10 @@ class = "environment"
 severity = "error"
 title = "Code signing is unavailable on this host"
 rule = """
-Apple `/usr/bin/codesign` is available on macOS only (`LLP 1242` D3). Pass
-`--unsigned` on Linux or non-Mac hosts to emit a deterministic unsigned `.app`
-bundle and `entitlements.plist` for external signing.
+For a stamped iOS development bundle, macOS uses `/usr/bin/codesign`. On Linux
+set `EXACT_IOS_SIGNER` to the path of `rcodesign` or install it on `PATH`.
+Pass `--unsigned` to emit the `.app` and `entitlements.plist` for external
+signing (LLP 1242 D3).
 """
 
 [[diagnostic]]
@@ -837,6 +844,18 @@ title = "The candidate fails OTA persisted-state compatibility"
 rule = """
 The recovery generation must be able to read the candidate's state.
 The finding identifies the incompatible surface (LLP 1209.000 D3).
+"""
+
+[[diagnostic]]
+id = "build.android-refused"
+layer = "cli"
+class = "finding"
+severity = "error"
+title = "The Android builder could not package the app"
+rule = """
+Check the builder's report. For an app-owned module, use libraries with
+supported contributions and list only permissions the app approves in
+`app.json` under `android.permissions` (LLP 1172.008.003 D3).
 """
 
 [[diagnostic]]

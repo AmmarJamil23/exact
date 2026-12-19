@@ -222,6 +222,7 @@ admission! {
         ("style.scroll_margin_bottom", Style(P::SCROLL_MARGIN[2])),
         ("style.scroll_margin_left", Style(P::SCROLL_MARGIN[3])),
         ("style.scroll_snap_type", Style(P::SCROLL_SNAP_TYPE)),
+        ("style.scroll_snap_stop", Style(P::SCROLL_SNAP_STOP)),
         ("style.scroll_snap_align", Style(P::SCROLL_SNAP_ALIGN)),
         ("style.aspect_ratio", Style(P::ASPECT_RATIO)),
         ("style.safe_area", Style(P::SAFE_AREA)),
@@ -462,9 +463,23 @@ admission! {
     }
     native {
     }
+    appkit_selection {
+        "command.setSelectionRange",
+        "command.removeAllRanges",
+        "handlers.event.selectionchange",
+        "stdlib.rangeFrame",
+    }
     field_events {
     }
 }
+
+// Only a signed UIKit product or a live GTK presenter has an updater.
+const DELIVERY_CHECK: &str = "deliveryCheck";
+
+const APPKIT_WHEEL_EVENTS: &[&str] = &[
+    "handlers.event.wheel",
+    "handlers.event.historyswipe",
+];
 
 // AppKit selects this window command through the ordered host drain.
 const PAGE_ZOOM_COMMAND: &str = "setPageZoom";

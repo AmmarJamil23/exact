@@ -34,8 +34,8 @@ use alloc::collections::{BTreeMap, VecDeque};
 use exact_layout::*;
 use geometry::*;
 pub use named_lines::{valid_name as is_grid_line_name, GridLineNames};
-pub use placement::MAX_GRID_TRACKS;
-use placement::{Item, Placement};
+use placement::Item;
+pub use placement::{project_subgrid_axis, GridPlacement, MAX_GRID_TRACKS};
 use position::Positioned;
 pub use repeat::auto_repeat_count;
 use repeat::RepeatPlan;
@@ -163,7 +163,7 @@ pub struct GridFrame {
     phase: Phase,
     pending: Option<Pending>,
     geometry: Option<BoxGeometry>,
-    placement: Option<Placement>,
+    placement: Option<GridPlacement>,
     repeats: [RepeatPlan; 2],
     axes: [Option<AxisSizing>; 2],
     intrinsic_min: Option<LayoutUnit>,
@@ -304,12 +304,11 @@ impl GridFrame {
     fn start_placement(&mut self, ctx: &StepContext<'_>) -> Result<(), LayoutRefusal> {
         let style = ctx.tree.style(ctx.node);
         let explicit = [style.grid.columns.len(), style.grid.rows.len()];
-        let mut placement = Placement::new(
+        let mut placement = GridPlacement::new(
+            ctx.tree,
+            ctx.node,
             core::array::from_fn(|axis| self.repeats[axis].count(explicit[axis])),
-            style.grid_container.auto_flow,
-            (self.children_of)(ctx.node),
-            ctx.tree.children(ctx.node).len(),
-            style.grid_container.track_limit,
+            self.children_of,
         )?;
         // Reconstruct the rows used to fit the grid only when an orthogonal
         // item can resolve its sizing edges differently in the final column.
@@ -1237,7 +1236,7 @@ impl GridFrame {
                 }
                 Phase::PrepareRepeat(axis) => self.prepare_repeat(ctx, axis)?,
                 Phase::Place => {
-                    if self.placement.as_mut().unwrap().step(ctx)? {
+                    if self.placement.as_mut().unwrap().step(ctx.tree)? {
                         self.start_axis(ctx, 0, None)?;
                     }
                 }

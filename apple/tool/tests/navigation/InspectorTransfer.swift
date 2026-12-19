@@ -6,6 +6,19 @@ import UIKit
   host.reportedColumns
 }
 
+// Ending a search edit can lay out the split during the move.
+final class ReenteringSidebar: UINavigationController {
+  var onRemoval: (() -> Void)?
+
+  override func willMove(toParent parent: UIViewController?) {
+    if parent == nil, let reenter = onRemoval {
+      onRemoval = nil
+      reenter()
+    }
+    super.willMove(toParent: parent)
+  }
+}
+
 extension SessionView {
   func checkColumnPush(_ home: ExactSceneEntry, _ check: (Bool, String) -> Void) {
     split = SplitHost()

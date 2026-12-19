@@ -1030,3 +1030,192 @@ fn compact_inline_sharing_and_compact_slot_preserve_semantics() {
     assert!(a.set(StylePropId::HEIGHT, None, 1).unwrap());
     assert!(a.is_empty());
 }
+
+#[test]
+fn mount_memo_tracks_insets_and_invalidates_on_env_change_and_rollback() {
+    let mut session = crate::CoreSession::new(72);
+    session.set_layout_driver(Some(Box::new(MockDriver::default())));
+    enable_layout_env(
+        &mut session,
+        LayoutEnv {
+            viewport: [400.0, 800.0],
+            safe_area: [20.0, 0.0, 0.0, 0.0],
+            ..LayoutEnv::default()
+        },
+    );
+    let inset_site = StyleSite::new(
+        StyleIr::compile(&[StyleRule {
+            selector: Default::default(),
+            specificity: 1,
+            order: 0,
+            property: StylePropId::PAD_TOP,
+            operand: StyleOperand::Value(StyleValue::Inset(InsetLength {
+                edge: 0,
+                adjustment: 4 * 64,
+            })),
+        }])
+        .unwrap(),
+    );
+
+    let (a, b, c) = session
+        .turn(|t| {
+            let root = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(400 * 64, 800 * 64),
+                Default::default(),
+            )?;
+            let a = t.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Container,
+                Constraints::default(),
+                inset_site.clone(),
+            )?;
+            assert!(t.session.layout.styles.iter().any(|entry| {
+                entry
+                    .memo
+                    .is_some_and(|key| key.site == inset_site.ptr_key())
+            }));
+            let b = t.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Container,
+                Constraints::default(),
+                inset_site.clone(),
+            )?;
+            t.set_safe_area([40 * 64, 0, 0, 0])?;
+            let c = t.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Container,
+                Constraints::default(),
+                inset_site.clone(),
+            )?;
+            Ok((a, b, c))
+        })
+        .unwrap();
+
+    let expected = StyleValue::Length((40 + 4) * 64);
+    for id in [a, b, c] {
+        assert_eq!(session.computed_style(id).unwrap().padding[0], expected);
+    }
+
+    let refused = session.turn(|t| {
+        t.set_safe_area([10 * 64, 0, 0, 0])?;
+        Err::<(), _>(CoreFault::InvalidPlan)
+    });
+    assert_eq!(
+        refused,
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::InvalidPlan
+        )))
+    );
+    for id in [a, b, c] {
+        assert_eq!(session.computed_style(id).unwrap().padding[0], expected);
+    }
+}
+
+#[test]
+fn prepared_mounts_compute_only_changed_declarations() {
+    use crate::{
+        keyed::{instances::Instances, text::Row, tree},
+        scene_delta::Field,
+    };
+    use alloc::{format, vec};
+    let mut s = CoreSession::new(19);
+    s.set_layout_driver(Some(Box::new(MockDriver::default())));
+    let parent = s
+        .turn(|t| {
+            let p = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(64000, 64000),
+                StyleSite::default(),
+            )?;
+            tree::attach(t, p)?;
+            Ok(p)
+        })
+        .unwrap();
+    let height = |i| if i == 4 { 27 } else { 18 };
+    let reads = core::cell::Cell::new(0);
+    let node = |key, declaration, h, children| tree::Node {
+        row: Row {
+            key,
+            text: None,
+            test_id: None,
+        },
+        kind: LayoutKind::Container,
+        declaration,
+        fields: vec![(Field::Style(StylePropId::HEIGHT, true), Some((h, &reads)))],
+        children,
+    };
+    let edits = (0..24)
+        .map(|at| tree::Placed::Insert {
+            at,
+            node: node(
+                format!("row{at}"),
+                1,
+                40,
+                vec![node("inner".into(), 2, height(at), vec![])],
+            ),
+        })
+        .collect();
+    let before = s.layout.mount_cascades;
+    let ids = s
+        .turn(|t| {
+            tree::place_prepared(
+                t,
+                parent,
+                edits,
+                &Instances::default(),
+                &mut Instances::default(),
+                |_| "",
+                |x, y| x.0 == y.0,
+                |_, _, _, _| unreachable!(),
+                None::<fn(&str, SlotId) -> bool>,
+                Some(|_, (h, count), _| {
+                    count.set(count.get() + 1);
+                    Some(StyleValue::Length(*h * 64))
+                }),
+            )
+        })
+        .unwrap();
+    assert_eq!(ids.len(), 24);
+    for (i, &id) in ids.iter().enumerate() {
+        let child = s.collection(id).unwrap().iter().next().unwrap();
+        assert_eq!(s.layout.row(id).unwrap().rect.height, 40 * 64);
+        assert_eq!(
+            s.layout.row(child).unwrap().rect.height,
+            height(i as u32) * 64
+        );
+    }
+    // One wrapper, the first child, the different height and its reversal.
+    assert_eq!(s.layout.mount_cascades - before, 4);
+    assert_eq!(reads.get(), 4);
+
+    let first = rows(&s, ids[0])[0];
+    let second = rows(&s, ids[1])[0];
+    let taller = Some(StyleOperand::Value(StyleValue::Length(31 * 64)));
+    let refused = s.turn(|t| {
+        t.set_style_value(first, StylePropId::HEIGHT, taller)?;
+        t.set_style_value(
+            second,
+            StylePropId::WIDTH,
+            Some(StyleOperand::Value(StyleValue::Color(0))),
+        )
+    });
+    assert!(refused.is_err());
+    for id in [first, second] {
+        assert_eq!(
+            s.layout.style(id).unwrap().height,
+            StyleValue::Length(18 * 64)
+        );
+    }
+    s.turn(|t| t.set_style_value(first, StylePropId::HEIGHT, taller))
+        .unwrap();
+    assert_eq!(s.layout.row(first).unwrap().rect.height, 31 * 64);
+    assert_eq!(s.layout.row(second).unwrap().rect.height, 18 * 64);
+}

@@ -254,11 +254,12 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface, 
   }
 
   let nodeId: UInt32
+  let selectionWatch = MacFieldSelection()
   weak var host: SessionView?
   var writingValue = false
   var leavingFocus = false
   var pendingValue: String?
-  var lastAuthoredValue: String = "" {
+  var lastAuthoredValue = "" {
     didSet { interruptedSelection = nil }
   }
   private var interruptedSelection: NSRange?
@@ -296,18 +297,13 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface, 
   }
 
   override func becomeFirstResponder() -> Bool {
-    let accepted = super.becomeFirstResponder()
-    if accepted {
-      if let range = interruptedSelection, let editor = activeEditor,
-        window?.keyViewSelectionDirection == .directSelection,
-        NSMaxRange(range) <= editor.string.utf16.count
-      {
-        editor.setSelectedRange(range)
-      }
-      interruptedSelection = nil
-      host?.deliverFieldFocus(nodeId: nodeId, focused: true)
+    guard super.becomeFirstResponder() else { return false }
+    if window?.keyViewSelectionDirection == .directSelection {
+      activeEditor?.restoreSavedRange(interruptedSelection)
     }
-    return accepted
+    interruptedSelection = nil
+    lineFocused()
+    return true
   }
 
   func controlTextDidBeginEditing(_ obj: Notification) {
@@ -323,12 +319,16 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface, 
 }
 
 @MainActor protocol MacSingleLine: MacTextDraft where Self: NSTextField {
-  var writingValue: Bool { get set }
   var leavingFocus: Bool { get set }
   var pendingValue: String? { get set }
 }
 
 extension MacSingleLine {
+  func lineFocused() {
+    selectionWatch.focus(host, nodeId, self, activeEditor)
+    host?.deliverFieldFocus(nodeId: nodeId, focused: true)
+  }
+
   var draftText: String { activeEditor?.string ?? stringValue }
 
   var activeEditor: NSTextView? {
@@ -347,20 +347,17 @@ extension MacSingleLine {
     pendingValue = nil
     guard !sameMacFieldValue(value, lastAuthoredValue) else { return }
     lastAuthoredValue = value
+    guard !sameMacFieldValue(draftText, value) else { return }
+    selectionWatch.reset()
+    writingValue = true
     if let editor = activeEditor {
-      if sameMacFieldValue(editor.string, value) { return }
-      let prevSel = editor.selectedRange()
-      writingValue = true
+      let selection = editor.selectedRange()
       editor.string = value
-      let clampedLoc = min(prevSel.location, (value as NSString).length)
-      let clampedLen = min(prevSel.length, (value as NSString).length - clampedLoc)
-      editor.setSelectedRange(NSRange(location: clampedLoc, length: max(0, clampedLen)))
-      writingValue = false
-    } else if !sameMacFieldValue(stringValue, value) {
-      writingValue = true
+      editor.restoreSelection(selection)
+    } else {
       stringValue = value
-      writingValue = false
     }
+    writingValue = false
   }
 
   func lineChanged() {
@@ -386,6 +383,7 @@ extension MacSingleLine {
       lastAuthoredValue = finalText
       host?.deliverFieldText(nodeId: nodeId, value: finalText)
     }
+    selectionWatch.refresh()
     host?.noteFieldBlur(nodeId)
   }
 }
@@ -422,6 +420,7 @@ class SceneTextAreaView: NSTextView {
   }
 
   let nodeId: UInt32
+  let selectionWatch = MacFieldSelection()
   weak var host: SessionView?
   let editorUndo = UndoManager()
   var formatting: (any SceneAreaFormatting)?
@@ -575,18 +574,8 @@ class SceneTextAreaView: NSTextView {
     let history = event.charactersIgnoringModifiers?.lowercased() == "z"
     if !history && formatting == nil { return super.performKeyEquivalent(with: event) }
     guard ownsShortcut(event) else { return false }
-    if !history {
-      if formatting?.handle(event) == true { return true }
-      return super.performKeyEquivalent(with: event)
-    }
-    if modifiers.contains(.shift) {
-      guard editorUndo.canRedo else { return false }
-      redo(nil)
-    } else {
-      guard editorUndo.canUndo else { return false }
-      undo(nil)
-    }
-    return true
+    if history { return applyHistory(redo: modifiers.contains(.shift)) }
+    return formatting?.handle(event) == true || super.performKeyEquivalent(with: event)
   }
 
   override func keyDown(with event: NSEvent) {
@@ -603,22 +592,21 @@ class SceneTextAreaView: NSTextView {
     super.keyDown(with: event)
   }
 
-  private func applyHistory(_ apply: () -> Void) {
+  @discardableResult
+  private func applyHistory(redo: Bool) -> Bool {
+    guard acceptsHistory, redo ? editorUndo.canRedo : editorUndo.canUndo else { return false }
     // TextKit can mutate the storage without calling didChangeText. Publish once either way.
     writingValue = true
-    apply()
+    if redo { editorUndo.redo() } else { editorUndo.undo() }
     writingValue = false
     syncPlaceholderVisibility()
     publishEdit()
+    selectionWatch.selectionChanged()
+    return true
   }
 
-  @objc func undo(_ sender: Any?) {
-    if acceptsHistory && editorUndo.canUndo { applyHistory(editorUndo.undo) }
-  }
-
-  @objc func redo(_ sender: Any?) {
-    if acceptsHistory && editorUndo.canRedo { applyHistory(editorUndo.redo) }
-  }
+  @objc func undo(_ sender: Any?) { applyHistory(redo: false) }
+  @objc func redo(_ sender: Any?) { applyHistory(redo: true) }
 
   override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
     if item.action == #selector(undo(_:)) { return acceptsHistory && editorUndo.canUndo }
@@ -644,9 +632,8 @@ class SceneTextAreaView: NSTextView {
     editorUndo.removeAllActions()
     writingValue = true
     editSource = value
-    let len = string.utf16.count
-    let loc = min(prev.location, len)
-    setSelectedRange(NSRange(location: loc, length: min(prev.length, len - loc)))
+    selectionWatch.reset()
+    restoreSelection(prev)
     writingValue = false
     syncPlaceholderVisibility()
     formatting?.refresh()
@@ -672,6 +659,7 @@ class SceneTextAreaView: NSTextView {
     let ok = super.becomeFirstResponder()
     if ok {
       formatting?.refresh()
+      selectionWatch.focus(host, nodeId, enclosingScrollView ?? self, self)
       host?.deliverFieldFocus(nodeId: nodeId, focused: true)
     }
     return ok
@@ -696,6 +684,7 @@ class SceneTextAreaView: NSTextView {
         lastAuthoredValue = editSource
         host?.deliverFieldText(nodeId: nodeId, value: lastAuthoredValue)
       }
+      selectionWatch.refresh()
       host?.noteFieldBlur(nodeId)
     }
     return ok
@@ -708,6 +697,16 @@ class SceneTextAreaView: NSTextView {
 }
 
 extension NSTextView {
+  func restoreSavedRange(_ range: NSRange?) {
+    guard let range, !hasMarkedText(), NSMaxRange(range) <= string.utf16.count else { return }
+    setSelectedRange(range)
+  }
+
+  func restoreSelection(_ range: NSRange) {
+    let length = string.utf16.count
+    setSelectedRange(NSRange(min(range.location, length)..<min(NSMaxRange(range), length)))
+  }
+
   func finishMacComposition() {
     // Release the input method's candidate before confirming the editor's
     // marked range. The input context can finish the edit itself.
@@ -854,7 +853,9 @@ private final class SceneSecureTextFieldCell: NSSecureTextFieldCell, MacInsetCel
   }
 }
 
-final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBorderSurface {
+final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBorderSurface,
+  MacSingleLine
+{
   var edgeLayers: MacBorderLayers?
 
   override func layout() {
@@ -864,8 +865,11 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
   }
 
   let nodeId: UInt32
+  let selectionWatch = MacFieldSelection()
   weak var host: SessionView?
   var writingValue = false
+  var leavingFocus = false
+  var pendingValue: String?
   var lastAuthoredValue: String = ""
   var changeOnly = false
 
@@ -880,38 +884,18 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
     preconditionFailure("create SceneSecureTextField programmatically")
   }
 
-  func applyControlledValue(_ value: String) {
-    guard !sameMacFieldValue(value, lastAuthoredValue) else { return }
-    lastAuthoredValue = value
-    if !sameMacFieldValue(stringValue, value) {
-      writingValue = true
-      stringValue = value
-      writingValue = false
-    }
-  }
-
   override func becomeFirstResponder() -> Bool {
-    let accepted = super.becomeFirstResponder()
-    if accepted { host?.deliverFieldFocus(nodeId: nodeId, focused: true) }
-    return accepted
+    guard super.becomeFirstResponder() else { return false }
+    lineFocused()
+    return true
   }
 
   func controlTextDidBeginEditing(_ obj: Notification) {
     host?.deliverFieldFocus(nodeId: nodeId, focused: true)
   }
 
-  func controlTextDidChange(_ obj: Notification) {
-    if !writingValue { publishLineChange() }
-  }
-
-  func controlTextDidEndEditing(_ obj: Notification) {
-    let finalText = stringValue
-    if changeOnly && !sameMacFieldValue(finalText, lastAuthoredValue) {
-      lastAuthoredValue = finalText
-      host?.deliverFieldText(nodeId: nodeId, value: finalText)
-    }
-    host?.noteFieldBlur(nodeId)
-  }
+  func controlTextDidChange(_ obj: Notification) { lineChanged() }
+  func controlTextDidEndEditing(_ obj: Notification) { lineEnded() }
 
   func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
     handleLineCommand(sel, in: textView)
@@ -919,14 +903,17 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
 }
 
 @MainActor protocol MacDraftEditor: AnyObject {
-  var changeOnly: Bool { get }
+  var nodeId: UInt32 { get }
+  var changeOnly: Bool { get set }
+  func applyControlledValue(_ value: String)
   func commitDraft(to host: SessionView, id: UInt32) -> Bool
 }
 
 @MainActor protocol MacTextDraft: MacDraftEditor {
+  var writingValue: Bool { get set }
+  var selectionWatch: MacFieldSelection { get }
   var lastAuthoredValue: String { get set }
   var draftText: String { get }
-  var nodeId: UInt32 { get }
   var host: SessionView? { get }
 }
 
@@ -955,10 +942,6 @@ extension MacTextDraft {
     lastAuthoredValue = value
     host?.deliverFieldText(nodeId: nodeId, value: value)
   }
-}
-
-extension SceneSecureTextField: MacTextDraft {
-  var draftText: String { currentEditor()?.string ?? stringValue }
 }
 
 extension SceneTextAreaView: MacTextDraft {

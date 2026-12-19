@@ -152,6 +152,10 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   var snapAxis: UInt32 = 0
   var isLiveScrolling = false {
     didSet {
+      if oldValue != isLiveScrolling, let session = host?.session {
+        setAppScrollActive(session, isLiveScrolling)
+      }
+      rowImages?.active = isLiveScrolling
       if isLiveScrolling {
         inspectorReader = MacInspectorReader()
         stripReader.cancel()
@@ -396,13 +400,17 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     super.scrollWheel(with: event)
   }
 
-  private func wheelParent(dx: CGFloat, dy: CGFloat) -> SceneScrollView? {
+  func canConsumeWheel(dx: CGFloat, dy: CGFloat) -> Bool {
     let vertical = abs(dy) >= abs(dx)
     let delta = vertical ? dy : dx
     let origin = vertical ? contentView.scrollPosition.y : contentView.scrollPosition.x
     let limit = vertical ? contentView.scrollRange.height : contentView.scrollRange.width
     let atEdge = (delta > 0 && origin <= 0.5) || (delta < 0 && origin >= limit - 0.5)
-    return limit > 0.5 && !atEdge ? nil : macScrollOwner(self)
+    return limit > 0.5 && !atEdge
+  }
+
+  private func wheelParent(dx: CGFloat, dy: CGFloat) -> SceneScrollView? {
+    canConsumeWheel(dx: dx, dy: dy) ? nil : macScrollOwner(self)
   }
 
   // Keep the document's toolbar credit independent of authored indicator margins.
@@ -441,7 +449,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   }
 
   var inspectorReader = MacInspectorReader()
-  private var primary = false
+  private(set) var primary = false
   private var creditLimit = NSEdgeInsets()
   private var readsInset = false
   private var documentPadding = NSEdgeInsets()
@@ -539,6 +547,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     // Attachment can reset automatic insets. Restore only an existing primary reader.
     let previous = primary && !automaticallyAdjustsContentInsets ? documentPadding : nil
     super.viewDidMoveToWindow()
+    if window == nil && isLiveScrolling { isLiveScrolling = false }
     fitRoundedClip()
     applyNavigationInsets(previous: previous)
     if let host { host.scrollGeometry.schedule(host, node: nodeId) }
@@ -941,8 +950,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       state.gesture = false
       answerPlacement(state)
     }
-    guard let row: ExactSceneScrollPlacement = host?.snapshot?.row(nodeId, .scrollplacement),
-      row.sequence > state.sequence
+    guard let row = appListPlacementRow(host?.snapshot, nodeId), row.sequence > state.sequence
     else {
       state.end = .none
       state.deferred = nil
@@ -1207,7 +1215,6 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     (nodeId, reportAxis, snapAxis, isLiveScrolling) = (newId, 0, 0, false)
     incarnation &+= 1
     syncAccessibility(label: "", identifier: "", hidden: false)
-    appearance = nil
     setScrollPolicy(nil)
     setNavigationInsets(primary: false, creditLimit: NSEdgeInsets())
     moveClip(to: .zero)
@@ -1316,26 +1323,24 @@ extension SessionView {
       reports.pending[answer.node] = pending.removeValue(forKey: answer.node)
     }
     guard let session, !pending.isEmpty else { return }
-    let scene = pending.count < 2 ? nil : snapshot
-    let placed = pending.map { (scene?.place($0.key) ?? Int.max, $0.key, $0.value) }
-    for (_, id, report) in placed.sorted(by: { $0.0 < $1.0 }) {
+    func send(_ id: UInt32, _ report: MacScrollReport) {
       guard let scroll = report.view, views[id] === scroll, let snapshot,
         snapshot.header.session == report.session,
         snapshot.header.generation == report.publicationGeneration,
         snapshot.node(id)?.generation == report.target.generation
-      else { continue }
+      else { return }
       var (offset, maximum, across) = (report.offset, report.maximum, report.across)
       // After a revision, send changed ranges and finish reported gestures. Drop stale jumps.
       let revised = snapshot.header.revision != report.target.revision
       let rangeChanged = scroll.reportedRange.map { $0 != (across, maximum) } ?? false
       let owesPosition = rangeChanged || scroll.movementNoticed
-      guard !revised || report.interactive || owesPosition else { continue }
+      guard !revised || report.interactive || owesPosition else { return }
       var target = ExactSceneTarget(
         revision: snapshot.header.revision, node: id, generation: report.target.generation)
       // Several resizes can share one revision without moving the clip.
       if revised || rangeChanged || !report.interactive {
         let axis = scroll.mainAxis()
-        guard axis.valid else { continue }
+        guard axis.valid else { return }
         (offset, maximum, across) = (axis.offset, axis.maximum, axis.across)
       }
       setAppScrollInteractive(session, report.interactive)
@@ -1355,6 +1360,12 @@ extension SessionView {
         reports.pending[id] = retry
         reports.needsFlushAfterDrain = true
       }
+    }
+    if pending.count == 1, let one = pending.first {
+      send(one.key, one.value)
+    } else {
+      let placed = pending.map { (snapshot?.place($0.key) ?? Int.max, $0.key, $0.value) }
+      for (_, id, report) in placed.sorted(by: { $0.0 < $1.0 }) { send(id, report) }
     }
     setAppScrollInteractive(session, false)
   }

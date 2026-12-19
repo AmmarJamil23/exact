@@ -56,6 +56,7 @@ object AndroidHybridRegressionTest {
         testFieldResults()
         testOwnerGateCommands()
         testOwnerResultsBeforeDraw()
+        testOwnerSettleWaiters()
         testVectorIconReuse()
         val raw = "demo://open/a?token=+&next=%2F#é"
         val template = "/inbox?received=%s"
@@ -74,9 +75,11 @@ object AndroidHybridRegressionTest {
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()
         testReparentedGesture()
         testCanvasMotion()
+        testPhotoRelease()
         testTranslationHitTargets()
         testParagraphRuns()
         testSingleLineStyleChanges()
+        testLabelInsets()
         testPlainLineWidth()
         // A 40px trailing span puts the baseline below the requested 20px line box.
         requireHybridEquals(48f, paragraphHeight(48, 1, 20f, true, true), "retain the larger run's descent")
@@ -989,27 +992,16 @@ object AndroidHybridRegressionTest {
             flags = FLAG_FIELD_MULTILINE
         }
         scene.nodes[1] = area
-        fun update(tag: Int, traits: Int = 7) {
-            val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
-            buf.putLong(1L).putInt(1).put(0.toByte())
-            buf.putInt(1).putInt(1).putInt(0).putInt(0)
-            buf.putInt(1).putInt(1).put(MASK_META_STR.toByte())
-            repeat(4) { buf.putInt(0) }
-            buf.put(tag.toByte()).putInt(traits).putInt(0)
-            if (tag == 3) buf.putFloat(3f).putFloat(7f).putFloat(5f).putFloat(19f)
-            repeat(4) { buf.putInt(0) }
-            scene.applyDelta(buf.bytes())
-        }
         val growing = 7 or (1 shl 19)
-        update(3, growing)
+        scene.applyTextMetadata(3, growing)
         check(area.growsWithContent)
         val field = checkNotNull(area.fieldHints)
         check(field.top == 3f && field.right == 7f && field.bottom == 5f && field.left == 19f)
-        update(1)
+        scene.applyTextMetadata(1, 7)
         check(!area.growsWithContent)
         val plain = checkNotNull(area.fieldHints)
         check(plain.traits == 7 && plain.top == 0f && plain.bottom == 0f && plain.left == 0f && plain.right == 0f)
-        update(1, growing)
+        scene.applyTextMetadata(1, growing)
         check(area.growsWithContent)
         area.flags = 0
         check(!area.growsWithContent)
