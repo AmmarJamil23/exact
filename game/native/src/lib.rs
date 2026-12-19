@@ -42,7 +42,7 @@ pub use display::{shared, Executor, Gpu, Handed, Presented, Renewal, Screen, Sha
 pub use durable::{DirectorySeed, DirectoryStore};
 pub use exact_game_input::Bindings;
 pub use exact_game_session::{Clock, Reader, Renderer, Session};
-pub use start::{default_store, Run, Start};
+pub use start::{default_store, Gamepads, Run, Start};
 pub use window::Overlay;
 pub use window::Side;
 pub use world::{
@@ -598,8 +598,15 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
                 let [width, height] = points;
                 println!("script view --size {width}x{height} --scale {scale}");
             }
+            let live = script.is_none() && !command.offscreen;
+            let _pads = match (options.start.gamepads, &wake) {
+                (Some(start), Some(wake)) if live && world.session.device_bindings().is_some() => {
+                    Some(start(wake.clone())?)
+                }
+                _ => None,
+            };
             world.script = script;
-            if let Some(make) = options.start.consumes() {
+            if let Some(make) = options.start.consumer {
                 let reader = world.reader();
                 let mut consumer = world.session.read(|_| make(Run::Live, reader.clone()))?;
                 if let Some(wake) = wake {
@@ -607,8 +614,7 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
                 }
                 world.consume(reader, consumer);
             }
-            if let (Some(make_surface), Some((slot, notify))) = (options.start.surfaces(), surface)
-            {
+            if let (Some(make_surface), Some((slot, notify))) = (options.start.surface, surface) {
                 let reader = world.reader();
                 let producer = make_surface();
                 world.attach_surface(reader, producer, slot, notify);

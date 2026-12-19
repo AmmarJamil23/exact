@@ -28,6 +28,9 @@ pub enum Run {
 /// What adds the producers that draw pictures from a shelf.
 type Add = fn(&mut Renderer, &Shelf);
 
+/// Register once on the world thread. Dropping the guard stops the source.
+pub type Gamepads = fn(crate::Wake) -> Result<Box<dyn std::any::Any>, String>;
+
 /// A world of game `G` to start: the game's identity, its args, its seed and the
 /// producers that draw it.
 pub struct Start<G: Game> {
@@ -35,8 +38,9 @@ pub struct Start<G: Game> {
     args: G::Args,
     seed: u64,
     producers: NativeProducers,
-    consumer: Option<fn(Run, Reader) -> Consumer>,
-    surface: Option<fn() -> Box<dyn crate::Surface>>,
+    pub(crate) gamepads: Option<Gamepads>,
+    pub(crate) consumer: Option<fn(Run, Reader) -> Consumer>,
+    pub(crate) surface: Option<fn() -> Box<dyn crate::Surface>>,
     store: Option<PathBuf>,
     pictures: Option<(PathBuf, Add)>,
     shaders: Option<std::sync::Arc<[u8]>>,
@@ -49,6 +53,7 @@ impl<G: Game> Clone for Start<G> {
             args: self.args.clone(),
             seed: self.seed,
             producers: self.producers.clone(),
+            gamepads: self.gamepads,
             consumer: self.consumer,
             surface: self.surface,
             store: self.store.clone(),
@@ -68,6 +73,7 @@ impl<G: Game> Start<G> {
             args,
             seed: 0,
             producers: Arc::new(|_| {}),
+            gamepads: None,
             consumer: None,
             surface: None,
             store: None,
@@ -123,6 +129,13 @@ impl<G: Game> Start<G> {
         Start { consumer, ..self }
     }
 
+    /// Install a single live source alongside the audio consumer. Scripted
+    /// and held runs never start it. Forward changes through [`crate::Wake::pad`].
+    pub fn gamepads(mut self, source: Gamepads) -> Self {
+        self.gamepads = Some(source);
+        self
+    }
+
     /// Installs a surface-record producer for an overlay UI (e.g. Contract HUD).
     pub fn surface(self, make: fn() -> Box<dyn crate::Surface>) -> Self {
         let surface = Some(make);
@@ -158,14 +171,6 @@ impl<G: Game> Start<G> {
     /// facts), which a save it loads names by digest.
     pub(crate) fn supplies(&self) -> bool {
         self.pictures.is_some()
-    }
-
-    pub(crate) fn consumes(&self) -> Option<fn(Run, Reader) -> Consumer> {
-        self.consumer
-    }
-
-    pub(crate) fn surfaces(&self) -> Option<fn() -> Box<dyn crate::Surface>> {
-        self.surface
     }
 
     /// A session holding the world; refuses a registration the core refuses, and

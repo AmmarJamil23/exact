@@ -165,3 +165,83 @@ fn seeded_a_game_stating_none_given_empty_bindings_is_refused() {
         "a game stating None admitted [",
     );
 }
+
+#[test]
+fn live_pad_disconnect_focus_and_shutdown() -> Check {
+    use exact_game_native::Wake;
+    use exact_game_session::{GamepadAxis, GamepadButton, Held, Pad};
+    use std::sync::{mpsc, Arc};
+    let (tx, rx) = mpsc::channel();
+    let tx = Arc::new(tx);
+    let wake = Wake::new(&tx);
+    let mut world = World::new(session()?, Some(script::bindings()), Box::new(()))?;
+    let pad = |world: &mut World, event| {
+        assert!(wake.pad(1, event));
+        world.apply(rx.try_recv().unwrap())
+    };
+    let stick = Pad::Axis(GamepadAxis::LeftX, 0.8);
+    let press = Pad::Button(GamepadButton::South, true);
+    pad(&mut world, stick)?;
+    assert!(world
+        .held()
+        .iter()
+        .any(|h| matches!(h, Held::PadAxis(1, ..))));
+    pad(&mut world, Pad::Left)?;
+    assert!(matches!(world.held(), [Held::Bindings(_)]));
+    pad(&mut world, press)?;
+    pad(&mut world, press)?;
+    assert!(matches!(
+        world.held(),
+        [
+            Held::Bindings(_),
+            Held::Pad(1, _),
+            Held::PadButton(1, GamepadButton::South)
+        ]
+    ));
+    world.apply(Event::Focus(false))?;
+    pad(&mut world, stick)?;
+    world.apply(Event::Focus(true))?;
+    assert!(matches!(world.held(), [Held::Bindings(_), Held::Pad(1, _)]));
+    world.apply(Event::Suspend(true))?;
+    world.apply(Event::Focus(true))?;
+    pad(&mut world, press)?;
+    pad(&mut world, Pad::Left)?;
+    world.apply(Event::Suspend(false))?;
+    assert!(matches!(world.held(), [Held::Bindings(_)]));
+    drop(tx);
+    assert!(!wake.pad(1, Pad::Left));
+    Ok(())
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn seeded_live_pad_start_failure_reaches_the_window() -> Check {
+    use exact_game_native::{spawn, Command, Note, Options, Start, Wake};
+    use std::sync::{mpsc, Arc};
+    let options = Options {
+        title: "pad",
+        start: Start::<Drift>::new(Identity::default(), Args::default())
+            .gamepads(|_| Err("pad unavailable".into())),
+        bindings: Some(script::bindings()),
+        size: [320., 180.],
+    };
+    let (tx, events) = mpsc::channel();
+    let tx = Arc::new(tx);
+    tx.send(Event::Close).unwrap();
+    let (notify, notes) = mpsc::channel();
+    spawn(
+        options,
+        &Command::default(),
+        |_| Ok(Box::new(())),
+        events,
+        Some(Wake::new(&tx)),
+        move |n| notify.send(n).unwrap(),
+    )?
+    .join()
+    .unwrap();
+    assert_eq!(
+        notes.try_recv().unwrap(),
+        Note::Stopped("pad unavailable".into())
+    );
+    Ok(())
+}

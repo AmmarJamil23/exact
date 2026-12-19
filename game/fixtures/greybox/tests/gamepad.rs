@@ -182,3 +182,40 @@ fn non_finite_gamepad_axis_is_refused() {
         .unwrap_err();
     assert!(err.0.contains("finite"), "{err:?}");
 }
+
+#[cfg(all(
+    feature = "native-window",
+    any(target_os = "windows", target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn live_pad_uses_the_window_bindings_for_beacon_and_jump() {
+    use exact_game_greybox::{window, Lit};
+    use exact_game_native::{Wake, World, VIEW};
+    use std::sync::{mpsc, Arc};
+    let options = window();
+    let mut session = options.start.session(None).unwrap();
+    session.attach(VIEW, options.size, 1.).unwrap();
+    let mut world = World::new(session, options.bindings, Box::new(())).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let sender = Arc::new(sender);
+    let source = Wake::new(&sender);
+    let send = |w: &mut World, pad| {
+        assert!(source.pad(0, pad));
+        w.apply(receiver.try_recv().unwrap()).unwrap();
+    };
+    send(&mut world, Pad::Axis(GamepadAxis::LeftY, 1.));
+    world.session.advance(90).unwrap();
+    send(&mut world, Pad::Left);
+    send(&mut world, Pad::Button(GamepadButton::East, true));
+    world.session.advance(1).unwrap();
+    assert_eq!(world.sim().world().resource::<Lit>().beacons, 1);
+    send(&mut world, Pad::Button(GamepadButton::South, true));
+    world.session.advance(2).unwrap();
+    let mut jumping = false;
+    world
+        .sim()
+        .world()
+        .query::<&Walker>()
+        .for_each(|w| jumping = w.velocity.y > 0.);
+    assert!(jumping);
+}

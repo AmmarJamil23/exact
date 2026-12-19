@@ -350,7 +350,7 @@ pub(crate) fn run_on_by<G: Game>(
     // A held run starts once every picture of `start` has arrived.
     world.arrive()?;
     world.resume_live()?;
-    let consumes = options.start.consumes();
+    let consumes = options.start.consumer;
     if let Some(make) = consumes {
         let reader = world.reader();
         let consumer = world.session.read(|_| make(Run::Held, reader.clone()))?;

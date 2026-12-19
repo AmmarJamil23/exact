@@ -78,6 +78,8 @@ pub enum Event {
     Focus(bool),
     /// Gamepad `index`'s event, from a library the window does not hold.
     Pad(u32, Pad),
+    /// A sample or hotplug from the live source. Scripted events stay strict.
+    LivePad(u32, Pad),
     /// The game's bindings changed: applied at the next tick.
     Rebind(Bindings),
     /// Whether any of the window can be seen; a covered window draws nothing.
@@ -281,6 +283,7 @@ struct On {
     covered: bool,
     minimised: bool,
     suspended: bool,
+    unfocused: bool,
     closed: bool,
     /// The display's period, and the last size given, not yet followed.
     period: Duration,
@@ -330,8 +333,17 @@ impl Wake {
 
     /// Wakes the loop; false when nothing is left to wake.
     pub fn wake(&self) -> bool {
-        let events = self.0.upgrade();
-        events.is_some_and(|e| e.send(Event::Serve).is_ok())
+        self.send(Event::Serve)
+    }
+
+    /// A first sample joins player zero. Send [`Pad::Left`] on disconnect.
+    /// False means the window or its world has gone away.
+    pub fn pad(&self, index: u32, event: Pad) -> bool {
+        self.send(Event::LivePad(index, event))
+    }
+
+    fn send(&self, event: Event) -> bool {
+        self.0.upgrade().is_some_and(|e| e.send(event).is_ok())
     }
 }
 
@@ -676,7 +688,18 @@ impl World {
                 return Ok(self.session.wheel_pixels(v, distance)?)
             }
             Event::PointerLock(on) => DeviceEvent::PointerLock(on),
-            Event::Focus(focused) => DeviceEvent::Focus(focused),
+            Event::Focus(focused) => {
+                self.on.unfocused = !focused;
+                DeviceEvent::Focus(focused)
+            }
+            Event::LivePad(index, pad) => {
+                if !(self.on.unfocused || self.on.suspended)
+                    || matches!(pad, Pad::Left | Pad::Joined(_))
+                {
+                    self.session.host_pad(index, pad)?;
+                }
+                return Ok(());
+            }
             Event::Pad(index, pad) => DeviceEvent::Pad(index, pad),
             Event::Rebind(bindings) => {
                 self.session.rebind(bindings)?;
