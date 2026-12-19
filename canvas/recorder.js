@@ -459,7 +459,15 @@ function ellipseSegs(cx, cy, rx, ry, rotation, start, end, anticlockwise) {
   const at = (t) => { const x = rx * Math.cos(t), y = ry * Math.sin(t); return [cx + x * cosR - y * sinR, cy + x * sinR + y * cosR]; };
   const tangent = (t) => { const x = -rx * Math.sin(t), y = ry * Math.cos(t); return [x * cosR - y * sinR, x * sinR + y * cosR]; };
   const first = at(s), out = [];
-  if (rx === 0 || ry === 0) { const last = at(e); out.push(["L", last[0], last[1]]); return [first, out]; }
+  if (rx === 0 || ry === 0) {
+    if (rx !== ry) {
+      // The multiples of π/2 strictly between the two angles.
+      const way = e < s ? -1 : 1;
+      for (let quarter = Math.floor(way * s / HALF_PI) + 1; quarter * HALF_PI < way * e; quarter++) out.push(["L", ...at(way * quarter * HALF_PI)]);
+    }
+    out.push(["L", ...at(e)]);
+    return [first, out];
+  }
   const sweep = e - s;
   if (sweep === 0) return [first, out];
   const n = Math.max(1, Math.ceil(Math.abs(sweep) / HALF_PI - 1e-9));

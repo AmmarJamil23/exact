@@ -346,14 +346,26 @@ fn resolve_style_item(
                     span: *span,
                 });
             }
-            let mut rows = decl.attrs.clone();
+            // Parameter bindings nest. Rename only in the style body so a later
+            // argument still reads the caller's value under the original name.
+            let mut names = BTreeMap::new();
+            for (i, p) in decl.params.iter().enumerate() {
+                if args[i + 1..]
+                    .iter()
+                    .any(|arg| expr_mentions_free(arg, &p.name))
+                {
+                    names.insert(p.name.clone(), format!("@arg:{}", p.name));
+                }
+            }
+            let mut rows = crate::inline::renamed_values(&decl.attrs, &names);
             for (p, arg) in decl.params.iter().zip(args).rev() {
+                let name = names.get(&p.name).unwrap_or(&p.name);
                 let bound = match &p.ty {
                     Some(ty) => Expr::Typed(Box::new(arg.clone()), ty.clone(), *span),
                     None => arg.clone(),
                 };
                 for r in &mut rows {
-                    wrap_let_in_expr(&mut r.value, &p.name, &bound, p.span);
+                    wrap_let_in_expr(&mut r.value, name, &bound, p.span);
                 }
             }
             Ok(rows)

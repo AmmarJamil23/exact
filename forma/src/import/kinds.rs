@@ -34,57 +34,70 @@ pub(super) const SIDED: &str =
 /// gives `--x`, or why it cannot be. A string (a quoted family name) is kept
 /// as written: its spaces, and any `var(` in it, are its text.
 pub(super) fn bare(value: &str, token: impl Fn(&str) -> Option<String>) -> Result<String, String> {
-    let chars: Vec<char> = value.trim().chars().collect();
-    let mut out = String::new();
+    let trimmed = value.trim();
+    let bytes = trimmed.as_bytes();
+    let mut out = String::with_capacity(trimmed.len());
     let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '"' || c == '\'' {
-            // The string to its close, escapes and all.
-            out.push(c);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            let start = i;
             i += 1;
-            while i < chars.len() {
-                out.push(chars[i]);
-                if chars[i] == '\\' && i + 1 < chars.len() {
-                    out.push(chars[i + 1]);
-                    i += 2;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 1;
+                    i += trimmed[i..].chars().next().map_or(1, char::len_utf8);
                     continue;
                 }
+                let ch = bytes[i];
                 i += 1;
-                if chars[i - 1] == c {
+                if ch == b {
                     break;
                 }
             }
+            out.push_str(&trimmed[start..i]);
             continue;
         }
-        if c.is_whitespace() {
-            while i < chars.len() && chars[i].is_whitespace() {
+        if b.is_ascii_whitespace() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
                 i += 1;
             }
             out.push(' ');
             continue;
         }
-        if chars.get(i..i + 4).is_some_and(|prefix| {
-            prefix
-                .iter()
-                .zip("var(".chars())
-                .all(|(a, b)| a.eq_ignore_ascii_case(&b))
-        }) {
-            let mut depth = 1;
+        if b >= 0x80 {
+            let ch = trimmed[i..].chars().next().unwrap();
+            if ch.is_whitespace() {
+                i += ch.len_utf8();
+                while i < bytes.len() {
+                    let next = trimmed[i..].chars().next().unwrap();
+                    if !next.is_whitespace() {
+                        break;
+                    }
+                    i += next.len_utf8();
+                }
+                out.push(' ');
+            } else {
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        if i + 4 <= bytes.len() && bytes[i..i + 4].eq_ignore_ascii_case(b"var(") {
+            let mut depth = 1usize;
             let mut j = i + 4;
-            while j < chars.len() && depth > 0 {
-                match chars[j] {
-                    '(' => depth += 1,
-                    ')' => depth -= 1,
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
                     _ => {}
                 }
                 j += 1;
             }
             if depth > 0 {
-                return Err(format!("`{}` has a `var(` it does not close", value.trim()));
+                return Err(format!("`{trimmed}` has a `var(` it does not close"));
             }
-            let var: String = chars[i + 4..j - 1].iter().collect();
-            let var = var.trim();
+            let var = trimmed[i + 4..j - 1].trim();
             if var.contains(',') {
                 return Err(format!(
                     "`var({var})` has a fallback, which a token never needs"
@@ -97,7 +110,7 @@ pub(super) fn bare(value: &str, token: impl Fn(&str) -> Option<String>) -> Resul
             i = j;
             continue;
         }
-        out.push(c);
+        out.push(b as char);
         i += 1;
     }
     Ok(out)
@@ -105,12 +118,56 @@ pub(super) fn bare(value: &str, token: impl Fn(&str) -> Option<String>) -> Resul
 
 /// The variables `value`'s `var()`s name, outside its strings.
 pub(super) fn vars_in(value: &str) -> Vec<String> {
-    let names = std::cell::RefCell::new(Vec::new());
-    let _ = bare(value, |var| {
-        names.borrow_mut().push(var.to_string());
-        Some(String::new())
-    });
-    names.into_inner()
+    if !value.contains('(') {
+        return Vec::new();
+    }
+    let trimmed = value.trim();
+    let bytes = trimmed.as_bytes();
+    let mut names = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 1;
+                    i += trimmed[i..].chars().next().map_or(1, char::len_utf8);
+                    continue;
+                }
+                let ch = bytes[i];
+                i += 1;
+                if ch == b {
+                    break;
+                }
+            }
+            continue;
+        }
+        if i + 4 <= bytes.len() && bytes[i..i + 4].eq_ignore_ascii_case(b"var(") {
+            let mut depth = 1usize;
+            let mut j = i + 4;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if depth > 0 {
+                break;
+            }
+            let var = trimmed[i + 4..j - 1].trim();
+            if var.contains(',') {
+                break;
+            }
+            names.push(var.to_string());
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    names
 }
 
 /// `text` folded alone as a `kind` value, as the plan writes it

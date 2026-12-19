@@ -105,13 +105,20 @@ struct Lines<'a> {
 
 impl Lines<'_> {
     fn start(&self, at: usize) -> usize {
+        if at == self.source.len() && self.source.ends_with('\r') {
+            return at;
+        }
         self.source[..at].rfind('\n').map_or(0, |i| i + 1)
     }
 
+    /// Return the last byte of the line break so the next line starts at end + 1.
     fn end(&self, at: usize) -> usize {
-        self.source[at..]
-            .find('\n')
-            .map_or(self.source.len(), |i| at + i)
+        let rest = &self.source[at..];
+        match rest.find('\n') {
+            Some(i) => at + i,
+            None if rest.ends_with('\r') => self.source.len() - 1,
+            None => self.source.len(),
+        }
     }
 
     /// The lines a selection touches; a selection ending at a line's start
@@ -148,9 +155,13 @@ struct Prefix {
     quoted: bool,
 }
 
+/// Match the block scanner. Lines::end already excludes a final lone CR.
+fn content_end(source: &str, end: usize) -> usize {
+    end - usize::from(source[..end].ends_with('\r') && source[end..].starts_with('\n'))
+}
+
 fn prefix(source: &str, line: &B) -> Prefix {
-    let text = &source[line.clone()];
-    let text = text.strip_suffix('\r').unwrap_or(text);
+    let text = &source[line.start..content_end(source, line.end)];
     let (quote, _, offset) = block::quote_prefix(text);
     let rest = &text[offset..];
     let base = line.start + offset;
@@ -165,7 +176,9 @@ fn prefix(source: &str, line: &B) -> Prefix {
     if let Some((level, len)) = block::heading(rest) {
         p.kind = Some(BlockKind::Heading(level));
         p.content = base + len;
-    } else if let Some(m) = block::list_marker(rest) {
+    } else if block::rule(rest) {
+        return p;
+    } else if let Some(m) = block::list_marker(rest, offset) {
         p.marker = base + m.symbol.start;
         p.content = base + m.content;
         p.number = m.number.unwrap_or(0);
@@ -765,8 +778,9 @@ fn newline(source: &str, mut sel: B, paragraph: bool) -> Draft {
             selection: Some(caret..caret),
         }
     };
+    let end = content_end(source, line.end);
     if coded {
-        let text = &source[line.clone()];
+        let text = &source[line.start..end];
         let lead = &text[..text.len() - text.trim_start().len()];
         return plain(format!("\n{lead}"));
     }
@@ -777,10 +791,11 @@ fn newline(source: &str, mut sel: B, paragraph: bool) -> Draft {
     if (!listed && !p.quoted) || sel.start < p.content {
         return plain(if spaced { "\n\n" } else { "\n" }.to_string());
     }
-    if source[p.content..line.end].trim().is_empty() {
-        // Return on an empty item ends the list.
+    if source[p.content..end].trim().is_empty() {
+        // End the list. Keep both bytes of CRLF unless the selection spans the break.
+        let through = if sel.end > line.end { sel.end } else { end };
         return Draft {
-            reps: vec![(line.start..line.end.max(sel.end), String::new())],
+            reps: vec![(line.start..through, String::new())],
             selection: Some(line.start..line.start),
         };
     }
@@ -788,9 +803,9 @@ fn newline(source: &str, mut sel: B, paragraph: bool) -> Draft {
     let marker = match p.kind {
         Some(BlockKind::Ordered) => {
             // The delimiter follows the authored digits, which may be `01`.
-            let symbol = source[p.marker..p.content].trim_end();
-            let digits = symbol.bytes().take_while(|c| c.is_ascii_digit()).count();
-            format!("{}{} ", p.number + 1, &symbol[digits..])
+            let marker = &source[p.marker..p.content];
+            let digits = marker.bytes().take_while(|c| c.is_ascii_digit()).count();
+            format!("{}{}", p.number + 1, &marker[digits..])
         }
         Some(BlockKind::Task(_)) => "- [ ] ".to_string(),
         Some(BlockKind::Bullet) => source[p.marker..p.content].to_string(),

@@ -75,15 +75,18 @@ struct Checker<'a> {
     names: HashMap<String, usize>,
     /// Role by every spelling a value may use, to the row's spelling.
     roles: HashMap<String, (String, String)>,
+    /// Non-system roles indexed by bare lowercase name (without `-exact-`).
+    bare_roles: HashMap<String, (String, String)>,
     dials: HashMap<&'a str, (usize, DialValue)>,
     /// Axis index and value index by name.
     axes: HashMap<&'a str, (usize, HashMap<&'a str, usize>)>,
     radix: Vec<usize>,
-    /// Each tuple's [`Checker::digits`], made once: axes are many where each
-    /// has one value.
-    table: Vec<std::rc::Rc<[usize]>>,
-    /// Folded (token, tuple), or `None` when it refused.
-    memo: HashMap<(usize, usize), Option<Value>>,
+    /// Number of full app tuples (`<= MAX_TUPLES`).
+    tuples: usize,
+    /// Flat `[tuple * radix.len() .. (tuple + 1) * radix.len()]` axis digit table.
+    table: Vec<usize>,
+    /// Dense `(token * tuples + tuple)` memo table: `None` uncomputed, `Some(None)` refused.
+    memo: Vec<Option<Option<Value>>>,
     /// Per token, its kind: written, or inferred from its value.
     kinds: Vec<Kind>,
     /// Whether a word is a named length the kernel reads (a text style,
@@ -129,12 +132,21 @@ pub(crate) fn check(design: &Design, vocab: &Vocab) -> CheckResult {
     // kept as written, each host's (stage 11 B). One the design sets is its
     // token, folded as any is, so its value wins everywhere and its edits
     // re-fold what reads it.
-    let unset_bases: Vec<&str> = vocab
-        .bases
-        .iter()
-        .map(String::as_str)
-        .filter(|b| !design.tokens.iter().any(|t| t.name.value == *b))
-        .collect();
+    let unset_bases: Vec<&str> = if vocab.bases.is_empty() {
+        Vec::new()
+    } else {
+        let token_names: HashSet<&str> = design
+            .tokens
+            .iter()
+            .map(|t| t.name.value.as_str())
+            .collect();
+        vocab
+            .bases
+            .iter()
+            .map(String::as_str)
+            .filter(|b| !token_names.contains(*b))
+            .collect()
+    };
     let unset = |w: &str| unset_bases.contains(&w);
     let named_length = |w: &str| {
         vocab
@@ -143,32 +155,35 @@ pub(crate) fn check(design: &Design, vocab: &Vocab) -> CheckResult {
             .any(|n| n.eq_ignore_ascii_case(w))
             || unset(w)
     };
+    let n_tokens = design.tokens.len();
     let mut c = Checker {
         inherited: false,
         traced: crate::trace::on(),
         design,
         errors: Vec::new(),
-        names: HashMap::new(),
-        roles: HashMap::new(),
-        dials: HashMap::new(),
-        axes: HashMap::new(),
-        radix: Vec::new(),
+        names: HashMap::with_capacity(n_tokens),
+        roles: HashMap::with_capacity(vocab.roles.len()),
+        bare_roles: HashMap::with_capacity(vocab.roles.len()),
+        dials: HashMap::with_capacity(design.dials.len()),
+        axes: HashMap::with_capacity(design.axes.len()),
+        radix: Vec::with_capacity(design.axes.len()),
+        tuples: 0,
         table: Vec::new(),
-        memo: HashMap::new(),
-        kinds: vec![Kind::Color; design.tokens.len()],
+        memo: Vec::new(),
+        kinds: vec![Kind::Color; n_tokens],
         named_length: &named_length,
         bases: &vocab.bases,
-        used: vec![BTreeSet::new(); design.tokens.len()],
-        refs: vec![BTreeSet::new(); design.tokens.len()],
-        based: vec![Vec::new(); design.tokens.len()],
-        reads: vec![BTreeSet::new(); design.tokens.len()],
+        used: vec![BTreeSet::new(); n_tokens],
+        refs: vec![BTreeSet::new(); n_tokens],
+        based: vec![Vec::new(); n_tokens],
+        reads: vec![BTreeSet::new(); n_tokens],
         stack: Vec::new(),
         at: Vec::new(),
         tuple_refs: HashMap::new(),
         icons: design.icons.iter().map(|i| i.name.value.as_str()).collect(),
-        refused: vec![false; design.tokens.len()],
+        refused: vec![false; n_tokens],
         refused_names: HashSet::new(),
-        selected: vec![BTreeSet::new(); design.tokens.len()],
+        selected: vec![BTreeSet::new(); n_tokens],
         selected_by_tuple: HashMap::new(),
     };
     for r in &vocab.roles {
@@ -177,6 +192,10 @@ pub(crate) fn check(design: &Design, vocab: &Vocab) -> CheckResult {
         } else {
             format!("-exact-{}", r.name)
         };
+        if !r.system {
+            c.bare_roles
+                .insert(r.name.to_ascii_lowercase(), (r.name.clone(), row.clone()));
+        }
         c.roles
             .insert(row.to_ascii_lowercase(), (r.name.clone(), row));
     }
@@ -195,28 +214,56 @@ pub(crate) fn check(design: &Design, vocab: &Vocab) -> CheckResult {
         let kinds = c.kinds.clone();
         return Err((c.finish(), kinds));
     };
-    let mut out = Vec::new();
+    c.tuples = tuples;
+    c.memo = vec![None; n_tokens * tuples];
+    let mut out = Vec::with_capacity(n_tokens);
     for (i, t) in design.tokens.iter().enumerate() {
         c.whens(t);
         if c.refused[i] {
             continue;
         }
-        let mut values = Vec::new();
-        for tuple in 0..tuples {
-            if let Some(v) = c.value(i, tuple) {
-                values.push(v);
+        let mut values = Vec::with_capacity(tuples);
+        if tuples > 1 && t.whens.is_empty() {
+            if let Some(v0) = c.value(i, 0) {
+                values.push(v0.clone());
+                if c.refs[i].is_empty() && (!c.traced || c.based[i].is_empty()) {
+                    let row_base = i * tuples;
+                    for tuple in 1..tuples {
+                        c.memo[row_base + tuple] = Some(Some(v0.clone()));
+                        values.push(v0.clone());
+                    }
+                } else {
+                    for tuple in 1..tuples {
+                        if let Some(v) = c.value(i, tuple) {
+                            values.push(v);
+                        }
+                    }
+                }
+            } else {
+                for tuple in 1..tuples {
+                    if let Some(v) = c.value(i, tuple) {
+                        values.push(v);
+                    }
+                }
+            }
+        } else {
+            for tuple in 0..tuples {
+                if let Some(v) = c.value(i, tuple) {
+                    values.push(v);
+                }
             }
         }
         c.unselected(i);
         let fixed = c.scheme(t, &values);
         let pairs = c.pairs(i, t);
-        let role = c.role_key(&t.name.value).map(|(name, _)| name);
+        let (role, name) = match c.role_key(&t.name.value) {
+            Some((r, row)) => (Some(r.to_owned()), row.to_owned()),
+            None => (None, t.name.value.clone()),
+        };
         out.push((
             i,
             Checked {
-                name: c
-                    .role_key(&t.name.value)
-                    .map_or(t.name.value.clone(), |(_, row)| row),
+                name,
                 role,
                 kind: c.kinds[i],
                 values,
@@ -278,7 +325,8 @@ pub(crate) fn check(design: &Design, vocab: &Vocab) -> CheckResult {
                 .iter()
                 .map(|&j| {
                     let name = &design.tokens[j].name.value;
-                    c.role_key(name).map_or(name.clone(), |(_, row)| row)
+                    c.role_key(name)
+                        .map_or_else(|| name.clone(), |(_, row)| row.to_owned())
                 })
                 .collect();
             token
@@ -320,17 +368,24 @@ impl<'a> Checker<'a> {
     /// sides, a role or a platform colour, which follow the scheme) and any
     /// other `scheme=` word.
     fn scheme(&mut self, t: &Token, values: &[Value]) -> bool {
-        let words: Vec<&String> = t
-            .meta
-            .iter()
-            .filter(|(k, _)| k == "scheme")
-            .map(|(_, v)| v)
-            .collect();
-        let Some(&word) = words.first() else {
+        if t.meta.is_empty() {
+            return false;
+        }
+        let mut first_word: Option<&str> = None;
+        let mut count = 0usize;
+        for (k, v) in &t.meta {
+            if k == "scheme" {
+                if first_word.is_none() {
+                    first_word = Some(v.as_str());
+                }
+                count += 1;
+            }
+        }
+        let Some(word) = first_word else {
             return false;
         };
         let (line, col) = (t.name.line, t.name.col);
-        if words.len() > 1 {
+        if count > 1 {
             self.errors.push(Diagnostic::new(
                 "forma-scheme-fixed",
                 format!(
@@ -391,34 +446,76 @@ impl<'a> Checker<'a> {
     /// The role a token's key overrides: its schema name and its row
     /// spelling. `-exact-secondary-label`, LLP 1095 D4's bare
     /// `secondary-label`, or a CSS system colour's name.
-    fn role_key(&self, key: &str) -> Option<(String, String)> {
+    pub(super) fn role_key(&self, key: &str) -> Option<(&str, &str)> {
+        if self.roles.is_empty() {
+            return None;
+        }
+        if key.len() <= 128 && key.is_ascii() {
+            let mut buf = [0u8; 128];
+            for (dst, &b) in buf.iter_mut().zip(key.as_bytes()) {
+                *dst = b.to_ascii_lowercase();
+            }
+            let lower = std::str::from_utf8(&buf[..key.len()]).expect("ASCII");
+            if let Some((name, row)) = self.roles.get(lower) {
+                return Some((name.as_str(), row.as_str()));
+            }
+            if role_spelling(key).is_some() {
+                return None;
+            }
+            return self
+                .bare_roles
+                .get(lower)
+                .map(|(name, row)| (name.as_str(), row.as_str()));
+        }
         let lower = key.to_ascii_lowercase();
-        if let Some(r) = self.roles.get(&lower) {
-            return Some(r.clone());
+        if let Some((name, row)) = self.roles.get(&lower) {
+            return Some((name.as_str(), row.as_str()));
         }
         if role_spelling(key).is_some() {
             return None;
         }
-        self.roles.get(&format!("-exact-{lower}")).cloned()
+        self.bare_roles
+            .get(&lower)
+            .map(|(name, row)| (name.as_str(), row.as_str()))
+    }
+
+    /// Look up a role by its exact row spelling (case-insensitive) with zero heap allocations.
+    pub(super) fn role_by_row(&self, key: &str) -> Option<&str> {
+        if self.roles.is_empty() {
+            return None;
+        }
+        if key.len() <= 128 && key.is_ascii() {
+            let mut buf = [0u8; 128];
+            for (dst, &b) in buf.iter_mut().zip(key.as_bytes()) {
+                *dst = b.to_ascii_lowercase();
+            }
+            let lower = std::str::from_utf8(&buf[..key.len()]).expect("ASCII");
+            return self.roles.get(lower).map(|(_, row)| row.as_str());
+        }
+        self.roles
+            .get(&key.to_ascii_lowercase())
+            .map(|(_, row)| row.as_str())
     }
 
     /// Whether a token or dial may take `name`: not a CSS colour keyword,
     /// a CSS-wide keyword, or a word CSS's colour functions read.
     fn reserved(name: &str) -> bool {
-        matches!(
-            name.to_ascii_lowercase().as_str(),
-            "none"
-                | "from"
-                | "in"
-                | "alpha"
-                | "transparent"
-                | "currentcolor"
-                | "inherit"
-                | "initial"
-                | "unset"
-                | "revert"
-                | "revert-layer"
-        ) || exact_color::parse(name).is_some()
+        [
+            "none",
+            "from",
+            "in",
+            "alpha",
+            "transparent",
+            "currentcolor",
+            "inherit",
+            "initial",
+            "unset",
+            "revert",
+            "revert-layer",
+        ]
+        .iter()
+        .any(|kw| name.eq_ignore_ascii_case(kw))
+            || exact_color::parse(name).is_some()
     }
 
     fn axes(&mut self) -> Option<usize> {
@@ -472,15 +569,26 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        self.table = (0..tuples).map(|n| self.digits_of(n).into()).collect();
+        let stride = self.radix.len();
+        self.table = vec![0; tuples * stride];
+        if stride > 0 {
+            for n in 0..tuples {
+                let mut rem = n;
+                let row = &mut self.table[n * stride..(n + 1) * stride];
+                for (i, &r) in self.radix.iter().enumerate().rev() {
+                    row[i] = rem % r;
+                    rem /= r;
+                }
+            }
+        }
         Some(tuples)
     }
 
     fn dials(&mut self) {
         let design = self.design;
         for (i, d) in design.dials.iter().enumerate() {
-            self.refused_names.insert(d.name.value.clone());
             if Self::reserved(&d.name.value) {
+                self.refused_names.insert(d.name.value.clone());
                 self.at(
                     &d.name,
                     "forma-name-reserved",
@@ -504,6 +612,7 @@ impl<'a> Checker<'a> {
                         match folded {
                             Ok(Folded::Host(h)) => {
                                 let what = Folded::Host(h).css();
+                                self.refused_names.insert(d.name.value.clone());
                                 self.at(
                                     &d.value,
                                     "forma-dial",
@@ -515,6 +624,7 @@ impl<'a> Checker<'a> {
                             }
                             Ok(f) => DialValue::Color(f),
                             Err(e) => {
+                                self.refused_names.insert(d.name.value.clone());
                                 self.at(&d.value, e.id, e.message);
                                 continue;
                             }
@@ -529,6 +639,7 @@ impl<'a> Checker<'a> {
                             } else {
                                 "a length in px"
                             };
+                            self.refused_names.insert(d.name.value.clone());
                             self.at(
                                 &d.value,
                                 "forma-dial",
@@ -545,10 +656,12 @@ impl<'a> Checker<'a> {
             };
             match (&d.range, &value) {
                 (Some(_), DialValue::Color(_)) => {
+                    self.refused_names.insert(d.name.value.clone());
                     self.at(&d.name, "forma-dial-range", "a colour dial has no range");
                     continue;
                 }
                 (None, DialValue::Number(_) | DialValue::Length(_)) => {
+                    self.refused_names.insert(d.name.value.clone());
                     self.at(
                         &d.name,
                         "forma-dial-range",
@@ -563,11 +676,13 @@ impl<'a> Checker<'a> {
                     match (number(lo, d.kind), number(hi, d.kind)) {
                         (Some(lo), Some(hi)) if lo <= hi => {
                             if !(lo..=hi).contains(v) {
+                                self.refused_names.insert(d.name.value.clone());
                                 self.at(&d.value, "forma-dial-range", format!("`{}` is outside `{}`'s range; a value out of range is refused, not clamped", d.value.value, d.name.value));
                                 continue;
                             }
                         }
                         _ => {
+                            self.refused_names.insert(d.name.value.clone());
                             self.at(
                                 &d.name,
                                 "forma-dial-range",
@@ -587,7 +702,6 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
             self.inherited |= matches!(value, DialValue::Inherited(_));
-            self.refused_names.remove(&d.name.value);
             if self
                 .dials
                 .insert(d.name.value.as_str(), (i, value))
@@ -606,16 +720,24 @@ impl<'a> Checker<'a> {
     fn declare(&mut self) {
         let design = self.design;
         for (i, t) in design.tokens.iter().enumerate() {
-            self.refused[i] = true;
             let key = &t.name.value;
-            let role = self.role_key(key);
-            let spellings = match &role {
-                // A role answers to its row spelling and to the key's.
-                Some((name, row)) => vec![row.to_ascii_lowercase(), name.to_ascii_lowercase()],
-                None => vec![key.clone()],
+            let role = self
+                .role_key(key)
+                .map(|(n, r)| (n.to_ascii_lowercase(), r.to_ascii_lowercase()));
+            let refuse_token = |this: &mut Self| {
+                this.refused[i] = true;
+                match &role {
+                    Some((name_lo, row_lo)) => {
+                        this.refused_names.insert(row_lo.clone());
+                        this.refused_names.insert(name_lo.clone());
+                    }
+                    None => {
+                        this.refused_names.insert(key.clone());
+                    }
+                }
             };
-            self.refused_names.extend(spellings.iter().cloned());
             if role.is_none() && role_spelling(key).is_some() {
+                refuse_token(self);
                 self.at(
                     &t.name,
                     "forma-unknown-role",
@@ -624,6 +746,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if role.is_none() && Self::reserved(key) {
+                refuse_token(self);
                 self.at(
                     &t.name,
                     "forma-name-reserved",
@@ -632,6 +755,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if self.dials.contains_key(key.as_str()) {
+                refuse_token(self);
                 self.at(
                     &t.name,
                     "forma-duplicate",
@@ -642,6 +766,7 @@ impl<'a> Checker<'a> {
             match t.kind.as_deref() {
                 None | Some("color") => {}
                 Some("length" | "number" | "box-shadow" | "text-shadow") if role.is_some() => {
+                    refuse_token(self);
                     self.at(
                         &t.name,
                         "forma-kind",
@@ -651,6 +776,7 @@ impl<'a> Checker<'a> {
                 }
                 // A motion token is substituted at build: one value (D3).
                 Some("duration" | "easing") if !t.whens.is_empty() => {
+                    refuse_token(self);
                     self.at(&t.name, "forma-motion-axis", "a duration or an easing is written into its `transition` or `animation` at build, so it has one value: no `when` (vary the row instead)");
                     continue;
                 }
@@ -662,6 +788,7 @@ impl<'a> Checker<'a> {
                     .iter()
                     .any(|w| w.conds.iter().any(|(a, _)| self.under(a))) =>
                 {
+                    refuse_token(self);
                     self.at(&t.name, "forma-under-kind", "only a colour may vary by an axis `under scheme=dark`: the kernel picks a length's slice without knowing the scheme");
                     continue;
                 }
@@ -670,21 +797,21 @@ impl<'a> Checker<'a> {
                     | "type" | "family",
                 ) => {}
                 // An icon under `theme` is the icons check's to refuse.
-                Some("icon") => continue,
+                Some("icon") => {
+                    refuse_token(self);
+                    continue;
+                }
                 Some(other) => {
+                    refuse_token(self);
                     self.at(&t.name, "forma-syntax", format!("`{other}` is not a kind"));
                     continue;
                 }
             }
-            self.refused[i] = false;
-            for s in &spellings {
-                self.refused_names.remove(s);
-            }
-            for s in spellings {
-                if let Some(&j) = self.names.get(&s) {
+            let register = |this: &mut Self, s: String| {
+                if let Some(&j) = this.names.get(&s) {
                     if j != i {
-                        self.refused[i] = true;
-                        self.at(
+                        this.refused[i] = true;
+                        this.at(
                             &t.name,
                             "forma-duplicate",
                             format!(
@@ -693,9 +820,16 @@ impl<'a> Checker<'a> {
                             ),
                         );
                     }
-                    continue;
+                    return;
                 }
-                self.names.insert(s, i);
+                this.names.insert(s, i);
+            };
+            match role {
+                Some((name_lo, row_lo)) => {
+                    register(self, row_lo);
+                    register(self, name_lo);
+                }
+                None => register(self, key.clone()),
             }
         }
     }
@@ -913,21 +1047,13 @@ impl<'a> Checker<'a> {
     }
 
     /// The value index of each axis in `tuple` (first axis slowest).
-    fn digits(&self, tuple: usize) -> std::rc::Rc<[usize]> {
-        let made = self.table.get(tuple).cloned();
-        made.unwrap_or_else(|| self.digits_of(tuple).into())
+    fn digits(&self, tuple: usize) -> &[usize] {
+        let stride = self.radix.len();
+        &self.table[tuple * stride..(tuple + 1) * stride]
     }
 
-    fn digits_of(&self, mut tuple: usize) -> Vec<usize> {
-        let mut out = vec![0; self.radix.len()];
-        for (i, r) in self.radix.iter().enumerate().rev() {
-            out[i] = tuple % r;
-            tuple /= r;
-        }
-        out
-    }
-
-    fn holds(&self, cond: &(String, String), digits: &[usize]) -> bool {
+    fn holds_at(&self, cond: &(String, String), tuple: usize) -> bool {
+        let digits = self.digits(tuple);
         self.axes
             .get(cond.0.as_str())
             .is_some_and(|(axis, values)| values.get(cond.1.as_str()) == Some(&digits[*axis]))
@@ -942,34 +1068,52 @@ impl<'a> Checker<'a> {
     /// The `when` a tuple selects (the one naming the most axes among
     /// those that hold), skipping those that name an axis `under` when
     /// `base`. Two that hold and name as many are refused.
-    fn select(&mut self, t: &'a Token, digits: &[usize], base: bool) -> Option<usize> {
-        let holding: Vec<usize> = (0..t.whens.len())
-            .filter(|&i| {
-                let w = &t.whens[i];
-                !(base && w.conds.iter().any(|(a, _)| self.under(a)))
-                    && w.conds.iter().all(|c| self.holds(c, digits))
-            })
-            .collect();
-        let most = holding.iter().map(|&i| t.whens[i].conds.len()).max()?;
-        let mut best = holding
-            .into_iter()
-            .filter(|&i| t.whens[i].conds.len() == most);
-        let first = best.next()?;
-        for other in best {
-            let w = &t.whens[other];
-            let at = At {
-                value: (),
-                line: w.line,
-                col: w.col,
-            };
-            self.at(
-                &at,
-                "forma-when-ambiguous",
-                format!(
-                    "this `when` and the one on line {} both hold and name as many axes",
-                    t.whens[first].line
-                ),
-            );
+    fn select(&mut self, t: &'a Token, tuple: usize, base: bool) -> Option<usize> {
+        if t.whens.is_empty() {
+            return None;
+        }
+        let mut best: Option<(usize, usize)> = None; // (index, cond_count)
+        let mut ambiguous = false;
+        for (i, w) in t.whens.iter().enumerate() {
+            if (base && w.conds.iter().any(|(a, _)| self.under(a)))
+                || !w.conds.iter().all(|c| self.holds_at(c, tuple))
+            {
+                continue;
+            }
+            let len = w.conds.len();
+            match best {
+                None => best = Some((i, len)),
+                Some((_, most)) if len > most => {
+                    best = Some((i, len));
+                    ambiguous = false;
+                }
+                Some((_, most)) if len == most => ambiguous = true,
+                _ => {}
+            }
+        }
+        let (first, most) = best?;
+        if ambiguous {
+            for (_other, w) in t.whens.iter().enumerate().skip(first + 1) {
+                if w.conds.len() != most
+                    || (base && w.conds.iter().any(|(a, _)| self.under(a)))
+                    || !w.conds.iter().all(|c| self.holds_at(c, tuple))
+                {
+                    continue;
+                }
+                let at = At {
+                    value: (),
+                    line: w.line,
+                    col: w.col,
+                };
+                self.at(
+                    &at,
+                    "forma-when-ambiguous",
+                    format!(
+                        "this `when` and the one on line {} both hold and name as many axes",
+                        t.whens[first].line
+                    ),
+                );
+            }
         }
         Some(first)
     }

@@ -367,7 +367,6 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub scene_admission: bool,
     pub field_change: bool,
     pub accessibility_hidden: bool,
-    pub image_reports: bool,
     pub field_policy: bool,
     pub field_input: bool,
     pub box_paint: bool,
@@ -383,8 +382,8 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub routed_paint: bool,
     pub session_archive: Option<SessionArchive>,
     pub ibex_carrier: bool,
-    pub input_catalogue: bool,
-    pub request_catalogue: bool,
+    pub catalogue: &'a str,
+    pub piece: &'static str,
 }
 
 pub(super) fn compile_and_link(
@@ -591,7 +590,7 @@ pub(super) fn compile_and_link(
             (ctx.hooks.scroll, "SCROLL"),
             (ctx.accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
             (ctx.hooks.row_recycle, "REPORTS"),
-            (ctx.image_reports, "IMAGE_REPORTS"),
+            (ctx.piece == "image_reports", "IMAGE_REPORTS"),
             (ctx.hooks.clock, "CLOCK"),
             (
                 sources.iter().any(|p| p.ends_with("TransportHost.swift")),
@@ -734,9 +733,8 @@ pub(super) fn compile_and_link(
                 .map(|path| path.display().to_string()),
         );
     }
-    let piece = select_piece(ctx);
     if ctx.compile_only && !reference {
-        captured_inputs::check_clock(ctx.hooks.clock, ctx.selected_inputs, piece, &args)?;
+        captured_inputs::check_clock(ctx.hooks.clock, ctx.selected_inputs, ctx.piece, &args)?;
     }
     if ctx.compile_only {
         args.extend(strings(&["-emit-object", "-o"]));
@@ -744,7 +742,7 @@ pub(super) fn compile_and_link(
         run_swift(&args, ctx.swift_cache_root)?;
         return Ok(None);
     }
-    link_and_finalize(ctx, &package_build, piece, &names, args, action)
+    link_and_finalize(ctx, &package_build, &names, args, action)
 }
 
 /// Compile the macOS host object and retain its DWARF for dsymutil.
@@ -861,39 +859,9 @@ fn dsym_path(executable: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-fn select_piece(ctx: &SwiftLinkInputs<'_>) -> &'static str {
-    if ctx.image_reports {
-        "image_reports"
-    } else if ctx.hooks.vectors && ctx.hooks.clock && !ctx.own.is_core() {
-        "vectors"
-    } else if ctx.hooks.image_companion {
-        if ctx.hooks.clock {
-            "images"
-        } else {
-            "images_shown"
-        }
-    } else if ctx.input_catalogue {
-        if !ctx.hooks.clock {
-            "shown"
-        } else if ctx.hooks.typography
-            && !ctx.hooks.native_hints
-            && !(ctx.own.is_core() || ctx.own.is_dynamic_core())
-        {
-            "images"
-        } else {
-            "inputs"
-        }
-    } else if ctx.request_catalogue {
-        "transport"
-    } else {
-        "session"
-    }
-}
-
 fn link_and_finalize(
     ctx: &SwiftLinkInputs<'_>,
     package_build: &native_views::local::Build<'_>,
-    piece: &str,
     names: &publication::ProductNames,
     mut args: Vec<String>,
     action: BuildAction<'_>,
@@ -918,15 +886,9 @@ fn link_and_finalize(
         args.push(archive.display().to_string());
     } else if !reference {
         let target = catalogue::target(simulator);
-        let catalogue = swift_hooks::scene_catalogue(
-            ctx.hooks.vectors,
-            ctx.scene_admission,
-            ctx.hooks.native_hints,
-            ctx.hooks.typography,
-            ctx.hooks.images,
-        );
+        let (catalogue, piece) = (ctx.catalogue, ctx.piece);
         let archive = if let Some(session) = ctx.session_archive {
-            session.build(target, &catalogue, piece)?
+            session.build(target, catalogue, piece)?
         } else if let Some(origin) = ctx.origin {
             if !ctx.app_worlds.is_empty() {
                 return Err("worlds cannot combine with an origin archive".into());
@@ -934,7 +896,7 @@ fn link_and_finalize(
             let archive = origin_product::product_archive(
                 ctx.out,
                 target,
-                &catalogue,
+                catalogue,
                 piece,
                 (ctx.probe.is_some(), origin, ctx.hooks.clock),
                 ctx.delivery_json.is_some(),
@@ -947,7 +909,7 @@ fn link_and_finalize(
                 ctx.out,
                 ctx.options,
                 ctx.archive_root,
-                (&catalogue, target, piece),
+                (catalogue, target, piece),
                 ctx.clipboard_writer
                     || ctx.hooks.test_identifiers
                     || ctx.hooks.text_styles

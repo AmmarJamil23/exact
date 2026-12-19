@@ -196,6 +196,7 @@ fn main() {
     {
         println!("cargo:rustc-cfg=exact_localized");
     }
+    println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
     println!("cargo:rustc-check-cfg=cfg(exact_native)");
     println!("cargo:rustc-check-cfg=cfg(exact_scene_admission)");
     let native = env::var_os("CARGO_CFG_EXACT_NATIVE").is_some();
@@ -352,7 +353,8 @@ fn main() {
         if table == "modules" {
             module_features = body;
         } else if !body.is_empty() {
-            writeln!(out, "for r in p.{table}.iter() {{ {body} }}").unwrap();
+            let id = table.to_ascii_uppercase();
+            writeln!(out, "if !cfg!(exact_text_root) || exact_plan::input::TEXT_ROOT_TABLES & (1 << exact_plan::table_id::{id}) != 0 {{ for r in p.{table}.iter() {{ {body} }} }}").unwrap();
         }
     }
     out.push_str("}\n");

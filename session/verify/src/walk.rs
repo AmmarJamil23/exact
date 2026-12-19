@@ -355,7 +355,8 @@ impl Found {
                     Some(crate::Seed::ExactForceFalsificationSample | crate::Seed::ExactLossySlot)
                 ) || self.exact.merges() <= 8
                     || self.exact.merges() % 16 == 0;
-                if sample {
+                // A state the budget cut is indexed and not kept, so it has no path to replay.
+                if sample && existing_idx < self.states.len() {
                     self.check_merge_falsification(
                         existing_idx,
                         &path,

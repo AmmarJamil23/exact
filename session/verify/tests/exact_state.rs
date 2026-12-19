@@ -129,6 +129,22 @@ fn toggle_cycle_merges_across_advancing_epoch_and_restamped_admission() {
 }
 
 #[test]
+fn a_state_the_budget_cut_is_found_again_without_a_panic() {
+    let _case = hostless_case();
+    // The walk keeps the states 0 and 1. It finds 2 from each of them.
+    let app = TempApp::new(
+        "cut-merge",
+        "component Pick:\n  state n = 0\n  action one:\n    n = 1\n  action two:\n    n = 2\n  view:\n    column:\n      text `${n}`\n      button \"One\" press=one\n      button \"Two\" press=two\n",
+    );
+    let options = Options { budget: 2, ..exact_options(None) };
+    let r = verify(app.path(), &options, exact_session::built_carrier(), None)
+        .expect("verify a walk its budget cuts");
+    let w = walk_of(&r, Fact::Controls);
+    assert_eq!((w.states, w.cut), (2, 1));
+    assert_eq!(evidence_kind(&r, Fact::Controls), "tested");
+}
+
+#[test]
 fn seeded_raw_epoch_blocks_toggle_cycle_merge() {
     let _case = hostless_case();
     let app = TempApp::new(

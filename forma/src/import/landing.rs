@@ -150,26 +150,39 @@ fn values(t: &Token) -> impl Iterator<Item = &str> {
     std::iter::once(t.value.value.as_str()).chain(t.whens.iter().map(|w| w.value.value.as_str()))
 }
 
-/// Each design token's kind: as the design folds, or, where it does not,
-/// as what does fold once the lines it refuses are left out, and as
-/// written for those left out.
-fn kinds(design: &Design, vocab: &Vocab) -> HashMap<String, String> {
+/// Each design token's kind (as the design folds, or as what does fold once
+/// refused lines are left out) and the diagnostics the design itself refused
+/// before the import (computed in one initial check pass).
+fn kinds_and_old(design: &Design, vocab: &Vocab) -> (HashMap<String, String>, Vec<Seen>) {
     let mut out: HashMap<String, String> = design
         .tokens
         .iter()
         .filter_map(|t| Some((t.name.value.clone(), t.kind.clone()?)))
         .collect();
-    let mut probe = design.clone();
-    for _ in 0..16 {
-        match crate::check_design(probe.clone(), vocab) {
-            Ok(f) => {
-                for c in f.tokens {
-                    out.insert(c.name.clone(), c.kind.name().to_string());
-                }
-                return out;
+    if design.tokens.is_empty()
+        && design.dials.is_empty()
+        && design.axes.is_empty()
+        && design.icons.is_empty()
+        && design.exports.is_none()
+        && design.params.is_empty()
+        && design.components.is_empty()
+    {
+        return (out, Vec::new());
+    }
+    let first = crate::check_design(design.clone(), vocab);
+    let old: Vec<Seen> = match first {
+        Ok(f) => {
+            for c in f.tokens {
+                out.insert(c.name, c.kind.name().to_string());
             }
-            Err(all) => {
-                let lines: Vec<u32> = all.iter().map(|d| d.line).collect();
+            return (out, Vec::new());
+        }
+        Err(all) => {
+            let old: Vec<Seen> = all.iter().map(seen).collect();
+            let mut probe = design.clone();
+            let mut pending = all;
+            for _ in 0..16 {
+                let lines: Vec<u32> = pending.iter().map(|d| d.line).collect();
                 let before = (probe.tokens.len(), probe.dials.len());
                 probe.tokens.retain(|t| {
                     !lines.contains(&t.name.line)
@@ -178,12 +191,22 @@ fn kinds(design: &Design, vocab: &Vocab) -> HashMap<String, String> {
                 });
                 probe.dials.retain(|d| !lines.contains(&d.name.line));
                 if (probe.tokens.len(), probe.dials.len()) == before {
-                    return out;
+                    return (out, old);
+                }
+                match crate::check_design(probe.clone(), vocab) {
+                    Ok(f) => {
+                        for c in f.tokens {
+                            out.insert(c.name, c.kind.name().to_string());
+                        }
+                        return (out, old);
+                    }
+                    Err(next) => pending = next,
                 }
             }
+            old
         }
-    }
-    out
+    };
+    (out, old)
 }
 
 /// Why each of `tokens` would not hold once the import lands in `design`
@@ -198,7 +221,7 @@ pub(super) fn landing(
     vocab: &Vocab,
 ) -> Result<Vec<Option<String>>, Diagnostic> {
     let mut why: Vec<Option<String>> = vec![None; tokens.len()];
-    let have = kinds(design, vocab);
+    let (have, old) = kinds_and_old(design, vocab);
     for (t, why) in tokens.iter().zip(why.iter_mut()) {
         let kind = t.kind.unwrap_or("color");
         if let Some(have) = have.get(&t.name).filter(|h| *h != kind) {
@@ -228,13 +251,6 @@ pub(super) fn landing(
             *why = all.first().map(|d| d.message.clone());
         }
     }
-    // What the design refused before the import is not the import's.
-    let old: Vec<Seen> = crate::check_design(design.clone(), vocab)
-        .err()
-        .unwrap_or_default()
-        .iter()
-        .map(seen)
-        .collect();
     // Each fold charged by what it checks: the design and every token laid. Once the budget is spent no fold
     // runs, and the next charged step refuses the import.
     // (a fold copies every token laid, values and all: charged by their bytes, a unit for 16 copied and dropped,
@@ -271,21 +287,23 @@ pub(super) fn landing(
                 .collect(),
         }
     };
-    if let Some(d) = fold(&vec![true; tokens.len()]).first() {
-        // A design limit the axes pass (too many axes, `when` lines) keeps
-        // its own id, as every importer's refusal of one does.
-        if matches!(d.id, "forma-axes" | "forma-whens") {
-            return Err(d.clone());
+    if !axes.is_empty() {
+        if let Some(d) = fold(&vec![true; tokens.len()]).first() {
+            // A design limit the axes pass (too many axes, `when` lines) keeps
+            // its own id, as every importer's refusal of one does.
+            if matches!(d.id, "forma-axes" | "forma-whens") {
+                return Err(d.clone());
+            }
+            return Err(Diagnostic::new(
+                "forma-import-axis",
+                format!(
+                    "the import's axes would leave the design unfolded: {}",
+                    d.message
+                ),
+                1,
+                1,
+            ));
         }
-        return Err(Diagnostic::new(
-            "forma-import-axis",
-            format!(
-                "the import's axes would leave the design unfolded: {}",
-                d.message
-            ),
-            1,
-            1,
-        ));
     }
     // A name's text as laid: an import token's value and `when` lines with
     // the design's kept ones, or a design token's.

@@ -130,8 +130,11 @@ pub fn angles(start: f64, end: f64, anticlockwise: bool) -> (f64, f64) {
     (s, e)
 }
 
-/// An ellipse arc as stack-allocated segments (at most 4 cubics): the start
-/// point, the fixed buffer, and how many segments are populated.
+// A curved arc needs at most four cubics. A flat ellipse can cross four
+// quarter turns and still need a fifth line to reach its endpoint.
+const MAX_ARC_SEGMENTS: usize = 5;
+
+/// The start point, the segment buffer and the number of segments used.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ellipse_stack(
     cx: f64,
@@ -142,7 +145,7 @@ pub(crate) fn ellipse_stack(
     start: f64,
     end: f64,
     anticlockwise: bool,
-) -> ((f64, f64), [Seg; 4], usize) {
+) -> ((f64, f64), [Seg; MAX_ARC_SEGMENTS], usize) {
     let (s, e) = angles(start, end, anticlockwise);
     let (sin_r, cos_r) = rotation.sin_cos();
     // Each angle's sine and cosine are taken once, for its point and its
@@ -158,11 +161,23 @@ pub(crate) fn ellipse_stack(
     };
     let start = trig(s);
     let first = at(start);
-    let mut out = [Seg::Line(0.0, 0.0); 4];
+    let mut out = [Seg::Line(0.0, 0.0); MAX_ARC_SEGMENTS];
     if rx == 0.0 || ry == 0.0 {
+        let mut n = 0;
+        if rx != ry {
+            // Visit the multiples of π/2 strictly inside the sweep in drawing order.
+            let way = if e < s { -1.0 } else { 1.0 };
+            let mut quarter = (way * s / FRAC_PI_2).floor() + 1.0;
+            while quarter * FRAC_PI_2 < way * e {
+                let turn = at(trig(way * quarter * FRAC_PI_2));
+                out[n] = Seg::Line(turn.0, turn.1);
+                n += 1;
+                quarter += 1.0;
+            }
+        }
         let last = at(trig(e));
-        out[0] = Seg::Line(last.0, last.1);
-        return (first, out, 1);
+        out[n] = Seg::Line(last.0, last.1);
+        return (first, out, n + 1);
     }
     let sweep = e - s;
     if sweep == 0.0 {
@@ -189,9 +204,8 @@ pub(crate) fn ellipse_stack(
     (first, out, n)
 }
 
-/// An ellipse arc as segments: the start point (joined to the path by the
-/// caller) and what follows it. Radii are non-negative; a zero radius is the
-/// degenerate case, lines through the start and end points.
+/// The start point and segments of an ellipse with non-negative radii.
+/// With one zero radius the path doubles back at each end of the other axis.
 #[allow(clippy::too_many_arguments)]
 pub fn ellipse(
     cx: f64,
@@ -213,7 +227,7 @@ pub(crate) fn arc_to_stack(
     p1: (f64, f64),
     p2: (f64, f64),
     r: f64,
-) -> Option<((f64, f64), [Seg; 4], usize)> {
+) -> Option<((f64, f64), [Seg; MAX_ARC_SEGMENTS], usize)> {
     if p0 == p1 || p1 == p2 || r == 0.0 {
         return None;
     }
@@ -380,6 +394,7 @@ fn reverse_8(start: (f64, f64), segs: &[Seg; 8]) -> ((f64, f64), [Seg; 8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::FRAC_PI_4;
 
     fn end(segs: &[Seg]) -> (f64, f64) {
         match *segs.last().unwrap() {
@@ -411,6 +426,63 @@ mod tests {
         assert!(near(end(&segs), (0.0, 10.0)));
         let (_, full) = ellipse(0.0, 0.0, 10.0, 10.0, 0.0, 0.0, TAU, false);
         assert_eq!(full.len(), 4);
+    }
+
+    #[test]
+    fn a_flat_ellipse_is_lines_through_each_quarter_turn() {
+        let flat = |rx, ry, rotation, start, end, anticlockwise| {
+            let (first, segs) = ellipse(0.0, 0.0, rx, ry, rotation, start, end, anticlockwise);
+            let mut points = vec![first];
+            for seg in segs {
+                match seg {
+                    Seg::Line(x, y) => points.push((x, y)),
+                    Seg::Cubic(..) => panic!("a flat ellipse is lines"),
+                }
+            }
+            points
+        };
+        let (o, down, up) = ((0.0, 0.0), (0.0, 20.0), (0.0, -20.0));
+        let part = |t: f64| (0.0, 20.0 * t.sin());
+        for (got, want) in [
+            (
+                flat(0.0, 20.0, 0.0, 0.0, TAU, false),
+                vec![o, down, o, up, o],
+            ),
+            (
+                flat(0.0, 20.0, 0.0, 0.0, TAU, true),
+                vec![o, up, o, down, o],
+            ),
+            (
+                flat(0.0, 20.0, 0.0, 0.3, -TAU, true),
+                vec![part(0.3), o, up, o, down, part(0.3)],
+            ),
+            (
+                flat(20.0, 0.0, FRAC_PI_2, 0.0, TAU, false),
+                vec![down, o, up, o, down],
+            ),
+            (
+                flat(0.0, 20.0, 0.0, 0.3, 4.0, false),
+                vec![part(0.3), down, o, part(4.0)],
+            ),
+            // From one quarter turn to the next, and inside one quarter.
+            (flat(0.0, 20.0, 0.0, 0.0, FRAC_PI_2, false), vec![o, down]),
+            (
+                flat(0.0, 20.0, 0.0, 0.1, 1.0, false),
+                vec![part(0.1), part(1.0)],
+            ),
+            (
+                flat(20.0, 0.0, 0.0, FRAC_PI_4, -FRAC_PI_4, true),
+                vec![
+                    (20.0 * FRAC_PI_4.cos(), 0.0),
+                    (20.0, 0.0),
+                    (20.0 * FRAC_PI_4.cos(), 0.0),
+                ],
+            ),
+            (flat(0.0, 0.0, 0.0, 0.0, TAU, false), vec![o, o]),
+        ] {
+            let same = got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| near(*a, *b));
+            assert!(same, "{got:?}, want {want:?}");
+        }
     }
 
     #[test]

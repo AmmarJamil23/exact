@@ -159,6 +159,15 @@ strokeStyle = g
 globalCompositeOperation = "copy"
 globalCompositeOperation = "xor"
 
+## a flat ellipse strokes through each quarter turn
+ellipse(50, 50, 0, 20, 0, 0, 6.283185307179586)
+stroke()
+beginPath()
+ellipse(50, 50, 20, 0, 0.5, 0.3, -6.283185307179586, true)
+ellipse(50, 50, 0, 20, 0, 0.3, 4, false)
+ellipse(50, 50, 0, 0, 0, 0, 3)
+stroke()
+
 ## arcTo nearly doubles back to the corner
 moveTo(0, 50)
 arcTo(100, 50, 0, 50.0000001, 5)

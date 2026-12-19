@@ -149,7 +149,7 @@ pub(crate) fn heading(s: &str) -> Option<(u8, usize)> {
     (spaces > 0).then_some((level as u8, indent + level + spaces))
 }
 
-fn rule(s: &str) -> bool {
+pub(crate) fn rule(s: &str) -> bool {
     let t = s.trim();
     let bytes = t.as_bytes();
     let Some(&first) = bytes.first() else {
@@ -162,39 +162,40 @@ fn rule(s: &str) -> bool {
     for &b in bytes {
         if b == first {
             count += 1;
-        } else if b != b' ' {
+        } else if !matches!(b, b' ' | b'\t') {
             return false;
         }
     }
     count >= 3
 }
 
-fn after_quotes(line: &str) -> &str {
+fn after_quotes(line: &str) -> (usize, &str) {
     let (_, offset) = scan_quotes(line, |_| {});
-    &line[offset..]
+    (offset, &line[offset..])
 }
 
 /// Whether a line ends a paragraph outside fenced code, including
 /// a line containing only quote prefixes and whitespace.
 pub fn is_blank_line(line: &str) -> bool {
-    after_quotes(line).trim().is_empty()
+    let (_, rest) = after_quotes(line);
+    rest.trim().is_empty()
 }
 
 /// Whether a single source line starts a list item outside tables
 /// and fenced code. Pass the line without its line ending.
 pub fn starts_list_item(line: &str) -> bool {
-    let rest = after_quotes(line);
-    !rule(rest) && list_marker(rest).is_some()
+    let (offset, rest) = after_quotes(line);
+    !rule(rest) && list_marker(rest, offset).is_some()
 }
 
 /// Whether a marker starts a fresh block outside tables and fenced code.
 /// Pass a single line without its line ending.
 pub fn starts_marked_block(line: &str) -> bool {
-    let rest = after_quotes(line);
+    let (offset, rest) = after_quotes(line);
     heading(rest).is_some()
         || rule(rest)
         || footnote_def(rest).is_some()
-        || list_marker(rest).is_some()
+        || list_marker(rest, offset).is_some()
 }
 
 #[test]
@@ -245,11 +246,18 @@ fn seeded_marked_starts_agree_with_block_parsing() {
     }
 }
 
-pub(crate) fn list_marker(s: &str) -> Option<ListMarker> {
+/// Tab stops count from the start of the line, including any quote prefix.
+pub(crate) fn list_marker(s: &str, quote_columns: usize) -> Option<ListMarker> {
     let b = s.as_bytes();
-    let (mut i, mut columns) = (0, 0);
-    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
-        columns += if b[i] == b'\t' { 2 } else { 1 };
+    let advance = |column: usize, c: u8| match c {
+        b'\t' => (column / 4 + 1) * 4,
+        _ => column + 1,
+    };
+    let (mut i, mut indent) = (0, 0);
+    let mut column = quote_columns;
+    while i < b.len() && matches!(b[i], b' ' | b'\t') {
+        indent += if b[i] == b'\t' { 2 } else { 1 };
+        column = advance(column, b[i]);
         i += 1;
     }
     let start = i;
@@ -267,12 +275,24 @@ pub(crate) fn list_marker(s: &str) -> Option<ListMarker> {
         i += 1;
     }
     let symbol = start..i;
-    if i < b.len() && b[i] != b' ' {
+    if i < b.len() && !matches!(b[i], b' ' | b'\t') {
         return None;
     }
-    let content = (i + 1).min(b.len());
+    // CommonMark 0.31.2 §5.2 allows up to four columns after the symbol.
+    // For wider gaps, leave all but the first space or tab in the source text.
+    column += symbol.len();
+    let after = column;
+    let mut content = i;
+    while content < b.len() && matches!(b[content], b' ' | b'\t') {
+        column = advance(column, b[content]);
+        if column - after > 4 {
+            content = i + 1;
+            break;
+        }
+        content += 1;
+    }
     let mut marker = ListMarker {
-        columns,
+        columns: indent,
         symbol,
         task: None,
         number,
@@ -286,7 +306,7 @@ pub(crate) fn list_marker(s: &str) -> Option<ListMarker> {
     {
         let mark = rest.as_bytes()[1];
         let after = rest.as_bytes().get(3);
-        if matches!(mark, b' ' | b'x' | b'X') && matches!(after, None | Some(b' ')) {
+        if matches!(mark, b' ' | b'x' | b'X') && matches!(after, None | Some(b' ' | b'\t')) {
             marker.task = Some((content..content + 3, mark != b' '));
             marker.content = (content + 4).min(b.len());
         }
@@ -508,7 +528,7 @@ pub(crate) fn scan(source: &str) -> Vec<Block> {
             ));
             block.content.push(base + marker..end);
             open = true;
-        } else if let Some(m) = list_marker(rest) {
+        } else if let Some(m) = list_marker(rest, offset) {
             block.depth = (m.columns / 2).min(u8::MAX as usize) as u8;
             match (&m.task, m.number) {
                 (Some((task, checked)), _) => {

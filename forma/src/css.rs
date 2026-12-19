@@ -49,6 +49,8 @@ pub(crate) fn over_bytes(what: &str, text: &str) -> Option<(&'static str, String
     })
 }
 
+const DEPTH_WORDS: &str = "a value nests at most 32 functions deep";
+
 /// A value past [`MAX_VALUE_BYTES`] or [`MAX_VALUE_DEPTH`]: its id and
 /// words, which never echo the value (it may be a megabyte).
 pub(crate) fn over_limit(text: &str) -> Option<(&'static str, String)> {
@@ -81,16 +83,9 @@ pub(crate) fn over_limit(text: &str) -> Option<(&'static str, String)> {
     (deepest > MAX_VALUE_DEPTH).then(|| {
         (
             "forma-value-depth",
-            format!("{}; this one nests {deepest}", depth_words()),
+            format!("{DEPTH_WORDS}; this one nests {deepest}"),
         )
     })
-}
-
-/// What a value nested past [`MAX_VALUE_DEPTH`] is refused with: the scan
-/// above says it with its depth; the reader, which also counts the levels it
-/// recurses (a platform colour's fallback is read again), says it alone.
-fn depth_words() -> String {
-    format!("a value nests at most {MAX_VALUE_DEPTH} functions deep")
 }
 
 /// The id of a value [`parse`] refused: the checker's bound's, else
@@ -98,9 +93,34 @@ fn depth_words() -> String {
 pub(crate) fn refusal_id(text: &str, why: &str) -> &'static str {
     match over_limit(text) {
         Some((id, _)) => id,
-        None if why.starts_with(&depth_words()) => "forma-value-depth",
+        None if why.starts_with(DEPTH_WORDS) => "forma-value-depth",
         None => "forma-syntax",
     }
+}
+
+/// Whether `text` parses as a single `[Item::Ident(text)]` with no heap allocations.
+pub(crate) fn is_single_ident(text: &str) -> bool {
+    let s = text.as_bytes();
+    if s.is_empty() || s.len() > MAX_VALUE_BYTES {
+        return false;
+    }
+    let b0 = s[0];
+    if !(ident_start(b0) || (b0 == b'-' && s.get(1).is_some_and(|&c| ident_start(c) || c == b'-')))
+    {
+        return false;
+    }
+    let mut i = 1;
+    while i < s.len() {
+        let b = s[i];
+        if ident_char(b) {
+            i += 1;
+        } else if b == b'.' && s.get(i + 1).is_some_and(|&c| ident_start(c)) {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
 }
 
 /// Read `text` as space-separated items, or say why it is not a value. A
@@ -294,7 +314,7 @@ impl Reader<'_> {
     fn call(&mut self, start: usize, name: &str) -> Result<Item, String> {
         // Counted as it recurses, whatever the scan before it saw.
         if self.depth >= MAX_VALUE_DEPTH {
-            return Err(depth_words());
+            return Err(DEPTH_WORDS.to_string());
         }
         self.depth += 1;
         let item = self.call_in(start, name);
