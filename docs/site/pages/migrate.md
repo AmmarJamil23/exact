@@ -88,7 +88,7 @@ cargo run --locked -p exact-cli --bin exact -- check ../my-app/app.contract
 
 Exact 3 has 13 `@exact/*` packages: `auth-session`, `background`, `clipboard`, `device`, `keyboard`, `local-auth`, `local-server`, `media`, `notifications`, `oauth`, `photos`, `sign-in` and `webview`.
 
-Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. The web runs selected operations. On iOS, Android, macOS and Linux the only standard package call available from Contract is `writeText` from `@exact/clipboard`, used as a statement. Adding a grant cannot enable a missing operation.
+Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. Adding a grant cannot enable a missing operation.
 
 ## Migrate an SVG chart to iOS
 

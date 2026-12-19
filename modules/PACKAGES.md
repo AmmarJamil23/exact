@@ -8,10 +8,9 @@ before adding a package to `app.json`.
 
 ## Where packages run
 
-On **iOS, Android, macOS and Linux**, the only standard package call
-available from Contract is `writeText(text=value)` from `@exact/clipboard`
-as a statement. Wider iOS and Android support is planned. For other
-device features, check the [built-ins](BUILTINS.md) or supply an
+On **iOS, Android, macOS and Linux**, call `writeText(text=value)` from
+`@exact/clipboard` as a statement. iOS also supports [audio recording](#exactmedia).
+For other device features, check the [built-ins](BUILTINS.md) or supply an
 [app-owned module](AUTHORING.md) for each target.
 
 When `exact check ios` reports `modules.send`, it names each operation
@@ -235,7 +234,7 @@ All five targets refuse the listener operations.
 
 ### `@exact/media`
 
-Web only. Records audio from the microphone and takes photos with the camera.
+Record audio on iOS and the web.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -244,9 +243,8 @@ Web only. Records audio from the microphone and takes photos with the camera.
 | `takePhoto` | none | `string` | `media.camera` |
 
 `RecordingOutput` is `{ durationMs: number, fragmentedMp4: bool, path: string? }`.
-On iOS and the web, match `result.path` and pass the string in `some(path)` to a
-`local/` provider. Each finished clip has its own `app:/tmp/` file.
-Cancelling before the microphone opens yields no file.
+Match `result.path` and pass the `app:/tmp/` path in `some(path)` to a
+`local/` provider. Cancelling before the microphone opens yields no file.
 
 Declare `requires fs.read` in the provider's `module.contract` and add
 `"fs.read app:/tmp"` to the app's `grants`. To discard a clip, declare `requires fs.write` and
