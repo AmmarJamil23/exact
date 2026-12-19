@@ -353,22 +353,14 @@ pub(crate) fn is_provably_numeric_bracket(
     open_idx: usize,
     close_idx: usize,
 ) -> bool {
-    let slice = &tokens[(open_idx + 1)..close_idx];
-    let is_atom = |t: &Tok| matches!(t.kind, TokKind::Num | TokKind::Ident(_));
-    match slice {
-        [a] => matches!(a.kind, TokKind::Num),
-        [op, a] => matches!(op.kind, TokKind::Other('+' | '-' | '~')) && is_atom(a),
-        [a, op, b] => {
-            is_atom(a)
-                && matches!(op.kind, TokKind::Other('|' | '&'))
-                && matches!(b.kind, TokKind::Num)
-        }
-        [a, g1, g2, g3, b] => {
-            is_atom(a)
-                && matches!(g1.kind, TokKind::Other('>'))
-                && matches!(g2.kind, TokKind::Other('>'))
-                && matches!(g3.kind, TokKind::Other('>'))
-                && matches!(b.kind, TokKind::Num)
+    use TokKind::{Ident, Num, Other};
+    let atom = |t: &Tok| matches!(t.kind, Num | Ident(_));
+    match &tokens[open_idx + 1..close_idx] {
+        [a] => a.kind == Num,
+        [op, a] => matches!(op.kind, Other('+' | '-' | '~')) && atom(a),
+        [a, op, b] => atom(a) && matches!(op.kind, Other('|' | '&')) && b.kind == Num,
+        [a, x, y, z, b] => {
+            atom(a) && b.kind == Num && [x, y, z].iter().all(|t| t.kind == Other('>'))
         }
         _ => false,
     }

@@ -214,8 +214,10 @@ fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) 
         },
         Expression::BinaryExpression(binary) => match binary.operator {
             BinaryOperator::Addition => operand(&binary.left) && operand(&binary.right),
-            // With a number on the right, subtraction yields a number or throws.
-            BinaryOperator::Subtraction => operand(&binary.right),
+            // Only addition can concatenate. Mixing Number and BigInt throws.
+            op if op.is_arithmetic() || op.is_bitwise() => {
+                operand(&binary.right) || operand(&binary.left)
+            }
             _ => false,
         },
         Expression::ConditionalExpression(cond) => {
