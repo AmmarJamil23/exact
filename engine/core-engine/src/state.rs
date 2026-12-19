@@ -445,11 +445,7 @@ pub(super) type WallClock =
 /// Live clock source, boot timestamp, and armed timer deadline state.
 #[derive(Default)]
 pub(super) struct ClockState {
-    #[cfg(all(
-        feature = "development",
-        not(exact_core_no_std),
-        not(exact_core_product)
-    ))]
+    #[cfg(all(feature = "development", exact_dynamic_host))]
     pub(super) seek: Option<(f64, usize)>,
     pub(super) clock: Option<Box<dyn FnMut() -> f64>>,
     pub(super) boot_clock: f64,
@@ -472,13 +468,9 @@ impl ClockState {
     }
 
     pub(super) fn authored_seek(&self) -> Option<(f64, usize)> {
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(all(feature = "development", exact_dynamic_host))]
         return self.seek;
-        #[cfg(any(not(feature = "development"), exact_core_no_std, exact_core_product))]
+        #[cfg(not(all(feature = "development", exact_dynamic_host)))]
         None
     }
 }

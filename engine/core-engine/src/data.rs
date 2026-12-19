@@ -503,11 +503,7 @@ where
                     refresh_frames = false;
                     engine.sync_geometry_frames();
                 }
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(all(feature = "development", exact_dynamic_host))]
                 let details = engine.dev_snapshot_slots().map(|old| {
                     let handler = engine
                         .due_action(due)
@@ -559,11 +555,7 @@ where
                     *through = at;
                     halted = true;
                 }
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(all(feature = "development", exact_dynamic_host))]
                 if let Some((old, handler)) = details {
                     engine.describe_last_turn(None, handler, old, false);
                     refresh_frames = engine.authored_test();

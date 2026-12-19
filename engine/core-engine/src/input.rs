@@ -230,11 +230,7 @@ where
     pub(super) fn test_target(&self, name: &str) -> Option<exact_core::SlotId> {
         let session = self.session.as_ref()?;
         let first = session.target(name)?;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(all(feature = "development", exact_dynamic_host))]
         if self.authored_test() && self.visible_mount(first).is_none() {
             // Visits can repeat an ID. Keep a covered match for inspection and
             // explicit refusal when the active surface has no copy.
@@ -322,10 +318,7 @@ where
     }
 
     pub(super) fn accepts_shown(&self, target: Target, input: &Event) -> bool {
-        #[cfg(all(
-            feature = "form-controls",
-            not(any(exact_core_no_std, exact_native, exact_core_product))
-        ))]
+        #[cfg(all(feature = "form-controls", exact_dynamic_host, not(exact_native)))]
         if let Event::Field { action, .. } = input {
             // Receiving a crossing or a control action need not grant a press.
             use exact_engine_api::{ControlEdit, FieldAction};
@@ -434,10 +427,7 @@ where
     }
 
     pub(super) fn authored_test(&self) -> bool {
-        #[cfg(all(
-            feature = "development",
-            not(any(exact_core_no_std, exact_core_product))
-        ))]
+        #[cfg(all(feature = "development", exact_dynamic_host))]
         if let Some(dev) = &self.inspect.dev {
             return dev.authored;
         }
@@ -453,19 +443,16 @@ where
             };
         };
         match event {
-            #[cfg(any(exact_core_no_std, exact_native, exact_core_product))]
+            #[cfg(any(not(exact_dynamic_host), exact_native))]
             Event::Field { .. } => Verdict::AppRefused,
-            #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
+            #[cfg(all(exact_dynamic_host, not(exact_native)))]
             Event::Field { node, action } => self.dispatch_field(*node, action, writes),
             Event::KeyboardHeight { points } => self.posted_keyboard(*points, writes),
-            #[cfg(all(
-                feature = "development",
-                not(any(exact_core_no_std, exact_core_product))
-            ))]
+            #[cfg(all(feature = "development", exact_dynamic_host))]
             Event::Pick { node, wire } => self.authored_pick(*node, wire.as_deref(), writes),
             #[cfg(all(
                 not(exact_core_no_std),
-                any(not(feature = "development"), exact_core_product)
+                not(all(feature = "development", exact_dynamic_host))
             ))]
             Event::Pick { .. } => Verdict::AppRefused,
             Event::Clock { by_ms } => {
@@ -504,11 +491,7 @@ where
                     let props = &row.properties;
                     let site = self.view.sites.site(session.core(), id);
                     let kind = self.edit_kind(id).unwrap_or(EventKind::Input);
-                    #[cfg(all(
-                        feature = "development",
-                        not(exact_core_no_std),
-                        not(exact_core_product)
-                    ))]
+                    #[cfg(all(feature = "development", exact_dynamic_host))]
                     let kind = {
                         if matches!(site, Some((Kind::Field, _))) && self.authored_test() {
                             return self.authored_text(id, kind, props, text, paste, writes);
@@ -533,11 +516,7 @@ where
                     };
                     (kind, Some(value))
                 } else {
-                    #[cfg(all(
-                        feature = "development",
-                        not(exact_core_no_std),
-                        not(exact_core_product)
-                    ))]
+                    #[cfg(all(feature = "development", exact_dynamic_host))]
                     let session = match self.authored_activation(id, event, writes) {
                         Some(verdict) => return verdict,
                         None => self.session.as_ref().expect("mounted target"),
