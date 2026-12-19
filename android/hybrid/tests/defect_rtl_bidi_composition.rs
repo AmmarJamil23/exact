@@ -48,7 +48,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
 import android.widget.EditText
 
 class BidiProbeInstrumentation : Instrumentation() {
@@ -85,19 +84,16 @@ class BidiProbeInstrumentation : Instrumentation() {
                 errors.add("initial state mismatch: $initialState")
             }
 
-            // Focus the real ExactEditText and bind its real InputConnectionWrapper.
-            var ic: InputConnection? = null
-            runOnMainSync {
-                edit.requestFocus()
-                ic = edit.onCreateInputConnection(EditorInfo())
-            }
-            val conn = ic ?: throw AssertionError("onCreateInputConnection returned null")
+            // Android can replace the connection between main-thread turns.
+            fun keyboard() = checkNotNull(edit.onCreateInputConnection(EditorInfo()))
+            runOnMainSync { edit.requestFocus() }
 
             // Journey 1: Atomic mixed-direction batch composition.
             // Finishing Arabic composing text and immediately starting Latin composing text
             // inside one batch must NOT leak an intermediate commit to the engine.
             runOnMainSync {
-                conn.beginBatchEdit()
+                val conn = keyboard()
+                check(conn.beginBatchEdit() && edit.inImeBatchEdit)
                 conn.setComposingText("\u0645\u0631\u062d\u0628", 1)
                 conn.finishComposingText()
                 conn.setComposingText(" Exact", 1)
@@ -124,7 +120,8 @@ class BidiProbeInstrumentation : Instrumentation() {
             // Journey 2: Commit mixed Arabic + Latin + digits + Hebrew in one atomic batch.
             val expectedMixed = "\u0645\u0631\u062d\u0628\u0627 Exact 42 \u05e9\u05dc\u05d5\u05dd"
             runOnMainSync {
-                conn.beginBatchEdit()
+                val conn = keyboard()
+                check(conn.beginBatchEdit() && edit.inImeBatchEdit)
                 conn.commitText(" Exact 42 ", 1)
                 conn.setSelection(0, 4)
                 conn.commitText("\u0645\u0631\u062d\u0628\u0627", 1)
@@ -145,7 +142,7 @@ class BidiProbeInstrumentation : Instrumentation() {
             // authoritative engine update (draft = "مرحبا Exact 99 שלום").
             val expectedUpdated = "\u0645\u0631\u062d\u0628\u0627 Exact 99 \u05e9\u05dc\u05d5\u05dd"
             runOnMainSync {
-                conn.setSelection(6, 11)
+                keyboard().setSelection(6, 11)
             }
             var preSelS = -1
             var preSelE = -1
@@ -177,6 +174,7 @@ class BidiProbeInstrumentation : Instrumentation() {
             // Journey 4: Replace mid-string selection via composing span + finishComposingText.
             val expectedReplaced = "\u0645\u0631\u062d\u0628\u0627 App 99 \u05e9\u05dc\u05d5\u05dd"
             runOnMainSync {
+                val conn = keyboard()
                 conn.setComposingText("App", 1)
                 conn.finishComposingText()
             }
@@ -192,7 +190,7 @@ class BidiProbeInstrumentation : Instrumentation() {
 
             // A closed connection may never balance its nested batch.
             runOnMainSync {
-                val first = checkNotNull(edit.onCreateInputConnection(EditorInfo()))
+                val first = keyboard()
                 first.setSelection(expectedReplaced.length, expectedReplaced.length)
                 check(first.beginBatchEdit() && first.beginBatchEdit())
                 check(first.commitText("!", 1))
@@ -204,9 +202,9 @@ class BidiProbeInstrumentation : Instrumentation() {
 
             // A late end belongs to the previous connection.
             runOnMainSync {
-                val old = checkNotNull(edit.onCreateInputConnection(EditorInfo()))
+                val old = keyboard()
                 check(old.beginBatchEdit())
-                val next = checkNotNull(edit.onCreateInputConnection(EditorInfo()))
+                val next = keyboard()
                 check(!edit.inImeBatchEdit)
                 check(next.beginBatchEdit())
                 old.endBatchEdit()
