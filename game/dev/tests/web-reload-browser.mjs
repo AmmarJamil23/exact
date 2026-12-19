@@ -125,7 +125,7 @@ try {
       assert(await waiting.locator('canvas').count() > 0, 'an incomplete page needs the fallback canvas');
       await waiting.waitForFunction(() => window.__exactReload);
       assert.equal(await waiting.title(), '');
-      const repaired = '<title>Ready</title><body style="margin:0"><canvas style="width:100%;height:200px"></canvas>';
+      const repaired = '<!doctype html><title>Ready</title><body style="margin:0"><canvas style="width:100%;height:200px"></canvas>';
       startup.setPage(new Map([[htmlFile, repaired], ['web/app.mjs', '']]), 'ready');
       startup.broadcast('generation', {
         gen: 1, pageDigest: 'ready', wasmUrl: '/gen/1/fixture.wasm', schemaUrl: '/gen/1/schema.mjs',
@@ -133,8 +133,12 @@ try {
       await waiting.waitForFunction(() => window.__exactReload?.activeGen() === 1);
       assert.equal(await waiting.title(), 'Ready', 'the repaired entry must replace the fallback page');
       await waiting.setViewportSize({ width: 680, height: 500 });
-      const size = await waiting.locator('canvas').first().evaluate(c => [c.clientWidth, c.clientHeight]);
-      assert.deepEqual(size, [680, 200], 'the canvas can follow only the width of its parent');
+      const boxes = await waiting.locator('canvas').evaluateAll(canvases => canvases.map(c => {
+        const { x, y, width, height } = c.getBoundingClientRect();
+        return [x, y, width, height];
+      }));
+      assert.deepEqual(boxes[0].slice(2), [680, 200], 'the canvas can follow only the width of its parent');
+      assert.deepEqual(boxes[1], boxes[0], 'the presentation must cover exactly the input canvas');
     } finally {
       await waiting.close();
       startup.stop();
