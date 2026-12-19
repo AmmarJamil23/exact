@@ -23,8 +23,8 @@ pub struct Map<K, V> {
 pub type Set<K> = Map<K, ()>;
 
 // The web module shares the search across entry layouts. Native staging inlines its comparator.
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
 fn search(mut end: usize, compare: &dyn Fn(usize) -> Ordering) -> Result<usize, usize> {
     let mut start = 0;
     while start < end {
@@ -38,9 +38,32 @@ fn search(mut end: usize, compare: &dyn Fn(usize) -> Ordering) -> Result<usize, 
     Err(start)
 }
 
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn search(mut end: usize, compare: &impl Fn(usize) -> Ordering) -> Result<usize, usize> {
+    let mut start = 0;
+    while start < end {
+        let mid = start + (end - start) / 2;
+        match compare(mid) {
+            Ordering::Less => start = mid + 1,
+            Ordering::Greater => end = mid,
+            Ordering::Equal => return Ok(mid),
+        }
+    }
+    Err(start)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
 fn search_slot(len: usize, compare: &dyn Fn(usize) -> Ordering) -> usize {
+    match search(len, compare) {
+        Ok(slot) | Err(slot) => slot,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn search_slot(len: usize, compare: &impl Fn(usize) -> Ordering) -> usize {
     match search(len, compare) {
         Ok(slot) | Err(slot) => slot,
     }
@@ -69,7 +92,13 @@ impl<K, V> Map<K, V> {
 
     pub fn clear(&mut self) {
         self.first.clear();
+        if self.first.capacity() > LEAF_CAP {
+            self.first = Vec::new();
+        }
         self.rest.clear();
+        if self.rest.capacity() > 8 {
+            self.rest = VecDeque::new();
+        }
         self.len = 0;
     }
 

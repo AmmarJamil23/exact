@@ -1301,3 +1301,92 @@ fn seeded_stationary_pointer_survives_a_retiring_row_in_either_order() {
     }
     window.close();
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_list_query_preserves_only_the_held_button() {
+    let source = r##"component App:
+  state picked = -1
+  action choose(n: number):
+    picked = n
+  view:
+    list(virtualized=true, listStyle="none", estimated-item-height=48, width="100%", height="100%"):
+      for n in range(64) key=n:
+        button(display="flex", press=choose(n), width="100%", height=48, flex-shrink=0, appearance="none", background-color=(picked == n ? "#008356" : "#222332")):
+          text(`Entry ${n}`, color="#ffffff", font-size=16)
+"##;
+    let plan = contract::compile(source).unwrap();
+    for replace in [false, true] {
+        let host: Host = Host::boot(plan.clone(), "/", (), (), (320, 192)).unwrap();
+        let frame = replies(host, [Action::Presented(1), Action::End])
+            .pop()
+            .unwrap();
+        let mut controls = frame.controls.into_iter();
+        let port = controls.next().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let list = scroll::Scroll::new(port.target, tx.clone());
+        list.apply(port.port.as_ref().unwrap());
+        let window = Window::builder()
+            .child(&list.window)
+            .default_width(320)
+            .default_height(192)
+            .build();
+        let rows = controls.as_slice();
+        let target = rows[3].target;
+        let count = rows.len();
+        let (x, y) = (50., f64::from(rows[2].rect.y) + 12.);
+        let edge = f64::from(rows[4].rect.y);
+        // One hover listener anywhere in the batch requires native controls.
+        let last = count - 1;
+        controls.as_mut_slice()[last].meta.has_hover = true;
+        list.project_rows(port.target, &mut controls, &tx, true, &mut HashMap::new());
+        assert_eq!(controls.len(), count);
+        controls.as_mut_slice()[last].meta.has_hover = false;
+        list.project_rows(port.target, &mut controls, &tx, true, &mut HashMap::new());
+        assert_eq!(controls.len(), 0);
+        // The surrounding window already owns focus before a list appears.
+        list.window.set_focusable(true);
+        gtk4::prelude::GtkWindowExt::set_focus(&window, Some(&list.window));
+        window.present();
+        wait_for_editor_frame(&window);
+        let layer = &list.content;
+        assert!(layer.first_child().is_none());
+        let gesture = layer
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .flatten()
+            .find_map(|o| o.downcast::<gtk4::GestureClick>().ok())
+            .unwrap();
+        // The first pixel of the next row is outside the pressed button.
+        gesture.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+        gesture.emit_by_name::<()>("released", &[&1i32, &x, &edge]);
+        assert!(!rx.try_iter().any(|a| matches!(a, Action::Press(_))));
+        gesture.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+        let entry = layer.first_accessible_child().unwrap();
+        assert_eq!(entry.accessible_role(), gtk4::AccessibleRole::ListItem);
+        let objects = list.collect_rows();
+        assert_eq!(objects.len(), count);
+        let old = &objects[3].1.widget;
+        assert_eq!(objects[3].0, target);
+        let row = old.parent().unwrap().downcast::<Fixed>().unwrap();
+        if replace {
+            row.remove(old);
+            let next = Button::new();
+            next.set_size_request(320, 48);
+            row.put(&next, 0., 0.);
+            wait_for_editor_frame(&window);
+            assert_eq!(
+                layer.pick(x, y, gtk4::PickFlags::DEFAULT).as_ref(),
+                Some(next.upcast_ref())
+            );
+        }
+        gesture.emit_by_name::<()>("released", &[&1i32, &x, &y]);
+        let mut actions = rx.try_iter().filter_map(|action| match action {
+            Action::Press(t) => Some(t),
+            _ => None,
+        });
+        assert_eq!(actions.next(), (!replace).then_some(target));
+        assert_eq!(actions.next(), None);
+        window.close();
+    }
+}

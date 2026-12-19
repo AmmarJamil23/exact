@@ -396,6 +396,12 @@ impl WindowState {
         let ordering = !frame.parts.is_empty();
         let mut parts = frame.parts;
         let mut old = refill(&mut self.widgets, self.spare.take(), frame.controls.len());
+        if old.len() == 1 {
+            if let Some(layer) = old.values().next().and_then(|n| n.scroll.as_ref()) {
+                let from_layer = layer.collect_rows();
+                old.extend(from_layer);
+            }
+        }
         let focused = old
             .iter()
             .find_map(|(t, n)| n.widget.has_focus().then_some(*t));
@@ -477,6 +483,15 @@ impl WindowState {
                 new
             };
             native.apply(&c, frame.edit, &mut self.sources);
+            if let Some(layer) = &native.scroll {
+                let allow = self.widgets.is_empty()
+                    && old.is_empty()
+                    && c.port.as_ref().is_some_and(|p| p.rows.is_some())
+                    && !ordering
+                    && !c.modal
+                    && c.parent.is_none();
+                layer.project_rows(target, &mut controls, &self.input, allow, &mut old);
+            }
             #[cfg(feature = "providers")]
             if let Some(child) = &mut native.child {
                 child.apply(c.child_data()?.1)?;

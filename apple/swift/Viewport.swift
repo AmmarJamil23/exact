@@ -10,6 +10,10 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     (value * 64).rounded() == (edge * 64).rounded()
   }
 
+  extension UIScrollView {
+    fileprivate var canRestoreReader: Bool { !isTracking && !isDragging && !isDecelerating }
+  }
+
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?
 
@@ -72,7 +76,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
 
     fileprivate var canRestoreStrip: Bool {
-      !isTracking && !isDragging && !isDecelerating && contentInsetAdjustmentBehavior == .automatic
+      canRestoreReader && contentInsetAdjustmentBehavior == .automatic
     }
 
     fileprivate func stripPosition(
@@ -197,7 +201,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     let y: CGFloat
 
     init?(_ view: UIScrollView) {
-      guard !view.isTracking, !view.isDragging, !view.isDecelerating,
+      guard view.canRestoreReader,
         ViewportScrollInsets.Position(view).bottom
       else { return nil }
       scroll = view
@@ -237,6 +241,21 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         sameCardsAtEnd =
           right && sameChildren && sameLayoutLength(size.height, height)
           && (scroll as? ViewportScroll)?.stripReader?.end != false
+      }
+
+      // UIKit may already have moved both axes. Keep the original reading
+      // on the untouched axis, including its attachment to an edge.
+      init(horizontal x: Self, vertical y: Self) {
+        offset = CGPoint(x: x.offset.x, y: y.offset.y)
+        leading = CGPoint(x: x.leading.x, y: y.leading.y)
+        size = CGSize(width: x.size.width, height: y.size.height)
+        height = y.height
+        atBottom = y.atBottom
+        top = y.top
+        bottom = y.bottom
+        left = x.left
+        right = x.right
+        sameCardsAtEnd = x.sameCardsAtEnd
       }
     }
     struct Policy: Equatable {
@@ -335,13 +354,22 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
   }
   extension SessionView {
     func acceptScrollPosition(_ scroll: UIScrollView, id: UInt32, axes: UInt32) {
+      if let prior = scrollInsets.beforeWindowChange[id] {
+        let current = ViewportScrollInsets.Position(scroll)
+        scrollInsets.beforeWindowChange[id] = .init(
+          horizontal: axes & 1 != 0 ? current : prior,
+          vertical: axes & 2 != 0 ? current : prior)
+      }
       // At an exact fit UIKit can follow either edge when the sidebar
       // returns. Keep the accepted position even if the offset did not move.
       if axes & 1 != 0, let strip = scroll as? ViewportScroll, strip.stripReader != nil {
         strip.rememberStripReader(.init(strip))
       }
-      if axes & 2 != 0, scrollInsets.inspectorReader?.id == id {
-        scrollInsets.inspectorReader = nil
+      if axes & 2 != 0 {
+        if scrollInsets.inspectorReader?.id == id { scrollInsets.inspectorReader = nil }
+        // A new bottom request can coincide with UIKit’s clamp before the keyboard arrives.
+        scrollInsets.floatingSearch[id] = nil
+        _ = takeSearchOrigin(self, id, scroll)
       }
     }
 
@@ -458,7 +486,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         if held?.id == id { scrollInsets.inspectorReader = nil }
         guard let route,
           let entry = entryByNode[route], chrome(route)?.scroll == id,
-          !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating
+          scroll.canRestoreReader
         else { return nil }
         // UIKit may already have changed the adjusted inset. A reader at
         // the previous end can now look like an interior reader.
@@ -885,7 +913,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       beforeExchange: UIEdgeInsets? = nil
     ) {
       // Leave a live pull or momentum with UIKit, including elastic offsets.
-      guard !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
+      guard scroll.canRestoreReader else { return }
       let after = scroll.adjustedContentInset
       var offset = position.offset
       if rebase {
@@ -951,7 +979,7 @@ extension SessionView {
       {
         for (id, value) in scrollInsets.applied where value.padding != .zero {
           guard let scroll = views[id] as? UIScrollView,
-            scroll.contentInsetAdjustmentBehavior != .never
+            scroll.contentInsetAdjustmentBehavior != .never, scroll.canRestoreReader
           else { continue }
           scrollInsets.beforeWindowChange[id] = .init(scroll)
         }

@@ -709,6 +709,18 @@ With `always` and `scrollable-axes`, saving the reader only for `automatic` let 
 
 Remember the position for all three native adjustment policies (LLP 1245.000 S3). In release builds the row stayed at −132 on the SE and −80 on both Duo displays. Repeat with the default policy under ordinary and transparent bars. All twelve runs kept the same row position and revision. Check an elastic pull during the first change so even a window without a home indicator has bottom clearance. Under `never`, moving from 220 to 224 while a report is pending must leave the reader at 224.
 
+### R95. Who owns a scroll between a window change and its report?
+
+Start a padded scroll view at (120, 220). Schedule a window inset change, move to (124, 224) and deliver the new insets. In the host probe, model tracking, dragging and deceleration separately at the first reading and let each finish before the report. Checking for motion only at the report took the reader back to (120, 220). Skipping the initial snapshot during motion left all three at (124, 224). An idle reader still returned to (120, 220) under each native adjustment policy in R94.
+
+Repeat from idle with a scroll request before the report. Keeping the entire snapshot lost the request. Replacing it entirely kept UIKit’s displacement on the other axis. On the Duo and SE simulators, accepting only the requested axes gave (248, 220) for `scrollLeft` of 300 and (120, 342) for `scrollTop` of 400. Requesting both coordinates already reached by UIKit kept (124, 224). Requesting zero on one axis kept the first column at −80 or the first row at −82 after the insets changed (LLP 1245.000 S3).
+
+### R96. Does the reader still want the old row when search opens?
+
+At the end of a list, focus the header search field or a floating find field. In the viewport probe, lower the bottom inset to 66 points before the keyboard arrives. This clamps offsets of 1,350 and 1,364 to 1,330. Requesting `scrollTop` of 1,330 leaves the offset unchanged. Comparing offsets alone restored the old row in both cases.
+
+On the Duo and SE simulators, discard the saved search row when the list accepts a new vertical request (LLP 1263.002 D2). With 347 points of keyboard clearance for header search and 320 for the floating field, the list followed the bottom to 1,677 and 1,650 respectively. Changing only `scrollLeft` to 20 kept that horizontal position and restored the original row in each case.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.
