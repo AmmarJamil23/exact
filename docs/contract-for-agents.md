@@ -2767,9 +2767,7 @@ const ENDED = ['refresh_token_not_found', 'refresh_token_already_used', 'session
 // lease whose work throws after a POST forgets the secret (LLP 1146 D5), so the
 // work's error is carried out of the lease and thrown there.
 async function exclusive<T>(store: Store, work: () => Promise<T>): Promise<T> {
-  type Done = { value: T } | { error: unknown };
-  const leased = store as Store & { exclusive(name: string, work: () => Promise<Done>): Promise<Done> };
-  const done = await leased.exclusive(SESSION, () => work().then((value) => ({ value }), (error: unknown) => ({ error })));
+  const done = await store.exclusive(SESSION, () => work().then((value) => ({ value }), (error: unknown) => ({ error })));
   if ('error' in done) throw done.error;
   return done.value;
 }
