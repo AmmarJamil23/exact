@@ -175,38 +175,50 @@ fn forced_break_and_wide_lines_match_full_state_machine() {
             }
         }
     }
+}
 
-    // Bounded async budgets: a 200-char line needs 2 charges and must not
-    // consume the fast path when only 1 unit remains.
-    let wide = "alpha beta gamma delta ".repeat(9);
-    assert!(wide.len() > STEPS_PER_CHARGE && wide.len() <= 4 * STEPS_PER_CHARGE);
-    let mut shaper = DeterministicShaper { em: 12. };
-    let p = Prepared::new(
-        &Items::plain(&wide),
-        &[TextStyle::default()],
-        Settings {
-            width: LayoutUnit::from_raw(4000 * 64),
-            ..Default::default()
-        },
-        &mut shaper,
-    )
-    .unwrap();
-    let b = *p.breaks.last().unwrap();
-    let mut job_tight = PaintJob::new(p.as_ref(), 0, b, LayoutUnit::ZERO, 0., 4000.);
-    let mut tiny = Budget::new(1);
-    assert!(job_tight
-        .try_paint_simple_ltr(p.as_ref(), &mut shaper, &mut tiny)
-        .is_none());
-    assert_eq!(tiny.remaining, 1);
-
-    let mut job_ok = PaintJob::new(p.as_ref(), 0, b, LayoutUnit::ZERO, 0., 4000.);
-    let mut enough = Budget::new(4);
-    let fast = job_ok
-        .try_paint_simple_ltr(p.as_ref(), &mut shaper, &mut enough)
-        .expect("fast path should run when budget covers needed charges");
-    let Poll::Ready((fast_line, _)) = fast else {
-        panic!("expected Ready line");
+#[test]
+fn fast_paint_charges_for_every_cell_including_the_newline() {
+    let mut shaper = DeterministicShaper { em: 13.3 };
+    let style = TextStyle {
+        white_space: WhiteSpace::Pre,
+        ..Default::default()
     };
-    let (slow_line, _) = paint_slow(&p, 0, b, 0., 4000., &mut shaper);
-    assert_eq!(fast_line, slow_line);
+    for cells in [
+        STEPS_PER_CHARGE,
+        STEPS_PER_CHARGE + 1,
+        4 * STEPS_PER_CHARGE,
+        4 * STEPS_PER_CHARGE + 1,
+    ] {
+        let text = alloc::format!("{}\n", "x".repeat(cells - 1));
+        let p = Prepared::new(
+            &Items::plain(&text),
+            core::slice::from_ref(&style),
+            Settings::default(),
+            &mut shaper,
+        )
+        .unwrap();
+        let b = *p.breaks.last().unwrap();
+        let mut job = PaintJob::new(p.as_ref(), 0, b, LayoutUnit::ZERO, 0., 8000.);
+        let needed = cells.div_ceil(STEPS_PER_CHARGE) as u32;
+        let mut short = Budget::new(needed - 1);
+        assert!(job
+            .try_paint_simple_ltr(p.as_ref(), &mut shaper, &mut short)
+            .is_none());
+        assert_eq!(short.remaining, needed - 1);
+
+        let mut budget = Budget::new(needed);
+        let result = job.try_paint_simple_ltr(p.as_ref(), &mut shaper, &mut budget);
+        if needed > 4 {
+            assert!(result.is_none());
+            assert_eq!(budget.remaining, needed);
+        } else {
+            let Some(Poll::Ready(fast)) = result else {
+                panic!("fast path declined {cells} cells");
+            };
+            assert_eq!(budget.remaining, 0);
+            assert_eq!(fast.0.text_ranges.len(), 1);
+            assert_eq!(fast, paint_slow(&p, 0, b, 0., 8000., &mut shaper));
+        }
+    }
 }

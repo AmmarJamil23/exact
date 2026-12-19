@@ -85,6 +85,15 @@ fn appkit_samples_only_live_mounts_and_owning_clips() {
     .join("\n");
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
+    let header = dir.path().join("Scene.h");
+    std::fs::write(
+        &header,
+        format!(
+            "#define EXACT_GEOMETRY_OBSERVERS 1\n{}",
+            exact_scene::NATIVE_C_HEADER
+        ),
+    )
+    .unwrap();
     std::fs::write(
         &source,
         [
@@ -96,7 +105,8 @@ fn appkit_samples_only_live_mounts_and_owning_clips() {
     )
     .unwrap();
     let result = std::process::Command::new("xcrun")
-        .arg("swift")
+        .args(["swift", "-import-objc-header"])
+        .arg(header)
         .arg(source)
         .output()
         .unwrap();

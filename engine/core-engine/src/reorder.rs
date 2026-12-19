@@ -463,5 +463,4 @@ pub(super) fn collect_reorder(
 }
 
 #[cfg(all(test, exact_native))]
-#[path = "reorder_tests.rs"]
 mod tests;

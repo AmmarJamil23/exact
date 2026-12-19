@@ -29,13 +29,6 @@ pub enum Notification {
         panicked: bool,
     },
 }
-/// How a pointer or hover input affected the worker queue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Coalesced {
-    Queued,
-    Replaced(usize),
-    Cancelled(usize),
-}
 /// One atomic mailbox drain. A revision remains in flight until explicitly settled.
 pub struct Published<C> {
     pub revision: Result<Option<Revision>, String>,
@@ -94,7 +87,7 @@ enum Call<C> {
     Sync(Question, mpsc::Sender<Result<Answered, Verdict>>),
     Turns(u64, mpsc::Sender<Vec<Turn>>),
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum Admission {
     Synchronous,
     Ordinary,
@@ -226,42 +219,6 @@ impl<C> Call<C> {
         Some((*target, *kind, value))
     }
 
-    #[cfg(exact_native)]
-    fn pointer_or_hover(
-        &mut self,
-        run: &mut WheelRun,
-    ) -> Option<(Target, NativeEvent, &mut String)> {
-        let Self::Post(
-            Event::Shown {
-                revision,
-                generation,
-                input,
-            },
-            _,
-        ) = self
-        else {
-            return None;
-        };
-        let Event::Native {
-            target,
-            kind,
-            request,
-            value,
-        } = input.as_mut()
-        else {
-            return None;
-        };
-        if *revision != target.revision || *generation != target.generation {
-            return None;
-        }
-        match kind {
-            NativeEvent::PointerMove | NativeEvent::HoverEnter | NativeEvent::HoverLeave => {}
-            NativeEvent::Wheel if cfg!(exact_host_appkit) => run.include(*request, value)?,
-            _ => return None,
-        }
-        Some((*target, *kind, value))
-    }
-
     #[cfg(exact_host_appkit)]
     fn motion_tail(queue: &mut VecDeque<(Sequence, Self)>, (scroll, run): &mut Motion) -> bool {
         let check = move |run: &mut WheelRun| {
@@ -285,7 +242,7 @@ impl<C> Call<C> {
         &mut self,
         admission: &Admission,
         queue: &mut VecDeque<(Sequence, Self)>,
-    ) -> Option<(usize, Coalesced)> {
+    ) -> Option<usize> {
         #[cfg(exact_native)]
         let mut run = WheelRun::default();
         #[cfg(exact_native)]
@@ -295,27 +252,22 @@ impl<C> Call<C> {
             Admission::ReserveSettlement => {
                 let viewport =
                     |call: &Self| matches!(call, Self::Window(WindowEvent::ResizeWithInsets(..)));
-                return (viewport(self) && viewport(&queue.back()?.1))
-                    .then(|| (queue.len() - 1, Coalesced::Replaced(0)));
+                return (viewport(self) && viewport(&queue.back()?.1)).then(|| queue.len() - 1);
             }
             Admission::CoalesceScroll | Admission::ReserveOrWake => {
                 Some(self.changed_scroll()?.node)
             }
             #[cfg(exact_native)]
             Admission::CoalescePointer => {
-                pointer = Some(self.pointer_or_hover(&mut run)?);
+                pointer = Some(self.pointer(&mut run)?);
                 None
             }
             _ => return None,
         };
-        #[cfg(exact_native)]
-        let mut after = 0usize;
         for (i, (_, held)) in queue.iter_mut().enumerate().rev() {
             if let Some(record) = held.changed_scroll() {
                 if scroll == Some(record.node) {
-                    return self
-                        .follows_scroll(record)
-                        .then_some((i, Coalesced::Replaced(0)));
+                    return self.follows_scroll(record).then_some(i);
                 }
                 continue;
             }
@@ -323,32 +275,18 @@ impl<C> Call<C> {
             return None;
             #[cfg(exact_native)]
             {
-                use NativeEvent::{HoverEnter, HoverLeave, PointerMove, Wheel};
-                let (prev, pk, previous) = held.pointer_or_hover(&mut run)?;
+                let (target, kind, previous) = held.pointer(&mut run)?;
                 let Some((next, event, value)) = &mut pointer else {
                     continue;
                 };
-                let same = prev.node == next.node
-                    && prev.generation == next.generation
-                    && prev.revision <= next.revision;
-                match (*event, pk) {
-                    (Wheel, Wheel) if prev.node == next.node => {
-                        return (same && accumulate_wheel(previous, value))
-                            .then_some((i, Coalesced::Replaced(after)));
-                    }
-                    (PointerMove, PointerMove) if prev.node == next.node => {
-                        return same.then_some((i, Coalesced::Replaced(after)));
-                    }
-                    (HoverLeave, HoverEnter) if same => {
-                        return Some((i, Coalesced::Cancelled(after)));
-                    }
-                    (HoverLeave, HoverLeave) | (HoverEnter, HoverEnter) if same => {
-                        return Some((i, Coalesced::Replaced(after)));
-                    }
-                    (HoverLeave, PointerMove) if prev.node == next.node => break,
-                    (HoverEnter, HoverLeave) if same => break,
-                    _ => after += 1,
+                if kind != *event || target.node != next.node {
+                    continue;
                 }
+                let compatible =
+                    target.generation == next.generation && target.revision <= next.revision;
+                return (compatible
+                    && (kind == NativeEvent::PointerMove || accumulate_wheel(previous, value)))
+                .then_some(i);
             }
         }
         None
@@ -374,7 +312,7 @@ struct State<C> {
     reserved_ends: usize,
     reserved_swipes: usize,
     next: Sequence,
-    active: Vec<Sequence>,
+    active: Option<Sequence>,
     in_turn: bool,
     #[cfg(any(test, exact_geometry_observers))]
     taking: bool,
@@ -409,7 +347,7 @@ impl<C> State<C> {
     }
 
     fn full(&self, reserve: bool) -> bool {
-        let reserved = usize::from(reserve) + usize::from(reserve && !self.active.is_empty());
+        let reserved = usize::from(reserve) + usize::from(reserve && self.active.is_some());
         let full = self.queue.len() - self.reserved_ends - self.reserved_swipes + reserved
             >= self.capacity;
         #[cfg(test)]
@@ -429,20 +367,6 @@ impl<C> State<C> {
         tests::after_enqueue(self);
         sequence
     }
-
-    fn drain_deliveries(&mut self, out: &mut Vec<(Sequence, C, Reply)>, seen: usize) {
-        while seen + out.len() < self.capacity
-            && matches!(self.queue.front(), Some((_, Call::Deliver(..))))
-        {
-            if let Some((seq, Call::Deliver(c, r))) = self.queue.pop_front() {
-                if seq != 0 {
-                    self.active.push(seq);
-                }
-                out.push((seq, c, r));
-            }
-        }
-    }
-
     fn trim_queue_after_pop(&mut self) {
         let cap = self.queue.capacity();
         if cap > QUEUE_TRIM_HIGH_WATER {
@@ -703,7 +627,7 @@ where
                 reserved_ends: 0,
                 reserved_swipes: 0,
                 next: 0,
-                active: Vec::new(),
+                active: None,
                 in_turn: true,
                 #[cfg(any(test, exact_geometry_observers))]
                 taking: false,
@@ -727,17 +651,16 @@ where
         let handle = std::thread::Builder::new()
             .name("exact.engine".into())
             .spawn(move || {
+                let mut delivered = Vec::new();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut e = construct(Mailbox {
                         shared: thread.clone(),
                     });
                     let mut notes = Vec::new();
-                    let mut deliveries = Vec::new();
                     let mut held = publish(&thread, &mut e, &mut notes, None, true, &wake, &output);
                     #[cfg(exact_host_appkit)]
                     let mut active_scroll: Option<Motion> = None;
                     loop {
-                        deliveries.clear();
                         let (next, wake_sync) = {
                             let mut s = held.take().unwrap_or_else(|| thread.state.lock().unwrap());
                             while s.queue.is_empty()
@@ -756,14 +679,7 @@ where
                                 if matches!(item.1, Call::ReservedEnd(..)) {
                                     *s.reserve_count(&item.1) -= 1;
                                 }
-                                s.active.clear();
-                                if item.0 != 0 {
-                                    s.active.push(item.0);
-                                }
-                                if matches!(item.1, Call::Deliver(..)) {
-                                    // Drain consecutive ready deliveries before projecting once.
-                                    s.drain_deliveries(&mut deliveries, 1);
-                                }
+                                s.active = (item.0 != 0).then_some(item.0);
                                 s.trim_queue_after_pop();
                                 (Some(item), s.sync_waiters > 0)
                             } else {
@@ -820,37 +736,56 @@ where
                                     v
                                 }
                             }
-                            Call::Deliver(c, r) => {
-                                deliveries.insert(0, (sequence, c, r));
-                                let mut seen = 0;
-                                while !deliveries.is_empty() {
-                                    for (seq, cap, reply) in deliveries.drain(..) {
-                                        seen += 1;
-                                        let verdict = e.deliver(&cap, reply);
-                                        notes.push(Notification::Verdict {
+                            Call::Deliver(mut c, mut r) => {
+                                let mut seq = sequence;
+                                let mut seen = 0usize;
+                                loop {
+                                    seen += 1;
+                                    let verdict = e.deliver(&c, r);
+                                    let (next, wake_sync) = {
+                                        let mut s = thread.state.lock().unwrap();
+                                        delivered.push(Notification::Verdict {
                                             sequence: seq,
                                             verdict,
                                         });
-                                    }
-                                    let wake_sync = {
-                                        let mut s = thread.state.lock().unwrap();
-                                        s.drain_deliveries(&mut deliveries, seen);
-                                        if !deliveries.is_empty() {
+                                        if s.stopping || seen >= s.capacity {
+                                            s.active = None;
+                                            (None, false)
+                                        } else if matches!(
+                                            s.queue.front(),
+                                            Some((_, Call::Deliver(..)))
+                                        ) {
+                                            let Some((next_seq, Call::Deliver(nc, nr))) =
+                                                s.queue.pop_front()
+                                            else {
+                                                unreachable!()
+                                            };
+                                            s.active = (next_seq != 0).then_some(next_seq);
                                             s.trim_queue_after_pop();
-                                            s.sync_waiters > 0
+                                            (Some((next_seq, nc, nr)), s.sync_waiters > 0)
                                         } else {
-                                            false
+                                            s.active = None;
+                                            (None, false)
                                         }
                                     };
                                     if wake_sync {
                                         thread.ready.notify_all();
                                     }
-                                }
-                                if deliveries.capacity() > QUEUE_TRIM_HIGH_WATER {
-                                    deliveries.shrink_to(QUEUE_TRIM_KEEP);
+                                    let Some((next_seq, nc, nr)) = next else {
+                                        break;
+                                    };
+                                    seq = next_seq;
+                                    c = nc;
+                                    r = nr;
                                 }
                                 held = publish(
-                                    &thread, &mut e, &mut notes, None, true, &wake, &output,
+                                    &thread,
+                                    &mut e,
+                                    &mut delivered,
+                                    None,
+                                    true,
+                                    &wake,
+                                    &output,
                                 );
                                 continue;
                             }
@@ -912,7 +847,8 @@ where
                 }));
                 let mut s = thread.state.lock().unwrap();
                 s.stopping = true;
-                let mut unrun = std::mem::take(&mut s.active);
+                s.published.notifications.extend(delivered);
+                let mut unrun: Vec<_> = s.active.take().into_iter().collect();
                 let queued = std::mem::take(&mut s.queue);
                 unrun.extend(queued.iter().filter_map(|(n, _)| (*n != 0).then_some(*n)));
                 s.published.notifications.push(Notification::Stopped {
@@ -947,7 +883,7 @@ where
         &self,
         mut call: Call<E::Capability>,
         admission: Admission,
-    ) -> Result<(Sequence, Coalesced), Verdict> {
+    ) -> Result<(Sequence, bool), Verdict> {
         let synchronous = admission == Admission::Synchronous;
         let reserve = !matches!(admission, Admission::Synchronous | Admission::Ordinary);
         let mut s = self.mailbox.shared.state.lock().unwrap();
@@ -965,8 +901,8 @@ where
         {
             return Err(Verdict::Dropped);
         }
-        let matched = call.replacement(&admission, &mut s.queue);
-        if !synchronous && matched.is_none() && s.full(reserve) {
+        let replaced = call.replacement(&admission, &mut s.queue);
+        if !synchronous && replaced.is_none() && s.full(reserve) {
             // An accepted swipe owes one terminal even when scroll completions
             // fill their reserve. Both remain bounded and keep their FIFO order.
             call = match call {
@@ -997,22 +933,11 @@ where
                 *arrival = Some(Arrival::try_from(sample()).map_err(|_| Verdict::AppRefused)?);
             }
         }
-        if let Some((idx, coalesced)) = matched {
-            // Only replace/cancel after validating the clock. The queued call already has a wake.
-            let seq = if matches!(coalesced, Coalesced::Cancelled(_)) {
-                let wake_sync = s.sync_waiters > 0;
-                let seq = s.queue.remove(idx).unwrap().0;
-                drop(s);
-                if wake_sync {
-                    self.mailbox.shared.ready.notify_all();
-                }
-                seq
-            } else {
-                let (seq, slot) = &mut s.queue[idx];
-                *slot = call;
-                *seq
-            };
-            return Ok((seq, coalesced));
+        if let Some(index) = replaced {
+            // Only replace after validating the clock. The queued call already has a wake.
+            let (seq, slot) = &mut s.queue[index];
+            *slot = call;
+            return Ok((*seq, true));
         }
         #[cfg(test)]
         let seed = s.seed;
@@ -1029,7 +954,7 @@ where
         if seed == tests::Seed::Wait && !synchronous {
             self.turns(0)?;
         }
-        Ok((sequence, Coalesced::Queued))
+        Ok((sequence, false))
     }
     /// Nonblocking admission. `QueueFull` enqueues nothing; retry after a host drain.
     /// The notification carries the eventual turn verdict, rather than `Queued`.
@@ -1046,9 +971,9 @@ where
     pub fn post_before_revision(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::BeforeRevision)
     }
-    /// Reserve settlement and coalesce transient pointer moves, wheel ticks, and
-    /// matching hover enter/leave transitions within the contiguous motion tail.
-    pub fn post_pointer_coalesced(&self, event: Event) -> Result<(Sequence, Coalesced), Verdict> {
+    /// Reserve settlement and report whether a move or wheel tick reused a
+    /// sequence in the contiguous motion tail for the same shown target.
+    pub fn post_pointer_coalesced(&self, event: Event) -> Result<(Sequence, bool), Verdict> {
         self.enqueue_replacing(Call::Post(event, None), Admission::CoalescePointer)
     }
     /// Replace a changed offset for the same target in the motion tail.
@@ -1177,8 +1102,10 @@ where
 
     #[cfg(any(exact_host_appkit, test))]
     pub fn attach_inspector(&self, visit: u64, owner: ContentOwnerId, attached: bool) -> Enqueued {
-        let event = WindowEvent::Inspector(visit, owner, attached);
-        self.window(event, Admission::ReserveOrWake)
+        self.window(
+            WindowEvent::Inspector(visit, owner, attached),
+            Admission::ReserveOrWake,
+        )
     }
 
     #[cfg(any(exact_host_appkit, test))]
@@ -1274,7 +1201,7 @@ fn publish<'a, E: Engine>(
         let through = if s.queue.is_empty() {
             Some(s.next)
         } else if continuous {
-            s.active.last().copied()
+            s.active
         } else {
             None
         };
@@ -1297,23 +1224,21 @@ fn publish<'a, E: Engine>(
     let cancelled = e.take_cancelled();
     let host_output = output(e);
     let url = refresh_url.then(|| e.url());
-    let actionable = notifications.iter().any(|n| match n {
+    let is_actionable = |n: &Notification| match n {
         Notification::Verdict { verdict, .. } => !matches!(
             verdict,
             Verdict::Accepted | Verdict::Queued | Verdict::Idle | Verdict::Dropped
         ),
         Notification::Opened { .. } | Notification::Stopped { .. } => true,
-    });
+    };
     let mut s = shared.state.lock().unwrap();
+    #[cfg(not(test))]
+    let actionable = notifications.iter().any(is_actionable);
     #[cfg(test)]
-    let actionable = actionable
-        && notifications
-            .iter()
-            .any(|n| !tests::quiet_delay(s.seed, Some(n)));
-    s.active.clear();
-    if s.active.capacity() > QUEUE_TRIM_HIGH_WATER {
-        s.active.shrink_to(QUEUE_TRIM_KEEP);
-    }
+    let actionable = notifications
+        .iter()
+        .any(|n| is_actionable(n) && !tests::quiet_delay(s.seed, Some(n)));
+    s.active = None;
     s.in_turn = false;
     #[cfg(any(test, exact_geometry_observers))]
     {

@@ -153,16 +153,6 @@ func workerTextFrame(
     crate::reader::emit(selected, &mut header, &mut swift);
     crate::native_views::emit(selected, &mut header, &mut swift);
     emit_font_links(selected, &mut swift);
-    if selected.page_zoom && !selected.origin {
-        swift.push_str(include_str!("../swift/PageZoom.swift"));
-        swift.push_str(if selected.dialogs && selected.native_hints {
-            include_str!("../swift/PagePopovers.swift")
-        } else {
-            "@inline(__always) func zoomMacPresentations(_: SessionView) {}\n"
-        });
-    } else {
-        swift.push_str(include_str!("../swift/ActualSize.swift"));
-    }
     if selected.archive_plan.geometry_observers {
         swift.push_str(if selected.worker_engine && !selected.origin {
             "func geometryCanDefer(_ scene: Snapshot) -> Bool { scene.authority != nil }\n"
@@ -176,12 +166,23 @@ func workerTextFrame(
 typealias SessionViewBase = NSView
 extension SessionView {
   @inline(__always) var geometryObservers: SessionView { self }
+  @inline(__always) var hasListeners: Bool { false }
   @inline(__always) var scheduled: Bool { false }
   @inline(__always) func applied(_ host: SessionView, _ revision: Revision, _ accepted: Bool) {}
   @inline(__always) func moved(_ host: SessionView, _ root: UInt32) {}
 }
 "#,
         );
+    }
+    if selected.page_zoom && !selected.origin {
+        swift.push_str(include_str!("../swift/PageZoom.swift"));
+        swift.push_str(if selected.dialogs && selected.native_hints {
+            include_str!("../swift/PagePopovers.swift")
+        } else {
+            "@inline(__always) func zoomMacPresentations(_: SessionView) {}\n"
+        });
+    } else {
+        swift.push_str(include_str!("../swift/ActualSize.swift"));
     }
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
     if selected.pointer {
@@ -613,26 +614,7 @@ func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ 
 }
 
 fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
-    for (name, enabled) in [
-        ("macosHasTypography", selected.typography),
-        ("macosHasSceneAdmission", selected.scene_admission),
-        ("macosHasVisualEffects", selected.visual_effects),
-        ("macosHasScrollIndicators", selected.scroll_indicators),
-        ("macosHasSnap", selected.snap),
-        ("macosHasScroll", selected.scroll),
-        ("macosHasTestIdentifiers", selected.test_identifiers),
-        ("macosHasRouter", selected.router),
-        ("macosHasDialogs", selected.dialogs),
-        ("macosHasToggleEvents", selected.toggle_events),
-        ("macosHasNavChrome", selected.nav_chrome),
-        ("macosHasHrefs", selected.hrefs),
-        ("macosHasMaterial", selected.material),
-        ("macosHasMultiWindow", selected.multi_window),
-        ("macosUsesOrigin", selected.origin),
-    ] {
-        swift.push_str(&format!("let {name}: Bool = {enabled}\n"));
-    }
-
+    selected.emit_swift_flags(swift);
     swift.push_str(if selected.scroll && !selected.transform && !selected.pinned_headers {
         include_str!("../swift/DocumentMotion.swift")
     } else {

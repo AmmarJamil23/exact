@@ -86,13 +86,10 @@ impl Hash for LineGlyph {
     #[inline]
     fn hash<H: Hasher>(&self, hasher: &mut H) {
         let [a, b, c, d, e, f] = self.words();
-        hasher.write_u64((u64::from(a) << 32) | u64::from(b));
-        hasher.write_u64((u64::from(c) << 32) | u64::from(d));
-        hasher.write_u64((u64::from(e) << 32) | u64::from(f));
-        hasher.write_u64(
-            (u64::from(self.position.x.raw() as u32) << 32)
-                | u64::from(self.position.y.raw() as u32),
-        );
+        let (x, y) = (self.position.x.raw() as u32, self.position.y.raw() as u32);
+        for [hi, lo] in [[a, b], [c, d], [e, f], [x, y]] {
+            hasher.write_u64((u64::from(hi) << 32) | u64::from(lo));
+        }
         hasher.write_usize(self.source.start);
         hasher.write_usize(self.source.end);
     }

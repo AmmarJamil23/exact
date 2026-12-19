@@ -1,4 +1,4 @@
-//! Bounded, session-local, fail-closed certified word shaping cache
+//! Session cache for exact isolated runs and certified words
 //! (`LLP 1186.003` D3, `P12`).
 //!
 //! Caches intact space-delimited words shaped by Core Text on faces whose
@@ -8,7 +8,7 @@
 //! negative left-sidebearing overhang.
 use super::*;
 
-/// Maximum total certified words retained across all faces in one session.
+/// Maximum total entries retained across all faces in one session.
 pub(super) const MAX_WORD_CACHE_ENTRIES: usize = 8192;
 /// Maximum total cached glyphs retained across all `word_cache` entries.
 pub(super) const MAX_WORD_CACHE_GLYPHS: usize = 24_576;
@@ -36,7 +36,7 @@ pub(super) struct CachedWord {
     pub(super) safe_interior_clusters: Box<[u16]>,
     /// `true` iff this word is OpenType-certified for multi-word LTR assembly
     /// across ASCII `' '` boundaries; `false` restricts hits strictly to exact
-    /// isolated single-word `shape()` calls (`target == context`).
+    /// isolated `shape()` calls (`target == context`).
     pub(super) concat_safe: bool,
 }
 
@@ -70,20 +70,19 @@ impl WordCache {
     }
 
     pub(super) fn insert(&mut self, key: WordCacheKey, word: &str, entry: CachedWord) {
-        if word.is_empty() || word.len() > MAX_ISOLATED_RUN_BYTES {
+        let glyphs = entry.glyphs.len();
+        if word.is_empty() || word.len() > MAX_ISOLATED_RUN_BYTES || glyphs > MAX_WORD_CACHE_GLYPHS
+        {
             return;
         }
         if let Some(existing) = self.buckets.get_mut(&key).and_then(|b| b.get_mut(word)) {
-            if !existing.concat_safe && entry.concat_safe {
-                self.total_glyphs = self
-                    .total_glyphs
-                    .saturating_sub(existing.glyphs.len())
-                    .saturating_add(entry.glyphs.len());
+            let total = self.total_glyphs - existing.glyphs.len() + glyphs;
+            if !existing.concat_safe && entry.concat_safe && total <= MAX_WORD_CACHE_GLYPHS {
+                self.total_glyphs = total;
                 *existing = entry;
             }
             return;
         }
-        let glyphs = entry.glyphs.len();
         if self.total_entries >= MAX_WORD_CACHE_ENTRIES
             || self.total_glyphs + glyphs > MAX_WORD_CACHE_GLYPHS
         {
@@ -146,7 +145,7 @@ pub(super) fn single_word_safety(word: &CachedWord) -> Option<Vec<bool>> {
 impl CoreTextShaper {
     /// Returns an exact isolated run (`target == context`, up to
     /// `MAX_ISOLATED_RUN_BYTES`) directly from `word_cache` when cached.
-    pub(super) fn try_shape_single_word(&self, req: &ShapeRequest<'_>) -> Option<ShapedRun> {
+    pub(super) fn try_shape_isolated_run(&self, req: &ShapeRequest<'_>) -> Option<ShapedRun> {
         let slice = &req.paragraph[req.target.clone()];
         if slice.is_empty() || slice.len() > MAX_ISOLATED_RUN_BYTES {
             return None;
@@ -301,10 +300,7 @@ impl CoreTextShaper {
         }
         // Bail out cleanly if inserting unseen words would trigger a cache clear
         // and evict the words we just hit in Pass 1.
-        if !unseen.is_empty()
-            && (self.word_cache.len() + unseen.len() >= MAX_WORD_CACHE_ENTRIES
-                || self.word_cache.total_glyphs + slice.len() >= MAX_WORD_CACHE_GLYPHS)
-        {
+        if self.word_cache.len() + unseen.len() > MAX_WORD_CACHE_ENTRIES {
             return None;
         }
 
@@ -369,6 +365,10 @@ impl CoreTextShaper {
                 .get(first_nz)
                 .map_or(0.0, |pos| pos.x);
             let n = self.scratch.glyphs.len();
+            // A scalar can produce more than one glyph. Count the shaped batch.
+            if self.word_cache.total_glyphs + n > MAX_WORD_CACHE_GLYPHS {
+                return None;
+            }
             let mut batch_glyphs = Vec::with_capacity(n);
             for i in 0..n {
                 let advance = self.scratch.advances[i].width;
@@ -653,7 +653,7 @@ impl CoreTextShaper {
 
     /// Caches an exact isolated `shape()` result (`target == context`) strictly
     /// for exact isolated hits (`concat_safe = false`).
-    pub(super) fn insert_isolated_word(&mut self, req: &ShapeRequest<'_>, shaped: &ShapedRun) {
+    pub(super) fn insert_isolated_run(&mut self, req: &ShapeRequest<'_>, shaped: &ShapedRun) {
         if shaped.font != req.font || shaped.glyphs.is_empty() {
             return;
         }
@@ -1061,3 +1061,7 @@ impl CoreTextShaper {
         Some(out)
     }
 }
+
+#[cfg(test)]
+#[path = "word_cache_tests.rs"]
+mod tests;

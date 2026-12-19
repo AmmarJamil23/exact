@@ -655,8 +655,9 @@ final class SessionView: SessionViewBase, MacTextImageCacheOwner {
     }
     if let error = macProbeSettingsError(self) { return presentRefusal(error) }
     let script = probeArgument("--exact-script")
+    // The last observation can still be on the worker after the main queue drains.
     if script != nil || routeSheets.front != nil || routeSheets.transitioning
-      || nativeViewWorkPending || geometryObservers.scheduled
+      || nativeViewWorkPending || geometryObservers.hasListeners
     {
       runProbeScriptAsync(script ?? "") { [weak self] scriptMetrics in
         self?.finishProbeEmission(

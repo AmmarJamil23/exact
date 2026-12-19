@@ -5,7 +5,7 @@ use exact_apple_session::{
     PlatformStyledMeasure, SessionLoader, StyledMeasure, BODY_CEILING,
 };
 use exact_engine_api::*;
-use exact_engine_worker::{Coalesced, Mailbox, Notification, Sequence, Worker};
+use exact_engine_worker::{Mailbox, Notification, Sequence, Worker};
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Revision, Target};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1261,22 +1261,13 @@ impl WorkerSession {
         let post = || {
             #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
             if geometry {
-                return worker
-                    .post_before_revision(event)
-                    .map(|seq| (seq, Coalesced::Queued));
+                return worker.post_before_revision(event).map(|seq| (seq, false));
             }
             worker.post_pointer_coalesced(event)
         };
         match post() {
-            Ok((sequence, coalesced)) => {
-                match coalesced {
-                    Coalesced::Queued | Coalesced::Replaced(_) => {
-                        identities.insert(sequence, identity);
-                    }
-                    Coalesced::Cancelled(_) => {
-                        identities.remove(&sequence);
-                    }
-                }
+            Ok((sequence, _)) => {
+                identities.insert(sequence, identity);
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
                     self.meta

@@ -532,8 +532,12 @@ component App:
     hidePopover("options")
   action changed:
     count = count + 1
+  action measure(w: number, h: number):
+    count = w + h
+  action observe(e: IntersectionObserverEntry):
+    count = e.intersectionRatio
   view:
-    column:
+    column resize=measure intersect=observe:
       button id="anchor" press=show:
         text "Open"
       column id="options" popover="auto" toggle=changed:
@@ -546,17 +550,17 @@ component App:
         .admit_on(AdmissionHost::AppKit, &popover, |_, _| {})
         .unwrap();
     assert!(popover.missing.is_empty(), "{:?}", popover.missing);
-    let popover_keys = [
+    let appkit_keys = [
         "command.showPopover",
         "command.hidePopover",
         "handlers.event.toggle",
+        "handlers.event.resize",
+        "handlers.event.intersect",
     ];
-    for key in popover_keys {
+    for key in appkit_keys {
         assert_eq!(popover.used.get(key), Some(&1), "{key}");
         keys.insert(key.into());
     }
-    let geometry = ["handlers.event.resize", "handlers.event.intersect"];
-    keys.extend(geometry.map(String::from));
     let mut positive = BTreeSet::new();
     let stale: Vec<_> = support::keys().filter(|key| !keys.contains(*key)).collect();
     assert!(stale.is_empty(), "stale support declarations {stale:?}");
@@ -671,16 +675,12 @@ component App:
             assert!(expected.remove("style.caret_color"));
         }
         if host != AdmissionHost::AppKit {
-            for key in popover_keys {
+            for key in appkit_keys {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }
             assert!(expected.remove("stdlib.rangeFrame"));
             assert!(lookup("stdlib.rangeFrame").is_none());
-            for key in geometry {
-                assert!(expected.remove(key));
-                assert!(lookup(key).is_none());
-            }
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {

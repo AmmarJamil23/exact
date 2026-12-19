@@ -125,6 +125,43 @@ pub fn plan_uses_menu_placement(plan: &Plan, token: &str) -> bool {
     })
 }
 
+#[derive(Default)]
+pub struct KeyListeners {
+    pub any: bool,
+    pub editor: bool,
+    pub multiple: bool,
+}
+
+pub fn key_listeners(plan: &Plan) -> KeyListeners {
+    let mut keys = KeyListeners::default();
+    for node in plan.nodes.iter().filter(|node| {
+        node.handlers
+            .iter()
+            .any(|h| plan.handler(h).event == exact_plan::EventKind::Key)
+    }) {
+        keys.editor |= node.node_type == NodeType::TextInput as u8;
+        // Even one listener under a repeated template can have several instances.
+        keys.multiple = keys.any
+            || core::iter::successors(Some(node), |n| n.parent.map(|id| plan.node(id)))
+                .any(|n| n.arm.is_some());
+        keys.any = true;
+        if keys.editor && keys.multiple {
+            break;
+        }
+    }
+    keys
+}
+
+pub fn bound_vector_metrics(plan: &Plan) -> bool {
+    use crate::paint_field::{field, PaintField};
+    plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Style
+            && exact_schema::StyleId::from_bit(b.id.into()).is_some_and(|id| {
+                matches!(field::<true>(id.name()), Some(PaintField::VectorMetric(_)))
+            })
+            && crate::literal_value(plan, &b).is_none()
+    })
+}
 pub fn node_has(plan: &Plan, kind: NodeType, prop: PropId) -> bool {
     plan.nodes.iter().any(|n| {
         n.node_type == kind as u8
@@ -287,8 +324,8 @@ macro_rules! native_readers {
             pub selectable_paragraphs: bool,
             /// Transitions can link the presentation reader without the UIKit interaction.
             pub selection_groups: bool,
-            #[cfg(any(not(exact_native), target_os = "linux"))]
-            pub(crate) host: crate::AdmissionHost,
+            #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
+            pub(crate) host: Option<crate::AdmissionHost>,
             #[cfg(exact_native)]
             check: Option<fn(&Plan, bool, &mut crate::Admission)>,
             $(
@@ -308,11 +345,11 @@ macro_rules! native_readers {
                     style_snapshot: false,
                     selectable_paragraphs: false,
                     selection_groups: false,
-                    #[cfg(any(not(exact_native), target_os = "linux"))]
-                    host: crate::AdmissionHost::CURRENT,
+                    #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
+                    host: None,
                     #[cfg(exact_native)]
                     check: if MASK & (FIELD | VIEWPORT | DIALOG | DIALOG_PART) != 0 {
-                        Some(rows::check::<MASK>)
+                        Some(rows::check::<MASK, false>)
                     } else {
                         None
                     },
@@ -380,8 +417,8 @@ impl NativeTables {
 
     /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
     pub const GTK: Self = Self {
-        #[cfg(any(not(exact_native), target_os = "linux"))]
-        host: crate::AdmissionHost::Gtk,
+        #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
+        host: Some(crate::AdmissionHost::Gtk),
         ..Self::select::<{ u8::MAX }>()
     };
 
@@ -393,9 +430,11 @@ impl NativeTables {
     };
 
     /// The test runner can admit a native scene without installing a presenter.
-    #[cfg(not(exact_native))]
+    #[cfg(any(not(exact_native), not(exact_core_product)))]
     pub const UIKIT_TEST: Self = Self {
-        host: crate::AdmissionHost::UIKit,
+        host: Some(crate::AdmissionHost::UIKit),
+        #[cfg(exact_native)]
+        check: Some(rows::check::<{ u8::MAX }, true>),
         ..Self::DYNAMIC
     };
 
@@ -516,7 +555,7 @@ mod rows {
     use exact_scene::{FieldHints, Side, Sides};
     use exact_schema::{NodeType, PropId};
 
-    pub(super) fn check<const MASK: u8>(
+    pub(super) fn check<const MASK: u8, const AUTHORED: bool>(
         plan: &super::Plan,
         sheet_host: bool,
         admission: &mut crate::Admission,
@@ -532,7 +571,7 @@ mod rows {
                 let validate: fn(&str) -> bool = match PropId::from_wire(binding.id) {
                     Some(PropId::Command) if MASK & super::DIALOG_PART != 0 => {
                         let ok = crate::code::word_domain::<true>(plan, &binding, |s| {
-                            (cfg!(exact_host_appkit) || !super::is_popover_command(s))
+                            (AUTHORED || cfg!(exact_host_appkit) || !super::is_popover_command(s))
                                 && exact_scene::native_command(s).is_ok()
                         });
                         if !ok {

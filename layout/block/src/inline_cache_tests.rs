@@ -119,24 +119,22 @@ fn stale_epoch_replaces_in_place_and_evict_node_reclaims_storage() {
     assert!(cache.get(key(1, "v1")).is_none());
     assert!(Rc::ptr_eq(&cache.get(k_v1).unwrap(), &core_v2));
 
-    // Grow past 64 entries, then evict every node and confirm backing shrinks.
-    for i in 2..=128 {
-        cache.insert(key(i, "bulk"), core_v1.clone());
+    // A sparse run can outlive every earlier run of the same block.
+    let mut sparse = key(2, "a");
+    sparse.run_index = u32::MAX;
+    let small = prepare_core("a");
+    cache.insert(sparse, small.clone());
+    for i in 3..=2048 {
+        cache.insert(key(i, "a"), small.clone());
     }
-    assert!(cache.slots.capacity() >= 128);
-    for i in 1..=128 {
-        cache.evict_node(
-            NodeKey {
-                index: i,
-                generation: 1,
-            },
-            &arena,
-        );
+    assert_eq!(cache.slots.len(), 2049);
+    for i in 1..=2048 {
+        cache.evict_node(key(i, "a").block_node, &arena);
     }
     assert!(cache.slots.is_empty());
     assert!(cache.index.is_empty());
+    assert!(cache.extra_runs.is_empty());
     assert_eq!(cache.bytes, 0);
-    assert_eq!(cache.max_run_index, 0);
     assert!(cache.slots.capacity() <= 64);
     let mut queue = arena.release_queue();
     while queue.drain(64) > 0 {}

@@ -21,12 +21,9 @@ fn check_burst(fields: &str) {
         )
     };
     let (first, replaced) = worker.post_pointer_coalesced(tick(1)).unwrap();
-    assert_eq!(replaced, Coalesced::Queued);
+    assert!(!replaced);
     for i in 2..=256 {
-        assert_eq!(
-            worker.post_pointer_coalesced(tick(i)),
-            Ok((first, Coalesced::Replaced(0)))
-        );
+        assert_eq!(worker.post_pointer_coalesced(tick(i)), Ok((first, true)));
     }
     assert_eq!(
         worker.post_pointer_coalesced(tick(257)),
@@ -92,7 +89,7 @@ fn wheel_runs_stop_at_phase_target_and_input_boundaries() {
         sequence += 1;
         assert_eq!(
             h.worker.post_pointer_coalesced(event.clone()),
-            Ok((sequence, Coalesced::Queued)),
+            Ok((sequence, false)),
             "{event:?}"
         );
     }

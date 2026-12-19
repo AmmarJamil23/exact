@@ -3,7 +3,7 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use exact_plan::{EventKind, Value};
-#[cfg(all(exact_native, exact_geometry_observers))]
+#[cfg(exact_geometry_observers)]
 pub(crate) mod observations;
 
 /// Clock batches project each turn immediately but issue window intents together.
@@ -40,7 +40,6 @@ pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> EventKind {
 /// Intrinsic measurements update layout without invoking a handler.
 #[cfg(exact_native)]
 pub(super) fn native_kind(kind: exact_scene::NativeEvent) -> Option<exact_plan::EventKind> {
-    use exact_plan::EventKind;
     use exact_scene::NativeEvent;
     Some(match kind {
         NativeEvent::Activate => EventKind::Press,
@@ -241,9 +240,7 @@ where
             not(exact_core_no_std),
             not(exact_core_product)
         ))]
-        if self.inspect.dev.as_ref().is_some_and(|dev| dev.authored)
-            && self.visible_mount(first).is_none()
-        {
+        if self.authored_test() && self.visible_mount(first).is_none() {
             // Visits can repeat an ID. Keep a covered match for inspection and
             // explicit refusal when the active surface has no copy.
             let mut active = None;
@@ -419,11 +416,37 @@ where
         Some(id)
     }
 
+    pub(super) fn slot_generation(&self, id: exact_core::SlotId) -> Option<u32> {
+        let reader = self.session.as_ref()?.style_reader();
+        let mount = reader.reader().get(id)?.mount_generation;
+        Some(if const { SELECT & exact_core_plan::WINDOWS != 0 } {
+            reader.list_generation(id).unwrap_or(mount)
+        } else {
+            mount
+        })
+    }
+
     pub(super) fn edit_kind(&self, id: exact_core::SlotId) -> Option<EventKind> {
         let session = self.session.as_ref()?;
         [EventKind::Input, EventKind::Change]
             .into_iter()
             .find(|&kind| session.handler(id, kind).is_some())
+    }
+
+    #[cfg(any(not(exact_native), not(exact_core_product)))]
+    pub(super) fn hostless_input(&self) -> bool {
+        !cfg!(exact_native) || self.authored_test()
+    }
+
+    pub(super) fn authored_test(&self) -> bool {
+        #[cfg(all(
+            feature = "development",
+            not(any(exact_core_no_std, exact_core_product))
+        ))]
+        if let Some(dev) = &self.inspect.dev {
+            return dev.authored;
+        }
+        false
     }
 
     pub(super) fn dispatch(&mut self, event: &mut Event, writes: &mut Vec<Write>) -> Verdict {
@@ -503,9 +526,7 @@ where
                         not(exact_core_product)
                     ))]
                     let kind = {
-                        if matches!(site, Some((Kind::Field, _)))
-                            && self.inspect.dev.as_ref().is_some_and(|dev| dev.authored)
-                        {
+                        if matches!(site, Some((Kind::Field, _))) && self.authored_test() {
                             return self.authored_text(id, kind, props, text, paste, writes);
                         }
                         self.authored_kind(id, kind)
@@ -585,7 +606,7 @@ where
                                 session, &cmd, &target_id,
                             );
                         }
-                        #[cfg(all(not(exact_core_product), not(exact_native)))]
+                        #[cfg(not(exact_core_product))]
                         if let Some(verdict) = self.dispatch_toggle_press(id, writes) {
                             return verdict;
                         }
@@ -924,10 +945,11 @@ where
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        use exact_plan::EventKind;
         let Some(id) = self.live_native_slot(target, event == EventKind::Press) else {
             return Verdict::Dropped;
         };
+        let session = self.session.as_mut().expect("displayed document");
+        let has = session.handler(id, event).is_some();
         let (payload, prior_commands, dialog_cmds_before) = match event {
             EventKind::Press if cfg!(exact_host_appkit) && !value.is_empty() => {
                 let Some(record) = gesture_commit::mouse(value) else {
@@ -946,11 +968,7 @@ where
                 (Some(record), None, 0)
             }
             EventKind::Cancel => {
-                let prior = self
-                    .session
-                    .as_mut()
-                    .expect("displayed document")
-                    .drain_commands();
+                let prior = session.drain_commands();
                 #[cfg(not(exact_core_no_std))]
                 let before = self.pending_dialog_command_count();
                 #[cfg(exact_core_no_std)]
@@ -959,13 +977,7 @@ where
             }
             _ => return Verdict::Dropped,
         };
-        let verdict = if self
-            .session
-            .as_ref()
-            .expect("displayed document")
-            .handler(id, event)
-            .is_some()
-        {
+        let verdict = if has {
             self.deliver_action(id, event, payload, writes)
         } else {
             Verdict::Accepted

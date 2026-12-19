@@ -29,7 +29,7 @@ pub enum ExternalHrefOutcome {
 }
 
 pub(super) struct Receiver {
-    #[cfg(all(exact_native, exact_geometry_observers))]
+    #[cfg(exact_geometry_observers)]
     pub readings: input::observations::Readings,
     pub(super) epoch: reply_authority::ReplyEpoch,
     pub captured: bool,
@@ -45,7 +45,7 @@ pub(super) struct Receiver {
 impl Receiver {
     pub fn new(epoch: reply_authority::ReplyEpoch) -> Self {
         Self {
-            #[cfg(all(exact_native, exact_geometry_observers))]
+            #[cfg(exact_geometry_observers)]
             readings: Default::default(),
             epoch,
             captured: false,

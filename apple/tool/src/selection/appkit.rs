@@ -71,3 +71,40 @@ pub fn motion(plan: &Plan) -> (bool, bool, bool) {
         });
     (layout, transitions, transform)
 }
+
+// An empty set requests the full range for computed weights. For literals
+// include body and heading defaults, and bound the amount of work at launch.
+pub fn worker_font_weights(plan: &Plan) -> Vec<u32> {
+    let mut weights = std::collections::BTreeSet::from([400, 700]);
+    for b in plan
+        .bindings
+        .iter()
+        .filter(|b| b.kind == BindingKind::Style && b.id == StyleId::FontWeight as u16)
+    {
+        let Some(choices) = exact_core_plan::literal_numbers(plan, &b) else {
+            return Vec::new();
+        };
+        weights.extend(choices.into_iter().map(|n| (n as u32).clamp(100, 900)));
+        if weights.len() > 9 {
+            return Vec::new();
+        }
+    }
+    weights.into_iter().collect()
+}
+
+pub fn uses_shared_editor(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        node.node_type == NodeType::TextInput as u8
+            && !node.bindings.iter().any(|id| {
+                let b = plan.binding(id);
+                let literal = || super::literal_string(plan, b.expr);
+                b.kind == BindingKind::Prop
+                    && match PropId::from_wire(b.id) {
+                        Some(PropId::SemanticTag) => literal() == Some("textarea"),
+                        Some(PropId::Type) => literal() == Some("password"),
+                        Some(PropId::Multiple) => true,
+                        _ => false,
+                    }
+            })
+    })
+}

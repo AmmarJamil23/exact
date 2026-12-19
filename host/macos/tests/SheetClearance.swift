@@ -1,6 +1,7 @@
 import AppKit
 
-struct MacGeometryObservers {
+extension SessionView {
+  var geometryObservers: SessionView { self }
   func moved(_ host: SessionView, _ root: UInt32) {}
 }
 

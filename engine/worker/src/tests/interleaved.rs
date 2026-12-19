@@ -16,15 +16,7 @@ fn check_triplets(fields: &str) {
     for i in 0..256 {
         for (node, sequence) in [(7, 1), (8, 2)] {
             let event = tick(node, &format!("{i},2,0,-3,{fields}"));
-            let expected = if i > 0 {
-                Coalesced::Replaced(if node == 7 { 1 } else { 0 })
-            } else {
-                Coalesced::Queued
-            };
-            assert_eq!(
-                worker.post_pointer_coalesced(event),
-                Ok((sequence, expected))
-            );
+            assert_eq!(worker.post_pointer_coalesced(event), Ok((sequence, i > 0)));
         }
         assert_eq!(worker.post_scroll_or_wake(motion(1, 4, i.into())), Ok(3));
         assert_eq!(worker.mailbox.shared.state.lock().unwrap().queue.len(), 3);
@@ -48,16 +40,13 @@ fn interleaved_motion_stops_at_a_press_or_scroll_completion() {
     let target = Target::new(4, 7, 1);
     let (record, value) = scroll_observation(1, 1, target, 90., 900., true);
     let tick = || wheel(target, 3, "1,2,0,-3,0,0,changed,0");
-    for (pass, edge) in [Event::Press { node: 7 }, Event::Observed { record, value }]
-        .into_iter()
-        .enumerate()
-    {
+    for edge in [Event::Press { node: 7 }, Event::Observed { record, value }] {
         let (first, _) = worker.post_pointer_coalesced(moved(7, 1)).unwrap();
         worker.post_pointer_coalesced(tick()).unwrap();
         worker.post_scroll_coalesced(motion(1, 4, 2.)).unwrap();
         assert_eq!(
             worker.post_pointer_coalesced(moved(7, 3)),
-            Ok((first, Coalesced::Replaced(usize::from(pass == 0))))
+            Ok((first, true))
         );
         let boundary = match edge {
             Event::Press { .. } => worker.post(edge),
@@ -66,11 +55,11 @@ fn interleaved_motion_stops_at_a_press_or_scroll_completion() {
         .unwrap();
         assert_eq!(
             worker.post_pointer_coalesced(tick()),
-            Ok((boundary + 1, Coalesced::Queued))
+            Ok((boundary + 1, false))
         );
         assert_eq!(
             worker.post_pointer_coalesced(moved(7, 4)),
-            Ok((boundary + 2, Coalesced::Queued))
+            Ok((boundary + 2, false))
         );
         assert_eq!(
             worker.post_scroll_coalesced(motion(1, 4, 5.)),
@@ -98,7 +87,7 @@ fn wheel_boundaries_on_another_listener_end_the_motion_tail() {
         worker.post_scroll_or_wake(motion(1, 4, 10.)).unwrap();
         assert_eq!(
             worker.post_pointer_coalesced(wheel(a, 3, changed)),
-            Ok((boundary + 2, Coalesced::Queued))
+            Ok((boundary + 2, false))
         );
         worker.post(Event::Back).unwrap();
     }
@@ -163,14 +152,9 @@ fn scroll_coalesce_publishes_each_refill_before_the_next_wheel_pair() {
         for repeat in [false, true] {
             for node in [7, 8] {
                 let sequence = active + u64::from(node - 6);
-                let expected = if repeat {
-                    Coalesced::Replaced(if node == 7 { 1 } else { 0 })
-                } else {
-                    Coalesced::Queued
-                };
                 assert_eq!(
                     worker.post_pointer_coalesced(listener(node)),
-                    Ok((sequence, expected))
+                    Ok((sequence, repeat))
                 );
             }
         }
@@ -268,7 +252,7 @@ fn live_resize_leaves_room_for_motion_and_clicks_without_crossing_them() {
     let press = Event::Press { node: 7 };
     assert_eq!(
         h.worker.post_pointer_coalesced(press.clone()),
-        Ok((wheel + 1, Coalesced::Queued))
+        Ok((wheel + 1, false))
     );
     assert_eq!(resize(63), Ok(wheel + 2));
     h.release.send(()).unwrap();
@@ -303,11 +287,11 @@ fn scroll_coalesce_unread_refill_survives_interleaved_moves_and_wheels() {
     for (offset, sequence, refill) in [(20., 4, 1), (30., 7, 4)] {
         assert_eq!(
             worker.post_pointer_coalesced(moved(8, 1)),
-            Ok((sequence - 2, Coalesced::Queued))
+            Ok((sequence - 2, false))
         );
         assert_eq!(
             worker.post_pointer_coalesced(listener(8)),
-            Ok((sequence - 1, Coalesced::Queued))
+            Ok((sequence - 1, false))
         );
         assert_eq!(
             worker.post_scroll_or_wake(motion(1, 4, offset)),
@@ -315,7 +299,7 @@ fn scroll_coalesce_unread_refill_survives_interleaved_moves_and_wheels() {
         );
         assert_eq!(
             worker.post_pointer_coalesced(moved(8, 2)),
-            Ok((sequence - 2, Coalesced::Replaced(1)))
+            Ok((sequence - 2, true))
         );
         frames.send(frame(refill)).unwrap();
         release.send(()).unwrap();
@@ -378,16 +362,13 @@ fn history_terminals_keep_their_order_under_pressure() {
                 &value,
             ))
         };
-        assert_eq!(post(0., "began"), Ok((1, Coalesced::Queued)));
+        assert_eq!(post(0., "began"), Ok((1, false)));
         assert!(log
             .recv_timeout(Duration::from_secs(2))
             .unwrap()
             .contains("began"));
         for i in 1..=62 {
-            assert_eq!(
-                post(i as f64 / 100., "changed"),
-                Ok((i + 1, Coalesced::Queued))
-            );
+            assert_eq!(post(i as f64 / 100., "changed"), Ok((i + 1, false)));
         }
         assert_eq!(post(0.8, "changed"), Err(Verdict::QueueFull));
         let terminal = post(0.8, phase);
@@ -395,11 +376,11 @@ fn history_terminals_keep_their_order_under_pressure() {
             release.send(()).unwrap();
         }
         barrier(&worker);
-        assert_eq!(terminal, Ok((64, Coalesced::Queued)), "{phase}");
+        assert_eq!(terminal, Ok((64, false)), "{phase}");
         let events = log.try_iter().collect::<Vec<_>>();
         assert_eq!(events.len(), 63);
         assert!(events.last().unwrap().contains(phase));
-        assert_eq!(post(0., "began"), Ok((65, Coalesced::Queued)));
+        assert_eq!(post(0., "began"), Ok((65, false)));
         release.send(()).unwrap();
         barrier(&worker);
         assert!(log.try_recv().unwrap().contains("began"));

@@ -1,29 +1,24 @@
-let EXACT_GEOMETRY_RESIZE: UInt32 = 45
-let EXACT_GEOMETRY_INTERSECT: UInt32 = 46
 let macCoreOffMain = false
 
-struct ExactSceneTarget {
-  let revision: UInt64
-  let node, generation: UInt32
-}
 struct Header {
   var session: UInt64 = 1
   var generation: UInt32 = 1
   var revision: UInt64 = 0
 }
-struct ExactSceneSite {
-  var node: UInt32 = 2
-  var resize: UInt32 = 1
-  var intersect: UInt32 = 1
-  var observer_root: UInt32 = 0
-  var margin_percent: UInt32 = 0
-  var margin: (Float, Float, Float, Float) = (0, 0, 0, 0)
-  var content_width: Float = 80
-  var content_height: Float = 40
+extension ExactSceneSite {
+  init(
+    node: UInt32, resize: UInt32 = 1, intersect: UInt32 = 1,
+    content_width: Float = 80, content_height: Float = 40
+  ) {
+    self.init()
+    self.node = node
+    self.resize = resize
+    self.intersect = intersect
+    self.content_width = content_width
+    self.content_height = content_height
+  }
 }
-struct ExactSceneClipRect {
-  let x, y, width, height: Float
-}
+
 enum SceneTable: UInt32 { case node, site, cliprect }
 struct Revision {
   let header: Header
@@ -35,10 +30,11 @@ final class Snapshot {
   struct Authority { let raw = OpaquePointer(bitPattern: 1)! }
   let authority: Authority? = Authority()
   var header = Header()
-  var site = ExactSceneSite()
+  var site = ExactSceneSite(node: 2)
   var mount: UInt32 = 1
   var present = true
   var hidden = false
+  var undisplayed: UInt32?
   var scroll = true
   var worker = true
   var refusals = 0
@@ -68,6 +64,7 @@ final class Snapshot {
     return extra.first { $0.node == id } as? T
   }
   func hiddenByAuthor(_ id: UInt32) -> Bool { hidden }
+  func displayNone(_ id: UInt32) -> Bool { id == undisplayed }
 }
 
 @MainActor func geometryCanDefer(_ scene: Snapshot) -> Bool { scene.worker }
@@ -147,11 +144,9 @@ final class SessionView: SessionViewBase {
     takes += 1
     if !scene.error.isEmpty { presentRefusal(sessionError()) }
   }
-  func placement(_ id: UInt32, in snapshot: Snapshot) -> (NSView, CGRect, CGPoint, CGFloat) {
+  func placement(_ id: UInt32, in snapshot: Snapshot) -> (parent: NSView, frame: CGRect) {
     samples += 1
-    return (
-      scene.scroll ? document : self, CGRect(x: 0, y: markerY, width: 80, height: 40), .zero, 2.0
-    )
+    return (scene.scroll ? document : self, CGRect(x: 0, y: markerY, width: 80, height: 40))
   }
   func apply(
     _ publishSite: Bool = false, accepted: Bool = true, extraSites: [ExactSceneSite] = []
@@ -207,6 +202,12 @@ final class SessionView: SessionViewBase {
   a.scene.hidden = true
   a.apply()
   a.expect([])
+  a.scene.undisplayed = 2
+  a.apply()
+  a.expect(["0,0.0"])
+  a.scene.undisplayed = nil
+  a.apply()
+  a.expect(["1,0.0"])
   a.document.isHidden = true
   a.apply()
   a.expect(["0,0.0"])
@@ -263,14 +264,26 @@ final class SessionView: SessionViewBase {
   _ = NSApplication.shared
   let host = SessionView(frame: CGRect(x: 0, y: 0, width: 100, height: 350))
   host.scene.scroll = false
+  // A 20% bottom margin extends this 100-by-350 viewport by 20 points.
+  host.scene.site.margin.2 = 20
+  host.scene.site.margin_percent = 4
   host.markerY = 400
   host.apply(true)
   host.expect(["size", "0,0.0"])
+  host.setFrameSize(CGSize(width: 100, height: 380))
+  host.expect(["1,0.0"])
+  host.setFrameSize(CGSize(width: 100, height: 350))
+  host.expect(["0,0.0"])
   host.setFrameSize(CGSize(width: 100, height: 450))
   host.expect(["1,1.0"])
   host.setFrameSize(CGSize(width: 100, height: 460))
   host.expect([])
   host.frame.size = CGSize(width: 100, height: 350)
+  host.expect(["0,0.0"])
+  // Page zoom changes the logical viewport without changing the window frame.
+  host.setBoundsSize(CGSize(width: 150, height: 525))
+  host.expect(["1,1.0"])
+  host.setBoundsSize(host.frame.size)
   host.expect(["0,0.0"])
   precondition(host.scene.header.revision == 1)
 }
@@ -419,29 +432,45 @@ final class SessionView: SessionViewBase {
   scene.attempts.removeAll()
   scene.refusals = 1
   setWidth(180)
-  var backedOffAcrossTurn = false
-  host.apply(true)
-  afterMainHops(2) { backedOffAcrossTurn = host.observers.scheduled && scene.attempts == [2] }
-  let waitBackoff = Date().addingTimeInterval(0.2)
-  while !backedOffAcrossTurn && Date() < waitBackoff {
-    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))
-  }
-  precondition(backedOffAcrossTurn, "worker backpressure did not defer off the immediate turn")
+  let preemptRev = scene.header.revision + 2
   var preemptedOnFirstTurn = false
-  setWidth(200)
   host.apply(true)
-  let preemptRev = scene.header.revision
-  afterMainHops(1) {
-    preemptedOnFirstTurn = !host.observers.scheduled && scene.events.count == 12
+  afterMainHops(2) {
+    precondition(host.observers.scheduled && scene.attempts == [2])
+    setWidth(200)
+    host.apply(true)
+    afterMainHops(1) {
+      preemptedOnFirstTurn = !host.observers.scheduled && scene.events.count == 12
+    }
   }
   host.expect(Array(repeating: "size", count: 12))
-  precondition(preemptedOnFirstTurn, "new revision did not preempt backpressure backoff")
-  // Let the invalidated 8 ms backoff timer elapse to confirm it does not re-deliver.
-  RunLoop.main.run(until: Date().addingTimeInterval(0.015))
-  precondition(scene.events.isEmpty && scene.reported.isEmpty)
+  precondition(preemptedOnFirstTurn && scene.reported.isEmpty)
   for id: UInt32 in 2...13 {
     precondition(scene.deliveredSizes[id]?.0 == 200 && scene.deliveredSizes[id]?.2 == preemptRev)
   }
+
+  // A second deferred delivery also outlives the canceled retry from the first revision.
+  scene.refusals = 1
+  host.scene.site.content_height = 50
+  host.apply(true)
+  host.expect(["size"])
+  precondition(scene.attempts.count == 15 && scene.reported.isEmpty)
+}
+
+@MainActor func exerciseIntersectionBatches() {
+  let host = SessionView(frame: CGRect(x: 0, y: 0, width: 100, height: 150))
+  host.scene.scroll = false
+  host.scene.site.resize = 0
+  host.scene.extra = (3...211).map { ExactSceneSite(node: $0, resize: 0) }
+  host.apply(true)
+  host.expect(Array(repeating: "1,1.0", count: 210))
+  precondition(host.samples == 210, "sampled \(host.samples) boxes for 210 listeners")
+
+  // A crossing between batches must reach the listeners already visited.
+  host.setFrameSize(CGSize(width: 100, height: 70))
+  afterMainHops(1) { host.setFrameSize(CGSize(width: 100, height: 150)) }
+  let batch = MacGeometryObservers.batchLimit
+  host.expect(Array(repeating: "0,0.0", count: batch) + Array(repeating: "1,1.0", count: batch))
 }
 
 @MainActor func exerciseLargeBurstAndQueueFull() {
@@ -516,6 +545,7 @@ final class SessionView: SessionViewBase {
 MainActor.assumeIsolated {
   exerciseBackpressure()
   exerciseBurstAndDeduplication()
+  exerciseIntersectionBatches()
   exerciseLargeBurstAndQueueFull()
   exerciseCapturedResize()
   exerciseRefusal()
