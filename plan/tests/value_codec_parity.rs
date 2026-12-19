@@ -57,6 +57,20 @@ fn quote_json_swar_matches_reference_across_alignments_and_utf8() {
 }
 
 #[test]
+fn encoding_does_not_reserve_the_first_string_for_every_item() {
+    let mut items = vec![Value::str(""); 4096];
+    items[0] = Value::str(&"x".repeat(16 * 1024));
+    let value = Value::list(items);
+    let bytes = value.to_bytes();
+    assert_eq!(Value::from_bytes(&bytes).unwrap(), value);
+    assert!(
+        bytes.capacity() <= 2 * bytes.len(),
+        "reserved {} bytes",
+        bytes.capacity()
+    );
+}
+
+#[test]
 fn value_encode_decode_roundtrip_and_limits_parity() {
     let sample = Value::list(
         (0..120)

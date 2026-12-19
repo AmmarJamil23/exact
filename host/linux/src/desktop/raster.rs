@@ -253,12 +253,10 @@ impl Cache {
     }
 
     fn decoded(&self, image: Option<Arc<Decoded>>) -> State {
-        let mut held = 0;
-        for state in self.current.values() {
-            if let State::Ready(Asset::Pixels(p)) = state {
-                held += p.bytes;
-            }
-        }
+        let held = self.current.values().fold(0, |sum, state| match state {
+            State::Ready(Asset::Pixels(p)) => sum + p.bytes,
+            _ => sum,
+        });
         match image {
             Some(p) if held + p.bytes <= 64 * 1024 * 1024 => State::Ready(Asset::Pixels(p)),
             _ => State::Failed,
@@ -288,7 +286,7 @@ impl Cache {
             let state = self.decoded(Some(image));
             if let (true, State::Ready(Asset::Pixels(p))) = (self.opening.fixed_tree, &state) {
                 let bytes = self.opening.inputs.files.remove(url);
-                if matches!(*p.ready.lock().unwrap(), Some((None, _))) {
+                if matches!(*p.ready.lock().unwrap(), Some((_, _, true))) {
                     *p.pixels.lock().unwrap() = bytes;
                 }
             }
@@ -317,9 +315,7 @@ impl Cache {
                 let _ = tx.send(Action::Image(name, serial, image));
             };
             #[cfg(feature = "commands")]
-            let picked = self.imports.previews.get(url);
-            #[cfg(feature = "commands")]
-            let started = if let Some(preview) = picked.cloned() {
+            let started = if let Some(preview) = self.imports.previews.get(url).cloned() {
                 thread::Builder::new()
                     .spawn(move || receive(preview.decode()))
                     .is_ok()
@@ -375,18 +371,14 @@ impl Cache {
                 let key = (row.node, item.node.generation);
                 // Keep the last good picture while its replacement is pending
                 // or failed. Never report its dimensions for a different URL.
-                let painted = if matches!(state, Some(State::Ready(_))) {
-                    Some(source)
-                } else {
-                    self.displayed.get(&key).map(String::as_str)
+                let mut ready = |url: &str| {
+                    let State::Ready(image) = self.current.get(url)? else {
+                        return None;
+                    };
+                    displayed.insert(key, url.to_owned());
+                    Some(image.clone())
                 };
-                let asset = painted.and_then(|url| match self.current.get(url) {
-                    Some(State::Ready(image)) => {
-                        displayed.insert(key, url.to_owned());
-                        Some(image.clone())
-                    }
-                    _ => None,
-                });
+                let asset = ready(source).or_else(|| ready(self.displayed.get(&key)?));
                 photos.insert(
                     row.node,
                     Photo {
@@ -441,7 +433,7 @@ fn prepare(mut data: Vec<u8>) -> Vec<u8> {
     data
 }
 
-type Prepared = (Option<ImageSurfaceDataOwned>, ImageSurfaceDataOwned);
+type Prepared = (Option<ImageSurfaceDataOwned>, ImageSurfaceDataOwned, bool);
 
 #[derive(Default)]
 struct Decoded {
@@ -536,23 +528,32 @@ impl Decoded {
     // the encoded file in the catalogue for normal decoding.
     fn prepare(self: Arc<Self>, source: Pattern, w: i32, h: i32, png: bool) -> Option<Arc<Self>> {
         let small = self.reduce(&source, w, h).ok()?.take_data().ok()?;
-        let full = if png {
+        let full = if self.encoded.is_some() {
             None
         } else {
             let original = source.original.into_inner()?.ok()?.surface().ok()?;
             Some(ImageSurface::try_from(original).ok()?.take_data().ok()?)
         };
-        *self.ready.lock().unwrap() = Some((full, small));
+        *self.ready.lock().unwrap() = Some((full, small, png));
         Some(self)
     }
 
-    fn pattern(&self) -> Rc<Pattern> {
-        let source = Pattern::default();
-        if let Some((full, small)) = self.ready.lock().unwrap().take() {
+    fn pattern(&self, (w, h): (i32, i32)) -> Rc<Pattern> {
+        let mut source = Pattern::default();
+        if let Some((full, small, png)) = self.ready.lock().unwrap().take() {
+            let small = small.into_inner();
             if let Some(full) = full {
                 let _ = source.original.set(padded(&full.into_inner()));
+                if png {
+                    // The first allocation may differ from the prepared size.
+                    let size = (small.width(), small.height());
+                    if (w, h) != size && self.fits(w, h, size.0 * size.1) {
+                        let _ = source.small.set(self.reduce(&source, w, h));
+                    }
+                    source.original.take();
+                }
             }
-            source.preview.set(Some(small.into_inner()));
+            source.preview.set(Some(small));
         }
         Rc::new(source)
     }
@@ -587,6 +588,14 @@ impl Decoded {
         Ok(surface)
     }
 
+    fn fits(&self, w: i32, h: i32, occupied: i32) -> bool {
+        w > 0
+            && h > 0
+            && w as u32 <= self.width / 4
+            && h as u32 <= self.height / 4
+            && (occupied + w * h) as u32 <= self.width * self.height / 16
+    }
+
     fn thumbnail(
         &self,
         source: &Pattern,
@@ -594,10 +603,7 @@ impl Decoded {
         (w, h): (i32, i32),
         bounds: [f64; 4],
     ) -> bool {
-        if w <= 0
-            || h <= 0
-            || w as u32 > self.width / 4
-            || h as u32 > self.height / 4
+        if !self.fits(w, h, 0)
             || bounds != [0., 0., f64::from(w), f64::from(h)]
             || cr.matrix() != cairo::Matrix::identity()
             || cr.target().device_scale() != (1., 1.)
@@ -605,9 +611,7 @@ impl Decoded {
             return false;
         }
         let fits = |s: &ImageSurface| (s.width(), s.height()) == (w, h);
-        let room = |s: &ImageSurface| {
-            (s.width() * s.height() + w * h) as u32 <= self.width * self.height / 16
-        };
+        let room = |s: &ImageSurface| self.fits(w, h, s.width() * s.height());
         let mut second = source.preview.take();
         let first = source.small.get_or_init(|| {
             if let Some(image) = second.take_if(|s| fits(s)) {
@@ -665,10 +669,10 @@ impl Sources {
         attrs
     }
 
-    fn for_image(&mut self, image: &Arc<Decoded>) -> Rc<Pattern> {
+    fn for_image(&mut self, image: &Arc<Decoded>, size: (i32, i32)) -> Rc<Pattern> {
         self.images
             .entry(Arc::as_ptr(image))
-            .or_insert_with(|| (Arc::downgrade(image), image.pattern()))
+            .or_insert_with(|| (Arc::downgrade(image), image.pattern(size)))
             .1
             .clone()
     }
@@ -720,7 +724,7 @@ impl Photo {
         let area = super::drawing_area(widget);
         let asset = self.asset.clone();
         let source = match &asset {
-            Some(Asset::Pixels(p)) => Some(sources.for_image(p)),
+            Some(Asset::Pixels(p)) => Some(sources.for_image(p, (control.rect.w, control.rect.h))),
             #[cfg(feature = "canvas-trial")]
             Some(Asset::Canvas(_)) => Some(Rc::default()),
             _ => None,

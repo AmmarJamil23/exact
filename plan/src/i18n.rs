@@ -60,59 +60,51 @@ impl PluralCategory {
 /// (zero runtime JS, `LLP 1209.006` D2).
 pub fn plural_category(locale: &str, count: i64) -> PluralCategory {
     let lang = locale.split(['-', '_']).next().unwrap_or("");
+    let mut code = <[u8; 2]>::try_from(lang.as_bytes()).unwrap_or_default();
+    code.make_ascii_lowercase();
     let n = count.unsigned_abs();
-    let bytes = lang.as_bytes();
-    if bytes.len() == 2 {
-        match [bytes[0].to_ascii_lowercase(), bytes[1].to_ascii_lowercase()] {
-            // Arabic: full 6-category CLDR cardinal rule.
-            [b'a', b'r'] => {
-                return match n {
-                    0 => PluralCategory::Zero,
-                    1 => PluralCategory::One,
-                    2 => PluralCategory::Two,
-                    _ => match n % 100 {
-                        3..=10 => PluralCategory::Few,
-                        11..=99 => PluralCategory::Many,
-                        _ => PluralCategory::Other,
-                    },
-                };
+    match &code {
+        // Arabic: full 6-category CLDR cardinal rule.
+        b"ar" => match n {
+            0 => PluralCategory::Zero,
+            1 => PluralCategory::One,
+            2 => PluralCategory::Two,
+            _ => match n % 100 {
+                3..=10 => PluralCategory::Few,
+                11..=99 => PluralCategory::Many,
+                _ => PluralCategory::Other,
+            },
+        },
+        // Japanese, Chinese, Korean, Vietnamese, Thai, Indonesian, Malay: single category.
+        b"ja" | b"zh" | b"ko" | b"vi" | b"th" | b"id" | b"ms" => PluralCategory::Other,
+        // French: 0 and 1 are `one`.
+        b"fr" => {
+            if n <= 1 {
+                PluralCategory::One
+            } else {
+                PluralCategory::Other
             }
-            // Japanese, Chinese, Korean, Vietnamese, Thai, Indonesian, Malay: single category.
-            [b'j', b'a']
-            | [b'z', b'h']
-            | [b'k', b'o']
-            | [b'v', b'i']
-            | [b't', b'h']
-            | [b'i', b'd']
-            | [b'm', b's'] => return PluralCategory::Other,
-            // French: 0 and 1 are `one`.
-            [b'f', b'r'] => {
-                return if n <= 1 {
-                    PluralCategory::One
-                } else {
-                    PluralCategory::Other
-                };
-            }
-            // Russian / Ukrainian: 1->one, 2..4->few, 0/5..9/11..14->many.
-            [b'r', b'u'] | [b'u', b'k'] => {
-                let mod10 = n % 10;
-                let mod100 = n % 100;
-                return if mod10 == 1 && mod100 != 11 {
-                    PluralCategory::One
-                } else if (2..=4).contains(&mod10) && !(12..=14).contains(&mod100) {
-                    PluralCategory::Few
-                } else {
-                    PluralCategory::Many
-                };
-            }
-            _ => {}
         }
-    }
-    // English, German, Spanish, Italian, Dutch, Swedish, and default.
-    if n == 1 {
-        PluralCategory::One
-    } else {
-        PluralCategory::Other
+        // Russian / Ukrainian: 1->one, 2..4->few, 0/5..9/11..14->many.
+        b"ru" | b"uk" => {
+            let mod10 = n % 10;
+            let mod100 = n % 100;
+            if mod10 == 1 && mod100 != 11 {
+                PluralCategory::One
+            } else if (2..=4).contains(&mod10) && !(12..=14).contains(&mod100) {
+                PluralCategory::Few
+            } else {
+                PluralCategory::Many
+            }
+        }
+        // English, German, Spanish, Italian, Dutch, Swedish, and default.
+        _ => {
+            if n == 1 {
+                PluralCategory::One
+            } else {
+                PluralCategory::Other
+            }
+        }
     }
 }
 
@@ -160,7 +152,7 @@ pub enum CompiledMessage {
 /// - Simple messages accepted by [`validate_message`].
 /// - Plural/select messages starting with optional `.input {$name :number}`
 ///   followed by `.match $name` and one or more `<key> {{<pattern>}}` arms,
-///   ending with a required `* {{<fallback>}}` arm.
+///   including a required `* {{<fallback>}}` arm.
 pub fn compile_message(text: &str) -> Result<CompiledMessage, String> {
     let trimmed = text.trim();
     if !trimmed.starts_with('.') {
@@ -309,53 +301,28 @@ impl CompiledMessage {
                 variants,
             } => {
                 let raw = value(selector).unwrap_or("");
-                let chosen = if *numeric_plural {
-                    let trimmed = raw.trim();
-                    let mut exact = None;
-                    let mut plural_match = None;
-                    let mut wildcard = None;
-                    let mut computed_cat: Option<Option<PluralCategory>> = None;
-                    for v in variants {
-                        match &v.key {
-                            MatchKey::Exact(k) if k == trimmed => {
-                                exact = Some(v);
-                                break;
-                            }
-                            MatchKey::Plural(cat) if plural_match.is_none() => {
-                                let target = *computed_cat.get_or_insert_with(|| {
-                                    trimmed
-                                        .parse::<i64>()
-                                        .ok()
-                                        .map(|n| plural_category(locale, n))
-                                });
-                                if target == Some(*cat) {
-                                    plural_match = Some(v);
-                                }
-                            }
-                            MatchKey::Wildcard if wildcard.is_none() => {
-                                wildcard = Some(v);
-                            }
-                            _ => {}
+                let key = if *numeric_plural { raw.trim() } else { raw };
+                let mut category = None;
+                let mut plural = None;
+                let mut wildcard = None;
+                for variant in variants {
+                    match &variant.key {
+                        MatchKey::Exact(k) if k == key => {
+                            return fill(&variant.pattern, value, limit)
                         }
-                    }
-                    exact.or(plural_match).or(wildcard)?
-                } else {
-                    let mut exact = None;
-                    let mut wildcard = None;
-                    for v in variants {
-                        match &v.key {
-                            MatchKey::Exact(k) if k == raw => {
-                                exact = Some(v);
-                                break;
+                        MatchKey::Plural(cat) if *numeric_plural && plural.is_none() => {
+                            let target = category.get_or_insert_with(|| {
+                                key.parse::<i64>().ok().map(|n| plural_category(locale, n))
+                            });
+                            if *target == Some(*cat) {
+                                plural = Some(variant);
                             }
-                            MatchKey::Wildcard if wildcard.is_none() => {
-                                wildcard = Some(v);
-                            }
-                            _ => {}
                         }
+                        MatchKey::Wildcard if wildcard.is_none() => wildcard = Some(variant),
+                        _ => {}
                     }
-                    exact.or(wildcard)?
-                };
+                }
+                let chosen = plural.or(wildcard)?;
                 fill(&chosen.pattern, value, limit)
             }
         }
@@ -703,6 +670,7 @@ admin {{Administrator {name}}}
 
     #[test]
     fn pseudo_localize_expands_text_and_preserves_placeholders() {
+        assert_eq!(pseudo_localize(""), "[]");
         let out = pseudo_localize("Save {count} items");
         assert!(out.starts_with('[') && out.ends_with(']'));
         assert!(out.contains("{count}"));
@@ -731,7 +699,6 @@ admin {{Administrator {name}}}
         for (loc, n, expected) in cases {
             assert_eq!(plural_category(loc, n), expected, "locale={loc} n={n}");
         }
-        // Exact arm beats plural arm even when the exact arm appears AFTER the plural arm.
         let msg = compile_message(
             ".input {$n :number}\n.match $n\none {{plural-one}}\n* {{fallback}}\n1 {{exact-one}}",
         )
@@ -749,7 +716,14 @@ admin {{Administrator {name}}}
                 .as_deref(),
             Some("fallback")
         );
-        // Empty string pseudo-localizes cleanly without panicking or over-expanding.
-        assert_eq!(pseudo_localize(""), "[]");
+        let select = compile_message(".match $n\n* {{fallback}}\n1 {{exact}}").unwrap();
+        assert_eq!(
+            select.evaluate("en", |_| Some("1"), 64).as_deref(),
+            Some("exact")
+        );
+        assert_eq!(
+            select.evaluate("en", |_| Some(" 1 "), 64).as_deref(),
+            Some("fallback")
+        );
     }
 }

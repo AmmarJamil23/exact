@@ -18,12 +18,12 @@ fn independent_flow(doc: &Document<'_>, styles: &[Resolved], body: usize) -> boo
             .all(|s| !s.positioned && s.float == FloatSide::None)
 }
 
-fn group(doc: &Document<'_>, styles: &[Resolved], i: usize) -> bool {
-    styles[i].display == Display::Block
+fn group_body(doc: &Document<'_>, styles: &[Resolved], i: usize) -> Option<usize> {
+    let parent = doc.elements[i].parent?;
+    (styles[i].display == Display::Block
         && styles[i].writing == Writing::default()
-        && doc.elements[i]
-            .parent
-            .is_some_and(|p| doc.elements[p].name == "body")
+        && doc.elements[parent].name == "body")
+        .then_some(parent)
 }
 
 fn fixed_inline(style: &BoxStyle) -> bool {
@@ -62,7 +62,8 @@ pub(super) fn group_sizes_only(
         fixed_inline(&computed[i].style)
             && doc.elements[i]
                 .parent
-                .is_some_and(|p| group(doc, styles, p))
+                .and_then(|p| group_body(doc, styles, p))
+                == Some(body)
     };
     independent_flow(doc, styles, body)
         && crate::compare::only_local_geometry(
@@ -115,7 +116,7 @@ impl Build<'_, '_, '_> {
         {
             return Ok(());
         }
-        if !group(self.doc, self.styles, index) {
+        if group_body(self.doc, self.styles, index).is_none() {
             return Err("font".into());
         }
         if self.group_sizes_only {
@@ -256,9 +257,16 @@ impl Build<'_, '_, '_> {
             return false;
         }
         if self.doc.elements[index].name != "body" {
+            let Some(body) = group_body(self.doc, self.styles, index) else {
+                return false;
+            };
+            if self.computed[index].text.white_space != WhiteSpace::Normal {
+                return false;
+            }
+            if self.separate_replaced_lines(index, children) {
+                return independent_flow(self.doc, self.styles, body);
+            }
             return self.group_sizes_only
-                && group(self.doc, self.styles, index)
-                && self.computed[index].text.white_space == WhiteSpace::Normal
                 && children.iter().all(|child| match child {
                     Child::Text(t) => css_whitespace(t),
                     Child::Element(id) => {
@@ -323,7 +331,9 @@ impl Build<'_, '_, '_> {
                     Display::InlineGrid | Display::InlineFlex | Display::InlineBlock => true,
                     Display::Inline => self.leaves[*id].is_some(),
                     Display::Block => {
-                        plain_block(&self.styles[*id]) && self.doc.elements[*id].children.is_empty()
+                        self.styles[*id].writing == Writing::default()
+                            && self.computed[*id].style.position == Position::Static
+                            && self.doc.elements[*id].children.is_empty()
                     }
                     _ => false,
                 },

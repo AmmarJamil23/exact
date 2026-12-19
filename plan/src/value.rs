@@ -385,7 +385,7 @@ impl Value {
             Value::Bool(_) => 2,
             Value::Number(_) => 9,
             Value::HeapStr(_) | Value::InlineStr(_) => 5 + self.text_len(),
-            Value::Option(Some(v)) => 1 + v.shallow_encoded_hint(),
+            Value::Option(Some(_)) => 10,
             Value::List(items) | Value::Record(items) => {
                 let per = match items.first() {
                     Some(Value::Number(_)) => 9,
@@ -395,9 +395,8 @@ impl Value {
                     Some(Value::Record(f) | Value::List(f)) => f.len().saturating_mul(16).max(16),
                     _ => 12,
                 };
-                5usize
-                    .saturating_add(items.len().saturating_mul(per))
-                    .min(1 << 20)
+                // A long first item need not be representative of the rest.
+                5 + items.len().saturating_mul(per).min(64 * 1024)
             }
         }
     }
@@ -456,6 +455,8 @@ impl Value {
         Ok(v)
     }
 
+    // Keep scalar decoding in the container loop as well as at the root.
+    #[inline(always)]
     fn decode_depth<E: From<PlanError>>(
         r: &mut Reader<'_>,
         depth: u32,
@@ -465,18 +466,7 @@ impl Value {
         if depth > 64 {
             return Err(PlanError::ValueTooDeep.into());
         }
-        let tag = r.u8()?;
-        Self::decode_tagged(tag, r, depth, pool, charge)
-    }
-
-    fn decode_tagged<E: From<PlanError>>(
-        tag: u8,
-        r: &mut Reader<'_>,
-        depth: u32,
-        pool: &mut Pool,
-        charge: &mut impl FnMut(u64, usize) -> Result<(), E>,
-    ) -> Result<Value, E> {
-        let value = match tag {
+        let value = match r.u8()? {
             0 => {
                 let n = r.f64()?;
                 if !n.is_finite() {
@@ -496,66 +486,44 @@ impl Value {
             }
             3 => Value::Unit,
             4 => Value::Option(None),
-            5 => {
-                let inner = Rc::new(Self::decode_depth(r, depth + 1, pool, charge)?);
-                pool.unique = true;
-                return Ok(Value::Option(Some(inner)));
-            }
-            tag @ (6 | 7) => {
-                let n = r.count()?;
-                charge(n as u64, 0)?;
-                if n > 0 && depth >= 64 {
-                    return Err(PlanError::ValueTooDeep.into());
-                }
-                // The items gather on the pool's stack, then move into
-                // their object: no vector of their own (an allocation and
-                // a free per object, most of a decode's cost).
-                let start = pool.stack.len();
-                pool.stack.reserve(n.min(crate::bytes::RESERVE));
-                let mut unique = false;
-                for _ in 0..n {
-                    let item_tag = r.u8()?;
-                    let item = match item_tag {
-                        0 => {
-                            let num = r.f64()?;
-                            if !num.is_finite() {
-                                return Err(PlanError::NonFiniteValue.into());
-                            }
-                            Value::Number(num)
-                        }
-                        1 => Value::Bool(r.u8()? != 0),
-                        2 => {
-                            let s = r.str()?;
-                            charge(0, s.len())?;
-                            unique |= s.len() > Strings::SHORT;
-                            match InlineStr::new(s) {
-                                Some(inline) => Value::InlineStr(inline),
-                                None => Value::HeapStr(HeapStr(pool.strings.get(s))),
-                            }
-                        }
-                        3 => Value::Unit,
-                        4 => Value::Option(None),
-                        other => {
-                            let item = Self::decode_tagged(other, r, depth + 1, pool, charge)?;
-                            unique |= pool.unique;
-                            item
-                        }
-                    };
-                    pool.stack.push(item);
-                }
-                let record = tag == 7;
-                let items = pool.objects.get(record, &mut pool.stack, start, unique);
-                pool.unique = unique || items.len() > Objects::LONGEST;
-                return Ok(if record {
-                    Value::Record(items)
-                } else {
-                    Value::List(items)
-                });
-            }
+            tag @ (5..=7) => return Self::decode_container(tag, r, depth, pool, charge),
             tag => return Err(PlanError::UnknownValueTag(tag).into()),
         };
         pool.unique = false;
         Ok(value)
+    }
+
+    fn decode_container<E: From<PlanError>>(
+        tag: u8,
+        r: &mut Reader<'_>,
+        depth: u32,
+        pool: &mut Pool,
+        charge: &mut impl FnMut(u64, usize) -> Result<(), E>,
+    ) -> Result<Value, E> {
+        if tag == 5 {
+            let inner = Rc::new(Self::decode_depth(r, depth + 1, pool, charge)?);
+            pool.unique = true;
+            return Ok(Value::Option(Some(inner)));
+        }
+        let n = r.count()?;
+        charge(n as u64, 0)?;
+        // Gather children on the pool's stack to avoid a temporary vector per object.
+        let start = pool.stack.len();
+        pool.stack.reserve(n.min(crate::bytes::RESERVE));
+        let mut unique = false;
+        for _ in 0..n {
+            let item = Self::decode_depth(r, depth + 1, pool, charge)?;
+            unique |= pool.unique;
+            pool.stack.push(item);
+        }
+        let record = tag == 7;
+        let items = pool.objects.get(record, &mut pool.stack, start, unique);
+        pool.unique = unique || items.len() > Objects::LONGEST;
+        Ok(if record {
+            Value::Record(items)
+        } else {
+            Value::List(items)
+        })
     }
 }
 
@@ -962,17 +930,17 @@ pub fn push_json_number(n: f64, out: &mut String) {
     }
 }
 
-/// Advance past bytes that need no JSON string escaping (`>= 0x20`, not `"` or `\`),
-/// scanning 8 bytes per iteration across all byte values including UTF-8.
+/// Scan from `at` to the first quote, backslash or control byte, or the end of the input.
+/// The JSON reader and writer can skip whole UTF-8 sequences without decoding them.
 #[inline]
-fn scan_plain_json_bytes(bytes: &[u8], mut at: usize) -> usize {
+pub fn scan_plain_json_bytes(bytes: &[u8], mut at: usize) -> usize {
     const LO: u64 = 0x0101_0101_0101_0101;
     const HI: u64 = 0x8080_8080_8080_8080;
     const QUOTE: u64 = LO * (b'"' as u64);
     const SLASH: u64 = LO * (b'\\' as u64);
     const CTRL: u64 = LO * 0x20;
     let len = bytes.len();
-    while at + 8 <= len {
+    while len.saturating_sub(at) >= 8 {
         let w = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
         let ctrl = w.wrapping_sub(CTRL) & !w & HI;
         let q = w ^ QUOTE;

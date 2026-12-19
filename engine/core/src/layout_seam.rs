@@ -332,7 +332,7 @@ pub struct Extended {
     /// Native decoration propagated through ancestors, kept beside the authored wire row.
     #[cfg(exact_typography)]
     pub decoration: u8,
-    /// Packed scroll-snap state (low nibble type, high nibble align), kept beside the wire row.
+    /// Snap type in bits 0–2, stop in bit 3 and alignment in bits 4–7.
     pub snap: u8,
     /// Keep scroll presence and indicator policy in their wire bits. This leaves
     /// room for a frozen root size without growing the stored extension.
@@ -521,6 +521,7 @@ pub(crate) struct Unstyled {
     pub kind: LayoutKind,
     pub text: Text,
     pub site: StyleSite,
+    pub inline: InlineStyle,
     pub parent: Option<SlotId>,
     pub space: Constraints,
 }
@@ -819,6 +820,7 @@ impl LayoutSeam {
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
         let Unstyled {
+            inline,
             kind,
             text,
             site,
@@ -850,7 +852,6 @@ impl LayoutSeam {
         {
             self.counters.restyle_visits += 1;
         }
-        let inline = InlineStyle::default();
         let mount_key = MountKey {
             site: site.ptr_key(),
             parent_style: parent
@@ -859,8 +860,8 @@ impl LayoutSeam {
             kind,
             is_last: parent.is_some(),
         };
-        let memo_hit = self
-            .has_mount_memo
+        // The mount key describes a box before any inline declarations.
+        let memo_hit = (self.has_mount_memo && inline.is_empty())
             .then(|| {
                 let mut at = usize::from(self.last);
                 for _ in 0..self.styles.len() {
@@ -898,7 +899,8 @@ impl LayoutSeam {
                 self.insets.as_deref(),
                 self.border_grid,
             )?;
-            let cacheable = (!style.has_custom_tokens()
+            let cacheable = (inline.is_empty()
+                && !style.has_custom_tokens()
                 && parent_style
                     .as_deref()
                     .is_none_or(|p| !p.has_custom_tokens()))

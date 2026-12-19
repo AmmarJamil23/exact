@@ -249,74 +249,52 @@ fn default_deny_excludes_inline_boxes_floats_positioned_and_atomics_from_cache()
 }
 
 #[test]
-fn post_burst_shrink_evicts_stale_caches_and_preserves_bit_exact_layout() {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(None, block());
-    let mut idle = Vec::new();
-    for i in 0..8 {
-        let row = tree.insert(Some(root), block());
-        tree.set_text(row, format!("Idle pinned row #{i}: steady state text."));
-        idle.push(row);
-    }
-    let mut job = session(tree);
-    let _ = run_counting_shapes(&mut job, root, 480, u32::MAX);
+fn post_burst_resize_reuses_surviving_paragraphs_and_matches_fresh_layout() {
+    let idle = || {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        for i in 0..8 {
+            let row = tree.insert(Some(root), block());
+            tree.set_text(row, format!("Row {i} stays in the tree during the burst."));
+        }
+        (session(tree), root)
+    };
+    let (mut job, root) = idle();
+    let (mut fresh, fresh_root) = idle();
+    run_counting_shapes(&mut job, root, 480, 1);
 
-    // Burst: add 160 rows, lay out at two widths, then remove the burst rows.
     job.begin_txn();
     let mut burst = Vec::new();
     for i in 0..160 {
         let row = job.txn_insert(Some(root), block());
-        job.txn_set_text(
-            row,
-            format!("Burst row #{i}: transient transcript payload for post-burst eviction test."),
-        );
+        job.txn_set_text(row, format!("Transient row {i}"));
         burst.push(row);
     }
-    while !job.commit_txn(&mut Budget::new(u32::MAX)) {}
-    let _ = run_counting_shapes(&mut job, root, 480, u32::MAX);
-    let (_, batches_warm, _) = run_counting_shapes(&mut job, root, 320, u32::MAX);
-    assert_eq!(
-        batches_warm, 0,
-        "steady-state resize during burst must hit PreparedCoreCache"
-    );
+    while !job.commit_txn(&mut Budget::new(1)) {}
+    run_counting_shapes(&mut job, root, 480, 1);
+    assert_eq!(run_counting_shapes(&mut job, root, 320, 1).1, 0);
 
     job.begin_txn();
     for row in burst {
         job.txn_remove_begin(row);
         while !job.txn_remove_step() {}
     }
-    while !job.commit_txn(&mut Budget::new(u32::MAX)) {}
-    let (after_shrink, _, _) = run_counting_shapes(&mut job, root, 480, u32::MAX);
-    job.drain_releases(usize::MAX);
-
-    // After eviction, resizing the surviving idle rows re-populates cleanly
-    // and matches a fresh tree bit-for-bit.
-    let (after_resize, batches_after_evict, _) = run_counting_shapes(&mut job, root, 260, u32::MAX);
-    assert!(
-        batches_after_evict > 0,
-        "post-burst shrink (>50% drop from >=128 nodes) must evict stale inline/shaping caches"
-    );
-    let (_, batches_reheated, _) = run_counting_shapes(&mut job, root, 340, u32::MAX);
-    assert_eq!(
-        batches_reheated, 0,
-        "subsequent resize after post-burst trim must re-hit freshly cached PreparedCore"
-    );
-
-    let mut fresh_tree = SimpleTree::default();
-    let fresh_root = fresh_tree.insert(None, block());
-    for i in 0..8 {
-        let row = fresh_tree.insert(Some(fresh_root), block());
-        fresh_tree.set_text(row, format!("Idle pinned row #{i}: steady state text."));
+    while !job.commit_txn(&mut Budget::new(1)) {}
+    for width in [480, 260, 340] {
+        let (actual, batches, _) = run_counting_shapes(&mut job, root, width, 1);
+        assert_eq!(batches, 0, "surviving rows reshaped at width {width}");
+        let (expected, _, _) = run_counting_shapes(&mut fresh, fresh_root, width, 1);
+        let rows = |job: &LayoutJob, id| {
+            let f = job.arena().get(id);
+            assert_eq!(f.children.len(), 8);
+            let children = f
+                .children
+                .iter()
+                .map(|c| (c.offset, snapshot(job, c.fragment)))
+                .collect::<Vec<_>>();
+            (f.size, children)
+        };
+        assert_eq!(rows(&job, actual.root), rows(&fresh, expected.root));
+        job.drain_releases(usize::MAX);
     }
-    let mut fresh_job = session(fresh_tree);
-    let (fresh_480, _, _) = run_counting_shapes(&mut fresh_job, fresh_root, 480, u32::MAX);
-    let (fresh_260, _, _) = run_counting_shapes(&mut fresh_job, fresh_root, 260, u32::MAX);
-    assert_eq!(
-        snapshot(&job, after_shrink.root),
-        snapshot(&fresh_job, fresh_480.root)
-    );
-    assert_eq!(
-        snapshot(&job, after_resize.root),
-        snapshot(&fresh_job, fresh_260.root)
-    );
 }

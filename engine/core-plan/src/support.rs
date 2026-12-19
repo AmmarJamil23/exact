@@ -146,6 +146,7 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         "style.transform" if !canvas => None,
         "style.background_image" | "style.field_sizing" if !apple_canvas => None,
         "style.layout_transition" | "style.rotate" | "style.rotate_axis" if !apple_canvas => None,
+        "style.scroll_snap_stop" if !uikit => None,
         "style.press_haptic" if host != crate::AdmissionHost::UIKit => Some(Metadata),
         #[cfg(any(not(exact_core_product), exact_button_metrics))]
         "style.control_size" if !uikit => None,

@@ -2,21 +2,21 @@
 
 use crate::catalogue::{
     DateTimeOptions, ListKind, ListWidth, NumberNotation, NumberOptions, NumberStyle, PluralKind,
-    RelativeNumeric, RelativeUnit, RelativeWidth,
+    RelativeNumeric, RelativeUnit, RelativeWidth, MAX_FORMATTER_CACHE_ENTRIES,
 };
 
 pub(crate) struct BoundedCache<K, V> {
     hashes: Vec<u64>,
     pub(crate) entries: Vec<(K, V)>,
-    cap: usize,
+    oldest: usize,
 }
 
 impl<K, V> BoundedCache<K, V> {
-    pub(crate) fn new(cap: usize) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             hashes: Vec::new(),
             entries: Vec::new(),
-            cap: cap.max(1),
+            oldest: 0,
         }
     }
 
@@ -47,9 +47,13 @@ impl<K, V> BoundedCache<K, V> {
             self.entries[idx].1 = val;
             return idx;
         }
-        if self.entries.len() >= self.cap {
-            self.hashes.remove(0);
-            self.entries.remove(0);
+        if self.entries.len() == MAX_FORMATTER_CACHE_ENTRIES {
+            // Replace the oldest formatter in place so eviction moves no other formatter.
+            let idx = self.oldest;
+            self.oldest = (idx + 1) % MAX_FORMATTER_CACHE_ENTRIES;
+            self.hashes[idx] = hash;
+            self.entries[idx] = (key, val);
+            return idx;
         }
         let idx = self.entries.len();
         self.hashes.push(hash);

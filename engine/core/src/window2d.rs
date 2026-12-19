@@ -5,7 +5,7 @@
 //! (E1) and proportional-to-change arrival/departure deltas (E3).
 
 use crate::CoreFault;
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 use core::ops::Range;
 
 /// Logical `(row, col)` cell coordinate in a 2D virtualized grid or table.
@@ -58,40 +58,98 @@ pub struct Window2D {
     cells: Vec<CellId>,
 }
 
-#[inline]
-fn dyn_range(vis: &Range<u32>, sticky: u32) -> Range<u32> {
-    if vis.end > sticky {
-        vis.start.max(sticky)..vis.end
-    } else {
-        0..0
+#[derive(Default)]
+struct Axis {
+    sticky: u32,
+    moving: Range<u32>,
+}
+
+impl Axis {
+    fn new(sticky: u32, visible: &Range<u32>) -> Self {
+        Self {
+            sticky,
+            moving: visible.start.max(sticky)..visible.end,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.sticky as usize + self.moving.len()
+    }
+
+    fn capacity(&self) -> Result<usize, CoreFault> {
+        match self.moving.len() {
+            0 => Ok(0),
+            n => n
+                .checked_next_power_of_two()
+                .ok_or(CoreFault::ResourceExhausted),
+        }
+    }
+
+    fn intersection(&self, other: &Self) -> Self {
+        Self {
+            sticky: self.sticky.min(other.sticky),
+            moving: self.moving.start.max(other.moving.start)
+                ..self.moving.end.min(other.moving.end),
+        }
+    }
+
+    fn all(&self) -> [Range<u32>; 2] {
+        [0..self.sticky, self.moving.clone()]
+    }
+
+    fn outside(&self, kept: &Self) -> [Range<u32>; 3] {
+        let sticky = kept.sticky..self.sticky;
+        if kept.moving.is_empty() {
+            [sticky, self.moving.clone(), 0..0]
+        } else {
+            [
+                sticky,
+                self.moving.start..kept.moving.start,
+                kept.moving.end..self.moving.end,
+            ]
+        }
     }
 }
 
-#[inline]
-fn range_diff(a: &Range<u32>, b: &Range<u32>) -> [Range<u32>; 2] {
-    if a.is_empty() {
-        return [0..0, 0..0];
-    }
-    if b.is_empty() || b.end <= a.start || b.start >= a.end {
-        return [a.clone(), 0..0];
-    }
-    let left = if a.start < b.start {
-        a.start..b.start
-    } else {
-        0..0
-    };
-    let right = if b.end < a.end { b.end..a.end } else { 0..0 };
-    [left, right]
+#[derive(Default)]
+struct Area {
+    rows: Axis,
+    cols: Axis,
 }
 
-#[inline]
-fn range_intersect(a: &Range<u32>, b: &Range<u32>) -> Range<u32> {
-    let start = a.start.max(b.start);
-    let end = a.end.min(b.end);
-    if start < end {
-        start..end
-    } else {
-        0..0
+impl Area {
+    fn count(&self) -> Result<usize, CoreFault> {
+        self.rows
+            .len()
+            .checked_mul(self.cols.len())
+            .ok_or(CoreFault::AllocationRefused)
+    }
+
+    // Walk either perimeter in row order. When only rows changed, skip
+    // retained rows entirely. Otherwise each row has a changed column.
+    fn outside(&self, kept: &Self, mut visit: impl FnMut(CellCoord)) {
+        let all_cols = self.cols.all();
+        let changed_cols = self.cols.outside(&kept.cols);
+        let mut visit_row = |row, cols: &[Range<u32>]| {
+            for range in cols {
+                for col in range.clone() {
+                    visit(CellCoord { row, col });
+                }
+            }
+        };
+        if self.cols.len() == kept.cols.len() {
+            for row in self.rows.outside(&kept.rows).into_iter().flatten() {
+                visit_row(row, &all_cols);
+            }
+        } else {
+            for row in self.rows.all().into_iter().flatten() {
+                if row < kept.rows.sticky || kept.rows.moving.contains(&row) {
+                    visit_row(row, &changed_cols);
+                } else {
+                    visit_row(row, &all_cols);
+                }
+            }
+        }
     }
 }
 
@@ -144,6 +202,8 @@ impl Window2D {
         self.sticky_cols as usize + self.dyn_col_cap
     }
 
+    // Sticky slots stay fixed. A moving range fits in one turn of its
+    // power-of-two ring, so overlapping viewports agree on every kept slot.
     #[inline]
     fn slot_index(coord: u32, sticky: u32, dyn_cap: usize) -> usize {
         if coord < sticky {
@@ -153,33 +213,68 @@ impl Window2D {
         }
     }
 
-    pub fn cell_id(&self, coord: CellCoord) -> Option<CellId> {
-        if self.realized_count == 0
-            || !Self::in_active_window(
-                self.sticky_rows,
-                self.sticky_cols,
-                &self.visible_rows,
-                &self.visible_cols,
-                coord,
-            )
-        {
-            return None;
-        }
-        let r = Self::slot_index(coord.row, self.sticky_rows, self.dyn_row_cap);
-        let c = Self::slot_index(coord.col, self.sticky_cols, self.dyn_col_cap);
-        Some(self.cells[r * self.stride() + c])
+    fn index(&self, coord: CellCoord) -> usize {
+        let row = Self::slot_index(coord.row, self.sticky_rows, self.dyn_row_cap);
+        let col = Self::slot_index(coord.col, self.sticky_cols, self.dyn_col_cap);
+        row * self.stride() + col
     }
 
-    fn in_active_window(
-        sticky_rows: u32,
-        sticky_cols: u32,
-        rows: &Range<u32>,
-        cols: &Range<u32>,
-        coord: CellCoord,
-    ) -> bool {
-        let row_active = coord.row < sticky_rows || rows.contains(&coord.row);
-        let col_active = coord.col < sticky_cols || cols.contains(&coord.col);
-        row_active && col_active
+    pub fn cell_id(&self, coord: CellCoord) -> Option<CellId> {
+        let row = coord.row < self.sticky_rows || self.visible_rows.contains(&coord.row);
+        let col = coord.col < self.sticky_cols || self.visible_cols.contains(&coord.col);
+        (self.realized_count > 0 && row && col).then(|| self.cells[self.index(coord)])
+    }
+
+    fn area(&self, rows: &Range<u32>, cols: &Range<u32>) -> Area {
+        Area {
+            rows: Axis::new(self.sticky_rows, rows),
+            cols: Axis::new(self.sticky_cols, cols),
+        }
+    }
+
+    fn resize(&mut self, next: &Area, kept: &Area) -> Result<(), CoreFault> {
+        if next.rows.len() == 0 || next.cols.len() == 0 {
+            self.cells = Vec::new();
+            self.dyn_row_cap = 0;
+            self.dyn_col_cap = 0;
+            return Ok(());
+        }
+
+        // Size both axes from the same viewport. Combining their historical
+        // maxima can turn two narrow strips into a large square.
+        let rows = next.rows.capacity()?;
+        let cols = next.cols.capacity()?;
+        let height = rows
+            .checked_add(self.sticky_rows as usize)
+            .ok_or(CoreFault::ResourceExhausted)?;
+        let stride = cols
+            .checked_add(self.sticky_cols as usize)
+            .ok_or(CoreFault::ResourceExhausted)?;
+        let len = height
+            .checked_mul(stride)
+            .ok_or(CoreFault::ResourceExhausted)?;
+        let grow = self.cells.is_empty() || rows > self.dyn_row_cap || cols > self.dyn_col_cap;
+        let shrink = self.cells.len() > 256 && len <= self.cells.len() / 4;
+        if !grow && !shrink {
+            return Ok(());
+        }
+
+        let mut cells = Vec::new();
+        cells.try_reserve_exact(len)?;
+        cells.resize(len, CellId(0));
+        if kept.cols.len() > 0 {
+            for row in kept.rows.all().into_iter().flatten() {
+                let base = Self::slot_index(row, self.sticky_rows, rows) * stride;
+                for col in kept.cols.all().into_iter().flatten() {
+                    let at = base + Self::slot_index(col, self.sticky_cols, cols);
+                    cells[at] = self.cells[self.index(CellCoord { row, col })];
+                }
+            }
+        }
+        self.cells = cells;
+        self.dyn_row_cap = rows;
+        self.dyn_col_cap = cols;
+        Ok(())
     }
 
     /// Advance the viewport to `next_rows × next_cols`.
@@ -204,39 +299,18 @@ impl Window2D {
             return Ok(Window2DDelta::quiet());
         }
 
-        let old_has = self.realized_count > 0;
-        let old_sticky_r = if old_has { 0..self.sticky_rows } else { 0..0 };
-        let old_sticky_c = if old_has { 0..self.sticky_cols } else { 0..0 };
-        let old_dyn_r = if old_has {
-            dyn_range(&self.visible_rows, self.sticky_rows)
+        let old = if self.realized_count == 0 {
+            Area::default()
         } else {
-            0..0
+            self.area(&self.visible_rows, &self.visible_cols)
         };
-        let old_dyn_c = if old_has {
-            dyn_range(&self.visible_cols, self.sticky_cols)
-        } else {
-            0..0
+        let next = self.area(&next_rows, &next_cols);
+        let kept = Area {
+            rows: old.rows.intersection(&next.rows),
+            cols: old.cols.intersection(&next.cols),
         };
-
-        let new_dyn_r = dyn_range(&next_rows, self.sticky_rows);
-        let new_dyn_c = dyn_range(&next_cols, self.sticky_cols);
-        let new_total_r = self.sticky_rows as usize + new_dyn_r.len();
-        let new_total_c = self.sticky_cols as usize + new_dyn_c.len();
-        let new_has = new_total_r > 0 && new_total_c > 0;
-        let new_sticky_r = if new_has { 0..self.sticky_rows } else { 0..0 };
-        let new_sticky_c = if new_has { 0..self.sticky_cols } else { 0..0 };
-
-        let keep_sticky_r = range_intersect(&old_sticky_r, &new_sticky_r);
-        let keep_sticky_c = range_intersect(&old_sticky_c, &new_sticky_c);
-        let keep_dyn_r = range_intersect(&old_dyn_r, &new_dyn_r);
-        let keep_dyn_c = range_intersect(&old_dyn_c, &new_dyn_c);
-        let kept_count =
-            (keep_sticky_r.len() + keep_dyn_r.len()) * (keep_sticky_c.len() + keep_dyn_c.len());
-        let new_count = if new_has {
-            new_total_r * new_total_c
-        } else {
-            0
-        };
+        let kept_count = kept.count()?;
+        let new_count = next.count()?;
         let left_count = self.realized_count - kept_count;
         let entered_count = new_count - kept_count;
 
@@ -249,196 +323,23 @@ impl Window2D {
             .checked_add(1)
             .ok_or(CoreFault::ResourceExhausted)?;
 
-        let mut left = Vec::with_capacity(left_count);
+        let mut left = Vec::new();
+        let mut entered = Vec::new();
+        left.try_reserve_exact(left_count)?;
+        entered.try_reserve_exact(entered_count)?;
         if left_count > 0 {
-            let sr = self.sticky_rows;
-            let sc = self.sticky_cols;
-            let rcap = self.dyn_row_cap;
-            let ccap = self.dyn_col_cap;
-            let stride = self.stride();
-            let old_c_all = [old_sticky_c.clone(), old_dyn_c.clone()];
-            let old_c_diff_s = if old_sticky_c.len() > new_sticky_c.len() {
-                old_sticky_c.clone()
-            } else {
-                0..0
-            };
-            let [old_c_diff_0, old_c_diff_1] = range_diff(&old_dyn_c, &new_dyn_c);
-            let col_leaving =
-                !old_c_diff_s.is_empty() || !old_c_diff_0.is_empty() || !old_c_diff_1.is_empty();
-            let old_c_diff = [old_c_diff_s, old_c_diff_0, old_c_diff_1];
-            let old_r_diff_s = if old_sticky_r.len() > new_sticky_r.len() {
-                old_sticky_r.clone()
-            } else {
-                0..0
-            };
-            let [old_r_diff_0, old_r_diff_1] = range_diff(&old_dyn_r, &new_dyn_r);
-
-            if !col_leaving {
-                for r_range in [old_r_diff_s, old_r_diff_0, old_r_diff_1] {
-                    for row in r_range {
-                        let base = Self::slot_index(row, sr, rcap) * stride;
-                        for c_range in &old_c_all {
-                            for col in c_range.clone() {
-                                let id = self.cells[base + Self::slot_index(col, sc, ccap)];
-                                left.push((CellCoord { row, col }, id));
-                            }
-                        }
-                    }
-                }
-            } else {
-                for r_range in [old_sticky_r.clone(), old_dyn_r.clone()] {
-                    for row in r_range {
-                        let base = Self::slot_index(row, sr, rcap) * stride;
-                        let row_kept = new_sticky_r.contains(&row) || new_dyn_r.contains(&row);
-                        if row_kept {
-                            for c_range in &old_c_diff {
-                                for col in c_range.clone() {
-                                    let id = self.cells[base + Self::slot_index(col, sc, ccap)];
-                                    left.push((CellCoord { row, col }, id));
-                                }
-                            }
-                        } else {
-                            for c_range in &old_c_all {
-                                for col in c_range.clone() {
-                                    let id = self.cells[base + Self::slot_index(col, sc, ccap)];
-                                    left.push((CellCoord { row, col }, id));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            old.outside(&kept, |coord| {
+                left.push((coord, self.cells[self.index(coord)]))
+            });
         }
-
-        // Resize or reclaim the 2D toroidal grid when dimensions grow or shrink post-burst.
-        if !new_has {
-            self.cells = Vec::new();
-            self.dyn_row_cap = 0;
-            self.dyn_col_cap = 0;
-        } else {
-            let need_rcap = if new_dyn_r.is_empty() {
-                0
-            } else {
-                new_dyn_r.len().next_power_of_two()
-            };
-            let need_ccap = if new_dyn_c.is_empty() {
-                0
-            } else {
-                new_dyn_c.len().next_power_of_two()
-            };
-            let target_len =
-                (self.sticky_rows as usize + need_rcap) * (self.sticky_cols as usize + need_ccap);
-            let must_grow = self.cells.is_empty()
-                || new_dyn_r.len() > self.dyn_row_cap
-                || new_dyn_c.len() > self.dyn_col_cap;
-            let should_shrink = self.cells.capacity() > 256
-                && target_len.saturating_mul(4) <= self.cells.capacity();
-            if must_grow || should_shrink {
-                let next_rcap = if should_shrink {
-                    need_rcap
-                } else {
-                    self.dyn_row_cap.max(need_rcap)
-                };
-                let next_ccap = if should_shrink {
-                    need_ccap
-                } else {
-                    self.dyn_col_cap.max(need_ccap)
-                };
-                let next_stride = self.sticky_cols as usize + next_ccap;
-                let next_height = self.sticky_rows as usize + next_rcap;
-                let mut next_cells = vec![CellId(0); next_height * next_stride];
-                if kept_count > 0 {
-                    let sr = self.sticky_rows;
-                    let sc = self.sticky_cols;
-                    let old_rcap = self.dyn_row_cap;
-                    let old_ccap = self.dyn_col_cap;
-                    let old_stride = self.stride();
-                    for r_range in [keep_sticky_r, keep_dyn_r] {
-                        for row in r_range {
-                            let old_base = Self::slot_index(row, sr, old_rcap) * old_stride;
-                            let new_base = Self::slot_index(row, sr, next_rcap) * next_stride;
-                            for c_range in [keep_sticky_c.clone(), keep_dyn_c.clone()] {
-                                for col in c_range {
-                                    let old_c = Self::slot_index(col, sc, old_ccap);
-                                    let new_c = Self::slot_index(col, sc, next_ccap);
-                                    next_cells[new_base + new_c] = self.cells[old_base + old_c];
-                                }
-                            }
-                        }
-                    }
-                }
-                self.cells = next_cells;
-                self.dyn_row_cap = next_rcap;
-                self.dyn_col_cap = next_ccap;
-            }
-        }
-
-        let mut entered = Vec::with_capacity(entered_count);
+        self.resize(&next, &kept)?;
         if entered_count > 0 {
-            let sr = self.sticky_rows;
-            let sc = self.sticky_cols;
-            let rcap = self.dyn_row_cap;
-            let ccap = self.dyn_col_cap;
-            let stride = self.stride();
-            let new_c_all = [new_sticky_c.clone(), new_dyn_c.clone()];
-            let new_c_diff_s = if new_sticky_c.len() > old_sticky_c.len() {
-                new_sticky_c.clone()
-            } else {
-                0..0
-            };
-            let [new_c_diff_0, new_c_diff_1] = range_diff(&new_dyn_c, &old_dyn_c);
-            let col_entering =
-                !new_c_diff_s.is_empty() || !new_c_diff_0.is_empty() || !new_c_diff_1.is_empty();
-            let new_c_diff = [new_c_diff_s, new_c_diff_0, new_c_diff_1];
-            let new_r_diff_s = if new_sticky_r.len() > old_sticky_r.len() {
-                new_sticky_r.clone()
-            } else {
-                0..0
-            };
-            let [new_r_diff_0, new_r_diff_1] = range_diff(&new_dyn_r, &old_dyn_r);
-            let mut id_counter = self.next_id;
-
-            if !col_entering {
-                for r_range in [new_r_diff_s, new_r_diff_0, new_r_diff_1] {
-                    for row in r_range {
-                        let base = Self::slot_index(row, sr, rcap) * stride;
-                        for c_range in &new_c_all {
-                            for col in c_range.clone() {
-                                let id = CellId(id_counter);
-                                id_counter += 1;
-                                self.cells[base + Self::slot_index(col, sc, ccap)] = id;
-                                entered.push((CellCoord { row, col }, id));
-                            }
-                        }
-                    }
-                }
-            } else {
-                for r_range in [new_sticky_r, new_dyn_r] {
-                    for row in r_range {
-                        let base = Self::slot_index(row, sr, rcap) * stride;
-                        let row_existed = old_sticky_r.contains(&row) || old_dyn_r.contains(&row);
-                        if row_existed {
-                            for c_range in &new_c_diff {
-                                for col in c_range.clone() {
-                                    let id = CellId(id_counter);
-                                    id_counter += 1;
-                                    self.cells[base + Self::slot_index(col, sc, ccap)] = id;
-                                    entered.push((CellCoord { row, col }, id));
-                                }
-                            }
-                        } else {
-                            for c_range in &new_c_all {
-                                for col in c_range.clone() {
-                                    let id = CellId(id_counter);
-                                    id_counter += 1;
-                                    self.cells[base + Self::slot_index(col, sc, ccap)] = id;
-                                    entered.push((CellCoord { row, col }, id));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            next.outside(&kept, |coord| {
+                let id = CellId(self.next_id + entered.len() as u64);
+                let at = self.index(coord);
+                self.cells[at] = id;
+                entered.push((coord, id));
+            });
         }
 
         self.visible_rows = next_rows;
@@ -454,3 +355,6 @@ impl Window2D {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

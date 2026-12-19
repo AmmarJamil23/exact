@@ -68,6 +68,9 @@ fn window_with_and_pinned_match_reference_across_small_and_large_axis_tables() {
     assert_eq!(pinned(plan, "scheme=neon", 0), None);
     assert_eq!(pinned(plan, " , ", 0), None);
 
+    assert_eq!(window_with(plan, 7, &[]), Some(7));
+    assert_eq!(pinned(plan, "scheme=dark, broken", 0), None);
+
     // Exercise the >64-axis heap fallback path in window_with and pinned.
     let mut many = PlanBuilder::new(0, 0);
     for i in 0..68 {
@@ -80,7 +83,10 @@ fn window_with_and_pinned_match_reference_across_small_and_large_axis_tables() {
         Some(3)
     );
     assert_eq!(window_with(many_plan, 3, &[("a67", "x")]), Some(2));
-    // pinned rejects axis index >= 64 just like before.
+    assert_eq!(
+        window_with(many_plan, 3, &[("a67", "x"), ("a67", "y")]),
+        None
+    );
     assert_eq!(pinned(many_plan, "a64=y", 0), None);
     assert_eq!(pinned(many_plan, "a63=y", 0), Some(1 << 4));
 }

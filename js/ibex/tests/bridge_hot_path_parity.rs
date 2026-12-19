@@ -131,9 +131,18 @@ fn counters_and_custom_entropy_seed_isolate_across_warm_template_resets() {
     assert_eq!(b.entropy_draws, 1);
     assert_eq!(b.clock_reads, 1);
     assert_ne!(a.value_bytes, b.value_bytes);
-    assert_ne!(b.value_bytes, s1.value_bytes);
+    let mut control = IbexEngine::new(engine.config().clone())
+        .unwrap()
+        .with_fixed_now_ms(1_700_000_000_000)
+        .with_turn_host();
+    for actual in [a, b] {
+        let expected = control
+            .call_stateless(&module, "draw", &[Value::Bool(false)], Some(&sig))
+            .unwrap();
+        assert_eq!(actual, expected);
+    }
 
-    // Grant limit still applies on cached modules.
+    // A cache hit must keep the host's narrower grant limit.
     let mut limited = IbexEngine::new(EngineConfig {
         grant_limit: Some(StatelessGrants {
             clock: false,
@@ -142,10 +151,17 @@ fn counters_and_custom_entropy_seed_isolate_across_warm_template_resets() {
         ..EngineConfig::default()
     })
     .unwrap();
-    let err = limited
-        .call_stateless(&module, "draw", &[Value::Bool(false)], Some(&sig))
-        .unwrap_err();
-    assert!(matches!(err, RuntimeFault::RuntimeError { .. }));
+    for _ in 0..2 {
+        let err = limited
+            .call_stateless(&module, "draw", &[Value::Bool(false)], Some(&sig))
+            .unwrap_err();
+        assert!(matches!(err, RuntimeFault::RuntimeError { .. }));
+        assert!(err.to_string().contains("crypto.random"), "{err}");
+    }
+    assert_eq!(
+        (limited.template_captures(), limited.template_resets()),
+        (1, 2)
+    );
 }
 
 #[test]
@@ -260,7 +276,7 @@ fn local_call_shell_pool_preserves_isolation_across_sequential_concurrent_and_re
 
 #[cfg(feature = "intl")]
 #[test]
-fn intl_bridge_option_order_and_large_scratch_shrink_parity() {
+fn intl_reads_the_locale_before_option_getters_and_reuses_the_output_buffer() {
     let locales = ["en-US", "fr-FR"];
     let blob = exact_js_intl_pack::pack_base(&exact_js_intl_pack::PackFilter {
         locales: Some(&locales),

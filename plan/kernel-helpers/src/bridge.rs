@@ -406,115 +406,73 @@ pub fn set_plan_style(
     set_style(patch, id, value, plan.stacks.len())
 }
 
-#[inline]
-fn axis_radix(values: &str) -> u32 {
-    values.as_bytes().iter().filter(|&&b| b == b'|').count() as u32 + 1
-}
-
 /// Apply named mode pins to the plan's mixed-radix window tuple.
 pub fn window_with(plan: &exact_plan::Plan, window: u32, pins: &[(&str, &str)]) -> Option<u32> {
-    let count = plan.axes.len();
-    if count <= 64 {
-        let mut radices = [0u32; 64];
-        let mut digits = [0u32; 64];
-        let mut rest = window;
-        for (i, a) in plan.axes.iter().enumerate().rev() {
-            let r = axis_radix(plan.str(a.values));
-            radices[i] = r;
-            digits[i] = rest % r;
-            rest /= r;
-        }
-        let mut seen = 0u64;
-        for &(axis, value) in pins {
-            let i = plan.axes.iter().position(|a| plan.str(a.name) == axis)?;
-            if seen & (1 << i) != 0 {
-                return None;
-            }
-            seen |= 1 << i;
-            digits[i] = plan
-                .str(plan.axes[i].values)
-                .split('|')
-                .position(|v| v == value)? as u32;
-        }
-        let mut tuple = 0u32;
-        for i in 0..count {
-            tuple = tuple * radices[i] + digits[i];
-        }
-        return Some(tuple);
-    }
-    let mut radices = Vec::with_capacity(count);
-    for a in &plan.axes {
-        radices.push(axis_radix(plan.str(a.values)));
-    }
-    let mut digits = vec![0u32; count];
-    let mut rest = window;
-    for i in (0..count).rev() {
-        digits[i] = rest % radices[i];
-        rest /= radices[i];
-    }
-    let mut seen = vec![false; count];
-    for &(axis, value) in pins {
-        let i = plan.axes.iter().position(|a| plan.str(a.name) == axis)?;
-        if std::mem::replace(&mut seen[i], true) {
-            return None;
-        }
-        digits[i] = plan
-            .str(plan.axes[i].values)
-            .split('|')
-            .position(|v| v == value)? as u32;
-    }
-    Some(
-        radices
-            .iter()
-            .zip(&digits)
-            .fold(0, |tuple, (&r, &d)| tuple * r + d),
+    apply_pins(
+        plan,
+        window,
+        pins.iter().copied().map(Some),
+        plan.axes.len(),
     )
 }
 
-/// The full app tuple `text`'s pins (`axis=value`, space- or comma-
-/// separated) make over `base`, axis by axis (LLP 1121 D5); `None` when a
-/// pin names no axis or value of `plan`'s.
+/// The full app tuple for a nonempty list of space- or comma-separated
+/// `axis=value` pins. Literal pins can name only the first 64 axes (LLP 1121 D5).
 pub fn pinned(plan: &exact_plan::Plan, text: &str, base: u32) -> Option<u32> {
-    let count = plan.axes.len();
-    let mut radices_stack = [0u32; 64];
-    let mut digits_stack = [0u32; 64];
-    let mut radices_vec;
-    let mut digits_vec;
-    let (radices, digits): (&mut [u32], &mut [u32]) = if count <= 64 {
-        (&mut radices_stack[..count], &mut digits_stack[..count])
-    } else {
-        radices_vec = vec![0u32; count];
-        digits_vec = vec![0u32; count];
-        (&mut radices_vec, &mut digits_vec)
-    };
-    // The base's digit per axis, the first axis most significant.
-    let mut rest = base;
-    for (i, a) in plan.axes.iter().enumerate().rev() {
-        let r = axis_radix(plan.str(a.values));
-        radices[i] = r;
-        digits[i] = rest % r;
-        rest /= r;
+    let mut pins = text
+        .split([' ', ','])
+        .filter(|p| !p.is_empty())
+        .map(|pin| pin.split_once('='))
+        .peekable();
+    pins.peek()?;
+    apply_pins(plan, base, pins, 64)
+}
+
+fn apply_pins<'a>(
+    plan: &exact_plan::Plan,
+    mut base: u32,
+    pins: impl Iterator<Item = Option<(&'a str, &'a str)>>,
+    pin_limit: usize,
+) -> Option<u32> {
+    #[derive(Clone, Copy, Default)]
+    struct Digit {
+        radix: u32,
+        value: u32,
+        pinned: bool,
     }
-    // Each axis once, as the compiler checks a literal pin.
-    let mut pinned = 0u64;
-    for pin in text.split([' ', ',']).filter(|p| !p.is_empty()) {
-        let (axis, value) = pin.split_once('=')?;
-        let i = plan.axes.iter().position(|a| plan.str(a.name) == axis)?;
-        if i >= 64 || pinned & (1 << i) != 0 {
+
+    let count = plan.axes.len();
+    let mut inline = [Digit::default(); 64];
+    let mut heap;
+    let digits = if count <= inline.len() {
+        &mut inline[..count]
+    } else {
+        heap = vec![Digit::default(); count];
+        &mut heap[..]
+    };
+    // The first axis is the most significant.
+    for (axis, digit) in plan.axes.iter().zip(digits.iter_mut()).rev() {
+        let values = plan.str(axis.values);
+        digit.radix = values.bytes().filter(|&b| b == b'|').count() as u32 + 1;
+        digit.value = base % digit.radix;
+        base /= digit.radix;
+    }
+    for pin in pins {
+        let (axis, value) = pin?;
+        let i = plan
+            .axes
+            .iter()
+            .take(pin_limit)
+            .position(|a| plan.str(a.name) == axis)?;
+        if std::mem::replace(&mut digits[i].pinned, true) {
             return None;
         }
-        pinned |= 1 << i;
-        digits[i] = plan
+        digits[i].value = plan
             .str(plan.axes[i].values)
             .split('|')
             .position(|v| v == value)? as u32;
     }
-    (pinned != 0).then(|| {
-        radices
-            .iter()
-            .zip(digits.iter())
-            .fold(0, |tuple, (&r, &d)| tuple * r + d)
-    })
+    Some(digits.iter().fold(0, |tuple, d| tuple * d.radix + d.value))
 }
 
 /// A plan's theme and strings buffers and the theme's length: which plan a

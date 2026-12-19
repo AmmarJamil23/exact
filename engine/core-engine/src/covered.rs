@@ -462,7 +462,9 @@ where
                 let keyed = now.0.map_or(0, |_| KEYED);
                 let back = if now.1 { BACK } else { 0 };
                 moved.extend([number(row.id), keyed | back, now.0.unwrap_or(0)]);
-                made.extend(now.0);
+                if !change.parents.is_empty() {
+                    made.extend(now.0);
+                }
             }
         };
         for &id in &change.created {

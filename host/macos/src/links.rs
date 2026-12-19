@@ -176,6 +176,9 @@ extension SessionView {
     }
     if selected.page_zoom && !selected.origin {
         swift.push_str(include_str!("../swift/PageZoom.swift"));
+        if selected.navigation_scroll {
+            swift.push_str(include_str!("../swift/ZoomScroll.swift"));
+        }
         swift.push_str(if selected.dialogs && selected.native_hints {
             include_str!("../swift/PagePopovers.swift")
         } else {
@@ -615,6 +618,9 @@ func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ 
 
 fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
     selected.emit_swift_flags(swift);
+    if selected.native_hints || selected.tier2 || selected.archive_plan.images {
+        swift.push_str(include_str!("../swift/SideText.swift"));
+    }
     swift.push_str(if selected.scroll && !selected.transform && !selected.pinned_headers {
         include_str!("../swift/DocumentMotion.swift")
     } else {

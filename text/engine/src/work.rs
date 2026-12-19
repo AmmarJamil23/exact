@@ -88,6 +88,19 @@ pub(crate) fn finish<T>(future: impl Future<Output = T>) -> T {
 /// table takes its room once and is filled or copied a bounded part a poll.
 const PART: usize = 256;
 
+pub(crate) async fn is_ascii(text: &str, work: &mut Work) -> bool {
+    if !work.can_wait_for_shaping {
+        return text.is_ascii();
+    }
+    for chunk in text.as_bytes().chunks(PART) {
+        charge_chunk!(work, chunk.len());
+        if !chunk.is_ascii() {
+            return false;
+        }
+    }
+    true
+}
+
 /// `len` copies of `value`.
 pub(crate) async fn filled<T: Copy>(work: &mut Work, value: T, len: usize) -> Vec<T> {
     let mut out = Vec::with_capacity(len);

@@ -322,7 +322,15 @@ impl Shaper for MultiGlyphShaper {
         let mut glyphs = Vec::new();
         for (rel, ch) in request.paragraph[request.target.clone()].char_indices() {
             let cluster = (request.target.start + rel) as u32;
-            if ch == 'W' {
+            if ch == 'Z' {
+                glyphs.extend((0..2 * STEPS_PER_CHARGE + 1).map(|i| Glyph {
+                    id: i as u32,
+                    cluster,
+                    advance: 0.125,
+                    x_offset: 0.,
+                    y_offset: 0.,
+                }));
+            } else if ch == 'W' {
                 glyphs.push(Glyph {
                     id: 1,
                     cluster,
@@ -385,13 +393,13 @@ impl Shaper for MultiGlyphShaper {
 #[test]
 fn direct_ltr_and_slot_glyphs_match_full_state_machine() {
     let long_prose = format!("  {}  ", "alpha Wbeta gamma delta ".repeat(14));
-    let long_code = format!(
-        "fn main() {{\n    let x = \"{}\";\n    println!(\"{{x}}\");\n}}",
-        "Wxyz ".repeat(35)
-    );
+    let split_cluster = format!("{}Zabc", "x".repeat(STEPS_PER_CHARGE + 1));
+    let long_code = format!("    let x = \"{}\";  ", "Wxyz ".repeat(35));
     for (text, white_space, align) in [
         (long_prose.as_str(), WhiteSpace::Normal, TextAlign::Start),
         (long_prose.as_str(), WhiteSpace::Normal, TextAlign::Left),
+        (split_cluster.as_str(), WhiteSpace::Normal, TextAlign::Start),
+        ("Z", WhiteSpace::Normal, TextAlign::Left),
         (long_prose.as_str(), WhiteSpace::Normal, TextAlign::Center),
         (long_code.as_str(), WhiteSpace::PreWrap, TextAlign::Start),
     ] {
@@ -415,9 +423,24 @@ fn direct_ltr_and_slot_glyphs_match_full_state_machine() {
             let mut peak = 0usize;
             loop {
                 let before = job.steps;
+                let emitted = job.glyphs.len();
                 let poll = job.poll(p.as_ref(), &mut shaper, &mut Budget::new(1));
+                let count = match &poll {
+                    Poll::Ready((line, _)) => line.glyphs.len(),
+                    Poll::Pending => job.glyphs.len(),
+                };
+                assert!(
+                    count - emitted <= STEPS_PER_CHARGE,
+                    "painted {} glyphs in one charge",
+                    count - emitted
+                );
                 peak = peak.max(job.steps - before);
                 if let Poll::Ready(out) = poll {
+                    let direct = matches!(job.phase, Phase::DirectLtr(_));
+                    let expected = !force_slow
+                        && white_space == WhiteSpace::Normal
+                        && align != TextAlign::Center;
+                    assert_eq!(direct, expected);
                     return (out, peak, job.direct_ltr, job.order.is_empty());
                 }
             }

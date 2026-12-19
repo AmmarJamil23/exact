@@ -73,13 +73,8 @@ mod device {
 
     /// A local field of an explicit date can depend on device settings even when
     /// the module never calls Date.now(). Mark that read before template capture.
+    #[derive(Debug)]
     pub(super) struct Zone(pub Arc<TurnCounters>);
-
-    impl std::fmt::Debug for Zone {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("Zone")
-        }
-    }
 
     fn offset(utc_ms: i64) -> i32 {
         let seconds = match libc::time_t::try_from(utc_ms.div_euclid(1000)) {

@@ -54,27 +54,22 @@ impl Names {
         }
         if let Some(name) = name {
             let key = fingerprint(&name);
-            let shared = if let Some(bucket) = self.buckets.get_mut(key) {
-                if let Some((existing, ids)) = bucket
-                    .iter_mut()
-                    .find(|(existing, _)| existing.as_ref() == name.as_str())
-                {
+            let mut bucket = self.buckets.get_mut(key);
+            if let Some(bucket) = &mut bucket {
+                if let Some((existing, ids)) = bucket.iter_mut().find(|(n, _)| n.as_ref() == name) {
                     ids.put(id.slot.into(), id);
-                    existing.clone()
-                } else {
-                    let shared: Rc<str> = Rc::from(name);
-                    let mut ids = Directory::default();
-                    ids.put(id.slot.into(), id);
-                    bucket.push((shared.clone(), ids));
-                    shared
+                    *old = Some(existing.clone());
+                    return Ok(());
                 }
-            } else {
-                let shared: Rc<str> = Rc::from(name);
-                let mut ids = Directory::default();
-                ids.put(id.slot.into(), id);
-                self.buckets.put(key, alloc::vec![(shared.clone(), ids)]);
-                shared
-            };
+            }
+            let shared: Rc<str> = Rc::from(name);
+            let mut ids = Directory::default();
+            ids.put(id.slot.into(), id);
+            let entry = (shared.clone(), ids);
+            match bucket {
+                Some(bucket) => bucket.push(entry),
+                None => self.buckets.put(key, alloc::vec![entry]),
+            }
             *old = Some(shared);
         }
         Ok(())
@@ -495,8 +490,8 @@ impl NodeNumbers {
                 });
                 key = row
                     .properties
-                    .string(StringProperty::NavigationKey)
-                    .and_then(|s| s.with_str(|s| s.parse().ok()));
+                    .with_string(StringProperty::NavigationKey, |s| s.parse().ok())
+                    .flatten();
                 if !children.is_empty() {
                     if let Some(below) = row
                         .properties

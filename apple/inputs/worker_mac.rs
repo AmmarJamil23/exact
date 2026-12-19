@@ -251,6 +251,7 @@ pub(super) fn apply_window(
     core.requests.geometry(result);
     let now = core.loaded.now();
     core.loaded.settle(now);
+    core.note_burst(matches!(result, Verdict::Accepted | Verdict::Queued));
     result
 }
 

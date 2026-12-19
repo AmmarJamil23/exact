@@ -1,363 +1,208 @@
 import AppKit
-import Foundation
-import QuartzCore
 
-/// Non-interactive layer-backed AppKit carrier for one outer `box-shadow` layer (`LLP 1258.003` D2).
-/// Hosted as a sibling `NSView` directly behind its target view so both AppKit's live compositor
-/// and `cacheDisplay` snapshots render multi-layer outer shadows unclipped by `overflow="hidden"`.
-@MainActor
-private final class MacOuterShadowView: NSView {
-  struct Spec: Equatable {
-    let packedRgba: UInt32
+// An outer shadow is a noninteractive sibling so the target's clip cannot cut it off.
+private final class MacOuterShadowView: SceneIdentifiedView {
+  struct Raster: Hashable {
+    let color: UInt32
     let offset: CGSize
-    let radius, corner: CGFloat
-    let rect: CGRect
+    let blur, corner, inset: CGFloat
+    var size: CGSize
+    var scale: CGFloat = 1
+    var space: CGColorSpace = macDeviceRGB
+
+    func draw() -> CGImage? {
+      let bounds = CGRect(origin: .zero, size: size)
+      let rect = bounds.insetBy(dx: inset, dy: inset)
+      guard color & 255 != 0, !rect.isEmpty else { return nil }
+      return macDrawBitmap(size, scale, space) { ctx in
+        ctx.translateBy(x: 0, y: CGFloat(ctx.height) / scale)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.setShadow(
+          offset: CGSize(width: offset.width * scale, height: offset.height * scale),
+          blur: blur * scale, color: packedCGColor(color))
+        let path = CGPath(
+          roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+        ctx.addRect(bounds)
+        ctx.addPath(path)
+        ctx.clip(using: .evenOdd)
+        // An opaque caster applies the authored alpha exactly once.
+        ctx.addPath(path)
+        ctx.setFillColor(packedCGColor(color | 255))
+        ctx.fillPath()
+      }
+    }
   }
 
-  weak var shadowHost: MacBoxShadowHost?
-  var spec: Spec?
-  private var renderedKey: MacBoxShadowHost.OuterImageKey?
-  private var renderedCenter = CGRect(x: 0, y: 0, width: 1, height: 1)
-
-  override init(frame: NSRect) {
-    super.init(frame: frame)
-    wantsLayer = true
-    layerContentsRedrawPolicy = .onSetNeedsDisplay
-    layer?.actions = macNoAnimActions
-    layer?.masksToBounds = false
+  weak var images: MacImageClockCache<Raster>?
+  var raster: Raster? {
+    didSet { if raster != oldValue { needsDisplay = true } }
   }
 
-  required init?(coder: NSCoder) {
-    preconditionFailure("create MacOuterShadowView programmatically")
-  }
-
-  override var isFlipped: Bool { true }
   override var wantsUpdateLayer: Bool { true }
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-  func update(_ next: Spec) {
-    guard spec != next else { return }
-    spec = next
-    renderedKey = nil
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
     needsDisplay = true
   }
 
-  override func viewDidChangeBackingProperties() {
-    super.viewDidChangeBackingProperties()
-    let scale = macRasterScale(self, window?.backingScaleFactor ?? 2.0)
-    if renderedKey?.scale != scale {
-      renderedKey = nil
-      needsDisplay = true
-    }
-  }
-
   override func updateLayer() {
-    guard let layer else { return }
-    guard let spec, (spec.packedRgba & 0xff) > 0,
-      bounds.width > 0, bounds.height > 0, spec.rect.width > 0, spec.rect.height > 0
-    else {
-      (layer.contents, renderedKey) = (nil, nil)
-      return
+    guard let layer, var key = raster else { return }
+    key.scale = macRasterScale(self, window?.backingScaleFactor ?? 2)
+    key.space = macWindowRGBSpace(window)
+
+    // Stretch only a uniform strip beyond both blurred corners.
+    func slice(_ length: inout CGFloat, _ offset: CGFloat) -> (CGFloat, CGFloat) {
+      let cap = ceil(key.inset + key.corner + key.blur * 2 + 4 + abs(offset))
+      guard length > 2 * cap + 2, key.scale.rounded() == key.scale,
+        (length * key.scale).rounded() == length * key.scale
+      else {
+        return (0, 1)
+      }
+      length = 2 * cap + 2
+      return (cap / length, 2 / length)
     }
-    let scale = macRasterScale(
-      self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
-    let space = macWindowRGBSpace(window)
-    let (padX, padY) = (spec.rect.minX, spec.rect.minY)
-    let blurPad = ceil(spec.radius * 4.0) + 4.0
-    let capX = ceil(max(0, padX) + spec.corner + blurPad + abs(spec.offset.width))
-    let capY = ceil(max(0, padY) + spec.corner + blurPad + abs(spec.offset.height))
-    let canSlice =
-      padX >= 0 && padY >= 0 && abs((bounds.width - spec.rect.maxX) - padX) < 1e-4
-      && abs((bounds.height - spec.rect.maxY) - padY) < 1e-4
-      && abs(bounds.width * scale - (bounds.width * scale).rounded()) < 1e-4
-      && abs(bounds.height * scale - (bounds.height * scale).rounded()) < 1e-4
-    let (sliceX, sliceY) = (
-      canSlice && bounds.width > 2 * capX + 2, canSlice && bounds.height > 2 * capY + 2
-    )
-    let (sw, sh) = (sliceX ? 2 * capX + 2 : bounds.width, sliceY ? 2 * capY + 2 : bounds.height)
-    let sRect = CGRect(x: padX, y: padY, width: sw - 2 * padX, height: sh - 2 * padY)
-    let flippedParent = superview?.isFlipped == true
-    let key = MacBoxShadowHost.OuterImageKey(
-      width: sw, height: sh, scale: scale,
-      ox: spec.offset.width, oy: spec.offset.height, radius: spec.radius,
-      rx: sRect.minX, ry: sRect.minY, rw: sRect.width, rh: sRect.height,
-      corner: spec.corner, packedRgba: spec.packedRgba, flippedParent: flippedParent, space: space)
-    let center = CGRect(
-      x: sliceX ? capX / sw : 0, y: sliceY ? capY / sh : 0,
-      width: sliceX ? 2 / sw : 1, height: sliceY ? 2 / sh : 1)
-    if renderedKey == key && renderedCenter == center && layer.contents != nil { return }
-    let draw: () -> CGImage? = {
-      let (pw, ph) = (max(1, Int(ceil(sw * scale))), max(1, Int(ceil(sh * scale))))
-      guard
-        let ctx = CGContext(
-          data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-            | CGBitmapInfo.byteOrder32Little.rawValue)
-      else { return nil }
-      let rgba = macPackedRGBA(spec.packedRgba)
-      let color = CGColor(srgbRed: rgba.r, green: rgba.g, blue: rgba.b, alpha: 1.0)
-      ctx.translateBy(x: 0, y: CGFloat(ph))
-      ctx.scaleBy(x: scale, y: -scale)
-      let ySign: CGFloat = flippedParent ? 1.0 : -1.0
-      ctx.setShadow(
-        offset: CGSize(
-          width: spec.offset.width * scale, height: ySign * spec.offset.height * scale),
-        blur: spec.radius * 2.0 * scale, color: color.copy(alpha: rgba.a) ?? color)
-      let path = CGPath(
-        roundedRect: sRect, cornerWidth: spec.corner, cornerHeight: spec.corner, transform: nil)
-      let outerClip = CGMutablePath()
-      outerClip.addRect(CGRect(x: 0, y: 0, width: sw, height: sh))
-      outerClip.addPath(path)
-      ctx.addPath(outerClip)
-      ctx.clip(using: .evenOdd)
-      ctx.addPath(path)
-      ctx.setFillColor(color)
-      ctx.fillPath()
-      return ctx.makeImage()
-    }
-    let image = shadowHost?.imageCache.image(for: key, draw) ?? draw()
-    (renderedKey, renderedCenter) = (key, center)
-    layer.contentsScale = scale
-    layer.contentsGravity = (sliceX || sliceY) ? .resize : .bottomLeft
-    layer.contentsCenter = center
-    layer.contents = image
+    var size = key.size
+    let (x, w) = slice(&size.width, key.offset.width)
+    let (y, h) = slice(&size.height, key.offset.height)
+    key.size = size
+    layer.contentsScale = key.scale
+    layer.contentsGravity = w < 1 || h < 1 ? .resize : .bottomLeft
+    layer.contentsCenter = CGRect(x: x, y: y, width: w, height: h)
+    layer.contents = images?.image(for: key, key.draw)
   }
 }
 
-/// Opt-in macOS multi-layer and `inset` `box-shadow` presenter (`LLP 1258.003` D2, `P9`, `P12`).
-@MainActor
-final class MacBoxShadowHost {
-  fileprivate struct OuterImageKey: Hashable {
-    let width, height, scale, ox, oy, radius, rx, ry, rw, rh, corner: CGFloat
-    let packedRgba: UInt32
-    let flippedParent: Bool
-    let space: CGColorSpace
-  }
-
-  private struct SyncKey: Equatable {
+@MainActor final class MacBoxShadowHost {
+  private struct Paint: Equatable {
     let wire: String
-    let dark, hidden: Bool
-    let frame: CGRect
-    let boundsSize: CGSize
-    let alpha, zPosition, baseCorner: CGFloat
-    let parentId, layerId: ObjectIdentifier?
+    let dark, hidden, flipped: Bool
+    let size, bounds: CGSize
+    let corner: CGFloat
   }
 
-  private struct Carriers {
+  private final class Carriers {
+    var paint: Paint?
+    var position: (CGPoint, CGFloat, CGFloat)?
+    var specs: [ShadowLayer] = []
     var outer: [MacOuterShadowView] = []
     var inset: [CAShapeLayer] = []
-    var outerSpecs: [ShadowLayer] = []
-    var insetSpecs: [ShadowLayer] = []
-    var lastKey: SyncKey?
   }
 
-  fileprivate let imageCache = MacImageClockCache<OuterImageKey>(
-    entryLimit: 32, byteLimit: 4 * 1024 * 1024, smallEntryBytes: 1024 * 1024,
-    maxEntryBytes: 1024 * 1024)
+  private let images = MacImageClockCache<MacOuterShadowView.Raster>(
+    entries: 32, bytes: 4 << 20, small: 1 << 20, budget: 4 << 20, maxCost: 1 << 20)
   private var entries: [UInt32: Carriers] = [:]
 
-  /// Returns the ordered outer shadow carrier views owned by `id`, if any (`Applier` z-ordering).
-  func outerCarriers(for id: UInt32) -> [NSView] {
-    entries.isEmpty ? [] : (entries[id]?.outer ?? [])
-  }
+  func outerCarriers(for id: UInt32) -> [NSView] { entries[id]?.outer ?? [] }
+
   func sync(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView) {
-    guard snapshot.row(id, .boxshadow) as ExactSceneBoxShadow? != nil else { return retire(id) }
-    let wire = stringBytes {
-      exact_snapshot_side_text(snapshot.raw, SceneTable.boxshadow.rawValue, UInt64(id), $0)
+    guard snapshot.row(id, .boxshadow) as ExactSceneBoxShadow? != nil,
+      let layer = view.layer, let parent = view.superview
+    else { return retire(id) }
+    let wire = snapshot.sideText(id, .boxshadow)
+    let entry = entries[id] ?? Carriers()
+    if entry.paint?.wire != wire {
+      guard let decoded = ShadowWire.decode(wire) else { return retire(id) }
+      entry.specs = decoded.reversed()
+      entries[id] = entry
     }
-    guard !wire.isEmpty else {
-      retire(id)
+    let frame = view.frame
+    let row: ExactScenePaint? = snapshot.row(id, .paint)
+    let base = row.map { MacBoxBorder(p: $0, dark: false).maxXRadius } ?? 0
+    let paint = Paint(
+      wire: wire, dark: host.isDarkAppearance, hidden: view.isHidden,
+      flipped: parent.isFlipped, size: frame.size, bounds: view.bounds.size, corner: base)
+    let changed = paint != entry.paint
+    let position = (frame.origin, view.alphaValue, layer.zPosition)
+    if !changed, let previous = entry.position, previous == position,
+      entry.outer.allSatisfy({ $0.superview === parent }),
+      entry.inset.allSatisfy({ $0.superlayer === layer })
+    {
       return
     }
-    let paint: ExactScenePaint? = snapshot.row(id, .paint)
-    let (isDark, isHidden) = (host.isDarkAppearance, view.isHidden)
-    let (targetLayer, parentView) = (view.layer, view.superview)
-    let (frame, boundsSize, alpha) = (view.frame, view.bounds.size, view.alphaValue)
-    let zPos = targetLayer?.zPosition ?? 0
-    let baseCorner =
-      paint.map {
-        CGFloat(max(0, $0.top_left_x, $0.top_right_x, $0.bottom_right_x, $0.bottom_left_x))
-      } ?? 0
-    let key = SyncKey(
-      wire: wire, dark: isDark, hidden: isHidden, frame: frame, boundsSize: boundsSize,
-      alpha: alpha, zPosition: zPos, baseCorner: baseCorner,
-      parentId: parentView.map(ObjectIdentifier.init),
-      layerId: targetLayer.map(ObjectIdentifier.init))
-
-    if var existing = entries[id], let prev = existing.lastKey {
-      let outerMounted =
-        isHidden
-        ? existing.outer.isEmpty
-        : (existing.outer.count == existing.outerSpecs.count
-          && (parentView == nil || existing.outer.allSatisfy { $0.superview === parentView }))
-      let insetMounted =
-        targetLayer == nil || existing.inset.allSatisfy { $0.superlayer === targetLayer }
-      if prev == key && outerMounted && insetMounted { return }
-      if !isHidden && !prev.hidden && prev.wire == key.wire && prev.dark == key.dark
-        && prev.frame.size == key.frame.size
-        && prev.boundsSize == key.boundsSize && prev.baseCorner == key.baseCorner
-        && prev.parentId == key.parentId && prev.layerId == key.layerId
-        && outerMounted && insetMounted
-      {
-        let (dx, dy) = (frame.minX - prev.frame.minX, frame.minY - prev.frame.minY)
-        for carrier in existing.outer {
-          if dx != 0 || dy != 0 {
-            carrier.setFrameOrigin(NSPoint(x: carrier.frame.minX + dx, y: carrier.frame.minY + dy))
-          }
-          if carrier.alphaValue != alpha { carrier.alphaValue = alpha }
-          if let layer = carrier.layer, layer.zPosition != zPos { layer.zPosition = zPos }
+    entry.position = position
+    var outer = 0
+    var inset = 0
+    for spec in entry.specs {
+      let rgba = paint.dark ? spec.darkRgba : spec.lightRgba
+      let (dx, dy) = (CGFloat(spec.offsetX), CGFloat(spec.offsetY))
+      let (blur, spread) = (CGFloat(spec.blur), CGFloat(spec.spread))
+      if spec.inset {
+        if inset == entry.inset.count {
+          let shape = MacBoxBorder.suppress(CAShapeLayer())
+          shape.masksToBounds = true
+          shape.cornerCurve = .continuous
+          shape.fillRule = .evenOdd
+          entry.inset.append(shape)
         }
-        existing.lastKey = key
-        entries[id] = existing
-        return
-      }
-    }
-
-    var entry = entries[id] ?? Carriers()
-    let outerSpecs: [ShadowLayer]
-    let insetSpecs: [ShadowLayer]
-    if entry.lastKey?.wire == wire {
-      outerSpecs = entry.outerSpecs
-      insetSpecs = entry.insetSpecs
-    } else {
-      guard let parsed = ShadowWire.decode(wire), !parsed.isEmpty else {
-        retire(id)
-        return
-      }
-      outerSpecs = parsed.filter { !$0.inset }
-      insetSpecs = parsed.filter { $0.inset }
-      entry.outerSpecs = outerSpecs
-      entry.insetSpecs = insetSpecs
-    }
-
-    let activeOuterSpecs: [ShadowLayer] = isHidden ? [] : outerSpecs
-    while entry.outer.count > activeOuterSpecs.count {
-      entry.outer.removeLast().removeFromSuperview()
-    }
-    while entry.outer.count < activeOuterSpecs.count {
-      let carrier = MacOuterShadowView(frame: .zero)
-      carrier.shadowHost = self
-      entry.outer.append(carrier)
-    }
-    while entry.inset.count > insetSpecs.count { entry.inset.removeLast().removeFromSuperlayer() }
-    while entry.inset.count < insetSpecs.count {
-      let l = CAShapeLayer()
-      l.actions = macNoAnimActions
-      entry.inset.append(l)
-    }
-
-    // Outer shadow carriers live as sibling `NSView`s directly behind `view` inside `parentView`
-    // so `overflow="hidden"` (`masksToBounds = true`) on `view` never clips outer shadows.
-    if let targetLayer, let parentView, !activeOuterSpecs.isEmpty {
-      for (idx, spec) in activeOuterSpecs.reversed().enumerated() {
-        let carrier = entry.outer[idx]
-        if carrier.alphaValue != alpha { carrier.alphaValue = alpha }
-        let (spread, blur, ox, oy) = (
-          CGFloat(spec.spread), CGFloat(max(0, spec.blur)),
-          CGFloat(spec.offsetX), CGFloat(spec.offsetY)
-        )
-        let pad = ceil(blur * 2.0 + max(0, spread) + max(abs(ox), abs(oy)) + 4.0)
-        let carrierFrame = frame.insetBy(dx: -pad, dy: -pad)
-        if carrier.frame != carrierFrame { carrier.frame = carrierFrame }
-        let shadowRect = CGRect(x: pad, y: pad, width: frame.width, height: frame.height)
-          .insetBy(dx: -spread, dy: -spread)
-        carrier.update(
-          MacOuterShadowView.Spec(
-            packedRgba: isDark ? spec.darkRgba : spec.lightRgba,
-            offset: CGSize(width: ox, height: oy), radius: blur * 0.5,
-            corner: clampedCorner(baseCorner, for: shadowRect.size, spread: spread),
-            rect: shadowRect))
-        if let layer = carrier.layer, layer.zPosition != zPos { layer.zPosition = zPos }
-        if carrier.superview !== parentView {
-          parentView.addSubview(carrier, positioned: .below, relativeTo: view)
-          // A shadow can join a fade already in flight.
-          if let fade = targetLayer.animation(forKey: "exact.opacity") {
+        let shape = entry.inset[inset]
+        inset += 1
+        if shape.superlayer !== layer {
+          let index = (view as? SceneBoxView)?.fillLayer == nil ? inset - 1 : inset
+          layer.insertSublayer(shape, at: UInt32(index))
+        }
+        guard changed else { continue }
+        let bounds = CGRect(origin: .zero, size: paint.bounds)
+        let radius = min(base, min(bounds.width, bounds.height) / 2)
+        shape.frame = bounds
+        shape.cornerRadius = radius
+        shape.fillColor = packedCGColor(rgba | 255)
+        shape.shadowColor = shape.fillColor
+        shape.shadowOpacity = Float(rgba & 255) / 255
+        shape.shadowOffset = CGSize(width: dx, height: -dy)
+        shape.shadowRadius = blur / 2
+        // The inverse path casts into the rounded cutout.
+        let pad = max(blur * 2 + abs(spread) + 16, 32)
+        let path = CGMutablePath()
+        path.addRect(bounds.insetBy(dx: -pad, dy: -pad))
+        let hole = bounds.insetBy(dx: spread, dy: spread)
+        if !hole.isEmpty {
+          let r = max(0, min(radius - spread, min(hole.width, hole.height) / 2))
+          path.addRoundedRect(in: hole, cornerWidth: r, cornerHeight: r)
+        }
+        shape.path = path
+      } else if !paint.hidden {
+        if outer == entry.outer.count {
+          let carrier = MacOuterShadowView(frame: .zero)
+          carrier.images = images
+          entry.outer.append(carrier)
+        }
+        let carrier = entry.outer[outer]
+        outer += 1
+        let pad = ceil(blur * 2 + max(0, spread) + max(abs(dx), abs(dy)) + 4)
+        let target = frame.insetBy(dx: -pad, dy: -pad)
+        if carrier.frame.size != target.size {
+          carrier.frame = target
+        } else if carrier.frame.origin != target.origin {
+          carrier.setFrameOrigin(target.origin)
+        }
+        if carrier.alphaValue != view.alphaValue { carrier.alphaValue = view.alphaValue }
+        if carrier.layer?.zPosition != layer.zPosition {
+          carrier.layer?.zPosition = layer.zPosition
+        }
+        if carrier.superview !== parent {
+          parent.addSubview(carrier, positioned: .below, relativeTo: view)
+          carrier.needsDisplay = true
+          if let fade = layer.animation(forKey: "exact.opacity") {
             carrier.layer?.add(fade, forKey: "exact.opacity")
           }
-        } else if let targetIdx = parentView.subviews.firstIndex(where: { $0 === view }),
-          let curIdx = parentView.subviews.firstIndex(where: { $0 === carrier }),
-          curIdx > targetIdx
-        {
-          carrier.removeFromSuperview()
-          parentView.addSubview(carrier, positioned: .below, relativeTo: view)
+        }
+        if changed {
+          let corner =
+            base > 0 ? min(max(0, base + spread), min(frame.width, frame.height) / 2 + spread) : 0
+          carrier.raster = .init(
+            color: rgba, offset: CGSize(width: dx, height: paint.flipped ? dy : -dy),
+            blur: blur, corner: corner, inset: pad - spread, size: target.size)
         }
       }
-    } else {
-      for v in entry.outer { v.removeFromSuperview() }
     }
-
-    // Inset shadow carriers live inside `view.layer`, clipped to the inner rounded rect.
-    if let targetLayer, !insetSpecs.isEmpty {
-      let localBounds = CGRect(origin: .zero, size: view.bounds.size)
-      let insetCorner = clampedCorner(baseCorner, for: localBounds.size, spread: 0)
-      for (idx, spec) in insetSpecs.reversed().enumerated() {
-        let shape = entry.inset[idx]
-        // Even-odd inverse shadow path: `CAShapeLayer` fills the outer frame minus the rounded
-        // cutout (`fillRule = .evenOdd`) and casts a shadow inward onto the box, clipped by
-        // `layer.masksToBounds = true` + `layer.cornerRadius = insetCorner`.
-        // Apply `rgba.a` directly to `fillColor` when `spread > 0` so inner solid spread matches
-        // CSS inset spread alpha, and keep `shadowOpacity = Float(rgba.a)` for the blurred edge.
-        (shape.frame, shape.backgroundColor, shape.masksToBounds) = (localBounds, nil, true)
-        (shape.cornerRadius, shape.cornerCurve, shape.fillRule) = (
-          insetCorner, CALayerCornerCurve.continuous, CAShapeLayerFillRule.evenOdd
-        )
-        let rgba = macPackedRGBA(isDark ? spec.darkRgba : spec.lightRgba)
-        let opaqueColor = CGColor(srgbRed: rgba.r, green: rgba.g, blue: rgba.b, alpha: 1.0)
-        (shape.fillColor, shape.shadowColor, shape.shadowOpacity) = (
-          opaqueColor, opaqueColor, Float(rgba.a)
-        )
-        shape.shadowOffset = CGSize(width: CGFloat(spec.offsetX), height: -CGFloat(spec.offsetY))
-        shape.shadowRadius = CGFloat(max(0, spec.blur)) * 0.5
-        let spread = CGFloat(spec.spread)
-        let pad = max(CGFloat(spec.blur) * 2 + abs(spread) + 16, 32)
-        let (outerRect, cutoutRect) = (
-          localBounds.insetBy(dx: -pad, dy: -pad), localBounds.insetBy(dx: spread, dy: spread)
-        )
-        let cutoutCorner = max(
-          0, min(insetCorner - spread, min(cutoutRect.width, cutoutRect.height) * 0.5))
-        let path = CGMutablePath()
-        path.addRect(outerRect)
-        if cutoutRect.width > 0 && cutoutRect.height > 0 {
-          path.addRoundedRect(
-            in: cutoutRect, cornerWidth: cutoutCorner, cornerHeight: cutoutCorner)
-        }
-        (shape.path, shape.shadowPath) = (path, nil)
-        if shape.superlayer !== targetLayer {
-          let insertAt: UInt32 = (view is SceneBoxView) ? 1 : 0
-          let count = UInt32(targetLayer.sublayers?.count ?? 0)
-          targetLayer.insertSublayer(shape, at: min(insertAt, count))
-        }
-      }
-    } else {
-      for l in entry.inset { l.removeFromSuperlayer() }
-    }
-
-    entry.lastKey = key
-    entries[id] = entry
+    while entry.outer.count > outer { entry.outer.removeLast().removeFromSuperview() }
+    while entry.inset.count > inset { entry.inset.removeLast().removeFromSuperlayer() }
+    entry.paint = paint
   }
 
   func retire(_ id: UInt32) {
-    guard !entries.isEmpty, let entry = entries.removeValue(forKey: id) else { return }
+    guard let entry = entries.removeValue(forKey: id) else { return }
     for v in entry.outer { v.removeFromSuperview() }
     for l in entry.inset { l.removeFromSuperlayer() }
   }
-
-  private func clampedCorner(_ base: CGFloat, for size: CGSize, spread: CGFloat) -> CGFloat {
-    base <= 0 ? 0 : min(max(0, base + spread), min(size.width, size.height) * 0.5)
-  }
-}
-
-private let macNoAnimActions: [String: CAAction] = [
-  "position": NSNull(), "bounds": NSNull(), "frame": NSNull(),
-  "contents": NSNull(), "contentsCenter": NSNull(), "contentsScale": NSNull(),
-  "shadowPath": NSNull(), "shadowColor": NSNull(), "shadowOpacity": NSNull(),
-  "shadowRadius": NSNull(), "shadowOffset": NSNull(),
-  "cornerRadius": NSNull(), "zPosition": NSNull(),
-]
-
-private func macPackedRGBA(_ packed: UInt32) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) {
-  (
-    CGFloat((packed >> 24) & 0xff) / 255.0, CGFloat((packed >> 16) & 0xff) / 255.0,
-    CGFloat((packed >> 8) & 0xff) / 255.0, CGFloat(packed & 0xff) / 255.0
-  )
 }

@@ -233,3 +233,25 @@ fn with_styled_measurement_matches_reference_across_inline_and_overflow_paths() 
         }
     }
 }
+
+#[test]
+fn inline_limit_counts_utf8_bytes_and_both_styles() {
+    let base = TextStyle::initial();
+    for text in ["é".repeat(244), "é".repeat(244) + "a"] {
+        let runs = [TextRun::new(text.as_str(), base)];
+        let request = Measurement {
+            runs: &runs,
+            paragraph: Paragraph::initial(base),
+            width: AxisOffer::MaxContent,
+            height: AxisOffer::MaxContent,
+            exclusions: &[],
+            atoms: Default::default(),
+        };
+        exact_apple_session::with_styled_measurement(&request, false, |runs, para, bytes, _| {
+            assert_eq!(runs[0].text_count as usize, text.len());
+            assert_eq!(para.strut.variations_offset as usize, text.len() + 12);
+            assert_eq!(&bytes[..text.len()], text.as_bytes());
+            assert_eq!(&bytes[text.len()..], b"normalnormalnormalnormal");
+        });
+    }
+}

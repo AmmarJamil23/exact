@@ -234,10 +234,45 @@ pub fn compute_skeleton_id(payload: &[u8]) -> u64 {
     h
 }
 
+pub(crate) fn estimated_frame_bytes(frame: &Frame) -> usize {
+    match frame {
+        Frame::Init { id, title, .. } => 18 + id.len() + title.len(),
+        Frame::Skeleton {
+            cells,
+            tables,
+            calcs,
+            series,
+            nodes,
+            style_ir,
+            ..
+        } => {
+            32 + cells.len() * 20
+                + tables
+                    .iter()
+                    .map(|t| {
+                        16 + t.name.len() + t.cols.len() * 12 + t.rows.len() * t.cols.len() * 10
+                    })
+                    .sum::<usize>()
+                + calcs.len() * 24
+                + series.len() * 48
+                + nodes.iter().map(|n| 12 + n.attrs.len() * 24).sum::<usize>()
+                + style_ir.len()
+        }
+        Frame::SlotDelta { patches, .. } => 24 + patches.len() * 16,
+        Frame::AppendNode(n) => 18 + n.attrs.len() * 24,
+        Frame::AppendRow { values, .. } => 12 + values.len() * 12,
+        Frame::WidgetEvent {
+            action,
+            payload_json,
+        } => 10 + action.len() + payload_json.len(),
+        Frame::Done { .. } => 14,
+    }
+}
+
 /// Raw frame encoder retained for negative decoder tests that intentionally synthesize
 /// over-limit frames. Production emitters must use [`try_encode_frame`].
 pub fn encode_frame(profile: Profile, frame: &Frame) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(estimated_frame_bytes(frame));
     out.extend_from_slice(&profile.magic());
     out.push(WIRE_VERSION);
     match frame {
@@ -647,12 +682,15 @@ fn validate_node_stateless(node: &WireNode, profile: Profile) -> Result<(), Wire
             if assignments.len() > MAX_ASSIGNMENTS_PER_EVENT {
                 return Err(WireError::BudgetExceeded);
             }
-            let mut seen = Vec::with_capacity(assignments.len());
-            for op in assignments {
-                if seen.contains(&op.target_cell) {
-                    return Err(WireError::DuplicateAssignTarget);
+            if assignments.len() > 1 {
+                for (i, op) in assignments.iter().enumerate() {
+                    if assignments[..i]
+                        .iter()
+                        .any(|prev| prev.target_cell == op.target_cell)
+                    {
+                        return Err(WireError::DuplicateAssignTarget);
+                    }
                 }
-                seen.push(op.target_cell);
             }
         }
     }

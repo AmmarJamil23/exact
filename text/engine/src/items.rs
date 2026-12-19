@@ -523,30 +523,30 @@ impl Flow {
     /// Single-pass constructor for plain single-style text requiring no
     /// white-space collapsing, avoiding temporary `RawCell` storage.
     pub(crate) async fn from_plain_text_steps(s: &str, work: &mut crate::work::Work) -> Self {
-        let mut cells = Vec::with_capacity(s.len());
-        if s.is_ascii() {
-            let mut offset = 0usize;
-            for chunk in s.as_bytes().chunks(256) {
+        let mut flow = Self::with_capacity(s.len(), s.len());
+        let mut push = |byte, ch| {
+            flow.text.push(ch);
+            flow.cells.push(Cell::new(byte, ch, CellTag::Text));
+        };
+        if crate::work::is_ascii(s, work).await {
+            for (i, chunk) in s.as_bytes().chunks(256).enumerate() {
                 charge_chunk!(work, chunk.len());
                 for (k, &b) in chunk.iter().enumerate() {
-                    cells.push(Cell::new(offset + k, b as char, CellTag::Text));
+                    push(i * 256 + k, b as char);
                 }
-                offset += chunk.len();
             }
         } else {
             for (byte, ch) in s.char_indices() {
                 charge!(work);
-                cells.push(Cell::new(byte, ch, CellTag::Text));
+                push(byte, ch);
             }
         }
-        cells.shrink_to_fit();
-        let mut flow = Self {
-            text: exact_layout::ShapeParagraph::from(s),
-            cells,
-            ..Self::default()
-        };
-        flow.finish_indices();
+        flow.finish_indices(work).await;
         flow
+    }
+
+    pub(crate) fn is_ascii(&self) -> bool {
+        self.text.len() == self.cells.len()
     }
 
     pub(crate) fn push_raw(
@@ -650,7 +650,7 @@ impl Flow {
     /// Builds the O(1) byte-to-cell lookup table only when the flow is both
     /// multi-byte UTF-8 and larger than 1024 cells; ASCII and typical flows
     /// resolve directly without retaining `indices`.
-    pub(crate) fn finish_indices(&mut self) {
+    pub(crate) async fn finish_indices(&mut self, work: &mut crate::work::Work) {
         self.cells.shrink_to_fit();
         if !self.sources.is_empty() {
             self.sources.shrink_to_fit();
@@ -658,9 +658,10 @@ impl Flow {
         if !self.cell_styles.is_empty() {
             self.cell_styles.shrink_to_fit();
         }
-        if self.text.len() != self.cells.len() && self.cells.len() > 1024 {
+        if !self.is_ascii() && self.cells.len() > 1024 {
             let mut indices = Vec::with_capacity(self.text.len());
             for (i, c) in self.cells.iter().enumerate() {
+                charge!(work);
                 let idx = i as u32;
                 indices.push(idx);
                 indices.extend(core::iter::repeat_n(idx + 1, c.ch().len_utf8() - 1));
@@ -703,7 +704,7 @@ impl Flow {
     }
 
     #[inline]
-    pub fn has_atomics(&self) -> bool {
+    pub(crate) fn has_atomics(&self) -> bool {
         !self.atomics.is_empty()
     }
 
@@ -803,7 +804,7 @@ impl Flow {
     }
     #[inline]
     pub fn index(&self, byte: usize) -> usize {
-        if self.text.len() == self.cells.len() {
+        if self.is_ascii() {
             byte.min(self.cells.len())
         } else if !self.indices.is_empty() {
             self.indices

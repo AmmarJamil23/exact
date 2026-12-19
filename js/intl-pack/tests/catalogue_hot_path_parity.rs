@@ -136,22 +136,29 @@ fn catalogue_fast_path_matches_canonicalization_and_preserves_errors() {
     .unwrap();
     assert_eq!(scratch, rel_str);
 
-    // Bounded cache respects MAX_FORMATTER_CACHE_ENTRIES under high-cardinality keys.
-    for i in 0..(MAX_FORMATTER_CACHE_ENTRIES + 12) {
+    // Fill the FIFO and wrap once. Only the oldest key should need rebuilding.
+    let currency = |i: usize| {
         let code = format!(
             "{}{}{}",
             (b'A' + (i % 26) as u8) as char,
             (b'A' + ((i / 26) % 26) as u8) as char,
             'X'
         );
-        let opts = NumberOptions {
+        NumberOptions {
             style: NumberStyle::Currency {
                 code,
                 display: CurrencyDisplay::Code,
             },
             ..Default::default()
-        };
-        let _ = cat.format_number("en-US", &opts, 1.0);
+        }
+    };
+    for i in 0..=MAX_FORMATTER_CACHE_ENTRIES {
+        cat.format_number("en-US", &currency(i), 1.0).unwrap();
     }
-    assert!(cat.cache_len().0 <= MAX_FORMATTER_CACHE_ENTRIES);
+    assert_eq!(cat.cache_len().0, MAX_FORMATTER_CACHE_ENTRIES);
+    let builds = cat.formatter_builds();
+    cat.format_number("en-US", &currency(1), 1.0).unwrap();
+    assert_eq!(cat.formatter_builds(), builds);
+    cat.format_number("en-US", &currency(0), 1.0).unwrap();
+    assert_eq!(cat.formatter_builds(), builds + 1);
 }

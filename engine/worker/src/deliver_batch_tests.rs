@@ -462,7 +462,9 @@ fn fifo_barrier_preserves_order_when_press_sits_between_deliveries() {
     );
 }
 
+#[derive(Default)]
 struct DeliveryProbe {
+    frames: bool,
     ran: Arc<Mutex<Vec<u64>>>,
     back_entered: Option<mpsc::Sender<()>>,
     back_release: Option<Receiver<()>>,
@@ -523,7 +525,11 @@ impl Engine for DeliveryProbe {
         Verdict::Accepted
     }
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
-        Ok(None)
+        let count = self.ran.lock().unwrap().len();
+        Ok((self.frames && count > 0).then(|| Revision {
+            utf8: vec![count as u8],
+            ..Revision::default()
+        }))
     }
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         Ok(url.into())
@@ -533,6 +539,39 @@ impl Engine for DeliveryProbe {
     }
     fn turns(&self, _: u64) -> Vec<Turn> {
         vec![]
+    }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn scrolling_can_publish_at_the_delivery_limit_with_more_replies_waiting() {
+    let (entered, first) = channel();
+    let (release, resume) = channel();
+    let (wake, wakes) = channel();
+    let worker = Worker::start(
+        2,
+        move || DeliveryProbe {
+            frames: true,
+            pause_on: Some((1, entered, resume)),
+            ..DeliveryProbe::default()
+        },
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    worker.post_scroll_or_wake(motion(1, 4, 120.)).unwrap();
+    worker.deliver(1, reply()).unwrap();
+    first.recv_timeout(Duration::from_secs(5)).unwrap();
+    let second = worker.deliver(2, reply()).unwrap();
+    let third = worker.deliver(3, reply()).unwrap();
+    release.send(()).unwrap();
+
+    for (sequence, count) in [(second, 2), (third, 3)] {
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        let frame = worker.drain();
+        assert_eq!(frame.revision_through, sequence);
+        assert_eq!(frame.revision.unwrap().unwrap().utf8, [count]);
     }
 }
 
@@ -555,6 +594,37 @@ fn collect_until_stopped(mailbox: &Mailbox<u64>, wakes: &Receiver<()>) -> Vec<No
 }
 
 #[test]
+fn panic_during_publication_keeps_the_last_verdict_out_of_unrun() {
+    let (wake, wakes) = channel();
+    let worker = Worker::start_with_host(
+        2,
+        |_| DeliveryProbe::default(),
+        move || {
+            let _ = wake.send(());
+        },
+        None,
+        |core| {
+            if !core.ran.lock().unwrap().is_empty() {
+                panic!("seeded failure after delivery");
+            }
+            false
+        },
+    )
+    .unwrap();
+    let seq = worker.deliver(1, reply()).unwrap();
+    let notes = collect_until_stopped(&worker.mailbox(), &wakes);
+    assert!(
+        matches!(
+            notes.as_slice(),
+            [Notification::Verdict { sequence, verdict: Verdict::Accepted },
+             Notification::Stopped { unrun, panicked: true }]
+             if *sequence == seq && unrun.is_empty()
+        ),
+        "{notes:?}"
+    );
+}
+
+#[test]
 fn drop_during_first_batched_delivery_does_not_run_queued_replies() {
     let ran = Arc::new(Mutex::new(Vec::new()));
     let ran_w = ran.clone();
@@ -571,8 +641,7 @@ fn drop_during_first_batched_delivery_does_not_run_queued_replies() {
             back_entered: Some(back_enter_tx),
             back_release: Some(back_release),
             pause_on: Some((1, d1_enter_tx, d1_release)),
-            panic_on: None,
-            queued: None,
+            ..DeliveryProbe::default()
         },
         move || {
             let _ = wake_tx.send(());
@@ -644,9 +713,8 @@ fn panic_in_second_batched_delivery_preserves_first_accepted_verdict() {
             ran: ran_w,
             back_entered: Some(back_enter_tx),
             back_release: Some(back_release),
-            pause_on: None,
             panic_on: Some(2),
-            queued: None,
+            ..DeliveryProbe::default()
         },
         move || {
             let _ = wake_tx.send(());

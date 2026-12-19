@@ -39,7 +39,7 @@ class ExactCanvasView(
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val symbols = ExactSymbolRenderer()
-    internal fun heightSettlement(id: Int) = gestures.heightSettlement(id)
+    internal fun releaseSettlement(id: Int, wireKind: Int) = gestures.releaseSettlement(id, wireKind)
     internal fun gestureTransform(id: Int): GestureController.TransformState? = gestures.transformFor(id)
     internal fun hasActiveGestureTransforms(): Boolean = gestures.hasActiveTransforms()
     internal fun hiddenReorderRowId(): Int = gestures.hiddenReorderRowId

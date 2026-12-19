@@ -312,7 +312,7 @@ impl Interval {
 /// Staged with the turn so a refusal preserves the committed presentation and deadlines.
 #[derive(Clone)]
 pub(crate) struct LiveTimes {
-    pub(crate) context: TimeContext,
+    pub(crate) context: Rc<TimeContext>,
     pub(crate) context_changed: bool,
     columns: &'static crate::ColumnLink,
     nodes: Rc<BTreeMap<SlotId, LiveNode>>,
@@ -339,7 +339,7 @@ impl LiveTimes {
         let context = facts.map(TimeContext::from_host_facts).unwrap_or_default();
         Self {
             context_changed: false,
-            context,
+            context: Rc::new(context),
             columns,
             nodes: Rc::new(BTreeMap::new()),
             intervals: Rc::new(BTreeMap::new()),
@@ -367,99 +367,75 @@ impl LiveTimes {
         now_ms: f64,
         context: &TimeContext,
     ) -> Result<(Self, bool), CoreFault> {
-        let reset = self.context_changed || self.context != *context;
-        let mut next_nodes: Option<BTreeMap<SlotId, LiveNode>> = None;
-        let mut next_intervals: Option<BTreeMap<SlotId, Interval>> = None;
-        let mut any_write = false;
+        let mut next = self.clone();
+        let replace_context = *self.context != *context;
+        let reset = self.context_changed || replace_context;
+        next.context_changed = false;
+        if replace_context {
+            next.context = Rc::new(context.clone());
+        }
         turn.for_each_time_write(
             PropId::Datetime as u16,
             PropId::TimeFormat as u16,
             [PropId::Start as u16, PropId::End as u16],
-            |id, write| {
-                any_write = true;
-                match write {
-                    TimeWrite::Removed => {
-                        if next_nodes.as_ref().unwrap_or(&self.nodes).contains_key(&id) {
-                            next_nodes
-                                .get_or_insert_with(|| (*self.nodes).clone())
-                                .remove(&id);
-                        }
-                        if next_intervals
-                            .as_ref()
-                            .unwrap_or(&self.intervals)
-                            .contains_key(&id)
-                        {
-                            next_intervals
-                                .get_or_insert_with(|| (*self.intervals).clone())
-                                .remove(&id);
-                        }
+            |id, write| match write {
+                TimeWrite::Removed => {
+                    if next.nodes.contains_key(&id) {
+                        Rc::make_mut(&mut next.nodes).remove(&id);
                     }
-                    TimeWrite::Tag(Some("time")) => {
-                        next_nodes
-                            .get_or_insert_with(|| (*self.nodes).clone())
-                            .entry(id)
-                            .or_default()
-                            .is_time = true;
+                    if next.intervals.contains_key(&id) {
+                        Rc::make_mut(&mut next.intervals).remove(&id);
                     }
-                    TimeWrite::Tag(_) => {
-                        if next_nodes.as_ref().unwrap_or(&self.nodes).contains_key(&id) {
-                            if let Some(node) = next_nodes
-                                .get_or_insert_with(|| (*self.nodes).clone())
-                                .get_mut(&id)
-                            {
-                                node.is_time = false;
-                            }
-                        }
+                }
+                TimeWrite::Tag(Some("time")) => {
+                    Rc::make_mut(&mut next.nodes).entry(id).or_default().is_time = true;
+                }
+                TimeWrite::Tag(_) => {
+                    if next.nodes.contains_key(&id) {
+                        Rc::make_mut(&mut next.nodes).get_mut(&id).unwrap().is_time = false;
                     }
-                    TimeWrite::Datetime(dt) => {
-                        next_nodes
-                            .get_or_insert_with(|| (*self.nodes).clone())
-                            .entry(id)
-                            .or_default()
-                            .datetime = dt;
-                    }
-                    TimeWrite::Format(fmt) => {
-                        next_nodes
-                            .get_or_insert_with(|| (*self.nodes).clone())
-                            .entry(id)
-                            .or_default()
-                            .format = fmt.map(Rc::from);
-                    }
-                    TimeWrite::Start(start) => {
-                        let interval = next_intervals
-                            .get_or_insert_with(|| (*self.intervals).clone())
-                            .entry(id)
-                            .or_default();
-                        interval.start = start;
-                        interval.due = Some(now_ms);
-                    }
-                    TimeWrite::End(end) => {
-                        let interval = next_intervals
-                            .get_or_insert_with(|| (*self.intervals).clone())
-                            .entry(id)
-                            .or_default();
-                        interval.end = end;
-                        interval.due = Some(now_ms);
-                    }
+                }
+                TimeWrite::Datetime(dt) => {
+                    Rc::make_mut(&mut next.nodes)
+                        .entry(id)
+                        .or_default()
+                        .datetime = dt;
+                }
+                TimeWrite::Format(fmt) => {
+                    Rc::make_mut(&mut next.nodes).entry(id).or_default().format = fmt.map(Rc::from);
+                }
+                TimeWrite::Start(start) => {
+                    let interval = Rc::make_mut(&mut next.intervals).entry(id).or_default();
+                    interval.start = start;
+                    interval.due = Some(now_ms);
+                }
+                TimeWrite::End(end) => {
+                    let interval = Rc::make_mut(&mut next.intervals).entry(id).or_default();
+                    interval.end = end;
+                    interval.due = Some(now_ms);
                 }
             },
         );
-        let due_now = self.next_due.is_some_and(|due| due <= now_ms);
-        if !reset && !any_write && !due_now {
-            let all_live = self.nodes.keys().all(|id| turn.is_live(*id))
-                && self.intervals.keys().all(|id| turn.is_live(*id));
-            if all_live {
-                return Ok((self.clone(), false));
-            }
-        }
+
+        // A staged write detaches its map. Shared maps need work only for
+        // a clock change, a deadline or a slot retired with its subtree.
         let mut mutated = false;
+        let needs_refresh =
+            |id, due: Option<f64>| !turn.is_live(id) || due.is_some_and(|at| at <= now_ms);
         let intervals_need_work = reset
-            || next_intervals.is_some()
-            || self.intervals.iter().any(|(&id, interval)| {
-                !turn.is_live(id) || interval.due.is_some_and(|d| d <= now_ms)
-            });
+            || !Rc::ptr_eq(&next.intervals, &self.intervals)
+            || self
+                .intervals
+                .iter()
+                .any(|(&id, v)| needs_refresh(id, v.due));
+        let nodes_need_work = reset
+            || !Rc::ptr_eq(&next.nodes, &self.nodes)
+            || self.nodes.iter().any(|(&id, v)| needs_refresh(id, v.due));
+        if !nodes_need_work && !intervals_need_work {
+            return Ok((next, false));
+        }
         if intervals_need_work {
-            let intervals = next_intervals.get_or_insert_with(|| (*self.intervals).clone());
+            let intervals = Rc::make_mut(&mut next.intervals);
             intervals.retain(|id, _| turn.is_live(*id));
             for (&id, interval) in intervals.iter_mut() {
                 if reset || interval.due.is_some_and(|due| due <= now_ms) {
@@ -468,14 +444,8 @@ impl LiveTimes {
                 }
             }
         }
-        let nodes_need_work = reset
-            || next_nodes.is_some()
-            || self
-                .nodes
-                .iter()
-                .any(|(&id, live)| !turn.is_live(id) || live.due.is_some_and(|d| d <= now_ms));
         if nodes_need_work {
-            let nodes = next_nodes.get_or_insert_with(|| (*self.nodes).clone());
+            let nodes = Rc::make_mut(&mut next.nodes);
             nodes.retain(|id, _| turn.is_live(*id));
             let now = context.epoch_at_zero + now_ms;
             for (&id, live) in nodes.iter_mut() {
@@ -538,71 +508,10 @@ impl LiveTimes {
             }
             nodes.retain(|_, live| live.is_time);
         }
-        let nodes = next_nodes
-            .map(Rc::new)
-            .unwrap_or_else(|| Rc::clone(&self.nodes));
-        let intervals = next_intervals
-            .map(Rc::new)
-            .unwrap_or_else(|| Rc::clone(&self.intervals));
-        let next_due = min_due(&nodes, &intervals);
-        let next = Self {
-            context: if reset {
-                context.clone()
-            } else {
-                self.context.clone()
-            },
-            context_changed: false,
-            columns: self.columns,
-            nodes,
-            intervals,
-            next_due,
-        };
+        next.next_due = min_due(&next.nodes, &next.intervals);
         Ok((next, mutated))
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn english_time_wraps_tiny_negative_wall_to_midnight_not_noon() {
-        let req = TimeRequest {
-            datetime: 0.0,
-            now: 0.0,
-            format: "time-short",
-            utc_offset: -1e-15,
-        };
-        assert_eq!(english(&req).as_deref(), Some("12:00 AM"));
-        let med = TimeRequest {
-            format: "time-medium",
-            ..req
-        };
-        assert_eq!(english(&med).as_deref(), Some("12:00:00 AM"));
-    }
-
-    #[test]
-    fn static_relative_reservation_matches_reference_samples() {
-        let mut values = vec!["in 59 min, 59 sec".into(), "59 min, 59 sec ago".into()];
-        for minutes in [
-            59.0,
-            23.0 * 60.0,
-            29.0 * 1440.0,
-            11.0 * 43_200.0,
-            9998.0 * 525_600.0,
-        ] {
-            for sign in [-1.0, 1.0] {
-                let q = TimeRequest {
-                    datetime: 0.0,
-                    now: sign * minutes * 60_000.0,
-                    format: "relative",
-                    utc_offset: 0.0,
-                };
-                if let Some(v) = english(&q) {
-                    values.push(v);
-                }
-            }
-        }
-        assert_eq!(RELATIVE_RESERVATION, values.join("\n"));
-    }
-}
+mod tests;

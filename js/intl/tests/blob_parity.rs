@@ -38,19 +38,12 @@ fn blob_provider_exact_prefix_dedup_and_missing_parity() {
         load(locale!("en").into(), "", false).unwrap().payload.get(),
         b"en-default"
     );
-    assert_eq!(
-        load(locale!("en").into(), "latn", false)
-            .unwrap()
-            .payload
-            .get(),
-        b"en-latn"
-    );
-    assert_eq!(
-        load(locale!("de").into(), "latn", false)
-            .unwrap()
-            .payload
-            .get(),
-        b"en-latn"
+    let en = load(locale!("en").into(), "latn", false).unwrap().payload;
+    let de = load(locale!("de").into(), "latn", false).unwrap().payload;
+    assert_eq!(en.get(), b"en-latn");
+    assert!(
+        std::ptr::eq(*en.get(), *de.get()),
+        "duplicate payload was copied"
     );
     // Prefix match hits first lexicographic entry starting with prefix
     assert_eq!(

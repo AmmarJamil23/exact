@@ -171,7 +171,7 @@ impl Prepared {
             && seed.is_none()
             && style0.unicode_bidi != UnicodeBidi::Plaintext
             && default_base == 0
-            && flow.text.is_ascii();
+            && flow.is_ascii();
         if all_non_bn_ascii {
             for chunk in flow.text.as_bytes().chunks(256) {
                 charge_chunk!(work, chunk.len());
@@ -183,7 +183,7 @@ impl Prepared {
         }
         let mut start = 0;
         let mut parts = Vec::new();
-        if !all_non_bn_ascii && flow.text.is_ascii() {
+        if !all_non_bn_ascii && flow.is_ascii() {
             let mut offset = 0usize;
             for chunk in flow.text.as_bytes().chunks(256) {
                 charge_chunk!(work, chunk.len());

@@ -1,122 +1,101 @@
-//! Deterministic unit tests for one-shot quiet-idle macOS malloc reclamation.
 use super::*;
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
 
-struct Counter {
-    fires: Mutex<Vec<Instant>>,
-    cv: Condvar,
-}
-
-impl Counter {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            fires: Mutex::new(Vec::new()),
-            cv: Condvar::new(),
-        })
-    }
-
-    fn wait_for(&self, expected: usize, timeout: Duration) -> Vec<Instant> {
-        let mut guard = self.fires.lock().unwrap();
-        let deadline = Instant::now() + timeout;
-        while guard.len() < expected {
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-            let (g, res) = self.cv.wait_timeout(guard, deadline - now).unwrap();
-            guard = g;
-            if res.timed_out() {
-                break;
-            }
-        }
-        guard.clone()
+impl IdleRelief {
+    pub(crate) fn armed(&self) -> bool {
+        self.deadline.is_some()
     }
 }
 
 #[test]
-fn quiet_idle_relief_debounces_burst_fires_once_stays_dormant_and_rearms() {
-    let counter = Counter::new();
-    let hook = Arc::clone(&counter);
-    let delay = Duration::from_millis(80);
-    let relief = IdleRelief::with_hook(delay, move || {
-        let mut fires = hook.fires.lock().unwrap();
-        fires.push(Instant::now());
-        hook.cv.notify_all();
-    });
+fn quiet_idle_relief_debounces_bursts_and_rearms() {
+    let session = Arc::<Session>::default();
+    let relief = &mut session.0.lock().unwrap().idle_relief;
+    relief.activity(&session, false);
+    assert_eq!(relief.deadline, None);
+    relief.activity(&session, true);
+    let first = relief.deadline.unwrap();
+    relief.deadline = Some(first - Duration::from_secs(1));
+    relief.activity(&session, false);
+    let due = relief.deadline.unwrap();
+    assert!(due >= first);
+    relief.activity(&session, true);
+    assert_eq!(Arc::weak_count(&session), 1);
+    let due = relief.deadline.unwrap();
+    let early = Duration::from_millis(1);
+    assert_eq!(relief.remaining(due - early), Some(early));
+    assert_eq!(relief.remaining(due), Some(Duration::ZERO));
+    relief.activity(&session, false);
+    assert_eq!(relief.remaining(due + QUIET), None);
+    relief.activity(&session, true);
+    assert!(relief.deadline.is_some());
+}
 
-    // Repeated arm/postpone calls during a burst postpone firing until quiet idle.
-    relief.arm();
-    let mut last_activity = Instant::now();
-    for step in 0..4 {
-        std::thread::sleep(Duration::from_millis(25));
-        last_activity = Instant::now();
-        if step % 2 == 0 {
-            relief.arm();
-        } else {
-            relief.postpone();
-        }
-        assert!(
-            counter.fires.lock().unwrap().is_empty(),
-            "relief fired mid-burst at step {step}"
-        );
+#[test]
+fn quiet_scroll_reports_cannot_trigger_relief_during_a_gesture() {
+    use super::super::{
+        exact_worker_scroll_active, exact_worker_scroll_interactive, WorkerSession,
+    };
+    let mut worker = WorkerSession::default();
+    let session = worker.meta.clone();
+    let raw = std::ptr::from_mut(&mut worker).cast();
+    let gesture = |active| unsafe { exact_worker_scroll_active(raw, active) };
+    let burst = || {
+        session
+            .0
+            .lock()
+            .unwrap()
+            .idle_relief
+            .activity(&session, true)
+    };
+    let deadline = || session.0.lock().unwrap().idle_relief.deadline;
+    let remaining = |now| session.0.lock().unwrap().idle_relief.remaining(now);
+    burst();
+    let due = deadline().unwrap();
+    gesture(true);
+    gesture(true);
+    assert_eq!(remaining(due), None);
+    gesture(false);
+    // A settled report from one view can arrive while the other is still live.
+    unsafe { exact_worker_scroll_interactive(raw, false) };
+    burst();
+    assert_eq!(deadline(), None);
+    gesture(false);
+    let resumed = deadline().unwrap();
+    assert!(resumed >= due);
+    assert_eq!(remaining(resumed), Some(Duration::ZERO));
+}
+
+#[test]
+fn a_pending_callback_cannot_keep_a_session_alive() {
+    let session = Arc::<Session>::default();
+    let weak = Arc::downgrade(&session);
+    session
+        .0
+        .lock()
+        .unwrap()
+        .idle_relief
+        .activity(&session, true);
+    drop(session);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn malloc_relief_borrows_the_task_port() {
+    extern "C" {
+        fn mach_port_get_refs(task: u32, name: u32, right: u32, refs: *mut u32) -> i32;
+    }
+    fn send_rights() -> u32 {
+        let task = unsafe { mach_task_self_ };
+        let mut refs = 0;
+        assert_eq!(unsafe { mach_port_get_refs(task, task, 0, &mut refs) }, 0);
+        refs
     }
 
-    let first = counter.wait_for(1, Duration::from_secs(2));
-    assert_eq!(first.len(), 1, "expected exactly one fire after quiet idle");
-    assert!(
-        first[0].saturating_duration_since(last_activity) >= Duration::from_millis(65),
-        "relief fired before the quiet window elapsed"
-    );
-
-    // Dormant state must never re-fire while idle, and postpone must not re-arm it.
-    relief.postpone();
-    let still_idle = counter.wait_for(2, Duration::from_millis(220));
-    assert_eq!(
-        still_idle.len(),
-        1,
-        "dormant idle relief re-fired without new activity"
-    );
-
-    // Subsequent burst activity re-arms for one fresh quiet-idle fire.
-    let rearm_at = Instant::now();
-    relief.arm();
-    let second = counter.wait_for(2, Duration::from_secs(2));
-    assert_eq!(second.len(), 2, "relief did not re-arm after second burst");
-    assert!(
-        second[1].saturating_duration_since(rearm_at) >= Duration::from_millis(65),
-        "re-armed relief fired before quiet window"
-    );
-
-    let after_second = counter.wait_for(3, Duration::from_millis(220));
-    assert_eq!(
-        after_second.len(),
-        2,
-        "re-armed relief failed to return to dormant state"
-    );
-}
-
-#[test]
-fn dropping_armed_idle_relief_cancels_pending_fire() {
-    let counter = Counter::new();
-    let hook = Arc::clone(&counter);
-    let relief = IdleRelief::with_hook(Duration::from_millis(50), move || {
-        let mut fires = hook.fires.lock().unwrap();
-        fires.push(Instant::now());
-        hook.cv.notify_all();
-    });
-    relief.arm();
-    drop(relief);
-
-    let fires = counter.wait_for(1, Duration::from_millis(180));
-    assert!(fires.is_empty(), "dropped IdleRelief must not fire");
-}
-
-#[test]
-fn real_malloc_zone_pressure_relief_runs_cleanly_on_macos() {
-    let mut blocks: Vec<Vec<u8>> = (0..64).map(|i| vec![i as u8; 128 * 1024]).collect();
-    std::hint::black_box(&blocks);
-    blocks.clear();
-    drop(blocks);
-    release_malloc_pages();
+    let blocks: Vec<_> = (1..=8).map(|i| vec![i as u8; 256 * 1024]).collect();
+    drop(std::hint::black_box(blocks));
+    let before = send_rights();
+    for _ in 0..8 {
+        release_malloc_pages();
+    }
+    assert_eq!(send_rights(), before);
 }

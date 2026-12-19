@@ -409,6 +409,103 @@ pub fn place<V: Clone>(
 pub fn place_with<V: Clone>(
     turn: &mut Turn<'_>,
     parent: SlotId,
+    edits: Vec<Placed<V>>,
+    previous: &Instances<V>,
+    next: &mut Instances<V>,
+    text: fn(&V) -> &str,
+    same: Same<V>,
+    publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
+    owned: Option<impl FnMut(&str, SlotId) -> bool>,
+) -> Result<Vec<SlotId>, CoreFault> {
+    place_prepared(
+        turn, parent, edits, previous, next, text, same, publish, owned, None,
+    )
+}
+
+type StyleOf<V> = fn(
+    crate::style_ir::StylePropId,
+    &V,
+    Option<crate::style_ir::named::NamedStyles>,
+) -> Option<crate::style_ir::StyleValue>;
+
+/// Prepare only a complete leading run of scalar declarations. A border
+/// joins that run and needs the publisher to set its edge as well.
+fn prepare<V>(
+    turn: &Turn<'_>,
+    node: &Node<V>,
+    read: StyleOf<V>,
+) -> Result<(InlineStyle, usize), CoreFault> {
+    let mut inline = InlineStyle::default();
+    let names = turn.session.layout.names();
+    let len = node
+        .fields
+        .iter()
+        .take_while(|(f, _)| matches!(f, Field::Style(..)))
+        .count();
+    if matches!(node.fields.get(len), Some((Field::Border { .. }, _))) {
+        return Ok(Default::default());
+    }
+    for &(field, ref value) in &node.fields[..len] {
+        let Field::Style(property, written) = field else {
+            unreachable!()
+        };
+        let Some(typed) = value.as_ref().and_then(|v| read(property, v, names)) else {
+            return Ok(Default::default());
+        };
+        inline.set(
+            property,
+            Some(crate::style_ir::StyleOperand::binding(typed, written)),
+            len.min(16) as u8,
+        )?;
+    }
+    Ok((inline, len))
+}
+
+fn initial_style<V>(
+    turn: &Turn<'_>,
+    edits: &[Placed<V>],
+    same: Same<V>,
+    read: StyleOf<V>,
+) -> Result<(InlineStyle, usize), CoreFault> {
+    let mut inserted = edits.iter().filter_map(|edit| match edit {
+        Placed::Insert { node, .. } => Some(node),
+        _ => None,
+    });
+    let Some(first) = inserted.next() else {
+        return Ok(Default::default());
+    };
+    let (inline, n) = prepare(turn, first, read)?;
+    let Some(second) = inserted.next() else {
+        return Ok((inline, n));
+    };
+    let shared = |other: &Node<V>| {
+        other.declaration == first.declaration
+            && other.kind == first.kind
+            && !matches!(
+                other.fields.get(n),
+                Some((Field::Style(..) | Field::Border { .. }, _))
+            )
+            && other.fields.get(..n).is_some_and(|fields| {
+                fields.iter().zip(&first.fields).all(|((a, x), (b, y))| {
+                    a == b && x.as_ref().zip(y.as_ref()).is_some_and(|(x, y)| same(x, y))
+                })
+            })
+    };
+    if n == 0 || !shared(second) || !inserted.all(shared) {
+        return Ok(Default::default());
+    }
+    let InlineStyle::Owned(values) = inline else {
+        unreachable!()
+    };
+    Ok((InlineStyle::Shared(Rc::from(values)), n))
+}
+
+/// A publisher can opt in when it sets literal inline styles directly.
+/// Sharing their leading block keeps the field history and permits later
+/// writes or clears to change the inline declarations on one row.
+pub fn place_prepared<V: Clone>(
+    turn: &mut Turn<'_>,
+    parent: SlotId,
     mut edits: Vec<Placed<V>>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
@@ -416,7 +513,12 @@ pub fn place_with<V: Clone>(
     same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
     mut owned: Option<impl FnMut(&str, SlotId) -> bool>,
+    literals: Option<StyleOf<V>>,
 ) -> Result<Vec<SlotId>, CoreFault> {
+    let (initial, skip) = match literals {
+        Some(read) => initial_style(turn, &edits, same, read)?,
+        None => Default::default(),
+    };
     turn.table_work()
         .count(|c| c.rows_reconciled += edits.len() as u64);
     let mut slots = Vec::new();
@@ -454,22 +556,24 @@ pub fn place_with<V: Clone>(
                 .collection(parent)
                 .ok_or(CoreFault::InvalidPlan)?
                 .base();
-            turn.apply_batch(base, &mut keyed, Some(&mut slots))?;
+            turn.apply_batch(base, &mut keyed, Some(&mut slots), Some(initial))?;
         }
     }
     let mut fresh = slots.iter();
     let mut pending = Vec::new();
     let mut peer = None;
     for edit in edits {
-        let (id, node) = match edit {
+        let (id, node, start) = match edit {
             Placed::Delete(_) | Placed::Move { .. } => continue,
-            Placed::Insert { node, .. } => (*fresh.next().ok_or(CoreFault::InvalidPlan)?, node),
-            Placed::Update { id, node } => (id, node),
+            Placed::Insert { node, .. } => {
+                (*fresh.next().ok_or(CoreFault::InvalidPlan)?, node, skip)
+            }
+            Placed::Update { id, node } => (id, node, 0),
         };
         let Node {
             fields, children, ..
         } = node;
-        publish_from(turn, id, peer, fields, previous, next, same, publish)?;
+        publish_from(turn, id, peer, start, fields, previous, next, same, publish)?;
         peer = Some(id);
         if let Some(owned) = &mut owned {
             if owns(turn, parent, id, owned)? {
@@ -482,7 +586,7 @@ pub fn place_with<V: Clone>(
     }
     if !pending.is_empty() {
         descend(
-            turn, pending, None, previous, next, text, same, publish, owned,
+            turn, pending, None, previous, next, text, same, publish, owned, literals,
         )?;
     }
     Ok(slots)
@@ -498,13 +602,14 @@ pub fn publish_fields<V: Clone>(
     same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<(), CoreFault> {
-    publish_from(turn, id, None, fields, previous, next, same, publish)
+    publish_from(turn, id, None, 0, fields, previous, next, same, publish)
 }
 
 fn publish_from<V: Clone>(
     turn: &mut Turn<'_>,
     id: SlotId,
     peer: Option<SlotId>,
+    mut start: usize,
     fields: Fields<V>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
@@ -516,8 +621,11 @@ fn publish_from<V: Clone>(
     }
     let old = Some(previous.fields(id)).filter(|f| !f.is_empty());
     let style = |field: Field| matches!(field, Field::Style(..) | Field::Border { .. });
-    let mut start = 0;
-    for run in fields.chunk_by(|a, b| style(a.0) && style(b.0)) {
+    for run in fields
+        .get(start..)
+        .ok_or(CoreFault::InvalidPlan)?
+        .chunk_by(|a, b| style(a.0) && style(b.0))
+    {
         let apply = |turn: &mut Turn<'_>| {
             for (i, (field, value)) in run.iter().enumerate() {
                 let held = old
@@ -586,6 +694,7 @@ pub fn reconcile_siblings<V: Clone>(
         same,
         publish,
         None::<fn(&str, SlotId) -> bool>,
+        None,
     )
 }
 
@@ -613,6 +722,7 @@ pub fn reconcile_with<V: Clone>(
         same,
         publish,
         Some(owned),
+        None,
     )
 }
 
@@ -639,6 +749,7 @@ fn populate_one<V>(
     node: &mut Node<V>,
     text: fn(&V) -> &str,
     ids: &mut Vec<SlotId>,
+    inline: InlineStyle,
 ) -> Result<(), CoreFault> {
     let parent = base.parent;
     let row = &mut node.row;
@@ -660,6 +771,7 @@ fn populate_one<V>(
         label,
         node.kind,
         None,
+        inline,
     )?;
     turn.body_paint(id, Some(node.declaration))?;
     turn.text_present(id, row.text.is_some())?;
@@ -696,6 +808,7 @@ fn descend<V: Clone>(
     same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
     mut owned: Option<impl FnMut(&str, SlotId) -> bool>,
+    literals: Option<StyleOf<V>>,
 ) -> Result<(), CoreFault> {
     // One recent slot per bucket for this walk only. A collision costs a miss.
     let mut peers = [None; 32];
@@ -710,6 +823,7 @@ fn descend<V: Clone>(
             turn.table_work()
                 .count(|c| c.rows_reconciled += nodes.len() as u64);
         }
+        let mut skip = 0;
         replaced.record(parts);
         let fresh = turn.collection(parent).is_none();
         if fresh {
@@ -730,7 +844,12 @@ fn descend<V: Clone>(
                     .ok_or(CoreFault::InvalidPlan)?
                     .base();
                 if let [node] = nodes.as_mut_slice() {
-                    populate_one(turn, base, node, text, &mut ids)?;
+                    let (inline, n) = match literals {
+                        Some(read) => prepare(turn, node, read)?,
+                        None => Default::default(),
+                    };
+                    skip = n;
+                    populate_one(turn, base, node, text, &mut ids, inline)?;
                 } else {
                     turn.populate(
                         base,
@@ -763,7 +882,12 @@ fn descend<V: Clone>(
                 ..
             } = node;
             let at = declaration as usize % peers.len();
-            publish_from(turn, id, peers[at], fields, previous, next, same, publish)?;
+            if skip > 0 {
+                turn.share_inline_style(id, peers[at]);
+            }
+            publish_from(
+                turn, id, peers[at], skip, fields, previous, next, same, publish,
+            )?;
             peers[at] = Some(id);
             if let Some(owned) = &mut owned {
                 if owns(turn, parent, id, owned)? {

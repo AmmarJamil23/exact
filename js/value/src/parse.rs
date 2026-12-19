@@ -6,7 +6,7 @@
 //! unit in the last place away for 16–17 digit numbers.
 
 use crate::json::{Json, Number, Object};
-use exact_plan::Value;
+use exact_plan::{value::scan_plain_json_bytes, Value};
 use std::fmt;
 use std::sync::Arc;
 
@@ -347,7 +347,7 @@ impl<'a> Parser<'a> {
             }
             b'"' => {
                 self.at += 1;
-                let text = self.string()?;
+                let (text, _) = self.string()?;
                 Ok(visit.string(text))
             }
             b'[' => {
@@ -434,7 +434,7 @@ impl<'a> Parser<'a> {
 
     /// A number whose text began at `start` (its `-`, if negative, already
     /// consumed). An integer that fits 64 bits stays an integer; anything
-    /// else is a float, read from its whole text and correctly rounded.
+    /// else is a correctly rounded float.
     fn number(&mut self, start: usize, positive: bool) -> Result<Number, Error> {
         let bytes = self.bytes;
         let len = bytes.len();
@@ -481,7 +481,7 @@ impl<'a> Parser<'a> {
             Some(_) => return Err(self.error(Code::InvalidNumber)),
         }
         let mut float = overflowed;
-        let mut frac_digits = 0i32;
+        let mut frac_digits = 0;
         if self.at < len && bytes[self.at] == b'.' {
             float = true;
             let mut at = self.at + 1;
@@ -497,7 +497,6 @@ impl<'a> Parser<'a> {
                 if !overflowed {
                     if significand <= (u64::MAX - 9) / 10 {
                         significand = significand * 10 + u64::from(d);
-                        frac_digits = frac_digits.saturating_add(1);
                     } else {
                         overflowed = true;
                     }
@@ -505,6 +504,7 @@ impl<'a> Parser<'a> {
                 at += 1;
             }
             self.at = at;
+            frac_digits = (at - frac_start) as i64;
             if at == frac_start {
                 return Err(match self.peek() {
                     Some(_) => self.peek_error(Code::InvalidNumber),
@@ -569,24 +569,17 @@ impl<'a> Parser<'a> {
         if zero {
             return Ok(Number::Float(if positive { 0.0 } else { -0.0 }));
         }
-        // Clinger exact IEEE-754 fast path: when both significand (<= 2^53) and
-        // 10^|exp| (|exp| <= 22) are exact f64 values, one multiply or divide is
-        // bit-for-bit correctly rounded without re-scanning the decimal text.
-        if !overflowed && significand <= (1u64 << 53) {
-            if let Some(exp10) = signed_exponent.checked_sub(frac_digits) {
-                if (-22..=22).contains(&exp10) {
-                    let mut value = significand as f64;
-                    if exp10 > 0 {
-                        value *= POW10[exp10 as usize];
-                    } else if exp10 < 0 {
-                        value /= POW10[(-exp10) as usize];
-                    }
-                    if !positive {
-                        value = -value;
-                    }
-                    return Ok(Number::Float(value));
-                }
+        // Both operands are exact in this range. Leave larger written exponents
+        // to exact_num, which saturates them before subtracting fractional digits.
+        let exp10 = i64::from(signed_exponent) - frac_digits;
+        if !overflowed && significand <= (1u64 << 53) && signed_exponent <= 22 && exp10 >= -22 {
+            let mut value = significand as f64;
+            if exp10 > 0 {
+                value *= POW10[exp10 as usize];
+            } else if exp10 < 0 {
+                value /= POW10[(-exp10) as usize];
             }
+            return Ok(Number::Float(if positive { value } else { -value }));
         }
         // The text is JSON number syntax, which is ASCII and which the
         // decimal reader accepts.
@@ -599,11 +592,12 @@ impl<'a> Parser<'a> {
 
     /// A string after its opening quote: borrowed from the input when it has
     /// no escapes. Its UTF-8 is checked; escapes must pair their surrogates.
-    fn string(&mut self) -> Result<&str, Error> {
+    /// Split the borrow so object keys can be interned even when text uses scratch space.
+    fn string(&mut self) -> Result<(&str, &mut KeyInterner), Error> {
         self.scratch.clear();
         let mut start = self.at;
         loop {
-            self.at = scan_plain_string(self.bytes, self.at);
+            self.at = scan_plain_json_bytes(self.bytes, self.at);
             match self.peek() {
                 None => return Err(self.error(Code::EofWhileParsingString)),
                 Some(b'"') => {
@@ -614,11 +608,12 @@ impl<'a> Parser<'a> {
                         &self.scratch
                     };
                     self.at += 1;
-                    return std::str::from_utf8(text).map_err(|err| {
+                    let text = std::str::from_utf8(text).map_err(|err| {
                         let mut error = self.error_at(self.at, Code::InvalidUnicodeCodePoint);
                         error.column = error.column.saturating_sub(text.len() - err.valid_up_to());
                         error
-                    });
+                    })?;
+                    return Ok((text, &mut self.keys));
                 }
                 Some(b'\\') => {
                     self.scratch.extend_from_slice(&self.bytes[start..self.at]);
@@ -721,39 +716,6 @@ const HEX_LUT: [u8; 256] = {
     table
 };
 
-/// Advance past bytes that are neither `"`, `\`, nor control chars (`< 0x20`),
-/// scanning 8 bytes per iteration via SWAR across both ASCII and UTF-8 bytes.
-#[inline]
-fn scan_plain_string(bytes: &[u8], mut at: usize) -> usize {
-    const LO: u64 = 0x0101_0101_0101_0101;
-    const HI: u64 = 0x8080_8080_8080_8080;
-    const QUOTE: u64 = LO * (b'"' as u64);
-    const SLASH: u64 = LO * (b'\\' as u64);
-    const CTRL: u64 = LO * 0x20;
-    let len = bytes.len();
-    while at + 8 <= len {
-        let w = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-        let ctrl = w.wrapping_sub(CTRL) & !w & HI;
-        let q = w ^ QUOTE;
-        let has_quote = q.wrapping_sub(LO) & !q & HI;
-        let s = w ^ SLASH;
-        let has_slash = s.wrapping_sub(LO) & !s & HI;
-        let mask = ctrl | has_quote | has_slash;
-        if mask != 0 {
-            return at + (mask.trailing_zeros() as usize >> 3);
-        }
-        at += 8;
-    }
-    while at < len {
-        let b = bytes[at];
-        if b == b'"' || b == b'\\' || b < 0x20 {
-            break;
-        }
-        at += 1;
-    }
-    at
-}
-
 impl Items<'_, '_> {
     #[inline]
     pub(crate) fn value_scratch_len(&self) -> usize {
@@ -853,53 +815,17 @@ impl Members<'_, '_> {
 
     fn key_shared(&mut self) -> Result<Option<Arc<String>>, Error> {
         let enable = self.parser.bytes.len() >= 128;
-        let parser = &mut *self.parser;
-        let Some(peek) = parser.whitespace() else {
-            return Err(parser.peek_error(Code::EofWhileParsingObject));
-        };
-        if peek == b'}' {
-            return Ok(None);
-        }
-        if self.first {
-            self.first = false;
-            if peek != b'"' {
-                return Err(parser.peek_error(Code::KeyMustBeAString));
-            }
-        } else if peek == b',' {
-            parser.at += 1;
-            match parser.whitespace() {
-                Some(b'"') => {}
-                Some(b'}') => return Err(parser.peek_error(Code::TrailingComma)),
-                Some(_) => return Err(parser.peek_error(Code::KeyMustBeAString)),
-                None => return Err(parser.peek_error(Code::EofWhileParsingValue)),
-            }
-        } else {
-            return Err(parser.peek_error(Code::ExpectedObjectCommaOrEnd));
-        }
-        parser.at += 1;
-        // Fast path for unescaped keys: borrow directly from `parser.bytes` so `parser.keys`
-        // can be mutated without moving the interner out and back.
-        let start = parser.at;
-        let end = scan_plain_string(parser.bytes, start);
-        if parser.bytes.get(end) == Some(&b'"') {
-            parser.at = end + 1;
-            let text = std::str::from_utf8(&parser.bytes[start..end]).map_err(|err| {
-                let mut error = parser.error_at(parser.at, Code::InvalidUnicodeCodePoint);
-                error.column = error
-                    .column
-                    .saturating_sub((end - start) - err.valid_up_to());
-                error
-            })?;
-            return Ok(Some(parser.keys.intern(text, enable)));
-        }
-        let mut keys = std::mem::take(&mut parser.keys);
-        let key = parser.string().map(|k| keys.intern(k, enable));
-        parser.keys = keys;
-        key.map(Some)
+        Ok(self
+            .key_parts()?
+            .map(|(key, keys)| keys.intern(key, enable)))
     }
 
-    /// The next member's key; `None` at the closing brace.
+    /// The next member's key, or `None` at the closing brace.
     pub(crate) fn key(&mut self) -> Result<Option<&str>, Error> {
+        Ok(self.key_parts()?.map(|(key, _)| key))
+    }
+
+    fn key_parts(&mut self) -> Result<Option<(&str, &mut KeyInterner)>, Error> {
         let parser = &mut *self.parser;
         let Some(peek) = parser.whitespace() else {
             return Err(parser.peek_error(Code::EofWhileParsingObject));

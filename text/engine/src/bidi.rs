@@ -408,8 +408,9 @@ pub(crate) async fn resolve_steps(
     let restart = seed.map(|c| c.strong);
     let mut pure_ltr = requested != Some(1) && !matches!(restart, Some(R | AL));
     let emit_checkpoints = want_checkpoints && requested.is_some();
+    let ascii = crate::work::is_ascii(text, work).await;
     if compact_pure_ltr && !emit_checkpoints && pure_ltr {
-        if text.is_ascii() {
+        if ascii {
             let bytes = text.as_bytes();
             let mut all_ltr = true;
             for chunk in bytes.chunks(256) {
@@ -458,7 +459,7 @@ pub(crate) async fn resolve_steps(
     }
     let mut original = Vec::with_capacity(text.len());
     let mut chars;
-    if text.is_ascii() {
+    if ascii {
         let bytes = text.as_bytes();
         for chunk in bytes.chunks(256) {
             charge_chunk!(work, chunk.len());

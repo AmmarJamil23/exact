@@ -170,7 +170,7 @@ impl Scripts {
 }
 
 async fn scripts(flow: &Flow, work: &mut crate::work::Work) -> (Scripts, usize) {
-    if flow.text.is_ascii() {
+    if flow.is_ascii() {
         let mut last_alpha = None;
         let mut offset = 0usize;
         for chunk in flow.text.as_bytes().chunks(256) {

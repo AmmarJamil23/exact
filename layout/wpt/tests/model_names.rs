@@ -78,6 +78,7 @@ pub fn element_defaults(
             ("border", "1px inset"),
             ("overflow", "hidden"),
         ],
+        "button" => &[("padding", "1px 6px"), ("border", "2px outset")],
         "legend" => &[("padding-inline", "2px")],
         "fieldset" => &[
             ("margin-inline", "2px"),

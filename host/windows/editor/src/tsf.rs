@@ -40,6 +40,18 @@ use windows_core::{
 
 const VIEW: u32 = 1;
 
+fn utf16(line: ropey::RopeSlice<'_>, map: impl Fn(u16) -> u16 + Copy) -> Vec<u16> {
+    let mut text = Vec::with_capacity(line.len_utf16_cu());
+    for chunk in line.chunks() {
+        if chunk.is_ascii() {
+            text.extend(chunk.bytes().map(u16::from).map(map));
+        } else {
+            text.extend(chunk.encode_utf16().map(map));
+        }
+    }
+    text
+}
+
 #[derive(Clone, Copy)]
 pub enum Motion {
     Left,

@@ -276,7 +276,7 @@ pub(crate) async fn collapsed(
             flow.push_raw(c.ch, c.source, c.style, c.kind.clone(), leading);
         }
     }
-    flow.finish_indices();
+    flow.finish_indices(work).await;
     flow
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -244,7 +244,7 @@ pub struct Writer {
 impl Writer {
     /// A writer with `cap` bytes reserved up front.
     #[inline]
-    pub fn with_capacity(cap: usize) -> Self {
+    pub(crate) fn with_capacity(cap: usize) -> Self {
         Writer {
             buf: Vec::with_capacity(cap),
         }

@@ -6,8 +6,8 @@
 
 use crate::blob::PostcardBlobProvider;
 use crate::cache::{
-    fnv_str, hash_date_key, hash_list_key, hash_number_key, hash_plural_key, hash_relative_key,
-    number_opts_match, BoundedCache, FNV_OFFSET,
+    canonical_notation, fnv_str, hash_date_key, hash_list_key, hash_number_key, hash_plural_key,
+    hash_relative_key, number_opts_match, BoundedCache, FNV_OFFSET,
 };
 use crate::datetime::{DateComponents, DateParts, DateProvider, DateTimePattern};
 use crate::number_parts::{tagged, NumberParts};
@@ -325,13 +325,13 @@ impl IntlCatalogue {
             provider,
             iana,
             utc_tz,
-            tz_cache: BoundedCache::new(MAX_FORMATTER_CACHE_ENTRIES),
+            tz_cache: BoundedCache::new(),
             casemap,
-            numbers: BoundedCache::new(MAX_FORMATTER_CACHE_ENTRIES),
-            datetimes: BoundedCache::new(MAX_FORMATTER_CACHE_ENTRIES),
-            plurals: BoundedCache::new(MAX_FORMATTER_CACHE_ENTRIES),
-            lists: BoundedCache::new(MAX_FORMATTER_CACHE_ENTRIES),
-            relatives: BoundedCache::new(MAX_FORMATTER_CACHE_ENTRIES),
+            numbers: BoundedCache::new(),
+            datetimes: BoundedCache::new(),
+            plurals: BoundedCache::new(),
+            lists: BoundedCache::new(),
+            relatives: BoundedCache::new(),
             formatter_builds: 0,
         })
     }
@@ -1040,10 +1040,7 @@ fn canonicalize_number_options(options: &NumberOptions) -> NumberOptions {
         other => other.clone(),
     };
     // Symbol and code currency formats use the short compact scale.
-    let notation = match (&style, options.notation) {
-        (NumberStyle::Currency { .. }, NumberNotation::CompactLong) => NumberNotation::CompactShort,
-        _ => options.notation,
-    };
+    let notation = canonical_notation(&style, options.notation);
     NumberOptions {
         style,
         notation,

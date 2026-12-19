@@ -89,7 +89,7 @@ pub(crate) async fn boundary_steps(
     work: &mut crate::work::Work,
 ) -> Vec<usize> {
     let bytes = text.as_bytes();
-    if bytes.is_ascii() {
+    if crate::work::is_ascii(text, work).await {
         let mut bounds = Vec::with_capacity(bytes.len() + 1);
         for (n, chunk) in bytes.chunks(256).enumerate() {
             charge_chunk!(work, chunk.len());

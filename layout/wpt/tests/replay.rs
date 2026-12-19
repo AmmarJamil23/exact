@@ -123,6 +123,11 @@ mod seeds {
             "",
             r#"<div id="t" style="width:20px;height:10px" data-expected-width="20"></div>"#,
         );
+        let graphic = simple(
+            "",
+            r#"<div style="width:240px"><svg id="t" viewBox="0 0 6 1"
+                data-expected-bounding-client-rect-height="40"><rect width="5" height="1"/></svg></div>"#,
+        );
         let scroll_item = |overflow| {
             simple(
                 "",
@@ -185,6 +190,36 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            Seed {
+                edit: Some(("height = '60px'", "height = '90px'")),
+                ..same(
+                    "stale-replaced-height",
+                    page(
+                        "",
+                        "",
+                        r#"<p>Picture</p><div id="t" style="height:90px">
+                            <div style="float:left;height:100%" data-expected-width="90">
+                                <canvas width="30" height="20" style="display:block;height:100%"></canvas>
+                            </div></div>"#,
+                        "test(() => { document.body.offsetHeight; document.getElementById('t').style.height = '60px'; checkLayout('#t'); }, 'Resize');",
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("margin-left:auto;", "margin-left:0px;")),
+                ..same(
+                    "margin-beside-float",
+                    simple(
+                        "",
+                        r#"<div style="display:flow-root;width:90px">
+                            <div style="float:left;width:20px;height:30px"></div>
+                            <div id="t" style="display:flow-root;width:70px;height:10px;margin-left:auto"
+                                data-expected-margin-left="20"></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             Seed {
                 edit: Some(("justify-self:stretch;", "justify-self:normal;")),
                 ..same(
@@ -372,6 +407,13 @@ mod seeds {
                 ),
                 "pass",
             ),
+            Seed {
+                name: "svg-shape-width",
+                original: graphic.clone(),
+                believed: graphic,
+                edit: Some((r#"width="5""#, r#"width="3""#)),
+                status: "reading-differs",
+            },
             same(
                 "stretched-column-text-overflow",
                 simple(

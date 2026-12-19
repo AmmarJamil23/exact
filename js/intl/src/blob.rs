@@ -236,17 +236,11 @@ impl RawBlobProvider {
         let mut strings = String::with_capacity(256);
         let mut intern: HashMap<&str, (u32, u16)> = HashMap::with_capacity(64);
         let mut markers = HashMap::with_capacity(wire.markers.len());
-        for m in wire.markers {
+        for mut m in wire.markers {
+            m.entries
+                .sort_unstable_by_key(|&(loc, attr, _)| (loc, attr));
             let mut entries = Vec::with_capacity(m.entries.len());
-            let mut sorted = true;
-            let mut prev: Option<(&str, &str)> = None;
             for (loc, attr, idx) in m.entries {
-                if let Some(p) = prev {
-                    if (loc, attr) < p {
-                        sorted = false;
-                    }
-                }
-                prev = Some((loc, attr));
                 let (loc_off, loc_len) = intern_arena(&mut strings, &mut intern, loc)?;
                 let (attr_off, attr_len) = intern_arena(&mut strings, &mut intern, attr)?;
                 entries.push(EntrySpan {
@@ -255,17 +249,6 @@ impl RawBlobProvider {
                     attr_off,
                     attr_len,
                     payload_idx: idx,
-                });
-            }
-            if !sorted {
-                entries.sort_unstable_by(|a, b| {
-                    let al = &strings[a.loc_off as usize..a.loc_off as usize + a.loc_len as usize];
-                    let aa =
-                        &strings[a.attr_off as usize..a.attr_off as usize + a.attr_len as usize];
-                    let bl = &strings[b.loc_off as usize..b.loc_off as usize + b.loc_len as usize];
-                    let ba =
-                        &strings[b.attr_off as usize..b.attr_off as usize + b.attr_len as usize];
-                    (al, aa).cmp(&(bl, ba))
                 });
             }
             markers.insert(
@@ -314,31 +297,23 @@ impl RawBlobProvider {
         attr: &str,
         prefix_match: bool,
     ) -> Option<DataPayload<BufferMarker>> {
-        if let Ok(pos) = m.entries.binary_search_by(|e| {
+        let pos = m.entries.binary_search_by(|e| {
             (
                 self.text(e.loc_off, e.loc_len),
                 self.text(e.attr_off, e.attr_len),
             )
                 .cmp(&(loc, attr))
-        }) {
-            return self.slice_payload(m.entries[pos].payload_idx);
-        }
-        if prefix_match {
-            let pos = m.entries.partition_point(|e| {
-                (
-                    self.text(e.loc_off, e.loc_len),
-                    self.text(e.attr_off, e.attr_len),
-                ) < (loc, attr)
-            });
-            if let Some(e) = m.entries.get(pos) {
-                if self.text(e.loc_off, e.loc_len) == loc
+        });
+        let entry = match pos {
+            Ok(i) => &m.entries[i],
+            // The insertion point is also the first possible prefix match.
+            Err(i) if prefix_match => m.entries.get(i).filter(|e| {
+                self.text(e.loc_off, e.loc_len) == loc
                     && self.text(e.attr_off, e.attr_len).starts_with(attr)
-                {
-                    return self.slice_payload(e.payload_idx);
-                }
-            }
-        }
-        None
+            })?,
+            Err(_) => return None,
+        };
+        self.slice_payload(entry.payload_idx)
     }
 
     #[inline]

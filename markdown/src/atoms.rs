@@ -238,11 +238,20 @@ pub(crate) fn recognize(source: &str, content: &[B], out: &Out, atoms: &Atoms) -
         .kinds
         .iter()
         .position(|k| k.form == AtomForm::Relative);
-    let starts: Vec<usize> = content.iter().map(|r| r.start).collect();
+    let has_prefix = atoms
+        .kinds
+        .iter()
+        .any(|k| matches!(k.form, AtomForm::Prefix(_)));
+    let is_line_start = |pos: usize| content.binary_search_by_key(&pos, |r| r.start).is_ok();
     // The hidden markers inside a range, for a link's default label.
     let label_of = |inner: &B| -> String {
-        let mut text = String::new();
-        let mut at = inner.start;
+        if !out
+            .hidden
+            .iter()
+            .any(|(m, _)| m.start >= inner.start && m.end <= inner.end && !m.is_empty())
+        {
+            return source[inner.clone()].to_string();
+        }
         let mut markers: Vec<&B> = out
             .hidden
             .iter()
@@ -250,6 +259,8 @@ pub(crate) fn recognize(source: &str, content: &[B], out: &Out, atoms: &Atoms) -
             .filter(|m| m.start >= inner.start && m.end <= inner.end && !m.is_empty())
             .collect();
         markers.sort_by_key(|m| m.start);
+        let mut text = String::with_capacity(inner.len());
+        let mut at = inner.start;
         for m in markers {
             if m.start >= at {
                 text.push_str(&source[at..m.start]);
@@ -263,75 +274,81 @@ pub(crate) fn recognize(source: &str, content: &[B], out: &Out, atoms: &Atoms) -
         if c.kind & (LINK | IMAGE) == 0 || !source[c.inner.end..].starts_with("](") {
             continue;
         }
-        if source[c.outer.clone()].contains('\n') {
+        if source[c.outer.clone()].as_bytes().contains(&b'\n') {
             continue;
         }
-        let href = c.href.clone().unwrap_or_default();
-        let lower = href.to_ascii_lowercase();
-        if let Some(kind) = atoms
-            .kinds
-            .iter()
-            .position(|k| matches!(&k.form, AtomForm::Scheme(s) if lower.starts_with(s.as_str())))
-        {
-            candidates.push((0, c.outer.clone(), kind, href, label_of(&c.inner)));
+        let href = c.href.as_deref().unwrap_or("");
+        if let Some(kind) = atoms.kinds.iter().position(|k| {
+            matches!(&k.form, AtomForm::Scheme(s)
+                if href.len() >= s.len() && href.as_bytes()[..s.len()].eq_ignore_ascii_case(s.as_bytes()))
+        }) {
+            candidates.push((0, c.outer.clone(), kind, href.to_owned(), label_of(&c.inner)));
             continue;
         }
         if let Some(kind) = relative {
             let whole = &source[c.outer.clone()];
-            if !has_scheme(&href)
+            if !has_scheme(href)
                 && !href.starts_with("//")
-                && space_before(source, c.outer.start, starts.contains(&c.outer.start))
+                && space_before(source, c.outer.start, is_line_start(c.outer.start))
                 && space_after(source, c.outer.end)
                 && atoms.faces.contains_key(whole)
             {
-                candidates.push((1, c.outer.clone(), kind, href, label_of(&c.inner)));
+                candidates.push((
+                    1,
+                    c.outer.clone(),
+                    kind,
+                    href.to_owned(),
+                    label_of(&c.inner),
+                ));
             }
         }
     }
-    // Prefix tokens, outside code, links, images, autolinks, bare URLs and
-    // footnote references; inside emphasis, strong and strikethrough too, as
-    // the reference finds them in its plain text.
-    let mut excluded: Vec<B> = out
-        .constructs
-        .iter()
-        .filter(|c| c.kind & (CODE | LINK | IMAGE) != 0)
-        .map(|c| c.outer.clone())
-        .collect();
-    excluded.extend(
-        out.marks
+    if has_prefix {
+        // Prefix tokens, outside code, links, images, autolinks, bare URLs and
+        // footnote references; inside emphasis, strong and strikethrough too, as
+        // the reference finds them in its plain text.
+        let mut excluded: Vec<B> = out
+            .constructs
             .iter()
-            .filter(|m| m.flags & LINK != 0)
-            .map(|m| m.range.clone()),
-    );
-    excluded.extend(out.footnotes.iter().map(|(r, _)| r.clone()));
-    excluded.retain(|x| !x.is_empty());
-    let overlaps = |r: &B| excluded.iter().any(|x| x.start < r.end && r.start < x.end);
-    for (kind, k) in atoms.kinds.iter().enumerate() {
-        let AtomForm::Prefix(chars) = &k.form else {
-            continue;
-        };
-        for range in content {
-            let text = &source[range.clone()];
-            for (i, c) in text.char_indices() {
-                if !chars.contains(&c) {
-                    continue;
+            .filter(|c| c.kind & (CODE | LINK | IMAGE) != 0)
+            .map(|c| c.outer.clone())
+            .collect();
+        excluded.extend(
+            out.marks
+                .iter()
+                .filter(|m| m.flags & LINK != 0)
+                .map(|m| m.range.clone()),
+        );
+        excluded.extend(out.footnotes.iter().map(|(r, _)| r.clone()));
+        excluded.retain(|x| !x.is_empty());
+        let overlaps = |r: &B| excluded.iter().any(|x| x.start < r.end && r.start < x.end);
+        for (kind, k) in atoms.kinds.iter().enumerate() {
+            let AtomForm::Prefix(chars) = &k.form else {
+                continue;
+            };
+            for range in content {
+                let text = &source[range.clone()];
+                for (i, c) in text.char_indices() {
+                    if !chars.contains(&c) {
+                        continue;
+                    }
+                    let at = range.start + i;
+                    if !space_before(source, at, i == 0) {
+                        continue;
+                    }
+                    let body = at + c.len_utf8();
+                    let Some((end, default)) = token(source, body, range.end, chars) else {
+                        continue;
+                    };
+                    let r = at..end;
+                    if !space_after(source, end)
+                        || overlaps(&r)
+                        || !atoms.faces.contains_key(&source[r.clone()])
+                    {
+                        continue;
+                    }
+                    candidates.push((2, r, kind, String::new(), default.into_owned()));
                 }
-                let at = range.start + i;
-                if !space_before(source, at, i == 0) {
-                    continue;
-                }
-                let body = at + c.len_utf8();
-                let Some((end, default)) = token(source, body, range.end, chars) else {
-                    continue;
-                };
-                let r = at..end;
-                if !space_after(source, end)
-                    || overlaps(&r)
-                    || !atoms.faces.contains_key(&source[r.clone()])
-                {
-                    continue;
-                }
-                candidates.push((2, r, kind, String::new(), default));
             }
         }
     }
@@ -361,14 +378,19 @@ pub(crate) fn recognize(source: &str, content: &[B], out: &Out, atoms: &Atoms) -
 /// A token's end and default label from just after its prefix character:
 /// `"` … `"` with `\"` and `\\` escapes and no line break, or one or more
 /// code points that are not whitespace, a prefix character or `"`.
-fn token(source: &str, body: usize, line_end: usize, chars: &[char]) -> Option<(usize, String)> {
+fn token<'a>(
+    source: &'a str,
+    body: usize,
+    line_end: usize,
+    chars: &[char],
+) -> Option<(usize, std::borrow::Cow<'a, str>)> {
     let rest = &source[body..line_end];
     if let Some(quoted) = rest.strip_prefix('"') {
         let mut label = String::new();
         let mut it = quoted.char_indices();
         while let Some((i, c)) = it.next() {
             match c {
-                '"' => return Some((body + 1 + i + 1, label)),
+                '"' => return Some((body + 1 + i + 1, std::borrow::Cow::Owned(label))),
                 '\\' => match it.next() {
                     Some((_, e @ ('"' | '\\'))) => label.push(e),
                     Some((_, e)) => {
@@ -387,7 +409,7 @@ fn token(source: &str, body: usize, line_end: usize, chars: &[char]) -> Option<(
         .char_indices()
         .find(|&(_, c)| c.is_whitespace() || c == '"' || chars.contains(&c))
         .map_or(rest.len(), |(i, _)| i);
-    (len > 0).then(|| (body + len, rest[..len].to_string()))
+    (len > 0).then(|| (body + len, std::borrow::Cow::Borrowed(&rest[..len])))
 }
 
 /// The JSON the compiler and the runner write for `atoms` and `atomFaces`:

@@ -126,12 +126,7 @@ impl Store {
         let end = doc
             .text
             .utf16_cu_to_char(range.start + range.len().min(max as usize));
-        Ok(doc
-            .text
-            .slice(chars.start..end)
-            .chunks()
-            .flat_map(str::encode_utf16)
-            .collect())
+        Ok(super::utf16(doc.text.slice(chars.start..end), |unit| unit))
     }
 
     /// Search UTF-16 blocks in order. The callback returns the offset of

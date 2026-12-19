@@ -53,6 +53,7 @@ extension SessionView {
     #endif
     guard acknowledgement == nil, let session = session else {
       drainHapticCommands(self)
+      drainDeliveryChecks(self)
       drainClipboardWrites(self)
       rearmWakeIfClock()
       return
@@ -74,6 +75,7 @@ extension SessionView {
       let queuedEdits = fieldEditsQueued(session)
     #endif
     drainHapticCommands(self)
+    drainDeliveryChecks(self)
     drainClipboardWrites(self)
     syncScreenRequests(self)
     guard let raw = taken else {
@@ -438,6 +440,7 @@ extension SessionView {
           self.take()
         } else {
           drainHapticCommands(self)
+          drainDeliveryChecks(self)
           drainClipboardWrites(self)
           if ready && accepted { self.drainWorldCommands() }
         }
@@ -464,6 +467,7 @@ extension SessionView {
 // Without `delivery.json` there is no first-pixel hook; `Links.swift`'s outranks this one.
 private func markDeliveryFirstPixel(_: some UIView) {}
 private func pumpIbexCarrier(_: some UIView) -> Bool { false }
+private func drainDeliveryChecks(_: some UIView) {}
 private func drainHapticCommands(_: some UIView) {}
 @MainActor private func resumeImageLoadHost(_: some UIView) {}
 @MainActor private func beginRefreshPostedTurnHook(_: some UIView) -> UInt64 { 0 }

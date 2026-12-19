@@ -23,11 +23,6 @@ impl Default for SharedClock {
 }
 
 impl SharedClock {
-    #[cfg(test)]
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
     pub(super) fn set_host(
         &mut self,
         now: unsafe extern "C" fn() -> f64,
@@ -44,14 +39,22 @@ impl SharedClock {
     }
 
     pub(super) fn sample(&mut self) -> f64 {
-        let raw = match self.now_fn {
-            Some(f) => self.to_engine_ms(unsafe { f() }),
-            None => self.boot.elapsed().as_secs_f64() * 1000.0,
+        let raw = if let Some(f) = self.now_fn {
+            let host = unsafe { f() };
+            match self.host_origin {
+                Some(origin) => host - origin,
+                None => host,
+            }
+        } else {
+            self.boot.elapsed().as_secs_f64() * 1000.0
         };
-        if raw.is_finite() {
-            self.last_ms = raw.max(self.last_ms);
-        }
-        self.last_ms
+        let value = if raw.is_finite() {
+            raw.max(self.last_ms)
+        } else {
+            self.last_ms
+        };
+        self.last_ms = value;
+        value
     }
 
     pub(super) fn project_deadline(
@@ -63,8 +66,47 @@ impl SharedClock {
     }
 
     pub(super) fn to_engine_ms(&self, host_ms: f64) -> f64 {
-        host_ms - self.host_origin.unwrap_or(0.0)
+        match self.host_origin {
+            Some(origin) => host_ms - origin,
+            None => host_ms,
+        }
     }
+}
+
+pub(super) type FixturesRx = Arc<(AtomicBool, Mutex<Option<Vec<u8>>>)>;
+
+pub(super) fn take_faults(rx: &FixturesRx) -> Option<Faults> {
+    if !rx.0.load(Ordering::Acquire) {
+        return None;
+    }
+    let bytes = {
+        let mut g = rx.1.lock().unwrap();
+        rx.0.store(false, Ordering::Release);
+        g.take()?
+    };
+    let text = core::str::from_utf8(&bytes).ok()?;
+    Faults::new(exact_apple_session::parse_fixture_rows(text).ok()?).ok()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_fixtures(
+    raw: *mut c_void,
+    bytes: *const u8,
+    len: usize,
+) -> bool {
+    let s = &mut *raw.cast::<WorkerSession>();
+    if bytes.is_null() || len == 0 {
+        return false;
+    }
+    let data = slice::from_raw_parts(bytes, len).to_vec();
+    *s.fixtures_rx.1.lock().unwrap() = Some(data);
+    s.fixtures_rx.0.store(true, Ordering::Release);
+    // Queue a non-blocking open("/") so the worker applies fixtures and settles all
+    // resource fetches on the worker thread, then wakes main once the populated scene lands.
+    if let Some(ref worker) = s.worker {
+        let _ = worker.open("/");
+    }
+    true
 }
 
 impl WorkerSession {
@@ -241,10 +283,14 @@ pub unsafe extern "C" fn exact_worker_carrier_deliver(
     let req = &*request.cast::<Work<WorkerCapability>>();
     let bytes: &[u8] = match &s.worker {
         Some(w) => {
-            let res = w.deliver_or_push(&mut s.pending_replies, req.capability.clone(), reply);
+            let res = w.deliver_or_push(
+                &mut s.pending_replies,
+                Some((req.capability.clone(), reply)),
+            );
             trim_deque(&mut s.pending_replies);
             match res {
                 Ok(()) => b"Accepted",
+                Err(Verdict::Ended) => b"Ended",
                 Err(v) => {
                     s.output = format!("{v:?}");
                     s.output.as_bytes()

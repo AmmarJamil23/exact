@@ -93,16 +93,17 @@ func includeMacOwners(
 
   mutating func save(_ view: NSView) {
     func prepare() -> Bool {
-      guard view.superview == nil, view.subviews.isEmpty, view.constraints.isEmpty,
+      guard view.subviews.isEmpty, view.constraints.isEmpty,
         view.gestureRecognizers.isEmpty, view.menu == nil,
-        !view.isRotatedOrScaledFromBase, view.nextKeyView == nil, let layer = view.layer
+        !view.isRotatedOrScaledFromBase, view.nextKeyView == nil
       else { return false }
+      if view.superview != nil { view.removeFromSuperview() }
       // AppKit installs a tracking area for a tooltip. Anything left has another owner.
       if view.toolTip != nil {
         view.toolTip = nil
         view.setAccessibilityHelp(nil)
       }
-      guard view.trackingAreas.isEmpty else { return false }
+      guard view.trackingAreas.isEmpty, let layer = view.layer else { return false }
       if view.focusRingType != .default { view.focusRingType = .default }
       if view.isAccessibilityHidden() { view.setAccessibilityHidden(false) }
       if view.alphaValue != 1 { view.alphaValue = 1 }
@@ -112,10 +113,7 @@ func includeMacOwners(
       if layer.animationKeys() != nil { layer.removeAllAnimations() }
       if !CATransform3DIsIdentity(layer.transform) { layer.transform = CATransform3DIdentity }
       if layer.contents != nil { layer.contents = nil }
-      if layer.backgroundColor != nil { layer.backgroundColor = nil }
-      if layer.borderWidth != 0 { layer.borderWidth = 0 }
-      if layer.borderColor != Self.defaultBorder { layer.borderColor = Self.defaultBorder }
-      if layer.cornerRadius != 0 { layer.cornerRadius = 0 }
+      MacBoxBorder.paintUniform(layer, border: Self.defaultBorder)
       if layer.cornerCurve != .circular { layer.cornerCurve = .circular }
       if layer.opacity != 1 { layer.opacity = 1 }
       if layer.zPosition != 0 { layer.zPosition = 0 }
@@ -327,10 +325,9 @@ extension SessionView {
         if row.children_count > 0 {
           let next = children.dropFirst(Int(row.children_offset)).prefix(Int(row.children_count))
           let oldKids = before == nil ? [] : snapshot.children(row.node)
-          let changedKids = before == nil || !oldKids.elementsEqual(next)
-          sameChildren = !changedKids
+          sameChildren = oldKids.elementsEqual(next)
           var reparented = false
-          if changedKids || row.children_count == 1 {
+          if !sameChildren || row.children_count == 1 {
             for child in next {
               let oldParent = snapshot.parent(child)
               if oldParent != Int64(row.node) && snapshot.node(child) != nil {
@@ -343,10 +340,9 @@ extension SessionView {
             }
           }
           let sameOrder =
-            before == nil
-            || (oldKids.count != next.count
-              && (oldKids.count < next.count ? isSubseq(oldKids, next) : isSubseq(next, oldKids)))
-          if row.children_count > 1 && changedKids && (reparented || !sameOrder) {
+            oldKids.count != next.count
+            && (oldKids.count < next.count ? isSubseq(oldKids, next) : isSubseq(next, oldKids))
+          if row.children_count > 1 && !sameChildren && (reparented || !sameOrder) {
             reorderedParents.append(row.node)
           }
           if before?.generation != row.generation { movedParents.insert(row.node) }
@@ -436,8 +432,7 @@ extension SessionView {
     }
     for view in toDetach.reversed() {
       let unlink = view.superview.map { !retiringViews.contains(ObjectIdentifier($0)) } ?? false
-      let saveLeaf = recycle && !unlink && view.subviews.isEmpty && retiredViews.wants(view)
-      detachView(view, recycle: recycle && (unlink || saveLeaf), unlink: unlink || saveLeaf)
+      detachView(view, recycle: recycle, unlink: unlink)
     }
     adoptMacRecycledViews(detachedRecycled)
 
@@ -449,9 +444,9 @@ extension SessionView {
       updates = snapshot.all
     } else {
       var set = Set(revision.nodes.map(\.node))
-      for id in revision.macTransformNodes where !set.contains(id) && snapshot.firstChild(id) == nil
-      {
-        placementOnly.insert(id)
+      for (id, paints) in revision.macTransformNodes {
+        if paints { placementOnly.remove(id) }
+        if !paints, !set.contains(id), snapshot.firstChild(id) == nil { placementOnly.insert(id) }
       }
       if resnapRoots.isEmpty { motion.apply(self, snapshot, &set, hasSurfaces ? nil : grid) }
       set.formUnion(changedRoots)
@@ -577,7 +572,9 @@ extension SessionView {
         for: id, node: node, snapshot: snapshot, pool: &pool,
         dirtyParentViews: &dirtyParentViews, focusChanged: &focusTopologyChanged)
       if previous === view, placementOnly.contains(id), !changedRoots.contains(id),
-        view is SceneTextView || type(of: view) == SceneBoxView.self,
+        (view as? SceneTextView)?.backgroundTransition.active == false
+          || (type(of: view) == SceneBoxView.self
+            && (view as? SceneBoxView)?.backgroundTransition.active == false),
         !view.isHidden, !macScaleCollapsed(snapshot, id)
       {
         continue
@@ -627,7 +624,7 @@ extension SessionView {
       let up = UInt32(exactly: snapshot.parent(pid)).map(resolveParent) ?? (self, .zero, .zero)
       let abs = CGPoint(x: CGFloat(pn.x) + up.2.x, y: CGFloat(pn.y) + up.2.y)
       let entry =
-        views[pid].map { (containerView($0), .zero, abs) }
+        views[pid].map { (containerView($0), CGPoint.zero, abs) }
         ?? (up.0, CGPoint(x: CGFloat(pn.x) + up.1.x, y: CGFloat(pn.y) + up.1.y), abs)
       parentCache[pid] = entry
       return entry
@@ -665,6 +662,7 @@ extension SessionView {
       placedCount += 1
       let extentDirty = whole || dialogsChanged || scrollExtentDirty.contains(id)
       if macosHasDialogs && isExternallyHostedAppDialog(self, id) {
+        if let box = view as? SceneBoxView { applyAppBoxShadow(box, id, snapshot, self) }
         updateAppScrollExtent(view, snapshot.scrollExtent(id), extentDirty: extentDirty)
         continue
       }
@@ -735,10 +733,7 @@ extension SessionView {
       }
     }
     flushDeferred()
-    pool.detachUnclaimed { view, unlink in
-      let saveLeaf = recycle && !unlink && view.subviews.isEmpty && self.retiredViews.wants(view)
-      self.detachView(view, recycle: recycle && (unlink || saveLeaf), unlink: unlink || saveLeaf)
-    }
+    pool.detachUnclaimed { self.detachView($0, recycle: recycle, unlink: $1) }
     detachDemotedViews()
     placementScale = grid.scale
     applyMacGroupedLines(self, snapshot, placementIds)
@@ -909,9 +904,9 @@ extension SessionView {
         layer.transform = CATransform3DIdentity
       }
       if let box = view as? SceneBoxView {
-        box.resetForLiveRecycle(newId: id)
+        box.resetForRecycle(newId: id)
       } else if let text = view as? SceneTextView {
-        text.resetForLiveRecycle()
+        text.resetForRecycle(live: true)
       }
       if let parent = view.superview { dirtyParentViews[ObjectIdentifier(parent)] = parent }
       return install(view, reused: true)
@@ -1378,37 +1373,20 @@ extension SessionView {
     let ap = window?.appearance ?? appearance
     var fonts = resolvedFonts
     defer { resolvedFonts = fonts }
-    func refresh(_ view: NSView, _ node: ExactSceneNode) {
-      do {
-        try configureView(view, id: node.node, node: node, snapshot: snapshot, fonts: &fonts)
-      } catch {
-        presentRefusal(String(describing: error))
-      }
-    }
     for id in ids {
       guard let view = views[id] else { continue }
-      if let linkText = view as? SceneLinkTextView, let node = snapshot.node(id) {
-        refresh(linkText, node)
-        linkText.textView.needsDisplay = true
-        linkText.needsDisplay = true
-      } else if let box = view as? SceneBoxView {
+      if let box = view as? SceneBoxView, !(box is SceneLinkTextView) {
         box.invalidateLayer()
         box.needsDisplay = true
         applyAppBoxShadow(box, id, snapshot, self)
         refreshAppMaterialAppearance(box, ap)
-      } else if let textView = view as? SceneTextView {
-        if textView.label?.runs.joined != nil, let node = snapshot.node(id) {
-          refresh(view, node)
-          textView.needsDisplay = true
-          continue
-        }
-        let row: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
-        let style = row.map(snapshotTextStyleExtra)
-        let font = fonts.textFont(self, snapshot, id, row, style)
-        textView.refreshAppearance(
-          font: font, decoration: style?.decoration ?? 0, spacing: style?.spacing ?? 0)
       } else if let node = snapshot.node(id) {
-        refresh(view, node)
+        do {
+          try configureView(view, id: id, node: node, snapshot: snapshot, fonts: &fonts)
+        } catch {
+          presentRefusal(String(describing: error))
+        }
+        (view as? SceneLinkTextView)?.textView.needsDisplay = true
         view.needsDisplay = true
       }
     }

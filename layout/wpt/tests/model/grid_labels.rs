@@ -3,7 +3,7 @@ use crate::mutations::{GridChecks, GridResize};
 use exact_layout::*;
 use std::collections::BTreeSet;
 
-fn fixed(tracks: &[GridTrackSize]) -> bool {
+pub(super) fn fixed(tracks: &[GridTrackSize]) -> bool {
     !tracks.is_empty()
         && tracks
             .iter()

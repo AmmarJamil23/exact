@@ -107,6 +107,7 @@ mod trim;
 
 pub struct Case {
     tree: SimpleTree,
+    buttons: BTreeMap<NodeKey, bool>,
     pub unverified_rows: Vec<usize>,
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
@@ -130,10 +131,16 @@ fn compute(
         let element = &doc.elements[index];
         let name = element.name.as_str();
         let parent = element.parent.map(|id| &styles[id]);
-        if parent
-            .is_some_and(|p| p.svg_child || doc.elements[element.parent.unwrap()].name == "svg")
+        if element
+            .parent
+            .is_some_and(|p| styles[p].svg_child || doc.elements[p].name == "svg")
         {
-            // Inner paint-only SVG children do not participate in CSS box layout.
+            if name == "svg"
+                || !doc.actions.is_empty()
+                || !cascade?.physical(Writing::default()).is_empty()
+            {
+                return Err("SVG content".into());
+            }
             styles.push(Resolved {
                 css: String::new(),
                 reading: String::new(),
@@ -192,11 +199,15 @@ fn compute(
             });
         let writing = Writing { mode, direction };
         let mut rules = cascade.physical(writing);
-        crate::model_names::element_defaults(name, writing, &mut rules)?;
-        let control = crate::document::form_control(name);
-        if control {
-            controls::declarations(&rules)?;
+        let button_item = element
+            .parent
+            .is_some_and(|i| doc.elements[i].name == "button");
+        let native_font = crate::document::form_control(name) || button_item;
+        if native_font {
+            // Inline-block controls require authored edges before defaults fill any gaps.
+            controls::declarations(name, button_item, &rules)?;
         }
+        crate::model_names::element_defaults(name, writing, &mut rules)?;
         let br_clear_attr = if name == "br" {
             element
                 .attrs
@@ -371,7 +382,7 @@ fn compute(
                 }
             }
         }
-        if !control {
+        if !native_font {
             emit("font-size", &size.to_string());
             emit("line-height", &font.line_height.css(font.size)?);
         }
@@ -428,7 +439,6 @@ fn compute(
             _ => [Overflow::Visible; 2],
         };
         if let Some(ref rep) = replaced {
-            // UA default overflow for replaced elements: clip for img/canvas, hidden for svg.
             overflow = if name == "svg" {
                 [Overflow::Hidden; 2]
             } else {
@@ -436,7 +446,7 @@ fn compute(
             };
             // Presentational HTML/SVG width & height attributes apply when CSS does not override them.
             for (axis, prop) in [(0, "width"), (1, "height")] {
-                if !replaced::has_authored_size(&rules, prop) {
+                if !rules.contains_key(prop) {
                     if let Some(ref val) = rep.presentational_size[axis] {
                         emit(prop, val);
                     }
@@ -716,6 +726,13 @@ fn compute(
                 "flex-grow" | "flex-shrink" | "order" | "aspect-ratio" => value.clone(),
                 "top" | "right" | "bottom" | "left" => units.translate_length(value, true)?,
                 _ if name.starts_with("margin-") => units.translate_length(value, true)?,
+                // An absolutely positioned box has a definite percentage
+                // basis. Box sizing clamps the resolved result.
+                "width" | "height"
+                    if get("position") == Some("absolute") && value.contains('%') =>
+                {
+                    units.translate_length(value, true)?
+                }
                 _ => units.translate(value)?,
             };
             let canonical_name = match name
@@ -771,7 +788,7 @@ fn compute(
             reading.push(';');
         }
         reading.push_str(&reading_extras);
-        if !control {
+        if !native_font {
             // An unverified Ahem face can change the line strut around vertical inline grids.
             let reading_font = if font.ready(doc) {
                 "Ahem"
@@ -847,7 +864,7 @@ pub fn convert_with_overrides(
     tables::validate_positioned(doc, &styles)?;
     let mut tree = SimpleTree::default();
     let mut computed: Vec<parity::Computed> = Vec::new();
-    let mut leaves: Vec<Option<LeafMetrics>> = vec![None; styles.len()];
+    let mut leaves: Vec<Option<Rc<dyn MeasureLeaf>>> = vec![None; styles.len()];
     for index in 0..styles.len() {
         if styles[index].svg_child {
             computed.push(parity::compute("display:none;", None, &mut tree.calc).unwrap());
@@ -945,11 +962,11 @@ pub fn convert_with_overrides(
             }
         }
         if let Some(ref rep) = styles[index].replaced {
-            let leaf = rep.into_leaf(
+            leaves[index] = Some(rep.measurement(
                 &mut style.style,
+                parent.map(|p| &p.style),
                 styles[index].authored_aspect_ratio.as_deref(),
-            );
-            leaves[index] = Some(leaf);
+            )?);
         }
         computed.push(style);
     }
@@ -977,36 +994,28 @@ pub fn convert_with_overrides(
         )?;
     }
     fieldset::prepare(doc, &styles, &mut computed)?;
-    controls::validate(
-        doc,
-        &styles,
-        &computed,
-        before_boxes.iter().any(Option::is_some),
-    )?;
+    let generated = before_boxes.iter().any(Option::is_some);
+    let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
+    independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
+    let mut buttons = BTreeMap::new();
     let mut add = Build {
         doc,
+        buttons: &mut buttons,
         first_float: styles
             .iter()
             .position(|s| !s.hidden && s.float != FloatSide::None),
         checks_sticky_offset: crate::compare::may_check_offset(doc, |i| {
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
-        independent_text: flow::labels(
-            doc,
-            &styles,
-            &computed,
-            before_boxes.iter().any(Option::is_some),
-        )?,
+        independent_text,
         unverified_rows: Vec::new(),
         styles: &styles,
         computed: &computed,
         before_boxes: &before_boxes,
-        group_sizes_only: before_boxes.iter().all(Option::is_none)
-            && inline_spacing::group_sizes_only(doc, &styles, &computed),
-        table_widths_only: before_boxes.iter().all(Option::is_none)
-            && tables::independent_widths(doc, &computed),
+        group_sizes_only: !generated && inline_spacing::group_sizes_only(doc, &styles, &computed),
+        table_widths_only: !generated && tables::independent_widths(doc, &computed),
         leaves: &leaves,
         font,
         glyphs: &mut glyphs,
@@ -1063,6 +1072,7 @@ pub fn convert_with_overrides(
     });
     Ok(Case {
         tree,
+        buttons,
         unverified_rows,
         nodes,
         hidden,
@@ -1079,6 +1089,7 @@ pub fn convert_with_overrides(
 
 struct Build<'a, 'doc, 'font> {
     doc: &'a Document<'doc>,
+    buttons: &'a mut BTreeMap<NodeKey, bool>,
     first_float: Option<usize>,
     checks_sticky_offset: bool,
     independent_text: BTreeSet<usize>,
@@ -1088,7 +1099,7 @@ struct Build<'a, 'doc, 'font> {
     before_boxes: &'a [Option<(parity::Computed, String)>],
     group_sizes_only: bool,
     table_widths_only: bool,
-    leaves: &'a [Option<LeafMetrics>],
+    leaves: &'a [Option<Rc<dyn MeasureLeaf>>],
     font: &'a Font<'font>,
     glyphs: &'a mut BTreeMap<char, GlyphMetric>,
     tree: &'a mut SimpleTree,
@@ -1113,22 +1124,6 @@ impl Build<'_, '_, '_> {
         }
     }
 
-    fn record_hidden_subtree(&mut self, index: usize, parent: NodeKey) {
-        let key = self.tree.insert(
-            Some(parent),
-            BoxStyle {
-                display: Display::None,
-                ..Default::default()
-            },
-        );
-        self.nodes[index] = key;
-        for child in &self.doc.elements[index].children {
-            if let Child::Element(id) = child {
-                self.record_hidden_subtree(*id, key);
-            }
-        }
-    }
-
     fn node(
         &mut self,
         index: usize,
@@ -1139,21 +1134,31 @@ impl Build<'_, '_, '_> {
         let style = &self.styles[index];
         let computed = &self.computed[index];
         let key = self.tree.insert(parent, computed.style.clone());
+        if computed.style.leaf_sizing == LeafSizing::Button {
+            let parent = parent.map(|p| self.tree.style(p).display);
+            self.buttons.insert(
+                key,
+                exact_layout_block::button_fits(&computed.style, parent),
+            );
+        }
         self.nodes[index] = key;
         self.tree.set_text_style(key, computed.text.clone());
         if !style.hidden && style.display == Display::Table {
             return self.table(index, key);
         }
-        if let Some(leaf) = self.leaves[index] {
+        if let Some(leaf) = &self.leaves[index] {
             let epoch = self.tree.epoch(key);
-            let source: Rc<dyn MeasureLeaf> = Rc::new(leaf);
             self.tree
-                .set_measured_leaf(key, epoch, Some(source))
+                .set_measured_leaf(key, epoch, Some(Rc::clone(leaf)))
                 .expect("fresh replaced leaf");
-            // Replaced leaves cannot have layout children; record DOM children as Display::None for selector indexing.
+            // SVG shapes retain DOM indices for checker visits but the
+            // measured leaf must have no layout children.
             for child in &node.children {
                 if let Child::Element(id) = child {
-                    self.record_hidden_subtree(*id, key);
+                    if !self.styles[*id].svg_child {
+                        return Err("replaced content".into());
+                    }
+                    self.node(*id, None, false)?;
                 }
             }
             return Ok(());
@@ -1417,6 +1422,7 @@ impl Case {
         exact_layout_flex::register_flex(&mut registry);
         exact_layout_grid::register_grid(&mut registry);
         registry.table = registry.grid;
+        let (flex, grid) = (registry.flex, registry.grid);
         let metrics = self.shaper.clone();
         let registry = registry.with_configured_factory(move |question| match question.solver {
             Solver::Block => Some(Ok(Box::new(
@@ -1424,6 +1430,8 @@ impl Case {
                     .with_block_alignment()
                     .with_font_services(Box::new(metrics.clone())),
             ))),
+            Solver::Flex => controls::frame(&self.buttons, question, flex),
+            Solver::Grid => controls::frame(&self.buttons, question, grid),
             _ => None,
         });
         let root = self.nodes[0];

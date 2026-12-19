@@ -23,7 +23,7 @@ class SceneBoxView: SceneLayerNode {
   private var axEnabled = true
   var axHidden = false
   private var borderLayers: [CALayer] = []
-  private var fillLayer: CALayer? {
+  private(set) var fillLayer: CALayer? {
     willSet {
       if let fillLayer, fillLayer !== newValue {
         backgroundTransition.detach()
@@ -99,13 +99,13 @@ class SceneBoxView: SceneLayerNode {
     super.scrollWheel(with: event)
   }
 
-  fileprivate func resetBoxFieldsForLiveRecycle(newId: UInt32) {
-    if NativeGradient.current(self) != nil {
-      NativeGradient.clear(self)
-      painted = nil
-    }
+  func resetForRecycle(newId: UInt32) {
+    // Only a live row can keep paint. A detached leaf returns to the pool empty.
+    let keep =
+      superview != nil && canReusePaint && appearance == nil && clipMaskLayer == nil
+      && (type(of: self) == SceneBoxView.self || type(of: self) == SceneControlView.self)
+    NativeGradient.clear(self)
     backgroundTransition.reset()
-    if headerFace.pinned || groupedLines.shape != nil || appearance != nil { painted = nil }
     (nodeId, headerFace) = (newId, MacHeaderFace())
     incarnation &+= 1
     if groupedLines.shape != nil { groupedLines.clear() }
@@ -115,31 +115,17 @@ class SceneBoxView: SceneLayerNode {
     syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
     if appearance != nil { appearance = nil }
     removeAppMaterialFromBox(self)
-    if clipMaskLayer != nil { applyClip(nil) }
+    applyClip(nil)
     if let layer {
-      if layer.mask != nil || layer.masksToBounds {
-        (layer.mask, layer.masksToBounds, painted) = (nil, false, nil)
-      }
       if layer.zPosition != 0 { layer.zPosition = 0 }
       if layer.shadowOpacity != 0 { layer.shadowOpacity = 0 }
       if layer.shadowPath != nil { layer.shadowPath = nil }
+      if keep && layer.mask == nil && !layer.masksToBounds { return }
+      layer.mask = nil
+      layer.masksToBounds = false
     }
-  }
-
-  /// Same-revision recycle immediately followed by `configureView`: keep matching layer state.
-  func resetForLiveRecycle(newId: UInt32) {
-    guard type(of: self) == SceneBoxView.self else {
-      resetForRecycle(newId: newId)
-      return
-    }
-    resetBoxFieldsForLiveRecycle(newId: newId)
-  }
-
-  func resetForRecycle(newId: UInt32) {
-    resetBoxFieldsForLiveRecycle(newId: newId)
-    paint = nil
     MacBoxBorder.clear(&borderLayers)
-    (fillLayer, painted, paintedBounds) = (nil, nil, .null)
+    (paint, fillLayer, painted, paintedBounds) = (nil, nil, nil, .null)
     needsDisplay = true
   }
 
@@ -203,12 +189,12 @@ class SceneBoxView: SceneLayerNode {
     }
     let bg = dark ? p.background_dark : p.background_light
     let bgColor: CGColor? = (bg & 255) == 0 ? nil : packedCGColor(bg)
-    let border = MacBoxBorder(p, dark: dark)
-    let t = border.uniformWidth
+    let border = MacBoxBorder(p: p, dark: dark)
+    let t = border.top
     if border.uniform {
       MacBoxBorder.clear(&borderLayers)
       let clampedR = min(border.maxRadius, min(bounds.width, bounds.height) * 0.5)
-      let bColor = t > 0 ? packedCGColor(border.uniformRgba) : nil
+      let bColor = t > 0 ? packedCGColor(border.colors[0]) : nil
       if clampedR > 0 && !clips && (bgColor != nil || bColor != nil || hasLayerExtras) {
         MacBoxBorder.paintUniform(layer)
         MacBoxBorder.paintUniform(
@@ -249,9 +235,7 @@ class SceneBoxView: SceneLayerNode {
 
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
-    if let prev = painted, prev.dark == macViewIsDark(self), !prev.header.pinned, !hasLayerExtras {
-      return
-    }
+    if canReusePaint, painted?.dark == macViewIsDark(self) { return }
     painted = nil
     needsDisplay = true
   }
@@ -273,15 +257,7 @@ class SceneBoxView: SceneLayerNode {
     guard let p = paint,
       p.top_left_x > 0 || p.top_right_x > 0 || p.bottom_right_x > 0 || p.bottom_left_x > 0
     else { return CGPath(rect: rect, transform: nil) }
-    func r(_ a: Float, _ b: Float) -> CGFloat { CGFloat(max(0, a - b)) }
-    return MacBoxBorder.roundedBoxPath(
-      rect.minX, rect.minY, rect.width, rect.height,
-      [
-        (r(p.top_left_x, p.left), r(p.top_left_y, p.top)),
-        (r(p.top_right_x, p.right), r(p.top_right_y, p.top)),
-        (r(p.bottom_right_x, p.right), r(p.bottom_right_y, p.bottom)),
-        (r(p.bottom_left_x, p.left), r(p.bottom_left_y, p.bottom)),
-      ])
+    return MacBoxBorder(p: p, dark: false).innerPath(rect)
   }
 
   func applyClip(_ clip: ExactSceneClipRect?) {
@@ -673,16 +649,6 @@ class SceneControlView: MacChoiceBox {
     if choiceSelected { setAccessibilitySelected(false) }
     clearNativeButton()
     (isPressable, isFocusableNode) = (true, true)
-  }
-
-  override func resetForLiveRecycle(newId: UInt32) {
-    guard type(of: self) == SceneControlView.self else {
-      resetForRecycle(newId: newId)
-      return
-    }
-    resetBoxFieldsForLiveRecycle(newId: newId)
-    if pressed || choiceSelected || face != nil { invalidateLayer() }
-    resetControlFields()
   }
 
   override func resetForRecycle(newId: UInt32) {

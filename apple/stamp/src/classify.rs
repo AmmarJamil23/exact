@@ -569,10 +569,7 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
             !id.starts_with("local/") && *id != exact_core_plan::clipboard_identity::PACKAGE_ID
         })
         || exact_core_link::admit_ios(plan, false).is_err()
-        || plan
-            .nodes
-            .iter()
-            .any(|n| n.node_type == exact_schema::NodeType::Image as u8)
+        || exact_core_link::plan_uses_images(plan)
         || exact_core_plan::native_tables::uses_audio(plan)
         || exact_core_link::plan_uses_video(plan)
         || exact_core_link::plan_uses_material(plan)
@@ -596,6 +593,11 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
         | "core_engine_unsupported" => true,
         _ => false,
     })
+}
+
+pub fn unlinked_delivery(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    let key = exact_core_plan::delivery_check_key(plan)?;
+    Some((key, "To use deliveryCheck() or checkStatus on iOS, add a signed delivery.json beside app.contract and build a standalone app."))
 }
 
 /// An initial end position requires a host that answers placement requests
@@ -698,6 +700,7 @@ fn classify_plan(
         contract_reason(reasons, "uikit_kind_unsupported", refusal.message());
     }
     for (kind, check) in [
+        ("delivery_check_unlinked", unlinked_delivery(plan)),
         ("audio_unlinked", unlinked_audio(plan)),
         ("list_placement_unlinked", unlinked_list_placement(plan)),
         ("orientationlock_unlinked", unlinked_orientationlock(plan)),
@@ -793,12 +796,7 @@ fn classify_plan(
         }
     }
     let images = linked("exact/images", "image");
-    if !images
-        && plan
-            .nodes
-            .iter()
-            .any(|n| n.node_type == exact_schema::NodeType::Image as u8)
-    {
+    if !images && exact_core_link::plan_uses_images(plan) {
         contract_reason(reasons, "images_unsupported", link_error("image loading"));
     }
     if exact_core_link::plan_uses_video(plan) && !linked("exact/video", "video") {

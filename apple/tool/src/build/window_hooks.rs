@@ -436,6 +436,7 @@ func destroySharedExactApp(_ delegate: AppDelegate, _ slot: inout UnsafeMutableR
 #[derive(Clone, Copy, Default)]
 pub(crate) struct OwnerPolicy {
     pub arrangement: bool,
+    pub route_bar: bool,
     pub enabled: bool,
     pub keep_height: bool,
     pub owner_keyboard: bool,
@@ -541,12 +542,16 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     let scroll_credit = clear_scroll || safe_padding || scroll_content_inset;
     let reorder_credit = scroll_credit
         && crate::selection::native_property(plan, &[exact_schema::PropId::ReorderFor]);
-    let arrangement = routed
-        && plan.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_schema::PropId::Hatch as u16
-                && crate::selection::literal_string(plan, b.expr) == Some("arranged-panes")
-        });
+    let hatch = |name: &str| {
+        routed
+            && plan.bindings.iter().any(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == exact_schema::PropId::Hatch as u16
+                    && crate::selection::literal_string(plan, b.expr) == Some(name)
+            })
+    };
+    let arrangement = hatch("arranged-panes");
+    let route_bar = hatch("navigation-bar");
     let inspector = !plan.route_inspectors.is_empty();
     let keyboard_reader = exact_core_plan::geometry_keyboard(plan);
     let owner_keyboard = inspector
@@ -557,7 +562,10 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
     let chain = crate::selection::native_chain(plan);
-    let bar_width = exact_core_plan::geometry_bar(plan);
+    let bar_width = exact_core_plan::geometry_bar(plan)
+        || crate::selection::style_reads(plan, |_, _, s| {
+            exact_kernel_style::style::env::reads_bar_inset(s)
+        });
     let (vertical_bar, sidebar) = exact_core_plan::geometry_chrome(plan);
     let scroll_policy =
         crate::selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);
@@ -569,6 +577,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         view_geometry: exact_core_plan::geometry_view(plan)
             || crate::selection::view_region_styles(plan),
         arrangement,
+        route_bar,
         scroll_policy,
         scroll_content_inset,
         controller_margins: crate::selection::native_property(
@@ -712,8 +721,14 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str("@inline(__always) func bindSpringLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
     }
     let arranged = hooks.owner.arrangement && hooks.window_host && hooks.scroll;
-    if arranged {
+    let route_bar = hooks.owner.route_bar && hooks.window_host;
+    if arranged || route_bar {
         out.push_str(include_str!("../../../swift/ArrangementBar.swift"));
+    }
+    if route_bar {
+        out.push_str(include_str!("../../../swift/RouteBar.swift"));
+    }
+    if arranged {
         out.push_str(include_str!("../../../swift/ArrangementHost.swift"));
     }
     let owner = hooks.owner.enabled;

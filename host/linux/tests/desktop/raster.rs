@@ -111,8 +111,8 @@ fn seeded_shared_pixels_are_handed_off_once_and_retired_with_the_image() {
         rgba: vec![255, 0, 0, 128, 0, 0, 255, 255],
     });
     let other = image.clone();
-    let left = sources.for_image(&image);
-    let right = sources.for_image(&other);
+    let left = sources.for_image(&image, (0, 0));
+    let right = sources.for_image(&other, (0, 0));
     assert!(Rc::ptr_eq(&left, &right));
     let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 3, 1).unwrap();
     let draw = |image: &Decoded, source: &Pattern, offset| {
@@ -130,7 +130,7 @@ fn seeded_shared_pixels_are_handed_off_once_and_retired_with_the_image() {
     sources.retire();
     draw(&other, &right, 1.);
     drop(right);
-    let again = sources.for_image(&other);
+    let again = sources.for_image(&other, (0, 0));
     draw(&other, &again, 2.);
     let weak = Rc::downgrade(&again);
     drop(again);
@@ -304,12 +304,12 @@ fn thumbnail(shared: bool) {
             .collect(),
     });
     let mut sources = Sources::default();
-    let pattern = sources.for_image(&image);
+    let pattern = sources.for_image(&image, (0, 0));
     let size = (8, 6);
     let full = [0., 0., 8., 6.];
     let mut actual = cairo::ImageSurface::create(cairo::Format::ARgb32, 8, 6).unwrap();
     let cr = cairo::Context::new(&actual).unwrap();
-    let other = shared.then(|| sources.for_image(&image));
+    let other = shared.then(|| sources.for_image(&image, (0, 0)));
     assert!(!image.thumbnail(&pattern, &cr, size, [0., -1., 8., 8.]));
     assert!(!image.thumbnail(&pattern, &cr, (16, 6), [0., 0., 16., 6.]));
     cr.scale(2., 2.);
@@ -479,7 +479,7 @@ fn seeded_conditional_thumbnails_release_full_pixels_and_restore_each_source() {
                     (image.width, image.height, image.bytes),
                     (512, 512, 512 * 512 * 4)
                 );
-                let pattern = image.pattern();
+                let pattern = image.pattern((0, 0));
                 let prepared = scale == 1 && !cfg!(feature = "commands");
                 let preview = pattern.preview.take();
                 assert_eq!(preview.is_some(), prepared);
@@ -551,7 +551,7 @@ fn seeded_opening_paints_a_single_thumbnail_and_restores_the_exact_original() {
         assert_eq!(opening.items.len(), 1, "{suffix}");
         assert_eq!(opening.inputs.files.len(), 1, "{suffix}");
         assert!(
-            opening.items[path].pattern().original.get().is_some(),
+            opening.items[path].pattern((0, 0)).original.get().is_some(),
             "{suffix}"
         );
     }
@@ -562,6 +562,50 @@ fn seeded_opening_paints_a_single_thumbnail_and_restores_the_exact_original() {
     late.start(&(), path, &mut None);
     assert!(matches!(late.current[path], State::Ready(Asset::Pixels(_))));
 
+    // The compositor can shrink the row before assigning the final width.
+    // Keep the checked file untouched through both exact draws.
+    if !cfg!(feature = "commands") {
+        let first = |size| {
+            let mut cache = Cache::new(open(""), mpsc::channel().0);
+            cache.start(&(), path, &mut None);
+            let State::Ready(Asset::Pixels(image)) = &cache.current[path] else {
+                panic!("expected opening pixels");
+            };
+            (image.clone(), image.pattern(size))
+        };
+        for size in [(0, 0), (96, 96), (128, 128), (129, 1)] {
+            let (_, source) = first(size);
+            assert!(source.original.get().is_none());
+            assert!(source.small.get().is_none());
+        }
+        let (image, source) = first((67, 96));
+        assert!(source.original.get().is_none());
+        assert!(source.small.get().is_some());
+        let reference = Decoded::new(api::png(&bytes).unwrap());
+        let original = Pattern::default();
+        for w in [67, 96, 67] {
+            let mut target = ImageSurface::create(Format::ARgb32, w, 96).unwrap();
+            let cr = Context::new(&target).unwrap();
+            assert!(image.thumbnail(&source, &cr, (w, 96), [0., 0., f64::from(w), 96.]));
+            drop(cr);
+            assert!(source.original.get().is_none());
+            assert_eq!(
+                image.pixels.lock().unwrap().as_deref(),
+                Some(bytes.as_slice())
+            );
+            let mut direct = ImageSurface::create(Format::ARgb32, w, 96).unwrap();
+            let cr = Context::new(&direct).unwrap();
+            cr.scale(f64::from(w) / 512., 96. / 512.);
+            reference.paint(&cr, &original).unwrap();
+            drop(cr);
+            assert_eq!(&*target.data().unwrap(), &*direct.data().unwrap());
+        }
+        let mut target = ImageSurface::create(Format::ARgb32, 512, 512).unwrap();
+        let cr = Context::new(&target).unwrap();
+        image.paint(&cr, &source).unwrap();
+        drop(cr);
+        assert_eq!(&*target.data().unwrap(), prepare(rgba.clone()));
+    }
     let mut cache = Cache::new(open(""), mpsc::channel().0);
     let checked = cache.opening.inputs.files[path].as_ptr();
     cache.start(&(), path, &mut None);
@@ -573,7 +617,7 @@ fn seeded_opening_paints_a_single_thumbnail_and_restores_the_exact_original() {
         assert_eq!(original.as_ref().unwrap().as_ptr(), checked);
         assert!(!cache.opening.inputs.files.contains_key(path));
     }
-    let pattern = image.pattern();
+    let pattern = image.pattern((0, 0));
     let target = ImageSurface::create(Format::ARgb32, 512, 512).unwrap();
     let cr = Context::new(&target).unwrap();
     assert!(image.thumbnail(&pattern, &cr, (96, 96), [0., 0., 96., 96.]));
@@ -684,7 +728,7 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         let State::Ready(Asset::Pixels(prepared)) = &cache.current[path] else {
             panic!("missing checked image");
         };
-        let source = Sources::default().for_image(prepared);
+        let source = Sources::default().for_image(prepared, (0, 0));
         let preview = source.preview.take().unwrap();
         assert_eq!((preview.width(), preview.height()), (96, 96));
         let first = preview.to_raw_none();
@@ -702,7 +746,7 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
             pixels
         };
         let reference = Decoded::new(api::png(&original_bytes).unwrap());
-        let original = Sources::default().for_image(&reference);
+        let original = Sources::default().for_image(&reference, (0, 0));
         for n in [size, 192] {
             assert_eq!(paint(prepared, &source, n), paint(&reference, &original, n));
         }

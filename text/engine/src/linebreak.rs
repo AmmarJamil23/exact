@@ -104,7 +104,7 @@ async fn tokens(
     strict: impl Fn(usize) -> bool,
     work: &mut crate::work::Work,
 ) -> Vec<(usize, Token)> {
-    if text.is_ascii() {
+    if crate::work::is_ascii(text, work).await {
         let mut out = Vec::with_capacity(text.len());
         let mut offset = 0usize;
         for chunk in text.as_bytes().chunks(256) {

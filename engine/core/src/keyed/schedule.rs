@@ -104,29 +104,31 @@ pub fn schedule<I: Copy + Ord>(
     if let Some(s) = span {
         entries.push((Some(s.parent), s.first, None));
     }
-    entries.sort_unstable_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| b.2.cmp(&a.2))
-    });
-    let range_of = |parent: Option<I>| {
-        let start = entries.partition_point(|e| e.0 < parent);
-        if entries.get(start).is_none_or(|e| e.0 != parent) {
-            return start..start;
+    // Keep declaration order when the input is already sorted. Push each
+    // group in reverse so its first child is the next site popped.
+    entries.sort_unstable();
+    let last_parent = entries.last().and_then(|entry| entry.0);
+    let mut cursor = 0;
+    let mut range_of = |parent: Option<I>| {
+        if parent > last_parent {
+            return 0..0;
         }
-        let mut end = start + 1;
-        while end < entries.len() && entries[end].0 == parent {
-            end += 1;
-            if end - start == 16 {
-                end += entries[end..].partition_point(|e| e.0 == parent);
-                break;
-            }
+        // In preorder the cursor already bounds the next group. Seek when
+        // declaration IDs and traversal order disagree.
+        if (cursor > 0 && entries[cursor - 1].0 >= parent)
+            || entries.get(cursor).is_some_and(|entry| entry.0 < parent)
+        {
+            cursor = entries.partition_point(|entry| entry.0 < parent);
         }
-        start..end
+        let start = cursor;
+        while entries.get(cursor).is_some_and(|entry| entry.0 == parent) {
+            cursor += 1;
+        }
+        start..cursor
     };
     let root_range = range_of(None);
     let mut pending = Vec::with_capacity(root_range.len());
-    pending.extend(entries[root_range].iter().map(|e| e.2));
+    pending.extend(entries[root_range].iter().rev().map(|e| e.2));
     let mut order = Vec::with_capacity(entries.len());
     let mut marker = None;
     while let Some(site) = pending.pop() {
@@ -134,7 +136,7 @@ pub fn schedule<I: Copy + Ord>(
             order.push(id);
             let children = range_of(Some(id));
             if !children.is_empty() {
-                pending.extend(entries[children].iter().map(|e| e.2));
+                pending.extend(entries[children].iter().rev().map(|e| e.2));
             }
         } else {
             marker = span.map(|s| (s.parent, order.len()));

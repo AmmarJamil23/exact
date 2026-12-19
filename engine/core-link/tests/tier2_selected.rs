@@ -1227,3 +1227,54 @@ fn video_controls_predicate_and_cli_query_gate_opt_in_linking() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn logical_bar_lengths_emit_distinct_controller_operands() {
+    let source = r#"
+component App
+  state gap = 3
+  view
+    column width="var(--exact-bar-inset-start)" height=`max(${gap}px, var(--exact-bar-inset-end, 5px))`
+"#;
+    let plan = contract::compile(source).unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    for op in ["Op::Bar(false)", "Op::Bar(true)"] {
+        assert!(emitted.contains(op), "{op}");
+    }
+    for edge in ["left", "right", "top", "middle"] {
+        assert!(
+            contract::compile(&source.replace("inset-start", &format!("inset-{edge}"))).is_err()
+        );
+    }
+}
+
+#[test]
+fn inline_safe_area_and_region_lengths_wait_for_the_computed_direction() {
+    let source = r#"
+component App
+  state gap = 4
+  view
+    column width="var(--exact-safe-area-inset-start)" height=`max(${gap}px, var(--exact-readable-content-corners-inset-end, 5px))`
+      column padding-top="var(--exact-window-content-safe-area-inset-end, 1px)" padding-bottom="var(--exact-screen-safe-area-inset-start, 3px)"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    for op in [
+        "Op::LocalInset(4)",
+        "Op::LocalRegion(4, 5)",
+        "Op::WindowInset(false, 5, Some(1.0))",
+        "Op::WindowInset(true, 4, Some(3.0))",
+    ] {
+        assert!(emitted.contains(op), "{op}");
+    }
+    for bad in [
+        "var(--exact-safe-area-inset-middle)",
+        "env(safe-area-inset-start)",
+        "var(--exact-layout-margins-inset-end, red)",
+    ] {
+        assert!(
+            contract::compile(&source.replace("var(--exact-safe-area-inset-start)", bad)).is_err(),
+            "{bad}"
+        );
+    }
+}

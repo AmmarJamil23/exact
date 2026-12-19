@@ -3,6 +3,8 @@ css/CSS2/floats/zero-space-between-floats-001.html	pass	1	1
 css/CSS2/floats/zero-space-between-floats-002.html	pass	1	1
 css/CSS2/floats/zero-space-between-floats-003.html	pass	1	1
 css/CSS2/floats/zero-space-between-floats-004.html	pass	1	1
+css/CSS2/normal-flow/auto-margins-used-values-with-floats.tentative.html	pass	6	1
+css/CSS2/normal-flow/auto-margins-used-values.html	pass	6	1
 css/CSS2/normal-flow/containing-block-percent-margin-bottom.html	pass	1	1
 css/CSS2/normal-flow/containing-block-percent-margin-left.html	pass	1	1
 css/CSS2/normal-flow/containing-block-percent-margin-right.html	pass	1	1
@@ -193,6 +195,8 @@ css/css-flexbox/flexbox_width-change-and-relayout-children.html	pass	1	1
 css/css-flexbox/flexbox_width-wrapping-column.html	pass	1	1
 css/css-flexbox/flexitem-no-margin-collapsing.html	pass	1	1
 css/css-flexbox/flexitem-stretch-image.html	pass	1	1
+css/css-flexbox/gap-017.html	pass	1	1
+css/css-flexbox/gap-018.html	pass	1	1
 css/css-flexbox/image-as-flexitem-size-001.html	pass	18	1
 css/css-flexbox/image-as-flexitem-size-001v.html	pass	18	1
 css/css-flexbox/image-as-flexitem-size-002.html	pass	18	1
@@ -229,6 +233,7 @@ css/css-flexbox/percentage-max-width-cross-axis.html	pass	2	1
 css/css-flexbox/percentage-size.html	pass	8	1
 css/css-flexbox/relayout-align-items.html	pass	2	1
 css/css-flexbox/stretch-after-sibling-size-change.html	pass	1	1
+css/css-flexbox/svg-root-as-flex-item-006.html	pass	1	1
 css/css-flexbox/svg-root-as-flex-item-007.html	pass	2	1
 css/css-flexbox/table-as-item-cross-size.html	pass	1	1
 css/css-flexbox/table-with-percent-intrinsic-width.html	pass	2	1
@@ -449,6 +454,7 @@ css/css-grid/grid-items/grid-item-min-max-width-contribution-001.html	pass	2	1
 css/css-grid/grid-items/grid-item-minimum-size-single-axis-scroll-container.html	pass	4	1
 css/css-grid/grid-items/grid-items-percentage-paddings-margins-track-change-001.html	pass	1	1
 css/css-grid/grid-model/fixed-width-intrinsic-width-should-exclude-scrollbar-001.html	pass	2	1
+css/css-grid/grid-model/grid-button-001.html	pass	2	1
 css/css-grid/grid-model/grid-container-padding-border-size-001.html	pass	6	1
 css/css-grid/grid-model/grid-container-rows-or-columns-only-001.html	pass	2	1
 css/css-grid/grid-model/grid-float-002.html	pass	1	1
@@ -495,11 +501,17 @@ css/css-grid/placement/grid-negative-line-placement-001.html	pass	7	1
 css/css-grid/placement/grid-placement-invalid-double-span-001.html	pass	4	1
 css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html	pass	4	1
 css/css-grid/placement/grid-placement-unknown-named-area-001.html	pass	4	1
+css/css-position/position-absolute-margin-auto-001.html	pass	1	1
+css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html	pass	2	1
 css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-container.html	pass	4	1
+css/css-sizing/aspect-ratio/box-sizing-squashed.html	pass	16	1
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html	pass	2	1
 css/css-sizing/aspect-ratio/replaced-element-042.html	pass	4	1
 css/css-sizing/aspect-ratio/replaced-element-044.html	pass	4	1
 css/css-sizing/aspect-ratio/table-element-intrinsic-contribution-001.html	pass	1	1
+css/css-sizing/available-height-for-replaced-content-001.html	pass	1	1
+css/css-sizing/intrinsic-percent-replaced-028.html	pass	8	1
+css/css-sizing/intrinsic-size-fallback-video.html	pass	4	1
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html	pass	3	1
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html	pass	8	1
 css/css-sizing/min-max-width-contribution-box-sizing.html	pass	4	1

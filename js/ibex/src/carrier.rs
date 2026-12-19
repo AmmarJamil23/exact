@@ -37,7 +37,7 @@ pub struct IbexAppCarrier {
     /// the turn host's capability slot and a synchronous call's has none.
     local_cache: Cell<Option<CachedEntry>>,
     local_allowed: OnceCell<Rc<LocalAllowedMap>>,
-    local_shell: Rc<RefCell<Option<ibex_vm::Vm>>>,
+    local_shell: OnceCell<Rc<RefCell<Option<ibex_vm::Vm>>>>,
     retire_replacements: usize,
 }
 
@@ -100,7 +100,7 @@ impl IbexAppCarrier {
             engine,
             local_cache: Cell::new(None),
             local_allowed: OnceCell::new(),
-            local_shell: Rc::new(RefCell::new(None)),
+            local_shell: OnceCell::new(),
             retire_replacements: 0,
         })
     }
@@ -146,14 +146,19 @@ impl IbexAppCarrier {
     /// replace, so what they kept of the module is dropped.
     pub fn engine_mut(&mut self) -> &mut IbexEngine {
         self.local_cache.set(None);
-        *self.local_shell.borrow_mut() = None;
+        // Pending calls have weak references to the old pool. They may finish
+        // after the replacement engine has captured a different template.
+        self.local_shell.take();
         &mut self.engine
     }
 
     /// Release idle VM shells held by this carrier while keeping cached `RealmTemplate`s warm.
     pub fn release_idle_vm(&mut self) -> bool {
         let released_main = self.engine.release_idle_vm();
-        let released_local = self.local_shell.borrow_mut().take().is_some();
+        let released_local = self
+            .local_shell
+            .get()
+            .is_some_and(|slot| slot.borrow_mut().take().is_some());
         released_main || released_local
     }
 

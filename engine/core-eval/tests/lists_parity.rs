@@ -70,6 +70,10 @@ fn sort_by_matches_reference_stable_order_across_edge_cases() {
         .map(|i| Value::Number(i as f64))
         .collect();
     assert_eq!(lists::sort_by(&str_xs, &str_keys, false).unwrap(), str_xs);
+    assert_eq!(
+        lists::sort_by(&str_xs, &str_keys, true).unwrap(),
+        [5, 4, 3, 1, 2, 0].map(|i| str_xs[i].clone())
+    );
     let rev_str_keys: Vec<Value> = str_keys.iter().rev().cloned().collect();
     assert_eq!(
         lists::sort_by(&str_xs, &rev_str_keys, true).unwrap(),
@@ -84,6 +88,21 @@ fn sort_by_matches_reference_stable_order_across_edge_cases() {
     assert_eq!(
         lists::sort_by(&asc_xs[..2], &[Value::str("a"), Value::Number(1.0)], false),
         None
+    );
+}
+
+#[test]
+fn join_does_not_reserve_the_first_string_for_every_item() {
+    let mut items = vec![Value::str(""); 4096];
+    let first = "x".repeat(16 * 1024);
+    items[0] = Value::str(&first);
+    let mut out = String::from("prefix");
+    lists::join_into(&items, ",", exact_plan::strings::MAX_STRING, &mut out).unwrap();
+    assert_eq!(out, format!("prefix{first}{}", ",".repeat(items.len() - 1)));
+    assert!(
+        out.capacity() <= 2 * out.len(),
+        "reserved {} bytes",
+        out.capacity()
     );
 }
 
@@ -111,6 +130,7 @@ fn join_into_and_position_preserve_exact_semantics_and_limits() {
         lists::join_into(&many, ",", 15, &mut small),
         Err(JoinError::TooLong)
     );
+    assert!(small.capacity() < 64);
 
     // Type mismatch refused.
     let mut bad = String::new();

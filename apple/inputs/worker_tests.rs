@@ -1372,8 +1372,8 @@ mod wakelock;
 #[path = "tests/system_scheme.rs"]
 mod system_scheme;
 
-#[path = "worker_batch_tests.rs"]
-mod batch_tests;
-
 #[path = "worker_retention_tests.rs"]
 mod retention;
+
+#[path = "worker_batch_tests.rs"]
+mod batch_tests;

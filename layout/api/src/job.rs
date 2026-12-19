@@ -1089,9 +1089,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             let removed = edits.removed_nodes();
             let from = removed.len().saturating_sub(WRITES_A_CALL);
             for node in removed.drain(from..) {
-                self.state.caches.remove(&node);
-                self.state.leaf_memos.remove(&node);
-                self.state.arena.clear_natural(&node);
+                self.state.discard_node_caches(node);
             }
             left |= from != 0;
         }
@@ -1159,7 +1157,6 @@ impl<T: LayoutTree> LayoutJob<T> {
         }
         work.diff = None;
         self.state.recycle_work(work);
-        self.state.maybe_trim_post_burst();
         self.state.cancellations = 0;
         Poll::Done(AcceptedLayout { root, receipt })
     }
@@ -1402,6 +1399,7 @@ impl JobState {
         }
         work.cold_declined.reclaim(&self.arena);
         work.cold_obs.clear();
+        self.trim_post_burst(&mut work);
         work.next_run = 0;
         work.requested = 0;
         work.received = 0;

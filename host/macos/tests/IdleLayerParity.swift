@@ -164,7 +164,7 @@ func macWhitespaceIsPreLine(_ w: UInt32) -> Bool { w == 3 }
 func macTextDecoration(_ d: UInt32) -> [NSAttributedString.Key: Any] { [:] }
 @MainActor func appRowImage(
   _ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace,
-  _ draw: () -> CGImage?
+  _ draw: () -> CGImage?, centered: Bool = false
 ) -> CGImage? { draw() }
 
 final class Snapshot { func node(_ id: UInt32) -> ExactSceneNode? { nil } }

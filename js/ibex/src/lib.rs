@@ -201,7 +201,7 @@ pub struct IbexEngine {
     template_resets: u64,
     fresh_fallbacks: u64,
     template_captures: u64,
-    last_used_template: bool,
+    turn_external_start: Option<usize>,
     last_fuel_spent: u64,
     last_charged_bytes: usize,
     fixed_now_ms: Option<i64>,
@@ -236,7 +236,7 @@ impl IbexEngine {
             template_resets: 0,
             fresh_fallbacks: 0,
             template_captures: 0,
-            last_used_template: false,
+            turn_external_start: None,
             last_fuel_spent: 0,
             last_charged_bytes: 0,
             fixed_now_ms: None,
@@ -254,11 +254,6 @@ impl IbexEngine {
         })
     }
 
-    fn drop_pooled_vm(&mut self) {
-        self.pooled_vm = None;
-        self.pooled_env_key = None;
-    }
-
     /// Release the idle pooled VM shell while keeping the cached `RealmTemplate` warm so the
     /// next call still skips module evaluation.
     pub fn release_idle_vm(&mut self) -> bool {
@@ -266,23 +261,21 @@ impl IbexEngine {
         self.pooled_vm.take().is_some()
     }
 
-    fn release_turn_externals(&mut self) {
-        let Some(CachedEntry {
-            module: CachedModule::Template {
-                template_ext_len, ..
-            },
-            ..
-        }) = self.cached.as_ref()
-        else {
+    // A fresh evaluation owns its whole VM. A reset owns only the external slots
+    // beyond the template, even if an export or a reply getter threw.
+    fn finish_turn(&mut self) {
+        let Some(start) = self.turn_external_start else {
+            self.release_idle_vm();
             return;
         };
-        let keep = *template_ext_len;
-        let clear_custom_rng = self.pooled_env_key.is_none();
         if let Some(vm) = self.pooled_vm.as_mut() {
-            if clear_custom_rng {
+            vm.set_deadline(None);
+            if self.pooled_env_key.is_none() {
                 vm.host_env_mut().rng = None;
             }
-            release_externals_above(vm, keep);
+            for id in start..vm.heap.externals_ref().len() {
+                vm.heap.release_external(id as u32);
+            }
         }
     }
 
@@ -290,7 +283,7 @@ impl IbexEngine {
     /// module may issue host calls at top level, so it is evaluated once in its live VM.
     pub fn set_capability_resolver(&mut self, resolver: CapSecResolver) {
         self.cached = None;
-        self.drop_pooled_vm();
+        self.release_idle_vm();
         self.install_policy = Some(Box::new(move |vm| {
             vm.set_cap_resolver(Box::new(resolver.clone()));
             vm.lockdown_intrinsics_with_options(true);
@@ -308,7 +301,7 @@ impl IbexEngine {
         if self.fixed_now_ms != epoch_ms {
             self.fixed_now_ms = epoch_ms;
             self.cached = None;
-            self.drop_pooled_vm();
+            self.release_idle_vm();
         }
     }
 
@@ -318,7 +311,7 @@ impl IbexEngine {
         // A template kept before has no turn-host slot.
         self.turn_host = Some(turn_host::HostBinding::default());
         self.cached = None;
-        self.drop_pooled_vm();
+        self.release_idle_vm();
         self
     }
 
@@ -329,7 +322,7 @@ impl IbexEngine {
         // A template kept before holds the classes.
         self.web_events = false;
         self.cached = None;
-        self.drop_pooled_vm();
+        self.release_idle_vm();
         self
     }
 
@@ -341,8 +334,10 @@ impl IbexEngine {
     /// Configure the native `.ibc` runtime profile enforced at module load time
     /// (`manifest.required_profiles ⊆ profile`).
     pub fn with_runtime_profile(mut self, profile: RuntimeProfile) -> Self {
+        // Module loading checks the profile. A reset would skip that check.
         self.runtime_profile = profile;
-        self.pooled_env_key = None;
+        self.cached = None;
+        self.release_idle_vm();
         self
     }
 
@@ -353,7 +348,7 @@ impl IbexEngine {
         self.runtime_profile = self.runtime_profile.with(ibex_bc::PROFILE_INTL);
         // A template captured before attachment has no Intl globals or prelude slots.
         self.cached = None;
-        self.drop_pooled_vm();
+        self.release_idle_vm();
         Ok(self)
     }
 
@@ -390,7 +385,7 @@ impl IbexEngine {
 
     /// Whether the most recent stateless call used a cached `RealmTemplate` reset.
     pub fn last_used_template(&self) -> bool {
-        self.last_used_template
+        self.turn_external_start.is_some()
     }
 
     /// Fuel spent by the most recent call.
@@ -461,16 +456,6 @@ impl IbexEngine {
         grants
     }
 
-    fn ensure_ready<'a>(
-        &self,
-        module: &'a CompiledModule,
-    ) -> Result<VerifiedModule<'a>, RuntimeFault> {
-        self.check_engine_and_format(module)?;
-        let mut verified = verified_module(&module.bytes)?;
-        verified.grants = self.apply_grant_limit(verified.grants);
-        Ok(verified)
-    }
-
     fn map_vm_error(&self, err: VmError, vm: Option<&Vm>) -> RuntimeFault {
         if vm.is_some_and(|v| v.budget_exhausted()) {
             return RuntimeFault::TurnTimeout {
@@ -510,7 +495,7 @@ impl IbexEngine {
 
     fn finalize_fault(&mut self, fault: RuntimeFault) -> RuntimeFault {
         if fault.retires_vm() {
-            self.drop_pooled_vm();
+            self.release_idle_vm();
             self.retired = Some(fault.to_string());
         }
         fault
@@ -660,7 +645,7 @@ impl IbexEngine {
         module: &CompiledModule,
         host_state: Rc<RefCell<CallHostState>>,
         custom_rng: bool,
-    ) -> Result<(JsValue, bool), RuntimeFault> {
+    ) -> Result<JsValue, RuntimeFault> {
         self.check_engine_and_format(module)?;
         let cached_template_grants = if self.install_policy.is_none() {
             self.cached
@@ -676,7 +661,8 @@ impl IbexEngine {
         let (grants, verified_ibc) = if let Some(grants) = cached_template_grants {
             (grants, None)
         } else {
-            let verified = self.ensure_ready(module)?;
+            let mut verified = verified_module(&module.bytes)?;
+            verified.grants = self.apply_grant_limit(verified.grants);
             if self.install_policy.is_none() {
                 self.ensure_module_cache(module, &verified)?;
             }
@@ -687,7 +673,7 @@ impl IbexEngine {
             template,
             prelude_slots,
             turn_slot,
-            ..
+            template_ext_len,
         }) = self.cached.as_ref().map(|e| &e.module)
         {
             if self.pooled_vm.is_none() {
@@ -704,18 +690,8 @@ impl IbexEngine {
             let turn_fuel = self.turn_fuel_budget();
             #[cfg(test)]
             let turn_fuel = self.turn_fuel_override.unwrap_or(turn_fuel);
-            #[cfg(feature = "intl")]
-            let intl_extra =
-                if self.intl_provider.is_some() && prelude_slots.len() > PRELUDE_CAP_COUNT {
-                    prelude_slots.len() - PRELUDE_CAP_COUNT
-                } else {
-                    0
-                };
-            #[cfg(not(feature = "intl"))]
-            let intl_extra = 0;
-            let mut caps = Vec::with_capacity(
-                PRELUDE_CAP_COUNT + intl_extra + usize::from(turn_slot.is_some()),
-            );
+            let mut caps =
+                Vec::with_capacity(prelude_slots.len() + usize::from(turn_slot.is_some()));
             caps.extend(
                 prelude_slots[..PRELUDE_CAP_COUNT]
                     .iter()
@@ -744,7 +720,7 @@ impl IbexEngine {
                 Ok(v) => v,
                 Err(e) => {
                     let fault = self.map_vm_error(e, self.pooled_vm.as_ref());
-                    self.drop_pooled_vm();
+                    self.release_idle_vm();
                     return Err(self.finalize_fault(fault));
                 }
             };
@@ -767,15 +743,12 @@ impl IbexEngine {
                 self.pooled_env_key = if custom_rng { None } else { Some(grants) };
             }
             self.template_resets += 1;
-            self.last_used_template = true;
-            return Ok((exports, true));
+            self.turn_external_start = Some(*template_ext_len);
+            return Ok(exports);
         }
 
         // Fresh-evaluation fallback (also handles modules whose top-level invokes host caps).
-        let ibc_bytes = match verified_ibc {
-            Some(ibc) => ibc,
-            None => self.ensure_ready(module)?.ibc,
-        };
+        let ibc_bytes = verified_ibc.expect("only template hits skip verification");
         let turn_rng = host_state.borrow().host_rng(grants.crypto_random);
         let mut vm = Vm::new(self.vm_config()).map_err(|e| self.map_vm_error(e, None))?;
         vm.set_runtime_profile(self.runtime_profile);
@@ -821,8 +794,8 @@ impl IbexEngine {
         self.pooled_vm = Some(vm);
         self.pooled_env_key = None;
         self.fresh_fallbacks += 1;
-        self.last_used_template = false;
-        Ok((exports, false))
+        self.turn_external_start = None;
+        Ok(exports)
     }
 
     fn classify_exc(&mut self, facts: ExcFacts) -> RuntimeFault {
@@ -839,7 +812,7 @@ impl IbexEngine {
         self.counters.reset();
         self.host_state.borrow_mut().reset_for_turn();
         let host_state = self.host_state.clone();
-        let (exports_initial, used_template) = self.prepare_turn_vm(module, host_state, false)?;
+        let exports_initial = self.prepare_turn_vm(module, host_state, false)?;
         let result = {
             let vm = self.pooled_vm.as_mut().unwrap();
             let r_exp = vm.push_root(exports_initial);
@@ -862,9 +835,7 @@ impl IbexEngine {
             vm.pop_roots(r_exp);
             check
         };
-        if !used_template {
-            self.drop_pooled_vm();
-        }
+        self.finish_turn();
         match result {
             Ok(()) => Ok(()),
             Err(Ok(fault)) => Err(self.finalize_fault(fault)),
@@ -964,15 +935,35 @@ impl IbexEngine {
                 self.host_state.clone()
             }
         };
-        let (exports_initial, used_template) =
-            self.prepare_turn_vm(module, host_state.clone(), custom_seed.is_some())?;
+        let exports = self.prepare_turn_vm(module, host_state.clone(), custom_seed.is_some())?;
+        let reply = self.invoke(exports, export, args_source, signature, refuse_shape, turn);
+        self.finish_turn();
+        let value_bytes = reply?;
+        let console_lines = std::mem::take(&mut host_state.borrow_mut().console_lines);
+        Ok(CallOutcome {
+            value_bytes,
+            entropy_draws: self.counters.entropy_draws.load(Ordering::Relaxed),
+            clock_reads: self.counters.clock_reads.load(Ordering::Relaxed),
+            console_lines,
+            engine_crossings: 1,
+        })
+    }
 
+    fn invoke(
+        &mut self,
+        exports_initial: JsValue,
+        export: &str,
+        args_source: ArgsInput<'_>,
+        signature: Option<&CallSignature>,
+        refuse_shape: impl FnOnce(String) -> Result<Vec<u8>, RuntimeFault>,
+        turn: Option<&TurnCall>,
+    ) -> Result<Vec<u8>, RuntimeFault> {
         let arg_shapes = signature.map(|s| s.args.as_slice());
         let ret_shape = signature.and_then(|s| s.result.as_ref());
 
         // Root `exports` across argument encoding AND export lookup so moving GC never
         // invalidates `exports` or any encoded argument cell.
-        let (r_exp, arg_base, arg_count) = {
+        let (r_exp, args) = {
             let vm = self.pooled_vm.as_mut().unwrap();
             let r_exp = vm.push_root(exports_initial);
             let encoded = match args_source {
@@ -982,20 +973,9 @@ impl IbexEngine {
                 }
             };
             match encoded {
-                Ok(js_args) => {
-                    let arg_base = vm.roots.handles.len();
-                    for a in &js_args {
-                        vm.push_root(*a);
-                    }
-                    (r_exp, arg_base, js_args.len())
-                }
+                Ok(args) => (r_exp, args),
                 Err(fault) => {
                     vm.pop_roots(r_exp);
-                    if !used_template {
-                        self.drop_pooled_vm();
-                    } else {
-                        self.release_turn_externals();
-                    }
                     return Err(self.finalize_fault(fault));
                 }
             }
@@ -1010,39 +990,18 @@ impl IbexEngine {
                 Err(exc) => {
                     let facts = exc_facts(vm, exc);
                     vm.pop_roots(r_exp);
-                    if !used_template {
-                        self.drop_pooled_vm();
-                    } else {
-                        self.release_turn_externals();
-                    }
                     return Err(self.classify_exc(facts));
                 }
             };
             if !is_callable(vm, callee) {
                 vm.pop_roots(r_exp);
-                if !used_template {
-                    self.drop_pooled_vm();
-                } else {
-                    self.release_turn_externals();
-                }
                 return Err(RuntimeFault::UnknownExport {
                     name: export.to_string(),
                 });
             }
             let r_callee = vm.push_root(callee);
-            let mut stack_args = [JsValue::UNDEFINED; 8];
-            let mut heap_args = Vec::new();
-            let live_args: &[JsValue] = if arg_count <= stack_args.len() {
-                for (i, slot) in stack_args.iter_mut().take(arg_count).enumerate() {
-                    *slot = vm.root_at(arg_base + i);
-                }
-                &stack_args[..arg_count]
-            } else {
-                heap_args.extend((0..arg_count).map(|i| vm.root_at(arg_base + i)));
-                &heap_args
-            };
             let callee_live = vm.root_at(r_callee);
-            let res = vm.call_value(callee_live, JsValue::UNDEFINED, live_args);
+            let res = call_with_rooted_args(vm, callee_live, args);
             let res = match (res, turn) {
                 (Ok(value), Some(turn)) => {
                     let r_ret = vm.push_root(value);
@@ -1067,20 +1026,10 @@ impl IbexEngine {
             Ok(v) => v,
             Err(PumpStop::Thrown(exc)) => {
                 let facts = exc_facts(self.pooled_vm.as_mut().unwrap(), exc);
-                if !used_template {
-                    self.drop_pooled_vm();
-                } else {
-                    self.release_turn_externals();
-                }
                 return Err(self.classify_exc(facts));
             }
             Err(PumpStop::Vm(err)) => {
                 let fault = self.map_vm_error(err, self.pooled_vm.as_ref());
-                if !used_template {
-                    self.drop_pooled_vm();
-                } else {
-                    self.release_turn_externals();
-                }
                 return Err(self.finalize_fault(fault));
             }
         };
@@ -1105,17 +1054,7 @@ impl IbexEngine {
                 Err(err) => Err(self.map_vm_error(err, None)),
             }
         };
-        let settled = match settled {
-            Ok(v) => v,
-            Err(fault) => {
-                if !used_template {
-                    self.drop_pooled_vm();
-                } else {
-                    self.release_turn_externals();
-                }
-                return Err(self.finalize_fault(fault));
-            }
-        };
+        let settled = settled.map_err(|fault| self.finalize_fault(fault))?;
 
         #[cfg(debug_assertions)]
         let mut diagnostic = self.record_diagnostics.as_ref().map(|_| String::new());
@@ -1130,20 +1069,10 @@ impl IbexEngine {
                 #[cfg(debug_assertions)]
                 diagnostic.as_mut(),
             );
-            vm.set_deadline(None);
-            if custom_seed.is_some() {
-                vm.host_env_mut().rng = None;
-            }
             self.last_fuel_spent = vm.fuel_spent();
             self.last_charged_bytes = vm.heap.charged_bytes();
             r
         };
-
-        if !used_template {
-            self.drop_pooled_vm();
-        } else {
-            self.release_turn_externals();
-        }
 
         let value_bytes = match reply_res {
             Ok(bytes) => bytes,
@@ -1167,14 +1096,7 @@ impl IbexEngine {
             sink(export, &msg);
         }
 
-        let console_lines = std::mem::take(&mut host_state.borrow_mut().console_lines);
-        Ok(CallOutcome {
-            value_bytes,
-            entropy_draws: self.counters.entropy_draws.load(Ordering::Relaxed),
-            clock_reads: self.counters.clock_reads.load(Ordering::Relaxed),
-            console_lines,
-            engine_crossings: 1,
-        })
+        Ok(value_bytes)
     }
 
     /// Execute `export` with a borrowed `ArrayBuffer` (`BufferOwnership::DetachedOnReturn`)
@@ -1191,8 +1113,19 @@ impl IbexEngine {
         self.counters.reset();
         self.host_state.borrow_mut().reset_for_turn();
         let host_state = self.host_state.clone();
-        let (exports, used_template) = self.prepare_turn_vm(module, host_state, false)?;
+        let exports = self.prepare_turn_vm(module, host_state, false)?;
+        let reply = self.invoke_detached(exports, export, post_export, payload);
+        self.finish_turn();
+        reply
+    }
 
+    fn invoke_detached(
+        &mut self,
+        exports: JsValue,
+        export: &str,
+        post_export: Option<&str>,
+        payload: &[u8],
+    ) -> Result<PlanValue, RuntimeFault> {
         let r_exp = self.pooled_vm.as_mut().unwrap().push_root(exports);
 
         // Allocate borrowed ArrayBuffer inside DetachedBufferScope so it detaches on scope exit.
@@ -1239,16 +1172,10 @@ impl IbexEngine {
             Ok(v) => v,
             Err(FirstErr::Fault(fault)) => {
                 self.pooled_vm.as_mut().unwrap().pop_roots(r_exp);
-                if !used_template {
-                    self.pooled_vm = None;
-                }
                 return Err(self.finalize_fault(fault));
             }
             Err(FirstErr::Exc(facts)) => {
                 self.pooled_vm.as_mut().unwrap().pop_roots(r_exp);
-                if !used_template {
-                    self.pooled_vm = None;
-                }
                 return Err(self.classify_exc(facts));
             }
         };
@@ -1262,17 +1189,11 @@ impl IbexEngine {
                 Err(exc) => {
                     let facts = exc_facts(vm, exc);
                     vm.pop_roots(r_exp);
-                    if !used_template {
-                        self.pooled_vm = None;
-                    }
                     return Err(self.classify_exc(facts));
                 }
             };
             if !is_callable(vm, callee) {
                 vm.pop_roots(r_exp);
-                if !used_template {
-                    self.pooled_vm = None;
-                }
                 return Err(RuntimeFault::UnknownExport {
                     name: post.to_string(),
                 });
@@ -1282,9 +1203,6 @@ impl IbexEngine {
                 Err(exc) => {
                     let facts = exc_facts(vm, exc);
                     vm.pop_roots(r_exp);
-                    if !used_template {
-                        self.pooled_vm = None;
-                    }
                     return Err(self.classify_exc(facts));
                 }
             }
@@ -1295,22 +1213,15 @@ impl IbexEngine {
         let bytes_res = {
             let vm = self.pooled_vm.as_mut().unwrap();
             vm.pop_roots(r_exp);
-            let r = encode_js_reply_to_plan_bytes(
+            encode_js_reply_to_plan_bytes(
                 vm,
                 final_val,
                 None,
                 self.config.memory_limit_bytes,
                 #[cfg(debug_assertions)]
                 None,
-            );
-            vm.set_deadline(None);
-            r
+            )
         };
-        if !used_template {
-            self.drop_pooled_vm();
-        } else {
-            self.release_turn_externals();
-        }
         let bytes = match bytes_res {
             Ok(b) => b,
             Err(ReplyDecodeErr::Shape(d)) => return Err(reply_fault(d)),
@@ -1361,11 +1272,26 @@ impl IbexEngine {
     }
 }
 
-pub(crate) fn release_externals_above(vm: &mut Vm, keep: usize) {
-    let total = vm.heap.externals_ref().len();
-    for id in keep..total {
-        vm.heap.release_external(id as u32);
-    }
+// Export lookup can run guest code and move the arguments. Read them from
+// their roots only when the callee is ready.
+fn call_with_rooted_args(
+    vm: &mut Vm,
+    callee: JsValue,
+    roots: std::ops::Range<usize>,
+) -> Result<JsValue, JsValue> {
+    let mut stack = [JsValue::UNDEFINED; 8];
+    let mut heap = Vec::new();
+    let args = if roots.len() <= stack.len() {
+        let args = &mut stack[..roots.len()];
+        for (slot, root) in args.iter_mut().zip(roots) {
+            *slot = vm.root_at(root);
+        }
+        args
+    } else {
+        heap.extend(roots.map(|root| vm.root_at(root)));
+        heap.as_mut_slice()
+    };
+    vm.call_value(callee, JsValue::UNDEFINED, args)
 }
 
 pub(crate) enum ArgsInput<'a> {

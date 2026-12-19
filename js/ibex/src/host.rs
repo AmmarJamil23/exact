@@ -203,7 +203,7 @@ pub(crate) fn borrow_vm_str(vm: &Vm, ptr: ibex_value::HeapPtr32) -> Cow<'_, str>
 }
 
 /// Per-turn counters shared between the engine, host clock, and entropy callbacks.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct TurnCounters {
     pub(crate) entropy_draws: AtomicU64,
     pub(crate) clock_reads: AtomicU64,
@@ -350,11 +350,6 @@ fn is_error_object(vm: &Vm, val: JsValue) -> bool {
 }
 
 fn format_console_arg(vm: &mut Vm, val: JsValue) -> String {
-    if val.is_string() {
-        if let Some(p) = val.as_ptr() {
-            return unsafe { heap_string_to_rust(&vm.heap, p) };
-        }
-    }
     if val.is_null() {
         return "null".into();
     }

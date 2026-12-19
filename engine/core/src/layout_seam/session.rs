@@ -1019,7 +1019,15 @@ impl Turn<'_> {
         space: Constraints,
         site: StyleSite,
     ) -> Result<SlotId, CoreFault> {
-        let id = self.layout_node_before(text, parent, kind, space, site, None)?;
+        let id = self.layout_node_before(
+            text,
+            parent,
+            kind,
+            space,
+            site,
+            InlineStyle::default(),
+            None,
+        )?;
         self.body_paint(id, None)?;
         Ok(id)
     }
@@ -1030,6 +1038,7 @@ impl Turn<'_> {
         kind: LayoutKind,
         space: Constraints,
         site: StyleSite,
+        inline: InlineStyle,
         before: Option<&mut crate::keyed::InsertPoint>,
     ) -> Result<SlotId, CoreFault> {
         let id = self.create_text(text)?;
@@ -1041,6 +1050,7 @@ impl Turn<'_> {
                 kind,
                 text: text_val.clone(),
                 site,
+                inline,
                 parent,
                 space: space.validate()?,
             };

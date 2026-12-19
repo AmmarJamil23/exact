@@ -13,7 +13,7 @@ use crate::{
     order_tree::{CountedOrderTree, OrderCursor, OrderPool},
     scene_delta::SpliceBatch,
     splices::{SceneBase, SpliceEdit},
-    style_ir::StyleSite,
+    style_ir::{InlineStyle, StyleSite},
     CoreFault, CoreSession, SlotId, Turn,
 };
 use alloc::{borrow::Cow, boxed::Box, rc::Rc, string::String, vec, vec::Vec};
@@ -935,7 +935,7 @@ impl Turn<'_> {
         self.apply_keyed(receipt)
     }
     pub fn apply_keyed(&mut self, mut receipt: KeyedReceipt) -> Result<(), CoreFault> {
-        self.apply_batch(receipt.base, &mut receipt.edits, None)
+        self.apply_batch(receipt.base, &mut receipt.edits, None, None)
     }
 
     fn apply_batch(
@@ -943,6 +943,7 @@ impl Turn<'_> {
         base: ReceiptBase,
         edits: &mut Vec<KeyedEdit>,
         inserted: Option<&mut Vec<SlotId>>,
+        initial: Option<InlineStyle>,
     ) -> Result<(), CoreFault> {
         let p = base.parent;
         self.stage(|s| {
@@ -962,7 +963,7 @@ impl Turn<'_> {
             }
             Ok(())
         })?;
-        let result = self.apply_edits(p, edits, inserted);
+        let result = self.apply_edits(p, edits, inserted, initial);
         if let Err(e) = result {
             self.fault = Some(e)
         }
@@ -997,6 +998,7 @@ impl Turn<'_> {
         text: &str,
         kind: LayoutKind,
         site: Option<StyleSite>,
+        inline: InlineStyle,
     ) -> Result<SlotId, CoreFault> {
         let site = match site.or_else(|| self.session.keyed.row_site.clone()) {
             Some(site) => site,
@@ -1013,6 +1015,7 @@ impl Turn<'_> {
             kind,
             Constraints::default(),
             site,
+            inline,
             Some(before),
         )
     }
@@ -1056,6 +1059,7 @@ impl Turn<'_> {
         p: SlotId,
         edits: &mut Vec<KeyedEdit>,
         mut inserted: Option<&mut Vec<SlotId>>,
+        mut initial: Option<InlineStyle>,
     ) -> Result<(), CoreFault> {
         let positioned = self
             .session
@@ -1090,7 +1094,11 @@ impl Turn<'_> {
                     } else {
                         (LayoutKind::Text, Some(StyleSite::default()))
                     };
-                    let id = self.mount_row(p, &mut point, &text, kind, site)?;
+                    let inline = match &initial {
+                        Some(shared @ InlineStyle::Shared(_)) => shared.clone(),
+                        _ => initial.take().unwrap_or_default(),
+                    };
+                    let id = self.mount_row(p, &mut point, &text, kind, site, inline)?;
                     next = Some((at + 1, point));
                     if named {
                         self.stage_row_name::<true>(id, &fields)?;

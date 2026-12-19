@@ -120,6 +120,33 @@ fn whole_snapshot_fast_path_preserves_structure_and_exact_refusals() {
 }
 
 #[test]
+fn frame_changes_keep_child_buffers_and_check_side_rows_before_commit() {
+    let mut items: Vec<_> =
+        (1..=32).map(|id| node_item(id, 1, Kind::Box, 0, 0.0, vec![id + 1])).collect();
+    items.push(node_item(33, 1, Kind::Text, 0, 0.0, vec![]));
+    let mut snap = Snapshot::default();
+    snap.apply(&make_revision(header(1, 1), &[1], &items, &[], vec![])).unwrap();
+    let children = |s: &Snapshot, id| s.item(id).unwrap().children.as_ptr();
+    let buffers: Vec<_> = (1..=32).map(|id| children(&snap, id)).collect();
+
+    items.pop();
+    for item in &mut items {
+        item.node.y = 10.0;
+    }
+    let mut delta = make_revision(header(2, 0), &[1], &items, &[(34, "absent")], vec![]);
+    assert!(snap.apply(&delta).is_err());
+    assert_eq!(snap.header.revision, 1);
+    assert_eq!(snap.item(1).unwrap().node.y, 0.0);
+
+    delta.texts[0].node = 33;
+    snap.apply(&delta).unwrap();
+    for (id, buffer) in (1..=32).zip(buffers) {
+        assert_eq!(snap.item(id).unwrap().node.y, 10.0);
+        assert_eq!(children(&snap, id), buffer, "copied children of node {id}");
+    }
+}
+
+#[test]
 fn in_place_multi_node_delta_updates_inert_sides_and_preserves_refusals() {
     let mut items = vec![node_item(1, 1, Kind::Box, 0, 0.0, (2..=40).collect())];
     let mut text_owned = Vec::new();
@@ -210,8 +237,8 @@ fn producer_diff_and_row_pairs_preserve_reparenting_and_pass2_matching() {
     assert_eq!(snap.parent(7), Some(3));
     assert_eq!(snap.parent(4), Some(2));
 
-    // Row pairs Pass 2: conditional leaf mismatch of 1 leaf pairs; mismatch of 2 leaves under
-    // one parent does not pair; non-listitem roles are ignored.
+    // The first match comes from the middle of a bucket. The two earlier and later
+    // candidates must stay available in order. A two-leaf difference cannot pair.
     let build_row = |items: &mut Vec<Item>, sides: &mut Sides, base: u32, extra_leaves: u32| {
         sides.roles.insert(
             u64::from(base),
@@ -221,39 +248,27 @@ fn producer_diff_and_row_pairs_preserve_reparenting_and_pass2_matching() {
             u64::from(base + 1),
             (Authored::new(base + 1, Role::Button as u32, 0, 0), String::new()),
         );
-        let mut kids = vec![base + 2];
-        for k in 0..extra_leaves {
-            kids.push(base + 3 + k);
-        }
+        let kids = base + 2..=base + 2 + extra_leaves;
         items.push(node_item(base, 1, Kind::Box, 0, 0.0, vec![base + 1]));
-        items.push(node_item(base + 1, 1, Kind::Box, flag::PRESSABLE, 0.0, kids));
-        items.push(node_item(base + 2, 1, Kind::Text, 0, 0.0, vec![]));
-        for k in 0..extra_leaves {
-            items.push(node_item(base + 3 + k, 1, Kind::Text, 0, 0.0, vec![]));
-        }
-        base
+        items.push(node_item(base + 1, 1, Kind::Box, flag::PRESSABLE, 0.0, kids.clone().collect()));
+        items.extend(kids.map(|id| node_item(id, 1, Kind::Text, 0, 0.0, vec![])));
     };
-    let mut ia = Vec::new();
-    let mut sa = Sides::default();
-    let r1 = build_row(&mut ia, &mut sa, 100, 0);
-    let r2 = build_row(&mut ia, &mut sa, 120, 0);
-    let mut ta_items = vec![node_item(1, 1, Kind::Box, flag::SCROLLS, 0.0, vec![r1, r2])];
-    ta_items.extend(ia);
-    let ta = Tables { roots: vec![1], items: ta_items, sides: sa };
-
-    let mut ib = Vec::new();
-    let mut sb = Sides::default();
-    let n1 = build_row(&mut ib, &mut sb, 200, 1);
-    let n2 = build_row(&mut ib, &mut sb, 220, 2);
-    let mut tb_items = vec![node_item(1, 1, Kind::Box, flag::SCROLLS, 0.0, vec![n1, n2])];
-    tb_items.extend(ib);
-    let tb = Tables { roots: vec![1], items: tb_items, sides: sb };
-
+    let window = |rows: &[(u32, u32)]| {
+        let roots = rows.iter().map(|&(id, _)| id).collect();
+        let mut items = vec![node_item(1, 1, Kind::Box, flag::SCROLLS, 0.0, roots)];
+        let mut sides = Sides::default();
+        for &(id, extra) in rows {
+            build_row(&mut items, &mut sides, id, extra);
+        }
+        Tables { roots: vec![1], items, sides }
+    };
+    let ta = window(&[(100, 0), (120, 3), (140, 0), (160, 0)]);
+    let tb = window(&[(200, 2), (220, 1), (240, 1), (260, 2)]);
     let mut p2 = Producer::new(2, 1).unwrap();
     let w2 = p2.walked(ta).unwrap().unwrap();
     p2.acknowledge(&Acknowledgement::new(2, w2.header.revision, 1)).unwrap();
     let d2 = p2.walked(tb).unwrap().unwrap();
     let held = p2.acknowledged_tables().unwrap();
     let pairs = collect_from_revision(held, &d2, &[1], None);
-    assert_eq!(pairs, vec![Replace::new(200, 100)]);
+    assert_eq!(pairs, vec![Replace::new(200, 120), Replace::new(220, 100), Replace::new(240, 140)]);
 }

@@ -61,21 +61,16 @@ impl IntlProvider {
         write: impl FnOnce(&mut IntlCatalogue, &mut String) -> Result<(), String>,
     ) -> Result<JsValue, JsValue> {
         let mut buf = self.scratch.borrow_mut();
+        let result = match write(&mut self.catalogue.borrow_mut(), &mut buf) {
+            Ok(()) => ibex_seam::intern_host_string(vm, &buf)
+                .map_err(|_| vm.make_range_error("out of memory")),
+            Err(e) => Err(vm.make_range_error(&e)),
+        };
         buf.clear();
-        let res = write(&mut self.catalogue.borrow_mut(), &mut buf);
-        if let Err(e) = res {
-            if buf.capacity() > 1024 {
-                buf.shrink_to(128);
-            }
-            drop(buf);
-            return Err(vm.make_range_error(&e));
-        }
-        let val = ibex_seam::intern_host_string(vm, &buf);
         if buf.capacity() > 1024 {
             buf.shrink_to(128);
         }
-        drop(buf);
-        val.map_err(|_| vm.make_range_error("out of memory"))
+        result
     }
 
     pub fn validate_number_options(
@@ -1189,4 +1184,30 @@ pub(crate) fn install_intl_globals(
     let intl_val = scope.get(h_intl);
     scope.vm().set_global("Intl", intl_val)?;
     Ok(slots)
+}
+
+#[cfg(test)]
+#[test]
+fn large_format_results_leave_bounded_scratch_space() {
+    let blob = exact_js_intl_pack::pack_base(&exact_js_intl_pack::PackFilter {
+        locales: Some(&["en-US"]),
+        calendars: Some(&["gregory"]),
+    })
+    .unwrap();
+    let provider = IntlProvider::from_postcard(&blob).unwrap();
+    let mut vm = Vm::new(Default::default()).unwrap();
+    let item = "x".repeat(8192);
+    let text = provider
+        .format_to_vm(&mut vm, |cat, out| {
+            cat.format_list_into(
+                "en-US",
+                ListKind::Conjunction,
+                ListWidth::Long,
+                &[&item],
+                out,
+            )
+        })
+        .unwrap();
+    assert_eq!(read_str(&vm, text).unwrap(), item);
+    assert!(provider.scratch.borrow().capacity() <= 1024);
 }

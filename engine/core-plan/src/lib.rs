@@ -90,9 +90,10 @@ mod queries;
 pub const ANDROID_URL_BRIDGE: bool = cfg!(exact_android_open_url);
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
-    any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
-    haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    open_url_required, root_font_command_required, surface_resource_reads, uses_range_frame,
+    any_command, app_source_names, app_sources, back_guards_required, delivery_check_key,
+    dialog_commands_required, haptic_commands_required, has_app_sources, list_seek_required,
+    needs_dialogs, never_wakes, open_url_required, root_font_command_required,
+    surface_resource_reads, uses_range_frame,
 };
 mod regions;
 mod sites;
@@ -512,10 +513,14 @@ impl Links {
             {
                 return Some(Lower::Metadata);
             }
+            #[cfg(any(not(exact_core_product), exact_delivery_check))]
+            if host == AdmissionHost::UIKit && key == DELIVERY_CHECK_KEY {
+                return Some(Lower::Metadata);
+            }
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
                 && self.native.is_some_and(|tables| tables.live_delivery)
-                && key == "command.deliveryCheck"
+                && key == DELIVERY_CHECK_KEY
             {
                 return Some(Lower::Metadata);
             }
@@ -675,7 +680,7 @@ impl Links {
 pub mod lists;
 mod rows;
 mod support;
-pub use support::PAGE_ZOOM_COMMAND;
+pub use support::{DELIVERY_CHECK, DELIVERY_CHECK_KEY, PAGE_ZOOM_COMMAND};
 mod tags;
 mod terminal;
 mod translate;

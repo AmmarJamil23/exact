@@ -399,7 +399,7 @@ async fn project_break_input(
             }
         }
     }
-    input.visible.finish_indices();
+    input.visible.finish_indices(work).await;
     input.original.push(flow.text.len());
     input
 }
@@ -420,7 +420,7 @@ async fn breaks_in_flow(
     let mut recorded = vec![];
     let mut words = vec![];
     let mut start = 0;
-    if !flow.text.is_ascii() {
+    if !flow.is_ascii() {
         while start < flow.cells.len() {
             charge!(work);
             let lang = styles[flow.style(start)].lang;

@@ -278,32 +278,16 @@ fn evict_epochs_releases_empty_overflow_and_intrinsic_boxes() {
 }
 
 #[test]
-fn space_interner_shrinks_after_post_burst_release() {
-    let mut interner = SpaceInterner::default();
-    let ids: Vec<_> = (0..256)
-        .map(|i| {
-            let space = ConstraintSpace {
-                available: [
-                    Available::Definite(LayoutUnit::from_raw(i * 64)),
-                    Available::MaxContent,
-                ],
-                ..Default::default()
-            };
-            interner.intern(&space, &SubtreeDeps::default())
-        })
-        .collect();
-    for id in ids {
-        assert!(interner.release(id));
+fn draining_the_last_release_frees_an_oversized_queue() {
+    let mut pending = Pending::default();
+    for i in 0..=QUEUED {
+        pending.push_back(Release::Fragment(FragmentId(i as u32)));
     }
-    // Re-interning after shrink remains exact.
-    let space = ConstraintSpace {
-        available: [
-            Available::Definite(LayoutUnit::from_raw(640)),
-            Available::MaxContent,
-        ],
-        ..Default::default()
-    };
-    let reused = interner.intern(&space, &SubtreeDeps::default());
-    assert_eq!(interner.get(reused), Some(&space));
-    assert!(interner.release(reused));
+    for i in 0..=QUEUED {
+        let Some(Release::Fragment(id)) = pending.pop_front() else {
+            panic!("missing release {i}");
+        };
+        assert_eq!(id, FragmentId(i as u32));
+    }
+    assert!(pending.first.capacity() <= 256);
 }

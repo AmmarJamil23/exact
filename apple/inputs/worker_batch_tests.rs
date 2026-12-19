@@ -1,10 +1,7 @@
 //! Integration tests for `WorkerSession` batched HTTP delivery and LLP 1250.001 D2 motion order.
 use super::*;
 
-#[test]
-fn worker_session_batches_26_http_deliveries_into_one_handover_preserving_errors_kept_and_followups(
-) {
-    let count = 26;
+fn card_plan(count: usize) -> Vec<u8> {
     let mut src = String::from(
         "type Card = { title: string, score: number }\n\
          type Follow = { tag: string }\n",
@@ -37,7 +34,107 @@ fn worker_session_batches_26_http_deliveries_into_one_handover_preserving_errors
             "        text (failed(c{i}) ? `err:{i}` : `${{c{i}.title}}:${{c{i}.score}}`)\n"
         ));
     }
-    let plan = contract::compile(&src).unwrap().encode();
+    contract::compile(&src).unwrap().encode()
+}
+
+fn card_worker(origin: f64) -> WorkerCore {
+    let engine = core_engine(
+        &card_plan(4),
+        212,
+        Box::new(PlatformMeasure(measure_fixed)),
+        Viewport {
+            width: 390.,
+            height: 700.,
+            font: 16.,
+        },
+    )
+    .unwrap();
+    WorkerCore {
+        loaded: Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |e| {
+            e.next_turn_index() as usize
+        }),
+        meta: Default::default(),
+        fixtures_rx: Default::default(),
+        clock: Arc::new(Mutex::new(SharedClock {
+            now_fn: Some(test_fixed_uptime),
+            host_origin: Some(origin),
+            ..SharedClock::default()
+        })),
+        pending_signals: Default::default(),
+        pending_shown: Default::default(),
+        pending_kept_seed: Default::default(),
+        #[cfg(all(exact_host_appkit, exact_native))]
+        requests: Default::default(),
+        recovery: mac::Recovery::Ready,
+        deadline_changed: false,
+        #[cfg(exact_mac_modules)]
+        modules: Default::default(),
+        live_scroll_nodes: Default::default(),
+        #[cfg(not(exact_host_appkit))]
+        quiet: Default::default(),
+        live_exchanges: Default::default(),
+        delivery_pending: false,
+        #[cfg(target_os = "macos")]
+        burst: false,
+    }
+}
+
+#[test]
+fn each_reply_samples_the_clock_but_kept_answers_wait_for_publication() {
+    let origin = unsafe { test_fixed_uptime() };
+    let mut core = card_worker(origin);
+    core.open("/").unwrap();
+    let work = core.take_work();
+    assert_eq!(work.len(), 4);
+    core.meta.0.lock().unwrap().kept_bytes.take();
+    for (request, now) in work.iter().zip([10_000, 20_000]) {
+        core.clock.lock().unwrap().host_origin = Some(origin - now as f64);
+        let reply = Reply::Response {
+            status: 200,
+            headers: vec![],
+            body: br#"{"title":"live","score":1}"#.to_vec(),
+        };
+        assert_eq!(core.deliver(&request.capability, reply), Verdict::Accepted);
+        assert_eq!(core.loaded.now(), now);
+        assert!(core.meta.0.lock().unwrap().kept_bytes.is_none());
+    }
+    core.take_work();
+    assert!(core.meta.0.lock().unwrap().kept_bytes.is_some());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_a_batch_with_a_live_reply_arms_idle_relief() {
+    let mut core = card_worker(unsafe { test_fixed_uptime() });
+    core.open("/").unwrap();
+    let request = core.take_work().pop().unwrap();
+    let reply = || Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: br#"{"title":"live","score":1}"#.to_vec(),
+    };
+    let armed = |core: &WorkerCore| core.meta.0.lock().unwrap().idle_relief.armed();
+    // Start dormant, with no callback left over from opening the route.
+    core.meta = Default::default();
+    assert_eq!(
+        core.deliver(&request.capability, reply()),
+        Verdict::Accepted
+    );
+    assert_eq!(core.deliver(&request.capability, reply()), Verdict::Dropped);
+    assert!(!armed(&core));
+    core.take_work();
+    assert!(armed(&core));
+
+    core.meta = Default::default();
+    assert_eq!(core.deliver(&request.capability, reply()), Verdict::Dropped);
+    core.take_work();
+    assert!(!armed(&core));
+}
+
+#[test]
+fn worker_session_publishes_26_replies_with_errors_kept_answers_and_followup() {
+    let count = 26;
+    let plan = card_plan(count);
 
     struct PollState {
         started: Vec<*mut c_void>,
@@ -48,20 +145,15 @@ fn worker_session_batches_26_http_deliveries_into_one_handover_preserving_errors
     extern "C" fn on_abort(_: *mut c_void, _: u64) {}
 
     unsafe {
-        let session = grid_worker(&plan, 210, 16.0);
+        let guard = WorkerGuard(grid_worker(&plan, 210, 16.0));
+        let session = guard.0;
         let wake = attach_wake(session);
         let rev1 = wait_revision(session, &wake);
 
         let mut poll = PollState {
             started: Vec::new(),
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while poll.started.len() < count && Instant::now() < deadline {
-            exact_worker_carrier_poll(session, ptr::from_mut(&mut poll).cast(), on_start, on_abort);
-            if poll.started.len() < count {
-                std::thread::yield_now();
-            }
-        }
+        exact_worker_carrier_poll(session, ptr::from_mut(&mut poll).cast(), on_start, on_abort);
         assert_eq!(
             poll.started.len(),
             count,
@@ -93,7 +185,9 @@ fn worker_session_batches_26_http_deliveries_into_one_handover_preserving_errors
             400.0,
             false,
         ));
-        let scrolled = ws.take_waiting_ms(5000).expect("scroll revision");
+        let scrolled = (*session.cast::<WorkerSession>())
+            .take_waiting_ms(5000)
+            .expect("scroll revision");
         let base_rev = scrolled.header.revision;
         assert!(exact_worker_acknowledge(session, &receipt(&scrolled)));
 
@@ -114,12 +208,11 @@ fn worker_session_batches_26_http_deliveries_into_one_handover_preserving_errors
         }
         drop(hold);
 
-        // The very first handover after the 26 ready replies must already include reply 26.
         let rev2 = wait_revision(session, &wake);
         assert_eq!(
             rev2.header.revision,
             base_rev + 1,
-            "26 ready replies must produce one revision handover, not one per reply"
+            "expected one revision for the 26 ready replies"
         );
         let texts = revision_texts(&rev2);
         assert!(texts.iter().any(|t| t == "Card0:1"), "card 0 must render");
@@ -141,13 +234,7 @@ fn worker_session_batches_26_http_deliveries_into_one_handover_preserving_errors
         );
         crate::transport::exact_carrier_free_bytes(kept_ptr.cast_mut(), kept_len);
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while poll.started.is_empty() && Instant::now() < deadline {
-            exact_worker_carrier_poll(session, ptr::from_mut(&mut poll).cast(), on_start, on_abort);
-            if poll.started.is_empty() {
-                std::thread::yield_now();
-            }
-        }
+        exact_worker_carrier_poll(session, ptr::from_mut(&mut poll).cast(), on_start, on_abort);
         assert_eq!(
             poll.started.len(),
             1,
@@ -164,7 +251,6 @@ fn worker_session_batches_26_http_deliveries_into_one_handover_preserving_errors
         exact_worker_carrier_release(follow_req);
 
         assert!(take_worker_error(session).is_empty());
-        exact_worker_free(session);
     }
 }
 
@@ -275,76 +361,36 @@ fn worker_session_preserves_two_step_hover_and_scroll_action_order() {
         let btn_target = Target::new(h.revision, button_node.node, button_node.generation);
         let mut queued = false;
 
-        // Leave row 0, enter row 1, scroll to 20, leave row 1, enter row 2, scroll to 40, press.
-        assert!(exact_worker_native(
-            raw,
-            &row(0),
-            id_ptr,
-            8,
-            0,
-            ptr::null(),
-            0,
-            &mut queued
-        ));
-        assert!(exact_worker_native(
-            raw,
-            &row(1),
-            id_ptr,
-            7,
-            0,
-            ptr::null(),
-            0,
-            &mut queued
-        ));
-        assert!(exact_worker_scrolled(
-            raw,
-            h.session,
-            h.generation,
-            &scroll_target,
-            20.0,
-            840.0,
-            false,
-        ));
-        assert!(exact_worker_native(
-            raw,
-            &row(1),
-            id_ptr,
-            8,
-            0,
-            ptr::null(),
-            0,
-            &mut queued
-        ));
-        assert!(exact_worker_native(
-            raw,
-            &row(2),
-            id_ptr,
-            7,
-            0,
-            ptr::null(),
-            0,
-            &mut queued
-        ));
-        assert!(exact_worker_scrolled(
-            raw,
-            h.session,
-            h.generation,
-            &scroll_target,
-            40.0,
-            840.0,
-            false,
-        ));
+        for (index, offset) in [(0, 20.0), (1, 40.0)] {
+            for (target, kind) in [(row(index), 8), (row(index + 1), 7)] {
+                assert!(exact_worker_native(
+                    raw,
+                    &target,
+                    id_ptr,
+                    kind,
+                    0,
+                    ptr::null(),
+                    0,
+                    &mut queued
+                ));
+            }
+            assert!(exact_worker_scrolled(
+                raw,
+                h.session,
+                h.generation,
+                &scroll_target,
+                offset,
+                840.0,
+                false,
+            ));
+        }
         assert!(exact_worker_press(raw, &btn_target, id_ptr, &mut queued));
         assert!(queued);
 
         drop(hold);
         let ws = &mut *raw.cast::<WorkerSession>();
         ws.worker.as_ref().unwrap().turns(0).unwrap();
-        let mut final_rev = ws.drain_mailbox();
-        if final_rev.is_none() {
-            final_rev = Some(*wait_revision(raw, &wake));
-        }
-        let rev = final_rev.expect("settled revision");
+        let rev = ws.drain_mailbox().expect("settled revision");
         let texts = revision_texts(&rev);
         assert!(
             texts.iter().any(|t| t == "state:2:4:2:2:40:1"),

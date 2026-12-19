@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 pub struct Held {
     pub(crate) scene: Snapshot,
     grid: exact_scene::PixelGrid,
-    roots: Vec<u32>,
+    stack: UnsafeCell<Vec<u32>>,
     pub(crate) order: UnsafeCell<Vec<u32>>,
     order_ready: Cell<bool>,
     pub(crate) all: UnsafeCell<Vec<u32>>,
@@ -86,15 +86,21 @@ fn trim_vec<T>(v: &mut Vec<T>, high: usize, keep: usize) {
 }
 
 impl Held {
-    fn sync_applied(&mut self, r: &Revision) {
-        self.roots.clear();
-        self.roots
-            .extend_from_slice(&r.children[..r.header.roots as usize]);
-        trim_vec(&mut self.roots, 64, 16);
-        self.name.clear();
-        if self.name.capacity() > 256 {
-            self.name.shrink_to(64);
+    #[cfg(test)]
+    pub(super) fn assert_compact(&mut self) {
+        assert!(self.name.capacity() <= 256);
+        assert!(self.entries.capacity() <= 64);
+        for buf in [
+            self.order.get_mut(),
+            self.all.get_mut(),
+            self.stack.get_mut(),
+        ] {
+            assert!(buf.capacity() <= 128);
         }
+    }
+
+    fn sync_applied(&mut self, r: &Revision) {
+        self.name = String::new();
         self.update_modals(r);
         if r.header.whole != 0
             || !r.entries.is_empty()
@@ -136,22 +142,31 @@ impl Held {
         order
     }
     fn ensure_all(&self) -> &[u32] {
-        fn push(scene: &Snapshot, ids: &[u32], out: &mut Vec<u32>) {
-            for &id in ids {
-                out.push(id);
-                if let Some(item) = scene.item(id) {
-                    push(scene, &item.children, out);
-                }
+        if !self.all_ready.get() {
+            self.collect_all(|| {});
+        }
+        unsafe { &*self.all.get() }
+    }
+
+    fn collect_all(&self, mut visit: impl FnMut()) {
+        // A valid scene can have an arbitrarily deep chain. Reuse the stack
+        // across reads and keep only siblings that still need visiting.
+        let stack = unsafe { &mut *self.stack.get() };
+        let all = unsafe { &mut *self.all.get() };
+        all.clear();
+        stack.extend(self.scene.roots().iter().rev());
+        while let Some(id) = stack.pop() {
+            visit();
+            all.push(id);
+            if let Some(item) = self.scene.item(id) {
+                stack.extend(item.children.iter().rev());
             }
         }
-        let all = unsafe { &mut *self.all.get() };
-        if !self.all_ready.get() {
-            all.clear();
-            push(&self.scene, &self.roots, all);
-            trim_vec(all, 128, 32);
-            self.all_ready.set(true);
+        trim_vec(all, 128, 32);
+        if stack.capacity() > 128 && stack.capacity() > all.len() * 4 {
+            stack.shrink_to(32);
         }
-        all
+        self.all_ready.set(true);
     }
 }
 /// # Safety
@@ -185,7 +200,7 @@ pub unsafe extern "C" fn exact_snapshot_apply(raw: *mut c_void, revision: *const
             h.order_ready.set(false);
             h.all_ready.set(false);
             if r.header.whole != 0 {
-                for buf in [h.order.get_mut(), h.all.get_mut()] {
+                for buf in [h.order.get_mut(), h.all.get_mut(), h.stack.get_mut()] {
                     buf.clear();
                     trim_vec(buf, 128, 32);
                 }
@@ -778,30 +793,13 @@ pub unsafe extern "C" fn exact_snapshot_apply_measured(
     revision: *const c_void,
     work: *mut usize,
 ) -> bool {
+    if !exact_snapshot_apply(raw, revision) {
+        return false;
+    }
     let h = &mut *raw.cast::<Held>();
-    let r = &*revision.cast::<Revision>();
-    if let Err(error) = uikit_presentation(r) {
-        h.error = error;
-        return false;
-    }
-    if let Err(error) = h.scene.apply(r) {
-        h.error = format!("{error}; request a whole snapshot with Engine::refuse");
-        return false;
-    }
-    h.sync_applied(r);
     *h.order.get_mut() = h.scene.reading_order_visiting(|| *work += 1);
     h.order_ready.set(true);
-    let all = h.all.get_mut();
-    all.clear();
-    let mut stack = h.roots.clone();
-    stack.reverse();
-    while let Some(id) = stack.pop() {
-        *work.add(1) += 1;
-        all.push(id);
-        stack.extend(h.scene.item(id).unwrap().children.iter().rev());
-    }
-    trim_vec(all, 128, 32);
-    h.all_ready.set(true);
+    h.collect_all(|| *work.add(1) += 1);
     true
 }
 

@@ -98,6 +98,16 @@ impl<V> Part<V> {
         }
     }
 
+    fn merge_reads(&self, reads: &mut BTreeSet<usize>) {
+        if let Some(own) = &self.reads {
+            if reads.is_empty() {
+                reads.clone_from(own);
+            } else {
+                reads.extend(own.iter().copied());
+            }
+        }
+    }
+
     #[inline]
     fn child_slice(&self) -> &[Self] {
         self.children.as_deref().unwrap_or(&[])
@@ -106,19 +116,24 @@ impl<V> Part<V> {
 
 /// Checks whether sorted `writes` contains `path` or any descendant (`path/...` or `path:...`).
 fn has_write_under(writes: &[String], path: &str) -> bool {
-    if writes.is_empty() {
-        return false;
-    }
     let start = writes.partition_point(|w| w.as_str() < path);
-    for w in &writes[start..] {
-        let Some(rest) = w.strip_prefix(path) else {
-            break;
-        };
-        if rest.is_empty() || rest.starts_with(['/', ':']) {
-            return true;
-        }
+    let candidates = &writes[start..];
+    let Some(first) = candidates.first().and_then(|w| w.strip_prefix(path)) else {
+        return false;
+    };
+    if first.is_empty() || first.starts_with(['/', ':']) {
+        return true;
     }
-    false
+    // Neighboring names can share the whole prefix. Seek each delimiter
+    // within that run instead of scanning every name before it.
+    let suffix = |w: &String| w.strip_prefix(path)?.as_bytes().first().copied();
+    [b'/', b':'].into_iter().any(|separator| {
+        if first.as_bytes()[0] >= separator {
+            return false;
+        }
+        let i = candidates.partition_point(|w| suffix(w).is_some_and(|b| b < separator));
+        candidates.get(i).and_then(suffix) == Some(separator)
+    })
 }
 
 impl<V: Clone + Default> Siblings<V> {
@@ -144,12 +159,11 @@ impl<V: Clone + Default> Siblings<V> {
         if self.disabled {
             return;
         }
-        if self.parts.len() != paths.len()
-            || self
-                .parts
-                .iter()
-                .zip(paths)
-                .any(|(p, path)| &*p.path != path)
+        if self
+            .parts
+            .iter()
+            .map(|part| &*part.path)
+            .ne(paths.iter().map(String::as_str))
         {
             self.parts = paths.iter().map(|path| Part::with_path(path)).collect();
         }
@@ -200,19 +214,10 @@ impl<V: Clone + Default> Siblings<V> {
             && retain(part.outer);
         if part.reuse {
             self.reused = true;
-            if let Some(part_reads) = &part.reads {
-                if reads.is_empty() {
-                    *reads = (**part_reads).clone();
-                } else {
-                    reads.extend(part_reads.iter().copied());
-                }
-            }
+            part.merge_reads(reads);
             return Some(part.bytes);
         }
-        let children = part
-            .children
-            .as_deref()
-            .map_or_else(Vec::new, |c| c.to_vec());
+        let children = part.child_slice().to_vec();
         self.stack.push(Frame {
             parents: core::mem::replace(&mut self.parts, children),
             earlier: core::mem::take(reads),
@@ -237,16 +242,8 @@ impl<V: Clone + Default> Siblings<V> {
         part.first_else = first_else;
         part.children = (!children.is_empty()).then(|| children.into());
         let own_reads = core::mem::replace(reads, frame.earlier);
-        if own_reads.is_empty() {
-            part.reads = None;
-        } else {
-            if reads.is_empty() {
-                *reads = own_reads.clone();
-            } else {
-                reads.extend(own_reads.iter().copied());
-            }
-            part.reads = Some(Rc::new(own_reads));
-        }
+        part.reads = (!own_reads.is_empty()).then(|| Rc::new(own_reads));
+        part.merge_reads(reads);
         part.rows = if part.is_loop() {
             part.child_slice().iter().map(|row| row.rows).sum()
         } else {

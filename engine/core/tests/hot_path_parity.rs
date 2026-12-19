@@ -185,9 +185,17 @@ fn keyed_siblings_write_prefix_search_matches_linear_semantics() {
     }
     let subs = Subscriptions::new(reads, Some(sib));
 
-    // Include ASCII neighbor keys around `root/a` (`-` < `/` < `:` < `b`) to prove prefix bounds.
+    // Neighbors sort before each delimiter and after the last possible match.
     let mut writes: BTreeMap<String, BTreeMap<u32, u32>> = BTreeMap::new();
-    for key in ["root/a-b", "root/a/child", "root/c:local", "root/d-extra"] {
+    for key in [
+        "root/a-b",
+        "root/a/child",
+        "root/c000",
+        "root/c:local",
+        "root/d-extra",
+        "root/d0",
+        "root/dz",
+    ] {
         writes.insert(key.into(), BTreeMap::from([(0, 1)]));
     }
     let changed = BTreeSet::from([9usize]);
@@ -207,9 +215,6 @@ fn keyed_siblings_write_prefix_search_matches_linear_semantics() {
             cand.finish(i, &mut r, (i + 1, (i + 1) * 8, 0), false);
         }
     }
-    // `root/a` blocked by `root/a/child`; `root/a-b` blocked by exact match; `root/ab` reused;
-    // `root/b` blocked by changed cell 9; `root/c` blocked by `root/c:local`; `root/d` reused
-    // (`root/d-extra` is not a `/` or `:` child).
     assert_eq!(reused, vec![false, false, true, false, false, true]);
 }
 
@@ -283,7 +288,6 @@ fn scene_names_walk_rename_and_navigation_preserve_exact_semantics() {
             let root = t.layout_node("", None, LayoutKind::Container, space, Default::default())?;
             t.set_string_property(root, StringProperty::NavigationBack, "back")?;
             let mut routes = Vec::new();
-            // 20 routes to exercise both inline and > 16 overflow paths in resolve_incremental.
             for i in 0..20u32 {
                 let page = t.layout_node(
                     "",
@@ -317,6 +321,10 @@ fn scene_names_walk_rename_and_navigation_preserve_exact_semantics() {
         let host = row.unwrap();
         let scrolls = host.row.properties.string(StringProperty::Id).is_some();
         nav.visit(&host, 1, scrolls).unwrap();
+        if rows.len() == 32 {
+            nav.resolve_incremental().unwrap();
+            assert_eq!(nav.routes().last().unwrap().scroll, host.node);
+        }
         rows.push(host);
     }
     let root_num = rows[0].node;
@@ -332,13 +340,17 @@ fn scene_names_walk_rename_and_navigation_preserve_exact_semantics() {
     for (i, &(_, key, mode, scroll)) in inc_scrolls.iter().enumerate() {
         assert_eq!(key, Some(i as u64 + 10));
         assert_eq!(mode, 2);
-        assert_ne!(scroll, 0);
+        assert_eq!(scroll, rows[2 * i + 2].node);
     }
 
     // Re-upsert a row and verify resolve_incremental still finds its target.
     nav.upsert(&rows[1], 1, false).unwrap();
     nav.resolve_incremental().unwrap();
-    assert_eq!(nav.routes().count(), 20);
+    let route = nav
+        .routes()
+        .find(|route| route.node == rows[1].node)
+        .unwrap();
+    assert_eq!(route.scroll, rows[2].node);
 
     // Duplicate names share storage and keep mount order in Names::find.
     let mut names = Names::default();
@@ -346,6 +358,9 @@ fn scene_names_walk_rename_and_navigation_preserve_exact_semantics() {
         names.show(page, true).unwrap();
         names.rename(page, Some("shared".into())).unwrap();
     }
+    let first = names.role(routes[0].0).unwrap().1.unwrap();
+    let second = names.role(routes[1].0).unwrap().1.unwrap();
+    assert!(std::ptr::eq(first, second));
     assert_eq!(names.find("shared"), Some(routes[0].0));
     names.rename(routes[0].0, None).unwrap();
     assert_eq!(names.find("shared"), Some(routes[1].0));

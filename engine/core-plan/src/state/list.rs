@@ -1283,8 +1283,7 @@ impl List {
             edits.push(Placed::Delete(id));
             dropped.extend(walk.subtree(turn, id));
             if let Child::Row(i) = m.child {
-                let key = &old.row(i).identity;
-                removed.push(address(&self.site.path, key));
+                removed.push(address(&self.site.path, &old.row(i).identity));
             }
         }
         let mut mounted = Vec::with_capacity(children.len());
@@ -1338,7 +1337,7 @@ impl List {
             self.body_reads.extend(facts.reads());
             mounted.push(Mounted { child, slot, facts });
         }
-        let inserted = tree::place(
+        let inserted = tree::place_prepared(
             turn,
             parent,
             edits,
@@ -1347,6 +1346,8 @@ impl List {
             Value::text,
             crate::held,
             program.publish,
+            None::<fn(&str, SlotId) -> bool>,
+            Some(crate::baked::scalar),
         )?;
         if !inserted.is_empty() || !dropped.is_empty() || !updated.is_empty() {
             let mounts = Rc::make_mut(&mut self.mounts);

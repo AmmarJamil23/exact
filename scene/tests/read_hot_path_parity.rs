@@ -77,7 +77,7 @@ fn paint_order_and_hit_match_reference_with_plain_sorted_tied_and_unsorted_ranks
     //   Expected paint order among 2's children: [11 (-2), 13 (0), 10 (5), 12 (5)]
     //   Expected hit priority (topmost first): 12, 10, 13, 11
     // 3 -> [20, 21] already sorted ranks (0, 2)
-    // 4 (second root) -> [30] (covered by sheet or inert subtree)
+    // An inert second root covers the same area.
     let items = vec![
         Item {
             node: Node::new(1, 1, Kind::Box as u32, 0, 0., 0., 200., 200.),
@@ -112,7 +112,16 @@ fn paint_order_and_hit_match_reference_with_plain_sorted_tied_and_unsorted_ranks
             children: vec![],
         },
         Item {
-            node: Node::new(21, 1, Kind::Button as u32, flag::PRESSABLE, 30., 30., 40., 40.),
+            node: Node::new(
+                21,
+                1,
+                Kind::Button as u32,
+                flag::PRESSABLE | flag::SCROLLS,
+                30.,
+                30.,
+                40.,
+                40.,
+            ),
             children: vec![],
         },
         Item {
@@ -159,7 +168,7 @@ fn paint_order_and_hit_match_reference_with_plain_sorted_tied_and_unsorted_ranks
         }
     }
 
-    // Also test a plain scene with zero PaintOrder rows and navigation coverage.
+    // The sheet covers the first subtree even without paint ranks.
     let mut plain_sides = Sides::default();
     plain_sides.entries.insert(1, (Entry::new(1, 2, 1, 0, 0, 1, 0, 0), "/".into()));
     plain_sides
@@ -173,7 +182,8 @@ fn paint_order_and_hit_match_reference_with_plain_sorted_tied_and_unsorted_ranks
     let mut visits = 0usize;
     let visited = plain_snap.reading_order_visiting(|| visits += 1);
     assert_eq!(visited, vec![1, 3, 20, 21]);
-    assert!(visits >= 5);
+    assert_eq!(visits, 5);
+    assert_eq!(plain_snap.hit(140., 40., &|_| panic!("a leaf has no content to offset")), Some(21));
     let zero_offset = |_: u32| (0., 0.);
     for y in (0..200).step_by(10) {
         for x in (0..200).step_by(10) {

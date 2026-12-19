@@ -275,6 +275,13 @@ fn collect_inner(
         }
     }
 
+    #[cfg(test)]
+    let skip_role = seed == PairSeed::SkipRoleFilter;
+    #[cfg(not(test))]
+    let skip_role = false;
+    if !skip_role && rev_listitems.is_empty() {
+        return Vec::new();
+    }
     let track_used = candidate_parents.len() > 1;
     let mut replaces = Vec::new();
     let mut used_from: FastSet<u32> = fast_set_with_capacity(0);
@@ -285,7 +292,7 @@ fn collect_inner(
     let mut entering_roots: Vec<u32> = Vec::new();
     let mut leaving: Vec<RowSlot> = Vec::new();
     let mut entering: Vec<RowSlot> = Vec::new();
-    let mut next_in_bucket: Vec<usize> = Vec::new();
+    let mut buckets = Buckets::default();
     let mut skel_arena: Vec<NonLeafKey> = Vec::new();
     let mut leaving_skels: Vec<Range<usize>> = Vec::new();
     let mut ent_skel: Vec<NonLeafKey> = Vec::new();
@@ -321,10 +328,6 @@ fn collect_inner(
             if !removed.contains(&c) || (track_used && used_from.contains(&c)) {
                 continue;
             }
-            #[cfg(test)]
-            let skip_role = seed == PairSeed::SkipRoleFilter;
-            #[cfg(not(test))]
-            let skip_role = false;
             if !skip_role && !is_held_listitem(held, c) {
                 continue;
             }
@@ -336,13 +339,6 @@ fn collect_inner(
 
         // Direct entering row wrappers under `p` in `rev` order.
         entering_roots.clear();
-        #[cfg(test)]
-        let skip_role = seed == PairSeed::SkipRoleFilter;
-        #[cfg(not(test))]
-        let skip_role = false;
-        if !skip_role && rev_listitems.is_empty() {
-            continue;
-        }
         entering_roots.reserve(if skip_role {
             new_children.len().min(rev.nodes.len())
         } else {
@@ -430,55 +426,30 @@ fn collect_inner(
             continue;
         }
 
-        // Pass 1: exact preorder shape fingerprint matching (collision-proof via equality),
-        // using a flat intrusive bucket list to avoid per-bucket VecDeque allocations.
-        let mut exact_buckets: FastMap<u64, (usize, usize)> = fast_map_with_capacity(leaving.len());
-        next_in_bucket.clear();
-        next_in_bucket.resize(leaving.len(), usize::MAX);
-        for (i, row) in leaving.iter().enumerate() {
-            let h = hash_shape(&shape_arena[row.shape.clone()]);
-            match exact_buckets.get_mut(&h) {
-                Some((_, tail)) => {
-                    next_in_bucket[*tail] = i;
-                    *tail = i;
-                }
-                None => {
-                    exact_buckets.insert(h, (i, i));
-                }
-            }
+        // Both passes prepend rows in reverse order so the first match is the
+        // earliest compatible row in the held list, even on a hash collision.
+        buckets.reset(leaving.len());
+        for (i, row) in leaving.iter().enumerate().rev() {
+            buckets.prepend(hash_shape(&shape_arena[row.shape.clone()]), i);
         }
         replaces.reserve(leaving.len().min(entering.len()));
-        let mut matched_count = 0usize;
+        let mut pair = |old: &mut RowSlot, new: &mut RowSlot| {
+            old.matched = true;
+            new.matched = true;
+            if track_used {
+                used_from.insert(old.root);
+                used_node.insert(new.root);
+            }
+            replaces.push(Replace::new(new.root, old.root));
+        };
+        let mut matched_count = 0;
         for ent in &mut entering {
-            let ent_slice = &shape_arena[ent.shape.clone()];
-            let h = hash_shape(ent_slice);
-            if let Some(bucket) = exact_buckets.get_mut(&h) {
-                let mut prev = usize::MAX;
-                let mut cur = bucket.0;
-                while cur != usize::MAX {
-                    if &shape_arena[leaving[cur].shape.clone()] == ent_slice {
-                        let nxt = next_in_bucket[cur];
-                        if prev == usize::MAX {
-                            bucket.0 = nxt;
-                        } else {
-                            next_in_bucket[prev] = nxt;
-                        }
-                        if bucket.1 == cur {
-                            bucket.1 = prev;
-                        }
-                        leaving[cur].matched = true;
-                        ent.matched = true;
-                        matched_count += 1;
-                        if track_used {
-                            used_from.insert(leaving[cur].root);
-                            used_node.insert(ent.root);
-                        }
-                        replaces.push(Replace::new(ent.root, leaving[cur].root));
-                        break;
-                    }
-                    prev = cur;
-                    cur = next_in_bucket[cur];
-                }
+            let shape = &shape_arena[ent.shape.clone()];
+            if let Some(i) =
+                buckets.take(hash_shape(shape), |i| &shape_arena[leaving[i].shape.clone()] == shape)
+            {
+                pair(&mut leaving[i], ent);
+                matched_count += 1;
             }
         }
         if matched_count == leaving.len() || matched_count == entering.len() {
@@ -502,11 +473,7 @@ fn collect_inner(
                 let r = shape_arena[ent.shape.start];
                 if let Some(bucket) = root_buckets.get_mut(&(r.kind, r.tier, r.shape_flags)) {
                     if let Some(li) = bucket.pop_front() {
-                        leaving[li].matched = true;
-                        ent.matched = true;
-                        used_from.insert(leaving[li].root);
-                        used_node.insert(ent.root);
-                        replaces.push(Replace::new(ent.root, leaving[li].root));
+                        pair(&mut leaving[li], ent);
                     }
                 }
             }
@@ -519,10 +486,8 @@ fn collect_inner(
         ent_skel.reserve(8);
         leaving_skels.clear();
         leaving_skels.resize(leaving.len(), 0..0);
-        next_in_bucket.fill(usize::MAX);
-        let mut skel_buckets: FastMap<u64, (usize, usize)> =
-            fast_map_with_capacity(unmatched_leaving);
-        for (i, row) in leaving.iter().enumerate() {
+        buckets.reset(leaving.len());
+        for (i, row) in leaving.iter().enumerate().rev() {
             if row.matched {
                 continue;
             }
@@ -532,18 +497,10 @@ fn collect_inner(
             if skel.len() >= 2 {
                 let h = hash_skeleton(&skel_arena[skel.clone()]);
                 leaving_skels[i] = skel;
-                match skel_buckets.get_mut(&h) {
-                    Some((_, tail)) => {
-                        next_in_bucket[*tail] = i;
-                        *tail = i;
-                    }
-                    None => {
-                        skel_buckets.insert(h, (i, i));
-                    }
-                }
+                buckets.prepend(h, i);
             }
         }
-        if skel_buckets.is_empty() {
+        if buckets.heads.is_empty() {
             continue;
         }
         for ent in &mut entering {
@@ -557,44 +514,59 @@ fn collect_inner(
                 continue;
             }
             let h = hash_skeleton(&ent_skel);
-            if let Some(bucket) = skel_buckets.get_mut(&h) {
-                let mut prev = usize::MAX;
-                let mut cur = bucket.0;
-                while cur != usize::MAX {
-                    if &skel_arena[leaving_skels[cur].clone()] == ent_skel.as_slice()
-                        && symmetric_leaf_edits_within(
-                            &shape_arena[leaving[cur].shape.clone()],
-                            ent_shape,
-                            MAX_LEAF_EDITS_PER_PARENT,
-                            MAX_LEAF_EDITS_PER_ROW,
-                        )
-                    {
-                        let nxt = next_in_bucket[cur];
-                        if prev == usize::MAX {
-                            bucket.0 = nxt;
-                        } else {
-                            next_in_bucket[prev] = nxt;
-                        }
-                        if bucket.1 == cur {
-                            bucket.1 = prev;
-                        }
-                        leaving[cur].matched = true;
-                        ent.matched = true;
-                        if track_used {
-                            used_from.insert(leaving[cur].root);
-                            used_node.insert(ent.root);
-                        }
-                        replaces.push(Replace::new(ent.root, leaving[cur].root));
-                        break;
-                    }
-                    prev = cur;
-                    cur = next_in_bucket[cur];
-                }
+            if let Some(i) = buckets.take(h, |i| {
+                &skel_arena[leaving_skels[i].clone()] == ent_skel.as_slice()
+                    && symmetric_leaf_edits_within(
+                        &shape_arena[leaving[i].shape.clone()],
+                        ent_shape,
+                        MAX_LEAF_EDITS_PER_PARENT,
+                        MAX_LEAF_EDITS_PER_ROW,
+                    )
+            }) {
+                pair(&mut leaving[i], ent);
             }
         }
     }
 
     replaces
+}
+
+#[derive(Default)]
+struct Buckets {
+    heads: FastMap<u64, usize>,
+    next: Vec<usize>,
+}
+
+impl Buckets {
+    fn reset(&mut self, rows: usize) {
+        self.heads.clear();
+        #[cfg(not(exact_core_no_std))]
+        self.heads.reserve(rows);
+        self.next.resize(rows, usize::MAX);
+    }
+
+    fn prepend(&mut self, hash: u64, row: usize) {
+        self.next[row] = self.heads.insert(hash, row).unwrap_or(usize::MAX);
+    }
+
+    fn take(&mut self, hash: u64, matches: impl Fn(usize) -> bool) -> Option<usize> {
+        let head = self.heads.get_mut(&hash)?;
+        let mut prev = None;
+        let mut i = *head;
+        while i != usize::MAX {
+            if matches(i) {
+                if let Some(p) = prev {
+                    self.next[p] = self.next[i];
+                } else {
+                    *head = self.next[i];
+                }
+                return Some(i);
+            }
+            prev = Some(i);
+            i = self.next[i];
+        }
+        None
+    }
 }
 
 fn is_held_listitem(held: &Tables, node: u32) -> bool {

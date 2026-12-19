@@ -862,7 +862,7 @@ struct Options {
     photos: api::photos::Photos,
     entry: LaunchUrl,
     system_titlebar: bool,
-    boxes_only: bool,
+    skip_theme_row: bool,
     #[cfg(feature = "signed-updates")]
     witness: Option<updates::Witness>,
     #[cfg(feature = "signed-live")]
@@ -913,6 +913,18 @@ impl Options {
     }
 
     fn single(app: &api::App, plan: &exact_plan::Plan, entry: LaunchUrl, dev: bool) -> Self {
+        use exact_schema::NodeType::{self, Image, ScrollView, Svg, SvgGroup, View};
+        let visual = |n: exact_plan::NodesRow| match NodeType::from_wire(n.node_type) {
+            Some(View | ScrollView | Svg | SvgGroup) => true,
+            Some(Image) => n.bindings.iter().all(|id| {
+                let b = plan.binding(id);
+                b.kind != exact_plan::BindingKind::Prop
+                    || b.id != exact_schema::PropId::ImageSource as u16
+                    || exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
+                        .is_some_and(|id| !plan.str(exact_plan::StrId(id)).starts_with("symbol:"))
+            }),
+            ty => ty.is_some_and(NodeType::is_svg_shape),
+        };
         #[cfg(feature = "commands")]
         let provider = app.provider(plan);
         Self {
@@ -921,13 +933,7 @@ impl Options {
             #[cfg(feature = "transfers")]
             photos: app.images.photos.clone(),
             system_titlebar: entry::system_titlebar(plan),
-            boxes_only: plan.nodes.iter().all(|node| {
-                use exact_schema::NodeType;
-                matches!(
-                    NodeType::from_wire(node.node_type),
-                    Some(NodeType::View | NodeType::ScrollView)
-                )
-            }),
+            skip_theme_row: plan.nodes.iter().all(visual),
             drain_on_close: cfg!(feature = "local") && app.binding.is_some(),
             #[cfg(feature = "commands")]
             commands: (provider.base() == api::Provider::Commands || provider.data_commands())
@@ -956,12 +962,7 @@ async fn session(
     let game = options.game;
     #[cfg(feature = "commands")]
     let (window, input, events, port) = match options.member {
-        Some(windows::Member {
-            window,
-            input,
-            events,
-            port,
-        }) => (window, input, events, Some(port)),
+        Some(group) => (group.window, group.input, group.events, Some(group.port)),
         None => {
             let (input, events) = mpsc::channel();
             (new_window(&name), input, events, None)
@@ -1103,7 +1104,7 @@ async fn session(
         glib::Propagation::Stop
     });
     let font = text::Font {
-        row: text::theme_row(options.boxes_only),
+        row: text::theme_row(options.skip_theme_row),
         round: window.pango_context().is_round_glyph_positions(),
         description: window
             .pango_context()

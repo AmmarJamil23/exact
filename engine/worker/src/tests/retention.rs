@@ -102,7 +102,11 @@ impl Engine for BurstEngine {
         let _ = self.log.send(format!("deliver {c}"));
         Verdict::Accepted
     }
-    fn resize(&mut self, _: Viewport) -> Verdict {
+    fn resize(&mut self, viewport: Viewport) -> Verdict {
+        if viewport.width < 400. {
+            self.url = "/compact".into();
+            self.pending_rev = Some(Revision::default());
+        }
         Verdict::Accepted
     }
     fn acknowledge(&mut self, a: Acknowledgement) -> Verdict {
@@ -247,10 +251,14 @@ fn worker_queue_reclaims_burst_capacity_after_drain() {
         worker.post(Event::Back).unwrap();
     }
     let mid_cap = worker.mailbox.shared.state.lock().unwrap().queue.capacity();
-    assert!(mid_cap > QUEUE_TRIM_HIGH_WATER, "mid cap={mid_cap}");
+    assert!(mid_cap > QUEUE_TRIM_HIGH_WATER && mid_cap <= 2 * QUEUE_TRIM_HIGH_WATER);
     *gate.0.lock().unwrap() = false;
     gate.1.notify_all();
     flush(&worker);
+    assert_eq!(
+        worker.shared.state.lock().unwrap().queue.capacity(),
+        mid_cap
+    );
     for _ in 0..QUEUE_TRIM_IDLE_TURNS {
         worker.post(Event::Back).unwrap();
         flush(&worker);
@@ -270,7 +278,7 @@ fn deliver_or_push_fast_path_and_backpressure_match_deliver_pending() {
 
     // Fast path when queue has space and pending is empty leaves pending untouched.
     h.worker
-        .deliver_or_push(&mut pending, 10, Reply::Called(Ok(vec![10])))
+        .deliver_or_push(&mut pending, Some((10, Reply::Called(Ok(vec![10])))))
         .unwrap();
     assert!(pending.is_empty());
     barrier(&h.worker);
@@ -281,7 +289,7 @@ fn deliver_or_push_fast_path_and_backpressure_match_deliver_pending() {
     h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
     for i in 1..=4u64 {
         h.worker
-            .deliver_or_push(&mut pending, i, Reply::Called(Ok(vec![i as u8])))
+            .deliver_or_push(&mut pending, Some((i, Reply::Called(Ok(vec![i as u8])))))
             .unwrap();
     }
     let settlement = h.worker.acknowledge(ack(7));
@@ -295,7 +303,7 @@ fn deliver_or_push_fast_path_and_backpressure_match_deliver_pending() {
 
     // Passing a new reply while pending is non-empty preserves FIFO order.
     h.worker
-        .deliver_or_push(&mut pending, 5, Reply::Called(Ok(vec![5])))
+        .deliver_or_push(&mut pending, Some((5, Reply::Called(Ok(vec![5])))))
         .unwrap();
     assert!(pending.is_empty());
     barrier(&h.worker);
@@ -317,7 +325,7 @@ fn deliver_or_push_fast_path_and_backpressure_match_deliver_pending() {
     assert_eq!(
         small
             .worker
-            .deliver_or_push(&mut pending, 9, Reply::Called(Ok(vec![]))),
+            .deliver_or_push(&mut pending, Some((9, Reply::Called(Ok(vec![]))))),
         Err(Verdict::QueueFull)
     );
     assert!(pending.is_empty());
@@ -326,7 +334,7 @@ fn deliver_or_push_fast_path_and_backpressure_match_deliver_pending() {
     h.worker.mailbox.shared.state.lock().unwrap().stopping = true;
     assert_eq!(
         h.worker
-            .deliver_or_push(&mut pending, 9, Reply::Called(Ok(vec![]))),
+            .deliver_or_push(&mut pending, Some((9, Reply::Called(Ok(vec![]))))),
         Err(Verdict::Ended)
     );
 }
@@ -367,4 +375,49 @@ fn url_updates_on_navigation_and_persists_across_acks_and_resizes() {
     flush(&worker);
     assert_eq!(mailbox.url().as_deref(), Some("/pressed/1"));
     worker.stop_and_join();
+}
+
+#[test]
+fn resize_publishes_the_url_after_draining_input() {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let (wake, ready) = channel();
+    let worker = Worker::start(
+        4,
+        move || BurstEngine::new(gate, channel().0, channel().0),
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    worker
+        .resize(Viewport {
+            width: 320.,
+            height: 600.,
+            font: 16.,
+        })
+        .unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(worker.url().as_deref(), Some("/compact"));
+}
+
+#[test]
+fn a_delivery_batch_can_empty_and_trim_the_queue_before_the_next_input() {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let (log, received) = channel();
+    let worker =
+        Worker::start(256, move || BurstEngine::new(gate, channel().0, log), || {}).unwrap();
+    let mut replies = (0..160).map(|id| (id, Reply::Called(Ok(vec![])))).collect();
+    worker.deliver_pending(&mut replies).unwrap();
+    assert!(replies.is_empty());
+    for id in 0..160 {
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(5)).unwrap(),
+            format!("deliver {id}")
+        );
+    }
+    let capacity = worker.shared.state.lock().unwrap().queue.capacity();
+    assert!(
+        capacity <= QUEUE_TRIM_HIGH_WATER,
+        "retained {capacity} slots"
+    );
 }

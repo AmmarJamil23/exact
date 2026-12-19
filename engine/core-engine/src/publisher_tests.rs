@@ -20,8 +20,12 @@ fn a_parent_change_resends_the_unchanged_child_in_preorder() {
         items: vec![root, item(2, 1, &[4]), child, item(3, 1, &[])],
         ..Tables::default()
     };
-    let change = compare(&old, &new);
-    assert_eq!(change.items, new.items[1..].iter().collect::<Vec<_>>());
+    let change = Revision::compared(Header::default(), &old, &new)
+        .unwrap()
+        .unwrap();
+    let nodes: Vec<_> = change.nodes.iter().map(|n| n.node).collect();
+    assert_eq!(nodes, [2, 4, 3]);
+    assert_eq!(change.children, [1, 4]);
     assert!(change.removals.is_empty());
 }
 
@@ -181,24 +185,18 @@ fn shown_part_compacts_utf8_to_entry_strings_and_each_reclaims_burst_capacity() 
         let num = rev.header.revision;
         p.acknowledge(&Acknowledgement::new(1, num, 1)).unwrap();
     }
-    // Every queued shown_part holds only its Entry URL bytes, not the 8 KiB Text payload.
     {
         let shown = p.shown.borrow();
         assert_eq!(shown.1.parts.len(), 24);
-        for part in &shown.1.parts {
-            assert!(
-                part.utf8.len() < 32,
-                "shown_part copied unrelated utf8 bytes: {}",
-                part.utf8.len()
-            );
+        for (visit, part) in (100..).zip(&shown.1.parts) {
+            assert_eq!(part.utf8, format!("/{visit}").as_bytes());
+            assert_eq!(part.entries[0].text(), (0, 4));
         }
     }
-    // Settling via Behind::each applies all entries accurately and reclaims burst capacity.
     {
         let snap = p.snapshot();
         assert_eq!(snap.entries().len(), 25);
-        assert!(snap.row::<Entry>(1).is_none());
-        assert!(snap.entry(123).is_some());
+        assert_eq!(snap.rows::<Entry>()[&123].1, "/123");
     }
     assert_eq!(p.shown.borrow().1.parts.capacity(), 0);
 }
@@ -239,7 +237,7 @@ fn compare_matches_between_dense_and_sparse_node_ids() {
     };
     for id_base in [1u32, 1_000_000u32] {
         let (old, new, c) = build(id_base);
-        let rev = Publisher::compared(Header::default(), &old, &new)
+        let rev = Revision::compared(Header::default(), &old, &new)
             .unwrap()
             .expect("diff revision");
         assert_eq!(rev.removals.len(), 1);
@@ -248,4 +246,51 @@ fn compare_matches_between_dense_and_sparse_node_ids() {
         assert_eq!(rev.texts.len(), 1);
         assert_eq!(core::str::from_utf8(&rev.utf8).unwrap(), "new");
     }
+}
+
+#[test]
+fn whole_publication_matches_scene_text_offsets() {
+    let mut tables = Tables {
+        roots: vec![1],
+        items: vec![item(1, 1, &[])],
+        ..Tables::default()
+    };
+    // Even an unreferenced string contributes to later offsets in the arena.
+    tables.sides.slops.insert(
+        1,
+        (exact_scene::Slop::new(1, 0., 0., 0., 0.), "extra".into()),
+    );
+    tables.sides.entries.extend([entry(7), entry(8)]);
+    let expected = exact_scene::Producer::new(1, 1)
+        .unwrap()
+        .next(tables.clone())
+        .unwrap()
+        .unwrap();
+    let whole = Publisher::new(1, 1)
+        .unwrap()
+        .make(None, &tables)
+        .unwrap()
+        .unwrap();
+    assert_eq!(whole.utf8, expected.utf8);
+    assert_eq!(whole.entries, expected.entries);
+}
+
+#[test]
+fn a_bad_entry_range_is_refused_without_reserving_its_claimed_length() {
+    let mut revision = Revision::default();
+    revision.utf8 = b"text/url".to_vec();
+    let (_, (mut first, _)) = entry(1);
+    let (_, (mut second, _)) = entry(2);
+    first.set_text((4, 4));
+    second.set_text((8, 1 << 20));
+    revision.entries = vec![first, second];
+    let part = shown_part(&revision);
+    assert_eq!(part.entries, revision.entries);
+    assert_eq!(part.utf8, revision.utf8);
+    assert!(Folded::default().fold(&part).is_err());
+    assert!(
+        part.utf8.capacity() < 1 << 20,
+        "reserved {} bytes",
+        part.utf8.capacity()
+    );
 }

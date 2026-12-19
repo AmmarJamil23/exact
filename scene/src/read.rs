@@ -145,21 +145,9 @@ impl Snapshot {
         entries.into_iter().map(|ordered| ordered.0).collect()
     }
 
-    #[inline]
-    fn item_count_hint(&self) -> usize {
-        #[cfg(any(not(exact_core_no_std), test))]
-        {
-            self.items.len()
-        }
-        #[cfg(all(exact_core_no_std, not(test)))]
-        {
-            0
-        }
-    }
-
     /// The applied tables, in preorder, as a fresh walk would make them.
     pub fn tables(&self) -> Tables {
-        let mut items = Vec::with_capacity(self.item_count_hint());
+        let mut items = Vec::with_capacity(self.items.len());
         let mut stack = Vec::new();
         for &r in &self.roots {
             self.walk_preorder_with(r, false, &mut stack, &mut |_| {}, &mut |item| {
@@ -459,7 +447,7 @@ impl Snapshot {
     #[doc(hidden)]
     pub fn reading_order_visiting(&self, mut visit: impl FnMut()) -> Vec<u32> {
         let mut out = if !self.has_coverage() && self.authored_inert == 0 {
-            Vec::with_capacity(self.item_count_hint())
+            Vec::with_capacity(self.items.len())
         } else {
             Vec::new()
         };
@@ -475,7 +463,7 @@ impl Snapshot {
 
     /// All nodes in structural reading order, including covered entries for inspection.
     pub fn all_reading_order(&self) -> Vec<u32> {
-        let mut out = Vec::with_capacity(self.item_count_hint());
+        let mut out = Vec::with_capacity(self.items.len());
         let mut stack = Vec::new();
         for &r in &self.roots {
             self.walk_preorder_with(r, false, &mut stack, &mut |_| {}, &mut |item| {
@@ -553,36 +541,31 @@ impl Snapshot {
         self.row::<PaintOrder>(node).map_or(0, |(r, _)| r.rank)
     }
 
-    #[inline]
-    fn children_ordered(&self, children: &[u32]) -> bool {
-        if children.len() <= 1 || self.rows::<PaintOrder>().is_empty() {
-            return true;
+    // Keep the structural order when it already matches paint order.
+    fn rank_children(&self, children: &[u32], ranked: &mut Vec<(i64, u32)>) {
+        ranked.clear();
+        if children.len() <= 1
+            || self.rows::<PaintOrder>().is_empty()
+            || children.iter().map(|&c| self.paint_rank(c)).is_sorted()
+        {
+            return;
         }
-        let mut prev = self.paint_rank(children[0]);
-        for &child in &children[1..] {
-            let rank = self.paint_rank(child);
-            if rank < prev {
-                return false;
-            }
-            prev = rank;
-        }
-        true
+        ranked.extend(children.iter().map(|&c| (self.paint_rank(c), c)));
+        ranked.sort_by_key(|&(rank, _)| rank);
     }
 
     /// Preorder with each sibling list stably sorted by the producer's stacking rank.
     pub fn paint_order(&self) -> Vec<u32> {
-        let mut out = Vec::with_capacity(self.item_count_hint());
+        let mut out = Vec::with_capacity(self.items.len());
         let mut stack: Vec<_> = self.roots.iter().rev().copied().collect();
         let mut ranked: Vec<(i64, u32)> = Vec::new();
         while let Some(n) = stack.pop() {
             out.push(n);
             let children = &self.items[&n].children;
-            if self.children_ordered(children) {
+            self.rank_children(children, &mut ranked);
+            if ranked.is_empty() {
                 stack.extend(children.iter().rev().copied());
             } else {
-                ranked.clear();
-                ranked.extend(children.iter().map(|&c| (self.paint_rank(c), c)));
-                ranked.sort_by_key(|&(rank, _)| rank);
                 stack.extend(ranked.iter().rev().map(|&(_, c)| c));
             }
         }
@@ -631,37 +614,26 @@ impl Snapshot {
         if !item.children.is_empty() && self.row::<ClipRect>(id).is_none_or(open) {
             let (sx, sy) = if n.flags & flag::SCROLLS != 0 { offset(id) } else { (0., 0.) };
             let child_origin = (ox - sx, oy - sy);
-            if self.children_ordered(&item.children) {
-                for &c in item.children.iter().rev() {
-                    if let Some(hit) = self.hit_in(
-                        c,
-                        child_origin,
-                        at,
-                        offset,
-                        inert,
-                        #[cfg(test)]
-                        visit,
-                    ) {
-                        return Some(hit);
-                    }
-                }
+            let check = |child| {
+                self.hit_in(
+                    child,
+                    child_origin,
+                    at,
+                    offset,
+                    inert,
+                    #[cfg(test)]
+                    visit,
+                )
+            };
+            let mut ranked = Vec::new();
+            self.rank_children(&item.children, &mut ranked);
+            let hit = if ranked.is_empty() {
+                item.children.iter().rev().copied().find_map(check)
             } else {
-                let mut ranked: Vec<(i64, u32)> =
-                    item.children.iter().map(|&c| (self.paint_rank(c), c)).collect();
-                ranked.sort_by_key(|&(rank, _)| rank);
-                for &(_, c) in ranked.iter().rev() {
-                    if let Some(hit) = self.hit_in(
-                        c,
-                        child_origin,
-                        at,
-                        offset,
-                        inert,
-                        #[cfg(test)]
-                        visit,
-                    ) {
-                        return Some(hit);
-                    }
-                }
+                ranked.iter().rev().find_map(|&(_, c)| check(c))
+            };
+            if hit.is_some() {
+                return hit;
             }
         }
         #[cfg(exact_native)]

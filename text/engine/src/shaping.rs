@@ -102,17 +102,18 @@ fn plain_request<'a>(
 }
 
 async fn has_no_hidden(slice: &str, work: &mut crate::work::Work) -> bool {
-    if slice.is_ascii() {
-        for chunk in slice.as_bytes().chunks(256) {
-            charge_chunk!(work, chunk.len());
+    for (i, chunk) in slice.as_bytes().chunks(256).enumerate() {
+        if !chunk.is_ascii() {
+            // Every preceding chunk was ASCII, so this is a scalar boundary.
+            for ch in slice[i * 256..].chars() {
+                charge!(work);
+                if hidden(ch) {
+                    return false;
+                }
+            }
+            break;
         }
-        return true;
-    }
-    for ch in slice.chars() {
-        charge!(work);
-        if hidden(ch) {
-            return false;
-        }
+        charge_chunk!(work, chunk.len());
     }
     true
 }

@@ -68,6 +68,7 @@ pub fn evaluate_scripted(
         |target: &ElementRef| target.resolve(doc).ok_or_else(|| "script".to_owned());
     let mut dirty = false;
     let mut total = Reading {
+        harness_tests: doc.harness_tests,
         calls: doc.calls,
         ..Reading::default()
     };

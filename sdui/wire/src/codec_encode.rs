@@ -5,8 +5,8 @@ use crate::cells::{
     MAX_EXPR_DEPTH, MAX_SERIES, MAX_STRING_BYTES, MAX_TABLES, MAX_TABLE_ROWS_TOTAL,
 };
 use crate::codec::{
-    put_u16, Frame, NodeAction, NodeAttr, Profile, WireError, WireNode, MAX_EVENT_PAYLOAD_BYTES,
-    MAX_SLOT_DELTA_PATCHES, SANDBOXED_MAX_STYLE_BYTES, WIRE_VERSION,
+    estimated_frame_bytes, put_u16, Frame, NodeAction, NodeAttr, Profile, WireError, WireNode,
+    MAX_EVENT_PAYLOAD_BYTES, MAX_SLOT_DELTA_PATCHES, SANDBOXED_MAX_STYLE_BYTES, WIRE_VERSION,
 };
 use crate::format::canonical_f64;
 use alloc::vec::Vec;
@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 /// Checked, fallible frame encoder enforcing all wire ceilings (`P13`, `LLP 1222.002` D2).
 /// Replaces truncating `as` casts at every production server call site.
 pub fn try_encode_frame(profile: Profile, frame: &Frame) -> Result<Vec<u8>, WireError> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(estimated_frame_bytes(frame));
     out.extend_from_slice(&profile.magic());
     out.push(WIRE_VERSION);
     match frame {

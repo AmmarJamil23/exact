@@ -4,9 +4,8 @@
 
 use super::{IbexAppCarrier, IbexEngine, LocalAllowedMap, Reply, RuntimeFault};
 use crate::{
-    decode_plan_bytes_args_to_vm, encode_js_reply_to_plan_bytes, exc_facts, exc_fault, is_callable,
-    release_externals_above, turn_host, unwrap_promise, CachedModule, JsValue, PumpStop,
-    ReplyDecodeErr, TurnHost,
+    call_with_rooted_args, decode_plan_bytes_args_to_vm, encode_js_reply_to_plan_bytes, exc_facts,
+    exc_fault, is_callable, turn_host, unwrap_promise, JsValue, PumpStop, ReplyDecodeErr, TurnHost,
 };
 use exact_js_api::JsEngine;
 use exact_js_value::{from_json_text, to_json, PlanShapes, Shape};
@@ -117,7 +116,6 @@ struct Invocation {
     result: Option<Shape>,
     exports: usize,
     promise: usize,
-    template_ext_len: Option<usize>,
     shell_pool: Weak<RefCell<Option<Vm>>>,
 }
 
@@ -135,13 +133,10 @@ impl Drop for Invocation {
         if slot.is_some() {
             return;
         }
+        self.engine.finish_turn();
         if let Some(mut vm) = self.engine.pooled_vm.take() {
-            vm.set_deadline(None);
             vm.host_env_mut().rng = None;
             vm.pop_roots(0);
-            if let Some(keep) = self.template_ext_len {
-                release_externals_above(&mut vm, keep);
-            }
             *slot = Some(vm);
         }
     }
@@ -203,7 +198,10 @@ impl LocalCall {
         let result = match state.pump() {
             Ok(Some(bytes)) => Ok(bytes),
             Ok(None) => return,
-            Err(fault) => Err(fault.to_call_failure(&state.source)),
+            Err(fault) => Err(state
+                .engine
+                .finalize_fault(fault)
+                .to_call_failure(&state.source)),
         };
         self.reply = Some(Reply::Called(result));
         self.running = None;
@@ -233,33 +231,21 @@ impl Invocation {
         let mut engine = IbexEngine::new(carrier.engine.config.clone())?.with_turn_host();
         let host = Rc::new(RefCell::new(Host::with_allowed(allowed)));
         let _bound = engine.turn_host.as_ref().unwrap().bind(host.clone());
-        engine.counters.reset();
-        engine.host_state.borrow_mut().reset_for_turn();
         let prelude = engine.host_state.clone();
         // Each call's engine is opened alike, so what one kept of the module serves the next.
         // The call borrows it only to prepare its realm, and returns it when preparing fails
         // too. The realm, its capabilities and its promise stay the call's own.
         engine.cached = carrier.local_cache.take();
-        engine.pooled_vm = carrier.local_shell.borrow_mut().take();
-        engine.pooled_env_key = None;
+        let pool = carrier.local_shell.get_or_init(Rc::default);
+        engine.pooled_vm = pool.borrow_mut().take();
         let prepared = engine.prepare_turn_vm(&carrier.bytecode, prelude, false);
-        let template_ext_len = engine.cached.as_ref().and_then(|e| match e.module {
-            CachedModule::Template {
-                template_ext_len, ..
-            } => Some(template_ext_len),
-            CachedModule::FreshEval => None,
-        });
         if let Some(kept) = engine.cached.take() {
             carrier.local_cache.set(Some(kept));
         }
-        let (initial, _) = prepared?;
+        let initial = prepared?;
         let vm = engine.pooled_vm.as_mut().unwrap();
         let exports = vm.push_root(initial);
         let params = decode_plan_bytes_args_to_vm(vm, args, Some(&spec.signature.args))?;
-        let param_base = vm.roots.handles.len();
-        for v in &params {
-            vm.push_root(*v);
-        }
         let atom = vm.roots.atoms.intern(source);
         let live = vm.root_at(exports);
         let callee =
@@ -269,20 +255,8 @@ impl Invocation {
                 name: source.into(),
             });
         }
-        let mut stack_args = [JsValue::UNDEFINED; 8];
-        let mut heap_args = Vec::new();
-        let call_args: &[JsValue] = if params.len() <= stack_args.len() {
-            for (i, slot) in stack_args.iter_mut().take(params.len()).enumerate() {
-                *slot = vm.root_at(param_base + i);
-            }
-            &stack_args[..params.len()]
-        } else {
-            heap_args.extend((0..params.len()).map(|i| vm.root_at(param_base + i)));
-            &heap_args
-        };
-        let ret = vm
-            .call_value(callee, JsValue::UNDEFINED, call_args)
-            .map_err(|e| thrown(vm, e, &engine.config))?;
+        let ret =
+            call_with_rooted_args(vm, callee, params).map_err(|e| thrown(vm, e, &engine.config))?;
         let promise = vm.push_root(ret);
         Ok(Self {
             engine,
@@ -291,8 +265,7 @@ impl Invocation {
             result: spec.signature.result.clone(),
             exports,
             promise,
-            template_ext_len,
-            shell_pool: Rc::downgrade(&carrier.local_shell),
+            shell_pool: Rc::downgrade(pool),
         })
     }
 
@@ -652,6 +625,42 @@ mod tests {
             assert!(message.contains("undeclared operation"), "{message}");
             assert_eq!(kept(&carrier), Some("fresh evaluation"));
         }
+    }
+
+    #[test]
+    fn a_local_pump_cannot_park_a_vm_after_a_containment_fault() {
+        let source = r#"
+            export function run(n) { return new Promise(() => {}); }
+            export function __exactLocalPump() {
+                const held = [];
+                for (let i = 0; i < 16; ++i) held.push(new ArrayBuffer(1 << 20));
+                return false;
+            }
+        "#;
+        let mut carrier = open_with(
+            source,
+            EngineConfig {
+                memory_limit_bytes: 8 << 20,
+                runaway_timeout_ms: 0,
+                ..EngineConfig::default()
+            },
+        );
+        let message = failure(&mut start(&carrier, 1.));
+        assert!(message.starts_with("[js:oom]"), "{message}");
+        assert_eq!(kept(&carrier), Some("template"));
+        assert!(!carrier.release_idle_vm(), "the exhausted VM was parked");
+    }
+
+    #[test]
+    fn a_pending_local_call_cannot_return_its_vm_to_a_new_engine() {
+        let mut carrier = open(DETERMINISTIC);
+        let (mut old, request) = start_pending(&carrier, 1.);
+        *carrier.engine_mut() = IbexEngine::new(EngineConfig::default()).unwrap();
+        assert_eq!(answer(&mut old, request, 10.), number(13.));
+        assert!(
+            !carrier.release_idle_vm(),
+            "a call returned its VM to a different engine"
+        );
     }
 
     /// Replacing the carrier's engine drops what local calls kept. A template captured with

@@ -1,34 +1,4 @@
-import AppKit
-import CoreText
-import Foundation
-
-struct ExactSceneMetrics {
-  var width, height, baseline: Float
-}
-struct ExactSceneMeasureStyle {
-  var family: UInt32 = 0, weight: UInt32 = 400, slant: UInt32 = 0, numeric: UInt32 = 0
-  var line_height_set: UInt32 = 0
-  var size: Float = 14, spacing: Float = 0, line_height: Float = 0
-}
-struct ExactSceneMeasureRun {
-  var style = ExactSceneMeasureStyle()
-  var text_offset: UInt32 = 0, text_count: UInt32 = 0
-}
-struct ExactSceneMeasureParagraph {
-  var strut = ExactSceneMeasureStyle()
-  var whitespace: UInt32 = 0, clamp: UInt32 = 0
-}
-struct ExactScenePaint {
-  var background_light: UInt32 = 0, background_dark: UInt32 = 0
-  var top: Float = 0, right: Float = 0, bottom: Float = 0, left: Float = 0
-  var top_light: UInt32 = 0, right_light: UInt32 = 0, bottom_light: UInt32 = 0
-  var left_light: UInt32 = 0, top_dark: UInt32 = 0, right_dark: UInt32 = 0
-  var bottom_dark: UInt32 = 0, left_dark: UInt32 = 0
-  var top_left_x: Float = 0, top_left_y: Float = 0, top_right_x: Float = 0, top_right_y: Float = 0
-  var bottom_right_x: Float = 0, bottom_right_y: Float = 0
-  var bottom_left_x: Float = 0, bottom_left_y: Float = 0
-}
-
+let macosHasScroll = true
 let macosHasTypography = false
 let macCoreOffMain = true
 func macWhitespaceIsNowrap(_ w: UInt32) -> Bool { w == 1 }
@@ -53,7 +23,6 @@ struct MacInlineRuns: Hashable {
 struct MacInlineHits {
   func link(in view: SceneTextView, at point: NSPoint) -> SceneLinkTextView? { nil }
 }
-func deferMacScrollText(_ view: NSView) -> Bool { false }
 enum MacParagraph {
   static func reader(_ view: SceneTextView) -> NSTextView? { nil }
   static func display(_ reader: NSTextView, _ text: NSAttributedString) {}
@@ -62,42 +31,17 @@ class SceneControlView: SceneLayerNode {
   func resetForRecycle(newId: UInt32) {}
 }
 
-final class TestScrollView: NSScrollView {
+final class SceneScrollView: NSScrollView {
+  var deferredDisplays: NSHashTable<NSView>?
+  var preparedBand = CGRect.null
   var rowImages: MacRowImages?
   var isLiveScrolling = false {
     didSet { rowImages?.active = isLiveScrolling }
   }
 }
 
-@MainActor func appRowImage(
-  _ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace,
-  _ draw: () -> CGImage?
-) -> CGImage? {
-  guard let list = view.enclosingScrollView as? TestScrollView else { return draw() }
-  let images = list.rowImages ?? MacRowImages(active: list.isLiveScrolling)
-  if list.rowImages == nil { list.rowImages = images }
-  return images.image(label, ink, view.bounds.size, scale, space, draw)
-}
-
-private final class ScaleWindow: NSWindow {
-  var scale: CGFloat = 2
-  override var backingScaleFactor: CGFloat { scale }
-}
-
-private func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
-  let deadline = Date().addingTimeInterval(timeout)
-  while !condition() {
-    if Date() >= deadline { return false }
-    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
-  }
-  return true
-}
-
-private func pumpFor(_ duration: TimeInterval) {
-  let deadline = Date().addingTimeInterval(duration)
-  while Date() < deadline {
-    RunLoop.main.run(mode: .default, before: min(deadline, Date().addingTimeInterval(0.01)))
-  }
+extension MacRowImages {
+  fileprivate var pendingTrim: Timer? { trim }
 }
 
 private func imageBytes(_ img: CGImage) -> Data {
@@ -131,59 +75,61 @@ private func imageBytes(_ img: CGImage) -> Data {
       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
   }
 
-  // 1. Active scrolling retains cached bitmaps without idle eviction.
+  let clock = MacImageClockCache<Int>(
+    entries: 2, bytes: 2048, small: 1024, budget: 2048, maxCost: 1024)
+  func fetch(_ key: Int, rows: Int = 1) -> CGImage {
+    clock.image(for: key) { drawBitmap(rows) }!
+  }
+  let a = fetch(1)
+  let b = fetch(2)
+  precondition(fetch(1) === a)
+  let c = fetch(3)
+  precondition(clock.bytes == 1024 && fetch(1) === a && fetch(3) === c)
+  precondition(fetch(2) !== b, "the unreferenced entry should leave first")
+  precondition(fetch(4, rows: 3) !== fetch(4, rows: 3) && clock.bytes == 1024)
+
   let cache = MacRowImages(active: true)
-  cache.idleDelay = 0.03
+  let label = makeLabel("row")
   var draws = 0
-  let first = cache.image(makeLabel("row-0"), ink, CGSize(width: 64, height: 64), 2, space) {
-    draws += 1
-    return drawBitmap(64)
+  func lookup(_ images: MacRowImages) -> CGImage? {
+    let key = MacTextImageKey(
+      label: label, ink: ink, size: CGSize(width: 64, height: 64), scale: 2, space: space)
+    return images.image(for: key) {
+      draws += 1
+      return drawBitmap(64)
+    }
   }
-  precondition(first != nil && draws == 1 && cache.bytes == 64 * 512)
-  pumpFor(0.055)
-  precondition(cache.bytes == 64 * 512, "evicted while active scrolling")
-  let hitWhileActive = cache.image(makeLabel("row-0"), ink, CGSize(width: 64, height: 64), 2, space)
-  {
-    draws += 1
-    return drawBitmap(64)
-  }
-  precondition(hitWhileActive === first && draws == 1)
-
-  // 2. Re-entering active scroll cancels a pending quiescence trim.
+  let first = lookup(cache)
+  precondition(first != nil && cache.bytes == 64 * 512 && cache.pendingTrim == nil)
+  precondition(lookup(cache) === first && draws == 1)
   cache.active = false
-  pumpFor(0.01)
+  let cancelled = cache.pendingTrim!
   cache.active = true
-  pumpFor(0.05)
-  precondition(cache.bytes == 64 * 512, "pending trim was not cancelled on new scroll")
+  precondition(!cancelled.isValid && cache.pendingTrim == nil)
+  cancelled.fire()
+  precondition(lookup(cache) === first && draws == 1)
 
-  // 3. Settling after scroll evicts cleanly after idleDelay.
   cache.active = false
-  precondition(waitUntil(1.5) { cache.bytes == 0 }, "idle trim did not evict after quiescence")
-  let afterEvict = cache.image(makeLabel("row-0"), ink, CGSize(width: 64, height: 64), 2, space) {
-    draws += 1
-    return drawBitmap(64)
-  }
-  precondition(afterEvict != nil && draws == 2 && cache.bytes == 64 * 512)
+  let trim = cache.pendingTrim!
+  trim.fireDate = .distantPast
+  precondition(lookup(cache) === first && cache.pendingTrim === trim)
+  precondition(trim.fireDate > Date.distantPast, "a hit must postpone eviction")
+  trim.fire()
+  precondition(cache.bytes == 0 && cache.pendingTrim == nil && !trim.isValid)
+  precondition(lookup(cache) !== first && draws == 2)
+  cache.pendingTrim!.fire()
+  precondition(cache.bytes == 0)
 
-  // 4. Subsequent non-live insertion re-arms and evicts once idle again.
-  precondition(waitUntil(1.5) { cache.bytes == 0 }, "re-armed idle trim did not evict")
-
-  // 5. Deinit cancels pending trim cleanly with no dangling callback.
-  var ephemeral: MacRowImages? = MacRowImages(active: false)
-  ephemeral!.idleDelay = 0.02
-  _ = ephemeral!.image(makeLabel("ephemeral"), ink, CGSize(width: 64, height: 32), 2, space) {
-    drawBitmap(32)
-  }
-  precondition(ephemeral!.bytes == 32 * 512)
+  var ephemeral: MacRowImages? = MacRowImages()
+  _ = lookup(ephemeral!)
+  let pending = ephemeral!.pendingTrim!
   ephemeral = nil
-  pumpFor(0.04)
+  precondition(!pending.isValid, "the timer must not retain its cache")
 
-  // 6. SceneTextView renders pixel-exact CGImages directly through layer.contents across
-  //    unchanged reuse, box-paint updates, appearance/scale changes, detach, and recycle.
-  let window = ScaleWindow(
+  let window = DrawingWindow(
     contentRect: NSRect(x: 0, y: 0, width: 200, height: 80),
     styleMask: .borderless, backing: .buffered, defer: false)
-  let scroll = TestScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 80))
+  let scroll = SceneScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 80))
   let doc = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 80))
   scroll.documentView = doc
   window.contentView = scroll
@@ -199,15 +145,34 @@ private func imageBytes(_ img: CGImage) -> Data {
       whitespace: 0, paint: paint)
     text.updateLayer()
   }
+  scroll.isLiveScrolling = true
   doc.addSubview(text)
   configureText()
+  precondition(scroll.rowImages?.active == true && scroll.rowImages?.pendingTrim == nil)
+  scroll.isLiveScrolling = false
   let img1x = text.layer!.contents as! CGImage
   let pixels1x = imageBytes(img1x)
   precondition(pixels1x.contains { $0 != 0 }, "1x text must render visible glyphs")
 
-  // Unchanged updateLayer reuses the exact same CGImage instance.
+  scroll.rowImages!.pendingTrim!.fire()
+  precondition(scroll.rowImages!.bytes == 0)
+  // Evicting the shared cache must leave the mounted image intact.
   text.updateLayer()
   precondition(text.layer!.contents as AnyObject? === img1x, "unchanged text re-rendered")
+
+  text.setAccessibilityIdentifier("old")
+  text.resetForRecycle(live: true)
+  configureText()
+  precondition(text.axIdentifier.isEmpty && text.layer!.contents as AnyObject? === img1x)
+
+  // A snapshot must draw a deferred row even after the shared image has gone.
+  text.setFrameOrigin(NSPoint(x: 0, y: 1000))
+  text.viewDidChangeEffectiveAppearance()
+  text.updateLayer()
+  precondition(text.layer?.contents == nil, "deferred label kept its previous pixels")
+  text.updateLayer(allowDefer: false)
+  precondition(imageBytes(text.layer!.contents as! CGImage) == pixels1x)
+  text.setFrameOrigin(.zero)
 
   // Box paint color change preserves the existing glyph CGImage.
   var paint = ExactScenePaint()
@@ -238,8 +203,9 @@ private func imageBytes(_ img: CGImage) -> Data {
   let dark2x = text.layer!.contents as! CGImage
   precondition(imageBytes(dark2x) != lightPixels, "dark appearance did not redraw ink")
 
-  // Detaching from window releases layer.contents; reattaching redraws pixel-identical glyphs.
+  // Reattaching after eviction must draw identical pixels.
   let darkPixels = imageBytes(dark2x)
+  scroll.rowImages!.pendingTrim!.fire()
   text.removeFromSuperview()
   precondition(text.layer?.contents == nil, "detached SceneTextView retained layer.contents")
   doc.addSubview(text)
@@ -247,18 +213,20 @@ private func imageBytes(_ img: CGImage) -> Data {
   let reattached = text.layer!.contents as! CGImage
   precondition(imageBytes(reattached) == darkPixels, "reattached text pixels differed")
 
-  // Recycle reset releases layer.contents cleanly.
   text.resetForRecycle()
   precondition(text.layer?.contents == nil)
 
-  // Scroll view rowImages idle trim frees cached bitmaps automatically after scroll settles.
-  precondition((scroll.rowImages?.bytes ?? 0) > 0)
+  let images = scroll.rowImages!
+  precondition(images.bytes > 0)
   scroll.isLiveScrolling = true
-  scroll.rowImages?.idleDelay = 0.025
+  precondition(images.pendingTrim == nil)
   scroll.isLiveScrolling = false
-  precondition(
-    waitUntil(1.5) { (scroll.rowImages?.bytes ?? 0) == 0 },
-    "scroll view rowImages did not evict after idle")
+  images.pendingTrim!.fire()
+  precondition(images.bytes == 0)
 }
 
-MainActor.assumeIsolated { runChecks() }
+checkDrawing()
+MainActor.assumeIsolated {
+  checkTextRasters()
+  runChecks()
+}

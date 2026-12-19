@@ -48,6 +48,16 @@ fn turn_allocated_array_buffers_release_immediately_on_idle() {
         "idle_ab.ts",
         r#"
         const templateBuf = new Uint8Array([11, 22, 33, 44]);
+        const growable = new ArrayBuffer(16, { maxByteLength: 4 << 20 });
+        export function grow() {
+            const before = growable.byteLength;
+            growable.resize(4 << 20);
+            return before;
+        }
+        export function detached() {
+            const scratch = new Uint8Array(4 << 20);
+            throw new Error("detached turn allocated " + scratch.length);
+        }
         export function burst(size: number, failAfter: boolean): number {
             const scratch = new Uint8Array(size);
             scratch[0] = templateBuf[0];
@@ -64,70 +74,57 @@ fn turn_allocated_array_buffers_release_immediately_on_idle() {
     };
     let mut engine = IbexEngine::new(EngineConfig::default()).unwrap();
 
-    // Warm the template and pooled VM.
-    let warm = engine
-        .call_stateless(
+    let burst = |engine: &mut IbexEngine, size: usize, fail| {
+        engine.call_stateless(
             &module,
             "burst",
-            &[Value::Number(16.0), Value::Bool(false)],
+            &[Value::Number(size as f64), Value::Bool(fail)],
             Some(&sig),
         )
-        .unwrap();
-    assert_eq!(
-        Value::from_bytes(&warm.value_bytes).unwrap(),
-        Value::Number(55.0)
-    );
+    };
+    let check_sum =
+        |bytes: &[u8]| assert_eq!(Value::from_bytes(bytes).unwrap(), Value::Number(55.));
+    check_sum(&burst(&mut engine, 16, false).unwrap().value_bytes);
+    let baseline = LIVE_BYTES.load(Ordering::Relaxed);
+    let check_idle = |leg: &str| {
+        let retained = LIVE_BYTES.load(Ordering::Relaxed) - baseline;
+        assert!(
+            retained < (128 << 10),
+            "{leg} retained {retained} bytes after a 4 MiB allocation"
+        );
+    };
 
-    let baseline_live = LIVE_BYTES.load(Ordering::Relaxed);
-
-    // Allocate 4 MiB inside a turn; on return, the turn's ArrayBuffer must already be freed.
-    let out = engine
-        .call_stateless(
-            &module,
-            "burst",
-            &[Value::Number((4 << 20) as f64), Value::Bool(false)],
-            Some(&sig),
-        )
-        .unwrap();
-    assert_eq!(
-        Value::from_bytes(&out.value_bytes).unwrap(),
-        Value::Number(55.0)
-    );
+    check_sum(&burst(&mut engine, 4 << 20, false).unwrap().value_bytes);
     assert!(engine.last_charged_bytes() >= (4 << 20));
-    drop(out);
-    let retained_ok = LIVE_BYTES.load(Ordering::Relaxed) - baseline_live;
-    assert!(
-        retained_ok < (128 << 10),
-        "idle engine retained {retained_ok} bytes after 4 MiB ArrayBuffer turn"
-    );
+    check_idle("return");
 
-    // Same guarantee when a turn throws an ordinary JS exception after allocating 4 MiB.
-    let err = engine
-        .call_stateless(
-            &module,
-            "burst",
-            &[Value::Number((4 << 20) as f64), Value::Bool(true)],
-            Some(&sig),
-        )
+    let error = burst(&mut engine, 4 << 20, true).unwrap_err();
+    assert!(
+        error.to_string().contains("fail after big alloc"),
+        "{error}"
+    );
+    check_idle("throw");
+
+    for _ in 0..2 {
+        let before = engine.call_stateless(&module, "grow", &[], None).unwrap();
+        assert_eq!(
+            Value::from_bytes(&before.value_bytes).unwrap(),
+            Value::Number(16.)
+        );
+        check_idle("resize");
+    }
+    let error = engine
+        .call_with_detached_buffer(&module, "detached", None, &[1])
         .unwrap_err();
-    drop(err);
-    let retained_err = LIVE_BYTES.load(Ordering::Relaxed) - baseline_live;
     assert!(
-        retained_err < (128 << 10),
-        "idle engine retained {retained_err} bytes after throwing 4 MiB ArrayBuffer turn"
+        error
+            .to_string()
+            .contains("detached turn allocated 4194304"),
+        "{error}"
     );
+    check_idle("detached throw");
 
-    // Template-owned buffer (`templateBuf`) must remain intact on subsequent calls!
-    let verify = engine
-        .call_stateless(
-            &module,
-            "burst",
-            &[Value::Number(8.0), Value::Bool(false)],
-            Some(&sig),
-        )
-        .unwrap();
-    assert_eq!(
-        Value::from_bytes(&verify.value_bytes).unwrap(),
-        Value::Number(55.0)
-    );
+    check_sum(&burst(&mut engine, 8, false).unwrap().value_bytes);
+    assert_eq!(engine.template_captures(), 1);
+    assert_eq!(engine.live_vm_count(), 1);
 }

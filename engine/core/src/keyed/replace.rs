@@ -161,7 +161,7 @@ impl Turn<'_> {
             let at = u32::try_from(i).map_err(|_| CoreFault::IntegerOverflow)?;
             edits.push(KeyedEdit::Insert { at, fields });
         }
-        self.apply_batch(base, edits, inserted)
+        self.apply_batch(base, edits, inserted, None)
     }
 
     /// Each root site has its own key prefix, so matches and moves never

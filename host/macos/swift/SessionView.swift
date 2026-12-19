@@ -14,7 +14,7 @@ func macSchemeAppearance(_ scheme: UInt32) -> NSAppearance? {
 /// Flipped, layer-backed AppKit host view owning one Exact 3 session (`LLP 1252` D1/D3, `P12`).
 /// Installs strictly ONE viewport-level `NSTrackingArea` (never per-node tracking areas or
 /// `resetCursorRects()` overrides).
-final class SessionView: SessionViewBase, MacTextImageCacheOwner {
+final class SessionView: SessionViewBase {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   lazy var buttonBezels = MacButtonBezels()
@@ -36,7 +36,7 @@ final class SessionView: SessionViewBase, MacTextImageCacheOwner {
   var wakeStorage, imageLoaderStorage, vectorStoreStorage, fontRegistryStorage: AnyObject?
   var originStartupStorage, toolbarHostStorage, controlServerStorage: AnyObject?
   var menuHostStorage, dialogHostStorage, dragDropHostStorage: AnyObject?
-  var workspaceStorage, boxShadowHostStorage, textImageCache: AnyObject?
+  var workspaceStorage, boxShadowHostStorage: AnyObject?
   var glassBackdrops = MacGlassBackdrops(), fieldMaterials = MacFieldMaterials()
   let routeRoots = AppRouteRoots(), scrollGeometry = MacScrollGeometry()
   let routeSheets = AppRouteSheets(), readerPreparation = AppReaderPreparation()
@@ -139,9 +139,9 @@ final class SessionView: SessionViewBase, MacTextImageCacheOwner {
     retireMacStatusItems(self)
     scrollReports.cancel()
     fieldStorage = nil
+    boxShadowHostStorage = nil
     retiredViews = MacRetiredViews()
     resolvedFonts = MacUpdateFonts()
-    textImageCache = nil
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)
@@ -185,9 +185,10 @@ final class SessionView: SessionViewBase, MacTextImageCacheOwner {
   override var isFlipped: Bool { true }
   override var acceptsFirstResponder: Bool { true }
 
-  /// Resolves the live light/dark appearance synchronously even right after `window.appearance = ...`
-  /// before AppKit's next display pass propagates `effectiveAppearance` (`Wave 2 B1`).
-  var isDarkAppearance: Bool { macViewIsDark(self) }
+  /// AppKit propagates the window's appearance on the next display pass.
+  var isDarkAppearance: Bool {
+    macAppearanceIsDark(window?.appearance ?? appearance ?? effectiveAppearance)
+  }
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
     draggingUpdated(sender)

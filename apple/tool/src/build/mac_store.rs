@@ -1,5 +1,5 @@
 //! A Mac store can use one local Cargo library on its existing call thread (LLP 1252 D1).
-use super::{catalogue, root, strings, Result};
+use super::{catalogue, root, strings, CoreArchivePlan, Result};
 use crate::tool_command;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -82,7 +82,7 @@ impl Package {
         self.local_work = Some(work.to_owned());
     }
 
-    pub(super) fn build_args(
+    fn build_args(
         &self,
         directory: &Path,
         target: &str,
@@ -116,7 +116,8 @@ impl Package {
             "--config",
             "profile.release.build-override.strip=false",
         ]);
-        // Match the size profile and isolate crate metadata from host workspace dependencies.
+        // A shared dependency can have the same crate ID in both workspaces
+        // once their profiles match. Give the store its own metadata.
         if release && self.local_work.is_none() && target.ends_with("-darwin") {
             args.extend(strings(&[
                 "--config",
@@ -138,14 +139,10 @@ impl Package {
         Ok(args)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn link(
         &self,
         out: &Path,
-        target: &str,
-        deployment: Option<&str>,
-        release: bool,
-        debug_info: bool,
+        plan: &CoreArchivePlan,
         archive: &mut Command,
         recipe: &mut Vec<String>,
     ) -> Result<()> {
@@ -156,9 +153,10 @@ impl Package {
             .canonicalize()
             .map_err(|e| e.to_string())?
             .join("rust-mac-data");
-        let mut args = self.build_args(&directory, target, release, debug_info)?;
+        let mut args =
+            self.build_args(&directory, &plan.target, !plan.development, plan.debug_info)?;
         let mut command = catalogue::device_cargo(&root(), &directory, &mut args)?;
-        if let Some(deployment) = deployment {
+        if let Some(deployment) = &plan.deployment_target {
             command.env("MACOSX_DEPLOYMENT_TARGET", deployment);
         }
         let messages = catalogue::run_recipe_command(&root(), command, "cargo", &args)?;

@@ -82,6 +82,18 @@ fn float_fast_path_matches_exact_num_bit_for_bit() {
 }
 
 #[test]
+fn a_long_fraction_cannot_cancel_a_saturated_exponent() {
+    for digits in [655_359, 655_360] {
+        let text = format!("-0.{}1e{digits}", "0".repeat(digits - 1));
+        let Json::Number(Number::Float(got)) = json::parse(text.as_bytes()).unwrap() else {
+            panic!("expected a float with {digits} fractional digits");
+        };
+        let expected = exact_num::parse_f64(&text).unwrap();
+        assert_eq!(got.to_bits(), expected.to_bits(), "{digits} digits");
+    }
+}
+
+#[test]
 fn utf8_strings_and_wide_key_objects_roundtrip_exactly() {
     // Strings with UTF-8 and escapes at every byte alignment 0..16.
     for pad in 0..=16usize {

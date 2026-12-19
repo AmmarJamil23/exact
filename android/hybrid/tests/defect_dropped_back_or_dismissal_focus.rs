@@ -615,6 +615,7 @@ fn android_dropped_back_or_dismissal_focus_and_seeded_regression() {
         seed_err.contains("Back dropped focus off field-b onto the root view"),
         "unexpected seeded refusal diagnostic: {seed_err}"
     );
+    eprintln!();
     eprintln!("seed refused: android-dropped-back-or-dismissal-focus :: {seed_err}");
     assert_eq!(SEED_NAME, "android-dropped-back-or-dismissal-focus");
 }

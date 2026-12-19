@@ -35,7 +35,7 @@ private func checkLiveRecycleAndRetiredSubtreeLeaves() {
   box.setAccessibilityIdentifier("old-row")
   box.isDisabled = true
   box.listensHover = true
-  box.resetForLiveRecycle(newId: 11)
+  box.resetForRecycle(newId: 11)
   precondition(box.nodeId == 11 && !box.isDisabled && !box.listensHover && box.axIdentifier.isEmpty)
   box.paint = rowPaint
   box.needsDisplay = true
@@ -43,7 +43,7 @@ private func checkLiveRecycleAndRetiredSubtreeLeaves() {
   precondition(beforeSame == afterSame, "live recycle changed pixels for identical paint")
   precondition(
     box.layer?.sublayers?.first === borderLayerBefore, "live recycle rebuilt unchanged border")
-  box.resetForLiveRecycle(newId: 12)
+  box.resetForRecycle(newId: 12)
   box.paint = cardPaint
   box.needsDisplay = true
   let afterChanged = captureRGBA(box)
@@ -56,7 +56,7 @@ private func checkLiveRecycleAndRetiredSubtreeLeaves() {
   _ = captureRGBA(ctrl)
   ctrl.onPress = { _ in }
   ctrl.setAccessibilitySelected(true)
-  ctrl.resetForLiveRecycle(newId: 21)
+  ctrl.resetForRecycle(newId: 21)
   precondition(
     ctrl.nodeId == 21 && ctrl.onPress == nil && !ctrl.choiceSelected && ctrl.isPressable
       && ctrl.isFocusableNode)

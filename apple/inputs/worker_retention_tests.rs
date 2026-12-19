@@ -40,28 +40,19 @@ fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
         let session = WorkerGuard(raw);
         let wake = attach_wake(session.0);
         let rev = wait_revision(session.0, &wake);
-        let receipt = Acknowledgement::new(
-            rev.header.session,
-            rev.header.revision,
-            rev.header.generation,
-        );
-        assert!(exact_worker_acknowledge(session.0, &receipt));
 
-        let s = &mut *session.0.cast::<WorkerSession>();
-
-        // 1. `exact_worker_url` reuses and trims oversized `s.output` buffers.
-        s.output = String::with_capacity(4096);
+        (*session.0.cast::<WorkerSession>()).output = String::with_capacity(4096);
         let mut len = 0usize;
         let ptr = exact_worker_url(session.0, &mut len);
         let url = std::str::from_utf8(slice::from_raw_parts(ptr, len)).unwrap();
         assert_eq!(url, "/");
+        let s = &mut *session.0.cast::<WorkerSession>();
         assert!(
             s.output.capacity() <= 256,
             "url output buffer stayed oversized: {}",
             s.output.capacity()
         );
 
-        // 2. Single-ticket cancellation fast path and multi-ticket retirement parity.
         s.receive_requests(vec![], vec![42]);
         assert_eq!(s.cancelled_queue.pop_front(), Some(42));
         s.receive_requests(vec![sample_work(10), sample_work(11)], vec![10, 99]);
@@ -70,7 +61,6 @@ fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
         assert_eq!(s.cancelled_queue.pop_front(), Some(99));
         s.work_queue.clear();
 
-        // 3. Burst work/cancelled queues trim back after carrier poll drains them.
         let burst_work: Vec<_> = (1..=80u64).map(sample_work).collect();
         let burst_cancelled: Vec<_> = (1000..1080u64).collect();
         s.receive_requests(burst_work, burst_cancelled);
@@ -81,6 +71,7 @@ fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
         }
         extern "C" fn ignore_abort(_: *mut c_void, _: u64) {}
         exact_worker_carrier_poll(session.0, ptr::null_mut(), drop_req, ignore_abort);
+        let s = &*session.0.cast::<WorkerSession>();
         assert!(s.work_queue.is_empty());
         assert!(s.cancelled_queue.is_empty());
         assert!(
@@ -94,7 +85,6 @@ fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
             s.cancelled_queue.capacity()
         );
 
-        // 4. `exact_worker_carrier_deliver` returns exact static status strings.
         let req = Box::into_raw(Box::new(sample_work(500))).cast();
         let reply = Box::into_raw(Box::new(Reply::Response {
             status: 200,
@@ -108,8 +98,7 @@ fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
         assert_eq!(status, "Accepted");
         exact_worker_carrier_release(req);
 
-        // Stopped/failed session returns "Ended" cleanly.
-        let mut ended = WorkerSession::failed("closed".into());
+        let mut ended = WorkerSession::default();
         let req2 = Box::into_raw(Box::new(sample_work(501))).cast();
         let reply2 = Box::into_raw(Box::new(Reply::Response {
             status: 200,
@@ -127,7 +116,8 @@ fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
         assert_eq!(status2, "Ended");
         exact_worker_carrier_release(req2);
 
-        // 5. `last_scroll_offset` stays bounded across stale scroll nodes and clears on whole reset.
+        let s = &*session.0.cast::<WorkerSession>();
+        s.worker.as_ref().unwrap().turns(0).unwrap();
         for node in 100..160u32 {
             let target = Target::new(rev.header.revision, node, 1);
             assert!(exact_worker_scrolled(
@@ -140,10 +130,10 @@ fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
                 false,
             ));
         }
-        assert!(
-            s.last_scroll_offset.len() <= 32,
-            "last_scroll_offset exceeded bound: {}",
-            s.last_scroll_offset.len()
+        let s = &*session.0.cast::<WorkerSession>();
+        assert_eq!(
+            s.last_scroll_offset.len(),
+            if cfg!(exact_host_appkit) { 0 } else { 32 }
         );
         let btn = rev
             .nodes
@@ -156,15 +146,11 @@ fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
         assert!(exact_worker_press(session.0, &t1, id_ptr, &mut queued));
         crate::captured::exact_shown_identity_release(id_ptr);
         let rev2 = take_unsettled(session.0, &wake);
-        let r2 = Acknowledgement::new(
-            rev2.header.session,
-            rev2.header.revision,
-            rev2.header.generation,
-        );
-        assert!(exact_worker_refuse(session.0, &r2));
+        assert!(exact_worker_refuse(session.0, &receipt(&rev2)));
         assert!(exact_worker_resize(session.0, 420., 700., 16.));
         let whole_rev = wait_revision(session.0, &wake);
         assert_eq!(whole_rev.header.whole, 1);
+        let s = &*session.0.cast::<WorkerSession>();
         assert!(
             s.last_scroll_offset.is_empty(),
             "stale scroll offsets survived whole reset: {:?}",

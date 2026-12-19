@@ -95,14 +95,19 @@ impl StyledPlatform for PlatformStyledMeasure {
     }
 }
 
+fn default_arena_size(r: &Measurement<'_>) -> usize {
+    // Both font properties use "normal" for each run and the paragraph strut.
+    let css = 2 * "normal".len() * (r.runs.len() + 1);
+    css + r.runs.iter().map(|run| run.text.len()).sum::<usize>()
+}
+
 /// Build the run and paragraph records for a synchronous Apple text callback.
 /// The returned byte arena backs the ranges in both records.
 pub fn styled_measurement(
     r: &Measurement<'_>,
     single_line: bool,
 ) -> (Vec<MeasureRun>, MeasureParagraph, Vec<u8>, f32) {
-    let hint = r.runs.iter().map(|run| run.text.len() + 12).sum::<usize>() + 12;
-    let mut arena = Vec::with_capacity(hint);
+    let mut arena = Vec::with_capacity(default_arena_size(r));
     let mut runs = Vec::with_capacity(r.runs.len());
     let (paragraph, width) = fill_styled(
         r,
@@ -118,23 +123,24 @@ pub fn styled_measurement(
     (runs, paragraph, arena, width)
 }
 
-/// Build styled measurement records onto stack buffers for common labels,
-/// falling back to heap vectors only for large or multi-run requests.
+/// Borrow stack buffers for short labels with default font features and variations.
 #[doc(hidden)]
 pub fn with_styled_measurement<T>(
     r: &Measurement<'_>,
     single_line: bool,
     call: impl FnOnce(&[MeasureRun], &MeasureParagraph, &[u8], f32) -> T,
 ) -> T {
-    let needed = r.runs.iter().map(|run| run.text.len()).sum::<usize>() + (r.runs.len() + 1) * 12;
-    let plain_css = r.paragraph.strut.font_variations.is_empty()
+    const MAX_RUNS: usize = 4;
+    const MAX_BYTES: usize = 512;
+    let inline = r.runs.len() <= MAX_RUNS
+        && r.paragraph.strut.font_variations.is_empty()
         && r.paragraph.strut.font_features.is_empty()
         && r.runs
             .iter()
             .all(|run| run.style.font_variations.is_empty() && run.style.font_features.is_empty());
-    if plain_css && r.runs.len() <= 4 && needed <= 512 {
-        let (mut buf, mut len) = ([0u8; 512], 0usize);
-        let (mut runs, mut n) = ([MeasureRun::default(); 4], 0usize);
+    if inline && default_arena_size(r) <= MAX_BYTES {
+        let (mut buf, mut len) = ([0u8; MAX_BYTES], 0usize);
+        let (mut runs, mut n) = ([MeasureRun::default(); MAX_RUNS], 0usize);
         let (paragraph, width) = fill_styled(
             r,
             single_line,

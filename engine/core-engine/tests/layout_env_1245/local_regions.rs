@@ -785,6 +785,26 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         }
         assert_eq!(read(&mut engine, &scene), "as expected");
     }
+
+    let card = mounted(&mut engine, &scene, "sa-scroll-card");
+    for (left, right, readable, clearance) in [
+        (30., 5., 12., 30.),
+        (5., 30., 12., 30.),
+        (5., 8., 42., 42.),
+        (5., 8., 0., 12.),
+    ] {
+        let mut regions = LayoutRegions::some([[0.; 4]; 5]);
+        regions.edges[1] = [0., right, 0., left];
+        regions.edges[3] = [0., 0., 0., readable];
+        assert_eq!(
+            engine.update_view_geometry(scene.header.revision, card, regions, None),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        let width = node_frame(&mut engine, &scene, "sa-scroll-card").2;
+        let toggle = node_frame(&mut engine, &scene, "sa-card-toggle");
+        assert_eq!(toggle.2, width - 2. * clearance);
+    }
 }
 
 #[cfg(exact_native)]
@@ -1303,4 +1323,139 @@ component App
     assert!(!NativeBand::valid_chain(&[band, band]));
     band.available = 0;
     assert!(!NativeBand::valid_chain(&[band]));
+}
+
+#[test]
+fn logical_bar_lengths_follow_the_readers_direction_through_scroll_and_clear_on_hide() {
+    use exact_core_plan::NativeBand;
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+    detail "/detail" modal detents="large"
+component App
+  state reverse = true
+  action flip
+    reverse = !reverse
+  view
+    main navigationKey=`${top(nav).id}` width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        if e.name == "home"
+          column navigationKey=`${e.id}` position="absolute" inset=0
+            column testId="outside" width="calc(1px + var(--exact-bar-inset-end, 123px))" height=21
+        else
+          column navigationKey=`${e.id}` position="absolute" inset=0 testId="detail"
+            scroll height=400 width=320
+              column direction=(reverse ? "rtl" : "ltr") width=300
+                column testId="rtl" width="calc(1px + var(--exact-bar-inset-start, 123px))" height="calc(2px + var(--exact-bar-inset-end, 123px))"
+                column testId="ltr" direction="ltr" width="calc(1px + var(--exact-bar-inset-start, 123px))" height="calc(2px + var(--exact-bar-inset-end, 123px))"
+            button testId="flip" press=flip "Reverse"
+"#,
+    );
+    let sample = sample_at(800., 900.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/detail").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let detail = mounted(&mut engine, &scene, "detail");
+    let report = OwnerSample {
+        width: 420.,
+        height: 640.,
+        cover: 0,
+        safe_area: SafeAreaInsets {
+            left: 21.,
+            right: 44.,
+            ..Default::default()
+        },
+    };
+    for (side, width, left, right) in [(3, 69., 0., 69.), (2, 84.5, 84.5, 0.), (1, 0., 0., 0.)] {
+        let band = NativeBand {
+            available: 1,
+            bar_side: side,
+            bar_width: width,
+            ..Default::default()
+        };
+        let update = |engine: &mut CoreEngine| {
+            engine.update_controller_chain(
+                detail,
+                report,
+                None,
+                [0.; 2],
+                Default::default(),
+                &[band],
+            )
+        };
+        assert_eq!(update(&mut engine), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        for (id, start, end) in [("rtl", right, left), ("ltr", left, right)] {
+            let (_, _, w, h) = node_frame(&mut engine, &scene, id);
+            assert_eq!((w, h), (start + 1., end + 2.), "{id}");
+        }
+        assert_eq!(node_frame(&mut engine, &scene, "outside").2, 1.);
+        assert_eq!(update(&mut engine), Verdict::Idle);
+        if side == 3 {
+            let node = node_id(&mut engine, "flip");
+            for expected in [(1., 71.), (70., 2.)] {
+                engine.post(exact_engine_api::Event::Press { node });
+                assert_eq!(engine.run(), Verdict::Accepted);
+                sync_snapshot(&mut engine, &mut scene);
+                let (_, _, w, h) = node_frame(&mut engine, &scene, "rtl");
+                assert_eq!((w, h), expected);
+                let (_, _, w, h) = node_frame(&mut engine, &scene, "ltr");
+                assert_eq!((w, h), (1., 71.));
+            }
+        }
+    }
+}
+
+#[test]
+fn logical_margin_switches_the_view_edge_monitored_inside_a_scroll_port() {
+    let plan = compile(
+        r#"
+component App
+  state rtl = false
+  action flip
+    rtl = !rtl
+  view
+    column
+      button testId="flip" press=flip "Flip"
+      scroll height=180
+        column testId="card" width=320 height=64 box-sizing="border-box" direction=(rtl ? "rtl" : "ltr") padding-top="var(--exact-layout-margins-inset-start, 1px)"
+          column testId="inside" flex=1
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let id = mounted(&mut engine, &scene, "card");
+    let mut regions = LayoutRegions::some([[0.; 4]; 5]);
+    regions.edges[1] = [0., 5., 0., 30.];
+    for (active, other) in [(3, 1), (1, 3), (3, 1)] {
+        let mut cursor = 0;
+        assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 1)));
+        assert_eq!(engine.next_view_geometry(&mut cursor), None);
+        let report = |e: &mut CoreEngine, s: &Snapshot, r| {
+            e.update_view_geometry(s.header.revision, id, r, None)
+        };
+        assert_eq!(report(&mut engine, &scene, regions), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_frame(&mut engine, &scene, "inside").3,
+            64. - regions.edges[1][active]
+        );
+        regions.edges[1][other] += 1.;
+        assert_eq!(report(&mut engine, &scene, regions), Verdict::Idle);
+        regions.edges[1][active] += 2.;
+        assert_eq!(report(&mut engine, &scene, regions), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_frame(&mut engine, &scene, "inside").3,
+            64. - regions.edges[1][active]
+        );
+        let node = node_id(&mut engine, "flip");
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+    }
 }
