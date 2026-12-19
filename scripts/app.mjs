@@ -1490,7 +1490,7 @@ export function pendingBuildInputs(build, { includeSources = false, launch } = {
   for (const { kind, name, path, identity } of build.binary.inventories ?? []) {
     if (kind === 'swift-package') { if (swiftPackageInputChanged(path, identity)) changed.push(name); }
     else if (kind === 'web-lock') { if (webLockInputChanged(path, identity)) changed.push(name); }
-    else if (kind === 'android-providers') { try { if (canonicalBuild(androidBindings(path, build.graph.extensions).empty) !== canonicalBuild(identity)) changed.push(name); } catch { changed.push(name); } }
+    else if (kind === 'android-providers') { try { if (canonicalBuild(androidBindings(path, build.graph.extensions).identity) !== canonicalBuild(identity)) changed.push(name); } catch { changed.push(name); } }
     else for (const file of notificationServiceInputChanges(path, identity)) changed.push(file===notificationServiceSourceRoot?name:`${name}/${file}`);
   }
   if (includeSources) changed.push(...pendingSourceInputs(build.sourceInputs));

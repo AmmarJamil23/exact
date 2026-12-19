@@ -63,22 +63,24 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
     assert.deepEqual(configMetaData(packageConfigs(app, 'android', { ...release, env })), []);
     assert.deepEqual(nativePackageConfig(manifest, 'android', env), { 'implementations.@exact/maps': { provider: null } });
     assert.deepEqual(nativePackageConfig({ implementations: { '@exact/maps': null } }, 'android'), {});
-    const empty = 'node_modules/empty';
-    mkdirSync(resolve(app, empty, 'android'), { recursive: true });
-    write(`${empty}/package.json`, { exports: './android/exact.json' });
-    write(`${empty}/android/exact.json`, { kind: 'implementation', implements: '@exact/maps@^1', targets: ['android'], platform: 'android' });
+    const provider = 'node_modules/custom', dependencies = { custom: '*' };
+    mkdirSync(resolve(app, provider, 'android'), { recursive: true });
+    write(`${provider}/package.json`, { exports: './android/exact.json' });
+    const impl = { kind: 'implementation', implements: '@exact/maps@^1', targets: ['android'], platform: 'android' };
     const target = 'aarch64-linux-android', compat = { target, inputs: { platform: 'android' } };
     const fixture = { dir: app, manifest, target: resolve(app, 'target') };
     // Dropping a direct dependency leaves the package installed in a workspace.
-    for (const named of [true, false]) {
-      if (named) manifest.implementations['@exact/maps'].android = 'empty';
-      else { delete manifest.implementations; delete manifest.packages; }
-      write('app.json', manifest);
-      write('package.json', { dependencies: { empty: '*' } });
-      assert.deepEqual(android(), []);
+    for (const mode of ['named', 'automatic', 'kotlin']) {
+      const named = mode === 'named', bound = mode === 'kotlin';
+      write(`${provider}/android/exact.json`, bound ? { ...impl, class: 'Custom', sources: { kotlin: ['.'] } } : impl);
+      fixture.manifest = named ? { ...manifest, implementations: { '@exact/maps': { android: 'custom' } } } : { app: manifest.app };
+      write('app.json', fixture.manifest);
+      write('package.json', { dependencies });
+      if (bound) assert.deepEqual(androidImplementations(app, extensions)[0].maven, []);
+      else assert.deepEqual(android(), []);
       const inventories = [], { required, unbound } = androidHostInputs(app, fixture, { extensions, inventories });
-      for (const file of ['package.json', 'android/exact.json']) assert.ok(required.includes(resolve(app, empty, file)), file);
-      const metadata = nativeManifestMetadata(manifest, 'android', target, env, true, unbound);
+      if (!bound) for (const file of ['package.json', 'android/exact.json']) assert.ok(required.includes(resolve(app, provider, file)), file);
+      const metadata = nativeManifestMetadata(fixture.manifest, 'android', target, env, true, unbound);
       assert.equal(metadata['packages.@exact/maps'], undefined);
       const binary = { inputs: [], missing: [], directories: [], inventories };
       const evidence = { metadata, files: [], directories: [], absent: [], links: [], inventories: inventories.map(i => ({ ...i, root: 'app', path: '' })) };
@@ -86,7 +88,7 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
         assert.deepEqual(pendingBuildInputs({ binary, graph: { extensions } }), expected);
         assert.deepEqual(binaryInputChanges(null, fixture, compat, [], evidence, {}, extensions), expected);
       };
-      write('package.json', { description: 'edit', dependencies: { empty: '*' } });
+      write('package.json', { description: 'edit', dependencies });
       check([]);
       write('package.json', {});
       check(named ? [] : ['Android providers']);

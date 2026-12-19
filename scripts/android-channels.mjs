@@ -4,7 +4,7 @@
 // their sounds in `res/raw`, the status bar's small icon from the manifest's `monochrome` icon, and Firebase's
 // options from `google-services.json` for an app that pushes.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, extname, resolve } from 'node:path';
+import { dirname, extname, relative, resolve, sep } from 'node:path';
 import { targetConfigs } from '../js/bake/src/package-config.mjs';
 import { androidImplementations } from '../js/bake/src/typescript.mjs';
 import { pickIcon, placeRgba, readPng, resize } from './app-icons.mjs';
@@ -80,7 +80,8 @@ export const googleServices = (dir, id, path) => readGoogleServices(dir, id, pat
 export function androidBindings(dir, extensions, compat) {
   const unbound = new Map(), providers = extensions ? androidImplementations(dir, extensions, unbound) : [];
   const empty = Object.fromEntries(Array.from(unbound, ([name, impl]) => [name, impl.name]));
-  return { unbound, empty, bound: withCallsPush(providers, compat?.reach?.rows?.some(r => r.grant === 'device.calls-push')) };
+  const kotlin = Object.fromEntries(providers.map(({ extension, mavenSource }) => [extension, relative(dir, mavenSource).split(sep).join('/')]));
+  return { unbound, identity: { empty, kotlin }, bound: withCallsPush(providers, compat?.reach?.rows?.some(r => r.grant === 'device.calls-push')) };
 }
 
 /** Writes the notification resources under `res` (emptied first) and returns what the build says: `null` when the
@@ -149,9 +150,9 @@ const ANDROID_READER_INPUTS = [
 
 /** Binary-input paths for an Android APK build receipt: reader Kotlin/Gradle, app Kotlin/locks, bound package Kotlin, and Firebase config. */
 export function androidHostInputs(root, app, { compat, extensions, env = process.env, inventories } = {}) {
-  const { bound, unbound, empty } = androidBindings(app.dir, extensions, compat);
-  // Dropping a dependency can restore the default provider without touching either package's files.
-  if (bound.length || unbound.size) inventories?.push({ kind: 'android-providers', name: 'Android providers', path: app.dir, identity: empty });
+  const { bound, unbound, identity } = androidBindings(app.dir, extensions, compat);
+  // A dependency change or export redirect can switch providers without editing either declaration.
+  if (bound.length || unbound.size) inventories?.push({ kind: 'android-providers', name: 'Android providers', path: app.dir, identity });
   const required = ANDROID_READER_INPUTS.map((path) => resolve(root, path));
   const optional = ['modules/android', 'gradle.lockfile', 'gradle-verification.xml'].map(path => resolve(app.dir, path));
   for (const impl of unbound.values()) required.push(resolve(impl.root, 'package.json'), resolve(impl.dir, 'exact.json'));

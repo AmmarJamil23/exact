@@ -318,7 +318,7 @@ export function binaryInputChanges(bytes, app, compat, appleIcons, evidence = bi
     if (!Object.hasOwn(roots, root)) refuse(`the binary input receipt names an unknown source root ${root}`);
     const file = resolve(roots[root], path), label = `${root}/${path}`;
     if (kind === 'android-providers') {
-      if (!android || canonicalJson(android.empty) !== canonicalJson(identity)) changed.push('Android providers');
+      if (!android || canonicalJson(android.identity) !== canonicalJson(identity)) changed.push('Android providers');
     } else if (kind === 'swift-package') {
       if (swiftPackageInputChanged(file, identity)) changed.push(`${identity.interface}/${identity.directory} Swift package`);
     } else if (kind === 'web-lock') {
