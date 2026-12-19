@@ -361,6 +361,10 @@ On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
 
+On iOS, `media.speech-recognition` needs a nonblank
+`apple.permissions.NSSpeechRecognitionUsageDescription`. Request
+`media.microphone` separately if the provider also records audio.
+
 Changing a selected purpose requires a new native release.
 
 Run `exact check ios` to see which keys in `apple.permissions` the selected

@@ -206,6 +206,11 @@ component App:
         serde_json::json!({"app":{"name":"Scan","id":"test.scan"},"packages":["local/camera"]});
     for (grant, key, capture) in [
         ("media.camera", "NSCameraUsageDescription", true),
+        (
+            "media.speech-recognition",
+            "NSSpeechRecognitionUsageDescription",
+            false,
+        ),
         ("media.microphone", "NSMicrophoneUsageDescription", true),
         ("geolocation", "NSLocationWhenInUseUsageDescription", false),
     ] {
