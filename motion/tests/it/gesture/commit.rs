@@ -540,3 +540,31 @@ fn photo_paging_only_commits_a_one_finger_pan() {
             .all(|c| matches!(c, GestureCommitKind::PanRelease { .. })));
     }
 }
+
+#[test]
+fn photo_pinch_releases_its_first_sample_before_the_pan_threshold() {
+    use PointerPhase::{Down, Move, Up};
+    let mut engine = Engine::new();
+    let mut rt = GestureRuntime::new();
+    seed_all(&mut engine, 1, None);
+    rt.register_dsl(1, "photo-transform(cx=200,cy=200)")
+        .unwrap();
+    let sample = |id, phase, x, t| PointerSample::new(id, phase, x, 200., t);
+    for (id, x) in [(1, 160.), (2, 240.)] {
+        rt.step_down(sample(id, Down, x, 0.), &[1], &mut engine)
+            .unwrap();
+    }
+    rt.step(sample(1, Move, 156., 0.01), &mut engine).unwrap();
+    let first = rt.step(sample(1, Up, 156., 0.02), &mut engine).unwrap();
+    let last = rt.step(sample(2, Up, 240., 0.03), &mut engine).unwrap();
+    let mut releases = commits(&first);
+    releases.extend(commits(&last));
+    assert_eq!(releases.len(), 1);
+    let GestureCommitKind::TransformRelease { x, y, scale, .. } = releases[0].kind else {
+        panic!("{releases:?}");
+    };
+    assert!(
+        (scale - 1.05).abs() < 1e-6 && (x + 2.).abs() < 1e-6 && y == 0.,
+        "{releases:?}"
+    );
+}
