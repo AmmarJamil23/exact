@@ -200,15 +200,10 @@ impl<'a> Validator<'a> {
     fn bump(&mut self, ptr: &str) -> Result<(), TypeError> {
         self.nodes += 1;
         if self.nodes > MAX_VALUE_NODES {
-            return err(
+            return Err(at(self.display, ptr, self.span).error(
                 "data-too-large",
-                format!(
-                    "`{}` at `{}`: static data exceeds the maximum node count ({MAX_VALUE_NODES})",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                self.span,
-            );
+                format_args!("static data exceeds the maximum node count ({MAX_VALUE_NODES})"),
+            ));
         }
         Ok(())
     }
@@ -223,15 +218,12 @@ impl<'a> Validator<'a> {
             Ty::String => match json {
                 JsonVal::Str(s) => {
                     if s.len() > MAX_STRING_BYTES {
-                        return err(
+                        return Err(at(self.display, ptr, self.span).error(
                             "data-too-large",
-                            format!(
-                                "`{}` at `{}`: string exceeds maximum length ({MAX_STRING_BYTES} bytes)",
-                                self.display,
-                                shown_ptr(ptr)
+                            format_args!(
+                                "string exceeds maximum length ({MAX_STRING_BYTES} bytes)"
                             ),
-                            self.span,
-                        );
+                        ));
                     }
                     Ok(Value::str(s))
                 }
@@ -255,15 +247,10 @@ impl<'a> Validator<'a> {
                             .map(|a| format!("\"{a}\""))
                             .collect::<Vec<_>>()
                             .join(", ");
-                        err(
+                        Err(at(self.display, ptr, self.span).error(
                             "data-enum-value",
-                            format!(
-                                "`{}` at `{}`: invalid enum value \"{s}\"; expected one of {choices}",
-                                self.display,
-                                shown_ptr(ptr)
-                            ),
-                            self.span,
-                        )
+                            format_args!("invalid enum value \"{s}\"; expected one of {choices}"),
+                        ))
                     }
                 }
                 _ => self.mismatch(ptr, "enum string", json),
@@ -276,15 +263,10 @@ impl<'a> Validator<'a> {
             },
             Ty::Option(inner) => {
                 if matches!(**inner, Ty::Option(_)) {
-                    return err(
+                    return Err(at(self.display, ptr, self.span).error(
                         "data-nested-option",
-                        format!(
-                            "`{}` at `{}`: nested option `{ty}` is not permitted",
-                            self.display,
-                            shown_ptr(ptr)
-                        ),
-                        self.span,
-                    );
+                        format_args!("nested option `{ty}` is not permitted"),
+                    ));
                 }
                 match json {
                     JsonVal::Null => Ok(Value::Option(None)),
@@ -295,15 +277,10 @@ impl<'a> Validator<'a> {
             Ty::BoundedList(elem, max) => self.validate_list(json, elem, Some(*max), ptr),
             Ty::Record(shape_name) => self.validate_record(json, shape_name, ptr),
             Ty::TaggedEnum(enum_name) => self.validate_tagged_enum(json, enum_name, ptr),
-            Ty::Action(_) | Ty::Unknown => err(
+            Ty::Action(_) | Ty::Unknown => Err(at(self.display, ptr, self.span).error(
                 "data-unsupported-type",
-                format!(
-                    "`{}` at `{}`: type `{ty}` cannot be loaded from static data",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                self.span,
-            ),
+                format_args!("type `{ty}` cannot be loaded from static data"),
+            )),
         }
     }
 
@@ -319,16 +296,13 @@ impl<'a> Validator<'a> {
         };
         if let Some(limit) = max {
             if items.len() > limit as usize {
-                return err(
+                return Err(at(self.display, ptr, self.span).error(
                     "data-list-maximum",
-                    format!(
-                        "`{}` at `{}`: array has {} items, exceeding maximum `{limit}`",
-                        self.display,
-                        shown_ptr(ptr),
+                    format_args!(
+                        "array has {} items, exceeding maximum `{limit}`",
                         items.len()
                     ),
-                    self.span,
-                );
+                ));
             }
         }
         let mut out = Vec::with_capacity(items.len());
@@ -349,29 +323,19 @@ impl<'a> Validator<'a> {
             return self.mismatch(ptr, &format!("object (`shape {shape_name}`)"), json);
         };
         let Some(fields) = self.shapes.map.get(shape_name) else {
-            return err(
+            return Err(at(self.display, ptr, self.span).error(
                 "data-unsupported-type",
-                format!(
-                    "`{}` at `{}`: unknown shape `{shape_name}`",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                self.span,
-            );
+                format_args!("unknown shape `{shape_name}`"),
+            ));
         };
         let mut by_key: BTreeMap<&str, &JsonVal> = BTreeMap::new();
         for (k, v) in entries {
             if !fields.iter().any(|(fname, _)| fname == k) {
                 let child_ptr = append_ptr(ptr, k);
-                return err(
+                return Err(at(self.display, &child_ptr, self.span).error(
                     "data-unknown-field",
-                    format!(
-                        "`{}` at `{}`: unknown field `{k}` on `shape {shape_name}`",
-                        self.display,
-                        shown_ptr(&child_ptr)
-                    ),
-                    self.span,
-                );
+                    format_args!("unknown field `{k}` on `shape {shape_name}`"),
+                ));
             }
             by_key.insert(k.as_str(), v);
         }
@@ -383,15 +347,7 @@ impl<'a> Validator<'a> {
                 None => match fty {
                     Ty::Option(_) => Value::Option(None),
                     _ => {
-                        return err(
-                            "data-missing-field",
-                            format!(
-                                "`{}` at `{}`: missing required field `{fname}` (`{fty}`) on `shape {shape_name}`",
-                                self.display,
-                                shown_ptr(&child_ptr)
-                            ),
-                            self.span,
-                        );
+                        return Err(at(self.display, &child_ptr, self.span).error("data-missing-field", format_args!("missing required field `{fname}` (`{fty}`) on `shape {shape_name}`")));
                     }
                 },
             };
@@ -410,26 +366,16 @@ impl<'a> Validator<'a> {
         ptr: &str,
     ) -> Result<Value, TypeError> {
         let Some(variants) = self.shapes.tagged_enums.get(enum_name) else {
-            return err(
+            return Err(at(self.display, ptr, self.span).error(
                 "data-unsupported-type",
-                format!(
-                    "`{}` at `{}`: unknown enum `{enum_name}`",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                self.span,
-            );
+                format_args!("unknown enum `{enum_name}`"),
+            ));
         };
         let Some(flat_fields) = self.shapes.enum_record_fields(enum_name) else {
-            return err(
+            return Err(at(self.display, ptr, self.span).error(
                 "data-unsupported-type",
-                format!(
-                    "`{}` at `{}`: unknown enum `{enum_name}`",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                self.span,
-            );
+                format_args!("unknown enum `{enum_name}`"),
+            ));
         };
 
         let (variant_name, obj_entries): (&str, Option<&[(String, JsonVal)]>) = match json {
@@ -437,29 +383,18 @@ impl<'a> Validator<'a> {
             JsonVal::Obj(entries) => {
                 let tag = entries.iter().find(|(k, _)| k == "$").map(|(_, v)| v);
                 let Some(JsonVal::Str(vname)) = tag else {
-                    return err(
-                        "data-enum-variant",
-                        format!(
-                            "`{}` at `{}`: tagged enum `{enum_name}` object must contain string field `\"$\"` naming the variant",
-                            self.display,
-                            shown_ptr(ptr)
-                        ),
-                        self.span,
-                    );
+                    return Err(at(self.display, ptr, self.span).error("data-enum-variant", format_args!("tagged enum `{enum_name}` object must contain string field `\"$\"` naming the variant")));
                 };
                 (vname.as_str(), Some(entries.as_slice()))
             }
             _ => {
-                return err(
+                return Err(at(self.display, ptr, self.span).error(
                     "data-enum-variant",
-                    format!(
-                        "`{}` at `{}`: expected tagged enum `{enum_name}` object or unit variant string, got {}",
-                        self.display,
-                        shown_ptr(ptr),
+                    format_args!(
+                        "expected tagged enum `{enum_name}` object or unit variant string, got {}",
                         json_kind(json)
                     ),
-                    self.span,
-                );
+                ));
             }
         };
 
@@ -469,28 +404,16 @@ impl<'a> Validator<'a> {
                 .map(|(v, _)| format!("\"{v}\""))
                 .collect::<Vec<_>>()
                 .join(", ");
-            return err(
+            return Err(at(self.display, ptr, self.span).error(
                 "data-enum-variant",
-                format!(
-                    "`{}` at `{}`: `{enum_name}` has no variant `{variant_name}`; declared variants: {choices}",
-                    self.display,
-                    shown_ptr(ptr)
+                format_args!(
+                    "`{enum_name}` has no variant `{variant_name}`; declared variants: {choices}"
                 ),
-                self.span,
-            );
+            ));
         };
 
         if obj_entries.is_none() && !vfields.is_empty() {
-            return err(
-                "data-enum-variant",
-                format!(
-                    "`{}` at `{}`: variant `{enum_name}.{variant_name}` carries {} field(s) and must be a JSON object `{{ \"$\": \"{variant_name}\", ... }}`",
-                    self.display,
-                    shown_ptr(ptr),
-                    vfields.len()
-                ),
-                self.span,
-            );
+            return Err(at(self.display, ptr, self.span).error("data-enum-variant", format_args!("variant `{enum_name}.{variant_name}` carries {} field(s) and must be a JSON object `{{ \"$\": \"{variant_name}\", ... }}`", vfields.len())));
         }
 
         // Build flattened tagged record matching `contract_lower`'s representation:
@@ -510,15 +433,10 @@ impl<'a> Validator<'a> {
                 }
                 if !vfields.iter().any(|(fname, _)| fname == k) {
                     let child_ptr = append_ptr(ptr, k);
-                    return err(
+                    return Err(at(self.display, &child_ptr, self.span).error(
                         "data-unknown-field",
-                        format!(
-                            "`{}` at `{}`: unknown field `{k}` on `{enum_name}.{variant_name}`",
-                            self.display,
-                            shown_ptr(&child_ptr)
-                        ),
-                        self.span,
-                    );
+                        format_args!("unknown field `{k}` on `{enum_name}.{variant_name}`"),
+                    ));
                 }
                 by_key.insert(k.as_str(), v);
             }
@@ -533,15 +451,7 @@ impl<'a> Validator<'a> {
                     None => match fty {
                         Ty::Option(_) => Value::Option(None),
                         _ => {
-                            return err(
-                                "data-missing-field",
-                                format!(
-                                    "`{}` at `{}`: missing required field `{fname}` (`{fty}`) on `{enum_name}.{variant_name}`",
-                                    self.display,
-                                    shown_ptr(&child_ptr)
-                                ),
-                                self.span,
-                            );
+                            return Err(at(self.display, &child_ptr, self.span).error("data-missing-field", format_args!("missing required field `{fname}` (`{fty}`) on `{enum_name}.{variant_name}`")));
                         }
                     },
                 };
@@ -553,16 +463,10 @@ impl<'a> Validator<'a> {
     }
 
     fn mismatch(&self, ptr: &str, expected: &str, got: &JsonVal) -> Result<Value, TypeError> {
-        err(
+        Err(at(self.display, ptr, self.span).error(
             "data-type-mismatch",
-            format!(
-                "`{}` at `{}`: expected {expected}, got {}",
-                self.display,
-                shown_ptr(ptr),
-                json_kind(got)
-            ),
-            self.span,
-        )
+            format_args!("expected {expected}, got {}", json_kind(got)),
+        ))
     }
 }
 
@@ -606,37 +510,25 @@ fn check_refinement_value(
         RefinementKind::Range { min, max } => {
             if let Some(n) = val.as_number() {
                 if !n.is_finite() || n < *min || n > *max {
-                    return err(
+                    return Err(at(display, ptr, span).error(
                         "data-refinement-violated",
-                        format!(
-                            "`{display}` at `{}`: value {n} violates `where {min}..{max}`",
-                            shown_ptr(ptr)
-                        ),
-                        span,
-                    );
+                        format_args!("value {n} violates `where {min}..{max}`"),
+                    ));
                 }
             }
         }
         RefinementKind::NonEmpty => match val {
             v if v.as_str().is_some_and(str::is_empty) => {
-                return err(
+                return Err(at(display, ptr, span).error(
                     "data-refinement-violated",
-                    format!(
-                        "`{display}` at `{}`: empty string violates `where !isEmpty`",
-                        shown_ptr(ptr)
-                    ),
-                    span,
-                );
+                    "empty string violates `where !isEmpty`",
+                ));
             }
             Value::List(items) if items.is_empty() => {
-                return err(
+                return Err(at(display, ptr, span).error(
                     "data-refinement-violated",
-                    format!(
-                        "`{display}` at `{}`: empty list violates `where !isEmpty`",
-                        shown_ptr(ptr)
-                    ),
-                    span,
-                );
+                    "empty list violates `where !isEmpty`",
+                ));
             }
             _ => {}
         },
@@ -668,6 +560,27 @@ fn append_ptr(base: &str, segment: &str) -> String {
         }
     }
     out
+}
+
+struct DataSite<'a> {
+    display: &'a str,
+    ptr: &'a str,
+    span: Span,
+}
+
+fn at<'a>(display: &'a str, ptr: &'a str, span: Span) -> DataSite<'a> {
+    DataSite { display, ptr, span }
+}
+
+impl DataSite<'_> {
+    fn error(&self, id: &'static str, detail: impl std::fmt::Display) -> TypeError {
+        let path = shown_ptr(self.ptr);
+        TypeError::new(
+            id,
+            format!("`{}` at `{path}`: {detail}", self.display),
+            self.span,
+        )
+    }
 }
 
 fn shown_ptr(ptr: &str) -> &str {
@@ -791,15 +704,10 @@ impl<'a> JsonParser<'a> {
 
     fn parse_array(&mut self, depth: u32, ptr: &str) -> Result<JsonVal, TypeError> {
         if depth > MAX_TYPE_DEPTH {
-            return err(
+            return Err(at(self.display, ptr, self.span).error(
                 "data-too-deep",
-                format!(
-                    "`{}` at `{}`: JSON nesting exceeds maximum depth ({MAX_TYPE_DEPTH})",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                self.span,
-            );
+                format_args!("JSON nesting exceeds maximum depth ({MAX_TYPE_DEPTH})"),
+            ));
         }
         self.pos += 1; // '['
         self.skip_ws();
@@ -828,15 +736,10 @@ impl<'a> JsonParser<'a> {
 
     fn parse_object(&mut self, depth: u32, ptr: &str) -> Result<JsonVal, TypeError> {
         if depth > MAX_TYPE_DEPTH {
-            return err(
+            return Err(at(self.display, ptr, self.span).error(
                 "data-too-deep",
-                format!(
-                    "`{}` at `{}`: JSON nesting exceeds maximum depth ({MAX_TYPE_DEPTH})",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                self.span,
-            );
+                format_args!("JSON nesting exceeds maximum depth ({MAX_TYPE_DEPTH})"),
+            ));
         }
         self.pos += 1; // '{'
         self.skip_ws();
@@ -854,15 +757,10 @@ impl<'a> JsonParser<'a> {
             let key = self.parse_string()?;
             let child_ptr = append_ptr(ptr, &key);
             if !seen.insert(key.clone()) {
-                return err(
+                return Err(at(self.display, &child_ptr, self.span).error(
                     "data-duplicate-key",
-                    format!(
-                        "`{}` at `{}`: duplicate JSON object key `{key}`",
-                        self.display,
-                        shown_ptr(&child_ptr)
-                    ),
-                    self.span,
-                );
+                    format_args!("duplicate JSON object key `{key}`"),
+                ));
             }
             self.skip_ws();
             if self.peek() != Some(b':') {
@@ -1069,15 +967,10 @@ impl<'a> JsonParser<'a> {
             )
         })?;
         if !num.is_finite() {
-            return err(
+            return Err(at(self.display, ptr, self.span).error(
                 "data-type-mismatch",
-                format!(
-                    "`{}` at `{}`: number `{raw}` overflows IEEE-754 finite range",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                self.span,
-            );
+                format_args!("number `{raw}` overflows IEEE-754 finite range"),
+            ));
         }
         Ok(JsonVal::Num(num))
     }
@@ -1095,15 +988,10 @@ impl<'a> InlineEval<'a> {
     fn bump(&mut self, span: Span, ptr: &str) -> Result<(), TypeError> {
         self.nodes += 1;
         if self.nodes > MAX_VALUE_NODES {
-            return err(
+            return Err(at(self.display, ptr, span).error(
                 "data-too-large",
-                format!(
-                    "`{}` at `{}`: static data exceeds the maximum node count ({MAX_VALUE_NODES})",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                span,
-            );
+                format_args!("static data exceeds the maximum node count ({MAX_VALUE_NODES})"),
+            ));
         }
         Ok(())
     }
@@ -1120,15 +1008,10 @@ impl<'a> InlineEval<'a> {
         if let Expr::Ident(name, span) = expr {
             if let Some((other_ty, bytes)) = self.shapes.static_data.get(name) {
                 if !types_compatible(other_ty, ty) {
-                    return err(
+                    return Err(at(self.display, ptr, *span).error(
                         "data-type-mismatch",
-                        format!(
-                            "`{}` at `{}`: `data {name}` has type `{other_ty}`, expected `{ty}`",
-                            self.display,
-                            shown_ptr(ptr)
-                        ),
-                        *span,
-                    );
+                        format_args!("`data {name}` has type `{other_ty}`, expected `{ty}`"),
+                    ));
                 }
                 return Value::from_bytes(bytes).map_err(|e| {
                     TypeError::new(
@@ -1144,15 +1027,8 @@ impl<'a> InlineEval<'a> {
             Ty::Number => match expr {
                 Expr::Number(n, span) => {
                     if !n.is_finite() {
-                        return err(
-                            "data-type-mismatch",
-                            format!(
-                                "`{}` at `{}`: number must be finite",
-                                self.display,
-                                shown_ptr(ptr)
-                            ),
-                            *span,
-                        );
+                        return Err(at(self.display, ptr, *span)
+                            .error("data-type-mismatch", "number must be finite"));
                     }
                     Ok(Value::Number(*n))
                 }
@@ -1161,52 +1037,28 @@ impl<'a> InlineEval<'a> {
                         unreachable!()
                     };
                     if !(-n).is_finite() {
-                        return err(
-                            "data-type-mismatch",
-                            format!(
-                                "`{}` at `{}`: number must be finite",
-                                self.display,
-                                shown_ptr(ptr)
-                            ),
-                            *span,
-                        );
+                        return Err(at(self.display, ptr, *span)
+                            .error("data-type-mismatch", "number must be finite"));
                     }
                     Ok(Value::Number(-n))
                 }
-                _ => err(
-                    "data-const-expr",
-                    format!(
-                        "`{}` at `{}`: expected a constant `number` literal",
-                        self.display,
-                        shown_ptr(ptr)
-                    ),
-                    expr.span(),
-                ),
+                _ => Err(at(self.display, ptr, expr.span())
+                    .error("data-const-expr", "expected a constant `number` literal")),
             },
             Ty::String => match expr {
                 Expr::Str(s, span) => {
                     if s.len() > MAX_STRING_BYTES {
-                        return err(
+                        return Err(at(self.display, ptr, *span).error(
                             "data-too-large",
-                            format!(
-                                "`{}` at `{}`: string exceeds maximum length ({MAX_STRING_BYTES} bytes)",
-                                self.display,
-                                shown_ptr(ptr)
+                            format_args!(
+                                "string exceeds maximum length ({MAX_STRING_BYTES} bytes)"
                             ),
-                            *span,
-                        );
+                        ));
                     }
                     Ok(Value::str(s))
                 }
-                _ => err(
-                    "data-const-expr",
-                    format!(
-                        "`{}` at `{}`: expected a constant `string` literal",
-                        self.display,
-                        shown_ptr(ptr)
-                    ),
-                    expr.span(),
-                ),
+                _ => Err(at(self.display, ptr, expr.span())
+                    .error("data-const-expr", "expected a constant `string` literal")),
             },
             Ty::Bool => match expr {
                 Expr::Bool(b, _) => Ok(Value::Bool(*b)),
@@ -1216,15 +1068,8 @@ impl<'a> InlineEval<'a> {
                     };
                     Ok(Value::Bool(!b))
                 }
-                _ => err(
-                    "data-const-expr",
-                    format!(
-                        "`{}` at `{}`: expected a constant `bool` literal",
-                        self.display,
-                        shown_ptr(ptr)
-                    ),
-                    expr.span(),
-                ),
+                _ => Err(at(self.display, ptr, expr.span())
+                    .error("data-const-expr", "expected a constant `bool` literal")),
             },
             Ty::Enum(allowed) => match expr {
                 Expr::Str(s, span) => {
@@ -1236,65 +1081,38 @@ impl<'a> InlineEval<'a> {
                             .map(|a| format!("\"{a}\""))
                             .collect::<Vec<_>>()
                             .join(", ");
-                        err(
+                        Err(at(self.display, ptr, *span).error(
                             "data-enum-value",
-                            format!(
-                                "`{}` at `{}`: invalid enum value \"{s}\"; expected one of {choices}",
-                                self.display,
-                                shown_ptr(ptr)
-                            ),
-                            *span,
-                        )
+                            format_args!("invalid enum value \"{s}\"; expected one of {choices}"),
+                        ))
                     }
                 }
-                _ => err(
-                    "data-const-expr",
-                    format!(
-                        "`{}` at `{}`: expected a constant enum string literal",
-                        self.display,
-                        shown_ptr(ptr)
-                    ),
-                    expr.span(),
-                ),
+                _ => Err(at(self.display, ptr, expr.span())
+                    .error("data-const-expr", "expected a constant enum string literal")),
             },
             Ty::Id(_, carrier) => match (carrier, expr) {
                 (IdCarrier::String, Expr::Str(s, _)) => Ok(Value::str(s)),
                 (IdCarrier::Number, Expr::Number(n, _)) if n.is_finite() => Ok(Value::Number(*n)),
-                _ => err(
+                _ => Err(at(self.display, ptr, expr.span()).error(
                     "data-const-expr",
-                    format!(
-                        "`{}` at `{}`: expected a constant `{ty}` literal",
-                        self.display,
-                        shown_ptr(ptr)
-                    ),
-                    expr.span(),
-                ),
+                    format_args!("expected a constant `{ty}` literal"),
+                )),
             },
             Ty::Option(inner) => match expr {
                 Expr::None(_) => Ok(Value::Option(None)),
                 Expr::Some(arg, _) => Ok(Value::some(self.eval(arg, inner, ptr)?)),
-                _ => err(
+                _ => Err(at(self.display, ptr, expr.span()).error(
                     "data-const-expr",
-                    format!(
-                        "`{}` at `{}`: expected `none` or `some(...)` for `{ty}`",
-                        self.display,
-                        shown_ptr(ptr)
-                    ),
-                    expr.span(),
-                ),
+                    format_args!("expected `none` or `some(...)` for `{ty}`"),
+                )),
             },
             Ty::List(elem) => self.eval_list(expr, elem, None, ptr),
             Ty::BoundedList(elem, max) => self.eval_list(expr, elem, Some(*max), ptr),
             Ty::Record(shape_name) => self.eval_record(expr, shape_name, ptr),
-            _ => err(
+            _ => Err(at(self.display, ptr, expr.span()).error(
                 "data-unsupported-type",
-                format!(
-                    "`{}` at `{}`: type `{ty}` is not supported in inline `data` constants",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                expr.span(),
-            ),
+                format_args!("type `{ty}` is not supported in inline `data` constants"),
+            )),
         }
     }
 
@@ -1306,28 +1124,20 @@ impl<'a> InlineEval<'a> {
         ptr: &str,
     ) -> Result<Value, TypeError> {
         let contract_syntax::Expr::List(items, span) = expr else {
-            return err(
+            return Err(at(self.display, ptr, expr.span()).error(
                 "data-const-expr",
-                format!(
-                    "`{}` at `{}`: expected a constant list literal `[...]`",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                expr.span(),
-            );
+                "expected a constant list literal `[...]`",
+            ));
         };
         if let Some(limit) = max {
             if items.len() > limit as usize {
-                return err(
+                return Err(at(self.display, ptr, *span).error(
                     "data-list-maximum",
-                    format!(
-                        "`{}` at `{}`: list has {} items, exceeding maximum `{limit}`",
-                        self.display,
-                        shown_ptr(ptr),
+                    format_args!(
+                        "list has {} items, exceeding maximum `{limit}`",
                         items.len()
                     ),
-                    *span,
-                );
+                ));
             }
         }
         let mut out = Vec::with_capacity(items.len());
@@ -1345,74 +1155,41 @@ impl<'a> InlineEval<'a> {
         ptr: &str,
     ) -> Result<Value, TypeError> {
         let contract_syntax::Expr::Call(shape, args, span) = expr else {
-            return err(
+            return Err(at(self.display, ptr, expr.span()).error(
                 "data-const-expr",
-                format!(
-                    "`{}` at `{}`: expected a constant `{shape_name}(...)` record literal",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                expr.span(),
-            );
+                format_args!("expected a constant `{shape_name}(...)` record literal"),
+            ));
         };
         if shape != shape_name {
-            return err(
+            return Err(at(self.display, ptr, *span).error(
                 "data-type-mismatch",
-                format!(
-                    "`{}` at `{}`: expected `{shape_name}`, found `{shape}`",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                *span,
-            );
+                format_args!("expected `{shape_name}`, found `{shape}`"),
+            ));
         }
         let Some(fields) = self.shapes.map.get(shape_name) else {
-            return err(
+            return Err(at(self.display, ptr, *span).error(
                 "data-unsupported-type",
-                format!(
-                    "`{}` at `{}`: unknown shape `{shape_name}`",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                *span,
-            );
+                format_args!("unknown shape `{shape_name}`"),
+            ));
         };
         let mut by_key: BTreeMap<&str, &contract_syntax::Expr> = BTreeMap::new();
         for arg in args {
             let contract_syntax::Expr::NamedArg(k, v, arg_span) = arg else {
-                return err(
-                    "data-const-expr",
-                    format!(
-                        "`{}` at `{}`: record literal `{shape_name}(...)` in `data` requires named field arguments",
-                        self.display,
-                        shown_ptr(ptr)
-                    ),
-                    arg.span(),
-                );
+                return Err(at(self.display, ptr, arg.span()).error("data-const-expr", format_args!("record literal `{shape_name}(...)` in `data` requires named field arguments")));
             };
             if !fields.iter().any(|(fname, _)| fname == k) {
                 let child_ptr = append_ptr(ptr, k);
-                return err(
+                return Err(at(self.display, &child_ptr, *arg_span).error(
                     "data-unknown-field",
-                    format!(
-                        "`{}` at `{}`: unknown field `{k}` on `shape {shape_name}`",
-                        self.display,
-                        shown_ptr(&child_ptr)
-                    ),
-                    *arg_span,
-                );
+                    format_args!("unknown field `{k}` on `shape {shape_name}`"),
+                ));
             }
             if by_key.insert(k.as_str(), v.as_ref()).is_some() {
                 let child_ptr = append_ptr(ptr, k);
-                return err(
+                return Err(at(self.display, &child_ptr, *arg_span).error(
                     "data-duplicate-key",
-                    format!(
-                        "`{}` at `{}`: duplicate field `{k}` on `shape {shape_name}`",
-                        self.display,
-                        shown_ptr(&child_ptr)
-                    ),
-                    *arg_span,
-                );
+                    format_args!("duplicate field `{k}` on `shape {shape_name}`"),
+                ));
             }
         }
         let mut out = Vec::with_capacity(fields.len());
@@ -1423,15 +1200,7 @@ impl<'a> InlineEval<'a> {
                 None => match fty {
                     Ty::Option(_) => Value::Option(None),
                     _ => {
-                        return err(
-                            "data-missing-field",
-                            format!(
-                                "`{}` at `{}`: missing required field `{fname}` (`{fty}`) on `shape {shape_name}`",
-                                self.display,
-                                shown_ptr(&child_ptr)
-                            ),
-                            *span,
-                        );
+                        return Err(at(self.display, &child_ptr, *span).error("data-missing-field", format_args!("missing required field `{fname}` (`{fty}`) on `shape {shape_name}`")));
                     }
                 },
             };
