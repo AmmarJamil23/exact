@@ -122,7 +122,16 @@ const recovery = {
     assert.equal(await canceled(p,'ArrowRight','save'),false);
     assert.equal(await p.evaluate('!!self.saved'),false);
     await key(p,'ArrowDown','open');
+    const tools = `<fieldset disabled>
+      <legend><button data-testid="edit">Edit</button></legend>
+      <button>Cut</button><a href="#help" data-testid="help">Help</a>
+    </fieldset>`;
+    await p.evaluate(`${node('open')}.insertAdjacentHTML('afterend',${JSON.stringify(tools)})`);
     await p.evaluate(`${node('open')}.disabled=true`);
+    assert.equal(await active(p),'edit');
+    await p.evaluate(`${node('edit')}.remove()`);
+    assert.equal(await active(p),'help');
+    await p.evaluate(`${node('help')}.inert=true`);
     assert.equal(await active(p),'save');
     assert.equal(await p.evaluate('!!self.saved'),false);
   }
