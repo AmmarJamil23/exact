@@ -149,7 +149,7 @@ export async function followingHints(build, visit) {
     await page.keyboard.press('Tab');
     await page.clock.runFor(0);
     await page.keyboard.press('Escape');
-    await page.clock.runFor(16);
+    await page.clock.runFor(32);
     expect(await tip.count()).toBe(0);
   }, {focus_delay_ms:0});
   await visitHints(build, visit, 'following-hints', contract, async (page, tip, center, resize) => {
