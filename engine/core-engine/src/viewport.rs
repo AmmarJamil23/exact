@@ -53,12 +53,7 @@ fn to_core_fold(f: exact_engine_api::ViewportFold) -> exact_core::layout_seam::V
         hinge_y: f.hinge_y,
         hinge_h: f.hinge_h,
         segment_count: f.segment_count,
-        segments: [
-            to_core_segment(f.segments[0]),
-            to_core_segment(f.segments[1]),
-            to_core_segment(f.segments[2]),
-            to_core_segment(f.segments[3]),
-        ],
+        segments: f.segments.map(to_core_segment),
     }
 }
 
@@ -102,12 +97,7 @@ pub(super) fn from_core_fold(
         hinge_y: f.hinge_y,
         hinge_h: f.hinge_h,
         segment_count: f.segment_count,
-        segments: [
-            seg(f.segments[0]),
-            seg(f.segments[1]),
-            seg(f.segments[2]),
-            seg(f.segments[3]),
-        ],
+        segments: f.segments.map(seg),
     }
 }
 
