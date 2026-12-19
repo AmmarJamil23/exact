@@ -21,7 +21,8 @@ component Routes:
   derive screen = entry.name
   derive query = searchParam(entry, "q")
   derive order = searchParam(entry, "sort")
-  derive identity = entry.name == "item" ? entry.params.id : ""
+  derive isItem = entry.name == "item"
+  derive identity = isItem ? entry.params.id : ""
   resource item = read(identity) when identity != "" as shape Item else empty()
   state count = 0
   state destination = ""
@@ -76,7 +77,7 @@ component Routes:
         text "About" testId="heading"
       if entry.name == "person":
         text entry.params.person testId="heading"
-      if entry.name == "item":
+      if isItem:
         text item.title testId="heading"
         text `${pending(item)}` testId="pending"
         text `${failed(item)}` testId="failed"

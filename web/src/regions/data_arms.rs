@@ -42,15 +42,19 @@ const NAMES: [&str; 9] = [
     "regionModule",
 ];
 
-/// The route a `when` region's test selects by name: it compares a route entry's name with a
-/// route's, `entry.name == "note"`, where the entry is the router's top or the item of the
-/// enclosing `each` over its stack. A root derive can name the top entry or its name.
-/// A comparison of any other value, a query among them, selects nothing.
+/// A root derive can hold the test, the entry or its name. Only the router's top
+/// or a stack item at its lexical depth can identify a route.
 pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     let router = u64::from(plan.router?.0);
-    let row = &plan.regions[region];
-    let test = super::ops(plan, row.subject);
-    let (entry, name) = super::name_comparison(&test)?;
+    let derive = |id: u64| {
+        let d = &plan.derives[id as usize];
+        d.owner.is_none().then(|| super::ops(plan, d.body))
+    };
+    let mut test = super::ops(plan, plan.regions[region].subject);
+    if let [(O::LoadDerive, id), (O::Return, _)] = test[..] {
+        test = derive(id)?;
+    }
+    let (mut entry, name) = super::name_comparison(&test)?;
     let name = plan.strings.get(name)?;
     if !plan.routes.iter().any(|route| plan.str(route.name) == name) {
         return None;
@@ -59,17 +63,11 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     if plan.facts.publication_work.any_route_test {
         return Some(name);
     }
-    let derive = |id: u64| {
-        let d = &plan.derives[id as usize];
-        d.owner.is_none().then(|| super::ops(plan, d.body))
-    };
     let projected;
-    let entry = if let [(O::LoadDerive, d)] = entry {
+    if let [(O::LoadDerive, d)] = entry {
         projected = derive(*d)?;
-        projected.strip_suffix(&[(O::Return, 0)])?
-    } else {
-        entry
-    };
+        entry = projected.strip_suffix(&[(O::Return, 0)])?;
+    }
     let read = |f: Stdlib| [(O::LoadSlot, router), (O::Call, f as u64), (O::Return, 0)];
     let selects = match entry {
         [(O::LoadSlot, slot), (O::Call, f), (O::Field, 1)] => {
