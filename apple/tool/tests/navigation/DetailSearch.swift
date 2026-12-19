@@ -274,6 +274,7 @@ private final class EdgeChange {
 @MainActor func arrangedParent(_ host: SessionView, _ node: UInt32) -> UIView? { host.views[node] }
 
 @MainActor private func checkPaneEdges(_ host: SessionView, _ results: UIView) {
+  let detailFrame = host.frame
   let window = UIWindow(frame: host.bounds)
   host.owner.view = host
   let tabs = UITabBarController()
@@ -297,6 +298,7 @@ private final class EdgeChange {
     window.rootViewController = nil
     host.removeFromSuperview()
     host.owner.view = nil
+    host.frame = detailFrame
   }
   func drain() {
     var finished = false

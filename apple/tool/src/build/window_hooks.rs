@@ -719,7 +719,11 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str("@inline(__always) func bindSpringLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
     }
     let arranged = hooks.owner.arrangement && hooks.window_host && hooks.scroll;
+    let search_detail = hooks.header_search && hooks.owner.search_detail;
     let route_bar = hooks.owner.route_bar && hooks.window_host;
+    if arranged || search_detail {
+        out.push_str(include_str!("../../../swift/MeasuredPane.swift"));
+    }
     if arranged || route_bar {
         out.push_str(include_str!("../../../swift/ArrangementBar.swift"));
     }
@@ -730,7 +734,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str(include_str!("../../../swift/ArrangementHost.swift"));
     }
     let owner = hooks.owner.enabled;
-    if !(hooks.header_search && hooks.owner.search_detail) {
+    if !search_detail {
         out.push_str(r#"@MainActor @inline(__always) func bindSearchPanes(_ host: SessionView, _ scene: Snapshot, _ geometry: inout [UInt32]) {}
 @MainActor @inline(__always) func resultParent(_ host: SessionView, _ id: UInt32) -> UIView? { nil }
 @MainActor @inline(__always) func replacedSearchRoot(_ host: SessionView, _ scene: Snapshot) -> Bool { false }
