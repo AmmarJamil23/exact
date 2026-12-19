@@ -670,7 +670,7 @@ test('a deploy omits each Cargo crate target and still refuses dirty source', ()
     write(repo, `${crate}/src/main.rs`, 'fn main() {}\n');
   }
   git(exact, 'add', '--force', `${crate}/target/debug/incremental/output.o`);
-  expect(() => snapshotOf(app, { compiler, dirty: true }, exact)).toThrow(/tracked source .*target.*inferred output root/);
+  expect(() => snapshotOf(app, { compiler, dirty: true }, exact)).toThrow(`tracked source ${crate}/target/debug/incremental/output.o conflicts with output root ${crate}/target.`);
 }, 30_000);
 
 test('Android build products leave Git and deploy clean while host source edits refuse', () => {
@@ -789,7 +789,7 @@ test('a deploy snapshot omits the app\'s generated workspace and Exact\'s run re
     ...inputs.map(path => `app A  ${path}\n`), 'exact2 A  apps/other/.exact/shells/Cargo.toml\n']
     .map(text => text.replace(/[.\\/]/g, '\\$&')).join('[\\s\\S]*')));
   // A file under an output root is refused while the index tracks it, and while only HEAD does.
-  const tracked = /tracked source \.exact\/shells\/Cargo\.toml lies beneath an inferred output root/;
+  const tracked = 'tracked source .exact/shells/Cargo.toml conflicts with output root .exact/shells.';
   git(dir, 'add', '--force', '.exact/shells/Cargo.toml');
   expect(() => snapshotOf(app, { compiler, dirty: true }, exact)).toThrow(tracked);
   git(dir, '-c', 'user.name=Exact Test', '-c', 'user.email=exact@example.invalid', 'commit', '-qm', 'a tracked output');

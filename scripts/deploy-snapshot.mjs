@@ -284,11 +284,11 @@ export function assertCapturedContractSources(graph, sourceRoot) {
   }
 }
 
-function hasPathAncestor(roots, path) {
+function matchingRoot(roots, path) {
   for (let at = path; ; ) {
-    if (roots.has(at)) return true;
+    if (roots.has(at)) return at;
     const slash = at.lastIndexOf('/');
-    if (slash === -1) return false;
+    if (slash === -1) return;
     at = at.slice(0, slash);
   }
 }
@@ -297,7 +297,7 @@ function makeExcludedPredicate(repo, { excluded, agentState, tracked, head }) {
   const agentRoots = new Set(agentState);
   const keptAgentPaths = new Set();
   for (const path of [...tracked, ...head]) {
-    if (!hasPathAncestor(agentRoots, path)) continue;
+    if (!matchingRoot(agentRoots, path)) continue;
     for (let at = path; !keptAgentPaths.has(at); at = unixPath(dirname(at))) {
       keptAgentPaths.add(at);
       if (agentRoots.has(at)) break;
@@ -306,7 +306,7 @@ function makeExcludedPredicate(repo, { excluded, agentState, tracked, head }) {
   const isExcluded = (path) => {
     if (!inside(repo, path) || path === repo) return false;
     const rel = unixPath(relative(repo, path));
-    return hasPathAncestor(excluded, rel) || (!keptAgentPaths.has(rel) && hasPathAncestor(agentRoots, rel));
+    return !!matchingRoot(excluded, rel) || (!keptAgentPaths.has(rel) && !!matchingRoot(agentRoots, rel));
   };
   return (absPath) => isExcluded(resolve(absPath)) || isExcluded(canonicalPath(absPath));
 }
@@ -638,13 +638,12 @@ function captureRepository(source, sources, captureRoot, stagedRoot, common, pat
   env.GIT_ALTERNATE_OBJECT_DIRECTORIES = [originalObjects, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(delimiter);
   try {
     const { pathspec, excluded, untrackedPathspec, tracked, head } = paths;
-    const isOutput = (path) => hasPathAncestor(excluded, path);
+    const outputRoot = (path) => matchingRoot(excluded, path);
     // A file under an output root is refused whether the index or HEAD tracks it: the capture would drop it unseen.
-    const hidden = [...tracked, ...head].find(isOutput);
-    if (hidden) refuse(`${source.repo}: tracked source ${hidden} lies beneath an inferred output root; move the source or declare a different output root`);
+    const hidden = tracked.find(outputRoot) ?? head.find(outputRoot);
+    if (hidden) refuse(`${source.repo}: tracked source ${hidden} conflicts with output root ${outputRoot(hidden)}. Move the source or stop tracking generated output, then commit the change.`);
     gitResult(source.repo, ['read-tree', source.commit], 'could not start the captured Git tree', { env });
-    const allowed = (path) => path !== '' && !isOutput(path);
-    const committed = head.filter(allowed);
+    const allowed = (path) => path !== '' && !outputRoot(path);
     const ordinary = gitText(source.repo, ['ls-files', '-z', '--others', '--exclude-standard', '--', ...untrackedPathspec],
       'could not inventory untracked source').split('\0');
     // Keep committed deletions so git add removes them from the private index.
@@ -652,7 +651,7 @@ function captureRepository(source, sources, captureRoot, stagedRoot, common, pat
     // lstat preserves dangling symlinks; other filesystem errors still fail.
     const present = [...tracked, ...ordinary].filter(path => allowed(path) && lstatOrNull(resolve(source.repo, path)) !== null);
     // Force inventoried paths beneath newly ignored parents.
-    addCapturedPaths(source.repo, env, [...committed, ...present], true, 'could not capture tracked and untracked source');
+    addCapturedPaths(source.repo, env, [...head, ...present], true, 'could not capture tracked and untracked source');
     // Gitignore is not a source/output declaration: build.rs or another
     // committed tool can read beneath an ignored directory. Capture every
     // ignored file except the precise roots in sourcePaths.
