@@ -118,8 +118,10 @@ internal class ExactFieldHost(
             return next
         }
 
-        private fun changed(source: FieldConnection? = connection) {
-            if (source === connection && !inImeBatchEdit) onCompositionChanged?.invoke()
+        // Connections share the editable. Even a replaced connection can finish its
+        // composing span, but only the current connection controls the batch.
+        private fun changed() {
+            if (!inImeBatchEdit) onCompositionChanged?.invoke()
         }
 
         private inner class FieldConnection(base: InputConnection) : InputConnectionWrapper(base, true) {
@@ -129,25 +131,24 @@ internal class ExactFieldHost(
 
             override fun endBatchEdit() = super.endBatchEdit().also {
                 if (depth > 0) depth--
-                changed(this)
+                if (connection === this) changed()
             }
 
             override fun closeConnection() {
                 super.closeConnection()
-                if (connection === this) {
-                    connection = null
-                    onCompositionChanged?.invoke()
-                }
+                if (connection === this) connection = null
+                changed()
             }
 
-            override fun finishComposingText() = super.finishComposingText().also { changed(this) }
+            override fun finishComposingText() = super.finishComposingText().also { changed() }
             override fun commitText(text: CharSequence?, newCursorPosition: Int) =
-                super.commitText(text, newCursorPosition).also { changed(this) }
+                super.commitText(text, newCursorPosition).also { changed() }
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int) =
-                super.setComposingText(text, newCursorPosition).also { changed(this) }
-            override fun setComposingRegion(start: Int, end: Int) = super.setComposingRegion(start, end).also { changed(this) }
+                super.setComposingText(text, newCursorPosition).also { changed() }
+            override fun setComposingRegion(start: Int, end: Int) =
+                super.setComposingRegion(start, end).also { changed() }
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) =
-                super.deleteSurroundingText(beforeLength, afterLength).also { changed(this) }
+                super.deleteSurroundingText(beforeLength, afterLength).also { changed() }
         }
 
         override fun onSelectionChanged(selStart: Int, selEnd: Int) {

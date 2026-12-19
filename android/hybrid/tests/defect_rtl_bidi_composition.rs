@@ -48,6 +48,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.widget.EditText
 
 class BidiProbeInstrumentation : Instrumentation() {
@@ -99,13 +100,10 @@ class BidiProbeInstrumentation : Instrumentation() {
                 conn.setComposingText(" Exact", 1)
                 conn.endBatchEdit()
             }
-            Thread.sleep(250L)
-            var live = ""
             fun expectComposition(value: String, caret: Int, composing: Boolean, reason: String) = runOnMainSync {
                 val text = checkNotNull(edit.text)
                 val start = BaseInputConnection.getComposingSpanStart(text)
-                live = text.toString()
-                if (live != value || edit.selectionStart != caret ||
+                if (text.toString() != value || edit.selectionStart != caret ||
                     edit.selectionEnd != caret || (start >= 0) != composing
                 ) {
                     errors.add("$reason: live=$text sel=(${edit.selectionStart},${edit.selectionEnd}) comp=$start")
@@ -130,46 +128,41 @@ class BidiProbeInstrumentation : Instrumentation() {
                 conn.commitText("\u05e9\u05dc\u05d5\u05dd", 1)
                 conn.endBatchEdit()
             }
-            val stateAfterCommit = waitForStateText(canvas, 5_000L) {
-                it.startsWith("State | v=$expectedMixed | n=")
+            fun expectEdit(value: String, count: Int, reason: String): String {
+                val prefix = "State | v=$value | n="
+                val state = waitForStateText(canvas, 5_000L) { it.startsWith(prefix) }
+                if (state != "$prefix$count") errors.add("$reason: expected $prefix$count, got $state")
+                return state
+            }
+            // The count after the commit includes any earlier edit that escaped the batch.
+            val committed = expectEdit(expectedMixed, 1, "mixed-direction delivery mismatch")
+            if ((committed.substringAfterLast(" | n=").toIntOrNull() ?: 0) > 1) {
+                errors.add("mid-batch commit leaked before the mixed-direction edit: $committed")
             }
             expectComposition(expectedMixed, expectedMixed.length, false, "mixed-direction commit wrong")
-            if (stateAfterCommit != "State | v=$expectedMixed | n=1") {
-                errors.add("mixed-direction delivery mismatch: $stateAfterCommit")
-            }
 
             // Journey 3: Mid-string selection across RTL/LTR boundary stays preserved across
             // authoritative engine update (draft = "مرحبا Exact 99 שלום").
             val expectedUpdated = "\u0645\u0631\u062d\u0628\u0627 Exact 99 \u05e9\u05dc\u05d5\u05dd"
+            fun expectSelection(reason: String) = runOnMainSync {
+                if (edit.selectionStart != 6 || edit.selectionEnd != 11) {
+                    errors.add("$reason: expected (6,11) got (${edit.selectionStart},${edit.selectionEnd})")
+                }
+            }
             runOnMainSync {
                 keyboard().setSelection(6, 11)
             }
-            var preSelS = -1
-            var preSelE = -1
-            runOnMainSync {
-                preSelS = edit.selectionStart
-                preSelE = edit.selectionEnd
-            }
-            if (preSelS != 6 || preSelE != 11) {
-                errors.add("pre-update BiDi selection failed: ($preSelS,$preSelE)")
-            }
+            expectSelection("pre-update BiDi selection failed")
             val clicked = clickVirtualButton(canvas, "${targetContext.packageName}:id/btn-update")
             if (!clicked) {
                 errors.add("failed to click btn-update via CanvasAccessibility")
             }
             val updatedLive = waitForEditTextValue(edit, 5_000L, expectedUpdated)
-            var postSelS = -1
-            var postSelE = -1
-            runOnMainSync {
-                postSelS = edit.selectionStart
-                postSelE = edit.selectionEnd
-            }
             if (updatedLive != expectedUpdated) {
                 errors.add("authoritative BiDi update did not sync to EditText: $updatedLive")
             }
-            if (postSelS != 6 || postSelE != 11) {
-                errors.add("authoritative BiDi update clobbered mid-string selection: expected (6,11) got ($postSelS,$postSelE)")
-            }
+            expectSelection("authoritative BiDi update clobbered mid-string selection")
+            check(errors.isEmpty()) { errors.joinToString(" ; ") }
 
             // Journey 4: Replace mid-string selection via composing span + finishComposingText.
             val expectedReplaced = "\u0645\u0631\u062d\u0628\u0627 App 99 \u05e9\u05dc\u05d5\u05dd"
@@ -178,15 +171,8 @@ class BidiProbeInstrumentation : Instrumentation() {
                 conn.setComposingText("App", 1)
                 conn.finishComposingText()
             }
-            val stateAfterReplace = waitForStateText(canvas, 5_000L) {
-                it.startsWith("State | v=$expectedReplaced | n=")
-            }
+            expectEdit(expectedReplaced, 2, "mid-string BiDi replacement delivery wrong")
             expectComposition(expectedReplaced, 9, false, "mid-string BiDi replacement wrong")
-            if (stateAfterReplace != "State | v=$expectedReplaced | n=2") {
-                errors.add("mid-string BiDi replacement delivery wrong: $stateAfterReplace")
-            }
-
-            results.putString("final_live", live)
 
             // A closed connection may never balance its nested batch.
             runOnMainSync {
@@ -197,32 +183,56 @@ class BidiProbeInstrumentation : Instrumentation() {
                 first.closeConnection()
                 check(!edit.inImeBatchEdit)
             }
-            val closed = "State | v=$expectedReplaced! | n=3"
-            if (waitForStateText(canvas, 5_000L) { it == closed } != closed) errors.add("lost edit on close")
+            expectEdit("$expectedReplaced!", 3, "lost edit on close")
 
-            // A late end belongs to the previous connection.
+            // Replacement alone releases committed text before the old connection closes.
+            lateinit var old: InputConnection
             runOnMainSync {
-                val old = keyboard()
+                old = keyboard()
                 check(old.beginBatchEdit())
-                val next = keyboard()
+                check(old.commitText("?", 1))
+                keyboard()
                 check(!edit.inImeBatchEdit)
+            }
+            expectEdit("$expectedReplaced!?", 4, "lost edit on replacement")
+
+            // Neither a late end nor a late close can release the new batch.
+            runOnMainSync {
+                val next = keyboard()
                 check(next.beginBatchEdit())
                 old.endBatchEdit()
                 check(edit.inImeBatchEdit)
-                check(next.commitText("?", 1))
+                check(next.commitText(" ", 1))
+                old.closeConnection()
+                check(edit.inImeBatchEdit)
+                check(next.commitText("日", 1))
                 next.endBatchEdit()
-                next.closeConnection()
             }
-            val afterSwap = "State | v=$expectedReplaced!? | n=4"
-            if (waitForStateText(canvas, 5_000L) { it == afterSwap } != afterSwap) errors.add("lost edit on swap")
-            results.putString("final_state", stateAfterReplace)
-            if (errors.isEmpty()) {
-                results.putString("status", "ok")
-                finish(Activity.RESULT_OK, results)
-            } else {
-                results.putString("error", errors.joinToString(" ; "))
-                finish(Activity.RESULT_CANCELED, results)
+            val afterSwap = "$expectedReplaced!? 日"
+            expectEdit(afterSwap, 5, "lost edit on swap")
+
+            // Android can create the replacement before the old connection clears the span.
+            fun composeAcrossSwap(text: String, end: (InputConnection) -> Unit) = runOnMainSync {
+                val composing = keyboard()
+                check(composing.beginBatchEdit())
+                check(composing.setComposingText(text, 1))
+                keyboard()
+                check(BaseInputConnection.getComposingSpanStart(checkNotNull(edit.text)) >= 0)
+                end(composing)
             }
+            composeAcrossSwap("本") { it.closeConnection() }
+            expectEdit("${afterSwap}本", 6, "lost composition on late close")
+            composeAcrossSwap("語") {
+                it.finishComposingText()
+                it.endBatchEdit()
+            }
+            val finalText = "${afterSwap}本語"
+            val finalState = expectEdit(finalText, 7, "lost composition on late finish")
+            expectComposition(finalText, finalText.length, false, "wrong final text or selection")
+            check(errors.isEmpty()) { errors.joinToString(" ; ") }
+            results.putString("final_state", finalState)
+            results.putString("status", "ok")
+            finish(Activity.RESULT_OK, results)
         } catch (t: Throwable) {
             results.putString("error", "${t.javaClass.simpleName}: ${t.message}")
             finish(Activity.RESULT_CANCELED, results)
@@ -943,7 +953,7 @@ fn android_rtl_bidi_composition_and_selection_witnesses() {
         code, -1,
         "unseeded RTL/BiDi instrumentation failed (code={code}):\n{output}"
     );
-    let expected_final = "State | v=\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} App 99 \u{05e9}\u{05dc}\u{05d5}\u{05dd} | n=2";
+    let expected_final = "State | v=مرحبا App 99 שלום!? 日本語 | n=7";
     assert!(
         output.contains(expected_final),
         "unseeded instrumentation output missing final BiDi state {expected_final:?}:\n{output}"
@@ -960,7 +970,7 @@ fn android_rtl_bidi_composition_and_selection_witnesses() {
         "seeded",
         Some(&|src: &str| {
             let a = "if (edit is ExactEditText && edit.inImeBatchEdit) return true";
-            let b = "if (source === connection && !inImeBatchEdit) onCompositionChanged?.invoke()";
+            let b = "if (!inImeBatchEdit) onCompositionChanged?.invoke()";
             let c = "edit.inImeBatchEdit || (s != null";
             let d = "edit.setSelection(selection.first, selection.second)";
             assert!(src.contains(a), "anchor a missing");
