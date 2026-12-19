@@ -260,3 +260,109 @@ fn bound_rem_box_styles_update_with_root_font_command_and_match_open_parser() {
         [points(12.0); 2]
     );
 }
+
+#[test]
+fn conditional_height_checks_defaults_at_mount_and_open_writes_at_commit() {
+    let plan = |initial: &str, next: &str| {
+        compile(&format!(
+            r#"component App:
+  state height = "{initial}" persist
+  state tall = true
+  action change:
+    height = "{next}"
+  view:
+    column:
+      if true:
+        text "First" line-height=(tall ? height : "24px")
+"#
+        ))
+    };
+    let missing = exact_core_link::admit(&plan("1.5", "20px"))
+        .unwrap()
+        .missing;
+    assert!(
+        missing.contains_key("regions.style-binding.computed"),
+        "{missing:?}"
+    );
+    let plan = plan("20px", "1.5");
+    let mut session = exact_core_link::boot(
+        &plan,
+        1,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
+    let error = session.action(ActionsId(0), &[]).unwrap_err();
+    assert!(format!("{error:?}").contains("MalformedStyle"), "{error:?}");
+    assert_eq!(
+        session.slot(SlotsId(0)).and_then(Value::as_str),
+        Some("20px")
+    );
+}
+
+fn open_heights(p: &Plan) -> Vec<Value> {
+    let binding = p
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::LineHeight as u16
+        })
+        .unwrap();
+    let (values, closed) = exact_core_plan::LineHeights::known(p, &binding);
+    assert!(!closed);
+    values
+}
+
+#[test]
+fn height_templates_map_a_fixed_suffix_without_crossing_two_choices() {
+    let choices = |expr: &str| {
+        let p = compile(&format!(
+            r#"fn named(s: string) -> string = `${{s}}.md`
+component App:
+  state a = true
+  state b = false
+  view:
+    text "Line" line-height={expr}
+"#
+        ));
+        open_heights(&p)
+    };
+    let values = choices(r#"named(a ? "space" : "radius")"#);
+    assert!(values.contains(&Value::str("space.md")));
+    assert!(values.contains(&Value::str("radius.md")));
+    assert!(choices(r#"((a ? "space." : "radius.") + (b ? "md" : "sm"))"#).is_empty());
+}
+
+#[test]
+fn shared_height_choices_do_not_multiply_paths() {
+    use std::fmt::Write;
+    let chain = |steps: usize, offset: usize| {
+        let mut source = String::from(
+            r#"component App:
+  state height = "26px" persist
+  state tall = false
+  action change:
+    let h0 = "space.sm"
+    let h1 = "space.md"
+"#,
+        );
+        for i in 2..=steps {
+            writeln!(source, "    let h{i} = tall ? h{} : h{}", i - 1, i - offset).unwrap();
+        }
+        writeln!(
+            source,
+            "    height = h{steps}\n  view:\n    text \"A\" line-height=height"
+        )
+        .unwrap();
+        open_heights(&compile(&source))
+    };
+    // The same result survives hundreds of aliases without copying either arm.
+    assert_eq!(chain(400, 1), [Value::str("26px"), Value::str("space.md")]);
+    // Crossed dependencies must not enumerate all paths or close a partial result.
+    let values = chain(48, 2);
+    assert_eq!(values.len(), 3);
+    for expected in ["26px", "space.md", "space.sm"] {
+        assert!(values.contains(&Value::str(expected)));
+    }
+}

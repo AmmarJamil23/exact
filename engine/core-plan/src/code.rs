@@ -353,7 +353,7 @@ pub fn resource_evaluation_order(plan: &exact_plan::Plan) -> Result<Vec<usize>, 
         .collect())
 }
 
-const MAX_CHOICE_DEPTH: usize = 32;
+pub(crate) const MAX_CHOICE_DEPTH: usize = 32;
 
 mod domain {
     use super::Scan;
@@ -474,22 +474,13 @@ mod domain {
             .collect()
     }
 
-    pub(super) fn alternative_body(p: &Plan, id: u32) -> Option<exact_plan::Code> {
+    pub(crate) fn alternative_body(p: &Plan, id: u32) -> Option<exact_plan::Code> {
         let row = p.derives.get(id as usize)?;
         // The evaluator substitutes the caller's argument for a component prop.
         if row.unsettled && p.component_prop(id).is_some() {
             return None;
         }
         Some(row.body)
-    }
-
-    pub(crate) fn add_alternative(values: &mut Vec<Value>, value: Value) {
-        if !values.iter().any(|held| match (held, &value) {
-            (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-            _ => held == &value,
-        }) {
-            values.push(value);
-        }
     }
 
     fn branch<const SELECT: u32>(
@@ -541,7 +532,12 @@ mod domain {
             _ => None,
         };
         if let Some(value) = value {
-            add_alternative(values, value);
+            if !values.iter().any(|held| match (held, &value) {
+                (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+                _ => held == &value,
+            }) {
+                values.push(value);
+            }
             return Some(());
         }
         // The first jump to this join ends the true arm. Short-circuit guards
@@ -804,10 +800,9 @@ mod domain {
     }
 }
 
-pub(crate) use domain::{
-    add_alternative, external_slot, local_display_guard, value_expr, values as binding_values,
-};
+pub(crate) use domain::alternative_body;
 pub use domain::{display_toggles, literal_numbers, optional_displays};
+pub(crate) use domain::{external_slot, local_display_guard, value_expr, values as binding_values};
 
 /// A slot can belong to an enclosing instance. Late slots and the route
 /// hold do not supply an ordinary state value when a guard first runs.
@@ -1295,7 +1290,7 @@ pub fn closed_values(
 /// to locals. Evaluate only straight-line templates with the plan's own text
 /// conversions. The emitted guard still compares the entire runtime string.
 pub fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<exact_plan::Value> {
-    crate::computed::fixed_code(p, &p.code_at(b.expr))
+    crate::computed::fixed_code(p, b.expr)
 }
 
 /// [`closed_values`] with the selected guard calls and display option matches.

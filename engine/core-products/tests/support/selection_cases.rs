@@ -499,6 +499,66 @@ component App:
         "height",
     ),
     metric_pair!(
+        "guard-local-leading",
+        r#"component App:
+  state height = "26px"
+  state a = true
+  state b = true
+  action change:
+    let next = "space.md"
+    height = a && b ? next : "20px"
+    a = !a
+"#,
+        "height",
+    ),
+    metric_pair!(
+        "argument-leading",
+        r#"fn named(s: string) -> string = `space.${s}`
+component App:
+  state tall = true
+  action change:
+    tall = !tall
+"#,
+        r#"named(tall ? "md" : "sm")"#,
+    ),
+    metric_pair!(
+        "conditional-setting-leading",
+        r#"component App:
+  state height = "space.md" persist
+  state tall = true
+  action change:
+    tall = !tall
+    height = "space.sm"
+"#,
+        r#"(tall ? height : "20px")"#,
+    ),
+    metric_pair!(
+        "derived-setting-leading",
+        r#"fn named(s: string) -> string = `space.${s}`
+component App:
+  state size = "md" persist
+  state tall = true
+  derive measured = named(size)
+  action change:
+    tall = !tall
+    size = "sm"
+"#,
+        r#"(tall ? measured : "20px")"#,
+    ),
+    metric_pair!(
+        "copied-leading",
+        r#"component App:
+  state height = "26px"
+  state source = "space.md" persist
+  action change:
+    let next = source
+    let matches = [source].map((item, i) => i == 0 && item != "").filter((keep, i) => keep)
+    height = matches.length > 0 ? next : "20px"
+    source = "space.sm"
+"#,
+        "height",
+    ),
+    metric_pair!(
         "choice-helper-leading",
         r#"fn named(s: string) -> string = `space.${s}`
 component App:
@@ -705,7 +765,7 @@ component App:
         text "Mounted" testId="mounted" line-height=`sample.${h}Height`
 "#,
         "line-height=`sample.${h}Height`",
-        "line-height=`${h}px`",
+        "line-height=`${h.length}px`",
     ),
     (
         "prefix-leading",
@@ -721,7 +781,7 @@ component App:
         text "Mounted" testId="mounted" line-height=`${pad} sample.smallHeight `
 "#,
         "line-height=`${pad} sample.smallHeight `",
-        "line-height=`${pad}px`",
+        "line-height=`${pad.length}px`",
     ),
     (
         "cleared-leading",

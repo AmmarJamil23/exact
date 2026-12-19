@@ -4,7 +4,7 @@ use crate::code::guarded_values;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use alloc::collections::BTreeMap;
+use alloc::{collections::BTreeMap, rc::Rc};
 use exact_core::{
     style_ir::{literal, StyleOperand, StylePropId as P, StyleValue},
     CoreFault, SlotId, Turn,
@@ -96,39 +96,21 @@ impl LineHeights {
     /// Collect authored line heights and report whether the list is exhaustive.
     /// A restored setting can still read its initializer and the plan's literal writes.
     pub fn known(p: &Plan, b: &BindingsRow) -> (Vec<Value>, bool) {
-        Self::collect(p, b, |v, _| v)
+        let (values, closed) = Self::collect(p, b);
+        (values.into_iter().map(|(v, _)| v).collect(), closed)
     }
 
     // A slot initializer can reach the first mount. Writes to an open slot
     // are checked when the action publishes and may roll back independently.
-    fn collect<T>(p: &Plan, b: &BindingsRow, map: impl Fn(Value, bool) -> T) -> (Vec<T>, bool) {
+    fn collect(p: &Plan, b: &BindingsRow) -> (Vec<(Value, bool)>, bool) {
         let mut values = Vec::new();
         let closed = guarded_values::<{ crate::GUARD_CALLS }>(p, b, |v| {
-            values.push(map(v, true));
+            values.push((v, true));
             Some(())
         })
         .or_else(|| {
             values.clear();
-            let code = p.code_at(crate::code::value_expr(p, b)?);
-            let mut initial = |v| values.push(map(v, true));
-            let Some(slot) =
-                crate::direct(&code, exact_plan::Opcode::LoadSlot).map(exact_plan::SlotsId)
-            else {
-                return Template::heights(p, &code, None, &mut initial);
-            };
-            if Some(slot) != p.router {
-                Template::heights(p, &p.code_at(p.slot(slot).init), None, &mut initial);
-                for action in p
-                    .actions
-                    .iter()
-                    .filter(|r| r.writes.iter().any(|i| p.write(i).slot == slot))
-                {
-                    Template::heights(p, &p.code_at(action.body), Some(slot.0), &mut |v| {
-                        values.push(map(v, false))
-                    });
-                }
-            }
-            None
+            HeightReads::default().heights::<false>(p, b.expr, None, &mut values)
         })
         .is_some();
         (values, closed)
@@ -238,7 +220,7 @@ impl StyleUnit {
         mounted: bool,
     ) -> Option<Binding> {
         let parse = self.reader(column);
-        let (known, closed) = LineHeights::collect(p, b, |v, initial| (v, initial));
+        let (known, closed) = LineHeights::collect(p, b);
         let mut forms = Alternatives::default();
         for (v, initial) in known {
             let d = parse(p, b, &v)?;
@@ -466,116 +448,220 @@ pub fn themed_line_height(p: &Plan, _: &BindingsRow, value: &Value) -> Option<De
     open_line_height(resolved.as_ref().unwrap_or(value))
 }
 
-// A write may follow other stores or be inside an inlined helper. Keep the
-// action's local indices, including unknown arguments. Unsupported instructions
-// invalidate the operand stack, so only a self-contained suffix can contribute.
+// A local and both arms of a choice can share the same results. The flag
+// records whether a value can reach the first mount without an action.
+type Candidates = Rc<Vec<(Value, bool)>>;
+
+// Expand a shared dependency once. A slot may read itself in its writers.
+#[derive(Default)]
+struct HeightReads {
+    values: BTreeMap<(bool, u32), Candidates>,
+    depth: usize,
+    remaining: usize,
+}
+
 #[derive(Default)]
 struct Template {
-    locals: Vec<Vec<Value>>,
-    stack: Vec<Vec<Value>>,
+    locals: Rc<Vec<Candidates>>,
+    stack: Vec<Candidates>,
     joined: bool,
 }
-impl Template {
-    // Each instruction produces at most one new value. Merge distinct arm
-    // results before binding a local so repeated reads cannot multiply paths.
-    fn heights(
-        p: &Plan,
-        code: &[u8],
-        slot: Option<u32>,
-        emit: &mut dyn FnMut(Value),
-    ) -> Option<()> {
-        use exact_plan::Opcode::{Jump, Return, StoreSlot};
-        let mut reader = exact_plan::bytes::Reader::new(code);
-        let mut joins = BTreeMap::<usize, Vec<Value>>::new();
-        let mut template = Self::default();
-        let mut fixed = true;
-        while !reader.is_empty() {
-            if let Some(mut choices) = joins.remove(&reader.position()) {
-                for value in template.stack.pop().unwrap_or_default() {
-                    crate::code::add_alternative(&mut choices, value);
-                }
-                template.stack.push(choices);
+
+impl HeightReads {
+    fn read(&mut self, p: &Plan, slot: bool, id: u32) -> Candidates {
+        let key = (slot, id);
+        if let Some(v) = self.values.get(&key) {
+            return v.clone();
+        }
+        if self.depth == crate::code::MAX_CHOICE_DEPTH {
+            return Candidates::default();
+        }
+        self.values.insert(key, Candidates::default());
+        self.depth += 1;
+        let mut values = Vec::new();
+        if !slot {
+            if let Some(body) = crate::code::alternative_body(p, id) {
+                self.heights::<false>(p, body, None, &mut values);
             }
-            let (op, [arg, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
-            if template.step(p, op, arg).is_some() {
-                continue;
-            }
-            let values = template.stack.pop().unwrap_or_default();
-            template.stack.clear();
-            match op {
-                Jump => {
-                    let target = joins.entry(arg as usize).or_default();
-                    for value in values {
-                        crate::code::add_alternative(target, value);
+        } else {
+            let slot = exact_plan::SlotsId(id);
+            if Some(slot) != p.router && p.type_(p.slot(slot).ty).kind != exact_plan::TypeKind::Bool
+            {
+                self.heights::<false>(p, p.slot(slot).init, None, &mut values);
+                let scans = p.actions.len() + p.writes.len();
+                if let Some(remaining) = self.remaining.checked_sub(scans) {
+                    self.remaining = remaining;
+                    for action in p
+                        .actions
+                        .iter()
+                        .filter(|r| r.writes.iter().any(|i| p.write(i).slot == slot))
+                    {
+                        self.heights::<false>(p, action.body, Some(id), &mut values);
                     }
                 }
-                StoreSlot if Some(arg as u32) == slot => values.into_iter().for_each(&mut *emit),
-                Return if slot.is_none() && reader.is_empty() => {
-                    fixed &= values.len() == 1;
-                    values.into_iter().for_each(emit);
-                    return fixed.then_some(());
+            }
+        }
+        self.depth -= 1;
+        let result = Rc::new(values);
+        self.values.insert(key, result.clone());
+        result
+    }
+
+    fn heights<const FIXED: bool>(
+        &mut self,
+        p: &Plan,
+        body: exact_plan::Code,
+        writer: Option<u32>,
+        output: &mut Vec<(Value, bool)>,
+    ) -> Option<()> {
+        use exact_plan::Opcode::{
+            BindLocal, DropLocal, Filter, Jump, JumpIfFalse, JumpIfNone, LoadDerive, LoadSlot, Map,
+            Return, StoreSlot,
+        };
+        if self.depth == 0 {
+            self.remaining = p.code_len().saturating_mul(8);
+        }
+        self.remaining = self.remaining.checked_sub(body.len as usize)?;
+        let code = p.code_at(body);
+        let mut reader = exact_plan::bytes::Reader::new(&code);
+        let mut joins = BTreeMap::<usize, Candidates>::new();
+        let mut scopes = BTreeMap::new();
+        let mut t = Template::default();
+        let mut fixed = true;
+        while !reader.is_empty() {
+            if let Some(locals) = scopes.remove(&reader.position()) {
+                t.locals = locals;
+            }
+            if let Some(mut choices) = joins.remove(&reader.position()) {
+                let other = t.stack.pop().unwrap_or_default();
+                self.merge(&mut choices, other)?;
+                t.stack.push(choices);
+            }
+            let (op, [arg, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
+            if matches!(op, BindLocal | DropLocal) && Rc::strong_count(&t.locals) > 1 {
+                self.remaining = self.remaining.checked_sub(t.locals.len())?;
+            }
+            if self.step(&mut t, p, op, arg).is_some() {
+                continue;
+            }
+            if FIXED && op != Return {
+                return None;
+            }
+            let operand = arg as usize;
+            match op {
+                JumpIfFalse | JumpIfNone => {
+                    scopes.insert(operand, t.locals.clone());
+                    if op == JumpIfFalse {
+                        t.stack.pop();
+                    }
                 }
-                _ => {}
+                Jump => {
+                    let top = t.stack.pop().unwrap_or_default();
+                    self.merge(joins.entry(operand).or_default(), top)?;
+                }
+                LoadSlot | LoadDerive => t.stack.push(self.read(p, op == LoadSlot, arg as u32)),
+                Map | Filter => {
+                    // Callback locals and their result belong to the list.
+                    reader.bytes(operand.checked_sub(reader.position())?).ok()?;
+                    t.stack.clear();
+                }
+                StoreSlot if writer == Some(arg as u32) => {
+                    if let Some(choices) = t.stack.pop() {
+                        self.remaining = self.remaining.checked_sub(choices.len())?;
+                        output.extend(choices.iter().map(|(v, _)| (v.clone(), false)));
+                    }
+                    t.stack.clear();
+                }
+                Return if writer.is_none() && reader.is_empty() => {
+                    let choices = t.stack.pop()?;
+                    self.remaining = self.remaining.checked_sub(choices.len())?;
+                    output.extend_from_slice(&choices);
+                    return (fixed && choices.len() == 1 && (!FIXED || t.joined)).then_some(());
+                }
+                _ => t.stack.clear(),
             }
             fixed = false;
         }
         None
     }
 
-    fn single(&mut self) -> Option<Value> {
-        let mut choices = self.stack.pop()?;
-        let value = choices.pop()?;
-        choices.is_empty().then_some(value)
+    // Bound total copying and mapping by the size of the wire. Running out
+    // leaves the expression open, never a closed set of partial alternatives.
+    fn merge(&mut self, into: &mut Candidates, other: Candidates) -> Option<()> {
+        if into.is_empty() {
+            *into = other;
+        } else if !other.is_empty() && !Rc::ptr_eq(into, &other) {
+            self.remaining = self.remaining.checked_sub(into.len() + other.len())?;
+            let mut seen = alloc::collections::BTreeSet::new();
+            let mut merged = Vec::new();
+            for (v, initial) in into.iter().chain(other.iter()) {
+                if seen.insert((v.as_str(), v.as_number().map(f64::to_bits), *initial)) {
+                    merged.push((v.clone(), *initial));
+                }
+            }
+            *into = Rc::new(merged);
+        }
+        Some(())
     }
 
-    fn step(&mut self, p: &Plan, op: exact_plan::Opcode, arg: u64) -> Option<()> {
+    fn map(
+        &mut self,
+        input: Candidates,
+        f: impl Fn(&Value) -> Option<Value>,
+    ) -> Option<Candidates> {
+        self.remaining = self.remaining.checked_sub(input.len())?;
+        input
+            .iter()
+            .map(|(v, initial)| Some((f(v)?, *initial)))
+            .collect::<Option<Vec<_>>>()
+            .map(Rc::new)
+    }
+
+    fn step(&mut self, t: &mut Template, p: &Plan, op: exact_plan::Opcode, arg: u64) -> Option<()> {
         use exact_plan::{
             Opcode::{BindLocal, Call, Concat, DropLocal, LoadLocal, Neg, Number, Str},
             Stdlib,
         };
         let value = match op {
             BindLocal => {
-                self.locals.push(self.stack.pop().unwrap_or_default());
+                Rc::make_mut(&mut t.locals).push(t.stack.pop().unwrap_or_default());
                 return Some(());
             }
             DropLocal => {
-                self.locals.pop()?;
+                Rc::make_mut(&mut t.locals).pop()?;
                 return Some(());
             }
-            LoadLocal => {
-                self.stack.push(self.locals.get(arg as usize)?.clone());
-                return Some(());
-            }
-            Str => Value::str(p.strings.get(arg as usize)?),
-            Number => Value::Number(f64::from_bits(arg)),
-            Neg => Value::Number(-self.single()?.as_number()?),
+            LoadLocal => t.locals.get(arg as usize)?.clone(),
+            Str => Rc::new(vec![(Value::str(p.strings.get(arg as usize)?), true)]),
+            Number => Rc::new(vec![(Value::Number(f64::from_bits(arg)), true)]),
+            Neg => self.map(t.stack.pop()?, |v| Some(Value::Number(-v.as_number()?)))?,
             Call if arg == Stdlib::ToString as u64 => {
-                exact_core_eval::calls::text_of(&self.single()?)?
+                self.map(t.stack.pop()?, exact_core_eval::calls::text_of)?
             }
             Concat => {
-                self.joined = true;
-                let right = self.single()?;
-                let left = self.single()?;
-                exact_core_eval::strings::join_text(left.as_str()?, right.as_str()?)?
+                t.joined = true;
+                let right = t.stack.pop()?;
+                let left = t.stack.pop()?;
+                use exact_core_eval::strings::join_text;
+                if let [(prefix, true)] = left.as_slice() {
+                    self.map(right, |v| join_text(prefix.as_str()?, v.as_str()?))?
+                } else if let [(suffix, true)] = right.as_slice() {
+                    self.map(left, |v| join_text(v.as_str()?, suffix.as_str()?))?
+                } else {
+                    return None;
+                }
             }
             _ => return None,
         };
-        self.stack.push(alloc::vec![value]);
+        t.stack.push(value);
         Some(())
     }
 }
 
-pub(crate) fn fixed_code(p: &Plan, code: &[u8]) -> Option<Value> {
-    let mut reader = exact_plan::bytes::Reader::new(code);
-    let mut template = Template::default();
-    while !reader.is_empty() {
-        let (op, [arg, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
-        if op == exact_plan::Opcode::Return && reader.is_empty() && template.joined {
-            return template.single();
-        }
-        template.step(p, op, arg)?;
-    }
-    None
+pub(crate) fn fixed_code(p: &Plan, code: exact_plan::Code) -> Option<Value> {
+    let mut values = Vec::new();
+    HeightReads::default().heights::<true>(p, code, None, &mut values)?;
+    Some(values.pop()?.0)
 }
 
 /// Read live px and rem lengths, numeric factors, normal and inherited clears.

@@ -3,7 +3,8 @@ use super::*;
 struct Leading;
 impl exact_scene::text::StyledPlatform for Leading {
     fn measure(&self, request: &exact_scene::text::Measurement<'_>) -> Metrics {
-        Metrics::new(24., request.runs[0].style.line_height.unwrap_or(24.), 9.)
+        let height = request.runs[0].style.line_height.unwrap_or(24.);
+        Metrics::new(24., height, height.min(9.))
     }
 }
 
@@ -710,19 +711,20 @@ fn linked_line_height_reads_the_current_column_and_theme() {
     assert!(missing.contains_key("style.value-unlinked"), "{missing:?}");
 }
 
+use exact_plan::{SlotsId, Value};
+struct Settings(&'static str);
+impl exact_core_plan::RootSettings for Settings {
+    fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
+        (plan.str(plan.slot(id).name) == "height").then(|| Value::str(self.0))
+    }
+    fn save(&self, _: &Plan, _: SlotsId, _: &Value) {
+        panic!("revealing a row must not rewrite preferences")
+    }
+}
+
 #[test]
 fn restored_line_height_is_open_before_mount_and_on_reveal() {
-    use exact_plan::{SlotsId, Value};
     use std::sync::Arc;
-    struct Settings(&'static str);
-    impl exact_core_plan::RootSettings for Settings {
-        fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
-            (plan.str(plan.slot(id).name) == "height").then(|| Value::str(self.0))
-        }
-        fn save(&self, _: &Plan, _: SlotsId, _: &Value) {
-            panic!("revealing a row must not rewrite preferences")
-        }
-    }
     fn verify(mut engine: impl Engine, expected: f32) {
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
@@ -1119,4 +1121,42 @@ fn height_choices_keep_the_metric_on_either_side_of_a_live_value() {
         &[25.5, base, 25.5],
         true
     );
+}
+
+#[test]
+fn a_short_circuit_guard_preserves_outer_height_locals() {
+    metric_height!("guard-local-leading", base, &[26., base, 20., base]);
+}
+
+#[test]
+fn a_height_helper_uses_both_choices_of_its_argument() {
+    metric_height!("argument-leading", base, &[base, 8., base]);
+}
+
+#[test]
+fn a_conditional_height_keeps_setting_defaults_and_writes() {
+    metric_height!("conditional-setting-leading", base, &[base, 20., 8.]);
+    const LINKS: Links = include!(concat!(
+        env!("OUT_DIR"),
+        "/conditional-setting-leading.with.rs"
+    ));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/conditional-setting-leading.plan"
+    )))
+    .unwrap();
+    let mut engine = product!(plan, LINKS);
+    engine.set_root_settings(std::sync::Arc::new(Settings("space.lg")));
+    let error = engine.open("/").unwrap_err();
+    assert!(error.detail.contains("InvalidPlan"), "{error:?}");
+}
+
+#[test]
+fn line_height_follows_a_derive_inside_an_open_choice() {
+    metric_height!("derived-setting-leading", base, &[base, 20., 8.]);
+}
+
+#[test]
+fn a_writer_reads_another_setting_across_list_callbacks() {
+    metric_height!("copied-leading", base, &[26., base, 8.]);
 }
