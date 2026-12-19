@@ -3,39 +3,28 @@
 
 use crate::model::refuse;
 use crate::{Reason, Refusal};
-#[allow(unused_imports)]
-use alloc::{
-    borrow::ToOwned,
-    boxed::Box,
-    format,
-    string::{String, ToString},
-    vec,
-    vec::Vec,
-};
+use alloc::borrow::{Cow, ToOwned};
+use alloc::{format, string::String, vec::Vec};
+
+fn fragment_escape(b: u8) -> bool {
+    !(0x21..=0x7e).contains(&b) || matches!(b, b'"' | b'<' | b'>' | b'`')
+}
 
 /// The browser's `pathname + search` for `https://x` plus an absolute path.
 /// A missing leading slash is prefixed before parsing; fragments disappear,
 /// and an empty query contributes no `?`.
 pub fn canonical(location: &str) -> String {
-    let absolute = if location.starts_with('/') {
-        location.to_owned()
-    } else {
-        format!("/{location}")
-    };
-    path_query(&clean(&absolute))
+    let leading = location.starts_with('/');
+    path_query(&clean(location, leading), leading)
 }
 
 /// The browser's `hash` without its `#`: what follows the first `#`, with
 /// the fragment percent-encode set applied (WHATWG URL: C0 controls, space,
 /// `"`, `<`, `>`, `` ` `` and every non-ASCII byte); `""` when there is none.
 pub fn fragment_of(location: &str) -> String {
-    clean(location)
+    clean(location, true)
         .split_once('#')
-        .map(|(_, fragment)| {
-            encode(fragment, |b| {
-                !(0x21..=0x7e).contains(&b) || matches!(b, b'"' | b'<' | b'>' | b'`')
-            })
-        })
+        .map(|(_, fragment)| encode(fragment, fragment_escape))
         .unwrap_or_default()
 }
 
@@ -43,14 +32,7 @@ pub fn fragment_of(location: &str) -> String {
 /// percent-encode set, matching [`fragment_of`] (keeps leading spaces after `#`,
 /// trims trailing C0/space, and strips ASCII tabs/newlines).
 pub fn encode_fragment(fragment: &str) -> String {
-    let cleaned: String = fragment
-        .trim_end_matches(|c: char| c <= ' ')
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect();
-    encode(&cleaned, |b| {
-        !(0x21..=0x7e).contains(&b) || matches!(b, b'"' | b'<' | b'>' | b'`')
-    })
+    encode(&clean(fragment, false), fragment_escape)
 }
 
 /// Derive a location from a host's incoming URL, its fragment kept. For
@@ -58,19 +40,18 @@ pub fn encode_fragment(fragment: &str) -> String {
 /// `interview://post/42` is `/post/42`. A scheme without `//` uses
 /// everything after `:` as that path without doubling a leading `/`.
 pub fn location_of(href: &str) -> String {
-    let input = clean(href);
+    let input = clean(href, true);
     let location = match scheme(&input) {
         Some((name, after))
             if !name.eq_ignore_ascii_case("http") && !name.eq_ignore_ascii_case("https") =>
         {
             let rest = after.strip_prefix("//").unwrap_or(after);
-            if rest.starts_with('/') {
-                path_query(rest)
-            } else {
-                path_query(&format!("/{rest}"))
-            }
+            path_query(rest, rest.starts_with('/'))
         }
-        Some((_, after)) => path_query(without_authority(after.trim_start_matches(['/', '\\']))),
+        Some((_, after)) => path_query(
+            without_authority(after.trim_start_matches(['/', '\\'])),
+            true,
+        ),
         None => canonical(&input),
     };
     match fragment_of(&input) {
@@ -130,6 +111,9 @@ pub fn fragment_id(fragment: &str) -> Option<String> {
 
 /// Lossy percent-decoder (`plus = true` decodes `+` as space).
 pub fn decode_url(input: &str, plus: bool) -> String {
+    if !input.contains('%') && (!plus || !input.contains('+')) {
+        return input.to_owned();
+    }
     String::from_utf8_lossy(&decode_bytes(input, plus)).into_owned()
 }
 
@@ -141,19 +125,26 @@ pub fn search_param_url(url: &str, name: &str) -> String {
     };
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if decode_url(key, true) == name {
+        let matched = (!key.contains(['%', '+']) && key == name)
+            || (key.contains(['%', '+']) && decode_url(key, true) == name);
+        if matched {
             return decode_url(value, true);
         }
     }
     String::new()
 }
 
-fn clean(input: &str) -> String {
-    input
-        .trim_matches(|c: char| c <= ' ')
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect()
+fn clean(input: &str, trim_start: bool) -> Cow<'_, str> {
+    let trimmed = if trim_start {
+        input.trim_matches(|c: char| c <= ' ')
+    } else {
+        input.trim_end_matches(|c: char| c <= ' ')
+    };
+    if trimmed.contains(['\t', '\n', '\r']) {
+        Cow::Owned(trimmed.replace(['\t', '\n', '\r'], ""))
+    } else {
+        Cow::Borrowed(trimmed)
+    }
 }
 
 fn scheme(input: &str) -> Option<(&str, &str)> {
@@ -172,55 +163,71 @@ fn without_authority(input: &str) -> &str {
     &input[end..]
 }
 
-fn path_query(input: &str) -> String {
+fn path_query(input: &str, strip_leading_slash: bool) -> String {
     let input = input.split('#').next().unwrap_or("");
-    let (path, query) = input.split_once('?').unwrap_or((input, ""));
-    let path = path.replace('\\', "/");
-    let path = path.strip_prefix('/').unwrap_or(&path);
-    let mut segments = Vec::new();
-    let mut iter = path.split('/').peekable();
-    while let Some(segment) = iter.next() {
-        let dot = segment.to_ascii_lowercase();
-        match dot.as_str() {
-            "." | "%2e" => {
-                if iter.peek().is_none() {
-                    segments.push(String::new());
+    let (raw_path, query) = input.split_once('?').unwrap_or((input, ""));
+    let replaced = raw_path.contains('\\').then(|| raw_path.replace('\\', "/"));
+    let raw = replaced.as_deref().unwrap_or(raw_path);
+    let path = strip_leading_slash
+        .then(|| raw.strip_prefix('/'))
+        .flatten()
+        .unwrap_or(raw);
+    let path_escape = |b: u8| {
+        !(0x21..=0x7e).contains(&b)
+            || matches!(
+                b,
+                b'"' | b'#' | b'<' | b'>' | b'?' | b'^' | b'`' | b'{' | b'}' | b'|'
+            )
+    };
+    let mut out = String::with_capacity(input.len() + 1);
+    out.push('/');
+    if path.contains(['.', '%']) && path.split('/').any(|s| dot_kind(s) != 0) {
+        let mut segments = Vec::new();
+        let mut iter = path.split('/').peekable();
+        while let Some(seg) = iter.next() {
+            match dot_kind(seg) {
+                0 => segments.push(seg),
+                dot => {
+                    if dot == 2 {
+                        segments.pop();
+                    }
+                    if iter.peek().is_none() {
+                        segments.push("");
+                    }
                 }
             }
-            ".." | ".%2e" | "%2e." | "%2e%2e" => {
-                segments.pop();
-                if iter.peek().is_none() {
-                    segments.push(String::new());
-                }
+        }
+        for (i, seg) in segments.iter().enumerate() {
+            if i > 0 {
+                out.push('/');
             }
-            _ => segments.push(encode(segment, |b| {
-                !(0x21..=0x7e).contains(&b)
-                    || matches!(
-                        b,
-                        b'"' | b'#' | b'<' | b'>' | b'?' | b'^' | b'`' | b'{' | b'}' | b'|'
-                    )
-            })),
+            encode_into(&mut out, seg, path_escape);
         }
-    }
-    let mut out = String::from("/");
-    for (i, segment) in segments.iter().enumerate() {
-        if i > 0 {
-            out.push('/');
-        }
-        out.push_str(segment);
+    } else {
+        encode_into(&mut out, path, path_escape);
     }
     if !query.is_empty() {
         out.push('?');
-        out.push_str(&encode(query, |b| {
+        encode_into(&mut out, query, |b| {
             !(0x21..=0x7e).contains(&b) || matches!(b, b'"' | b'#' | b'<' | b'>' | b'\'')
-        }));
+        });
     }
     out
 }
 
-fn encode(input: &str, escape: impl Fn(u8) -> bool) -> String {
+fn dot_kind(s: &str) -> u8 {
+    match s.len() {
+        1 if s == "." => 1,
+        2 if s == ".." => 2,
+        3 if s.eq_ignore_ascii_case("%2e") => 1,
+        4 if s.eq_ignore_ascii_case(".%2e") || s.eq_ignore_ascii_case("%2e.") => 2,
+        6 if s.eq_ignore_ascii_case("%2e%2e") => 2,
+        _ => 0,
+    }
+}
+
+fn encode_into(out: &mut String, input: &str, escape: impl Fn(u8) -> bool) {
     const HEX: &[u8] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
     let mut kept = 0;
     for (i, b) in input.bytes().enumerate() {
         if escape(b) {
@@ -236,10 +243,16 @@ fn encode(input: &str, escape: impl Fn(u8) -> bool) -> String {
     if kept < input.len() {
         out.push_str(&input[kept..]);
     }
+}
+
+fn encode(input: &str, escape: impl Fn(u8) -> bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    encode_into(&mut out, input, escape);
     out
 }
 
 fn decode_bytes(input: &str, plus: bool) -> Vec<u8> {
+    let hex = |b: u8| (b as char).to_digit(16).map(|n| n as u8);
     let mut out = Vec::with_capacity(input.len());
     let mut bytes = input.bytes();
     while let Some(b) = bytes.next() {
@@ -259,10 +272,6 @@ fn decode_bytes(input: &str, plus: bool) -> Vec<u8> {
         out.push(if plus && b == b'+' { b' ' } else { b });
     }
     out
-}
-
-fn hex(b: u8) -> Option<u8> {
-    (b as char).to_digit(16).map(|n| n as u8)
 }
 
 #[cfg(test)]

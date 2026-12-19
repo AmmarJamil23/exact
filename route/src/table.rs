@@ -438,52 +438,69 @@ impl Table {
             indices.push(root);
         }
         indices.reverse();
-        indices
-            .into_iter()
-            .filter_map(|i| {
-                let route = &self.routes[i];
-                let entry_url = if i == index {
-                    url.clone()
+        let mut params = Some(params);
+        let mut out = Vec::with_capacity(indices.len());
+        for i in indices {
+            let route = &self.routes[i];
+            let entry_url = if i == index {
+                url.clone()
+            } else {
+                let bound = params.as_ref().unwrap();
+                let values: Vec<&str> = names_in(&route.pattern)
+                    .iter()
+                    .map(|name| bound.get(name).map(String::as_str).unwrap_or(""))
+                    .collect();
+                let path = if launch.is_some() {
+                    Self::route_path(route, &values)
                 } else {
-                    let values: Vec<&str> = names_in(&route.pattern)
-                        .iter()
-                        .map(|name| params.get(name).map(String::as_str).unwrap_or(""))
-                        .collect();
-                    let path = if launch.is_some() {
-                        Self::route_path(route, &values)
-                    } else {
-                        self.path(&route.name, &values)
-                    };
-                    let path = canonical(&path.ok()?);
-                    // A more specific route can own a synthesized parent's URL.
-                    if route.pattern.contains(':') {
-                        let owner = match launch {
-                            Some(launch_index) => {
-                                launch_index.patterns.lookup_path(&path, &mut visit)
-                            }
-                            None => self.match_pattern_index(&path, &mut visit).map(|(i, _)| i),
-                        };
-                        if owner != Some(i) {
-                            return None;
-                        }
-                    }
-                    path
+                    self.path(&route.name, &values)
                 };
-                let mut own =
-                    launch.map_or_else(|| self.empty_params(), |launch| launch.params.clone());
-                for name in names_in(&route.pattern) {
-                    if let Some(value) = params.get(name) {
-                        own.insert(name.into(), value.clone());
+                let Ok(path) = path else {
+                    continue;
+                };
+                let path = canonical(&path);
+                // A more specific route can own a synthesized parent's URL.
+                if route.pattern.contains(':') {
+                    let owner = match launch {
+                        Some(launch_index) => launch_index.patterns.lookup_path(&path, &mut visit),
+                        None => self.match_pattern_index(&path, &mut visit).map(|(i, _)| i),
+                    };
+                    if owner != Some(i) {
+                        continue;
                     }
                 }
-                Some(Destination {
-                    name: route.name.clone(),
-                    url: entry_url,
-                    tab: tab.clone(),
-                    params: own,
-                })
-            })
-            .collect()
+                path
+            };
+            let own = if i == index {
+                params.take().unwrap()
+            } else {
+                let bound = params.as_ref().unwrap();
+                let mut own =
+                    launch.map_or_else(|| self.empty_params(), |launch| launch.params.clone());
+                if let Some(launch_index) = launch {
+                    for &(_, param_slot) in &launch_index.route_bindings[i] {
+                        let value = &bound.0[param_slot].1;
+                        if !value.is_empty() {
+                            own.set_at(param_slot, value.clone());
+                        }
+                    }
+                } else {
+                    for name in names_in(&route.pattern) {
+                        if let Some(value) = bound.get(name) {
+                            own.insert(name.into(), value.clone());
+                        }
+                    }
+                }
+                own
+            };
+            out.push(Destination {
+                name: route.name.clone(),
+                url: entry_url,
+                tab: tab.clone(),
+                params: own,
+            });
+        }
+        out
     }
 
     pub(crate) fn empty_params(&self) -> Params {
@@ -546,13 +563,51 @@ pub(crate) struct LaunchIndex {
     patterns: PatternIndex,
     pub(crate) names: BTreeMap<String, usize>,
     pub(crate) roots: Vec<usize>,
+    pub(crate) root_urls: Vec<String>,
     pub(crate) params: Params,
+    /// Per-route `(segment_index, param_slot)` bindings derived once from each canonical pattern.
+    pub(crate) route_bindings: Vec<Vec<(usize, usize)>>,
 }
 
 impl LaunchIndex {
     pub(crate) fn new(table: &Table, mut visit: impl FnMut()) -> Self {
+        let params = table.empty_params();
+        let mut patterns = Patterns::default();
+        let mut fallback = None;
+        let mut route_bindings = Vec::with_capacity(table.routes.len());
+        for (i, route) in table.routes.iter().enumerate() {
+            if route.notfound {
+                fallback.get_or_insert(i);
+                route_bindings.push(Vec::new());
+            } else {
+                let path = canonical(&route.pattern);
+                let mut bindings = Vec::new();
+                with_segments(&path, |parts| {
+                    insert_route_pattern(
+                        &mut patterns,
+                        parts,
+                        route.allowed_values.as_deref(),
+                        i,
+                        &mut visit,
+                    );
+                    for (seg_idx, seg) in parts.iter().enumerate() {
+                        if let Some(name) = seg.strip_prefix(':') {
+                            if let Some(slot) = params.index_of(name) {
+                                bindings.push((seg_idx, slot));
+                            }
+                        }
+                    }
+                });
+                route_bindings.push(bindings);
+            }
+        }
+        let roots = table.roots();
+        let root_urls = roots
+            .iter()
+            .map(|&r| canonical(&table.routes[r].pattern))
+            .collect();
         Self {
-            patterns: table.pattern_index(&mut visit),
+            patterns: PatternIndex { patterns, fallback },
             names: table
                 .routes
                 .iter()
@@ -562,25 +617,34 @@ impl LaunchIndex {
                     (row.name.clone(), i)
                 })
                 .collect(),
-            roots: table.roots(),
-            params: table.empty_params(),
+            roots,
+            root_urls,
+            params,
+            route_bindings,
         }
     }
 
     pub(crate) fn match_index(
         &self,
-        table: &Table,
+        _table: &Table,
         url: &str,
         fallback: bool,
-        visit: impl FnMut(),
+        mut visit: impl FnMut(),
     ) -> Option<(usize, Params)> {
         let path = url.split('?').next().unwrap_or(url);
-        if let Some(i) = self.patterns.lookup_path(path, visit) {
-            let pattern = canonical(&table.routes[i].pattern);
-            return Some((
-                i,
-                bind(self.params.clone(), &segments(&pattern), &segments(path)),
-            ));
+        if path == "/" || !path.ends_with('/') {
+            let matched = with_segments(path, |parts| {
+                self.patterns.patterns.first(parts, &mut visit).map(|i| {
+                    let mut params = self.params.clone();
+                    for &(seg_idx, param_slot) in &self.route_bindings[i] {
+                        params.set_at(param_slot, decode(parts[seg_idx], false));
+                    }
+                    (i, params)
+                })
+            });
+            if matched.is_some() {
+                return matched;
+            }
         }
         fallback
             .then(|| self.patterns.fallback())
@@ -588,9 +652,37 @@ impl LaunchIndex {
             .map(|i| (i, self.params.clone()))
     }
 
+    pub(crate) fn match_pattern_index_only(&self, url: &str, visit: impl FnMut()) -> Option<usize> {
+        let path = url.split('?').next().unwrap_or(url);
+        self.patterns.lookup_path(path, visit)
+    }
+
     pub(crate) fn named(&self, name: &str) -> Option<usize> {
         self.names.get(name).copied()
     }
+}
+
+fn with_segments<R>(path: &str, f: impl FnOnce(&[&str]) -> R) -> R {
+    if path == "/" {
+        return f(&[]);
+    }
+    let body = path.strip_prefix('/').unwrap_or(path);
+    let mut stack = [""; 16];
+    let mut len = 0usize;
+    let mut iter = body.split('/');
+    while let Some(seg) = iter.next() {
+        if len < stack.len() {
+            stack[len] = seg;
+            len += 1;
+        } else {
+            let mut heap = Vec::with_capacity(32);
+            heap.extend_from_slice(&stack);
+            heap.push(seg);
+            heap.extend(iter);
+            return f(&heap);
+        }
+    }
+    f(&stack[..len])
 }
 
 fn names_in(pattern: &str) -> Vec<&str> {
@@ -652,11 +744,17 @@ fn valid_pattern(pattern: &str) -> bool {
     })
 }
 
-struct Patterns(Vec<PatternNode>);
+struct Patterns {
+    nodes: Vec<PatternNode>,
+    has_constrained: bool,
+}
 
 impl Default for Patterns {
     fn default() -> Self {
-        Self(vec![PatternNode::default()])
+        Self {
+            nodes: vec![PatternNode::default()],
+            has_constrained: false,
+        }
     }
 }
 
@@ -765,7 +863,7 @@ pub struct PatternIndex {
 impl PatternIndex {
     /// The first matching pattern. The observer counts each visited node.
     pub fn lookup(&self, url: &str, visit: impl FnMut()) -> Option<usize> {
-        let url = canonical(url);
+        let url = crate::location::canonical_cow(url);
         let path = url.split('?').next().unwrap_or(&url);
         self.lookup_path(path, visit)
     }
@@ -774,7 +872,7 @@ impl PatternIndex {
         if path != "/" && path.ends_with('/') {
             return None;
         }
-        self.patterns.first(&segments(path), &mut visit)
+        with_segments(path, |parts| self.patterns.first(parts, &mut visit))
     }
 
     /// The row used when no declared pattern matches.
@@ -783,13 +881,45 @@ impl PatternIndex {
     }
 }
 
+#[derive(Clone, Default)]
+struct Captured {
+    mask: u64,
+    extra: Option<Vec<usize>>,
+}
+
+impl Captured {
+    #[inline]
+    fn push(&mut self, depth: usize) {
+        if depth < 64 {
+            self.mask |= 1u64 << depth;
+        } else {
+            self.extra.get_or_insert_with(Vec::new).push(depth);
+        }
+    }
+
+    #[inline]
+    fn all_allowed(&self, parts: &[&str], allowed: &BTreeSet<String>) -> bool {
+        let mut bits = self.mask;
+        while bits != 0 {
+            let pos = bits.trailing_zeros() as usize;
+            if !allowed.contains(parts[pos]) {
+                return false;
+            }
+            bits &= bits - 1;
+        }
+        self.extra
+            .as_ref()
+            .is_none_or(|extra| extra.iter().all(|&pos| allowed.contains(parts[pos])))
+    }
+}
+
 impl Patterns {
     fn walk_or_create(&mut self, parts: &[&str], visit: &mut impl FnMut()) -> usize {
         let mut current = 0;
         for part in parts {
             visit();
-            let next = self.0.len();
-            let node = &mut self.0[current];
+            let next = self.nodes.len();
+            let node = &mut self.nodes[current];
             current = if part.starts_with(':') {
                 *node.parameter.get_or_insert(next)
             } else if let Some(&child) = node.literals.get(*part) {
@@ -799,7 +929,7 @@ impl Patterns {
                 next
             };
             if current == next {
-                self.0.push(PatternNode::default());
+                self.nodes.push(PatternNode::default());
             }
         }
         visit();
@@ -808,7 +938,7 @@ impl Patterns {
 
     fn insert(&mut self, parts: &[&str], row: usize, visit: &mut impl FnMut()) {
         let current = self.walk_or_create(parts, visit);
-        self.0[current].row.get_or_insert(row);
+        self.nodes[current].row.get_or_insert(row);
     }
 
     fn insert_constrained(
@@ -818,15 +948,16 @@ impl Patterns {
         allowed: BTreeSet<String>,
         visit: &mut impl FnMut(),
     ) {
+        self.has_constrained = true;
         let current = self.walk_or_create(parts, visit);
-        self.0[current].constrained.push((row, allowed));
+        self.nodes[current].constrained.push((row, allowed));
     }
 
     fn first_unconstrained(&self, parts: &[&str]) -> Option<usize> {
         let mut stack = vec![(0, 0)];
         let mut first = None;
         while let Some((current, depth)) = stack.pop() {
-            let node = &self.0[current];
+            let node = &self.nodes[current];
             let Some(&head) = parts.get(depth) else {
                 first = first.into_iter().chain(node.row).min();
                 continue;
@@ -844,33 +975,66 @@ impl Patterns {
     }
 
     fn first(&self, parts: &[&str], visit: &mut impl FnMut()) -> Option<usize> {
-        // Carry a small bitmask/vector of depths taken via `parameter` edges so constrained
-        // routes can verify every captured segment belongs to their `allowed_values` set.
-        let mut stack: Vec<(usize, usize, Vec<usize>)> = vec![(0, 0, Vec::new())];
+        let mut stack: Vec<(usize, usize, Captured)> = Vec::new();
         let mut first = None;
-        while let Some((current, depth, captured)) = stack.pop() {
+        let mut current = 0usize;
+        let mut depth = 0usize;
+        let mut captured = Captured::default();
+        loop {
             visit();
-            let node = &self.0[current];
-            let Some(&head) = parts.get(depth) else {
-                first = first.into_iter().chain(node.row).min();
-                for (row, allowed) in &node.constrained {
-                    if first.is_some_and(|best| *row >= best) {
+            let node = &self.nodes[current];
+            if let Some(&head) = parts.get(depth) {
+                let param = node.parameter.filter(|_| !head.is_empty());
+                let lit = node.literals.get(head).copied();
+                match (lit, param) {
+                    (Some(lit_child), Some(param_child)) => {
+                        let mut param_cap = if self.has_constrained {
+                            captured.clone()
+                        } else {
+                            Captured::default()
+                        };
+                        if self.has_constrained {
+                            param_cap.push(depth);
+                        }
+                        stack.push((param_child, depth + 1, param_cap));
+                        current = lit_child;
+                        depth += 1;
                         continue;
                     }
-                    if captured.iter().all(|&pos| allowed.contains(parts[pos])) {
-                        first = Some(*row);
+                    (Some(lit_child), None) => {
+                        current = lit_child;
+                        depth += 1;
+                        continue;
+                    }
+                    (None, Some(param_child)) => {
+                        if self.has_constrained {
+                            captured.push(depth);
+                        }
+                        current = param_child;
+                        depth += 1;
+                        continue;
+                    }
+                    (None, None) => {}
+                }
+            } else {
+                first = first.into_iter().chain(node.row).min();
+                if !node.constrained.is_empty() {
+                    for (row, allowed) in &node.constrained {
+                        if first.is_some_and(|best| *row >= best) {
+                            continue;
+                        }
+                        if captured.all_allowed(parts, allowed) {
+                            first = Some(*row);
+                        }
                     }
                 }
-                continue;
+            }
+            let Some((next_cur, next_depth, next_cap)) = stack.pop() else {
+                break;
             };
-            if let Some(child) = node.parameter.filter(|_| !head.is_empty()) {
-                let mut next_captured = captured.clone();
-                next_captured.push(depth);
-                stack.push((child, depth + 1, next_captured));
-            }
-            if let Some(&child) = node.literals.get(head) {
-                stack.push((child, depth + 1, captured));
-            }
+            current = next_cur;
+            depth = next_depth;
+            captured = next_cap;
         }
         first
     }
