@@ -74,6 +74,7 @@ struct ExactSceneHeader {
   var generation: UInt32 = 1
   var whole: UInt32 = 1
   var roots: UInt32 = 0
+  var tables: UInt64 = 0
 }
 
 struct ExactSceneNode {
@@ -250,6 +251,9 @@ final class Snapshot {
     childrenCallCount += 1
     return childMap[id] ?? []
   }
+  func withChildren<R>(_ id: UInt32, _ body: (UnsafeBufferPointer<UInt32>) -> R) -> R {
+    (childMap[id] ?? []).withUnsafeBufferPointer(body)
+  }
   func childCount(_ id: UInt32) -> Int { childMap[id]?.count ?? 0 }
   func firstChild(_ id: UInt32, only: Bool = false) -> UInt32? {
     guard !only || childMap[id]?.count == 1 else { return nil }
@@ -271,7 +275,7 @@ final class Snapshot {
   func font(_ id: UInt32) -> Float? { nil }
   func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
 
-  func tier(_ node: ExactSceneNode) -> SceneTier {
+  func tier(_ node: ExactSceneNode, tables: UInt64 = ~0) -> SceneTier {
     if node.kind != SceneKind.box.rawValue { return .view }
     if paints[node.node] != nil || clips[node.node] != nil || paintorders[node.node] != nil {
       return .view

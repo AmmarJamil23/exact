@@ -397,3 +397,63 @@ fn a_virtual_list_refreshes_its_quiet_interval_on_the_same_scroll_node() {
         exact_worker_free(s);
     }
 }
+
+#[cfg(all(exact_host_appkit, exact_native))]
+#[test]
+fn virtual_list_steady_scroll_reuses_quiet_table_and_skips_unchanged_identifiers() {
+    extern "C" fn count_ids(ctx: *mut c_void, _: u32, _: u32, _: *const u8, _: usize) {
+        unsafe { *ctx.cast::<usize>() += 1 };
+    }
+    let plan = contract::compile(
+        r#"component App
+  view
+    list listStyle="none" virtualized=true height=120 estimated-item-height=40
+      for item in range(100) key=item
+        text `${item}` height=40
+"#,
+    )
+    .unwrap()
+    .encode();
+    unsafe {
+        let s = grid_worker(&plan, 10, 16.);
+        let wake = attach_wake(s);
+        let mut rev = wait_revision(s, &wake);
+        let scroll = node(&rev, exact_scene::flag::SCROLLS);
+        settle_ack(s);
+        let mut calls = 0usize;
+        let mut cursor = exact_worker_identifiers(
+            s,
+            ptr::null_mut(),
+            ptr::from_mut(&mut calls).cast(),
+            count_ids,
+        );
+        let mut frames = Vec::new();
+        for offset in [1200., 2000., 2800.] {
+            let h = rev.header;
+            let target = Target::new(h.revision, scroll.node, scroll.generation);
+            assert!(exact_worker_scrolled(
+                s,
+                h.session,
+                h.generation,
+                &target,
+                offset,
+                3880.,
+                false
+            ));
+            rev = wait_revision(s, &wake);
+            settle_ack(s);
+            let before = calls;
+            cursor =
+                exact_worker_identifiers(s, cursor, ptr::from_mut(&mut calls).cast(), count_ids);
+            assert_eq!(calls, before);
+            let mut slack = -1.0;
+            assert_eq!(exact_worker_list_rows(s, scroll.node, &mut slack), 100);
+            assert!(slack >= 0.0);
+            frames.push(visible(s));
+        }
+        assert!(ptr::eq(frames[0].quiet(), frames[1].quiet()));
+        assert!(ptr::eq(frames[1].quiet(), frames[2].quiet()));
+        exact_apple_session::identifiers::exact_identifier_cursor_free(cursor.cast());
+        exact_worker_free(s);
+    }
+}

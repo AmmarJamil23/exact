@@ -84,8 +84,15 @@ pub unsafe extern "C" fn exact_worker_identifiers(
     receive: identifiers::Receive,
 ) -> *mut identifiers::Cursor {
     let s = &*raw.cast::<WorkerSession>();
-    let Some(names) = s.meta.0.lock().unwrap().appkit.visible.clone() else {
-        return cursor;
+    let names = {
+        let meta = s.meta.0.lock().unwrap();
+        let Some(visible) = meta.appkit.visible.as_ref() else {
+            return cursor;
+        };
+        if !cursor.is_null() && (*cursor).matches_stamp(visible.stamp) {
+            return cursor;
+        }
+        visible.clone()
     };
     identifiers::read_test_identifiers(
         |since, visit| {
