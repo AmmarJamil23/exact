@@ -94,11 +94,7 @@ impl CoreSession {
                     _ => 0,
                 })
                 .sum();
-            return if grows != 0 {
-                Ok(true)
-            } else {
-                self.orders_changed(epoch)
-            };
+            return Ok(grows != 0);
         }
         let mut order = Vec::new();
         order.try_reserve_exact(batches.len())?;
@@ -144,11 +140,7 @@ impl CoreSession {
                 &mut self.counters,
             )?;
         }
-        if changed {
-            Ok(true)
-        } else {
-            self.orders_changed(epoch)
-        }
+        Ok(changed)
     }
     /// Whether the turn's splices leave some parent's child order other than the reader's,
     /// each parent's batches composed from the order the turn began with

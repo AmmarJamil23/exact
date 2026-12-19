@@ -1559,6 +1559,24 @@ another half row, measure it before paint and show the bottom half
 of the preceding row. Match a full layout for both caret positions
 and the selection after Down.
 
+[Clip the top of the field](../host/windows/form/tests/desktop/device.rs)
+and edit the second paragraph before the first paint. A preceding
+paragraph can wait if it ends above the visible area and the preceding
+hard lines, at one row each, fill the space above the edit. Otherwise
+measure it. When the first paragraph fits on one line, a field two
+and a half rows high must move the second row up by half a row.
+
+At all four scales, show only the last row of a two-row field. Check
+the edit without waiting, then reveal one pixel or press Up. Both
+need the preceding layout. Check the selection after Up. Compare
+pixels, the caret, selection bounds, visible ranges and text rectangles
+with a full layout on software and in the hardware field trial.
+For a scroll or explicit reveal, keep the first row of the full
+field available to anchor the reading position across a rewrap.
+Reveal the last line with the selection at the start of the
+document. Check that the hidden first line is measured and that
+the selection stays put.
+
 At a hard break, Right from the measured row enters the next paragraph
 at its first visual position. Down from column zero does the same. Left
 enters the last visual position of the previous paragraph. Apply the

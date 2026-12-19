@@ -329,7 +329,7 @@ fn seeded_list_item_joins_with_its_pressable() {
     let child = &mut children[0];
     child.rect.x = 15;
     assert_eq!(child.parent, Some(row.target));
-    let group = mount(row);
+    let mut group = mount(row);
     let button = mount(child);
     let list = Fixed::new();
     let first = Rc::new(Cell::new(None));
@@ -362,23 +362,47 @@ fn seeded_list_item_joins_with_its_pressable() {
             .1,
         72.
     );
+    let mut order = HashMap::new();
+    native::record(&mut order, group.container(), &button.widget);
+    assert!(order.is_empty(), "a lone button needs no order entry");
+    group.apply(row, 0, &mut Default::default());
+    native::record(&mut order, group.container(), &button.widget);
+    assert!(order.is_empty(), "the next frame must start a fresh order");
     let extra = Label::new(Some("Later"));
     group.container().put(&extra, 16., 24.);
+    native::record(&mut order, group.container(), extra.upcast_ref());
+    button.widget.insert_after(group.container(), Some(&extra));
+    native::restack(order, [], &gtk4::Overlay::new(), &Default::default());
     assert_eq!(
         button.widget.next_sibling().as_ref(),
         Some(extra.upcast_ref::<Widget>())
     );
+    group.apply(row, 0, &mut Default::default());
+    let mut order = HashMap::new();
+    native::record(&mut order, group.container(), &button.widget);
+    assert!(
+        order.contains_key(group.container()),
+        "a retiring sibling still needs the container"
+    );
+    native::restack(
+        order,
+        [extra.upcast_ref()],
+        &gtk4::Overlay::new(),
+        &Default::default(),
+    );
+    assert!(extra.parent().is_none());
+    assert_eq!(button.widget.parent().as_ref(), Some(&group.widget));
     list.remove(&group.widget);
     assert!(scroll::NewRow::put(&list, &group.widget, row, None, &old).is_none());
     assert_eq!(list.first_child().as_ref(), Some(&group.widget));
 }
 
-pub(super) fn siblings(parent: &Fixed, children: Vec<Widget>) -> HashMap<Fixed, native::Siblings> {
-    let mut group = native::Siblings::default();
+pub(super) fn siblings(parent: &Fixed, children: Vec<Widget>) -> native::Siblings {
+    let mut order = native::Siblings::new();
     for child in children {
-        group.push(child);
+        native::record(&mut order, parent, &child);
     }
-    HashMap::from([(parent.clone(), group)])
+    order
 }
 
 #[gtk4::test]
@@ -388,12 +412,11 @@ fn seeded_single_child_keeps_sibling_storage_inline() {
     let button = Button::new();
     row.put(&button, 0., 0.);
     let mut order = siblings(&row, vec![button.clone().upcast()]);
-    let children = order.get_mut(&row).unwrap();
-    assert_eq!(children.tail.capacity(), 0);
+    assert_eq!(order[&row].1.capacity(), 0);
     let label = Label::new(None);
     row.put(&label, 0., 0.);
-    children.push(label.clone().upcast());
-    assert_eq!(children.tail.as_slice(), [label.clone().upcast::<Widget>()]);
+    native::record(&mut order, &row, label.upcast_ref());
+    assert_eq!(order[&row].1.as_slice(), [label.clone().upcast::<Widget>()]);
     button.insert_after(&row, Some(&label));
     native::restack(order, [], &gtk4::Overlay::new(), &Default::default());
     assert_eq!(
@@ -540,4 +563,32 @@ fn seeded_desktop_roles_restore_both_flags_before_naming_a_button() {
             assert!(gtk4::test_accessible_has_state(&button, key), "{key:?}");
         }
     }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_departing_rows_bound_the_next_widget_map() {
+    let controls = directory();
+    let mut widgets = HashMap::new();
+    for c in &controls {
+        widgets.insert(c.target, mount(c));
+    }
+    let count = widgets.len();
+    assert!(count >= 8);
+    let first = controls[0].target;
+    let retained = widgets[&first].widget.clone();
+    let previous = native::refill(&mut widgets, 4 * count);
+    assert!(widgets.is_empty());
+    assert_eq!(previous.len(), count);
+    let reserved = widgets.capacity();
+    assert!((count..4 * count).contains(&reserved));
+    widgets.extend(previous);
+    assert_eq!(widgets.capacity(), reserved);
+    assert_eq!(widgets[&first].widget, retained);
+
+    let previous = native::refill(&mut widgets, 1);
+    assert_eq!(previous[&first].widget, retained);
+    assert!((1..count).contains(&widgets.capacity()));
+    assert!(native::refill(&mut widgets, count).is_empty());
+    assert_eq!(widgets.capacity(), 0);
 }
