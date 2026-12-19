@@ -1,7 +1,7 @@
 //! `exact check`: multi-file Contract compiler diagnostics with `exact fix`-compatible
 //! structured edits and P15 editor grammar generation (`LLP 1209.009` D3, `LLP 1223.003` D2).
 
-use exact_core_plan::AdmissionHost;
+use exact_core_plan::{AdmissionHost, AdmissionSite};
 use exact_diag::{ids, Applicability, Diagnostic, FileEdit, Fix, Id, Range, Replacement};
 use exact_op::{Outcome, Request};
 use serde_json::{json, Value};
@@ -442,18 +442,30 @@ pub(super) fn check_source(
                     Default::default(),
                 );
             }
-            let paths = admit::bound_path_sites(&plan);
-            if !paths.is_empty() {
-                let fix = "Use literal geometry. You can bind fill, stroke or color to state.";
-                refuse(
-                    format!("Android cannot draw an SVG path with a dynamic d attribute. {fix}"),
-                    Some("host.android.vector".into()),
-                    Some(fix.into()),
-                    paths,
+            if exact_core_link::plan_uses_vectors(&plan) {
+                let (_, issues) = exact_vector::lower::lower_catalogue(
+                    &plan,
+                    None,
+                    exact_vector::Catalogue::Android,
                 );
+                for issue in issues {
+                    let node = exact_plan::NodesId(issue.site);
+                    let site = issue.binding.map_or(AdmissionSite::Node(node), |id| {
+                        AdmissionSite::NodeBinding(node, id)
+                    });
+                    refuse(
+                        format!(
+                            "Android cannot draw this SVG ({}). {}",
+                            issue.what, issue.fix
+                        ),
+                        Some("host.android.vector".into()),
+                        Some(issue.fix),
+                        [site].into(),
+                    );
+                }
             }
             let files: std::collections::BTreeSet<_> = exact_core_plan::file_inputs(&plan)
-                .map(exact_core_plan::AdmissionSite::Node)
+                .map(AdmissionSite::Node)
                 .collect();
             if !files.is_empty() {
                 refuse(

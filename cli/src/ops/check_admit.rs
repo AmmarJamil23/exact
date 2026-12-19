@@ -237,26 +237,6 @@ pub(super) fn element_reveal(name: &str, argc: u64) -> bool {
     name == "scrollIntoView" && argc == 4
 }
 
-// The Android catalogue can update paint, but only UIKit can replace the outline.
-pub(super) fn bound_path_sites(plan: &Plan) -> BTreeSet<AdmissionSite> {
-    let mut sites = BTreeSet::new();
-    for (i, node) in plan.nodes.iter().enumerate() {
-        let site = exact_plan::NodesId(i as u32);
-        if node.node_type != NodeType::SvgPath as u8
-            || !exact_vector::lower::has_bound_path(plan, site.0)
-        {
-            continue;
-        }
-        for id in node.bindings.iter() {
-            let b = plan.binding(id);
-            if b.kind == BindingKind::Prop && b.id == PropId::D as u16 {
-                sites.insert(AdmissionSite::NodeBinding(site, id));
-            }
-        }
-    }
-    sites
-}
-
 pub(super) fn refusal_ranges(
     ctx: &AdmissionContext<'_>,
     key: Option<&str>,

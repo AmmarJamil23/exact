@@ -6,15 +6,8 @@ use crate::vocab::{NodeType, PropId};
 use exact_core::layout_seam::LayoutKind;
 use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Plan, StrId};
 
-pub(super) fn literal_clip_rule(
-    p: &Plan,
-    n: &exact_plan::NodesRow,
-    b: &exact_plan::BindingsRow,
-) -> bool {
-    NodeType::from_wire(n.node_type)
-        .is_some_and(|ty| matches!(ty, NodeType::Svg | NodeType::SvgGroup) || ty.is_svg_shape())
-        && crate::literal_value(p, b)
-            .is_some_and(|v| matches!(v.as_str(), Some("nonzero" | "evenodd")))
+pub(super) fn svg_part(n: &exact_plan::NodesRow) -> bool {
+    NodeType::from_wire(n.node_type).is_some_and(|ty| ty == NodeType::SvgGroup || ty.is_svg_shape())
 }
 
 /// Whole minutes since midnight for a canonical HH:mm control value.
@@ -666,9 +659,7 @@ fn may_emit_none(mut code: &[u8]) -> bool {
 /// overflow declaration on any node.
 pub fn needs_clips(p: &Plan, n: &exact_plan::NodesRow) -> bool {
     use crate::vocab::{NodeType, StyleId};
-    NodeType::ALL
-        .iter()
-        .any(|ty| *ty as u16 == u16::from(n.node_type) && ty.scrolls_by_default())
+    NodeType::from_wire(n.node_type).is_some_and(NodeType::scrolls_by_default)
         || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
             b.kind == BindingKind::Style
                 && (b.id == StyleId::OverflowX as u16 || b.id == StyleId::OverflowY as u16)
@@ -948,15 +939,10 @@ fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Optio
 /// Resolve the two authored axes with the kernel rule and the scroll node's default.
 pub(super) fn clip_axes(p: &Plan, n: &exact_plan::NodesRow) -> [bool; 2] {
     use crate::vocab::{NodeType, Overflow, StyleId};
-    let scroll = NodeType::from_wire(n.node_type).is_some_and(|ty| ty.scrolls_by_default());
-    let mut axes = [
-        Overflow::Visible,
-        if scroll {
-            Overflow::Auto
-        } else {
-            Overflow::Visible
-        },
-    ];
+    let mut axes = [Overflow::Visible; 2];
+    if NodeType::from_wire(n.node_type).is_some_and(NodeType::scrolls_by_default) {
+        axes[1] = Overflow::Auto;
+    }
     for id in n.bindings.iter() {
         let b = p.binding(id);
         if b.kind != BindingKind::Style
