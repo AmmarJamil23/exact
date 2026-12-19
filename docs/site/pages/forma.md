@@ -82,6 +82,8 @@ A token named for a colour role replaces the role in the app, as `AccentColor` d
 
 `light-dark(light, dark)` gives a colour for each scheme. The app follows the system's scheme until an action calls `setScheme("light")`, `setScheme("dark")` or `setScheme("system")`. On the web, `setScheme` needs `app.id` in `app.json` to name its scheme cookie. `color-scheme="dark"` on an element draws that subtree in dark, whatever the app's scheme. iOS, macOS, Linux and the web apply `setScheme`. Android accepts it and follows the system's setting.
 
+For a stylesheet with `:root` and `.dark`, run `contract forma import shadcn theme.css --app .`. Review the JSON proposal and copy the brand values into `theme`. Keep `--primary` and `--primary-foreground` together as a fill and its label, each with a `light-dark()` pair. Use `--radius` for brand corners. Leave control colours and focus rings to the platform. For secondary text and dividers, prefer the roles `-exact-secondary-label` and `-exact-separator`. A hover background such as `--accent` serves a different purpose from the app tint `AccentColor`.
+
 ## App modes
 
 An app can offer its own modes, such as a dim and a black dark theme. `axes` declares each mode's values, and the first value is the default. `under scheme=dark` limits an axis to the dark scheme. A `when` line under a token gives its value in a mode.
@@ -192,7 +194,7 @@ For `<app>`, give an app directory, an `app.contract` or a `.forma` file.
 | `contract forma fmt <app> [--check]` | Formats `app.forma`. `--check` exits with status 1 when the file is not formatted. |
 | `contract forma gen ts\|rust\|swift\|kotlin <app> [-o dir]` | Writes token names for code in another language, in `.exact/forma/` by default. With an `exports` block, only the tokens it lists. |
 | `contract forma export dtcg <app> [-o file]` | Writes the design as [Design Tokens](https://www.designtokens.org/tr/2025.10/format/) JSON. |
-| `contract forma import css <file> [--app dir]` | Copies a stylesheet's custom properties into the design, between `// forma:import <file>` and `// forma:end`. A second import rewrites that block. |
+| `contract forma import css <file> [--app dir]` | Writes `:root` properties and dark media overrides between `// forma:import <file>` and `// forma:end`. A reimport replaces that block. A refusal, including a `.dark` rule, leaves the file untouched. |
 | `contract forma import shadcn\|tailwind <file>`, `dtcg <file or dir>`, `pen <file>`, `astryx <file>` (`[--app dir] [--prefix prefix]`) | Prints the tokens it would add as JSON, without writing the design. |
 | `contract forma serve --stdio <app dir>` | Serves the design to an editor as JSON lines on standard input and output. |
 
