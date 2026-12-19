@@ -704,18 +704,31 @@ mod domain {
         {
             return None;
         }
-        let init = p.code_at(row.init);
-        match Scan::scalar(&init) {
-            Some(super::Value::Number(n)) => add(Value::Number(n))?,
-            Some(super::Value::Str(s)) => add(Value::str(p.str(s)))?,
+        let initial = match Scan::scalar(&p.code_at(row.init)) {
+            Some(super::Value::Number(n)) => (Opcode::Number, n.to_bits()),
+            Some(super::Value::Str(s)) => (Opcode::Str, u64::from(s.0)),
             _ => return None,
-        }
-        'writers: for action in p
-            .actions
-            .iter()
-            .filter(|r| r.writes.iter().any(|i| p.write(i).slot == slot))
-        {
-            let code = p.code_at(action.body);
+        };
+        add(literal(p, initial.0, initial.1)?)?;
+        // Interned height writers share bodies. Charge overlapping ranges before reading them.
+        let mut bodies = BTreeSet::new();
+        let mut literals = BTreeSet::new();
+        let mut remaining = p.code_len().saturating_add(p.writes.len());
+        'writers: for action in p.actions.iter() {
+            if height {
+                remaining = remaining.checked_sub(action.writes.len as usize)?;
+            }
+            if !action.writes.iter().any(|i| p.write(i).slot == slot) {
+                continue;
+            }
+            let body = action.body;
+            if height {
+                if !bodies.insert((body.offset, body.len)) {
+                    continue;
+                }
+                remaining = remaining.checked_sub(body.len as usize)?;
+            }
+            let code = p.code_at(body);
             let mut r = exact_plan::bytes::Reader::new(&code);
             let mut last = None;
             while !r.is_empty() {
@@ -737,11 +750,15 @@ mod domain {
                     return None;
                 }
                 if op == Opcode::StoreSlot && args[0] == u64::from(slot.0) {
-                    add(last.take()?)?;
+                    // Materialize only the target slot's distinct height literals.
+                    let (op, arg) = last.take()?;
+                    if !height || ((op, arg) != initial && literals.insert((op as u8, arg))) {
+                        add(literal(p, op, arg)?)?;
+                    }
                 }
                 // An inlined helper drops its parameters but leaves the result on the stack.
                 if !height || op != Opcode::DropLocal {
-                    last = literal(p, op, args[0]);
+                    last = Some((op, args[0]));
                 }
             }
         }

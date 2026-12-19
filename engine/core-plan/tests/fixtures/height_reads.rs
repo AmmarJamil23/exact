@@ -30,3 +30,57 @@ fn a_short_budget_never_caches_a_partial_writer_index() {
     assert_eq!(reads.remaining, 0);
     assert!(reads.writers(&plan, 0).is_none());
 }
+
+#[test]
+fn closed_height_writers_materialize_each_literal_once() {
+    use std::fmt::Write;
+    let tall = format!("{}24px", " ".repeat(4096));
+    let mut source = String::from(
+        r#"component App:
+  state height = "20px"
+  state note = ""
+  state count = 0
+"#,
+    );
+    // Shared bodies and distinct bodies can both refer to one long literal.
+    for i in 0..16 {
+        writeln!(
+            source,
+            "  action set{i}:\n    count = {}\n    note = \"{tall}\"\n    height = \"{tall}\"",
+            i % 4
+        )
+        .unwrap();
+    }
+    source.push_str(
+        r#"  action reset:
+    height = "20px"
+  action larger:
+    height = "28px"
+  view:
+    text "A" line-height=height
+"#,
+    );
+    let plan = contract::compile(&source).unwrap();
+    assert_eq!(plan.actions[0].body, plan.actions[4].body);
+    assert_ne!(plan.actions[0].body, plan.actions[1].body);
+    let binding = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == crate::vocab::StyleId::LineHeight as u16
+        })
+        .unwrap();
+    let mut result = (Vec::new(), false);
+    let (_, bytes) = crate::state::work_tests::allocation_work(|| {
+        result = crate::LineHeights::known(&plan, &binding);
+    });
+    let (values, closed) = result;
+    assert!(closed);
+    assert_eq!(values.len(), 3);
+    assert_eq!(
+        values,
+        ["20px", tall.as_str(), "28px"].map(exact_plan::Value::str)
+    );
+    assert!(bytes < 2 * tall.len(), "allocated {bytes} bytes");
+}
