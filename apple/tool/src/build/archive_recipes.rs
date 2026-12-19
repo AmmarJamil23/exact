@@ -69,7 +69,8 @@ fn macos_release_flags(target: &str, development: bool) -> Vec<&'static str> {
         "-Cllvm-args=-tail-merge-size=2",
     ];
     if target == "aarch64-apple-darwin" {
-        // Include speed-optimized crates and the standard library in outlining.
+        // Outline size-profile crates and prebuilt stdlib; toolchain/device/remap-rustc marks
+        // speed-profile layout solvers and SIMD UTF-8 validation `nooutline`.
         flags.extend([
             "-Cllvm-args=-enable-machine-outliner=always",
             "-Cllvm-args=-machine-outliner-reruns=2",
