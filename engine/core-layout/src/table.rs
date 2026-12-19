@@ -236,18 +236,9 @@ impl CoreLayoutDriver {
             .tables
             .as_deref()
             .is_some_and(|t| t.formed.contains_key(&slot));
-        if owner.is_none() && placed.is_none() && !formed {
-            return;
-        }
-        let tables = self.tables_mut();
-        if let Some(t) = owner {
-            tables.stale.insert(t);
-        }
-        if let Some(t) = placed {
-            tables.stale.insert(t);
-        }
-        if formed {
-            tables.stale.insert(slot);
+        let stale = [owner, placed, formed.then_some(slot)];
+        if stale.iter().any(Option::is_some) {
+            self.tables_mut().stale.extend(stale.into_iter().flatten());
         }
     }
 
@@ -351,15 +342,10 @@ impl CoreLayoutDriver {
     }
 
     pub(crate) fn table_set_span(&mut self, id: SlotId, row: bool, span: Option<u32>) {
-        let changed = {
-            let tables = self.tables_mut();
-            let entry = tables.spans.entry(id).or_default();
-            let field = if row { &mut entry.1 } else { &mut entry.0 };
-            let changed = *field != span;
+        let entry = self.tables_mut().spans.entry(id).or_default();
+        let field = if row { &mut entry.1 } else { &mut entry.0 };
+        if *field != span {
             *field = span;
-            changed
-        };
-        if changed {
             self.mark_table_stale_for(id);
         }
     }
@@ -426,11 +412,7 @@ impl CoreLayoutDriver {
             let Some(key) = self.key_of(slot) else {
                 continue;
             };
-            let kids: Vec<NodeKey> = self
-                .dom_children_of(slot)
-                .into_iter()
-                .filter_map(|c| self.key_of(c))
-                .collect();
+            let kids = self.child_keys(self.dom_children_of(slot));
             self.set_solver_children(key, &kids);
             let meta = self.nodes.find(&slot_key(slot)).unwrap();
             let (k, s) = (meta.kind, meta.style.clone());
@@ -487,12 +469,15 @@ impl CoreLayoutDriver {
         (col.unwrap_or(1), row.unwrap_or(1))
     }
 
-    fn dom_children_of(&self, slot: SlotId) -> Vec<SlotId> {
+    fn dom_children_of(&self, slot: SlotId) -> &[SlotId] {
         self.tables
             .as_deref()
             .and_then(|t| t.dom_children.get(&slot))
-            .cloned()
-            .unwrap_or_default()
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn child_keys(&self, slots: &[SlotId]) -> Vec<NodeKey> {
+        slots.iter().filter_map(|&slot| self.key_of(slot)).collect()
     }
 
     fn is_shown(&self, slot: SlotId) -> bool {
@@ -503,36 +488,29 @@ impl CoreLayoutDriver {
 
     fn form(&self, table: SlotId) -> (Formed, Vec<Item>) {
         let ctx = self.table_context(table);
-        if ctx.is_none() || ctx == Some(Context::Items) {
-            return (
-                Formed {
-                    context: ctx,
-                    ..Formed::default()
-                },
-                Vec::new(),
-            );
-        }
-        let children = self.dom_children_of(table);
-        if ctx == Some(Context::Table) {
-            return self.form_grid(table, &children, ctx);
-        }
         let mut formed = Formed {
             context: ctx,
             ..Formed::default()
         };
         let mut placed = Vec::new();
-        let shown: Vec<SlotId> = children.into_iter().filter(|&c| self.is_shown(c)).collect();
-        let mut i = 0;
-        while i < shown.len() {
-            if self.table_of(shown[i]) != Some(table) {
-                i += 1;
-                continue;
-            }
-            let start = i;
-            while i < shown.len() && self.table_of(shown[i]) == Some(table) {
-                i += 1;
-            }
-            let (grid, mut items) = self.form_grid(table, &shown[start..i], ctx);
+        if ctx.is_none() || ctx == Some(Context::Items) {
+            return (formed, placed);
+        }
+        let children = self.dom_children_of(table);
+        if ctx == Some(Context::Table) {
+            return self.form_grid(table, children, ctx);
+        }
+        let shown: Vec<SlotId> = children
+            .iter()
+            .copied()
+            .filter(|&c| self.is_shown(c))
+            .collect();
+        // A visible child owned by another context separates anonymous grids.
+        for run in shown
+            .split(|&c| self.table_of(c) != Some(table))
+            .filter(|run| !run.is_empty())
+        {
+            let (grid, mut items) = self.form_grid(table, run, ctx);
             if grid.parts.is_empty() {
                 continue;
             }
@@ -559,20 +537,19 @@ impl CoreLayoutDriver {
     ) -> (Formed, Vec<Item>) {
         let of = |s: SlotId, part: Part| self.part_of(s) == Some(part) && self.is_shown(s);
         let mut out: Vec<Item> = Vec::new();
-        let whole = |row, rows| Area {
-            row,
-            rows,
-            column: 0,
-            columns: 0,
+        let full_width = |slot, row, rows| Item {
+            slot,
+            area: Area {
+                row,
+                rows,
+                ..Area::default()
+            },
+            spans: (1, 1),
+            grid: 0,
         };
         let mut y = 0u32;
         for &c in children.iter().filter(|&&c| of(c, Part::Caption)) {
-            out.push(Item {
-                slot: c,
-                area: whole(y, 1),
-                spans: (1, 1),
-                grid: 0,
-            });
+            out.push(full_width(c, y, 1));
             y += 1;
         }
         let mut groups: Vec<(Option<SlotId>, Vec<SlotId>)> = Vec::new();
@@ -590,7 +567,8 @@ impl CoreLayoutDriver {
                 if of(c, Part::Group) {
                     let rows: Vec<SlotId> = self
                         .dom_children_of(c)
-                        .into_iter()
+                        .iter()
+                        .copied()
                         .filter(|&r| of(r, Part::Row))
                         .collect();
                     let kind = self.nodes.find(&slot_key(c)).map(|m| m.kind);
@@ -621,12 +599,7 @@ impl CoreLayoutDriver {
         let mut columns = 0u32;
         for (group, rows) in head.into_iter().chain(groups).chain(foot) {
             if let Some(g) = group {
-                out.push(Item {
-                    slot: g,
-                    area: whole(y, rows.len() as u32),
-                    spans: (1, 1),
-                    grid: 0,
-                });
+                out.push(full_width(g, y, rows.len() as u32));
             }
             // Active downward-growing cells from earlier rows: `(start_col, end_col, end_row)`,
             // sorted by `start_col`.
@@ -635,12 +608,7 @@ impl CoreLayoutDriver {
             let mut next: Vec<(u32, u32, usize)> = Vec::new();
             for (r, &row) in rows.iter().enumerate() {
                 if row != table {
-                    out.push(Item {
-                        slot: row,
-                        area: whole(y, 1),
-                        spans: (1, 1),
-                        grid: 0,
-                    });
+                    out.push(full_width(row, y, 1));
                 }
                 if r >= min_end_row {
                     downward.retain(|span| span.2 > r);
@@ -653,11 +621,11 @@ impl CoreLayoutDriver {
                 let mut x = 0u32;
                 let mut cursor = 0usize;
                 let cells = if row == table {
-                    children.to_vec()
+                    children
                 } else {
                     self.dom_children_of(row)
                 };
-                for cell in cells.into_iter().filter(|&c| of(c, Part::Cell)) {
+                for &cell in cells.iter().filter(|&&c| of(c, Part::Cell)) {
                     while cursor < downward.len() && downward[cursor].0 <= x {
                         x = x.max(downward[cursor].1);
                         cursor += 1;
@@ -730,16 +698,10 @@ impl CoreLayoutDriver {
     /// Rebuild all stale table grids before the next layout pass.
     pub(crate) fn refresh_tables(&mut self) -> Result<(), CoreFault> {
         for _ in 0..4 {
-            let stale: Vec<SlotId> = {
-                let Some(tables) = self.tables.as_deref() else {
-                    return Ok(());
-                };
-                if tables.stale.is_empty() {
-                    return Ok(());
-                }
-                tables.stale.iter().copied().collect()
-            };
-            self.tables_mut().stale.clear();
+            if self.tables.as_deref().is_none_or(|t| t.stale.is_empty()) {
+                return Ok(());
+            }
+            let stale = core::mem::take(&mut self.tables_mut().stale);
             for table in stale {
                 self.make_table(table)?;
             }
@@ -818,13 +780,12 @@ impl CoreLayoutDriver {
 
         if !formed.anon.is_empty() {
             for grid in &formed.anon {
-                let items: Vec<NodeKey> =
-                    grid.parts.iter().filter_map(|&s| self.key_of(s)).collect();
+                let items = self.child_keys(&grid.parts);
                 self.set_solver_children(grid.node.unwrap(), &items);
             }
             let mut ids = Vec::new();
             let mut last_grid = None;
-            for child in self.dom_children_of(table) {
+            for &child in self.dom_children_of(table) {
                 if !self.is_shown(child) {
                     continue;
                 }
@@ -846,11 +807,7 @@ impl CoreLayoutDriver {
             }
             self.set_solver_children(table_key, &ids);
         } else if laid {
-            let items: Vec<NodeKey> = formed
-                .parts
-                .iter()
-                .filter_map(|&s| self.key_of(s))
-                .collect();
+            let items = self.child_keys(&formed.parts);
             self.set_solver_children(table_key, &items);
         } else {
             let is_flat = self
@@ -859,11 +816,7 @@ impl CoreLayoutDriver {
                 .and_then(|t| t.placed.get(&table))
                 .is_some_and(|p| p.flat);
             if !is_flat {
-                let kids: Vec<NodeKey> = self
-                    .dom_children_of(table)
-                    .into_iter()
-                    .filter_map(|c| self.key_of(c))
-                    .collect();
+                let kids = self.child_keys(self.dom_children_of(table));
                 self.set_solver_children(table_key, &kids);
             }
         }
@@ -879,7 +832,8 @@ impl CoreLayoutDriver {
         // Restyle child contexts if formatting context changed.
         let child_contexts: Vec<SlotId> = self
             .dom_children_of(table)
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&c| {
                 let ctx = self.table_context(c);
                 let prev = self.tables.as_deref().and_then(|t| t.formed.get(&c));
@@ -1112,14 +1066,7 @@ impl CoreLayoutDriver {
 }
 
 fn tracks_dom_children(kind: LayoutKind) -> bool {
-    matches!(
-        kind,
-        LayoutKind::Table
-            | LayoutKind::TableHead
-            | LayoutKind::TableBody
-            | LayoutKind::TableFoot
-            | LayoutKind::TableRow
-    )
+    matches!(Part::of(kind), Some(Part::Table | Part::Group | Part::Row))
 }
 
 fn place(area: Area, grid_cols: u32, out: &mut BoxStyle) {
