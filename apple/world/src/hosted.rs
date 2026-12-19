@@ -935,13 +935,13 @@ impl<S: WorldSurface> World<AppleDeviceEvent> for HostedWorld<S> {
 
     /// The envelope holds no device hold: they are released first, as at a
     /// hide, and the restored world's first tick lets them go (A14).
-    fn save(&mut self, _at: WallTime) -> Result<Vec<u8>, Refusal> {
+    fn save(&mut self, at: WallTime) -> Result<Vec<u8>, Refusal> {
         let queue = self.queue.snapshot()?;
         self.release_held();
         Ok(Envelope::write(
             &self.sim.save(),
             &queue,
-            self.absent_since,
+            self.absent_since.or(self.revision.map(|_| at)),
             self.away,
             self.origin,
         ))
