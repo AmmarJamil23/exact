@@ -279,9 +279,9 @@ private final class EdgeChange {
 @MainActor func arrangedParent(_ host: SessionView, _ node: UInt32) -> UIView? { host.views[node] }
 
 @MainActor private func checkPaneEdges(_ host: SessionView, _ results: UIView) {
-  let detailFrame = host.frame
   let window = UIWindow(frame: host.bounds)
-  host.owner.view = host
+  // The tab controller sizes its root view to the phone. Keep the two-column fixture inside it.
+  host.owner.view.addSubview(host)
   let tabs = UITabBarController()
   window.rootViewController = tabs
   tabs.viewControllers = [host.owner]
@@ -303,7 +303,6 @@ private final class EdgeChange {
     window.rootViewController = nil
     host.removeFromSuperview()
     host.owner.view = nil
-    host.frame = detailFrame
   }
   func drain() {
     var finished = false
@@ -374,7 +373,7 @@ private final class EdgeChange {
 
   // Keep the old controller in the window while another view takes its slot.
   host.reports.removeAll()
-  reportArrangedOwners(host)
+  pane.viewSafeAreaInsetsDidChange()
   host.views[30] = UIView()
   drain()
   precondition(!host.reports.contains(30), "a replaced pane reported its old safe area")
