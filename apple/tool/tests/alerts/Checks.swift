@@ -2,6 +2,8 @@ import UIKit
 
 final class AlertChecks {
   weak var host: SessionView?
+  private var sheetStep = 0
+  private var awaitingAction = false
   var stage = 0, comparisons = 0, failures: [String] = [], ticks = 0
   init(_ host: SessionView) {
     self.host = host
@@ -58,7 +60,15 @@ final class AlertChecks {
       check(false, "action target \(label)")
       return
     }
-    do { check(try host.dialogues.press(id), "platform action \(label)") } catch {
+    do {
+      awaitingAction = try host.dialogues.press(
+        id,
+        finished: { [weak self] in
+          // Dismissal posts Close after activation. Let it enqueue its input turn.
+          DispatchQueue.main.async { self?.awaitingAction = false }
+        })
+      check(awaitingAction, "platform action \(label)")
+    } catch {
       check(false, "platform action \(label): \(error)")
       if let owner = host.snapshot?.all.first(where: { host.dialogues.text($0) == "Remove item?" })
       {
@@ -129,7 +139,9 @@ final class AlertChecks {
   }
   func next() {
     guard let host = host else { return }
-    if host.snapshot == nil || host.acknowledgement != nil || host.dialogues.moving {
+    if awaitingAction || host.postedRuns > 0 || host.snapshot == nil
+      || host.acknowledgement != nil || host.dialogues.moving
+    {
       ticks += 1
       if ticks > 100 {
         check(false, "presentation did not settle")
@@ -193,6 +205,39 @@ final class AlertChecks {
             == reference.sheetPresentationController?.detents.count, "sheet detent")
         check(controller.presentingViewController != nil, "sheet presented")
         check(controller.view.bounds.height >= 240, "content height")
+        let steps: [(height: CGFloat, insets: UIEdgeInsets)] = [
+          (240, .zero),
+          (240, .init(top: 9, left: 13, bottom: 17, right: 0)),
+          (288, .init(top: 9, left: 13, bottom: 17, right: 0)),
+          (288, .init(top: 17, left: 13, bottom: 9, right: 0)),
+          (288, .init(top: 17, left: 13, bottom: 0, right: 0)),
+          (240, .init(top: 17, left: 13, bottom: 0, right: 0)),
+          (240, .zero),
+        ]
+        let (height, extra) = steps[sheetStep]
+        let guide = controller.view.safeAreaLayoutGuide.layoutFrame
+        let root = host.views[UInt32(controller.view.tag)]
+        check(guide.minX >= extra.left && guide.minY >= extra.top, "sheet guide changed")
+        check(root?.frame.origin == guide.origin, "dialog follows its sheet guide")
+        check(root?.frame.size == CGSize(width: 360, height: height), "authored dialog size")
+        let edge = id("Done").flatMap { host.views[$0] }.map {
+          $0.convert($0.bounds, to: controller.view).maxY
+        }
+        check(
+          edge == guide.maxY,
+          "sheet step \(sheetStep) guide \(guide) button \(String(describing:edge))")
+        sheetStep += 1
+        if sheetStep < steps.count {
+          let next = steps[sheetStep]
+          if next.height != height {
+            press("Resize")
+          } else {
+            controller.additionalSafeAreaInsets = next.insets
+            controller.view.layoutIfNeeded()
+          }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.next() }
+          return
+        }
       } else {
         check(false, "sheet missing")
       }

@@ -221,6 +221,8 @@ fn refresh_is_append_only_preserving_base_table_ids_across_all_catalogues() {
                             Some("admission") => admission && native,
                             Some("vectors") => vectors && images,
                             Some("tier2_text") => tier2_text,
+                            Some("audio") => cfg!(exact_audio),
+                            Some("hatches") => cfg!(exact_hatches),
                             Some("sdui") => false,
                             _ => row["sparse_extension"] != true,
                         };

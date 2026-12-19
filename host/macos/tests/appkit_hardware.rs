@@ -273,6 +273,8 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
         &source[start..end],
         include_str!("../../../apple/selection/TextReplacement.swift"),
         include_str!("../swift/ReplaceText.swift"),
+        include_str!("../swift/PlainReplacement.swift"),
+        include_str!("FieldSelectionStub.swift"),
         include_str!("Replacement.swift"),
         include_str!("../swift/MarkdownImages.swift"),
         include_str!("ImageReplacement.swift"),
@@ -464,7 +466,7 @@ fn slice1b_verifies_tier2_exgl_fields_and_virtualized_list_work_laws() {
     );
     assert_eq!(fields_probe["tracking_areas"].as_u64(), Some(1));
     assert_eq!(fields_probe["key_loop_rebuilds"].as_u64(), Some(0));
-    assert_eq!(fields_probe["script"]["field_views"].as_u64(), Some(2));
+    assert_eq!(fields_probe["script"]["field_views"].as_u64(), Some(3));
     assert_eq!(fields_probe["script"]["steps"].as_u64(), Some(2));
 
     // 3. 1,000-row virtualized list benchmark app exercising cursor moves (`press`),
@@ -1189,6 +1191,7 @@ fn appkit_reports_the_system_scheme_under_window_overrides() {
 
 fn check_viewport(parts: &[&str]) {
     let shared = concat!(
+        include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/Viewport.swift"),
         include_str!("ViewportSession.swift")
     );
@@ -1357,6 +1360,7 @@ fn build_window_fixture(
         ),
         (config.store || app.join("app.ts").is_file(), "Calls"),
         (selected.scroll, "Scroll"),
+        (selected.scroll, "ScrollReports"),
         (selected.scroll, "RowRecycle"),
         (menus, "Menus"),
         (selected.field, "DragDrop"),
@@ -1378,6 +1382,7 @@ fn build_window_fixture(
         (selected.custom_fonts, "Fonts"),
         (selected.clock, "Wake"),
         (selected.transport, "TransportHost"),
+        (selected.video_controls, "VideoControls"),
     ] {
         if enabled {
             compile.arg(host.join(format!("{file}.swift")));
@@ -1430,11 +1435,11 @@ fn build_window_fixture(
     home
 }
 
-fn run_window(home: &tempfile::TempDir, name: &str, argument: Option<&str>) {
+fn run_window<'a>(home: &tempfile::TempDir, name: &str, args: impl IntoIterator<Item = &'a str>) {
     let root = home.path().canonicalize().unwrap();
     let executable = root.join(format!("{name}.app/Contents/MacOS/{name}"));
     let result = Command::new(executable)
-        .args(argument)
+        .args(args)
         .current_dir(&root)
         .env("HOME", &root)
         .env("CFFIXED_USER_HOME", &root)
@@ -1448,6 +1453,9 @@ fn run_window(home: &tempfile::TempDir, name: &str, argument: Option<&str>) {
         panic!("{name} window {}: {stderr}\n{report}", result.status);
     }
 }
+
+#[path = "mail/field_input.rs"]
+mod field_input;
 
 mod mail;
 
@@ -1463,3 +1471,6 @@ mod select;
 
 #[path = "buttons/mod.rs"]
 mod buttons;
+
+mod cold_boot;
+mod geometry;

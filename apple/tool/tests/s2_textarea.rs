@@ -28,98 +28,6 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-struct SimulatorLease {
-    udid: String,
-    booted_by_us: bool,
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-static SIM_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-impl Drop for SimulatorLease {
-    fn drop(&mut self) {
-        if self.booted_by_us {
-            let _ = Command::new("xcrun")
-                .args(["simctl", "shutdown", &self.udid])
-                .output();
-        }
-    }
-}
-
-fn acquire_simulator() -> Option<SimulatorLease> {
-    let guard = SIM_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let out = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "available", "-j"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let devices = json.get("devices")?.as_object()?;
-    let mut runtimes: Vec<(&String, &serde_json::Value)> = devices
-        .iter()
-        .filter(|(rt, _)| rt.contains("iOS"))
-        .collect();
-    runtimes.sort_by(|a, b| b.0.cmp(a.0));
-    let mut fallback_iphone: Option<String> = None;
-    for (_, list) in runtimes {
-        let Some(arr) = list.as_array() else {
-            continue;
-        };
-        for dev in arr {
-            if !dev
-                .get("isAvailable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let Some(udid) = dev.get("udid").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let state = dev.get("state").and_then(|v| v.as_str()).unwrap_or("");
-            let name = dev.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if state == "Booted" {
-                return Some(SimulatorLease {
-                    udid: udid.to_owned(),
-                    booted_by_us: false,
-                    _guard: guard,
-                });
-            }
-            if fallback_iphone.is_none() && name.contains("iPhone") {
-                fallback_iphone = Some(udid.to_owned());
-            }
-        }
-    }
-    let udid = fallback_iphone?;
-    let boot = Command::new("xcrun")
-        .args(["simctl", "boot", &udid])
-        .output()
-        .ok()?;
-    if !boot.status.success()
-        && !String::from_utf8_lossy(&boot.stderr)
-            .contains("Unable to boot device in current state: Booted")
-    {
-        return None;
-    }
-    let ready = Command::new("xcrun")
-        .args(["simctl", "bootstatus", &udid, "-b"])
-        .output()
-        .ok()?;
-    if !ready.status.success() {
-        let _ = Command::new("xcrun")
-            .args(["simctl", "shutdown", &udid])
-            .output();
-        return None;
-    }
-    Some(SimulatorLease {
-        udid,
-        booted_by_us: true,
-        _guard: guard,
-    })
-}
-
 fn sim_sdk() -> String {
     let out = Command::new("xcrun")
         .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
@@ -133,13 +41,6 @@ fn sim_target() -> String {
     let arch = std::env::consts::ARCH;
     let swift_arch = if arch == "aarch64" { "arm64" } else { "x86_64" };
     format!("{swift_arch}-apple-ios16.0-simulator")
-}
-
-fn run_on_sim(sim: &SimulatorLease, bin: &Path) -> std::process::Output {
-    Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.udid, bin.to_str().unwrap()])
-        .output()
-        .expect("simctl spawn")
 }
 
 fn compile_swift(files: &[&Path], defines: &[&str], out_bin: &Path) {
@@ -299,6 +200,7 @@ final class TestWindow: UIWindow {
 }
 
 final class SessionView: UIView {
+  weak var caretRequest: UIView?
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 8, alignment: 8)
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
@@ -314,6 +216,7 @@ final class SessionView: UIView {
   func listensToFieldEdits() -> Bool { true }
   func refuse(_ msg: String) {}
   func rememberFloatingSearch(_ field: UITextField) {}
+  func nativeSearchField(_ view: UIView?) -> Bool { false }
   func preserveSearchFont(_ field: UITextField, _ scene: Snapshot, _ id: UInt32) -> Bool { false }
   func sessionError() -> String { "err" }
   func runPosted(shown: Bool = false) {}
@@ -384,6 +287,9 @@ func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout Exa
   return UInt32(ack.commands.count)
 }
 @MainActor enum KeyboardHost {
+  static func revealInsertionPoint(_ input: UIView & UITextInput, in owner: SessionView) {
+    owner.caretRequest = input
+  }
   static func owns(_ input: UIView, in view: SessionView) -> Bool { input.isDescendant(of: view) }
   static func firstResponder(in view: UIView) -> UIView? {
     if view.isFirstResponder { return view }
@@ -407,6 +313,8 @@ struct TextAreaProbeMain {
   static func main() {
     let window = TestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let host = SessionView(frame: window.bounds)
+    let rtl = CommandLine.arguments.contains("--rtl")
+    let direction: UISemanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
     window.addSubview(host)
     window.makeKeyAndVisible()
     window.layoutIfNeeded()
@@ -487,6 +395,7 @@ struct TextAreaProbeMain {
       }
     }
     let single = Editor(frame: CGRect(x: 16, y: 20, width: 300, height: 40))
+    single.semanticContentAttribute = direction
     single.tag = 1
     host.views[1] = single
     host.addSubview(single)
@@ -500,6 +409,7 @@ struct TextAreaProbeMain {
     check(single.text == "Single", "UITextField initial controlled sync failed")
 
     let area = GrowingTextArea(frame: CGRect(x: 16, y: 80, width: 300, height: 120))
+    area.semanticContentAttribute = direction
     area.tag = 2
     host.views[2] = area
     host.addSubview(area)
@@ -517,6 +427,9 @@ struct TextAreaProbeMain {
     s.texts[2] = ""
     host.fieldFace(2)
     area.layoutIfNeeded()
+    let expected: UIUserInterfaceLayoutDirection = rtl ? .rightToLeft : .leftToRight
+    check(single.effectiveUserInterfaceLayoutDirection == expected &&
+      area.effectiveUserInterfaceLayoutDirection == expected, "editor direction mismatch")
     check(area.font?.pointSize == 18, "textarea font size must sync to 18pt")
 
     s.hints[2]!.content_sizing = 1
@@ -677,7 +590,14 @@ struct TextAreaProbeMain {
     }
 
     // 3. Focus, multiline edit input delivery, and blur events.
+    host.caretRequest = nil
     host.textViewDidBeginEditing(area)
+    #if SCROLL
+      check(host.caretRequest === area, "focus skipped the inline editor")
+      host.caretRequest = nil
+      host.textViewDidChangeSelection(area)
+      check(host.caretRequest === area, "selection waited for a keystroke")
+    #endif
     check(g_posted_focus.count == 3 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .focus, "textarea focus event must post")
     area.text = "Line 1\nLine 2\nLine 3"
     host.textViewDidChange(area)
@@ -973,11 +893,12 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "FIELD_CHANGE",
         "CAPTURED_SHOWN",
         "CANVAS_FIELD_EVENTS",
+        "SCROLL",
     ];
     compile_swift(&[&field_path, &area_path, &harness_path], &defines, &bin);
 
     let core_bin = tmp.path().join("s2_textarea_core");
-    let core = &defines[..defines.len() - 1];
+    let core = &defines[..defines.len() - 2];
     compile_swift(&[&field_path, &area_path, &harness_path], core, &core_bin);
 
     // Omitting the selected event source leaves the unobserved editor's no-op in place.
@@ -1062,7 +983,13 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     );
     let drifting = harness.replace("effect.frame = editor.bounds", "_ = effect");
     let retired = harness.replace("views[id] === editor, ", "");
-    let mut failures = Vec::new();
+    let selection = field_src.replace("revealInputCaret(field)", "");
+    assert_ne!(selection, field_src);
+    let missed = tmp.path().join("missed_selection");
+    let source = tmp.path().join("MissingSelection.swift");
+    fs::write(&source, selection).unwrap();
+    compile_swift(&[&source, &area_path, &harness_path], &defines, &missed);
+    let mut failures = vec![(missed, "selection waited for a keystroke")];
     for (name, source, reason) in [
         (
             "retired",
@@ -1083,30 +1010,28 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         failures.push((binary, reason));
     }
 
-    let Some(sim) = acquire_simulator() else {
-        eprintln!("no iOS Simulator runtime available; verified compilation only");
-        return;
-    };
-
-    let res = run_on_sim(&sim, &bin);
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    let stderr = String::from_utf8_lossy(&res.stderr);
-    assert!(
-        res.status.success() && stdout.contains("S2_TEXTAREA_SIM_PASSED"),
-        "S2 TextArea simulator probe failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        res.status
-    );
-
-    let core = run_on_sim(&sim, &core_bin);
-    assert!(
-        core.status.success()
-            && String::from_utf8_lossy(&core.stdout).contains("S2_TEXTAREA_SIM_PASSED"),
-        "Core editor callbacks failed: {}",
-        String::from_utf8_lossy(&core.stderr)
-    );
+    use exact_apple_tool::simulator::{simctl_output, Simulator};
+    let mut sim = Simulator::named(&format!("textarea-{}", std::process::id())).unwrap();
+    for direction in ["--ltr", "--rtl"] {
+        for binary in [&bin, &core_bin] {
+            let res = simctl_output(
+                &["spawn", &sim.id, binary.to_str().unwrap(), direction],
+                std::time::Duration::from_secs(30),
+            )
+            .unwrap();
+            let stdout = String::from_utf8_lossy(&res.stdout);
+            let stderr = String::from_utf8_lossy(&res.stderr);
+            assert!(
+                res.status.success() && stdout.contains("S2_TEXTAREA_SIM_PASSED"),
+                "{binary:?} {direction}: {:?}\n{stdout}\n{stderr}",
+                res.status
+            );
+            eprintln!("{binary:?} {direction}: {stdout}");
+        }
+    }
 
     for (binary, reason) in failures {
-        let failure = run_on_sim(&sim, &binary);
+        let failure = sim.run_probe(&binary).unwrap();
         let stderr = String::from_utf8_lossy(&failure.stderr);
         assert!(
             !failure.status.success() && stderr.contains(reason),
@@ -1114,20 +1039,20 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         );
     }
 
-    let missing = run_on_sim(&sim, &unobserved_bin);
+    let missing = sim.run_probe(&unobserved_bin).unwrap();
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr)
         .contains("single-line field must deliver only the subscribed focus event"));
 
-    let traits = run_on_sim(&sim, &traits_bin);
+    let traits = sim.run_probe(&traits_bin).unwrap();
     assert!(!traits.status.success());
     assert!(String::from_utf8_lossy(&traits.stderr).contains("scene replaced native editor traits"));
 
-    let spelling = run_on_sim(&sim, &spelling_bin);
+    let spelling = sim.run_probe(&spelling_bin).unwrap();
     assert!(!spelling.status.success());
     assert!(String::from_utf8_lossy(&spelling.stderr).contains("a newer spelling was overwritten"));
 
-    let res_ime = run_on_sim(&sim, &seed_ime_bin);
+    let res_ime = sim.run_probe(&seed_ime_bin).unwrap();
     assert!(
         !res_ime.status.success(),
         "W1 negative control 1 (bypassing IME markedTextRange guard) MUST fail"
@@ -1138,7 +1063,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "unexpected W1 IME seed stderr: {ime_err}"
     );
 
-    let res_ro = run_on_sim(&sim, &seed_ro_bin);
+    let res_ro = sim.run_probe(&seed_ro_bin).unwrap();
     assert!(
         !res_ro.status.success(),
         "W1 negative control 2 (ignoring readonly on UITextView.isEditable) MUST fail"
@@ -1148,4 +1073,5 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         ro_err.contains("readonly textarea must set UITextView.isEditable = false"),
         "unexpected W1 readonly seed stderr: {ro_err}"
     );
+    sim.delete().unwrap();
 }

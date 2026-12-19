@@ -529,7 +529,10 @@ fn cover_saves_scroll_attachment_before_resize_without_inset_padding() {
         .split_once("guard scroll.contentSize != size else { return }")
         .unwrap();
     let (before, _) = resize.split_once("scroll.contentSize = size").unwrap();
-    let guard = "if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) { positions[id] = .init(scroll) }";
+    let guard = concat!(
+        "if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) { ",
+        "positions[id] = .init(scroll, sameChildren: oldChildren[id] == nil) }"
+    );
     let captures = |s: &str| {
         s.split_whitespace()
             .collect::<Vec<_>>()
@@ -538,6 +541,7 @@ fn cover_saves_scroll_attachment_before_resize_without_inset_padding() {
     };
     assert!(captures(before));
     assert!(!captures(&before.replace("scrollInsets.cover || ", "")));
+    assert!(!captures(&before.replace("oldChildren[id] == nil", "true")));
 }
 
 #[test]
@@ -764,7 +768,17 @@ fn apple_off_main_lookup_scroll_priority_backoff_and_transport_invariants_hold_1
             + disk_src
                 .split("  static func decodeExic(_ raw: Data) -> CachedEntry? {\n")
                 .nth(1)
-                .unwrap();
+                .unwrap()
+            + r#"
+extension ImageDiskCache {
+  func withPausedWrites(_ body: () -> Void) {
+    io.suspend()
+    defer { io.resume() }
+    body()
+    lookupQueue.sync(flags: .barrier) {}
+  }
+}
+"#;
         let sched_core = sched_src
             .split("extension ImageLoader.Flight {")
             .next()
@@ -856,6 +870,20 @@ for i in 0..<20 {
 precondition(group.wait(timeout: .now() + 5) == .success, "lookupAsync timed out")
 precondition(!sawMain, "lookupAsync callback ran on main thread!")
 precondition(hits == 10, "expected 10 cache hits, got \(hits)")
+let replacement = Data("new-bytes".utf8)
+let unrelated = DispatchGroup()
+cache.withPausedWrites {
+  cache.store(url, response: resp, data: replacement)
+  group.enter()
+  cache.lookupAsync(url) { entry in
+    precondition(entry?.data == replacement, "lookup overtook a pending write")
+    group.leave()
+  }
+  unrelated.enter()
+  cache.lookupAsync(other) { _ in unrelated.leave() }
+  precondition(unrelated.wait(timeout: .now() + 5) == .success, "unrelated lookup waited for a write")
+}
+precondition(group.wait(timeout: .now() + 5) == .success, "lookup did not resume after write")
 let small = ImageDiskCache(partition: "small", maxBytes: 1024, baseDirectory: base)
 for i in 0..<2 {
   small.storeSync(url.appendingPathComponent("\(i)"), response: resp, data: Data(count: 480))

@@ -524,16 +524,16 @@ pub(super) unsafe fn check_markdown(window: &Window) -> Result<()> {
     let note = &window.children().fields[1];
     window.activate(1);
     let store = note.store();
-    let text: ITextProvider2 = note
-        .automation()
-        .GetPatternProvider(UIA_TextPattern2Id)?
-        .cast()?;
+    let text = actions::text_provider(note)?;
+    let word = text
+        .DocumentRange()?
+        .FindText(&"future".into(), false, false)?;
     let row = |ticks: &str| -> Result<_> {
         InvalidateRect(Some(note.hwnd), None, false).ok()?;
         UpdateWindow(note.hwnd).ok()?;
         let expected = format!("{ticks}\n\n*future*");
         assert_eq!(store.value()?, expected);
-        assert_eq!(text.DocumentRange()?.GetText(-1)?.to_string(), expected);
+        actions::check_italics(&text, &word, &expected)?;
         let offset = ticks.len() + 2;
         let rows = store.span_rects(offset..offset + 8)?;
         assert_eq!(rows.len(), 1);
@@ -564,9 +564,12 @@ pub(super) unsafe fn check_markdown(window: &Window) -> Result<()> {
 }
 
 pub(super) fn run(source: &str, trial: Trial<'_>) -> Result<()> {
-    let _desktop = isolated::enter()?;
     let plan = contract::compile(source).unwrap();
-    let plan = FormPlan::decode(&plan.encode()).unwrap();
+    run_plan(FormPlan::decode(&plan.encode()).unwrap(), trial)
+}
+
+pub(super) fn run_plan(plan: FormPlan, trial: Trial<'_>) -> Result<()> {
+    let _desktop = isolated::enter()?;
     unsafe {
         exact_windows::with_window(Some(root), |hwnd| {
             check_form(HWND(hwnd), plan, trial).map_err(|e| e.to_string())
@@ -577,7 +580,7 @@ pub(super) fn run(source: &str, trial: Trial<'_>) -> Result<()> {
     Ok(())
 }
 
-unsafe fn press_key(
+pub(super) unsafe fn press_key(
     window: &Window,
     note: &Control,
     key: VIRTUAL_KEY,

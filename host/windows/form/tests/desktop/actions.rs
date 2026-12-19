@@ -210,6 +210,45 @@ unsafe fn inspect(button: HWND, pid: u32) -> Result<()> {
     Ok(())
 }
 
+pub(super) unsafe fn text_provider(note: &Control) -> Result<ITextProvider2> {
+    note.automation()
+        .GetPatternProvider(UIA_TextPattern2Id)?
+        .cast()
+}
+
+#[cfg(feature = "markdown")]
+pub(super) unsafe fn check_italics(
+    text: &ITextProvider2,
+    word: &ITextRangeProvider,
+    expected: &str,
+) -> Result<()> {
+    let id = UIA_IsItalicAttributeId;
+    let full = text.DocumentRange()?;
+    let italic = expected.starts_with("``\n");
+    assert_eq!(full.GetText(-1)?.to_string(), expected);
+    assert_eq!(word.GetText(-1)?.to_string(), "future");
+    assert_eq!(bool::try_from(&word.GetAttributeValue(id)?)?, italic);
+    if !italic {
+        assert!(!bool::try_from(&full.GetAttributeValue(id)?)?);
+        assert!(full.FindAttribute(id, &true.into(), false).is_err());
+        return Ok(());
+    }
+    let mixed = IUnknown::try_from(&full.GetAttributeValue(id)?)?;
+    assert_eq!(mixed, UiaGetReservedMixedAttributeValue()?);
+    let part = word.FindText(&"utur".into(), false, false)?;
+    for backward in [false, true] {
+        let found = full.FindAttribute(id, &true.into(), backward)?;
+        assert!(found.Compare(word)?.as_bool());
+        let clipped = part.FindAttribute(id, &true.into(), backward)?;
+        assert!(clipped.Compare(&part)?.as_bool());
+        assert!(part.FindAttribute(id, &false.into(), backward).is_err());
+        let plain = full.FindAttribute(id, &false.into(), backward)?;
+        let edge = if backward { "*" } else { "``\n\n*" };
+        assert_eq!(plain.GetText(-1)?.to_string(), edge);
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "run alone on Windows with the form window hidden"]
 fn seeded_search_finds_the_first_and_last_windows_text_ranges() -> Result<()> {
@@ -221,10 +260,7 @@ pub(super) unsafe fn check_search(window: &Window) -> Result<()> {
     window.activate(1);
     let note = &window.children().fields[1];
     let store = note.store();
-    let text: ITextProvider2 = note
-        .automation()
-        .GetPatternProvider(UIA_TextPattern2Id)?
-        .cast()?;
+    let text = text_provider(note)?;
     // The first block ends inside the first fox going forward and
     // starts inside the last fox going backward.
     let left = "a".repeat(4099);
@@ -344,6 +380,74 @@ pub(super) unsafe fn check_release(window: &Window, events: &Receiver<Event>) ->
                 .count(),
             1
         );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_split_character_stays_at_its_original_selection() -> Result<()> {
+    reflow::run_plan(FormPlan::profile().unwrap(), Trial::Split)
+}
+
+pub(super) unsafe fn check_split(window: &Window, events: &Receiver<Event>) -> Result<()> {
+    let next_edit = || {
+        events.try_iter().find_map(|event| match event {
+            Event::Edit(edit) => Some(edit),
+            _ => None,
+        })
+    };
+    let [high, low] = [0xd83e, 0xdd8a];
+    for (index, field) in window.children().fields.iter().enumerate() {
+        window.activate(index);
+        let hwnd = field.hwnd;
+        assert_eq!(GetFocus(), hwnd);
+        let send = |unit: u16| field.handle(window, WM_CHAR, WPARAM(unit.into()), LPARAM(1));
+        let select = || reflow::press_key(window, field, VK_A, true, false, 1);
+        let paste = |value: &str| field.transfer_with(window, WM_PASTE, |_| Ok(Some(value.into())));
+        paste("ab")?;
+        let first = next_edit().unwrap();
+
+        send(high)?;
+        select()?;
+        assert_eq!(field.store().selection(), 0..2);
+        send(low)?;
+        assert!(
+            next_edit().is_none(),
+            "character replaced a new selection in field {index}"
+        );
+        assert_eq!(field.store().selection(), 0..2);
+
+        // Replace both letters and return to the same selection.
+        send(high)?;
+        paste("cd")?;
+        let next = next_edit().unwrap();
+        assert_eq!(next.revision, first.revision + 1);
+        select()?;
+        send(low)?;
+        assert!(
+            next_edit().is_none(),
+            "character crossed a revision in field {index}"
+        );
+
+        send(high)?;
+        assert_eq!(
+            field
+                .handle(
+                    window,
+                    WM_UNICHAR,
+                    WPARAM(UNICODE_NOCHAR as usize),
+                    LPARAM(0)
+                )?
+                .0,
+            1
+        );
+        send(low)?;
+        let last = next_edit().unwrap();
+        assert_eq!(last.replaced, 0..2);
+        assert!(last.inserted == "🦊");
+        assert_eq!(last.revision, next.revision + 1);
+        assert!(next_edit().is_none());
     }
     Ok(())
 }

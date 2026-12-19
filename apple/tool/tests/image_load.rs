@@ -757,7 +757,8 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
 
     let tmp = tempfile::tempdir().unwrap();
     let stubs_path = tmp.path().join("Stubs.swift");
-    fs::write(&stubs_path, COMMON_STUBS_SWIFT).unwrap();
+    let unused = exact_apple_tool::build::image_data_swift(false);
+    fs::write(&stubs_path, format!("{COMMON_STUBS_SWIFT}\n{unused}")).unwrap();
 
     // P9 verification: compile ImageHost WITHOUT ImageLoad.swift, WITHOUT SceneNativeEvent,
     // WITHOUT nativeInput, with -Osize -whole-module-optimization, and confirm 0 hook symbols.

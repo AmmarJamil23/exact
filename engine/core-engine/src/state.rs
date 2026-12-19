@@ -67,10 +67,13 @@ pub enum HostCommand<Id = u32, Target = u32> {
     Focus(Id),
     SelectText(Id),
     ReplaceText(Id, Box<TextReplacement>),
+    TextRange(Id, Box<TextRange>),
+    RemoveAllRanges,
     Blur,
     FocusWindow,
     HideWindow,
     SetWindowOpacity(u32),
+    SetPageZoom(u64),
     ExitFullscreen,
     /// Top, right, bottom and left in layout units for the following aligned reveal.
     RevealInsets(Target, [i32; 4]),
@@ -81,6 +84,18 @@ pub enum HostCommand<Id = u32, Target = u32> {
     ScrollBy(Id, [u32; 2]),
     /// The authored URL. The host checks it, since only the host knows its schemes.
     OpenUrl(String),
+}
+
+#[cfg(not(exact_core_no_std))]
+pub use exact_scene::selection_payload::RangeMode;
+
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextRange {
+    pub offsets: [u32; 2],
+    pub mode: RangeMode,
+    pub generation: u32,
+    pub revision: u64,
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -100,6 +115,7 @@ pub(super) enum RevealTarget {
 pub(super) type PendingHostCommand = HostCommand<String, RevealTarget>;
 
 /// Viewport constraints, split geometry, window identity, and outbound window/surface queues.
+#[derive(Default)]
 pub(super) struct WindowState {
     pub(super) viewport: Constraints,
     pub(super) env: Option<Box<BoxedEnv>>,
@@ -135,41 +151,28 @@ pub(super) struct WindowState {
 }
 
 impl WindowState {
+    // An element reveal can cancel a measured end without changing the scene.
+    #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+    pub(super) fn reveals_element(&self) -> bool {
+        self.pending_host_commands
+            .iter()
+            .any(|command| matches!(command, HostCommand::Reveal(RevealTarget::Element(_), _)))
+    }
+
     pub(super) fn new(viewport: Constraints, body: BodyFont, points: Option<[f32; 2]>) -> Self {
         Self {
             viewport,
-            env: None,
-            rooted: false,
-            back_to_first_tab: false,
-            webpage_origin: None,
-            intents: Vec::new(),
-            surface_messages: Vec::new(),
-            #[cfg(not(exact_core_no_std))]
-            app: None,
-            #[cfg(not(exact_core_no_std))]
-            seen_auth_epoch: 0,
+            body,
+            points,
             #[cfg(not(exact_core_no_std))]
             is_primary: true,
-            #[cfg(not(exact_core_no_std))]
-            local_app_scheme: 0,
-            #[cfg(not(exact_core_no_std))]
-            pending_host_commands: Vec::new(),
-            #[cfg(not(exact_core_no_std))]
-            resolved_host_commands: Vec::new(),
-            #[cfg(not(exact_core_no_std))]
-            in_flight_host_commands: None,
-            points,
-            insets: [0; 4],
-            body,
-            #[cfg(exact_material_type)]
-            next_font: None,
+            ..Self::default()
         }
     }
 
     #[cfg(not(exact_core_no_std))]
     pub(super) fn sibling(&self) -> Self {
         Self {
-            viewport: self.viewport,
             // A sibling has its own native view hierarchy from the first frame.
             env: self.env.as_deref().map(|env| {
                 Box::new(BoxedEnv {
@@ -181,20 +184,12 @@ impl WindowState {
             rooted: self.rooted,
             back_to_first_tab: self.back_to_first_tab,
             webpage_origin: self.webpage_origin.clone(),
-            intents: Vec::new(),
-            surface_messages: Vec::new(),
             app: self.app.clone(),
             seen_auth_epoch: self.seen_auth_epoch,
             is_primary: self.is_primary,
             local_app_scheme: self.local_app_scheme,
-            pending_host_commands: Vec::new(),
-            resolved_host_commands: Vec::new(),
-            in_flight_host_commands: None,
-            points: self.points,
             insets: self.insets,
-            body: self.body,
-            #[cfg(exact_material_type)]
-            next_font: None,
+            ..Self::new(self.viewport, self.body, self.points)
         }
     }
 
@@ -308,17 +303,11 @@ impl HostConfig {
 
     #[cfg(not(exact_core_no_std))]
     pub(super) fn sibling(&self) -> Self {
+        let host = Self::new(self.measure.clone(), self.column);
+        #[cfg(exact_host_appkit)]
+        host.text_scale.set(self.text_scale.get());
         Self {
             facts: self.facts.clone(),
-            measure: self.measure.clone(),
-            #[cfg(exact_host_appkit)]
-            text_scale: alloc::rc::Rc::new(core::cell::Cell::new(self.text_scale.get())),
-            #[cfg(exact_tier2_text)]
-            tier2_driver: None,
-            #[cfg(exact_tier2_text)]
-            tier2_handle: None,
-            column: self.column,
-            image_intrinsics: Default::default(),
             platform_dark: self.platform_dark,
             #[cfg(exact_button_metrics)]
             buttons: self.buttons.clone(),
@@ -326,6 +315,7 @@ impl HostConfig {
             switch_size: self.switch_size,
             native_button_sizing: self.native_button_sizing,
             border_grid: self.border_grid,
+            ..host
         }
     }
 
@@ -608,37 +598,25 @@ impl<const SELECT: u32> PublicationState<SELECT> {
 
     pub(super) fn is_active_modal_slot(
         &self,
-        reader: Option<&exact_core::scene_delta::ReaderProjection>,
+        reader: &exact_core::scene_delta::ReaderProjection,
         slot: exact_core::SlotId,
     ) -> bool {
-        if let Some(node) = self.numbers.held(slot) {
-            if self.last.as_ref().is_some_and(|p| {
-                p.tables.sides.entries.values().any(|(e, _)| {
-                    e.node == node
-                        && (e.modal_group != 0
-                            || e.presentation == exact_scene::Presentation::Sheet as u32)
-                })
-            }) {
+        use exact_core::scene_delta::StringProperty::NavigationKey;
+        let modal = |e: &exact_scene::Entry| {
+            e.modal_group != 0 || e.presentation == exact_scene::Presentation::Sheet as u32
+        };
+        if let (Some(node), Some(last)) = (self.numbers.held(slot), &self.last) {
+            let entries = &last.tables.sides.entries;
+            if entries.values().any(|(e, _)| e.node == node && modal(e)) {
                 return true;
             }
         }
-        if let Some(row) = reader.and_then(|r| r.get(slot)) {
-            if let Ok(Some(key)) = row
-                .properties
-                .owned(exact_core::scene_delta::StringProperty::NavigationKey)
-            {
-                if let Ok(visit) = key.parse::<u64>() {
-                    if let Some((e, _)) = self.entries.rows.get(&visit) {
-                        if e.modal_group != 0
-                            || e.presentation == exact_scene::Presentation::Sheet as u32
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        false
+        reader
+            .get(slot)
+            .and_then(|row| row.properties.owned(NavigationKey).ok().flatten())
+            .and_then(|key| key.parse::<u64>().ok())
+            .and_then(|visit| self.entries.rows.get(&visit))
+            .is_some_and(|(e, _)| modal(e))
     }
 
     pub(super) fn slot_inert(
@@ -658,7 +636,7 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             if row.properties.flag(inert) == Some(true) {
                 return true;
             }
-            if self.is_active_modal_slot(Some(reader), id) {
+            if self.is_active_modal_slot(reader, id) {
                 return false;
             }
             cur = row.layout.and_then(|l| l.parent);

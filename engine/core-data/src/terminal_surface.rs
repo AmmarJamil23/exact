@@ -46,22 +46,17 @@ pub fn project(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {
     if record.kind != TypeKind::Record {
         return None;
     }
-    let fields = record
-        .fields
-        .iter()
-        .map(|index| {
-            let field = plan.field(index);
-            let value = match plan.str(field.name) {
-                "mode" => Value::str(&sample.mode),
-                "images" => Value::str(&sample.images),
-                "colors" => Value::Number(f64::from(sample.colors)),
-                "log" => Value::Number(sample.log as f64),
-                "printed" => Value::str(&sample.printed),
-                "seq" => Value::Number(sample.seq as f64),
-                _ => return None,
-            };
-            value.conforms(plan, field.ty).then_some(value)
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Value::record(fields))
+    super::viewport::collect_record::<6>(record.fields, |index| {
+        let field = plan.field(index);
+        let value = match plan.str(field.name) {
+            "mode" => Value::str(&sample.mode),
+            "images" => Value::str(&sample.images),
+            "colors" => Value::Number(f64::from(sample.colors)),
+            "log" => Value::Number(sample.log as f64),
+            "printed" => Value::str(&sample.printed),
+            "seq" => Value::Number(sample.seq as f64),
+            _ => return None,
+        };
+        value.conforms(plan, field.ty).then_some(value)
+    })
 }

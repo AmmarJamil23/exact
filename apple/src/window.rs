@@ -8,18 +8,18 @@ use crate::{read, Measure, PlatformMeasure, Session, SessionState, StyledMeasure
 use core::{ffi::c_void, ptr, slice};
 use exact_engine_api::{Engine, Viewport, WindowIntent};
 
-/// `Send + Sync` RAII guard wrapping a host C wake callback (`wake_ctx`, `wake_fn`, `wake_drop`)
-/// stored inside `Arc<WindowWaker>` so `wake_drop` runs *exactly once* when the last clone
-/// (including any in-flight `broadcast_fence` wake) drops (`LLP 1212.003` D1).
-pub(crate) struct WakeBox {
+/// Retain a host wake callback through all in-flight notifications (LLP 1212.003 D1).
+#[doc(hidden)]
+pub struct WakeBox {
     ctx: usize,
-    #[cfg_attr(not(exact_core_product), allow(dead_code))]
     wake: Option<unsafe extern "C" fn(*mut c_void)>,
     drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
 impl WakeBox {
-    fn new(
+    /// # Safety
+    /// The callbacks must accept `ctx` on any thread until the last owner releases it.
+    pub unsafe fn new(
         ctx: *mut c_void,
         wake: Option<unsafe extern "C" fn(*mut c_void)>,
         drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
@@ -31,8 +31,7 @@ impl WakeBox {
         }
     }
 
-    #[cfg(exact_core_product)]
-    fn call(&self) {
+    pub fn call(&self) {
         if let Some(f) = self.wake {
             unsafe { f(self.ctx as *mut c_void) };
         }
@@ -59,24 +58,14 @@ pub struct WindowIo {
 
 #[doc(hidden)]
 pub unsafe fn read_optional_utf8(bytes: *const u8, len: usize) -> Option<String> {
-    if bytes.is_null() || len == 0 {
-        None
-    } else {
-        read(bytes, len).ok().map(str::to_owned)
-    }
+    read_utf8_slice(bytes, len)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 #[doc(hidden)]
 pub unsafe fn read_utf8_slice<'a>(bytes: *const u8, len: usize) -> Option<&'a str> {
-    if bytes.is_null() && len > 0 {
-        return None;
-    }
-    let slice = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(bytes, len)
-    };
-    core::str::from_utf8(slice).ok()
+    read(bytes, len).ok()
 }
 
 #[doc(hidden)]
@@ -338,7 +327,8 @@ pub unsafe extern "C" fn exact_app_create(bytes: *const u8, len: usize) -> *mut 
     let slice = slice::from_raw_parts(bytes, len);
     #[cfg(exact_core_product)]
     {
-        let Ok(input) = crate::core_product::decode::<{ exact_plan::table_id::ALL_MASK }>(slice)
+        let Ok(input) =
+            crate::core_product::decode::<{ exact_plan::table_id::ALL_MASK }>(slice, false)
         else {
             return ptr::null_mut();
         };
@@ -651,20 +641,18 @@ pub use exact_core_engine::HostCommand;
 pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32)> {
     let mut rest = [0; 4];
     let mut len = 0;
+    let mut fixed = |kind, first, words: &[u32]| {
+        rest[..words.len()].copy_from_slice(words);
+        len = words.len();
+        (kind, first)
+    };
     let mut parts = Vec::new();
     let first = match command {
         HostCommand::Share(None) => (15, 0),
         HostCommand::Share(Some(request)) => share::encode(*request, &mut parts),
-        HostCommand::RevealInsets(node, values) => {
-            rest = values.map(|v| v as u32);
-            len = 4;
-            (48, node)
-        }
-        HostCommand::ScrollBy(node, [x, y]) => {
-            rest[..2].copy_from_slice(&[x, y]);
-            len = 2;
-            (54, node)
-        }
+        HostCommand::RevealInsets(node, values) => fixed(48, node, &values.map(|v| v as u32)),
+        HostCommand::ScrollBy(node, deltas) => fixed(54, node, &deltas),
+        HostCommand::SetPageZoom(bits) => fixed(74, bits as u32, &[(bits >> 32) as u32]),
         // Start, one word per scalar, then the word that opens it.
         HostCommand::OpenUrl(url) => {
             parts.extend(url.chars().map(|c| (58, u32::from(c))));
@@ -674,6 +662,18 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::SetScheme(v) => (1, u32::from(v)),
         HostCommand::Focus(node) => (2, node),
         HostCommand::SelectText(node) => (60, node),
+        HostCommand::RemoveAllRanges => (66, 0),
+        HostCommand::TextRange(node, range) => {
+            parts.extend([
+                (68, range.generation),
+                (69, range.revision as u32),
+                (70, (range.revision >> 32) as u32),
+                (71, range.offsets[0]),
+                (72, range.offsets[1]),
+                (73, range.mode as u32),
+            ]);
+            (67, node)
+        }
         HostCommand::ReplaceText(node, edit) => {
             if let Some([start, end]) = edit.range {
                 parts.extend([(62, start), (63, end)]);

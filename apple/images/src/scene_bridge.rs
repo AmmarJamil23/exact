@@ -53,7 +53,20 @@ impl CoreImageScene {
         self.producer.inner.session()
     }
 
-    fn inner_revision(&self, outer: u64) -> Option<u64> {
+    // Unlike input observations, commands belong only to an accepted image frame.
+    pub(super) fn command_receipt(&self, mut ack: Acknowledgement) -> Option<Acknowledgement> {
+        let h = self.producer.snapshot().header;
+        if self.producer.taken
+            || !self.producer.inner.based()
+            || ack != Acknowledgement::new(h.session, h.revision, h.generation)
+        {
+            return None;
+        }
+        ack.revision = self.inner_revision(ack.revision)?;
+        Some(ack)
+    }
+
+    pub(super) fn inner_revision(&self, outer: u64) -> Option<u64> {
         self.inner_shown
             .filter(|&(shown_outer, _)| shown_outer == outer)
             .map(|(_, inner)| inner)
@@ -124,9 +137,7 @@ impl CoreImageScene {
         let mut rev = match self.producer.inner.walked(tables)? {
             Some(rev) => rev,
             #[cfg(exact_native)]
-            None if engine.has_in_flight_dialog_commands() => {
-                self.producer.inner.effect_revision()?
-            }
+            None if engine.has_in_flight_commands() => self.producer.inner.effect_revision()?,
             None => {
                 if let Some(ack) = inner {
                     let _ = engine.acknowledge(ack);

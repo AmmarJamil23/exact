@@ -35,6 +35,11 @@ pub use selection::{direct, needs_session, plain_text_root};
 mod terminal_reload;
 pub use terminal_reload::{is_carryable_root_slot, types_compatible, CarryReport, TerminalCarry};
 
+/// Keep ordinary trims in place. After a burst, stage room for the survivors alone.
+fn compact_after_trim(capacity: usize, len: usize) -> bool {
+    len == 0 || (capacity > 64 && len * 4 < capacity)
+}
+
 pub const MAX_CLOCK: f64 = 9_007_199_254_740_991.;
 #[derive(Clone, Copy)]
 struct Derived {
@@ -143,7 +148,7 @@ struct State {
     #[cfg(not(exact_core_no_std))]
     pending_direct_slots: Vec<(SlotsId, Value)>,
     #[cfg(not(exact_core_no_std))]
-    geometry_frames: hooks::ActionFrames,
+    geometry_frames: hooks::Geometry,
     #[cfg(not(exact_core_no_std))]
     running_action: core::cell::Cell<Option<u32>>,
     #[cfg(not(exact_core_no_std))]
@@ -207,7 +212,10 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
-pub use geometry::{geometry_keyboard, geometry_vertical_bar, geometry_view, NativeBand};
+pub use geometry::{
+    geometry_bar, geometry_chrome, geometry_keyboard, geometry_keyboard_guide,
+    geometry_keyboard_tracking, geometry_view, NativeBand,
+};
 pub use splits::OwnerBlock;
 mod timers;
 mod turns;
@@ -245,6 +253,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         crate::paint::Reader {
             windows: self.window_reader(),
             core: &self.core,
+            plan: &self.plan,
             paint: self.styles.as_ref().and_then(|s| s.paint()),
         }
     }
@@ -585,7 +594,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             } else if input && args.len() + 1 == s.plan.action(action).params.len as usize {
                 if let Some(value) = args.last().filter(|v| v.is_str()) {
                     // A full value alone supplies neither a caret nor an insertion.
-                    args.push(crate::input_record(value, false, 0, "", None));
+                    args.push(crate::input_record(value, false, [0, 0], "none", "", None));
                 }
             }
             s.invoke(action, &args, context, |_, _| Ok(()))
@@ -603,64 +612,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
             let (action, mut args, context) = s.invocation(target, kind, None)?;
-            let pointer = matches!(
-                kind,
-                EventKind::Pointerdown | EventKind::Pointermove | EventKind::Pointerup
-            );
-            if !pointer || args.len() < s.plan.action(action).params.len as usize {
-                args.extend_from_slice(extra_args);
-            }
+            let remaining = (s.plan.action(action).params.len as usize).saturating_sub(args.len());
+            args.extend_from_slice(selection::event_args(kind, extra_args, remaining));
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
     }
 
-    /// Dispatches a control `input`/`change` event, appending the typed scalar payload after
-    /// bound arguments and appending an optional trailing `InputEvent` record strictly when the
-    /// handler action's declared parameter count expects it (`LLP 1258.001` D1).
-    pub fn dispatch_control_event(
-        &mut self,
-        target: SlotId,
-        kind: EventKind,
-        payload: Value,
-        input_record: Value,
-        now: Option<f64>,
-    ) -> Result<Vec<SlotsId>, ActionError> {
-        let missing = ActionError::Event(EventError::UnknownTarget(target));
-        self.sampled(now, missing, |s| {
-            let (action, mut args, context) = s.invocation(target, kind, None)?;
-            let declared = s.plan.action(action).params.len as usize;
-            if declared > args.len() {
-                args.push(payload);
-            }
-            if declared > args.len() {
-                args.push(input_record);
-            }
-            s.invoke(action, &args, context, |_, _| Ok(()))
-        })
-    }
-
-    /// Dispatches `reorderdrop`, appending `(item, before)` and optionally `ReorderEvent`
-    /// only when the handler action declares the trailing record parameter (`LLP 1215.004` D3).
-    pub fn dispatch_reorder_drop(
-        &mut self,
-        target: SlotId,
-        item: Value,
-        before: Value,
-        record: Value,
-        now: Option<f64>,
-    ) -> Result<Vec<SlotsId>, ActionError> {
-        let missing = ActionError::Event(EventError::UnknownTarget(target));
-        self.sampled(now, missing, |s| {
-            let (action, mut args, context) = s.invocation(target, EventKind::Reorderdrop, None)?;
-            args.push(item);
-            args.push(before);
-            let declared = s.plan.action(action).params.len as usize;
-            if declared > args.len() {
-                args.push(record);
-            }
-            s.invoke(action, &args, context, |_, _| Ok(()))
-        })
-    }
     /// Run one turn at the sampled live time; a refused turn keeps the earlier time.
     fn sampled<T>(
         &mut self,
@@ -1049,14 +1006,12 @@ fn install<const DATA: bool, const SELECT: u32>(
             state.stopped_key = true;
             continue;
         }
-        if name == "showModal" {
+        if matches!(name.as_str(), "showModal" | "close") {
             if let Some(id) = args.first().and_then(Value::as_str) {
                 state.open_modals.retain(|existing| existing != id);
-                state.open_modals.push(id.to_owned());
-            }
-        } else if name == "close" {
-            if let Some(id) = args.first().and_then(Value::as_str) {
-                state.open_modals.retain(|existing| existing != id);
+                if name == "showModal" {
+                    state.open_modals.push(id.to_owned());
+                }
             }
         }
         state.commands.push((name, args));
@@ -1145,6 +1100,13 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
             did_reset: false,
         }
     }
+    fn read_cell(&mut self, cell: usize, pc: usize) -> Result<Value, Trap> {
+        self.state
+            .graph
+            .read(cell, self.changes, &mut self.reads)
+            .cloned()
+            .ok_or(Trap::Malformed { pc })
+    }
 }
 impl<const DATA: bool> Scope for Image<'_, DATA> {
     fn siblings(&mut self) -> Option<(&mut Siblings<Value>, &mut BTreeSet<usize>)> {
@@ -1163,7 +1125,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         if let Some(parts) = &mut self.siblings {
             parts.invalidate();
         }
-        hooks::eval_geometry(&self.state.geometry_frames, op, args, pc)
+        self.state.geometry_frames.read(op, args, pc)
     }
     fn reads(&mut self) -> Option<&mut BTreeSet<usize>> {
         Some(&mut self.reads)
@@ -1188,11 +1150,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
             )));
         }
         let cell = data::mutation_cell(self.state.mutation_start, index, false);
-        self.state
-            .graph
-            .read(cell, self.changes, &mut self.reads)
-            .cloned()
-            .ok_or(Trap::Malformed { pc })
+        self.read_cell(cell, pc)
     }
 
     fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
@@ -1203,11 +1161,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
             .state
             .failure_cell(index)
             .ok_or(Trap::Malformed { pc })?;
-        self.state
-            .graph
-            .read(cell, self.changes, &mut self.reads)
-            .cloned()
-            .ok_or(Trap::Malformed { pc })
+        self.read_cell(cell, pc)
     }
 
     fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
@@ -1215,11 +1169,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
             return Err(Trap::Malformed { pc });
         }
         let cell = data::mutation_cell(self.state.mutation_start, index, true);
-        self.state
-            .graph
-            .read(cell, self.changes, &mut self.reads)
-            .cloned()
-            .ok_or(Trap::Malformed { pc })
+        self.read_cell(cell, pc)
     }
 
     fn send(
@@ -1322,10 +1272,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
                 .map(|(_, v)| v.clone())
                 .ok_or(Trap::BadScope { pc, depth: 0 });
         }
-        let value = graph
-            .read(index, self.changes, &mut self.reads)
-            .cloned()
-            .ok_or(Trap::Malformed { pc })?;
+        let value = self.read_cell(index, pc)?;
         #[cfg(not(exact_core_no_std))]
         if !self.changes.contains_key(&index) {
             if let Some((_, direct)) = self

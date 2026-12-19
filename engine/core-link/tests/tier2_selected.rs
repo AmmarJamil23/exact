@@ -5,7 +5,8 @@ fn rotation_keeps_its_presenter_across_tiers_and_development_builds() {
     use exact_core_link as link;
     use exact_core_plan::AdmissionHost;
 
-    let canvas = cfg!(exact_native) && AdmissionHost::CURRENT == AdmissionHost::AndroidCanvas;
+    let canvas =
+        cfg!(exact_native) && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas;
     for (angle, planar) in [("45deg", true), ("x 45deg", false)] {
         let plan = contract::compile(&format!(
             "component App:\n  view:\n    text \"Arrow\" rotate=\"{angle}\"\n"
@@ -45,13 +46,30 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
     let path = dir.join("app.plan");
     std::fs::write(&path, block_tier2.encode()).unwrap();
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
-        .args(["--has-images", "--tier2-text", "--has-video"])
+        .args([
+            "--has-images",
+            "--tier2-text",
+            "--has-video",
+            "--has-list-placement",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let chat = contract::compile(include_str!(
+        "../../../android/hybrid/tests/fixtures/list-placement/app.contract"
+    ))
+    .unwrap();
+    std::fs::write(&path, chat.encode()).unwrap();
+    let placement = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+        .arg("--has-list-placement")
         .arg(&path)
         .output()
         .unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+    assert!(placement.status.success(), "{placement:?}");
+    assert_eq!(placement.stdout, b"1\n");
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"0 1 0\n");
+    assert_eq!(result.stdout, b"0 1 0 0\n");
     assert!(String::from_utf8(result.stderr)
         .unwrap()
         .contains("balance"));
@@ -1025,11 +1043,15 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
     let full = |v: &Value| (exact_core_link::DYNAMIC.styles.unwrap().parse)(&plan, &line, v);
     for (value, expected) in [
         (Value::str("0px"), Set(Length(0))),
+        (Value::str("1.1px"), Set(Length(70))),
+        (Value::str("1.1015625px"), Set(Length(71))),
+        (Value::str("3.0192px"), Set(Length(193))),
         (Value::str(" 40.5PX "), Set(Length(2592))),
         (Value::str("1.25e1px"), Set(Length(800))),
         (Value::str("40.0000001px"), Set(Length(2560))),
         (Value::Number(0.), Set(Factor(0))),
         (Value::Number(1.5), Set(Factor(1.5_f32.to_bits()))),
+        (Value::str("1.5em"), Set(Factor(1.5_f32.to_bits()))),
         (Value::str("1.25REM"), Set(Rem(1.25_f32.to_bits()))),
         (
             Value::str("2.1267e37rem"),
@@ -1045,11 +1067,9 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
         assert_eq!(open(&value), Some(expected), "{value:?}");
         assert_eq!(open(&value), full(&value), "{value:?}");
     }
-    for word in ["1.1px", "33554432px"] {
-        let value = Value::str(word);
-        assert_eq!(open(&value), None);
-        assert_eq!(full(&value), None);
-    }
+    let overflow = Value::str("33554432px");
+    assert_eq!(open(&overflow), None);
+    assert_eq!(full(&overflow), None);
     for word in [
         "-1px", "40.px", "NaNpx", "1e999px", "40pxpx", "4é", "40%", "1.5",
     ] {
@@ -1083,7 +1103,7 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
 }
 
 #[test]
-fn open_line_height_subscribes_only_when_a_body_unit_can_arrive() {
+fn open_text_lengths_subscribe_only_when_a_body_unit_can_arrive() {
     for (expression, required) in [
         ("size", false),
         ("`${size}px`", false),
@@ -1108,6 +1128,13 @@ fn open_line_height_subscribes_only_when_a_body_unit_can_arrive() {
         let links = exact_core_link::emit(&plan).unwrap();
         assert!(links.contains("LineHeights::PLAIN"), "{expression}");
         assert_eq!(links.contains("BODY_READERS"), required, "{expression}");
+        let spacing = contract::compile(&source.replace("line-height", "letter-spacing")).unwrap();
+        let links = exact_core_link::emit(&spacing).unwrap();
+        assert_eq!(
+            links.contains("BODY_READERS"),
+            required,
+            "spacing {expression}"
+        );
     }
 }
 
@@ -1135,5 +1162,120 @@ component App:
         );
         assert_eq!(links.matches(&arm).count(), 2, "{arm}");
         assert!(!links.contains("ControllerPadding("));
+    }
+}
+
+#[test]
+fn video_controls_predicate_and_cli_query_gate_opt_in_linking() {
+    let cases = [
+        ("component App\n  view\n    text \"hello\"\n", false, false),
+        (
+            "component App\n  view\n    video \"demo.mp4\" width=160 height=90\n",
+            true,
+            false,
+        ),
+        (
+            "component App\n  view\n    video \"demo.mp4\" controls=false width=160 height=90\n",
+            true,
+            false,
+        ),
+        (
+            "component App\n  view\n    video \"demo.mp4\" controls=true width=160 height=90\n",
+            true,
+            true,
+        ),
+        (
+            "component App\n  state shown = false\n  view\n    video \"demo.mp4\" controls=shown width=160 height=90\n",
+            true,
+            true,
+        ),
+        (
+            "component App\n  view\n    audio \"demo.mp3\" controls=true\n",
+            false,
+            false,
+        ),
+        (
+            "component App\n  view\n    column\n      audio \"demo.mp3\" controls=true\n      video \"demo.mp4\" controls=false width=160 height=90\n",
+            true,
+            false,
+        ),
+    ];
+    let dir =
+        std::env::temp_dir().join(format!("exact-core-video-controls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (idx, (src, want_video, want_controls)) in cases.iter().enumerate() {
+        let plan = contract::compile(src).unwrap();
+        assert_eq!(
+            exact_core_link::plan_uses_video(&plan),
+            *want_video,
+            "{src}"
+        );
+        assert_eq!(
+            exact_core_link::plan_uses_video_controls(&plan),
+            *want_controls,
+            "{src}"
+        );
+        let path = dir.join(format!("case-{idx}.plan"));
+        std::fs::write(&path, plan.encode()).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+            .args(["--has-video", "--has-video-controls"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let expected = format!("{} {}\n", u8::from(*want_video), u8::from(*want_controls));
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), expected, "{src}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn logical_bar_lengths_emit_distinct_controller_operands() {
+    let source = r#"
+component App
+  state gap = 3
+  view
+    column width="var(--exact-bar-inset-start)" height=`max(${gap}px, var(--exact-bar-inset-end, 5px))`
+"#;
+    let plan = contract::compile(source).unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    for op in ["Op::Bar(false)", "Op::Bar(true)"] {
+        assert!(emitted.contains(op), "{op}");
+    }
+    for edge in ["left", "right", "top", "middle"] {
+        assert!(
+            contract::compile(&source.replace("inset-start", &format!("inset-{edge}"))).is_err()
+        );
+    }
+}
+
+#[test]
+fn inline_safe_area_and_region_lengths_wait_for_the_computed_direction() {
+    let source = r#"
+component App
+  state gap = 4
+  view
+    column width="var(--exact-safe-area-inset-start)" height=`max(${gap}px, var(--exact-readable-content-corners-inset-end, 5px))`
+      column padding-top="var(--exact-window-content-safe-area-inset-end, 1px)" padding-bottom="var(--exact-screen-safe-area-inset-start, 3px)"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    for op in [
+        "Op::LocalInset(4)",
+        "Op::LocalRegion(4, 5)",
+        "Op::WindowInset(false, 5, Some(1.0))",
+        "Op::WindowInset(true, 4, Some(3.0))",
+    ] {
+        assert!(emitted.contains(op), "{op}");
+    }
+    for bad in [
+        "var(--exact-safe-area-inset-middle)",
+        "env(safe-area-inset-start)",
+        "var(--exact-layout-margins-inset-end, red)",
+    ] {
+        assert!(
+            contract::compile(&source.replace("var(--exact-safe-area-inset-start)", bad)).is_err(),
+            "{bad}"
+        );
     }
 }

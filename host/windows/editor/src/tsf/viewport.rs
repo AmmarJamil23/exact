@@ -282,7 +282,7 @@ impl<'a> Builder<'a> {
         let text = if deferred {
             Text::Deferred(line.into())
         } else {
-            Text::Local(line.chunks().flat_map(str::encode_utf16).collect())
+            Text::Local(super::utf16(line, |unit| unit))
         };
         // An edit above a paragraph can change its styles without
         // changing the text. Check both before keeping an offscreen row,
@@ -402,7 +402,7 @@ impl Layout {
         #[cfg(feature = "markdown")]
         let markdown = doc.markdown();
         drop(doc);
-        let active_end = store.active_end(&selection);
+        let (_, active_end) = store.anchor_and_caret(&selection);
         // Reflow can retire every layout while the reader is several
         // screens away from the caret. Keys still need the caret's rows.
         let requested = store.reveal.get();
@@ -1019,6 +1019,10 @@ impl Layout {
         Ok((rect, clipped.into()))
     }
 
+    pub fn scrolled_from(&self, old: &Self) -> bool {
+        self.revision == old.revision && self.repaint_pair(old, true).is_some()
+    }
+
     // Navigation can borrow free history slots for long paragraphs.
     // Keep the original size during a resize drag.
     pub fn can_save(&self, next: &Self, saved: Option<&Self>) -> bool {
@@ -1032,6 +1036,9 @@ impl Layout {
             });
             if self.target != next.target || !available {
                 return false;
+            }
+            if next.scrolled_from(self) {
+                return self.fits_with(None);
             }
         }
         let retained = next.paragraphs[0].number..=next.paragraphs.back().unwrap().number;
@@ -1094,7 +1101,7 @@ impl Layout {
         let tall = self.wrap_width.is_some()
             && a.height.min(b.height) > (self.bounds.bottom - self.bounds.top) as f32;
         if scrolling {
-            return (tall && a.x == b.x && a.layout == b.layout).then_some((a, b));
+            return (tall && a.x == b.x && a.y != b.y && a.layout == b.layout).then_some((a, b));
         }
         let fixed = || a.y == b.y && a.text.may_have_pictures() && b.text.may_have_pictures();
         (colored && a.x == b.x && (tall || fixed())).then_some((a, b))
@@ -1334,16 +1341,8 @@ impl Store {
         let view = self.painted_layout()?;
         let selection = self.selection();
         (selection == view.selection
-            && self.active_end(&selection) == view.active_end
+            && self.anchor_and_caret(&selection).1 == view.active_end
             && self.trailing.get() == view.trailing)
             .then_some((selection, view.active_end))
-    }
-
-    pub(super) fn active_end(&self, selection: &Range<usize>) -> usize {
-        if self.style.get().ase == TS_AE_START {
-            selection.start
-        } else {
-            selection.end
-        }
     }
 }

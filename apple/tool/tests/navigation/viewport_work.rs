@@ -396,3 +396,80 @@ fn duo_scroll_rejects_missing_or_repeated_clearance() {
         assert!(!port.follows_guide(page, guide, 20.), "{adjusted:?}");
     }
 }
+
+#[test]
+#[ignore = "checks a selected UIKit list under a large title and the iOS 27 navigation item policy"]
+fn moving_edge_applies_bar_settings_and_moves_the_first_row_once() -> Result<()> {
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "duo-lab",
+    )?;
+    let route = "/safe-areas/moving-edge";
+    let steps = [
+        json!({"press":"Minimize the bar on scroll"}),
+        json!({"press":"Keep safe area fixed"}),
+        json!({"press":"Stop minimizing the bar"}),
+        json!({"press":"Adjust safe area with bar"}),
+        json!({"scroll":"-60"}),
+        json!({"scroll":"0"}),
+        json!({"scroll":"50"}),
+        json!({"scroll":"100"}),
+    ];
+    let mut device = Simulator::named(&format!("fs-ios-moving-edge-{}", std::process::id()))?;
+    let record = super::walk(&mut device, &product, route, &steps, "");
+    device.delete()?;
+    let record = record?;
+    let states = record["walk"].as_array().unwrap();
+    assert_eq!(states.len(), steps.len() + 1);
+    // UIKit raw values for never/onScrollDown and enabled/disabled.
+    let runtime = exact_apple_tool::simulator::pin().runtime;
+    let (major, _) = runtime
+        .split_once("iOS-")
+        .unwrap()
+        .1
+        .split_once('-')
+        .unwrap();
+    let supports_policy = major.parse::<u32>().unwrap() >= 27;
+    let policies = [[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]];
+    let mut rest = None;
+    let mut previous_top = 0.;
+    for (i, state) in states.iter().enumerate() {
+        assert_eq!(state["url"], route);
+        if supports_policy {
+            assert_eq!(state["barPolicy"], json!(policies[i.min(4)]));
+        } else {
+            assert!(state.get("barPolicy").is_none());
+        }
+        let port: ContentScroll = serde_json::from_value(state["contentScroll"].clone()).unwrap();
+        assert_eq!(port.mode, 0);
+        assert!(port.automatic);
+        if i < policies.len() {
+            assert!((port.offset + port.adjusted[0]).abs() <= 0.5);
+        } else {
+            let requested: f64 = steps[i - 1]["scroll"].as_str().unwrap().parse().unwrap();
+            // UIKit preserves distance from the adjusted top when the
+            // requested offset collapses the large title during the write.
+            let travel = port.offset + port.adjusted[0];
+            assert!((travel - (requested + previous_top)).abs() <= 0.5);
+        }
+        previous_top = port.adjusted[0];
+        let row = state["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["text"] == "Row 1")
+            .unwrap();
+        let y = row["frame"][1].as_f64().unwrap();
+        let document_y = y + port.offset;
+        let original = *rest.get_or_insert(document_y);
+        assert!(
+            (document_y - original).abs() <= 0.5,
+            "step {i} row {row} {port:?}"
+        );
+    }
+    Ok(())
+}

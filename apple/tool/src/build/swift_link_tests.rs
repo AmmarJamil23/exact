@@ -99,8 +99,9 @@ component App:
     let plan = contract::compile_path(&entry).unwrap();
     let mut sources = Vec::new();
     let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
-    let hosts =
-        select_opt_in_hosts(&plan, root, false, false, false, &mut sources, &mut own).unwrap();
+    own.select_plan_providers(&plan, &serde_json::Value::Null, root, (false, false, false))
+        .unwrap();
+    let hosts = select_opt_in_hosts(&plan, root, false, false, false, &mut sources, &own).unwrap();
     assert!(!hosts.native_views);
     assert!(!own.packages.views);
     assert!(own.packages.calls);
@@ -175,6 +176,13 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
     let hello_plan = contract::compile_path(&hello_dir.join("app.contract")).unwrap();
     let mut sources = Vec::new();
     let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+    own.select_plan_providers(
+        &hello_plan,
+        &serde_json::Value::Null,
+        &hello_dir,
+        (false, false, false),
+    )
+    .unwrap();
     let hosts = select_opt_in_hosts(
         &hello_plan,
         &hello_dir,
@@ -182,7 +190,7 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
         false,
         false,
         &mut sources,
-        &mut own,
+        &own,
     )
     .unwrap();
     assert!(!hosts.native_views);
@@ -522,7 +530,7 @@ fn a_switch_without_handlers_posts_through_the_shown_native_entry() {
 }
 
 #[test]
-fn video_controls_are_admitted_only_on_uikit() {
+fn video_controls_are_admitted_on_both_apple_hosts() {
     use exact_core_plan::{AdmissionHost, StyleColumn};
     let links = exact_core_link::dynamic(StyleColumn::Web);
     for (props, controls) in [
@@ -536,13 +544,16 @@ fn video_controls_are_admitted_only_on_uikit() {
         )).unwrap();
         for host in [
             AdmissionHost::Portable,
+            AdmissionHost::Gtk,
+            AdmissionHost::AndroidCanvas,
             AdmissionHost::AppKit,
             AdmissionHost::UIKit,
         ] {
             let admission = links.admit_on(host, &plan, |_, _| {}).unwrap();
+            let refuses = matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk);
             assert_eq!(
                 admission.missing.contains_key("value.prop.controls"),
-                controls && host != AdmissionHost::UIKit,
+                controls && refuses,
                 "{props}: {:?}",
                 admission.missing
             );
@@ -572,7 +583,7 @@ fn video_controls_link_only_when_reachable() {
             "component App\n  state shown = false\n  view\n    video \"demo.mp4\" {props} width=160 height=90\n"
         )).unwrap();
         let mut sources = vec![];
-        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let own = super::core_product::Selected::of(&super::BuildAction::Link);
         let selection = super::select_opt_in_hosts(
             &plan,
             dir.path(),
@@ -580,7 +591,7 @@ fn video_controls_link_only_when_reachable() {
             resident,
             false,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         assert!(selection.video);
@@ -598,13 +609,33 @@ fn video_controls_link_only_when_reachable() {
 fn package_views_select_shown_input_before_a_view_mounts() {
     use super::super::captured_inputs::CapturedInputs;
     let plan = contract::compile("component App:\n  view:\n    text \"Ready\"\n").unwrap();
-    let mut hosts = super::OptInHosts::default();
-    let inputs = |hosts: &super::OptInHosts| {
+    let mut hosts = SwiftHooks::default();
+    let inputs = |hosts: &SwiftHooks| {
         CapturedInputs::for_plan(&plan, false, false, false, hosts.needs_shown_input(false))
     };
     assert!(inputs(&hosts).is_none());
     hosts.native_views = true;
     assert!(inputs(&hosts).is_some_and(|inputs| inputs.shown));
+}
+
+#[test]
+fn navigation_observers_follow_module_selection_without_pulling_in_views() {
+    for (native_views, app_modules) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let mut swift = String::new();
+        SwiftHooks {
+            native_views,
+            app_modules,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut swift);
+        assert_eq!(
+            swift.matches("func projectNativeNavigationItem(").count(),
+            usize::from(native_views || app_modules),
+            "native_views={native_views} app_modules={app_modules}"
+        );
+        assert_eq!(swift.contains("SceneNativeViewContainer"), native_views);
+    }
 }
 
 #[test]
@@ -692,7 +723,8 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         false,
         Vec::new(),
         &notes,
-    );
+    )
+    .unwrap();
     let resident_xml = exact_apple_stamp::plist::render_info_plist(&resident_opts);
     assert!(resident_xml.contains("<key>CFBundleExecutable</key><string>Hello</string>"));
     assert!(resident_xml.contains("<key>CFBundleName</key><string>Notes</string>"));
@@ -734,7 +766,8 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         false,
         Vec::new(),
         &local_manifest,
-    );
+    )
+    .unwrap();
     resolved.apply(&mut local_opts);
     let local_xml = exact_apple_stamp::plist::render_info_plist(&local_opts);
     assert!(local_xml.contains("<key>CFBundleDisplayName</key><string>Foo Short</string>"));
@@ -969,7 +1002,7 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
     let selects = |source: &str, reloadable| {
         let plan = contract::compile(source).unwrap();
         let mut sources = Vec::new();
-        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let own = super::core_product::Selected::of(&super::BuildAction::Link);
         let hosts = select_opt_in_hosts(
             &plan,
             &super::root().join("apps/hello"),
@@ -977,7 +1010,7 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
             false,
             reloadable,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         let selected = sources.iter().any(|s| s.ends_with("RadioSegments.swift"));
@@ -1014,4 +1047,65 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
         include_str!("../../../../apps/hello/app.contract"),
         false
     ));
+}
+
+#[test]
+fn only_search_inputs_select_the_search_editor() {
+    let hello = contract::compile(include_str!("../../../../apps/hello/app.contract")).unwrap();
+    let mut sources = Vec::new();
+    let mut hello_hooks = SwiftHooks {
+        field: crate::selection::native(&hello, "Field"),
+        ..Default::default()
+    };
+    hello_hooks.configure_window_hosts(&hello, false, false, false, false, false);
+    hello_hooks.select_editors(false, false, &mut sources);
+    assert!(!hello_hooks.search_field && sources.is_empty());
+
+    for (ty, padded, reloadable, selected) in [
+        (r#""text""#, false, false, false),
+        (r#"(secure ? "password" : "text")"#, true, false, false),
+        (r#""search""#, false, false, true),
+        (r#""SEARCH""#, false, false, true),
+        (r#"(secure ? "text" : "search")"#, true, false, true),
+        (r#""text""#, true, true, true),
+    ] {
+        let padding = if padded { " padding=8" } else { "" };
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state secure = false
+  view:
+    input type={ty}{padding} placeholder="Code" aria-label="Code"
+"#,
+        ))
+        .unwrap();
+        let mut hooks = SwiftHooks {
+            field: crate::selection::native(&plan, "Field"),
+            native_hints: crate::selection::native_hints(&plan),
+            padded_fields: crate::selection::field_insets(&plan),
+            ..Default::default()
+        };
+        let mut sources = Vec::new();
+        hooks.configure_window_hosts(&plan, false, false, false, false, reloadable);
+        hooks.select_editors(false, true, &mut sources);
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        let linked = |name: &str| sources.iter().any(|path| path.ends_with(name));
+        assert!(links.contains("func applyTextInputHints("));
+        assert_eq!(linked("SearchField.swift"), selected, "{ty}");
+        assert_eq!(
+            linked("InsetSearchTextField.swift"),
+            selected && padded,
+            "{ty}"
+        );
+        assert_eq!(
+            links.contains("return singleLineFieldType("),
+            selected,
+            "{ty}"
+        );
+        assert_eq!(
+            links.contains("typealias PlatformSearchField"),
+            selected && !padded,
+            "{ty}"
+        );
+    }
 }

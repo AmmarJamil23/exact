@@ -205,7 +205,7 @@ impl WidgetImpl for PressableData {
 }
 
 impl Pressable {
-    fn update_caption(&self, c: &Control) -> bool {
+    fn update_caption(&self, c: &Control, sources: &mut raster::Sources) -> bool {
         let caption = &self.imp().caption;
         // Keep a label when its words add to the accessible name.
         if c.symbol.is_some()
@@ -228,13 +228,11 @@ impl Pressable {
             self.set_child(None::<&Widget>);
         }
         let run = c.runs.first().filter(|_| c.runs.len() == 1).copied();
-        let attrs = std::cell::OnceCell::new();
+        let attrs = LazyCell::new(|| sources.caption(c, run));
         if !caption.borrow().as_ref().is_some_and(|(title, list, old)| {
-            *title == c.title
-                && (run.is_some() && run == *old || list == attrs.get_or_init(|| text::attrs(c)))
+            *title == c.title && (run.is_some() && run == *old || list == &*attrs)
         }) {
-            let attrs = attrs.into_inner().unwrap_or_else(|| text::attrs(c));
-            caption.replace(Some((c.title.clone(), attrs, run)));
+            caption.replace(Some((c.title.clone(), attrs.clone(), run)));
             self.queue_draw();
         }
         true
@@ -698,15 +696,19 @@ pub(super) fn restack<'a>(
     let retired = retired.into_iter();
     let mut pending = HashMap::new();
     for gone in retired.clone() {
-        let flags = gone.state_flags() & (Flags::PRELIGHT | Flags::ACTIVE);
-        if flags.is_empty() {
+        let flags = gone.state_flags();
+        if !flags.intersects(Flags::PRELIGHT | Flags::ACTIVE | Flags::FOCUSED) {
             continue;
         }
         if let Some(parent) = std::iter::successors(gone.parent(), WidgetExt::parent)
             .filter_map(|w| w.downcast::<Fixed>().ok())
             .find(|parent| siblings.contains_key(parent))
         {
-            *pending.entry(parent).or_insert(Flags::empty()) |= flags;
+            if gone.is::<Button>() && gone.is_focus() {
+                scroll::retire_press(gone, &parent);
+            }
+            *pending.entry(parent).or_insert(Flags::empty()) |=
+                flags & (Flags::PRELIGHT | Flags::ACTIVE);
         }
     }
     for (parent, flags) in pending {
@@ -1317,12 +1319,10 @@ impl Native {
             reader.present(c.document.as_deref());
         }
         w.set_opacity(f64::from(c.meta.opacity.clamp(0., 1.)));
-        let name = if c.name.is_empty() && c.kind != Kind::Field {
-            &c.title
-        } else {
-            &c.name
-        };
-        content::set_flags(w, c.hidden, c.state & state::BUSY != 0);
+        let use_title = c.name.is_empty() && c.kind != Kind::Field;
+        let name = if use_title { &c.title } else { &c.name };
+        let accessible = w.upcast_ref::<gtk4::Accessible>();
+        content::set_flags(accessible, c.hidden, c.state & state::BUSY != 0);
         // GTK 4.14 collapses several distinct roles in the AT-SPI bridge.
         // Changing a region's name must not replace the editors it contains.
         match c.role {
@@ -1384,7 +1384,7 @@ impl Native {
             forms::apply(w, form);
             self.applying.set(false);
         }
-        if pressable.is_some_and(|button| button.update_caption(c)) {
+        if pressable.is_some_and(|button| button.update_caption(c, sources)) {
             // The button draws this caption itself. It still needs its name below.
         } else if c.kind == Kind::Button
             && !c.title.is_empty()
@@ -1492,6 +1492,6 @@ impl Native {
             text::apply(text, c);
         }
         // Setting a label's text can replace its accessible name.
-        content::set_name(w, name);
+        content::set_name(accessible, name);
     }
 }

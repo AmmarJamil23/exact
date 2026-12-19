@@ -118,6 +118,8 @@ extension FrameObserver {
       // Drive the next operation only after UIKit hands control back to the new top.
       if walkNext > 0, CACurrentMediaTime() - walkStart < 3,
         h.navigation.values.contains(where: { $0.transitionCoordinator?.isAnimated == true })
+          || (controller.presentedViewController as? UINavigationController)?
+            .transitionCoordinator?.isAnimated == true
       {
         return true
       }
@@ -304,6 +306,12 @@ extension FrameObserver {
       }),
         let parent = nav.view.superview, let top = nav.topViewController?.view
       {
+        if #available(iOS 27.0, *), let item = nav.topViewController?.navigationItem {
+          let bar = item.navigationBarMinimization
+          reading["barPolicy"] = [
+            bar.minimizationBehavior.rawValue, bar.safeAreaAdjustment.rawValue,
+          ]
+        }
         if let port = nav.topViewController?.contentScrollView(for: .top) {
           let adjusted = port.adjustedContentInset
           let track = port.verticalScrollIndicatorInsets

@@ -80,10 +80,40 @@ pub mod row_pairs;
 #[cfg(test)]
 #[path = "row_pairs_tests.rs"]
 mod row_pairs_tests;
+#[cfg(not(exact_core_no_std))]
+pub mod selection_payload;
 mod sides;
 mod snapshot;
 pub mod text;
 pub use exact_schema::DialogAction;
+
+/// A dialog action for the node in the revision the host just applied (LLP 1172.023.000 §9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogCommand {
+    /// The dialog's node, with the same identity as a scene invocation target.
+    pub target: u32,
+    /// The invocation action on this target.
+    pub action: DialogAction,
+    /// Popovers retain the mounts resolved for this command through acknowledgement.
+    pub popover: Option<PopoverTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PopoverTarget {
+    pub generation: u32,
+    /// Explicit source node and mount generation. An absent source uses the window.
+    pub source: Option<(u32, u32)>,
+}
+
+#[cfg(exact_native)]
+impl DialogCommand {
+    /// Scene invocation code, target generation, source node and source generation.
+    pub fn native_arguments(self) -> (u32, u32, u32, u32) {
+        let (source, mount) = self.popover.and_then(|p| p.source).unwrap_or_default();
+        let generation = self.popover.map_or(0, |p| p.generation);
+        (dialog_command(self.action), generation, source, mount)
+    }
+}
 pub use producer::Producer;
 pub use snapshot::{pixel_grid::PixelGrid, Snapshot};
 
@@ -115,8 +145,10 @@ scene_headers!(NATIVE_C_HEADER, NATIVE_SWIFT, "-native");
 scene_headers!(NATIVE_IMAGES_C_HEADER, NATIVE_IMAGES_SWIFT, "-images-native");
 
 #[cfg(feature = "native_headers")]
-pub fn audio_headers(selection: (bool, bool, bool, bool)) -> (&'static str, &'static str) {
-    include!(concat!(env!("OUT_DIR"), "/audio_headers.rs"))
+pub fn optional_headers(
+    selection: (bool, bool, bool, bool, bool, bool),
+) -> (&'static str, &'static str) {
+    include!(concat!(env!("OUT_DIR"), "/optional_headers.rs"))
 }
 
 #[cfg(feature = "native_headers")]
