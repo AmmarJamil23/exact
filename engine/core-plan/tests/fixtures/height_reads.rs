@@ -124,3 +124,46 @@ fn shared_write_ranges_retain_closed_calculated_heights() {
     );
     assert!(closed);
 }
+
+#[test]
+fn action_only_fragments_supply_both_height_choices_after_mount() {
+    for (fragment, expr) in [
+        ("space.", r#"part + (tall ? "md" : "sm")"#),
+        ("px", r#"(tall ? "26" : "16") + part"#),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state piece: string? = none
+  state tall = false
+  action choose:
+    piece = some("{fragment}")
+  view:
+    text "A" line-height=(match piece {{ case some(part) => {expr}, case none => "20px" }})
+"#
+        ))
+        .unwrap();
+        let binding = plan
+            .bindings
+            .iter()
+            .find(|b| {
+                b.kind == exact_plan::BindingKind::Style
+                    && b.id == crate::vocab::StyleId::LineHeight as u16
+            })
+            .unwrap();
+        let (choices, closed) = crate::LineHeights::collect(&plan, &binding);
+        assert!(!closed);
+        assert!(choices.contains(&(exact_plan::Value::str("20px"), true)));
+        let expected = if fragment == "px" {
+            ["26px", "16px"]
+        } else {
+            ["space.md", "space.sm"]
+        };
+        for value in expected {
+            assert!(
+                choices.contains(&(exact_plan::Value::str(value), false)),
+                "{expr}: {choices:?}"
+            );
+        }
+        assert_eq!(choices.len(), 3);
+    }
+}

@@ -245,6 +245,7 @@ impl HeightReads {
         &mut self,
         input: Candidates,
         extra: usize,
+        fixed_initial: bool,
         f: impl Fn(&Value) -> Option<Value>,
     ) -> Option<Operand> {
         self.charge(input.len())?;
@@ -253,7 +254,7 @@ impl HeightReads {
             .map(|(v, initial)| {
                 // Charge long text in 32-byte blocks before allocating the result.
                 self.charge((v.text_len() + extra) / 32)?;
-                Some((f(v)?, *initial))
+                Some((f(v)?, fixed_initial && *initial))
             })
             .collect::<Option<Vec<_>>>()
             .map(|values| Operand::Ready(Rc::new(values)))
@@ -279,23 +280,23 @@ impl HeightReads {
             Number => Operand::Ready(Rc::new(vec![(Value::Number(f64::from_bits(arg)), true)])),
             Neg => {
                 let input = self.pop(p, t);
-                self.map(input, 0, |v| Some(Value::Number(-v.as_number()?)))?
+                self.map(input, 0, true, |v| Some(Value::Number(-v.as_number()?)))?
             }
             Call if arg == Stdlib::ToString as u64 => {
                 let input = self.pop(p, t);
-                self.map(input, 0, exact_core_eval::calls::text_of)?
+                self.map(input, 0, true, exact_core_eval::calls::text_of)?
             }
             Concat => {
                 t.joined = true;
                 let right = self.pop(p, t);
                 let left = self.pop(p, t);
                 use exact_core_eval::strings::join_text;
-                if let [(prefix, true)] = left.as_slice() {
-                    let prefix = prefix.as_str()?;
-                    self.map(right, prefix.len(), |v| join_text(prefix, v.as_str()?))?
-                } else if let [(suffix, true)] = right.as_slice() {
-                    let suffix = suffix.as_str()?;
-                    self.map(left, suffix.len(), |v| join_text(v.as_str()?, suffix))?
+                if let [(prefix, init)] = left.as_slice() {
+                    let text = prefix.as_str()?;
+                    self.map(right, text.len(), *init, |v| join_text(text, v.as_str()?))?
+                } else if let [(suffix, init)] = right.as_slice() {
+                    let text = suffix.as_str()?;
+                    self.map(left, text.len(), *init, |v| join_text(v.as_str()?, text))?
                 } else {
                     return None;
                 }
