@@ -705,6 +705,14 @@ label keeps its unwrapped measurement and, when requested, the minimum
 width. A partial answer rules out reuse as a single fixed-width offer.
 Reservations, styled runs and custom measurers take the full query.
 
+Within a leaf epoch and environment revision, keep the offered width
+and reuse the natural height and first baseline where the line breaks
+are fixed. For nowrap this includes every width. Pre has the same
+guarantee on AppKit and the hostless grid. Android can wrap pre at a
+finite width. A capped baseline cannot establish the uncapped value.
+Check the boundary and subsequent edits with `width_toggle_equivalence`
+and `width_reuse_preserves_the_uncapped_baseline_and_intrinsic_width`.
+
 The layout driver table in `exact-core-layout` defines each pair of measured and inline constructors and the names the link generator emits. A plan selects its flex mode (none, rows or full), grid and button support at build time. The product links only the selected constructor. The measured button driver keeps one finished inner flex solver for reuse across buttons. The solver clears its references and resets for the new question. The button frame and its content validation remain specific to each question.
 
 A generated Tier-1 product with one unstyled literal text root can settle its frame without a block solver. The root fills the viewport width at the origin. The driver copies text in bounded steps and asks the same leaf measurer as block layout, with the same one-unit fitting allowance. It measures again when the width or font changes or the host invalidates text metrics. A refused turn restores the previous offer, font and published frame together. The generator and admission both check `plain_text_root` so a replacement plan cannot acquire children, style or state under these links. Terminal and Tier-2 products keep their own drivers. Measurement and publication reach the Markdown parser only in products with the column that carries markup.
@@ -1395,8 +1403,13 @@ keeps its four URL bytes even when it also publishes 8 KiB of text.
 When the scene computes sibling ranks, rebuild a rank only as part of
 stacking the siblings. An update in place that preserves every stacking
 input keeps its published rank and compares the other side rows. A
-replacement table copies the verified rank. A changed stacking input
-still requires a new stacking pass. A product without that pass keeps
+replacement table copies the verified rank. A change to a node’s own contribution
+requires a new stacking pass. A change to whether its children are flex
+or grid items can keep their ranks if no unpositioned direct child has
+a z-index. Record the new display input after successful publication,
+even when the scene has no changed rows. A subsequent z-index edit
+then uses the current parent display (`display_toggle_stacking`).
+A product without that pass keeps
 the rank computed from the node itself
 (`a_label_update_keeps_the_verified_rank`).
 

@@ -49,6 +49,74 @@ fn read_area(hwnd: HWND, store: &Store, area: RECT) -> Result<(Option<RECT>, REC
 }
 
 #[cfg(feature = "gpu-fields")]
+fn compare_painters(
+    hwnd: HWND,
+    store: &Store,
+    cpu: &Line,
+    gpu: &Line,
+    device: &FieldDevice,
+    dpi: u32,
+    selected: bool,
+) -> Result<()> {
+    let mut origin = POINT {
+        x: AREA.left,
+        y: AREA.top,
+    };
+    unsafe {
+        ClientToScreen(hwnd, &mut origin).ok()?;
+    }
+    let width = AREA.right - AREA.left;
+    let (caret, selection, expected) = sample(hwnd, store, cpu, dpi)?;
+    let visible = store.visible_spans()?;
+    let rows = store.span_rects(0..store.value()?.encode_utf16().count())?;
+    let fox = store.span_rects(0..2)?;
+    let [glyph] = fox.as_slice() else {
+        panic!("expected one visible emoji")
+    };
+    let point = POINT {
+        x: glyph.left + 1,
+        y: (glyph.top + glyph.bottom) / 2,
+    };
+    let hit = store.span_at(point)?;
+    let (cursor, bounds, actual) = sample(hwnd, store, gpu, dpi)?;
+    assert!(device.active(), "field still uses software");
+    assert_eq!(store.visible_spans()?, visible);
+    assert_eq!(
+        store.span_rects(0..store.value()?.encode_utf16().count())?,
+        rows
+    );
+    assert_eq!(store.span_rects(0..2)?, fox);
+    assert_eq!(store.span_at(point)?, hit);
+    assert_eq!(cursor, caret);
+    assert_eq!(bounds, selection);
+    assert_eq!(caret.is_none(), selected);
+    assert!(expected.iter().any(|&p| p != 0xffffff));
+    assert_eq!(expected.len(), actual.len());
+    let mut largest = 0;
+    let mut total = 0u64;
+    for (i, (a, b)) in expected.iter().zip(&actual).enumerate() {
+        let x = origin.x + i as i32 % width;
+        let y = origin.y + i as i32 / width;
+        // The antialiased edge of a layered color glyph can
+        // accumulate additional rounding when composited.
+        let emoji =
+            (glyph.left..glyph.right).contains(&x) && (glyph.top..glyph.bottom).contains(&y);
+        for (l, r) in a.to_le_bytes().into_iter().zip(b.to_le_bytes()) {
+            let difference = l.abs_diff(r);
+            assert!(
+                difference <= if emoji { 16 } else { 12 },
+                "{x},{y}: {a:06x} {b:06x}"
+            );
+            largest = largest.max(difference);
+            total += u64::from(difference);
+        }
+    }
+    println!("dpi {dpi} selected {selected} max {largest} total {total}");
+    assert!(32 * total < expected.len() as u64);
+    Ok(())
+}
+
+#[cfg(feature = "gpu-fields")]
 #[test]
 #[ignore = "requires a signed-in Windows session with hardware Direct2D and TSF"]
 fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
@@ -68,14 +136,6 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
     let store = Store::multiline(hwnd, doc);
     let _binding = Binding::focus(&store)?;
     desktop::show(hwnd)?;
-    let mut origin = POINT {
-        x: AREA.left,
-        y: AREA.top,
-    };
-    unsafe {
-        ClientToScreen(hwnd, &mut origin).ok()?;
-    }
-    let width = AREA.right - AREA.left;
     for dpi in [96, 120, 144, 192] {
         store.navigate(Motion::Home, false)?;
         for phase in 0..3 {
@@ -84,53 +144,7 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
                 2 => store.insert("🦊 a café אבג 東京\nDirectWrite!")?,
                 _ => {}
             }
-            let (caret, selection, expected) = sample(hwnd, &store, &cpu, dpi)?;
-            let visible = store.visible_spans()?;
-            let rows = store.span_rects(0..store.value()?.encode_utf16().count())?;
-            let fox = store.span_rects(0..2)?;
-            let [glyph] = fox.as_slice() else {
-                panic!("expected one visible emoji")
-            };
-            let point = POINT {
-                x: glyph.left + 1,
-                y: (glyph.top + glyph.bottom) / 2,
-            };
-            let hit = store.span_at(point)?;
-            let (cursor, bounds, actual) = sample(hwnd, &store, &gpu, dpi)?;
-            assert!(device.active(), "field still uses software");
-            assert_eq!(store.visible_spans()?, visible);
-            assert_eq!(
-                store.span_rects(0..store.value()?.encode_utf16().count())?,
-                rows
-            );
-            assert_eq!(store.span_rects(0..2)?, fox);
-            assert_eq!(store.span_at(point)?, hit);
-            assert_eq!(cursor, caret);
-            assert_eq!(bounds, selection);
-            assert_eq!(caret.is_none(), phase == 1);
-            assert!(expected.iter().any(|&p| p != 0xffffff));
-            assert_eq!(expected.len(), actual.len());
-            let mut largest = 0;
-            let mut total = 0u64;
-            for (i, (a, b)) in expected.iter().zip(&actual).enumerate() {
-                let x = origin.x + i as i32 % width;
-                let y = origin.y + i as i32 / width;
-                // The antialiased edge of a layered color glyph can
-                // accumulate additional rounding when composited.
-                let emoji = (glyph.left..glyph.right).contains(&x)
-                    && (glyph.top..glyph.bottom).contains(&y);
-                for (l, r) in a.to_le_bytes().into_iter().zip(b.to_le_bytes()) {
-                    let difference = l.abs_diff(r);
-                    assert!(
-                        difference <= if emoji { 16 } else { 12 },
-                        "{x},{y}: {a:06x} {b:06x}"
-                    );
-                    largest = largest.max(difference);
-                    total += u64::from(difference);
-                }
-            }
-            println!("dpi {dpi} phase {phase} max {largest} total {total}");
-            assert!(32 * total < expected.len() as u64);
+            compare_painters(hwnd, &store, &cpu, &gpu, &device, dpi, phase == 1)?;
         }
     }
 
@@ -158,6 +172,92 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
     assert_eq!(gpu.draw_cost(&store, AREA, 96, 0)?, (0, false));
     assert!(device.active());
     assert!(read_field(hwnd, &store)? == first);
+    Ok(())
+}
+
+#[cfg(all(feature = "gpu-fields", feature = "markdown"))]
+#[test]
+#[ignore = "requires a signed-in Windows session with hardware Direct2D and TSF"]
+fn seeded_markdown_field_keeps_ink_on_the_device() -> Result<()> {
+    use exact_windows_editor::tsf::Contrast;
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    let device = FieldDevice::default();
+    let cpu = Line::interactive(hwnd)?;
+    let gpu = device.line(hwnd)?;
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let source = "🦊 *sky* ~~old~~ z\nA `code` **B**";
+    let original = Document::new(field, 1, source).unwrap().with_markdown();
+    let store = Store::multiline(hwnd, original);
+    store.enable_history();
+    let _binding = Binding::focus(&store)?;
+    desktop::show(hwnd)?;
+    for dpi in [96, 120, 144, 192] {
+        let compare = |selected| compare_painters(hwnd, &store, &cpu, &gpu, &device, dpi, selected);
+        store.navigate(Motion::Home, false)?;
+        compare(false)?;
+        let normal = read_field(hwnd, &store)?;
+        let mut origin = POINT {
+            x: AREA.left,
+            y: AREA.top,
+        };
+        unsafe {
+            ClientToScreen(hwnd, &mut origin).ok()?;
+        }
+        let bounds = store.span_rects(11..14)?;
+        let [word] = bounds.as_slice() else {
+            panic!("expected one rectangle for old")
+        };
+        // Look for a continuous line across the word, even if both painters
+        // accidentally omit the same drawing effect.
+        let strike = |pixels: &[u32], ink| {
+            let width = AREA.right - AREA.left;
+            let columns = word.left + 1..word.right - 1;
+            assert!(columns.len() > 4);
+            assert!(
+                (word.top..word.bottom).any(|y| {
+                    columns.clone().all(|x| {
+                        let i = (y - origin.y) * width + x - origin.x;
+                        pixels[i as usize] == ink
+                    })
+                }),
+                "missing strike at {dpi} DPI"
+            );
+        };
+        strike(&normal.2, 0x973d71);
+        store.select_span(4..15)?;
+        compare(true)?;
+        let selected = read_field(hwnd, &store)?;
+        strike(&selected.2, unsafe { GetSysColor(COLOR_HIGHLIGHTTEXT) });
+        device.display_changed();
+        assert_eq!(gpu.draw_cost(&store, AREA, dpi, 0)?, (0, false));
+        assert!(device.active());
+        assert!(read_field(hwnd, &store)? == selected);
+        store.insert("**new**")?;
+        compare(false)?;
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, source);
+        compare(true)?;
+        assert!(read_field(hwnd, &store)? == selected);
+        let contrast = Some(Contrast {
+            paper: COLORREF(0),
+            text: COLORREF(0x00ffff),
+        });
+        for mode in [contrast, None] {
+            cpu.set_contrast(mode);
+            gpu.set_contrast(mode);
+            store.navigate(Motion::Home, false)?;
+            compare(false)?;
+            let current = read_field(hwnd, &store)?;
+            strike(&current.2, mode.map_or(0x973d71, |c| c.text.0));
+            assert_eq!(current == normal, mode.is_none());
+        }
+    }
     Ok(())
 }
 
@@ -842,14 +942,22 @@ fn paired_field_copy_cost() -> Result<()> {
             "🦊 Helsinki 東京 אבג 🌍 café 012345\n".repeat(4),
             AREA,
         ),
+        #[cfg(feature = "markdown")]
+        (
+            "markdown",
+            "🦊 *sky* ~~old~~ z\n".repeat(4) + "*edit*",
+            AREA,
+        ),
     ] {
-        let start = prefix.encode_utf16().count();
-        let store = Store::open(
-            hwnd,
-            Document::new(field, 1, &prefix).unwrap(),
-            start != 0,
-            None,
-        );
+        let start = prefix.encode_utf16().count() - usize::from(name == "markdown");
+        let doc = Document::new(field, 1, &prefix).unwrap();
+        #[cfg(feature = "markdown")]
+        let doc = if name == "markdown" {
+            doc.with_markdown()
+        } else {
+            doc
+        };
+        let store = Store::open(hwnd, doc, start != 0, None);
         let binding = Binding::focus(&store)?;
         let mut end = start;
         let mut samples = [Vec::new(), Vec::new()];

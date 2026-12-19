@@ -942,11 +942,22 @@ fn pinned_heading_tracks_native_clearance() -> Result<()> {
 #[ignore = "checks native window inset changes at fixed padding and scroll position"]
 fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
     let source = include_str!("navigation/window_padding.contract");
-    for clear in [false, true] {
-        let mode = if clear { "transparent" } else { "auto" };
+    for (mode, policy) in [
+        ("auto", "automatic"),
+        ("transparent", "automatic"),
+        ("auto", "always"),
+        ("auto", "scrollable-axes"),
+    ] {
+        let mut page = source.replace("transparent", mode);
+        if policy != "automatic" {
+            page = page.replace(
+                r#"scroll id="places""#,
+                &format!(r#"scroll id="places" -exact-scroll-inset-adjustment="{policy}""#),
+            );
+        }
         check_scroll_clearance(
-            &format!("window-padding-{mode}"),
-            &source.replace("transparent", mode),
+            &format!("window-padding-{mode}-{policy}"),
+            &page,
             "--window-padding",
             |row| {
                 let stages = row["geometry"]
@@ -958,6 +969,7 @@ fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
                     .into_iter()
                     .enumerate()
                 {
+                    assert_eq!(stages[i]["policy"], policy, "{row}");
                     assert_eq!(number(i, "revision"), number(0, "revision"), "{row}");
                     if i == 1 {
                         assert!(number(i, "offset") > number(0, "offset") + 100., "{row}");
@@ -976,7 +988,7 @@ fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
                             "{row}"
                         );
                         assert!(number(i, native) + 0.5 >= number(i, edge), "{row}");
-                        let expected = if clear && edge == "top" {
+                        let expected = if mode == "transparent" && edge == "top" {
                             number(i, native)
                         } else {
                             number(i, edge).min(number(i, native))

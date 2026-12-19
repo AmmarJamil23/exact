@@ -338,7 +338,65 @@ extension FoldHostProbeMain {
     }
   }
 
+  private static func windowPadding() {
+    func update(
+      _ mode: UIScrollView.ContentInsetAdjustmentBehavior,
+      motion: ResizingStrip.Motion = .idle, left: Float = 172, top: Float = 278
+    ) -> CGPoint {
+      let host = SessionView(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
+      host.snapshot?.header.revision = 9
+      let list = ResizingStrip(frame: host.bounds)
+      list.contentSize = CGSize(width: 900, height: 1600)
+      host.addSubview(list)
+      host.views[11] = list
+      host.locateScrollInset(11, under: host)
+      host.policy = .init(mode: mode)
+      host.used = ExactSafeAreaInsets(top: 140, right: 0, bottom: 90, left: 100)
+      host.terms.overlap.top = 86
+      host.terms.overlap.left = 84
+      host.padding.top = 28
+      host.padding.left = 32
+      host.applyReportedInsets()
+      let requests = Snapshot()
+      requests.publish(host, left: 172, top: 278)
+      check(list.contentOffset == CGPoint(x: 120, y: 220), "wrong initial padded position")
+
+      // UIKit can move both axes before the window report. A gesture
+      // can finish or a new request can arrive in that interval.
+      list.motion = motion
+      host.viewportInsets.top = 28
+      host.viewportInsets.left = 32
+      host.scheduleViewportUpdate()
+      list.contentOffset = CGPoint(x: 124, y: 224)
+      list.motion = .idle
+      requests.publish(host, left: left, top: top)
+      host.terms.overlap.top = 82
+      host.terms.overlap.left = 80
+      host.padding.top = 0
+      host.padding.left = 0
+      host.applyReportedInsets()
+      drainOwnerReports()
+      return list.contentOffset
+    }
+    let start = CGPoint(x: 120, y: 220)
+    let moved = CGPoint(x: 124, y: 224)
+    for mode in [UIScrollView.ContentInsetAdjustmentBehavior.automatic, .always, .scrollableAxes] {
+      check(update(mode) == start, "window padding moved an adjusted reader")
+    }
+    check(update(.never) == moved, "window padding undid a manual scroll")
+    for motion in [ResizingStrip.Motion.tracking, .dragging, .decelerating] {
+      check(update(.always, motion: motion) == moved, "window padding replayed live motion")
+    }
+    check(update(.always, left: 300) == CGPoint(x: 248, y: 220), "window padding lost scrollLeft")
+    check(update(.always, top: 400) == CGPoint(x: 120, y: 342), "window padding lost scrollTop")
+    check(update(.always, left: 176, top: 282) == moved, "window padding lost a matching request")
+    check(
+      update(.always, left: 0) == CGPoint(x: -80, y: 220), "window padding lost the first column")
+    check(update(.always, top: 0) == CGPoint(x: 120, y: -82), "window padding lost the first row")
+  }
+
   static func unchangedPlacement() {
+    windowPadding()
     let old = CGSize(width: 466, height: 678)
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
     let host = SessionView(frame: window.bounds)

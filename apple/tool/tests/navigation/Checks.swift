@@ -664,9 +664,16 @@ final class NavigationChecks {
     let safe = scroll.safeAreaInsets
     let applied = scroll.contentInset
     let adjusted = scroll.adjustedContentInset
+    let policy: String
+    switch scroll.contentInsetAdjustmentBehavior {
+    case .automatic: policy = "automatic"
+    case .always: policy = "always"
+    case .scrollableAxes: policy = "scrollable-axes"
+    default: policy = "other"
+    }
     geometry.append([
       "revision": host.snapshot?.header.revision ?? 0,
-      "width": window.bounds.width,
+      "width": window.bounds.width, "policy": policy,
       "top": host.viewportInsets.top, "bottom": host.viewportInsets.bottom,
       "nativeTop": min(safe.top, adjusted.top - applied.top),
       "nativeBottom": min(safe.bottom, adjusted.bottom - applied.bottom),
@@ -674,8 +681,8 @@ final class NavigationChecks {
       "marker": marker.convert(marker.bounds, to: window).minY, "offset": scroll.contentOffset.y,
     ])
     check(
-      scroll === insetScroll && scroll.contentInsetAdjustmentBehavior == .automatic
-        && scroll.automaticallyAdjustsScrollIndicatorInsets, "scroll identity or adjustment")
+      scroll === insetScroll && scroll.automaticallyAdjustsScrollIndicatorInsets,
+      "scroll identity or indicator adjustment")
     let changes: [(CGFloat, CGFloat)] = [(28, 17), (12, 5), (0, 0)]
     // Sample both sides of the large-title collapse. A synchronous read
     // inside the jump can pair the old credit with the new native inset.
@@ -685,12 +692,13 @@ final class NavigationChecks {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
       return
     }
+    // The first change supplies a bottom band even without a home indicator.
+    #if SCROLL && VIEWPORT
+      if stage == 2 { heldPull(host, scroll) }
+    #else
+      check(false, "missing scroll viewport")
+    #endif
     guard stage <= changes.count else {
-      #if SCROLL && VIEWPORT
-        heldPull(host, scroll)
-      #else
-        check(false, "missing scroll viewport")
-      #endif
       finish()
       return
     }
@@ -714,11 +722,9 @@ final class NavigationChecks {
         }
         var band = UIEdgeInsets.zero
         override var safeAreaInsets: UIEdgeInsets { band }
+        var adjustment = UIEdgeInsets.zero
         override var adjustedContentInset: UIEdgeInsets {
-          var value = contentInset
-          value.top += band.top
-          value.bottom += band.bottom
-          return value
+          ViewportScrollInsets.add(contentInset, adjustment)
         }
       }
       guard let id = host.views.first(where: { $0.value === scroll })?.key,
@@ -729,6 +735,11 @@ final class NavigationChecks {
       }
       let pull = HeldScroll(frame: scroll.bounds)
       pull.band = scroll.safeAreaInsets
+      let adjusted = scroll.adjustedContentInset
+      let own = scroll.contentInset
+      pull.adjustment = UIEdgeInsets(
+        top: adjusted.top - own.top, left: adjusted.left - own.left,
+        bottom: adjusted.bottom - own.bottom, right: adjusted.right - own.right)
       pull.contentSize = scroll.contentSize
       var previous = current
       previous.content.bottom = 0

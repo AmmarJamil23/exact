@@ -2395,6 +2395,12 @@
           "LLP 1253.000 D5. Style the source of a Markdown text area."
         ],
         [
+          "selection_change",
+          "u32",
+          [0, 1],
+          "Report the multiline editor's UTF-16 selection with its source text."
+        ],
+        [
           "content_sizing",
           "u32",
           [0, 1],
@@ -5479,8 +5485,8 @@
   },
   "audio_version_bit": 65536,
   "hatches_version_bit": 131072,
-  "native_version": 267,
-  "admission_version": 268,
+  "native_version": 271,
+  "admission_version": 272,
   "field_traits": {
     "content": [
       [
@@ -6129,8 +6135,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 269,
-  "admission_vector_version": 270,
+  "native_vector_version": 273,
+  "admission_vector_version": 274,
   "vector_kinds": [
     {
       "name": "Svg",

@@ -44,27 +44,32 @@ struct Paint {
 }
 
 impl Paint {
-    unsafe fn draw(
-        &self,
-        at: Vector2,
-        run: &DWRITE_GLYPH_RUN,
-        brush: &ID2D1SolidColorBrush,
-        mode: DWRITE_MEASURING_MODE,
-    ) {
-        let snap = D2D1_COLOR_BITMAP_GLYPH_SNAP_OPTION_DEFAULT;
-        self.target
-            .DrawGlyphRunWithColorSupport(at, run, None, brush, None, 0, mode, snap);
+    // A layout can outlive the device. Only the effect's color travels
+    // from its software brush to the current target.
+    unsafe fn with_ink(&self, effect: Ref<IUnknown>, draw: impl FnOnce()) -> Result<()> {
+        if let Some(effect) = effect.as_ref() {
+            let color = effect.cast::<ID2D1SolidColorBrush>()?.GetColor();
+            let previous = self.brush.GetColor();
+            self.brush.SetColor(&color);
+            draw();
+            self.brush.SetColor(&previous);
+        } else {
+            draw();
+        }
+        Ok(())
     }
 
-    unsafe fn plain(&self, at: Vector2, run: &DWRITE_GLYPH_RUN) {
-        self.draw(at, run, &self.brush, DWRITE_MEASURING_MODE_NATURAL);
+    unsafe fn draw(&self, at: Vector2, run: &DWRITE_GLYPH_RUN, mode: DWRITE_MEASURING_MODE) {
+        let snap = D2D1_COLOR_BITMAP_GLYPH_SNAP_OPTION_DEFAULT;
+        self.target
+            .DrawGlyphRunWithColorSupport(at, run, None, &self.brush, None, 0, mode, snap);
     }
 
     unsafe fn flush(&self) -> Result<()> {
         self.batch
             .try_borrow_mut()
             .map_err(|_| E_UNEXPECTED)?
-            .flush(|at, run| self.plain(at, run));
+            .flush(|at, run| self.draw(at, run, DWRITE_MEASURING_MODE_NATURAL));
         Ok(())
     }
 }
@@ -150,7 +155,7 @@ pub(super) unsafe fn retain(
     Ok(areas)
 }
 
-// Both software surfaces use physical pixels and the identity transform.
+// Both painters use physical pixels and the identity transform.
 impl IDWritePixelSnapping_Impl for Visible_Impl {
     fn IsPixelSnappingDisabled(&self, _: *const c_void) -> Result<BOOL> {
         Ok(false.into())
@@ -198,6 +203,7 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
             self.runs.set(self.runs.get() + 1);
             let n = run.glyphCount as usize;
             let size = run.fontEmSize;
+            let positioned = !run.glyphIndices.is_null() && !run.glyphAdvances.is_null();
             let indices = || std::slice::from_raw_parts(run.glyphIndices, n);
             let advances = || std::slice::from_raw_parts(run.glyphAdvances, n);
             let offsets = if run.glyphOffsets.is_null() {
@@ -225,15 +231,15 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                 if colored {
                     self.colors.set(self.colors.get() + n);
                 }
-                let effect = effect.as_ref().map(Interface::cast).transpose()?;
                 let mut batch = paint.batch.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
-                let draw = |at, glyphs: &DWRITE_GLYPH_RUN| paint.plain(at, glyphs);
+                let draw = |at, glyphs: &DWRITE_GLYPH_RUN| {
+                    paint.draw(at, glyphs, DWRITE_MEASURING_MODE_NATURAL)
+                };
                 let plain = colored
                     && mode == DWRITE_MEASURING_MODE_NATURAL
                     && run.bidiLevel == 0
-                    && effect.is_none()
-                    && !run.glyphIndices.is_null()
-                    && !run.glyphAdvances.is_null()
+                    && effect.as_ref().is_none()
+                    && positioned
                     && offsets.iter().all(|o| *o == DWRITE_GLYPH_OFFSET::default());
                 // Only query the glyphs when the font box reaches the
                 // strip by at most the two-pixel rasterization margin.
@@ -254,14 +260,11 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                     && batch.push(base, origin, size, indices(), advances(), draw);
                 if !queued {
                     batch.flush(draw);
-                    paint.draw(origin, run, effect.as_ref().unwrap_or(&paint.brush), mode);
+                    paint.with_ink(effect, || paint.draw(origin, run, mode))?;
                 }
             } else {
                 let mut data = self.sample.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
-                if !bounds::can_sample(data.runs.len(), data.glyphs, n)
-                    || run.glyphIndices.is_null()
-                    || run.glyphAdvances.is_null()
-                {
+                if !positioned || !bounds::can_sample(data.runs.len(), data.glyphs, n) {
                     return Err(E_UNEXPECTED.into());
                 }
                 let glyphs = indices()
@@ -324,20 +327,18 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
             return Err(E_UNEXPECTED.into());
         }
         // DirectWrite supplies the left edge even for right-to-left text.
-        let top = y - self.shift + strike.offset;
+        // Match the software and hardware edges at fractional scale.
+        let top = (y - self.shift + strike.offset).round();
         let rect = Common::D2D_RECT_F {
-            left: x,
-            right: x + strike.width,
+            left: x.round(),
+            right: (x + strike.width).round(),
             top,
-            bottom: top + strike.thickness,
+            bottom: top + strike.thickness.round().max(1.),
         };
         if let Some(paint) = &self.paint {
             unsafe {
-                let effect = effect.as_ref().map(Interface::cast).transpose()?;
                 paint.flush()?;
-                paint
-                    .target
-                    .FillRectangle(&rect, effect.as_ref().unwrap_or(&paint.brush));
+                paint.with_ink(effect, || paint.target.FillRectangle(&rect, &paint.brush))?;
             }
         } else if rect.bottom >= -2. && rect.top <= self.height + 2. {
             let mut data = self.sample.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;

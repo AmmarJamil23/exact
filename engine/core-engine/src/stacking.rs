@@ -66,6 +66,18 @@ impl Inputs {
         self.0 != Own::default()
     }
 
+    pub fn own_eq(self, other: Self) -> bool {
+        self.0 == other.0
+    }
+
+    /// True if a direct child's stacking depends on whether its parent is a flex/grid container.
+    pub fn child_reads_item(core: &Reader<'_>, row: &TextNode, site: Site) -> bool {
+        !row.layout.is_some_and(|l| l.relative)
+            && core
+                .paint(site.declaration, row, [0.; 2])
+                .is_some_and(|p| p.z_index.is_some())
+    }
+
     pub fn read(core: &Reader<'_>, row: &TextNode, site: Site, button: bool) -> Self {
         let layout = row.layout;
         let positioned = layout.is_some_and(|l| l.relative);
