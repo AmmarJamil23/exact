@@ -84,3 +84,43 @@ fn closed_height_writers_materialize_each_literal_once() {
     );
     assert!(bytes < 2 * tall.len(), "allocated {bytes} bytes");
 }
+
+#[test]
+fn shared_write_ranges_retain_closed_calculated_heights() {
+    use std::fmt::Write;
+    let mut source = String::from("component App:\n  state height = \"20px\"\n");
+    for i in 0..15 {
+        writeln!(source, "  state width{i} = 0").unwrap();
+    }
+    source.push_str("  action grow:\n");
+    for i in 0..15 {
+        writeln!(source, "    width{i} = 1").unwrap();
+    }
+    source.push_str(
+        r#"    height = "calc(3rem + 2px)"
+  view:
+    text "A" line-height=height
+"#,
+    );
+    let mut plan = contract::compile(&source).unwrap();
+    let row = plan.actions[0].clone();
+    assert_eq!(row.writes.len, 16);
+    for _ in 1..512 {
+        plan.actions.push(row.clone());
+    }
+    let plan = exact_plan::Plan::decode(&plan.encode()).unwrap();
+    let binding = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == crate::vocab::StyleId::LineHeight as u16
+        })
+        .unwrap();
+    let (values, closed) = crate::LineHeights::known(&plan, &binding);
+    assert_eq!(
+        values,
+        ["20px", "calc(3rem + 2px)"].map(exact_plan::Value::str)
+    );
+    assert!(closed);
+}

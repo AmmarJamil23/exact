@@ -710,23 +710,25 @@ mod domain {
             _ => return None,
         };
         add(literal(p, initial.0, initial.1)?)?;
-        // Interned height writers share bodies. Charge overlapping ranges before reading them.
+        // Write ranges can overlap. Index the slot once and decode each height writer once.
+        let rows = p.writes.iter().enumerate();
+        let positions = rows.filter_map(|(i, w)| (w.slot == slot).then_some(i as u32));
+        let targets = height.then(|| positions.collect::<BTreeSet<_>>());
         let mut bodies = BTreeSet::new();
         let mut literals = BTreeSet::new();
-        let mut remaining = p.code_len().saturating_add(p.writes.len());
+        let mut remaining = p.code_len();
         'writers: for action in p.actions.iter() {
-            if height {
-                remaining = remaining.checked_sub(action.writes.len as usize)?;
-            }
-            if !action.writes.iter().any(|i| p.write(i).slot == slot) {
-                continue;
-            }
             let body = action.body;
-            if height {
-                if !bodies.insert((body.offset, body.len)) {
+            let writes = action.writes;
+            if let Some(targets) = &targets {
+                let range = writes.start..writes.start + writes.len;
+                if targets.range(range).next().is_none() || !bodies.insert((body.offset, body.len))
+                {
                     continue;
                 }
                 remaining = remaining.checked_sub(body.len as usize)?;
+            } else if !writes.iter().any(|i| p.write(i).slot == slot) {
+                continue;
             }
             let code = p.code_at(body);
             let mut r = exact_plan::bytes::Reader::new(&code);
