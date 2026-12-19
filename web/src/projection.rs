@@ -361,9 +361,7 @@ pub(crate) fn project_plan<'p>(
         && plan.router.is_some()
         && crate::routes::joined(plan);
     let split = crate::routes::split::active(plan, census);
-    if split {
-        page.covered = true;
-    }
+    page.covered = split;
     let row_markup = census.row_markup.clone();
     fn collect_ids(node: SsrNode<'_>, names: &mut Vec<String>) {
         if let Some(id) = node.props.str(PropId::Id) {
