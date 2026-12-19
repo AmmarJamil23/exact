@@ -63,15 +63,14 @@ final class MarkdownTextArea: MarkdownTextAreaBase {
     super.insertText(text)
   }
 
-  // One replacement gives list renumbering a single Undo step. UIKit owns plain newlines.
+  // UIKit can group insertText with preceding typing. Replace the whole command in one Undo step.
   fileprivate func applyMarkdown(_ command: String) -> Bool {
-    guard let edit = markdownEdit(textStorage, selectedRange, command) else { return false }
-    selectedRange = edit.span
-    if edit.text.length == 0 {
-      deleteBackward()
-    } else {
-      super.insertText(edit.text.string)
-    }
+    guard let edit = markdownEdit(textStorage, selectedRange, command),
+      let start = position(from: beginningOfDocument, offset: edit.span.location),
+      let end = position(from: start, offset: edit.span.length),
+      let target = textRange(from: start, to: end)
+    else { return false }
+    replace(target, withText: edit.text.string)
     selectedRange = edit.selection
     return true
   }

@@ -1014,11 +1014,22 @@ struct TextAreaProbeMain {
           && host.posts.last?.1 == expected, "Return must deliver one complete edit")
     }
     for (mode, shift): (UInt32, Bool) in [(1, false), (2, false), (2, true), (0, false)] {
-      sourceEditor.text = "🎵 note"
-      sourceEditor.selectedRange = NSRange(location: 7, length: 0)
       s.hints[4]!.markdown = mode
-      let expected = mode == 2 && !shift ? "🎵 note\n\n" : "🎵 note\n"
+      sourceEditor.text = "🎵 not"
+      sourceEditor.selectedRange = NSRange(location: 6, length: 0)
+      sourceEditor.undoManager?.removeAllActions()
+      sourceEditor.insertText("e")
+      // Let UIKit close the typing event before the Return key arrives.
+      settleSelection()
+      let paragraph = mode == 2 && !shift
+      let expected = paragraph ? "🎵 note\n\n" : "🎵 note\n"
       pressReturn(expected, caret: expected.utf16.count, shift: shift)
+      if paragraph {
+        sourceEditor.undoManager?.undo()
+        check(sourceEditor.text == "🎵 note", "Undo of a paragraph removed preceding typing")
+        sourceEditor.undoManager?.redo()
+        check(sourceEditor.text == expected, "Redo lost the paragraph break")
+      }
       host.settleFields()
     }
 
