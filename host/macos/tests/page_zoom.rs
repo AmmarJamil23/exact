@@ -87,6 +87,10 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
         .find("      let (targetParent, frame, absOrigin")
         .unwrap()..];
     let snapping = &snapping[..snapping.find("      if !whole").unwrap()];
+    // Run the container's placement check up to the point where the factory mounts its child.
+    let native = include_str!("../../../apple/native-views/NativeViewHost.swift");
+    let prepare = &native[native.find("  func configure(").unwrap()
+        ..native.find("    try mount.configure(").unwrap()];
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
     std::fs::write(&source, [
@@ -104,6 +108,7 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
         "@MainActor func auxiliarySize(_ host: SessionView) -> NSSize {", auxiliary, "}",
         "@MainActor func toolbar(_ win: NSWindow, _ th: Toolbar, showBack: Bool) {",
         "let items: [Int] = [], search: Int? = nil", toolbar, "}",
+        "extension SceneNativeViewContainer {", prepare, "_ = (generation, deferMount)", "}", "}",
         include_str!("PageSurfaces.swift"),
     ].join("\n")).unwrap();
     let output = std::process::Command::new("xcrun")

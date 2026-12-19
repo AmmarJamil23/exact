@@ -25,8 +25,12 @@ final class DeliverySheet: NSWindow {
   override var sheetParent: NSWindow? { presenter }
 }
 
+let macCoreOffMain = false
+@MainActor func refreshNavigationInsets(_ host: SessionView, route: UInt32) {}
+
 final class SessionView: NSView {
   let pageZoom = MacPageZoom()
+  var routeOwners = AppRouteOwners()
   let retired = false
   let snapshot: Snapshot? = Snapshot()
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
@@ -34,6 +38,7 @@ final class SessionView: NSView {
   var result: Int32 = 1
   var received: [Float?] = []
   var samples: [ExactOwnerSample] = []
+  func take() {}
 }
 
 func exact_session_update_owner(

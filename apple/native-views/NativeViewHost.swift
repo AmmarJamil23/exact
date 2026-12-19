@@ -133,7 +133,7 @@ final class SceneNativeViewContainer: ExactNativeView {
       {
         // A replacement child sees its viewport as soon as it enters the window.
         let (target, rect, origin, grid) = sessionView.placement(nodeId, in: snapshot)
-        let snapped = grid.snapRect(rect, origin: origin)
+        let snapped = grid.snapRect(rect, origin: origin, in: target)
         let transform: ExactSceneTransform? = snapshot.row(nodeId, .transform)
         if parent !== target || transform != nil || frameRotation != 0 || frame != snapped
           || bounds != CGRect(origin: .zero, size: snapped.size)

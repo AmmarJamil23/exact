@@ -27,6 +27,7 @@ paths = [
     "apple/wakelock/WakeCombiner.swift",
     "apple/clipboard/ClipboardCommands.swift",
     "apple/selection/TextReplacement.swift",
+    "apple/native-views/NativeViewHost.swift",
     "apple/gradient/NativeGradient.swift",
     "apple/transform/TransitionTiming.swift",
     "apple/motion/KeyframeTracks.swift",

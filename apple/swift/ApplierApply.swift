@@ -307,8 +307,12 @@ extension SessionView {
     defer { clearDepartingLayers() }
     var touched = Set(revision.presented)
     #if APPEARANCE
-      for id in revision.raising + movedChildren
-      where (views[id] != nil) != (snapshot.node(id).map(snapshot.tier) == .view) {
+      for id in revision.raising + movedChildren {
+        let view = views[id]
+        guard
+          (view != nil) != (snapshot.node(id).map(snapshot.tier) == .view)
+            || (view.map { hatchBindingLost(self, id, $0) } ?? false)
+        else { continue }
         touched.insert(id)
         replaced.append(id)
         geometry.append(id)
@@ -862,6 +866,7 @@ extension SessionView {
     {
       view.removeFromSuperview()
     }
+    if let view { retireHatch(self, view) }
     #if APPEARANCE
       groupedLines.retire(id, departing)
       if let layer = layers.removeValue(forKey: id) {
@@ -915,6 +920,7 @@ extension SessionView {
       editor.accessibilityLabel = snapshot.name(id)
       editor.accessibilityIdentifier = testIdentifier(id)
       controlFace(id)
+      hatchFace(self, id)
       return
     }
     worked("updated", id)
@@ -973,7 +979,9 @@ extension SessionView {
       #endif
       if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
       type = foregroundTextType(self, id, type)
-      if let held = views[id], Swift.type(of: held) != type { remove(id) }
+      if let held = views[id], Swift.type(of: held) != type || hatchBindingLost(self, id, held) {
+        remove(id)
+      }
       #if APPEARANCE
         if layers[id] != nil && views[id] == nil { remove(id) }
       #endif
@@ -1033,6 +1041,7 @@ extension SessionView {
     materialFace(self, id)
     scrollEdgeFaceHook(self, id)
     refreshFaceHook(self, id)
+    hatchFace(self, id)
     #if APPEARANCE
       if let layer = layers[id], views[id] == nil && layer.superlayer == nil { mount(id) }
     #endif
@@ -1232,17 +1241,19 @@ extension SessionView {
             resolved = titleBacking(id, target, resolved)
           }
         #endif
-        if instantFrame {
-          UIView.performWithoutAnimation {
-            cancelFoldAnimations(self, object.layer, verticalOnly: false)
-            frameView(object, resolved)
-            if object is UIControl || object is UIVisualEffectView {
-              (object as? UIButton)?.updateConfiguration()
-              object.layoutIfNeeded()
+        withHatchFrame(self, id, object, resolved) {
+          if instantFrame {
+            UIView.performWithoutAnimation {
+              cancelFoldAnimations(self, object.layer, verticalOnly: false)
+              self.frameView(object, resolved)
+              if object is UIControl || object is UIVisualEffectView {
+                (object as? UIButton)?.updateConfiguration()
+                object.layoutIfNeeded()
+              }
             }
+          } else {
+            foldFrameView(self, id, object) { self.frameView(object, resolved) }
           }
-        } else {
-          foldFrameView(self, id, object) { frameView(object, resolved) }
         }
       }
       if object is UIScrollView { locateScrollInset(id, under: target) }
@@ -1299,6 +1310,12 @@ private func retireVideo(_: some UIView, _: UIView, keepingDisplay: Bool) {}
 private func isVideoViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func nativeViewType(_: some UIView) -> UIView.Type? { nil }
 private func nativeViewFace(_: some UIView, _: UInt32) {}
+private func hatchFace(_: some UIView, _: UInt32, replacing _: UIView? = nil) {}
+private func hatchBindingLost(_: some UIView, _: UInt32, _: UIView) -> Bool { false }
+private func withHatchFrame(
+  _: some UIView, _: UInt32, _: UIView, _: CGRect, _ body: () -> Void
+) { body() }
+private func retireHatch(_: some UIView, _: UIView) {}
 private func frameNewNativeView(_: some UIView, _: UIView, _: CGRect) -> Bool { false }
 private func retireNativeView(_: some UIView, _: UIView) {}
 private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }

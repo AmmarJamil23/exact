@@ -167,6 +167,11 @@ impl IbexAppCarrier {
         self.sources.keys().map(String::as_str)
     }
 
+    /// Access the decoded plan governing this carrier.
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
     /// Execute one app source call from canonical encoded `exact_plan::Value::List` bytes.
     /// Returns `(reply_bytes, replaced_retired_runtime)`.
     pub fn invoke_bytes(

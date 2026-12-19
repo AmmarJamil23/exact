@@ -5,6 +5,7 @@ mod caret;
 mod color;
 mod visible;
 use super::{prepare::Preparation, require, viewport::Layout, Decoration, Motion, Store, VIEW};
+use bounds::ColorInk::{self, Dense, Mixed, Plain};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -61,12 +62,13 @@ unsafe fn copy(source: HDC, dest: HDC, rect: RECT, (sx, sy): (i32, i32)) -> Resu
     BitBlt(dest, x, y, width, height, Some(source), sx, sy, SRCCOPY)
 }
 
+#[derive(Default)]
 struct Ink {
     #[cfg(feature = "gpu-fields")]
     hardware: Weak<Hardware>,
     reuse: Option<Reuse>,
-    saved: Vec<(Weak<Layout>, IDWriteBitmapRenderTarget)>,
-    colored: bool,
+    saved: Vec<(Weak<Layout>, IDWriteBitmapRenderTarget, ColorInk)>,
+    color_ink: ColorInk,
     placeholder: bool,
     layout: Weak<Layout>,
     selected: Option<Selection>,
@@ -336,17 +338,18 @@ impl Line {
         view: &Layout,
         frame: &mut Ink,
         save: bool,
-    ) -> bool {
+    ) -> Option<ColorInk> {
         let history = store.history.borrow();
         let Some(history) = history.as_ref() else {
             frame.saved.clear();
-            return false;
+            return None;
         };
         let saved = &mut frame.saved;
-        saved.retain(|(layout, _)| layout.strong_count() > 0);
+        saved.retain(|(layout, ..)| layout.strong_count() > 0);
         let hit = saved
             .iter()
-            .position(|(layout, _)| layout.upgrade().is_some_and(|l| view.same_ink(&l)));
+            .position(|(layout, ..)| layout.upgrade().is_some_and(|l| view.same_ink(&l)));
+        let color = hit.map(|i| saved[i].2);
         let previous = hit.map(|i| self.bitmap.replace(saved.swap_remove(i).1));
         if save && old.can_save(view, history.reserved(old)) {
             if saved.len() == 2 {
@@ -356,10 +359,10 @@ impl Line {
                 saved.swap_remove(usize::from(first));
             }
             if let Some(bitmap) = previous.or_else(|| self.snapshot(true).ok()) {
-                saved.push((Rc::downgrade(old), bitmap));
+                saved.push((Rc::downgrade(old), bitmap, frame.color_ink));
             }
         }
-        hit.is_some()
+        color
     }
 
     unsafe fn raster(
@@ -369,7 +372,7 @@ impl Line {
         frame: &mut Ink,
         placeholder: Option<&(Vec<u16>, ID2D1SolidColorBrush)>,
         mut local: RECT,
-    ) -> Result<bool> {
+    ) -> Result<ColorInk> {
         let (width, height) = (field.right, field.bottom);
         let size = self.bitmap.borrow().GetSize()?;
         if (size.cx, size.cy) != (width, height) {
@@ -405,7 +408,7 @@ impl Line {
                 DWRITE_MEASURING_MODE_NATURAL,
             );
             self.target.EndDraw(None, None)?;
-            return Ok(false);
+            return Ok(Plain);
         }
         #[cfg(feature = "gpu-fields")]
         let hardware = self.device.as_ref().and_then(|device| {
@@ -459,11 +462,11 @@ impl Line {
         field: RECT,
         local: RECT,
         frame: &mut Ink,
-    ) -> Result<bool> {
+    ) -> Result<ColorInk> {
         let (width, height) = (field.right, field.bottom);
         let interactive = self.prepare.is_some();
         let memory = self.bitmap.borrow().GetMemoryDC();
-        let draw = |dc: HDC, selected: Option<&Selection>, local| -> Result<bool> {
+        let draw = |dc: HDC, selected: Option<&Selection>, local| -> Result<ColorInk> {
             let (paper, tint) = match selected {
                 Some(s) => (s.background, Some(s.foreground)),
                 None => (self.paper(), self.contrast().map(|c| c.text.0)),
@@ -475,7 +478,7 @@ impl Line {
             let mut visible_only = interactive;
             let colored = 'paint: loop {
                 // Retained pixels may still contain color glyphs.
-                let mut colored = local != field;
+                let mut colored = if local == field { Plain } else { Dense };
                 target.Clear(Some(&color(paper)));
                 for row in &view.paragraphs {
                     if row.y + row.height <= 0. || row.y >= height as f32 {
@@ -493,7 +496,7 @@ impl Line {
                         && (local != field || row.height > height as f32 || row.x < -(width as f32))
                     {
                         match visible::draw(target, ink, row, local) {
-                            Ok(color) => colored |= color,
+                            Ok(color) => colored = colored.max(color),
                             Err(_) => {
                                 // A callback can fail after drawing. Clear
                                 // partial ink before retrying the rectangle.
@@ -503,7 +506,7 @@ impl Line {
                         }
                     } else {
                         // Only the run visitor can rule out color glyphs.
-                        colored = true;
+                        colored = Dense;
                         target.DrawTextLayout(
                             Vector2 {
                                 X: row.x - local.left as f32,
@@ -528,7 +531,7 @@ impl Line {
         let mut overlay = None;
         let colored = match frame.reuse.take() {
             // After painting one clip the rest of the bitmap can still be stale.
-            Some(Reuse::Plain) if local == field => frame.colored,
+            Some(Reuse::Plain) if local == field => frame.color_ink,
             Some(Reuse::Layers {
                 normal: base,
                 highlight,
@@ -539,7 +542,7 @@ impl Line {
                 }) {
                     overlay = Some(highlight);
                 }
-                frame.colored
+                frame.color_ink
             }
             _ => draw(memory, None, local)?,
         };
@@ -564,8 +567,8 @@ impl Line {
                         background: selection.background,
                     }),
                 };
-                // Repeated visits to long monochrome layouts cost more than one paint.
-                let requested = if normal.is_some() && colored {
+                // Paint the whole highlight if repeated layout visits would cost more.
+                let requested = if normal.is_some() && colored == Dense {
                     &boxes[..]
                 } else {
                     std::slice::from_ref(&field)
@@ -679,15 +682,9 @@ impl Line {
             require(self.prepare.as_ref().is_none_or(|p| p.hwnd == store.hwnd))?;
             let mut turns = store.wheel.take();
             store.ready_rows.take();
-            let view = match Layout::build(
-                self,
-                store,
-                (bounds, visible),
-                dpi,
-                (&turns, scroll),
-                cursor,
-                navigation,
-            ) {
+            let area = (bounds, visible);
+            let movement = (&turns, scroll);
+            let view = match Layout::build(self, store, area, dpi, movement, cursor, navigation) {
                 Err(e) if e.code() == TS_E_NOLAYOUT => {
                     if scroll != 0 {
                         turns.push(scroll);
@@ -708,10 +705,8 @@ impl Line {
                     range,
                     target: store.target.borrow().clone(),
                 });
-                let placeholder = self
-                    .placeholder
-                    .as_ref()
-                    .filter(|_| doc.units() == 0 && mark.is_none());
+                let empty = doc.units() == 0 && mark.is_none();
+                let placeholder = self.placeholder.as_ref().filter(|_| empty);
                 (doc.selection(), mark, placeholder)
             };
             let (_, active) = store.anchor_and_caret(&selection);
@@ -751,12 +746,10 @@ impl Line {
                 #[cfg(feature = "gpu-fields")]
                 hardware,
                 layout: Rc::downgrade(&view),
-                colored: false,
                 placeholder: placeholder.is_some(),
                 selected,
                 marked,
-                reuse: None,
-                saved: Vec::new(),
+                ..Default::default()
             };
             let old = previous.and_then(|ink| Some((ink.layout.upgrade()?, ink)));
             let field = extent(width, height);
@@ -764,9 +757,13 @@ impl Line {
             let mut restored = false;
             let empty = [RECT::default(); 2];
             let all = [field, RECT::default()];
+            let current = |old| {
+                let layout = store.layout.borrow();
+                layout.as_ref().is_some_and(|l| Rc::ptr_eq(l, old))
+            };
             let areas = match old {
                 Some((old, ink)) if view.same_ink(&old) => {
-                    frame.colored = ink.colored;
+                    frame.color_ink = ink.color_ink;
                     if focused {
                         frame.reuse = ink.reuse;
                         if frame.selected.is_none() {
@@ -784,26 +781,20 @@ impl Line {
                         && ink.selected.is_none()
                         && frame.selected.is_none()
                         && frame.marked.is_none()
-                        && store
-                            .layout
-                            .borrow()
-                            .as_ref()
-                            .is_some_and(|l| Rc::ptr_eq(l, &old)) =>
+                        && current(&old) =>
                 {
                     frame.saved = ink.saved;
-                    save = ink.colored && matches!(ink.reuse, Some(Reuse::Plain));
-                    restored = self.revisit(store, &old, &view, &mut frame, save);
-                    if restored {
-                        frame.colored = true;
+                    save = ink.color_ink != Plain && matches!(ink.reuse, Some(Reuse::Plain));
+                    frame.color_ink = ink.color_ink;
+                    if let Some(color) = self.revisit(store, &old, &view, &mut frame, save) {
+                        restored = true;
+                        frame.color_ink = color;
                         frame.reuse = Some(Reuse::Plain);
                         empty
                     } else {
-                        frame.colored = ink.colored;
-                        view.repaint_pair(&old, ink.colored)
-                            .and_then(|(a, b)| {
-                                visible::retain(self.bitmap.borrow().GetMemoryDC(), a, b, field)
-                                    .ok()
-                            })
+                        let dc = || self.bitmap.borrow().GetMemoryDC();
+                        view.repaint_pair(&old, ink.color_ink >= Mixed)
+                            .and_then(|(a, b)| visible::retain(dc(), a, b, field).ok())
                             .unwrap_or(all)
                     }
                 }
@@ -811,7 +802,7 @@ impl Line {
             };
             for area in areas {
                 if !IsRectEmpty(&area).as_bool() {
-                    frame.colored = self.raster(&view, field, &mut frame, placeholder, area)?;
+                    frame.color_ink = self.raster(&view, field, &mut frame, placeholder, area)?;
                 }
             }
             self.rendered.set(Some(frame));
@@ -853,10 +844,8 @@ impl Line {
             store.moved.set(false);
             let previous = self.keep_layout(store, &view, save);
             if resumed || previous.is_none_or(|old| view.changed(&old)) {
-                if let Some(sink) = store
-                    .subscription()
-                    .filter(|s| s.mask & TS_AS_LAYOUT_CHANGE != 0)
-                {
+                let sink = store.subscription();
+                if let Some(sink) = sink.filter(|s| s.mask & TS_AS_LAYOUT_CHANGE != 0) {
                     sink.callback.OnLayoutChange(TS_LC_CHANGE, VIEW)?;
                 }
             }

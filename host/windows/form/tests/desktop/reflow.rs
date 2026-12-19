@@ -974,10 +974,11 @@ pub(super) unsafe fn check(
         assert_eq!(settle(hwnd)?, placed);
         assert_eq!(drain(form, None), [(at..at, "X".into())]);
     }
-    // Jump back to a word, step into it, then select that letter
-    // from its other side. Replay with painted rows after Undo.
+    // Select the first grapheme from its far edge. Repeat after Undo on painted rows.
     for (prefix, first, rest, step, back) in [
         ("", "d", "raft", VK_RIGHT, VK_LEFT),
+        ("", "2", "048", VK_RIGHT, VK_LEFT),
+        ("\u{2067}", "٢", "٠٤٨", VK_RIGHT, VK_LEFT),
         ("", "ש", "לום", VK_LEFT, VK_RIGHT),
         ("", "ك", "تب", VK_LEFT, VK_RIGHT),
         ("\u{202e}ABC\r\n", "h", "ello", VK_RIGHT, VK_LEFT),
@@ -991,7 +992,7 @@ pub(super) unsafe fn check(
     ] {
         let before = format!("{prefix}{}", "Latin עברית كتب ".repeat(256));
         let expected = before.encode_utf16().count();
-        let letter = expected..expected + first.encode_utf16().count();
+        let selected = expected..expected + first.encode_utf16().count();
         let text = format!("{before}{first}{rest}");
         paste(form, &text)?;
         let replace = || -> Result<()> {
@@ -999,20 +1000,20 @@ pub(super) unsafe fn check(
             assert_eq!(note.store().selection(), expected..expected);
             press(step, false, 1)?;
             press_key(window, note, back, false, true, 1)?;
-            assert_eq!(note.store().selection(), letter);
+            assert_eq!(note.store().selection(), selected);
             note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
             Ok(())
         };
         replace()?;
         assert!(note.store().preparing());
-        assert_eq!(drain(form, None), [(letter.clone(), "X".into())]);
+        assert_eq!(drain(form, None), [(selected.clone(), "X".into())]);
         let placed = settle(hwnd)?;
         assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
-        // Undo restores the selected letter, so there is no caret.
+        // Undo restores a selection, so there is no caret.
         while note.store().preparing() {
             paint(hwnd)?;
         }
-        assert_eq!(note.store().painted_selection().unwrap().0, letter);
+        assert_eq!(note.store().painted_selection().unwrap().0, selected);
         assert_eq!(
             drain(form, None),
             [(expected..expected + 1, first.to_owned())]
@@ -1021,7 +1022,7 @@ pub(super) unsafe fn check(
         settle(hwnd)?;
         replace()?;
         assert_eq!(settle(hwnd)?, placed);
-        assert_eq!(drain(form, None), [(letter, "X".into())]);
+        assert_eq!(drain(form, None), [(selected, "X".into())]);
     }
     // The break before a selected paragraph is outside the selection.
     // Its endpoints may be in visual order only after layout.

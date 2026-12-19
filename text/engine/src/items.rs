@@ -523,24 +523,32 @@ impl Flow {
     /// Single-pass constructor for plain single-style text requiring no
     /// white-space collapsing, avoiding temporary `RawCell` storage.
     pub(crate) async fn from_plain_text_steps(s: &str, work: &mut crate::work::Work) -> Self {
-        let mut flow = Self::with_capacity(s.len(), s.len());
-        let mut push = |byte, ch| {
-            flow.text.push(ch);
-            flow.cells.push(Cell::new(byte, ch, CellTag::Text));
-        };
-        if crate::work::is_ascii(s, work).await {
+        let ascii = crate::work::is_ascii(s, work).await;
+        let mut cells = Vec::with_capacity(s.len());
+        if ascii {
+            assert!(
+                u32::try_from(s.len()).is_ok(),
+                "paragraph exceeds u32 byte range"
+            );
             for (i, chunk) in s.as_bytes().chunks(256).enumerate() {
                 charge_chunk!(work, chunk.len());
-                for (k, &b) in chunk.iter().enumerate() {
-                    push(i * 256 + k, b as char);
-                }
+                let base = (i * 256) as u32;
+                cells.extend(chunk.iter().enumerate().map(|(k, &b)| Cell {
+                    byte: base + k as u32,
+                    ch_and_tag: u32::from(b),
+                }));
             }
         } else {
             for (byte, ch) in s.char_indices() {
                 charge!(work);
-                push(byte, ch);
+                cells.push(Cell::new(byte, ch, CellTag::Text));
             }
         }
+        let mut flow = Self {
+            text: exact_layout::ShapeParagraph::from(s),
+            cells,
+            ..Self::default()
+        };
         flow.finish_indices(work).await;
         flow
     }

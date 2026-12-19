@@ -879,7 +879,9 @@ enum MacParagraph {{
 class SceneControlView: SceneLayerNode {{
   func resetForRecycle(newId: UInt32) {{ nodeId = newId }}
 }}
-class SceneBoxView: SceneIdentifiedView {{}}
+class SceneBoxView: SceneIdentifiedView {{
+  var fillLayer: CALayer?
+}}
 
 final class Snapshot {{
   var paints: [UInt32: ExactScenePaint] = [:]

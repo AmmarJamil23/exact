@@ -543,7 +543,7 @@ class ScreenController: LaunchScreen {
     }
   }
 
-  final class SceneContent: UIView {
+  final class SceneContent: SceneContentBase {
     weak var host: SessionView? {
       didSet {
         if let host { bindLinkDestination(host, self) }

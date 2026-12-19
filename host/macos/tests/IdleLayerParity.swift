@@ -138,6 +138,7 @@ protocol MacAccessibilityLeaf: AnyObject {
 typealias MacChoiceBox = SceneBoxView
 
 let macHasTabRanks = false
+let macosHasScroll = false
 let macosHasTypography = false
 let macCoreOffMain = false
 func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
@@ -355,7 +356,7 @@ private func checkIdleLayerParity() {
   icon.configure(
     site: 1, store: store, currentLight: 0x2244_88ff, currentDark: 0x88aa_ffff, hasCurrent: false,
     label: "Status icon"
-  ) { _, _ in nil }
+  ) { _, _, _ in nil }
   panel.addSubview(icon)
 
   // Paintless rounded box must not create an empty fillLayer sublayer.

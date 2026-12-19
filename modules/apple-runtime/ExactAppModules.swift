@@ -80,11 +80,13 @@ public final class ExactModuleContext {
   private var displayTarget: DisplayTarget?
   private var lastTimestamp: Double = 0
   private var closed = false
+  public var isLive: (@Sendable () -> Bool)?
+  private var active: Bool { !closed && (isLive?() ?? true) }
 
   public init() {}
 
   public func frames(_ body: @escaping (ExactFrameTick) -> Void) -> ExactTicket {
-    guard !closed else { return ExactTicket {} }
+    guard active else { return ExactTicket {} }
     let id = nextId
     nextId &+= 1
     let ticket = ExactTicket { [weak self] in
@@ -99,7 +101,7 @@ public final class ExactModuleContext {
 
   public func after(_ ms: Double, _ body: @escaping @MainActor @Sendable () -> Void) -> ExactTicket
   {
-    guard !closed else { return ExactTicket {} }
+    guard active else { return ExactTicket {} }
     let id = nextId
     nextId &+= 1
     let delay = max(0, ms) / 1000.0
@@ -109,7 +111,7 @@ public final class ExactModuleContext {
     timers[id] = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) {
       [weak self, weak ticket] _ in
       Task { @MainActor [weak self, weak ticket] in
-        guard let self, !self.closed,
+        guard let self, self.active,
           self.timers.removeValue(forKey: id) != nil,
           ticket?.active == true
         else { return }
@@ -121,6 +123,7 @@ public final class ExactModuleContext {
 
   public func close() {
     closed = true
+    isLive = nil
     frameCallbacks.removeAll()
     displayLink?.invalidate()
     displayLink = nil
@@ -159,13 +162,13 @@ public final class ExactModuleContext {
   }
 
   private func fireFrames(timestamp: Double) {
-    guard !closed else { return }
+    guard active else { return }
     let nowMs = timestamp * 1000.0
     let dtMs = lastTimestamp == 0 ? 0.0 : max(0.0, (timestamp - lastTimestamp) * 1000.0)
     lastTimestamp = timestamp
     let tick = ExactFrameTick(now: nowMs, dt: dtMs)
     for id in frameCallbacks.keys {
-      guard !closed else { return }
+      guard active else { return }
       frameCallbacks[id]?(tick)
     }
   }

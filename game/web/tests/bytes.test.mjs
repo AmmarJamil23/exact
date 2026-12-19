@@ -26,6 +26,10 @@ import {
   deliveryRefusalMarkers,
   storeRefusalMarkers,
   functionKind,
+  pageReader,
+  withoutEmbed,
+  withoutTimestamps,
+  withoutCompute,
   verifyByteTable,
   selectToolchain,
   assertToolchainsAgree,
@@ -62,6 +66,15 @@ import {
   games,
 } from '../build.mjs';
 import { pictureCheck } from './inject.mjs';
+
+test('the shared walk preserves the separate embed and tagged feature rules', () => {
+  const embed = "if (EMBED) drop(); else keep(); const label = 'EMBED', x = !EMBED, y = EMBED ? a : b;";
+  assert.equal(withoutEmbed(embed), "keep(); const label = 'EMBED', x = true, y = false ? a : b;");
+  for (const [strip, flag, tag] of [[withoutTimestamps, 'gpuTimestamps', 'TIMESTAMPS'], [withoutCompute, 'computeCommands', 'COMPUTE']]) {
+    const source = `/* ${tag} */ sideEffect(); /* ${tag}_END */ export const ${flag} = true; if (!${flag}) keep(); const x = ${flag} ? a : b, y = ${flag} || c;`;
+    assert.equal(strip(source), `export const ${flag} = false; keep(); const x = b, y = c;`);
+  }
+});
 
 test('a no-look delivery does not link the look reader refusal adapter', async () => {
   const ledger = JSON.parse(await readFile('game/web/dist/ledger.json', 'utf8'));
@@ -332,6 +345,41 @@ describe('delivery byte table', () => {
     assert.equal(functionKind('<exact_game_2d::Sprites as exact_game_render_core::Producer>::sync'), 'exact-game-2d');
     assert.equal(functionKind('exact_game_web_fixture::make'), 'exact-game-web-fixture');
     assert.equal(functionKind('<exact_gpu_device::Command>::encode'), 'exact-gpu-device');
+  });
+
+  test('a page compresses once and checks the bytes again even for equal-size edits', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'exact-game-page-'));
+    const file = 'fixture.wasm', sidecar = 'refusals.json';
+    let calls = 0;
+    const measure = body => {
+      calls++;
+      return { raw: body.length, gzip: gzipSync(body).length, brotli: brotliCompressSync(body).length };
+    };
+    try {
+      await writeFile(join(root, file), 'a');
+      await writeFile(join(root, sidecar), '{}');
+      const read = pageReader(root, measure);
+      const row = await read(file), onRefusal = await read(sidecar);
+      const total = { raw: 1, gzip: gzipSync('a').length, brotli: brotliCompressSync('a').length };
+      const table = { files: [row], total, onRefusal };
+      await verifyByteTable(root, table, read);
+      assert.equal(calls, 2);
+      await writeFile(join(root, sidecar), '[]');
+      await assert.rejects(verifyByteTable(root, table, read), /refusals.json changed/);
+      await writeFile(join(root, sidecar), '{}');
+      row.gzip++;
+      await assert.rejects(verifyByteTable(root, table, read), /byte table files differ/);
+      row.gzip--;
+      await writeFile(join(root, file), 'b');
+      await assert.rejects(verifyByteTable(root, table, read), /fixture.wasm changed/);
+      await verifyByteTable(root, table);
+      await writeFile(join(root, file), 'bb');
+      await assert.rejects(verifyByteTable(root, table), /byte table files differ/);
+      await rm(join(root, file));
+      await assert.rejects(verifyByteTable(root, table, read), /ENOENT/);
+    } finally {
+      await rm(root, { recursive: true });
+    }
   });
 
   test('refuses a seeded total that differs from the files on disk', async () => {
@@ -988,6 +1036,9 @@ describe('delivery JavaScript bundling and minification', () => {
 
   test('delivery refuses browser require calls before and after bundling and keeps game methods', async () => {
     for (const call of [
+      '(e(),self).require(e.path)', '(0,(e(),window).require).call(null,e)', '(e(),globalThis)?.["require"](e)',
+      '(0,self.require)(e)', '(0,window?.require)(e)', '(0,require)(e)', 'self.require.call(null,e)', 'window.require["apply"](null,[e])',
+      'window[(e(),"require")](e)', 'require.bind(null,e)()',
       'require(e)', 'globalThis.require(e)', 'self["require"](e)', 'window.require(e)',
       '(window?.require)(e)', '(self?.["require"])(e)', 'self.require.apply(null,[e])',
       'window.require.call(null,e)', '(0,globalThis.require)(e)',
@@ -998,6 +1049,7 @@ describe('delivery JavaScript bundling and minification', () => {
         assert.throws(() => assertMinifiedJs('entry.mjs', code), /calls require/, code);
       }
     }
+    assertMinifiedJs('entry.mjs', 'export const a=require=>require.draw();');
     const local = await bundleJs('./entry.mjs', { './entry.mjs': 'export const a=(require,e)=>require(e)+e.require()+e.require.call(e);' });
     assertMinifiedJs('entry.mjs', local.main.code);
   });

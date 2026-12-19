@@ -1422,6 +1422,9 @@ grow = [
   [9, "Respect UIKit gestures along the editor’s scroll path before revealing a docked caret (LLP 1263.002 D2)."],
   [174, "Emit opt-in pre-scene AppDelegate BGTaskScheduler slot registration hooks and physical slot tables in exact-apple-tool while refusing prebuilt hosts (LLP 1266.003)."],
   [233, "Link ExactBackgroundAdapter and apple/background/BackgroundHost.swift, validate declared handlers and bundled app.ibc exports against compiled Contract app sources, and report refused BGTaskScheduler slot registration (LLP 1266.003)."],
+  [15, "Resolve iOS background task slot prefixes against Info.plist BGTaskSchedulerPermittedIdentifiers at launch (LLP 1266.003)."],
+  [537, "Wire local/* async modules into iOS background tasks via wake-scoped LocalBridge FFI, BackgroundModules.swift, and P9 background_calls selection (LLP 1266.003)."],
+  [880, "Add opt-in UIKit element hatches (HatchHost.swift, ExactHatchProvider.swift, Hatch table selection, retained editor/prompt restoration, and TestIdentifiers cursor lifetime fix; LLP 1075.003.000)."],
 ]
 
 [[piece]]
@@ -2220,6 +2223,7 @@ grow = [
   [85, "Preserve the cutoff and fire count across replies in an authored clock advance (LLP 1172.025.000 §1.1)."],
   [470, "Resolve committed orientation requests and share route visibility with wake (LLP 1172.008.001 D3)."],
   [386, "Resolve revision-bound text commands and read cached UTF-16 selection frames in Core (LLP 1258.001 D3)."],
+  [43, "Reconcile engine headroom shared with main for opt-in UIKit Hatch side-table projection in carried.rs and publication.rs (LLP 1075.003.000)."],
 ]
 
 [[piece]]
@@ -4094,6 +4098,9 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [6, "Share the AppKit presenter height observation between dialog and route sheets (LLP 1252 D3)."],
+  [11, "Track the native height of the immediate AppKit route presenter until a manual resize or dismissal (LLP 1252 D3)."],
+  [93, "Resolve declared heights against each AppKit route presenter and fit intrinsic pages until a native resize (LLP 1252 D3)."],
   [33, "Fit AppKit dialog content above changing native insets even when the scene has no layout delta (LLP 1252 D3)."],
   [76, "Share native pane measurements and worker retries with ordinary AppKit dialog sheets (LLP 1252 D3)."],
   [1, "Keep the UIKit sheet entry points out of the AppKit link selection (LLP 1245.000 S3)."],

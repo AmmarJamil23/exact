@@ -167,7 +167,7 @@ private func imageBytes(_ img: CGImage) -> Data {
 
   // A snapshot must draw a deferred row even after the shared image has gone.
   text.setFrameOrigin(NSPoint(x: 0, y: 1000))
-  text.viewDidChangeEffectiveAppearance()
+  text.invalidateBitmap()
   text.updateLayer()
   precondition(text.layer?.contents == nil, "deferred label kept its previous pixels")
   text.updateLayer(allowDefer: false)

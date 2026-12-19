@@ -11,8 +11,9 @@ impl super::core_product::Selected {
         images: bool,
     ) -> (&'static str, &'static str) {
         let tier2 = self.is_tier2();
-        if self.audio {
-            exact_scene::audio_headers((admission, vectors, images, tier2))
+        let hatches = self.packages.has_hatches();
+        if self.audio || hatches {
+            exact_scene::optional_headers((self.audio, hatches, admission, vectors, images, tier2))
         } else {
             scene_headers(admission, vectors, native, typography, images, tier2)
         }

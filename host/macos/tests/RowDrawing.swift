@@ -1,7 +1,5 @@
 import AppKit
 
-func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
-
 protocol MacAccessibilityLeaf: AnyObject {
   var axHidden: Bool { get set }
 }
@@ -250,8 +248,23 @@ extension SceneTextView {
       let rtl = str == "مرحبا بالعالم"
       precondition(tv.usesSingleLine(ink) == !rtl, "unexpected line path for \(str)")
       let ref = referenceTextPixels(tv, tv.label!, ink, scale)
+      let pw = max(1, Int(ceil(tv.bounds.width * scale)))
+      let got: Data =
+        if image.width == pw {
+          imageBytes(image)
+        } else {
+          {
+            let ctx = CGContext(
+              data: nil, width: pw, height: image.height, bitsPerComponent: 8,
+              bytesPerRow: pw * 4, space: CGColorSpaceCreateDeviceRGB(),
+              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return Data(bytes: ctx.data!, count: pw * image.height * 4)
+          }()
+        }
       precondition(
-        ref.contains { $0 != 0 } && imageBytes(image) == ref, "text pixels for \(str) at \(scale)x")
+        image.width <= pw && ref.contains { $0 != 0 } && got == ref,
+        "text pixels for \(str) at \(scale)x")
       let admitted = mount()
       let shared = admitted.layer!.contents as AnyObject? === image
       precondition(
