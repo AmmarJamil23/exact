@@ -29,26 +29,12 @@ const FRAMED_ROOTS: &[&str] = &[
 pub(crate) const SVG_INNER_TAGS: &[&str] =
     &["g", "path", "circle", "rect", "line", "polyline", "polygon"];
 
-/// Attributes whose lowering depends on enclosing placement or document-root rules.
-const FRAMED_PLACED_ATTRS: &[&str] = &[
-    "-exact-menu-keys",
-    "-exact-menu-remove",
-    "contextTarget",
-    "delete",
-    "historyswipe",
-    "listStyle",
-    "navigate",
-    "popover",
-    "role",
-    "surface",
-    "swipeLeading",
-    "swipeTrailing",
-    "wheel",
-    "wrap-flow",
-];
-
-fn framed_placed(a: &Attr) -> bool {
-    FRAMED_PLACED_ATTRS.contains(&a.name.as_str()) || a.name.starts_with("navigation")
+fn framed_placed(a: &Attr, local_actions: bool) -> bool {
+    if local_actions && a.name == "role" {
+        return !matches!(&a.value, Expr::Str(role, _) if matches!(role.as_str(),
+            "status" | "group" | "listbox" | "option" | "combobox"));
+    }
+    a.name == "wheel" || crate::components_admit::placement_sensitive(a)
 }
 
 /// Check the closed interface before pruning nested uses. The result records
@@ -125,7 +111,7 @@ pub(crate) fn framed_candidate(
                     return Err("disallowed-body-tag");
                 }
                 if attrs.iter().any(|a| {
-                    framed_placed(a)
+                    framed_placed(a, !c.actions.is_empty())
                         || (!classes && a.name == "class")
                         || a.value.walk().any(|e| {
                             matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
