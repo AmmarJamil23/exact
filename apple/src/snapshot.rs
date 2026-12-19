@@ -509,11 +509,42 @@ pub unsafe extern "C" fn exact_snapshot_row(
     row.found
 }
 
+const fn table_id_by_name(spellings: &str, name: &str) -> Option<u32> {
+    let bytes = spellings.as_bytes();
+    let needle = name.as_bytes();
+    let mut index = 0u32;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i <= bytes.len() {
+        if i == bytes.len() || bytes[i] == b' ' {
+            if i - start == needle.len() {
+                let mut j = 0usize;
+                let mut matched = true;
+                while j < needle.len() {
+                    if !bytes[start + j].eq_ignore_ascii_case(&needle[j]) {
+                        matched = false;
+                        break;
+                    }
+                    j += 1;
+                }
+                if matched {
+                    return Some(index);
+                }
+            }
+            index += 1;
+            start = i + 1;
+        }
+        i += 1;
+    }
+    None
+}
+
 /// # Safety
 /// Consumer is live. Summarizes node rows using the scene header’s table bits (LLP 1250.002 D3).
 /// A consumer limited to low-numbered tables refuses a node carrying an extended table.
 #[no_mangle]
 pub unsafe extern "C" fn exact_snapshot_node_table_mask(raw: *const c_void, node: u32) -> u64 {
+    const ROW_TEMPLATE: Option<u32> = table_id_by_name(Table::SPELLINGS, "RowTemplate");
     struct Mask<'a> {
         scene: &'a Snapshot,
         node: u32,
@@ -522,7 +553,7 @@ pub unsafe extern "C" fn exact_snapshot_node_table_mask(raw: *const c_void, node
     impl exact_scene::Visit for Mask<'_> {
         fn side<R: exact_scene::Side>(&mut self) {
             // `RowTemplate` is an SDUI/catalogue metadata row with no visual effect on rasterization.
-            if R::TABLE == Table::RowTemplate {
+            if ROW_TEMPLATE == Some(R::TABLE as u32) {
                 return;
             }
             if R::BY_NODE && self.scene.row::<R>(self.node).is_some() {

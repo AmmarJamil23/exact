@@ -15,58 +15,54 @@ private func decompressPlan(_ raw: UnsafeRawBufferPointer, length: Int) -> NSDat
     buffer != MAP_FAILED
   else { return nil }
   let out = buffer.bindMemory(to: UInt8.self, capacity: capacity)
-  let bytes = raw.bindMemory(to: UInt8.self)
   let count = compression_decode_buffer(
-    out, capacity, bytes.baseAddress! + 16, bytes.count - 16, nil, COMPRESSION_LZFSE)
+    out, capacity, raw.bindMemory(to: UInt8.self).baseAddress! + 16, raw.count - 16, nil,
+    COMPRESSION_LZFSE)
   guard count == length, UnsafeBufferPointer(start: out, count: count).starts(with: "EXPL".utf8),
     mprotect(buffer, capacity, PROT_READ) == 0
   else {
     munmap(buffer, capacity)
     return nil
   }
-  return NSData(bytesNoCopy: buffer, length: length) { address, _ in
-    munmap(address, capacity)
-  }
+  return NSData(bytesNoCopy: buffer, length: length) { address, _ in munmap(address, capacity) }
 }
 
 private func matchesPlan(_ data: NSData, digest: String) -> Bool {
-  withExtendedLifetime(data) {
-    let bytes = UnsafeRawBufferPointer(start: data.bytes, count: data.length)
-    return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == digest
+  guard digest.utf8.count == 64 else { return false }
+  return withExtendedLifetime(data) {
+    var it = digest.utf8.makeIterator()
+    let hex: (UInt8) -> UInt8 = { $0 < 10 ? 48 &+ $0 : 87 &+ $0 }
+    return SHA256.hash(data: UnsafeRawBufferPointer(start: data.bytes, count: data.length))
+      .allSatisfy { it.next() == hex($0 >> 4) && it.next() == hex($0 & 15) }
   }
 }
 
-private func mapVerifiedPlan(at url: URL, length: Int, digest: String) -> NSData? {
+private func mapPlan(_ url: URL, _ n: Int, _ hex: String, _ id: (dev_t, ino_t)? = nil) -> NSData? {
+  let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+  guard fd >= 0 else { return nil }
+  defer { close(fd) }
   var st = stat()
-  guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size == off_t(length),
-    st.st_mode & 0o222 == 0,
-    let mapped = try? NSData(contentsOf: url, options: .mappedIfSafe), mapped.length == length,
-    matchesPlan(mapped, digest: digest)
+  guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size == off_t(n),
+    st.st_mode & 0o222 == 0, let addr = mmap(nil, n, PROT_READ, MAP_PRIVATE, fd, 0),
+    addr != MAP_FAILED
   else { return nil }
-  return mapped
+  let mapped = NSData(bytesNoCopy: addr, length: n) { p, _ in munmap(p, n) }
+  return id.map { $0 == (st.st_dev, st.st_ino) } == true || matchesPlan(mapped, digest: hex)
+    ? mapped : nil
 }
 
-private func writeReadOnlyPlan(_ decoded: NSData, to cacheURL: URL) -> Bool {
+private func writePlan(_ decoded: NSData, to cacheURL: URL) -> (dev_t, ino_t)? {
   let dir = cacheURL.deletingLastPathComponent()
   let tmp = dir.appendingPathComponent(UUID().uuidString)
-  do {
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    try decoded.write(to: tmp, options: .withoutOverwriting)
-  } catch {
-    return false
+  var st = stat()
+  if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
+    (try? decoded.write(to: tmp, options: .withoutOverwriting)) != nil,
+    chmod(tmp.path, 0o444) == 0, lstat(tmp.path, &st) == 0, rename(tmp.path, cacheURL.path) == 0
+  {
+    return (st.st_dev, st.st_ino)
   }
-  guard chmod(tmp.path, 0o444) == 0, rename(tmp.path, cacheURL.path) == 0 else {
-    unlink(tmp.path)
-    return false
-  }
-  return true
-}
-
-private func planCacheDirectory() -> URL? {
-  guard let id = Bundle.main.bundleIdentifier, !id.isEmpty, !id.contains("/"), !id.contains(".."),
-    let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-  else { return nil }
-  return caches.appendingPathComponent(id, isDirectory: true)
+  unlink(tmp.path)
+  return nil
 }
 
 func loadBundledPlan(_ rawData: NSData, cacheDirectory: URL? = nil, digest: String? = nil)
@@ -79,16 +75,20 @@ func loadBundledPlan(_ rawData: NSData, cacheDirectory: URL? = nil, digest: Stri
       let expected = digest ?? Bundle.main.infoDictionary?["ExactPlanSHA256"] as? String
     else { return nil }
     // Replace one file per bundle. Running versions keep their own inode.
-    let url = (cacheDirectory ?? planCacheDirectory())?.appendingPathComponent("exact-plan.expl")
-    if let url, let mapped = mapVerifiedPlan(at: url, length: length, digest: expected) {
-      return mapped
-    }
+    let url =
+      (cacheDirectory
+      ?? Bundle.main.bundleIdentifier.flatMap { id in
+        guard !id.isEmpty, !id.contains("/"), !id.contains("..") else { return nil }
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+          .appendingPathComponent(id, isDirectory: true)
+      })?.appendingPathComponent("exact-plan.expl")
+    if let url, let mapped = mapPlan(url, length, expected) { return mapped }
     return autoreleasepool {
       guard let decoded = decompressPlan(raw, length: length),
         matchesPlan(decoded, digest: expected)
       else { return nil }
-      guard let url, writeReadOnlyPlan(decoded, to: url) else { return decoded }
-      return mapVerifiedPlan(at: url, length: length, digest: expected) ?? decoded
+      guard let url, let inode = writePlan(decoded, to: url) else { return decoded }
+      return mapPlan(url, length, expected, inode) ?? decoded
     }
   }
 }
