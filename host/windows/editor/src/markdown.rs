@@ -315,17 +315,19 @@ impl Markdown {
         style: fn(&Decoration) -> bool,
     ) -> Option<Range<usize>> {
         fn step<I: DoubleEndedIterator>(iter: &mut I, backward: bool) -> Option<I::Item> {
-            if backward {
-                iter.next_back()
-            } else {
-                iter.next()
-            }
+            let next = if backward { I::next_back } else { I::next };
+            next(iter)
         }
 
         let row = |p| self.text.char_to_line(self.text.utf16_cu_to_char(p));
         let caret = at.is_empty();
         let mut rows = row(at.start)..=row(at.clone().last().unwrap_or(at.start));
         while let Some(n) = step(&mut rows, backward) {
+            // All markup is visible, so even a heading has a marker
+            // span. A parsed group without spans has no style runs.
+            if !caret && self.lines.contains(&n) && self.styled.spans.is_empty() {
+                continue;
+            }
             let mut marks = self.line(n);
             marks.retain(style);
             let base = self.text.char_to_utf16_cu(self.text.line_to_char(n));

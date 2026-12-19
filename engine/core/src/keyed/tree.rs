@@ -559,14 +559,22 @@ pub fn place_prepared<V: Clone>(
                     });
                 }
                 Placed::Update { id, node } => {
-                    let row = turn.collection(parent).and_then(|c| c.row(*id));
-                    if row.is_some_and(|r| matches_row(r, node, text) == Some(true)) {
+                    let value = node.row.text.as_ref().map(text);
+                    let name = node.row.test_id.as_ref().map(text);
+                    let held = turn.collection(parent).and_then(|c| c.row(*id));
+                    if held.is_some_and(|r| matches_values(r, node, value, name) == Some(true)) {
                         continue;
                     }
-                    let fields = take_fields(node, text);
-                    if !row.is_some_and(|r| r.equals_fields(fields.as_slice())) {
-                        keyed.push(KeyedEdit::Update { id: *id, fields });
+                    let fields = Row {
+                        key: core::mem::take(&mut node.row.key),
+                        text: value,
+                        test_id: name,
                     }
+                    .fields(
+                        |s| s,
+                        [Scalar::U32(node.declaration), Scalar::U32(node.kind as u32)],
+                    );
+                    keyed.push(KeyedEdit::Update { id: *id, fields });
                 }
             }
         }
@@ -748,13 +756,26 @@ pub fn reconcile_with<V: Clone>(
 // Check the same seven fields as scalars without constructing owned strings.
 // A matching child still needs its bindings, ownership and descendants visited.
 fn matches_row<V>(held: &KeyedRow, node: &Node<V>, text: fn(&V) -> &str) -> Option<bool> {
-    let row = &node.row;
+    matches_values(
+        held,
+        node,
+        node.row.text.as_ref().map(text),
+        node.row.test_id.as_ref().map(text),
+    )
+}
+
+fn matches_values<V>(
+    held: &KeyedRow,
+    node: &Node<V>,
+    value: Option<&str>,
+    name: Option<&str>,
+) -> Option<bool> {
     held.matches_declared(
-        &row.key,
-        row.text.as_ref().map_or("", text),
-        row.test_id.is_some(),
-        row.test_id.as_ref().map_or("", text),
-        row.text.is_some(),
+        &node.row.key,
+        value.unwrap_or_default(),
+        name.is_some(),
+        name.unwrap_or_default(),
+        value.is_some(),
         node.declaration,
         node.kind as u32,
     )

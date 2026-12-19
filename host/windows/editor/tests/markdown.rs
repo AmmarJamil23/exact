@@ -783,3 +783,24 @@ fn seeded_weight_and_strike_search_keep_whole_runs() {
     check(|d| d.bold, &["North **gate** closed", "South", "bold"]);
     check(|d| d.strike, &["past", "done"]);
 }
+
+#[test]
+fn seeded_cached_groups_keep_plain_carets_and_heading_weight() {
+    let source = "plain\nwords\n\n## North\n## South";
+    let doc = Document::new(FIELD, 1, source).unwrap().with_markdown();
+    let mut view = doc.markdown().unwrap();
+    let bold = |d: &Decoration| d.bold;
+    for backward in [false, true] {
+        assert!(view.line(0).is_empty());
+        assert_eq!(view.find_style(7..7, false, backward, bold), Some(7..7));
+        assert_eq!(view.find_style(7..7, true, backward, bold), None);
+        let start = source.find("North").unwrap();
+        let last = source.find("South").unwrap();
+        view.line(3);
+        let word = if backward { last } else { start };
+        assert_eq!(
+            view.find_style(0..doc.units(), true, backward, bold),
+            Some(word..word + 5)
+        );
+    }
+}

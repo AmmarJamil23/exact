@@ -94,6 +94,8 @@ impl TypographyRows {
     }
 }
 
+const FIRST_TYPOGRAPHY: u16 = P::LETTER_SPACING.0 | 0x8000;
+
 impl ComputedStyle {
     pub fn typography(&self) -> TypographyRows {
         let mut rows = self.measurement_typography().unwrap_or_default();
@@ -131,12 +133,19 @@ impl ComputedStyle {
         f32::from(self.opacity_u8) / 255.0
     }
 
+    fn may_have_typography(&self) -> bool {
+        self.tokens
+            .last()
+            .is_some_and(|(id, _)| *id >= FIRST_TYPOGRAPHY)
+    }
+
     pub fn measurement_typography(&self) -> Option<TypographyRows> {
-        const MIN_EXT: u16 = P::LETTER_SPACING.0 | 0x8000;
-        if self.tokens.last().is_none_or(|(id, _)| *id < MIN_EXT) {
+        if !self.may_have_typography() {
             return None;
         }
-        let start = self.tokens.partition_point(|(id, _)| *id < MIN_EXT);
+        let start = self
+            .tokens
+            .partition_point(|(id, _)| *id < FIRST_TYPOGRAPHY);
         let mut rows = TypographyRows::default();
         for &(id, value) in &self.tokens[start..] {
             match (P(id & 0x7fff), value) {
@@ -173,10 +182,7 @@ impl ComputedStyle {
     }
 
     pub(super) fn typography_changes(&self, other: &Self) -> bool {
-        const MIN_EXT: u16 = P::LETTER_SPACING.0 | 0x8000;
-        if self.tokens.last().is_none_or(|(id, _)| *id < MIN_EXT)
-            && other.tokens.last().is_none_or(|(id, _)| *id < MIN_EXT)
-        {
+        if !self.may_have_typography() && !other.may_have_typography() {
             return false;
         }
         #[cfg(exact_typography)]
@@ -197,7 +203,6 @@ impl ComputedStyle {
     }
 
     pub(super) fn finish_typography(&mut self, parent: Option<&Self>) -> Result<(), CoreFault> {
-        const MIN_EXT: u16 = P::LETTER_SPACING.0 | 0x8000;
         const _: () = assert!(
             P::WHITE_SPACE.0 >= P::LETTER_SPACING.0
                 && P::TEXT_DECORATION.0 >= P::LETTER_SPACING.0
@@ -208,10 +213,12 @@ impl ComputedStyle {
                 && P::TEXT_BOX_EDGE.0 >= P::LETTER_SPACING.0
         );
         let Some(parent) = parent else { return Ok(()) };
-        if parent.tokens.last().is_none_or(|(id, _)| *id < MIN_EXT) {
+        if !parent.may_have_typography() {
             return Ok(());
         }
-        let start = parent.tokens.partition_point(|(id, _)| *id < MIN_EXT);
+        let start = parent
+            .tokens
+            .partition_point(|(id, _)| *id < FIRST_TYPOGRAPHY);
         #[cfg(exact_typography)]
         let mut parent_dec = 0u8;
         for &(id, value) in &parent.tokens[start..] {

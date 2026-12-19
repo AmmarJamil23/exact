@@ -48,20 +48,11 @@ public struct RowRasterEligibilityInput: Sendable {
 /// Closed allow-list classifier: admits only non-interactive `.box` and `.text` subtrees.
 public enum RowRasterEligibility {
   public static func isEligible(_ nodes: [RowRasterEligibilityInput]) -> Bool {
-    guard !nodes.isEmpty else { return false }
-    for node in nodes {
-      switch node.kind {
-      case .box, .text:
-        if node.hasDisqualifyingFlag || node.hasDisqualifyingSideTable
-          || node.hasUnsupportedPaintOrTypography
-        {
-          return false
-        }
-      case .disqualified:
-        return false
+    !nodes.isEmpty
+      && nodes.allSatisfy {
+        ($0.kind == .box || $0.kind == .text) && !$0.hasDisqualifyingFlag
+          && !$0.hasDisqualifyingSideTable && !$0.hasUnsupportedPaintOrTypography
       }
-    }
-    return true
   }
 }
 
@@ -199,7 +190,7 @@ public final class RowRasterShelf {
     guard let bytes = key.alignedByteCount, bytes <= maxBytes else {
       return .refusedOversized
     }
-    if reservedBytes + residentBytes + bytes > maxBytes {
+    if bytes > maxBytes - totalChargedBytes {
       if isScrolling {
         // LLP 1172.002 E10: zero ordinary eviction while scrolling.
         return .refusedBudgetDuringScroll
@@ -269,13 +260,13 @@ public final class RowRasterShelf {
 
   /// Purges off-screen (unpinned) cached tiles on OS memory warning.
   public func handleMemoryWarning() {
-    var kept: [RowRasterKey: ResidentEntry] = Dictionary(minimumCapacity: pinnedKeys.count)
+    let capacity = min(resident.count, pinnedKeys.count)
+    var kept = [RowRasterKey: ResidentEntry](minimumCapacity: capacity)
     var keptBytes = 0
-    if !pinnedKeys.isEmpty {
-      for (key, entry) in resident where isPinned(key) {
-        kept[key] = entry
-        keptBytes += entry.bytes
-      }
+    for key in pinnedKeys.keys {
+      guard let entry = resident[key] else { continue }
+      kept[key] = entry
+      keptBytes += entry.bytes
     }
     resident = kept
     residentBytes = keptBytes
@@ -291,7 +282,7 @@ public final class RowRasterShelf {
   /// direction reversals (`+96k -> -96k`) hit cache instead of re-rasterizing on main.
   public func storeRendered(key: RowRasterKey, image: CGImage) {
     guard resident[key] == nil, let bytes = key.alignedByteCount, bytes <= maxBytes else { return }
-    if reservedBytes + residentBytes + bytes > maxBytes {
+    if bytes > maxBytes - totalChargedBytes {
       guard evictUnpinnedToFit(neededBytes: bytes) else { return }
     }
     lruClock &+= 1
@@ -318,9 +309,8 @@ public final class RowRasterShelf {
 
   private func cancelAllInFlight() {
     activeInFlightKeys.removeAll()
-    for (jobId, var entry) in inFlight {
-      entry.cancelled = true
-      inFlight[jobId] = entry
+    for idx in inFlight.indices {
+      inFlight.values[idx].cancelled = true
     }
   }
 
@@ -337,11 +327,13 @@ public final class RowRasterShelf {
   }
 
   private func evictUnpinnedToFit(neededBytes: Int) -> Bool {
-    var passes = 0
-    while reservedBytes + residentBytes + neededBytes > maxBytes && passes < 4 {
+    let target = maxBytes - neededBytes
+    // A small refill needs no sorted copy. Bound the scans for larger trims.
+    for _ in 0..<4 {
+      if totalChargedBytes <= target { return true }
       var oldestKey: RowRasterKey?
       var oldestTick = UInt64.max
-      for (key, entry) in resident where entry.lruTick < oldestTick && !isPinned(key) {
+      for (key, entry) in resident where entry.lruTick <= oldestTick && !isPinned(key) {
         oldestTick = entry.lruTick
         oldestKey = key
       }
@@ -349,10 +341,10 @@ public final class RowRasterShelf {
         return false
       }
       residentBytes -= removed.bytes
-      passes += 1
     }
-    if reservedBytes + residentBytes + neededBytes <= maxBytes { return true }
-    evictSorted { reservedBytes + residentBytes + neededBytes <= maxBytes }
-    return reservedBytes + residentBytes + neededBytes <= maxBytes
+    if totalChargedBytes > target {
+      evictSorted { totalChargedBytes <= target }
+    }
+    return totalChargedBytes <= target
   }
 }

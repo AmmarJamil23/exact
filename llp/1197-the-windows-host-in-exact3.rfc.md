@@ -2787,7 +2787,10 @@ dismissal against the picker window itself.
     from either end for the first continuous match, clipped to the
     requested range. An unavailable weight or line style has no match.
     Include offscreen text without moving the selection or requesting
-    layout.
+    layout. Skip the remaining lines of a parsed group with no spans.
+    A heading always reveals a [marker](../markdown/src/style.rs),
+    even when its text contains no inline formatting. Check a caret
+    separately because a plain position can itself be the match.
 
     [Keep a range](../host/windows/form/tests/desktop/actions.rs) on each
     word in `*future* ~~past~~ **now**`. Open a code fence above the line.

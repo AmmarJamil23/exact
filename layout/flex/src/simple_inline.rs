@@ -375,6 +375,7 @@ fn solve_simple_flex(
         3..=4 => run_buf!(4),
         5..=8 => run_buf!(8),
         9..=MAX_INLINE_ITEMS => run_buf!(MAX_INLINE_ITEMS),
+        17..=32 if depth >= 24 => run_buf!(32),
         _ => {
             let mut items = vec![SimpleItem::EMPTY; visible_kids];
             let mut ids = vec![None; visible_kids];

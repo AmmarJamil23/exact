@@ -644,18 +644,15 @@ impl BTree {
             let (len, parent, first) = (b.entries.len(), b.parent, b.entries.first().copied());
             drop(b);
             if len > FANOUT {
-                let right = {
+                let (left, right) = {
                     let mut b = self.edit(id)?;
                     let right = split_entries(&mut b.entries, MIN)?;
-                    b.entries = copy_entries(&b.entries)?;
-                    right
+                    (copy_entries(&b.entries)?, right)
                 };
                 if parent.is_none() && matches!(first.map(|e| e.target), Some(Target::Row(_))) {
-                    let left = core::mem::take(&mut self.edit(id)?.entries);
-                    let adopted = self.adopt(id, &left);
-                    self.edit(id)?.entries = left;
-                    adopted?;
+                    self.adopt(id, &left)?;
                 }
+                self.edit(id)?.entries = left;
                 let sibling = self.allocate(Block {
                     parent,
                     entries: Vec::new(),

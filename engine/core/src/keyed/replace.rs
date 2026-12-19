@@ -12,66 +12,8 @@ struct OldEntry<'a> {
     index: usize,
     id: SlotId,
     row: &'a KeyedRow,
-    // Holds the wanted occurrence count before retirement, then the reuse offset.
-    cursor: u32,
-    kept: bool,
-}
-
-enum IndexBitset {
-    Small([u64; 4]),
-    Large(Vec<u64>),
-}
-
-impl IndexBitset {
-    fn new(len: usize) -> Result<Self, CoreFault> {
-        let words = len.div_ceil(64);
-        if words <= 4 {
-            return Ok(Self::Small([0; 4]));
-        }
-        let mut buf = Vec::new();
-        buf.try_reserve_exact(words)?;
-        buf.resize(words, 0);
-        Ok(Self::Large(buf))
-    }
-
-    #[inline]
-    fn words(&self) -> &[u64] {
-        match self {
-            Self::Small(w) => w,
-            Self::Large(v) => v,
-        }
-    }
-
-    #[inline]
-    fn words_mut(&mut self) -> &mut [u64] {
-        match self {
-            Self::Small(w) => w,
-            Self::Large(v) => v,
-        }
-    }
-
-    #[inline]
-    fn set(&mut self, index: usize) {
-        self.words_mut()[index >> 6] |= 1u64 << (index & 63);
-    }
-
-    #[inline]
-    fn clear(&mut self, index: usize) {
-        self.words_mut()[index >> 6] &= !(1u64 << (index & 63));
-    }
-
-    #[inline]
-    fn first_from(&self, word_cursor: &mut usize) -> Option<usize> {
-        let words = self.words();
-        while *word_cursor < words.len() {
-            let word = words[*word_cursor];
-            if word != 0 {
-                return Some((*word_cursor << 6) + word.trailing_zeros() as usize);
-            }
-            *word_cursor += 1;
-        }
-        None
-    }
+    // The first entry for each key counts occurrences claimed in display order.
+    claimed: usize,
 }
 
 impl Turn<'_> {
@@ -194,18 +136,13 @@ impl Turn<'_> {
                 Some(Scalar::Utf8(s)) => s.as_str(),
                 _ => return Err(CoreFault::TypeMismatch),
             };
-            if let Some(prev) = entries.last() {
-                if prev.key > key {
-                    sorted = false;
-                }
-            }
+            sorted = sorted && entries.last().is_none_or(|prev| prev.key <= key);
             entries.push(OldEntry {
                 key,
                 index,
                 id,
                 row,
-                cursor: 0,
-                kept: false,
+                claimed: 0,
             });
             Ok::<_, CoreFault>(())
         };
@@ -213,7 +150,7 @@ impl Turn<'_> {
             Some((ids, _)) => ids.iter().copied().enumerate().try_for_each(&mut record)?,
             None => current.iter().enumerate().try_for_each(record)?,
         }
-        // Each current row's key is read once and each wanted row's twice.
+        // Charge the held keys and both matching and placing the wanted rows.
         self.table_work()
             .count(|c| c.keys_compared += (entries.len() + 2 * rows.len()) as u64);
 
@@ -249,79 +186,79 @@ impl Turn<'_> {
         if !sorted {
             entries.sort_unstable_by(|a, b| a.key.cmp(b.key).then_with(|| a.index.cmp(&b.index)));
         }
-        // Count wanted occurrences per existing key and remember each row's key-group start
-        // so the edit pass avoids a second binary search per row.
-        let mut matched_group = Vec::new();
-        matched_group.try_reserve_exact(rows.len())?;
+        // Each old position has one bit until its row is placed. Most sites fit on the stack.
+        let mut inline = [0u64; 4];
+        let mut spill = Vec::new();
+        let words = old_count.div_ceil(64);
+        let remaining = if words <= inline.len() {
+            &mut inline[..words]
+        } else {
+            spill.try_reserve_exact(words)?;
+            spill.resize(words, 0);
+            &mut spill[..]
+        };
+
+        // Match the nth requested occurrence to the nth held occurrence. No valid
+        // index can reach u32::MAX because the collection length fits in a u32.
+        let mut matched = Vec::new();
+        matched.try_reserve_exact(rows.len())?;
+        let mut kept = 0;
         for row in &rows {
             let key = text_key(row, key_field).ok_or(CoreFault::TypeMismatch)?;
             let start = entries.partition_point(|e| e.key < key);
-            if let Some(first) = entries.get_mut(start).filter(|e| e.key == key) {
-                first.cursor = first.cursor.saturating_add(1);
-                matched_group.push(start as u32);
-            } else {
-                matched_group.push(u32::MAX);
-            }
-        }
-        let mut retired = Vec::new();
-        let mut remaining = IndexBitset::new(old_count)?;
-        let mut i = 0;
-        while i < entries.len() {
-            let key = entries[i].key;
-            let keep = entries[i].cursor as usize;
-            entries[i].cursor = 0;
-            let mut j = i;
-            while j < entries.len() && entries[j].key == key {
-                if j - i < keep {
-                    entries[j].kept = true;
-                    remaining.set(entries[j].index);
-                } else {
-                    retired.push((entries[j].index, entries[j].id));
+            let mut found = u32::MAX;
+            if let Some(first) = entries.get(start).filter(|e| e.key == key) {
+                let next = start + first.claimed;
+                if let Some(entry) = entries.get(next).filter(|e| e.key == key) {
+                    let index = entry.index;
+                    remaining[index / 64] |= 1 << (index % 64);
+                    entries[start].claimed += 1;
+                    kept += 1;
+                    found = next as u32;
                 }
-                j += 1;
             }
-            i = j;
+            matched.push(found);
         }
-        // Retirement follows the previous display order, also after rows have moved.
-        retired.sort_unstable_by_key(|(position, _)| *position);
         let mut edits = Vec::new();
-        edits.try_reserve(retired.len())?;
-        for (_, id) in retired {
-            edits.push(KeyedEdit::Delete(id));
+        edits.try_reserve_exact(old_count - kept + (rows.len() - kept))?;
+        if kept < old_count {
+            // Retire in display order without sorting or looking up the old rows again.
+            let retire = |(i, id): (usize, SlotId)| {
+                if remaining[i / 64] & (1 << (i % 64)) == 0 {
+                    edits.push(KeyedEdit::Delete(id));
+                }
+            };
+            match selected {
+                Some((ids, _)) => ids.iter().copied().enumerate().for_each(retire),
+                None => current.iter().enumerate().for_each(retire),
+            }
         }
-        let mut remaining_word = 0usize;
-        for (i, row) in rows.into_iter().enumerate() {
+        let mut word = 0;
+        for (i, (row, index)) in rows.into_iter().zip(matched).enumerate() {
             let at = match selected {
                 Some((_, positions)) => positions[i],
                 None => u32::try_from(i).map_err(|_| CoreFault::IntegerOverflow)?,
             };
-            let start = matched_group[i];
-            let reused = if start != u32::MAX {
-                let start = start as usize;
-                let key = entries[start].key;
-                let target = start + entries[start].cursor as usize;
-                if entries.get(target).is_some_and(|e| e.key == key && e.kept) {
-                    entries[start].cursor += 1;
-                    let e = &entries[target];
-                    Some((e.index, e.id, e.row))
-                } else {
-                    None
+            if let Some(entry) = entries.get(index as usize) {
+                let id = entry.id;
+                while remaining[word] == 0 {
+                    word += 1;
                 }
-            } else {
-                None
-            };
-            if let Some((before, id, fields)) = reused {
-                if remaining.first_from(&mut remaining_word) != Some(before) {
+                let first = word * 64 + remaining[word].trailing_zeros() as usize;
+                if first != entry.index {
+                    edits.try_reserve(1)?;
                     edits.push(KeyedEdit::Move {
                         id,
                         dest_after_removal: at,
                     });
                 }
-                remaining.clear(before);
-                if !fields.equals_fields(&row) {
+                remaining[entry.index / 64] &= !(1 << (entry.index % 64));
+                if !entry.row.equals_fields(&row) {
+                    edits.try_reserve(1)?;
                     edits.push(KeyedEdit::Update { id, fields: row });
                 }
             } else {
+                edits.try_reserve(1)?;
                 edits.push(KeyedEdit::Insert { at, fields: row });
             }
         }

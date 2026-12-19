@@ -756,7 +756,7 @@ fn adjacent_insertions_find_their_following_sibling_once() {
 }
 
 #[test]
-fn replace_sites_preserves_duplicates_bitsets_and_error_refusals() {
+fn replacement_reuses_duplicate_slots_in_display_order_across_word_boundaries() {
     use exact_core::{
         codec::{FieldDesc, TypeDesc, WireKind},
         keyed::{RowBinding, RowSchema, Scalar},
@@ -807,7 +807,7 @@ fn replace_sites_preserves_duplicates_bitsets_and_error_refusals() {
         })
         .unwrap();
 
-    // Exercise >256 rows (IndexBitset::Large), duplicates, reorders, updates, and excess retirement.
+    // More than 256 rows need extra words for retained positions.
     let mut initial: Vec<Vec<Scalar>> = (0..300)
         .map(|i| row(&format!("k-{i:03}"), &format!("v-{i}")))
         .collect();
@@ -820,7 +820,7 @@ fn replace_sites_preserves_duplicates_bitsets_and_error_refusals() {
     let dup1 = initial_ids[301];
     let dup2 = initial_ids[302];
 
-    // Keep first 2 duplicates (retire dup2), move dup1 before dup0, update, reverse slice, insert fresh.
+    // Keep the first two duplicates on either side of a reversed run.
     let mut next = vec![row("fresh-head", "head"), row("dup", "dup-0-updated")];
     for i in (0..260).rev() {
         next.push(row(&format!("k-{i:03}"), &format!("v-{i}")));
@@ -831,6 +831,7 @@ fn replace_sites_preserves_duplicates_bitsets_and_error_refusals() {
     assert_eq!(after_ids.len(), 263);
     assert_eq!(after_ids[1], dup0);
     assert_eq!(after_ids[262], dup1);
+    assert!(after_ids[2..262].iter().eq(initial_ids[..260].iter().rev()));
     assert!(s.collection(parent).unwrap().row(dup2).is_none());
     assert_eq!(s.reader().get(dup0).unwrap().text, "dup-0-updated");
     assert_eq!(s.reader().get(dup1).unwrap().text, "dup-1");
@@ -848,7 +849,7 @@ fn replace_sites_preserves_duplicates_bitsets_and_error_refusals() {
     assert_eq!(exp_ids[1], dup1);
     assert_ne!(exp_ids[2], dup2);
 
-    // Non-UTF8 wanted key must refuse with TypeMismatch and leave collection intact.
+    // A key of the wrong type must leave the collection intact.
     let bad = vec![vec![Scalar::U32(9), Scalar::Utf8("x".into())]];
     assert_eq!(
         s.turn(|t| t.replace_keyed(parent, bad)),
@@ -856,7 +857,7 @@ fn replace_sites_preserves_duplicates_bitsets_and_error_refusals() {
             CoreFault::TypeMismatch
         )))
     );
-    assert_eq!(s.collection(parent).unwrap().order().len(), 3);
+    assert!(s.collection(parent).unwrap().iter().eq(exp_ids));
 
     // Clear to empty, then repopulate from empty.
     s.turn(|t| t.replace_keyed(parent, Vec::new())).unwrap();

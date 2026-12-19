@@ -364,6 +364,7 @@ impl Layout {
         }
     }
     fn restart(&mut self, ctx: &StepContext<'_>, parent: &BoxStyle) -> Result<(), UnitDiagnostic> {
+        let scratch = self.take_scratch();
         *self = Self::new_with_scratch(
             ctx.node,
             parent,
@@ -372,7 +373,7 @@ impl Layout {
             self.mode,
             None,
             self.children.restarted(ctx.node),
-            FlexScratch::default(),
+            scratch,
         )?;
         Ok(())
     }

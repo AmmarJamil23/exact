@@ -86,7 +86,9 @@ pub(super) fn resolve_tokens(
         let mut overlap = 0usize;
         let mut inh_idx = 0usize;
         for d in &local {
+            work.visit();
             while inh_idx < inherited.len() && inherited[inh_idx].0 < d.token {
+                work.visit();
                 inh_idx += 1;
             }
             if inh_idx < inherited.len() && inherited[inh_idx].0 == d.token {

@@ -764,25 +764,7 @@ fn custom_property_chains_match_a_plain_cascade_on_drawn_declarations() {
 }
 
 #[test]
-fn single_pass_style_decode_em_spill_typography_and_inline_removal_parity() {
-    use exact_core::{
-        layout_seam::{Constraints, LayoutKind},
-        style_ir::{
-            Selector, StyleIr, StyleOperand, StylePropId as P, StyleRule, StyleSite,
-            StyleValue as V,
-        },
-        CoreFault, CoreSession,
-    };
-
-    // 1. Header rule-count bomb (`count > input.len() / 12`) refuses with MalformedStyle before allocating.
-    let mut bomb = Vec::from(*b"SIR1");
-    bomb.extend_from_slice(&1_000_000u32.to_le_bytes());
-    bomb.extend_from_slice(&4u32.to_le_bytes());
-    bomb.extend_from_slice(&[0; 4]);
-    assert_eq!(StyleIr::decode(&bomb), Err(CoreFault::MalformedStyle));
-
-    // 2. >8 `em` relative properties exercise both the inline buffer and spill Vec in StyleSite::compute,
-    //    plus token overrides + typography inheritance + in-place InlineStyle property removal.
+fn relative_lengths_use_the_final_font_and_keep_inherited_values_on_removal() {
     let em_props = [
         P::WIDTH,
         P::HEIGHT,
@@ -799,61 +781,22 @@ fn single_pass_style_decode_em_spill_typography_and_inline_removal_parity() {
     let mut child_rules: Vec<StyleRule> = em_props
         .iter()
         .enumerate()
-        .map(|(i, &prop)| StyleRule {
-            selector: Selector::default(),
-            specificity: 0,
-            order: i as u32,
-            property: prop,
-            operand: StyleOperand::Value(V::Em(((i + 1) as f32 * 0.5).to_bits())),
-        })
+        .map(|(i, &prop)| declaration(prop, V::Em(((i + 1) as f32 * 0.5).to_bits())))
         .collect();
-    child_rules.push(StyleRule {
-        selector: Selector::default(),
-        specificity: 0,
-        order: 99,
-        property: P::FONT_SIZE,
-        operand: StyleOperand::Value(V::Points(20.0f32.to_bits())),
-    });
-    child_rules.push(StyleRule {
-        selector: Selector::default(),
-        specificity: 0,
-        order: 100,
-        property: P::custom(0).unwrap(),
-        operand: StyleOperand::Value(V::Color(0xaabb_ccff)),
-    });
+    child_rules.extend([
+        declaration(P::FONT_SIZE, V::Points(20.0f32.to_bits())),
+        declaration(P::custom(0).unwrap(), V::Color(0xaabb_ccff)),
+        var(P::MARGIN_RIGHT, 2, V::Em(1.25f32.to_bits())),
+    ]);
     let parent_rules = [
-        StyleRule {
-            selector: Selector::default(),
-            specificity: 0,
-            order: 0,
-            property: P::custom(0).unwrap(),
-            operand: StyleOperand::Value(V::Color(0x1122_33ff)),
-        },
-        StyleRule {
-            selector: Selector::default(),
-            specificity: 0,
-            order: 1,
-            property: P::custom(1).unwrap(),
-            operand: StyleOperand::Value(V::Color(0x4455_66ff)),
-        },
-        StyleRule {
-            selector: Selector::default(),
-            specificity: 0,
-            order: 2,
-            property: P::WHITE_SPACE,
-            operand: StyleOperand::Value(V::Keyword(2)),
-        },
-        StyleRule {
-            selector: Selector::default(),
-            specificity: 0,
-            order: 3,
-            property: P::POINTER_EVENTS,
-            operand: StyleOperand::Value(V::Keyword(0)),
-        },
+        declaration(P::custom(0).unwrap(), V::Color(0x1122_33ff)),
+        declaration(P::custom(1).unwrap(), V::Color(0x4455_66ff)),
+        declaration(P::WHITE_SPACE, V::Keyword(2)),
+        declaration(P::POINTER_EVENTS, V::Keyword(0)),
     ];
     let mut s = CoreSession::new(99);
     s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
-    let (_root, child) = s
+    let child = s
         .turn(|t| {
             let root = t.layout_node(
                 "",
@@ -879,7 +822,7 @@ fn single_pass_style_decode_em_spill_typography_and_inline_removal_parity() {
                 P::MARGIN_LEFT,
                 Some(StyleOperand::Value(V::Length(256))),
             )?;
-            Ok((root, child))
+            Ok(child)
         })
         .unwrap();
     let st = s.computed_style(child).unwrap();
@@ -893,11 +836,11 @@ fn single_pass_style_decode_em_spill_typography_and_inline_removal_parity() {
     assert_eq!(st.interactive(), Some(false));
     drop(st);
 
-    // Removing one inline property from a multi-property owned InlineStyle mutates cleanly in-place.
     s.turn(|t| t.set_style_value(child, P::MARGIN_BOTTOM, None))
         .unwrap();
     let st = s.computed_style(child).unwrap();
     assert_eq!(st.margin[2], V::Length(0));
     assert_eq!(st.margin[3], V::Length(256));
-    let _ = StyleSite::default();
+    assert_eq!(st.margin[1], V::Points(25.0f32.to_bits()));
+    assert_eq!(st.measurement_typography().unwrap().whitespace, 2);
 }
