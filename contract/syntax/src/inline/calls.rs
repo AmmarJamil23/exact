@@ -26,7 +26,7 @@
 //! statements or generated argument bindings, before expansion copies any body.
 
 use super::subst::{subst_expr, subst_outcome_subject, subst_stmts, Subst};
-use crate::ast::{Action, BinOp, Component, Expr, File, ShapeDecl, Stmt};
+use crate::ast::{Action, BinOp, Component, Expr, File, MatchPattern, ShapeDecl, Stmt};
 use crate::parser::SyntaxError;
 use crate::{Span, HOST_COMMANDS};
 use std::borrow::Cow;
@@ -291,14 +291,14 @@ pub fn hygiene(actions: &mut [Action], records: &BTreeSet<String>) {
             continue;
         }
         fresh += 1;
-        let k = fresh;
-        let mut map = BTreeMap::new();
+        let mut names = Names::default();
         for p in action.params.iter_mut().filter(|p| !p.name.contains('@')) {
-            let renamed = format!("{}@c{k}", p.name);
-            map.insert(std::mem::replace(&mut p.name, renamed.clone()), renamed);
+            let renamed = format!("{}@c{fresh}", p.name);
+            let original = std::mem::replace(&mut p.name, renamed.clone());
+            names.map.insert(original, renamed);
         }
-        if locals != 0 || !map.is_empty() {
-            apart(&mut action.body, 'b', records, &mut fresh, map);
+        if locals != 0 || !names.map.is_empty() {
+            names.apart(&mut action.body, 'b', records, &mut fresh);
         }
         fresh += calls;
     }
@@ -345,99 +345,113 @@ fn name_counts(body: &[Stmt]) -> (u32, u32) {
     (locals, calls)
 }
 
-/// Every `let` and `match` binding in `body` renamed to a name no author
-/// can write, its reads with it; a call's body is its own and is left as it
-/// is, its arguments and parameters' `let`s renamed with the rest.
-fn apart(
-    body: &mut [Stmt],
-    tag: char,
-    records: &BTreeSet<String>,
-    fresh: &mut u32,
-    mut env: BTreeMap<String, String>,
-) {
-    fn bind(name: &mut String, tag: char, fresh: &mut u32, env: &mut BTreeMap<String, String>) {
-        *fresh += 1;
-        let renamed = format!("{name}@{tag}{fresh}");
+/// Restore the names hidden by a block when it ends. Branches share one map.
+#[derive(Default)]
+struct Names {
+    map: BTreeMap<String, String>,
+    undo: Vec<(String, Option<String>)>,
+}
+
+impl Names {
+    fn bind(&mut self, name: &mut String, tag: char, n: &mut u32) {
+        *n += 1;
+        let renamed = format!("{name}@{tag}{n}");
         let original = std::mem::replace(name, renamed.clone());
-        env.insert(original, renamed);
+        let outer = self.map.insert(original.clone(), renamed);
+        self.undo.push((original, outer));
     }
 
-    for stmt in body {
-        let mut subst = Subst::values(&env, records);
-        let mut apply = |expr: &mut Expr| {
-            if !env.is_empty() {
-                *expr = subst_expr(expr, &mut subst);
-            }
-        };
-        match stmt {
-            Stmt::Let { name, expr, .. } => {
-                apply(expr);
-                bind(name, tag, fresh, &mut env);
-            }
-            Stmt::Assign { expr, .. } => apply(expr),
-            Stmt::Command { args, .. } | Stmt::Send { args, .. } => {
-                args.iter_mut().for_each(apply);
-            }
-            Stmt::Refresh { target, .. }
-            | Stmt::More { target, .. }
-            | Stmt::Retry { target, .. } => {
-                if let Some(renamed) = env.get(target) {
-                    target.clone_from(renamed);
-                }
-            }
-            Stmt::If {
-                cond,
-                then,
-                otherwise,
-                ..
-            } => {
-                apply(cond);
-                apart(then, tag, records, fresh, env.clone());
-                apart(otherwise, tag, records, fresh, env.clone());
-            }
-            Stmt::Match {
-                subject,
-                some,
-                none,
-                ..
-            } => {
-                apply(subject);
-                let mut some_env = env.clone();
-                bind(&mut some.0, tag, fresh, &mut some_env);
-                apart(&mut some.1, tag, records, fresh, some_env);
-                apart(none, tag, records, fresh, env.clone());
-            }
-            Stmt::MatchArms {
-                subject,
-                outcome,
-                arms,
-                ..
-            } => {
-                apply(subject);
-                if !env.is_empty() {
-                    if let Some(outcome) = outcome {
-                        *outcome = subst_outcome_subject(outcome, &mut subst);
-                    }
-                }
-                for arm in arms {
-                    let mut arm_env = env.clone();
-                    if let crate::ast::MatchPattern::Variant { bindings, .. } = &mut arm.pattern {
-                        for name in bindings.iter_mut().filter(|name| *name != "_") {
-                            bind(name, tag, fresh, &mut arm_env);
-                        }
-                    }
-                    apart(&mut arm.body, tag, records, fresh, arm_env);
-                }
-            }
-            Stmt::Call { args, body, .. } => {
-                for param in body.iter_mut().take(args.len()) {
-                    if let Stmt::Let { expr, .. } = param {
-                        apply(expr);
-                    }
-                }
-                args.iter_mut().for_each(apply);
+    fn restore(&mut self, depth: usize) {
+        for (name, outer) in self.undo.drain(depth..).rev() {
+            if let Some(spelling) = outer {
+                self.map.insert(name, spelling);
+            } else {
+                self.map.remove(&name);
             }
         }
+    }
+
+    /// Rename through call arguments and their bindings, stopping at the callee.
+    fn apart(&mut self, body: &mut [Stmt], tag: char, records: &BTreeSet<String>, fresh: &mut u32) {
+        let depth = self.undo.len();
+        for stmt in body {
+            let mut subst = Subst::values(&self.map, records);
+            let mut apply = |expr: &mut Expr| {
+                if !self.map.is_empty() {
+                    *expr = subst_expr(expr, &mut subst);
+                }
+            };
+            match stmt {
+                Stmt::Let { name, expr, .. } => {
+                    apply(expr);
+                    self.bind(name, tag, fresh);
+                }
+                Stmt::Assign { expr, .. } => apply(expr),
+                Stmt::Command { args, .. } | Stmt::Send { args, .. } => {
+                    args.iter_mut().for_each(apply);
+                }
+                Stmt::Refresh { target, .. }
+                | Stmt::More { target, .. }
+                | Stmt::Retry { target, .. } => {
+                    if let Some(renamed) = self.map.get(target) {
+                        target.clone_from(renamed);
+                    }
+                }
+                Stmt::If {
+                    cond,
+                    then,
+                    otherwise,
+                    ..
+                } => {
+                    apply(cond);
+                    self.apart(then, tag, records, fresh);
+                    self.apart(otherwise, tag, records, fresh);
+                }
+                Stmt::Match {
+                    subject,
+                    some,
+                    none,
+                    ..
+                } => {
+                    apply(subject);
+                    let outer = self.undo.len();
+                    self.bind(&mut some.0, tag, fresh);
+                    self.apart(&mut some.1, tag, records, fresh);
+                    self.restore(outer);
+                    self.apart(none, tag, records, fresh);
+                }
+                Stmt::MatchArms {
+                    subject,
+                    outcome,
+                    arms,
+                    ..
+                } => {
+                    apply(subject);
+                    if let Some(outcome) = outcome.as_mut().filter(|_| !self.map.is_empty()) {
+                        *outcome = subst_outcome_subject(outcome, &mut subst);
+                    }
+                    for arm in arms {
+                        let outer = self.undo.len();
+                        if let MatchPattern::Variant { bindings, .. } = &mut arm.pattern {
+                            for name in bindings.iter_mut().filter(|name| *name != "_") {
+                                self.bind(name, tag, fresh);
+                            }
+                        }
+                        self.apart(&mut arm.body, tag, records, fresh);
+                        self.restore(outer);
+                    }
+                }
+                Stmt::Call { args, body, .. } => {
+                    for param in body.iter_mut().take(args.len()) {
+                        if let Stmt::Let { expr, .. } = param {
+                            apply(expr);
+                        }
+                    }
+                    args.iter_mut().for_each(apply);
+                }
+            }
+        }
+        self.restore(depth);
     }
 }
 
@@ -891,26 +905,16 @@ impl<'a> Cx<'a> {
             self.block(&mut body);
             return body;
         }
-        let k = self.fresh;
-        let tag = self.tags.0;
+        let (tag, k) = (self.tags.0, self.fresh);
         let renamed = |p: &str| format!("{p}@{tag}{k}");
-        let map: BTreeMap<_, _> = callee
+        let map = callee
             .params
             .iter()
             .map(|p| (p.name.clone(), renamed(&p.name)))
             .collect();
-        let mut own = subst_stmts(
-            &callee.body,
-            &mut Subst::values(&map, self.records),
-            &BTreeMap::new(),
-        );
-        apart(
-            &mut own,
-            self.tags.1,
-            self.records,
-            &mut self.fresh,
-            BTreeMap::new(),
-        );
+        let mut subst = Subst::values(&map, self.records);
+        let mut own = subst_stmts(&callee.body, &mut subst, &BTreeMap::new());
+        Names::default().apart(&mut own, self.tags.1, self.records, &mut self.fresh);
         self.block(&mut own);
         callee
             .params
