@@ -803,10 +803,10 @@ fn launch_races(
     }"#,
             ),
             (
-                "    acknowledgement = CFRunLoopObserverCreateWithHandler(",
+                "    let acknowledge = { [weak self]",
                 r#"    let held = revision.header.revision == 1 ? CACurrentMediaTime() + 0.45 : 0
     if held > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {} }
-    acknowledgement = CFRunLoopObserverCreateWithHandler("#,
+    let acknowledge = { [weak self]"#,
             ),
             (
                 "      self.layoutIfNeeded()",

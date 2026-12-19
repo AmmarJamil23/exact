@@ -1,5 +1,6 @@
 import UIKit
 
+private func flushPushLayout(_: some UIView, _: Revision) -> Bool { false }
 private func refreshUnpublishedPadding(_: some UIView) {}
 
 extension SessionView {
@@ -214,9 +215,7 @@ extension SessionView {
     // The acknowledgement is after this turn's layout and before another input turn.
     // A push can receive data and field commands while its bar moves. Acknowledge Back
     // once the outgoing bar items disappear, which can happen after didShow.
-    acknowledgement = CFRunLoopObserverCreateWithHandler(
-      nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_500_000
-    ) { [weak self] observer, _ in
+    let acknowledge = { [weak self] (observer: CFRunLoopObserver?, _: CFRunLoopActivity) in
       guard let self = self, let session = self.session, let snapshot = self.snapshot else {
         CFRunLoopObserverInvalidate(observer)
         return
@@ -319,7 +318,10 @@ extension SessionView {
         #endif
       }
     }
+    acknowledgement = CFRunLoopObserverCreateWithHandler(
+      nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_500_000, acknowledge)
     CFRunLoopAddObserver(CFRunLoopGetMain(), acknowledgement, .commonModes)
+    if flushPushLayout(self, revision) { acknowledge(acknowledgement, .beforeWaiting) }
   }
 
   @objc func press(_ control: UIControl) {

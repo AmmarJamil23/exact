@@ -30,13 +30,18 @@ from it. In an app with a timer, the session clock is the device's monotonic clo
 leeway is the timers' declared tolerance or a tenth of the wait. The development host keeps
 a seek clock that only `clock` moves, and carries the wake unarmed.
 
-A before-waiting observer acknowledges each revision after layout. During a
-noninteractive push the destination can show new data and run field commands
-while its bar moves. The observer acknowledges Back once the outgoing bar items
-disappear, which can happen after UIKit calls `didShow`. Other visible bars must also
-settle. `barsMoving()` skips refresh controls and live session views hosted
-in the bar, even during finite fades. For other layers, an animation that
-repeats forever exempts only that layer. The observer still checks its children.
+A run loop observer normally acknowledges each revision after layout, just
+before the loop waits. UIKit can commit the first frame of a push earlier.
+During a noninteractive push, if the destination reports a changed allocation
+as the page and bar are installed, run the acknowledgement immediately and
+apply the measured layout to that frame. The destination can show new data
+and run field commands while its bar moves.
+
+The observer acknowledges Back once the outgoing bar items disappear, which
+can happen after UIKit calls `didShow`. Other visible bars must also settle.
+`barsMoving()` skips refresh controls and live session views hosted in the bar,
+even during finite fades. For other layers, an animation that repeats forever
+exempts only that layer. The observer still checks its children.
 The next revision is taken only after that acknowledgement. Entries supply the
 navigation controllers in visit order. Covered controllers remain alive and
 have input/accessibility disabled. For an animated Back tap, `willShow` posts Back

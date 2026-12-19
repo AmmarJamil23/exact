@@ -54,6 +54,18 @@ private final class OwnerReport {
   OwnerReport.forContent(content).deliver(content)
 }
 
+// UIKit can commit a push before the run loop waits. Consume the pending
+// report after the page and its bar are installed, while the scene is held.
+@MainActor func flushPushLayout(_ host: SessionView, _ revision: Revision) -> Bool {
+  for entry in revision.entries {
+    guard let page = host.controllers[entry.visit], host.isPushing(page),
+      let content = page.viewIfLoaded as? SceneContent
+    else { continue }
+    OwnerReport.forContent(content).deliver(content)
+  }
+  return host.pendingPushOwner != nil
+}
+
 @MainActor func refreshPresentedRoute(_ host: SessionView, _ nav: UINavigationController) {
   guard let content = nav.topViewController?.viewIfLoaded as? SceneContent,
     content.window != nil
