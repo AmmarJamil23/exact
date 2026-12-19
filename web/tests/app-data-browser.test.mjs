@@ -492,11 +492,14 @@ component App:
     const page = await browser.newPage();
     await page.goto(server.url.href);
     await page.getByText('original').waitFor();
-    for (const answer of ['error', 'shape', 'updated']) {
-      await page.getByRole('button', { name: 'Save' }).click();
-      await page.getByText(answer, { exact: true }).waitFor();
-      expect(await page.getByTestId('saves').textContent()).toBe(answer === 'updated' ? '1' : '0');
+    async function checkWrites(view, packageReady) {
+      for (const answer of packageReady ? ['offline', 'shape', 'updated'] : ['error']) {
+        await view.getByRole('button', { name: 'Save' }).click();
+        await view.getByText(answer, { exact: true }).waitFor();
+        expect(await view.getByTestId('saves').textContent()).toBe(answer === 'updated' ? '1' : '0');
+      }
     }
+    await checkWrites(page, true);
     await page.context().close();
     for (const [blocked, independent, initial, dependent, failed] of [
       ['**/exact-modules.mjs', 'local', 'local ready', 'package', 'package offline'],
@@ -519,18 +522,8 @@ component App:
           await view.getByTestId(independent).filter({hasText:initial}).waitFor({timeout:2000});
         } finally { release.resolve(); }
         await view.getByTestId(dependent).filter({hasText:failed}).waitFor({timeout:2000});
-        await view.getByRole('button', {name:'Save'}).click();
-        await view.getByText('error', {exact:true}).waitFor();
-        if (independent === 'package') {
-          for (const expected of ['shape', 'updated']) {
-            await view.getByRole('button', {name:'Save'}).click();
-            await view.getByText(expected, {exact:true}).waitFor();
-          }
-          expect(await view.getByTestId('saves').textContent()).toBe('1');
-        } else {
-          expect(await view.getByTestId('saves').textContent()).toBe('0');
-          expect(await view.getByTestId('local').textContent()).toBe('local ready');
-        }
+        await checkWrites(view, independent === 'package');
+        if (independent === 'local') expect(await view.getByTestId('local').textContent()).toBe('local ready');
         expect(pageErrors).toEqual([]);
       } finally { await view.context().close(); }
     }
