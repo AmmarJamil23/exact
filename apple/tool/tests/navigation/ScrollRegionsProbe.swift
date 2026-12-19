@@ -104,9 +104,8 @@ func exact_session_resize_with_insets(
 {
   view.policyById[id]
 }
-@MainActor func appliedScrollMarginWidth(_ view: SessionView, _ id: UInt32) -> CGFloat {
-  guard let margin = view.scrollInsets.applied[id]?.policy?.content else { return 0 }
-  return margin.left + margin.right
+@MainActor func appliedScrollMargin(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets {
+  view.scrollInsets.applied[id]?.policy?.content ?? .zero
 }
 @MainActor func hasRefreshControl(_: SessionView, _: UIScrollView) -> Bool { false }
 
@@ -337,11 +336,26 @@ struct ProbeMain {
       s.contentSize = sz
     }
     check(strip.contentSize.width == 900, "horizontal scroller width was clipped")
+    // The system can add a bottom band after layout on a full-height pager.
+    strip.bounds.size.height = 0
+    strip.forcedAdjusted = UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 0)
+    strip.adjustedContentInsetDidChange()
+    check(strip.contentSize.height == 100, "empty port discarded the measured height")
+    strip.bounds.size.height = 100
+    strip.adjustedContentInsetDidChange()
+    check(strip.contentSize == CGSize(width: 900, height: 66), "late inset allowed vertical travel")
+    session.syncScrollExtents(&ids, removals: [ExactSceneRemoval](), snapshot: snap) { s, _, sz in
+      s.contentSize = sz
+    }
+    check(strip.contentSize.height == 66, "layout restored vertical travel")
+    strip.forcedAdjusted = nil
+    strip.adjustedContentInsetDidChange()
+    check(strip.contentSize.height == 100, "removing bottom inset left a short pager")
     strip.contentSize.width = 1200  // Simulate preGrowScrollExtents before final syncScrollExtents.
     session.termsById[12] = ExactScrollTerms(
       overlap: ExactSafeAreaInsets(top: 0, right: 84, bottom: 0, left: 0))
     session.applyReportedInsets()
-    check(strip.contentSize.width == 1200, "refitScrollWidth undid pre-grown overflowing width")
+    check(strip.contentSize.width == 1200, "refitScrollSize undid pre-grown overflowing width")
     strip.forcedAdjusted = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 104)
     strip.adjustedContentInsetDidChange()
     check(strip.contentSize.width == 1200, "adjustedContentInsetDidChange undid pre-grown width")

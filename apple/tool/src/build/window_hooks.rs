@@ -842,9 +842,8 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str(include_str!("../../../swift/ScrollPolicy.swift"));
         if hooks.owner.scroll_content_inset || hooks.resident || hooks.development {
             out.push_str(
-                r#"@MainActor func appliedScrollMarginWidth(_ view: SessionView, _ id: UInt32) -> CGFloat {
-  guard let margin = view.scrollInsets.applied[id]?.policy?.content else { return 0 }
-  return margin.left + margin.right
+                r#"@MainActor func appliedScrollMargin(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets {
+  view.scrollInsets.applied[id]?.policy?.content ?? .zero
 }
 "#,
             );

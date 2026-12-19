@@ -113,29 +113,29 @@ fn document_regions_and_clipped_scroll_width_prevent_sideways_travel() {
     assert_ne!(seed_app_margin, margin_method);
 
     let seed_ext = extents.replacen(
-        "return raw <= owner.frame.width ? min(raw, max(0, fit)) : nil",
-        "return (snap.row(id, .scrollextent) as ExactSceneScrollExtent?)?.width ?? 0 == 0 && raw <= owner.frame.width ? min(raw, max(0, fit)) : nil",
+        "if fitWidth && raw.width <= owner.frame.width { size.width = min(raw.width, width) }",
+        "if fitWidth && (row?.width ?? 0) == 0 && raw.width <= owner.frame.width { size.width = min(raw.width, width) }",
         1,
     );
     assert_ne!(seed_ext, extents);
 
     let seed_vp = viewport_src.replacen(
-        "next.replace(old, on: scroll)\n        let after = scroll.adjustedContentInset\n        if after.left != before.left || after.right != before.right || marginChanged {\n          refitScrollWidth(self, scroll, id, shrinkOnly: false)\n        }",
+        "next.replace(old, on: scroll)\n        let after = scroll.adjustedContentInset\n        if after != before || marginChanged {\n          refitScrollSize(self, scroll, id, shrinkOnly: false)\n        }",
         "next.replace(old, on: scroll)",
         1,
     );
     assert_ne!(seed_vp, viewport_src);
 
     let seed_adj = viewport_src.replacen(
-        "refitScrollWidth(host, self, id, shrinkOnly: true)",
+        "refitScrollSize(host, self, id, shrinkOnly: true)",
         "_ = (host, id)",
         1,
     );
     assert_ne!(seed_adj, viewport_src);
 
     let seed_pregrow = extents.replacen(
-        "return raw <= owner.frame.width ? min(raw, max(0, fit)) : nil",
-        "return raw <= owner.frame.width ? min(raw, max(0, fit)) : raw",
+        "if fitWidth && raw.width <= owner.frame.width { size.width = min(raw.width, width) }",
+        "if fitWidth { size.width = raw.width <= owner.frame.width ? min(raw.width, width) : raw.width }",
         1,
     );
     assert_ne!(seed_pregrow, extents);
@@ -209,7 +209,7 @@ fn document_regions_and_clipped_scroll_width_prevent_sideways_travel() {
             refit,
             margin_method,
             false,
-            "refitScrollWidth undid pre-grown overflowing width",
+            "refitScrollSize undid pre-grown overflowing width",
         ),
     ];
 
