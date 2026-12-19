@@ -212,7 +212,7 @@ fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) 
     let known = |id: Option<ReferenceId>| id.is_some_and(|r| numbers.contains(&r));
     let operand = |expr| numeric(expr, numbers, depth + 1);
     match expr.without_parentheses() {
-        Expression::NumericLiteral(_) => true,
+        Expression::NumericLiteral(_) | Expression::BigIntLiteral(_) => true,
         Expression::AssignmentExpression(a) => numeric_compound(a.operator),
         Expression::Identifier(id) => known(id.reference_id.get()),
         Expression::UpdateExpression(update) => match &update.argument {
