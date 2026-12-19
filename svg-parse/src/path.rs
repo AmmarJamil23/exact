@@ -40,7 +40,7 @@ pub enum Seg {
 
 impl Seg {
     /// Whether every coordinate is a finite number inside ±`range`.
-    fn within(&self, range: f32) -> bool {
+    pub fn within(&self, range: f32) -> bool {
         let inside = |coordinates: &[f32]| coordinates.iter().all(|v| v.abs() <= range);
         match *self {
             Seg::Move(x, y) | Seg::Line(x, y) => inside(&[x, y]),
@@ -67,6 +67,7 @@ impl Lexer<'_> {
             self.i += 1;
         }
     }
+    // In path data only a number or an arc flag can consume a following comma.
     fn skip_sep(&mut self) {
         self.skip();
         if self.i < self.s.len() && self.s[self.i] == b',' {
@@ -75,7 +76,6 @@ impl Lexer<'_> {
         }
     }
     fn number(&mut self) -> Option<f32> {
-        self.skip_sep();
         let start = self.i;
         let s = self.s;
         let mut i = self.i;
@@ -110,31 +110,26 @@ impl Lexer<'_> {
         let text = std::str::from_utf8(&s[start..i]).ok()?;
         let v = exact_num::parse_f64(text).ok()? as f32;
         self.i = i;
+        self.skip_sep();
         v.is_finite().then_some(v)
     }
     fn flag(&mut self) -> Option<bool> {
-        self.skip_sep();
         let f = match self.s.get(self.i)? {
             b'0' => false,
             b'1' => true,
             _ => return None,
         };
         self.i += 1;
+        self.skip_sep();
         Some(f)
     }
     fn command(&mut self) -> Option<u8> {
-        self.skip_sep();
         let c = *self.s.get(self.i)?;
         c.is_ascii_alphabetic().then(|| {
             self.i += 1;
+            self.skip();
             c
         })
-    }
-    fn at_number(&mut self) -> bool {
-        self.skip_sep();
-        self.s
-            .get(self.i)
-            .is_some_and(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.'))
     }
 }
 
@@ -179,6 +174,7 @@ fn parse<const WANT_ENDS: bool, const WANT_COMMANDS: bool>(
         s: d.as_bytes(),
         i: 0,
     };
+    lx.skip();
     let mut out = Vec::with_capacity(hint);
     let mut last_whole = 0usize;
     let (mut cx, mut cy) = (0f32, 0f32); // current point
@@ -186,22 +182,22 @@ fn parse<const WANT_ENDS: bool, const WANT_COMMANDS: bool>(
     let mut last_ctrl: Option<(u8, f32, f32)> = None; // for S and T
     let mut open = false; // a subpath is started
     let mut cmd: Option<u8> = None;
-    let mut clean = false;
+    let mut whole = false;
     loop {
         let start = lx.i;
         let c = if let Some(c) = lx.command() {
             c
-        } else if let Some(previous) = cmd.filter(|_| lx.at_number()) {
-            // An implicit repeat; a repeated move is a line.
-            match previous {
-                b'M' => b'L',
-                b'm' => b'l',
-                b'Z' | b'z' => break, // closepath has no implicit arguments
-                c => c,
-            }
-        } else {
-            clean = true; // between commands: every other `break` is an error
+        } else if lx.i == lx.s.len() {
+            whole = !d.trim_end().ends_with(',');
             break;
+        } else {
+            // Remaining input must start an implicit repeat. A repeated move is a line.
+            match cmd {
+                Some(b'M') => b'L',
+                Some(b'm') => b'l',
+                None | Some(b'Z' | b'z') => break,
+                Some(c) => c,
+            }
         };
         if out.is_empty() && !matches!(c, b'M' | b'm') {
             break;
@@ -327,7 +323,6 @@ fn parse<const WANT_ENDS: bool, const WANT_COMMANDS: bool>(
     }
     // An error leaves nothing of its command.
     out.truncate(last_whole);
-    let whole = clean && lx.i == lx.s.len() && !d.trim_end().ends_with(',');
     (Path(out), ends, whole, commands)
 }
 
@@ -466,6 +461,7 @@ pub fn parse_points(text: &str) -> Vec<(f32, f32)> {
         s: text.as_bytes(),
         i: 0,
     };
+    lx.skip_sep();
     let mut out = Vec::new();
     while let Some(x) = lx.number() {
         let Some(y) = lx.number() else { break };

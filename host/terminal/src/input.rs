@@ -343,11 +343,9 @@ where
         let Some(painted) = self.presented.as_ref() else {
             return false;
         };
-        let Some((node, rect, content_h)) = primary_scroller(painted) else {
+        let Some((node, _, max_off)) = primary_scroller(painted) else {
             return false;
         };
-        let view_h = rect.h.max(0) as f32 * ROW;
-        let max_off = (content_h - view_h).max(0.0);
         let cur = self.scroll.get(&node).copied().unwrap_or(0.0);
         self.apply_scroll_offset(node, cur + delta_px, max_off)
     }
@@ -356,11 +354,9 @@ where
         let Some(painted) = self.presented.as_ref() else {
             return false;
         };
-        let Some((node, rect, content_h)) = primary_scroller(painted) else {
+        let Some((node, _, max_off)) = primary_scroller(painted) else {
             return false;
         };
-        let view_h = rect.h.max(0) as f32 * ROW;
-        let max_off = (content_h - view_h).max(0.0);
         self.apply_scroll_offset(node, target_px, max_off)
     }
 
@@ -402,9 +398,7 @@ where
                 Hit::OutsideLayer | Hit::None => {}
             },
             MouseKind::WheelUp | MouseKind::WheelDown => {
-                if let Some((node, rect, content_h)) = scroller_at(painted, ev.col, row) {
-                    let view_h = rect.h.max(0) as f32 * ROW;
-                    let max_off = (content_h - view_h).max(0.0);
+                if let Some((node, _, max_off)) = scroller_at(painted, ev.col, row) {
                     let cur = self.scroll.get(&node).copied().unwrap_or(0.0);
                     let delta = if ev.kind == MouseKind::WheelDown {
                         ROW * 3.0

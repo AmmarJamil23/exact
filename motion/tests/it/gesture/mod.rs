@@ -1338,6 +1338,49 @@ fn seeded_timed_multipoint_flick_velocity_and_pinch() {
     }
 }
 
+#[test]
+fn a_finger_lifted_before_the_slop_does_not_move_the_pan() {
+    let mut arena = GestureArena::new();
+    let mut spec = GestureSpec::pan(PanAxes::Any);
+    if let GestureSpec::Pan { max_pointers, .. } = &mut spec {
+        *max_pointers = 2;
+    }
+    let pan = arena.register(1, spec, ScrollPolicy::BlockScroll).unwrap();
+    for (pointer, x) in [(1, 100.0), (2, 200.0)] {
+        arena
+            .step_down(
+                PointerSample::new(pointer, PointerPhase::Down, x, 100.0, 0.0),
+                &[1],
+            )
+            .unwrap();
+    }
+    for (pointer, phase, x, time) in [
+        (2, PointerPhase::Up, 200.0, 0.05),
+        (1, PointerPhase::Move, 101.0, 0.06),
+    ] {
+        let events = arena
+            .step(PointerSample::new(pointer, phase, x, 100.0, time))
+            .unwrap();
+        assert!(events.is_empty(), "one finger moved 1 px: {events:?}");
+    }
+
+    // The finger left still pans once it passes the slop itself.
+    let began = arena
+        .step(PointerSample::new(
+            1,
+            PointerPhase::Move,
+            110.0,
+            100.0,
+            0.07,
+        ))
+        .unwrap();
+    assert_eq!(began.len(), 1);
+    assert_eq!(
+        (began[0].gesture_id, began[0].kind),
+        (pan, GestureEventKind::Began)
+    );
+}
+
 mod commit;
 mod dsl;
 mod program;

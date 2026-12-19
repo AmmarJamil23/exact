@@ -9,7 +9,7 @@ use crate::color::ColorDepth;
 pub use crate::handlers::{CallHandler, FixtureHttp, HttpHandler};
 use crate::image::{Images, Protocol};
 use crate::measure::CellPlatform;
-use crate::paint::{paint, PaintContext, Painted};
+use crate::paint::{paint, scroll_port, PaintContext, Painted};
 use crate::surface::TerminalCapabilities;
 use crate::{COLUMN, ROW};
 use exact_core_engine::{
@@ -558,16 +558,11 @@ where
 
     fn clamp_scroll_offsets(&mut self) {
         self.scroll.retain(|&nid, off| {
-            let Some((_, _, _, ph)) = self.snapshot.window_frame(nid) else {
+            let Some((_, max_off)) =
+                scroll_port(&self.snapshot, nid, self.companion.nodes.get(&nid))
+            else {
                 return false;
             };
-            let content_h = self
-                .companion
-                .nodes
-                .get(&nid)
-                .and_then(|m| m.content_bottom)
-                .unwrap_or(ph);
-            let max_off = (content_h - ph).max(0.0);
             *off = off.clamp(0.0, max_off);
             true
         });
@@ -611,18 +606,12 @@ where
                         })
                         .unwrap_or(0.0);
                     if let Some(node) = self.find_by_id(id).or_else(|| self.find_by_test_id(id)) {
+                        let Some((_, max_off)) =
+                            scroll_port(&self.snapshot, node, self.companion.nodes.get(&node))
+                        else {
+                            return;
+                        };
                         let cur = self.scroll.get(&node).copied().unwrap_or(0.0);
-                        let content_h = self
-                            .companion
-                            .nodes
-                            .get(&node)
-                            .and_then(|m| m.content_bottom)
-                            .unwrap_or(f32::INFINITY);
-                        let view_h = self
-                            .snapshot
-                            .window_frame(node)
-                            .map_or(self.rows as f32 * ROW, |f| f.3);
-                        let max_off = (content_h - view_h).max(0.0);
                         let next = (cur + dy).clamp(0.0, max_off);
                         if (next - cur).abs() >= 0.01 {
                             self.scroll.insert(node, next);
@@ -657,16 +646,15 @@ where
                 .item(p)
                 .is_some_and(|i| i.node.flags & exact_scene::flag::SCROLLS != 0)
             {
-                if let Some((_, py, _, ph)) = self.snapshot.window_frame(p) {
-                    let rel_y = ty - py;
+                if let Some((port, max_off)) =
+                    scroll_port(&self.snapshot, p, self.companion.nodes.get(&p))
+                {
+                    let Some((_, py, _, _)) = self.snapshot.window_frame(p) else {
+                        return;
+                    };
+                    let rel_y = ty - py - port.y;
+                    let ph = port.height;
                     let cur = self.scroll.get(&p).copied().unwrap_or(0.0);
-                    let content_h = self
-                        .companion
-                        .nodes
-                        .get(&p)
-                        .and_then(|m| m.content_bottom)
-                        .unwrap_or((rel_y + th).max(ph));
-                    let max_off = (content_h - ph).max(0.0);
                     let desired = match block {
                         "start" => rel_y,
                         "center" => rel_y - (ph - th) * 0.5,

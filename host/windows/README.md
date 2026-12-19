@@ -717,6 +717,13 @@ paragraph, at the end of a note and above a line that crosses the
 edited columns. The tests also check each row of the highlight as
 the selection grows over color emoji and right-to-left text, shrinks,
 crosses the anchor and switches ends of the paragraph.
+
+To check a replacement, select the digit in `Plan 0` above several
+lines of emoji. Type `1`. The digit should change without leaving a
+highlight on the text below. Press Ctrl+Z to restore the digit and
+its selection. The repaint tests also change the selection just
+before typing, while the old highlight is still on screen.
+
 Compare software and hardware pixels, selection and accessibility
 geometry in plain and Markdown fields. Time local editing through the
 window copy in a single line, a five-line note and an italic phrase.

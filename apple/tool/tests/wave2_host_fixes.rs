@@ -758,7 +758,7 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
             "let rounded = false",
             1,
         )
-        .replacen("clipBoxCorners(id, layer)", "let _ = layer", 1);
+        .replacen("clipBoxCorners(id)", "", 1);
     assert_ne!(
         seeded_style, style_src,
         "W1 Style rounded clip anchor must exist"

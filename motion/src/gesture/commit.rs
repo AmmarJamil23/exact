@@ -251,7 +251,7 @@ fn push_json_string(out: &mut String, s: &str) {
 pub(crate) fn apply_recognizer_event(
     pid: super::ProgramId,
     node: u64,
-    active: &mut Option<crate::HoldToken>,
+    active: &mut Option<crate::HoldStart>,
     ev: super::GestureEvent,
     now_s: f64,
     engine: &mut crate::Engine,
@@ -260,6 +260,11 @@ pub(crate) fn apply_recognizer_event(
     use super::{GestureEventKind, GesturePayload, GestureProgramEvent, HapticCue, HapticKind};
     use crate::{Change, HoldEnd, Property, Value};
 
+    let moved = |caught: Value, by: [f64; 2]| Value {
+        x: caught.x + by[0],
+        y: caught.y + by[1],
+        ..caught
+    };
     match ev.payload {
         GesturePayload::Tap { taps, .. } => {
             if ev.kind == GestureEventKind::Ended && taps >= 2 {
@@ -306,8 +311,8 @@ pub(crate) fn apply_recognizer_event(
                     });
                 }
                 if let Ok(Some(start)) = engine.begin_hold(node, Property::Translate, now_s, None) {
-                    *active = Some(start.token);
-                    let val = Value::new(translation[0], translation[1]);
+                    *active = Some(start);
+                    let val = moved(start.value, translation);
                     let _ = engine.update_hold(start.token, now_s, val);
                     out.push(GestureProgramEvent::Lifecycle {
                         program_id: pid,
@@ -327,9 +332,9 @@ pub(crate) fn apply_recognizer_event(
                 }
             }
             GestureEventKind::Changed => {
-                if let Some(tok) = *active {
-                    let val = Value::new(translation[0], translation[1]);
-                    let _ = engine.update_hold(tok, now_s, val);
+                if let Some(start) = *active {
+                    let val = moved(start.value, translation);
+                    let _ = engine.update_hold(start.token, now_s, val);
                     out.push(GestureProgramEvent::Lifecycle {
                         program_id: pid,
                         node,
@@ -358,7 +363,7 @@ pub(crate) fn apply_recognizer_event(
                 } else {
                     0.0
                 };
-                if let Some(tok) = active.take() {
+                if let Some(start) = active.take() {
                     let _ = engine.advance(now_s);
                     let _ = engine.observe(Change {
                         node,
@@ -367,7 +372,7 @@ pub(crate) fn apply_recognizer_event(
                         velocity: None,
                     });
                     let _ = engine.end_hold_with_fallback(
-                        tok,
+                        start.token,
                         now_s,
                         HoldEnd::Release {
                             velocity: Value::new(vx, vy),
@@ -390,8 +395,8 @@ pub(crate) fn apply_recognizer_event(
                 }));
             }
             GestureEventKind::Cancelled => {
-                if let Some(tok) = active.take() {
-                    let _ = engine.end_hold(tok, now_s, HoldEnd::Cancel);
+                if let Some(start) = active.take() {
+                    let _ = engine.end_hold(start.token, now_s, HoldEnd::Cancel);
                 }
                 out.push(GestureProgramEvent::Lifecycle {
                     program_id: pid,

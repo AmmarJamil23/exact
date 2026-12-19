@@ -8,9 +8,7 @@ struct MacInspectorReader {
   // they can differ by one backing pixel, even at fractional page zoom.
   @MainActor private func matches(_ clip: NSClipView, _ delta: CGFloat, pixels: CGFloat = 1) -> Bool
   {
-    delta == 0
-      || abs(delta) * macRasterScale(clip, clip.window?.backingScaleFactor ?? 2)
-        <= pixels + 1e-6
+    delta == 0 || abs(delta) <= (pixels + 1e-6) * clip.scrollPixel
   }
 
   @MainActor mutating func moved(_ clip: NSClipView) {
