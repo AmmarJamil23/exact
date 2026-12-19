@@ -119,9 +119,10 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   const focused = document.activeElement === authorCanvas;
   parent.insertBefore(wrapper, authorCanvas);
   wrapper.appendChild(authorCanvas);
-  const fills = authorCanvas.clientWidth === width && authorCanvas.clientHeight === height;
-  wrapper.style.width = fills ? '100%' : '';
-  wrapper.style.height = fills ? '100%' : '';
+  const fillsWidth = authorCanvas.clientWidth === width;
+  const fillsHeight = authorCanvas.clientHeight === height;
+  wrapper.style.width = fillsWidth ? '100%' : '';
+  wrapper.style.height = fillsHeight ? '100%' : '';
   if (focused) authorCanvas.focus({ preventScroll: true });
 
   const statusBar = document.createElement('div');
