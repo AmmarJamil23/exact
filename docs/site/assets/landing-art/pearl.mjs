@@ -1,5 +1,4 @@
-import { BackSide, DataTexture, DataUtils, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Mesh, MeshPhysicalMaterial, PMREMGenerator, RepeatWrapping, RGBAFormat, Scene, ShaderMaterial, SphereGeometry, Vector2 } from 'three';
-import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js';
+import { BackSide, Group, Mesh, MeshPhysicalMaterial, PMREMGenerator, Scene, ShaderChunk, ShaderMaterial, SphereGeometry, Vector2 } from 'three';
 
 function studioReflection(renderer, lightMode) {
   const studio = new Scene();
@@ -43,49 +42,20 @@ function studioReflection(renderer, lightMode) {
   }
 }
 
-function nacreTexture() {
-  const width = 256, height = 128;
-  const noise = new ImprovedNoise();
-  const data = new Uint16Array(width * height * 4);
-  for (let row = 0; row < height; row++) {
-    const latitude = row / (height - 1) * Math.PI;
-    for (let column = 0; column < width; column++) {
-      const longitude = column / width * Math.PI * 2;
-      const x = Math.sin(latitude) * Math.cos(longitude);
-      const y = Math.cos(latitude);
-      const z = Math.sin(latitude) * Math.sin(longitude);
-      const layers = noise.noise(x * 2.2 + 8.4, y * 2.2, z * 2.2) * 0.32;
-      const grain = noise.noise(x * 4.8, y * 4.8 + 3.1, z * 4.8) * 0.06;
-      const offset = (row * width + column) * 4;
-      data[offset] = data[offset + 1] = data[offset + 2] = DataUtils.toHalfFloat(0.55 + layers + grain);
-      data[offset + 3] = DataUtils.toHalfFloat(1);
-    }
-  }
-  const texture = new DataTexture(data, width, height, RGBAFormat, HalfFloatType);
-  texture.wrapS = RepeatWrapping;
-  texture.magFilter = LinearFilter;
-  texture.minFilter = LinearMipmapLinearFilter;
-  texture.generateMipmaps = true;
-  texture.needsUpdate = true;
-  return texture;
-}
-
 export function pearl(renderer) {
   const darkEnvironment = studioReflection(renderer, false);
   const lightEnvironment = studioReflection(renderer, true);
   // Its perspective silhouette spans the inner guides, 195.708 of the grid's 522 units.
   const geometry = new SphereGeometry(102.29, 96, 64);
-  const nacre = nacreTexture();
   const material = new MeshPhysicalMaterial({
-    color: 0xe9e5df, metalness: 0.88, roughness: 0.12,
-    roughnessMap: nacre, bumpMap: nacre, bumpScale: 14,
-    clearcoat: 0.65, clearcoatRoughness: 0.045,
-    iridescence: 0.42, iridescenceIOR: 1.35,
-    iridescenceThicknessMap: nacre,
-    iridescenceThicknessMinimum: 260, iridescenceThicknessMaximum: 430,
+    color: 0xe9e9ed, metalness: 0.94, roughness: 0.10,
+    clearcoat: 0.5, clearcoatRoughness: 0.035,
+    iridescence: 0.38, iridescenceIOR: 1.35,
+    iridescenceThicknessMaximum: 360,
     envMap: lightEnvironment.texture, envMapIntensity: 1,
   });
   const burn = {
+    flowTime: { value: 0 },
     revealProgress: { value: 0 },
     revealCell: { value: 2.4 },
     revealResolution: { value: new Vector2(1, 1) },
@@ -93,12 +63,52 @@ export function pearl(renderer) {
   };
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, burn);
+    shader.vertexShader = `
+      uniform float flowTime;
+      varying vec3 vLiquidFlow;
+      varying float vFilmThickness;
+    ` + shader.vertexShader.replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      vec3 p = normalize(position);
+      vec3 q = p * 1.5;
+      float t = flowTime * 0.18;
+      vec3 flow = sin(q.yzx + 0.7 * sin(q.zxy + vec3(t, -t * 0.7, t * 0.6)));
+      flow -= p * dot(p, flow);
+      vLiquidFlow = mat3(modelViewMatrix) * flow;
+      vFilmThickness = 360.0 + 45.0 * sin(dot(p, vec3(1.9, 1.1, -0.6)) + t);
+    `);
     shader.fragmentShader = `
+      varying vec3 vLiquidFlow;
+      varying float vFilmThickness;
       uniform float revealProgress;
       uniform float revealCell;
       uniform vec2 revealResolution;
       uniform float revealLightMode;
     ` + shader.fragmentShader;
+    // Flow steers the metal's environment lookup, leaving the shell's normal and clearcoat smooth.
+    shader.fragmentShader = shader.fragmentShader.replace('#include <envmap_physical_pars_fragment>', `
+      #include <envmap_physical_pars_fragment>
+      #ifdef USE_ENVMAP
+      vec3 liquidRadiance(vec3 viewDir, vec3 normal, float roughness) {
+        #ifdef ENVMAP_TYPE_PMREM
+          vec3 reflected = reflect(-viewDir, normal);
+          reflected = normalize(mix(reflected, normal, pow4(roughness)));
+          float facing = smoothstep(0.05, 0.65, dot(normal, viewDir));
+          reflected = normalize(reflected + vLiquidFlow * 0.38 * facing);
+          reflected = transformDirectionByInverseViewMatrix(reflected, viewMatrix);
+          return textureLod(envMap, envMapRotation * reflected, roughnessToMip(roughness)).rgb * envMapIntensity;
+        #else
+          return getIBLRadiance(viewDir, normal, roughness);
+        #endif
+      }
+      #endif
+    `).replace('#include <lights_fragment_maps>', ShaderChunk.lights_fragment_maps.replace(
+      'getIBLRadiance( geometryViewDir, geometryNormal, material.roughness )',
+      'liquidRadiance( geometryViewDir, geometryNormal, material.roughness )',
+    )).replace('#include <lights_physical_fragment>', `
+      #include <lights_physical_fragment>
+      material.iridescenceThickness = vFilmThickness;
+    `);
     // Keep the physical reflections intact; each screen-space cell reveals their final color.
     shader.fragmentShader = shader.fragmentShader.replace('#include <colorspace_fragment>', `
       #include <colorspace_fragment>
@@ -125,11 +135,12 @@ export function pearl(renderer) {
     },
     update(reveal, lightMode) {
       material.envMap = (lightMode ? lightEnvironment : darkEnvironment).texture;
+      burn.flowTime.value = Math.max(0, reveal - 2.05);
       burn.revealLightMode.value = lightMode ? 1 : 0;
       burn.revealProgress.value = Math.max(0, Math.min(1, (reveal - 0.25) / 1.8));
     },
     dispose() {
-      geometry.dispose(); material.dispose(); nacre.dispose();
+      geometry.dispose(); material.dispose();
       darkEnvironment.dispose(); lightEnvironment.dispose();
     },
   };

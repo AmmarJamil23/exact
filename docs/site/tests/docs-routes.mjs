@@ -2,6 +2,9 @@ import { expect, test } from 'bun:test';
 import { ogSiteName, site } from '../constants/site.ts';
 
 export function registerDocsRouteTests({ visit, withPage, visitWithTools, headingInView, headTags, headBecomes, getOrigin }) {
+  const starsUrl = 'https://api.github.com/repos/expo/exact';
+  const starsKey = 'dev.exact.docs:github-stars';
+
   test('known moved paths redirect to /docs/... with their redirect banner', () => withPage({}, async page => {
     for (const [from, to] of [
       ['/start-here', '/docs/start'],
@@ -70,6 +73,82 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await headingInView(page);
   }));
 
+  test('landing GitHub stars load once, remain cached for an hour and stay beside the release', () => withPage({}, async page => {
+    const now = new Date('2026-12-17T12:00:00Z');
+    await page.clock.setFixedTime(now);
+    let requests = 0;
+    await page.route(starsUrl, route => route.fulfill({ json: { stargazers_count: 12344 + ++requests } }));
+    await visit(page, '/docs');
+    expect(requests).toBe(0);
+    await visit(page, '/');
+    expect(await page.locator('#landing-stars').count()).toBe(1);
+    await page.locator('#landing-stars[aria-busy="false"]').waitFor();
+    const stars = page.getByRole('link', { name: '12,345 GitHub stars for expo/exact', exact: true });
+    expect(await stars.innerText()).toBe('12,345');
+    expect(await stars.getAttribute('href')).toBe('https://github.com/expo/exact/stargazers');
+    expect(requests).toBe(1);
+    expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), starsKey)).toEqual({ count: 12345, at: now.getTime() });
+    for (const width of [1440, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await stars.evaluate(async link => {
+        const icon = link.querySelector('img');
+        await icon.decode();
+        const count = link.querySelector('#landing-star-count').getBoundingClientRect();
+        const release = document.querySelector('[data-testid="placeholder-docs-link"]').getBoundingClientRect();
+        const box = link.getBoundingClientRect();
+        return {
+          iconLoaded: icon.naturalWidth > 0,
+          iconBeforeCount: icon.getBoundingClientRect().right <= count.left,
+          besideRelease: release.right <= box.left && Math.abs(release.y - box.y) < 1,
+          font: getComputedStyle(link).fontSize,
+          overflows: document.documentElement.scrollWidth > innerWidth,
+        };
+      })).toEqual({ iconLoaded: true, iconBeforeCount: true, besideRelease: true, font: '12px', overflows: false });
+    }
+    await visit(page, '/');
+    expect(await stars.innerText()).toBe('12,345');
+    expect(requests).toBe(1);
+    await page.clock.setFixedTime(new Date(now.getTime() + 3600000));
+    await visit(page, '/');
+    await page.locator('#landing-stars[aria-busy="false"]').waitFor();
+    expect(await page.locator('#landing-star-count').innerText()).toBe('12,346');
+    expect(requests).toBe(2);
+  }));
+
+  test('landing GitHub stars keep an honest fallback when the request fails or the count is invalid', () => withPage({}, async page => {
+    let response;
+    let requests = 0;
+    await page.route(starsUrl, route => {
+      requests++;
+      return response ? route.fulfill(response) : route.abort();
+    });
+    for (response of [null, { status: 403, json: {} }, ...[-1, 1.5, '12345'].map(count => ({ json: { stargazers_count: count } }))]) {
+      await visit(page, '/');
+      await page.locator('#landing-stars[aria-busy="false"]').waitFor();
+      expect(await page.getByRole('link', { name: 'GitHub stars for expo/exact', exact: true }).innerText()).toBe('Star');
+      expect(await page.evaluate(key => localStorage.getItem(key), starsKey)).toBeNull();
+      expect(await page.getByRole('button', { name: 'Try it', exact: true }).isVisible()).toBe(true);
+    }
+    expect(requests).toBe(5);
+  }));
+
+  test('landing GitHub stars recover from malformed cache and unavailable storage', () => withPage({}, async page => {
+    let requests = 0;
+    await page.route(starsUrl, route => {
+      requests++;
+      return route.fulfill({ json: { stargazers_count: 0 } });
+    });
+    await page.addInitScript(key => { try { localStorage.setItem(key, '{broken'); } catch {} }, starsKey);
+    await visit(page, '/');
+    await page.locator('#landing-stars[aria-busy="false"]').waitFor();
+    expect(await page.locator('#landing-star-count').innerText()).toBe('0');
+    await page.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new Error('Storage denied'); } }));
+    await visit(page, '/');
+    await page.locator('#landing-stars[aria-busy="false"]').waitFor();
+    expect(await page.getByRole('link', { name: '0 GitHub stars for expo/exact', exact: true }).innerText()).toBe('0');
+    expect(requests).toBe(2);
+  }));
+
   test('the landing page remembers its theme', () => withPage({ reducedMotion: 'reduce', colorScheme: 'light' }, async page => {
     await visit(page, '/');
     expect(await page.locator('#landing-showcase > :last-child').getAttribute('id')).toBe('landing-footer');
@@ -81,7 +160,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     expect(await page.locator('html').getAttribute('data-theme')).toBe('dark');
   }));
 
-  test('the Exact landing page scales its artwork, copies the app prompt and Get started opens the docs homepage', () => withPage({}, async page => {
+  test('the Exact landing page scales its artwork, copies the app prompt with Try it and Docs opens the docs homepage', () => withPage({}, async page => {
     const readHead = () => page.evaluate(() => {
       const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? null;
       const markdown = document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href') ?? null;
@@ -205,11 +284,12 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copiedPrompt = text; } } });
     });
-    await page.getByRole('button', { name: 'Copy trial prompt', exact: true }).click();
+    await page.getByRole('button', { name: 'Try it', exact: true }).click();
     await page.getByRole('button', { name: 'Copied', exact: true }).waitFor();
     expect(await page.evaluate(() => window.copiedPrompt)).toBe(prompt);
 
-    await page.getByRole('link', { name: 'Get started', exact: true }).click();
+    expect(await page.getByRole('link', { name: 'Docs', exact: true }).locator('img, svg').count()).toBe(0);
+    await page.getByRole('link', { name: 'Docs', exact: true }).click();
     await page.waitForURL(url => new URL(url).pathname === '/docs');
     await page.getByTestId('home-page').waitFor();
     await page.waitForFunction(expected => document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href') === expected, `${site.origin}/docs.md`);
@@ -269,7 +349,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('Clipboard denied'); } } });
       document.execCommand = () => false;
     });
-    await page.getByRole('button', { name: 'Copy trial prompt', exact: true }).click();
+    await page.getByRole('button', { name: 'Try it', exact: true }).click();
     await source.waitFor({ state: 'visible' });
     expect(await page.evaluate(() => getSelection().toString())).toBe(prompt);
   }));

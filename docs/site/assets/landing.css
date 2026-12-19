@@ -37,6 +37,7 @@
 }
 #landing-header a { display: inline-flex; align-items: center; gap: 7px; }
 #landing-header a:hover { color: var(--ink); }
+#landing-stars { white-space: nowrap; font-variant-numeric: tabular-nums; }
 #landing-theme {
   appearance: none;
   position: relative;
@@ -82,8 +83,7 @@ html:not([data-boot-ms]) #landing-theme { visibility: hidden; }
   cursor: pointer;
 }
 #landing-actions a::before, #landing-actions button::before { content: ""; position: absolute; inset: -4px 0; }
-#landing-actions a img, #landing-actions button img { transform: rotate(-90deg); }
-#landing [data-testid="placeholder-start-link"] { background: light-dark(#000, #f0f1f3); }
+#landing [data-testid="placeholder-start-link"] { padding-inline: 16px; background: light-dark(#000, #f0f1f3); }
 #landing [data-testid="placeholder-start-link"]:hover { background: light-dark(#303236, #d8dbe0); }
 #landing [data-testid="agent-prompt"] { max-width: min(522px, 100%); }
 #landing [data-testid="agent-prompt-text"] { margin-top: 16px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; }
@@ -143,16 +143,16 @@ html:not([data-boot-ms]) #landing [data-testid="agent-prompt-copy"] { visibility
 html[data-theme="dark"] #landing-grid,
 html[data-theme="dark"] #landing-grid-trace,
 html[data-theme="dark"] #landing-footer img { filter: invert(1); }
+html[data-theme="dark"] #landing-stars img,
 html[data-theme="dark"] #landing-platforms img,
 html[data-theme="dark"] #landing [data-testid="agent-prompt-copy"] img { filter: brightness(1.7); }
-html[data-theme="dark"] #landing [data-testid="placeholder-start-link"] img { filter: invert(1); }
 @media (prefers-color-scheme: dark) {
   html:not([data-theme="light"]) #landing-grid,
   html:not([data-theme="light"]) #landing-grid-trace,
   html:not([data-theme="light"]) #landing-footer img { filter: invert(1); }
+  html:not([data-theme="light"]) #landing-stars img,
   html:not([data-theme="light"]) #landing-platforms img,
   html:not([data-theme="light"]) #landing [data-testid="agent-prompt-copy"] img { filter: brightness(1.7); }
-  html:not([data-theme="light"]) #landing [data-testid="placeholder-start-link"] img { filter: invert(1); }
 }
 @media (max-width: 600px) {
   #landing-header { margin: 26px 24px 0; }

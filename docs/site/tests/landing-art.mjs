@@ -162,6 +162,14 @@ export function registerLandingArtTests({ visit, withPage }) {
       expect(await page.locator('#landing-art canvas').evaluate(canvas => getComputedStyle(canvas).opacity)).toBe('1');
     }
     expect(rotations.size).toBe(4);
+    await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
+    await page.mouse.down();
+    const held = await pixels();
+    await page.clock.runFor(1200);
+    const flowing = await pixels();
+    expectSphere(flowing);
+    expect(flowing.hash).not.toBe(held.hash);
+    await page.mouse.up();
 
     await setMedia('srgb', 'reduce');
     await visit(page, '/');

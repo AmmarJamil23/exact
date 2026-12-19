@@ -86,6 +86,41 @@
     });
   }
 
+  const landingStars = document.getElementById('landing-stars');
+  if (landingStars) {
+    const cacheKey = `${STATE_PREFIX}github-stars`;
+    const validCount = count => Number.isSafeInteger(count) && count >= 0;
+    const showCount = count => {
+      const formatted = count.toLocaleString('en-US');
+      document.getElementById('landing-star-count').textContent = formatted;
+      landingStars.setAttribute('aria-label', `${formatted} GitHub stars for expo/exact`);
+    };
+    const loadStars = async () => {
+      try {
+        const cached = JSON.parse(localStorage.getItem(cacheKey));
+        const age = Date.now() - cached?.at;
+        if (validCount(cached?.count) && Number.isFinite(cached?.at) && age >= 0 && age < 3600000) {
+          showCount(cached.count);
+          return;
+        }
+      } catch {}
+      landingStars.setAttribute('aria-busy', 'true');
+      try {
+        const response = await fetch('https://api.github.com/repos/expo/exact', { signal: AbortSignal.timeout(5000) });
+        if (!response.ok) return;
+        const { stargazers_count: count } = await response.json();
+        if (!validCount(count)) return;
+        showCount(count);
+        try { localStorage.setItem(cacheKey, JSON.stringify({ count, at: Date.now() })); } catch {}
+      } catch {
+        // The link remains available when the count cannot be loaded.
+      } finally {
+        landingStars.setAttribute('aria-busy', 'false');
+      }
+    };
+    loadStars();
+  }
+
   let copySeq = 0;
 
   const copyText = async text => {
