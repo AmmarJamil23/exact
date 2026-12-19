@@ -61,7 +61,19 @@ pub(crate) fn part_rule(plan: &Plan, name: &str, value: &str) -> Result<(), Stri
         return Err(format!("invalid {part}"));
     }
     let mut rules = plan.facts.part_rules.borrow_mut();
-    if property == "transition" {
+    if property == contract_lower::dataset::FRAME_SIZING {
+        if value == "auto" {
+            return Ok(());
+        }
+        let selector = format!(r#"[{name}="{value}"]"#);
+        rules.insert(format!("iframe{selector}{{{property}:{value}}}"));
+        // Size the wrapper once. Inheriting a percentage height would resolve it twice.
+        rules.insert(format!(
+            "@supports ({property}:{value}){{\
+             :where(exact-preview){selector}{{display:inline-grid;grid-template-rows:minmax(0,1fr)}}\
+             exact-preview{selector}::part(frame){{{property}:{value};height:auto;align-self:stretch}}}}"
+        ));
+    } else if property == "transition" {
         for pseudo in ["::-webkit-slider-thumb", "::-moz-range-thumb"] {
             rules.insert(format!("@media (prefers-reduced-motion:no-preference) and (forced-colors:none){{input[{name}=\"{value}\"]{pseudo}{{transition:{value}}}}}"));
         }

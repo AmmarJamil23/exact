@@ -99,9 +99,13 @@ test('preview publication checks origin and sandbox before emitting a page', () 
       ['src="https://other.example/" sandbox=""', list, null, other],
       ['src=url sandbox=""', {origin}, null, origin],
       ['src="http://preview.example/" sandbox=""', undefined, 'absolute HTTPS'],
+      ['src="data:text/html,hi" sandbox="" frame-sizing="content-height"', undefined, 'absolute HTTPS'],
+      ['src="https://preview.example/" sandbox="" frame-sizing="fit"', undefined, 'frame-sizing'],
+      ['src="https://preview.example/" sandbox="" frame-sizing=url', undefined, 'frame-sizing'],
+      ['"Wrong owner" frame-sizing="content-height"', undefined, 'frame-sizing', null, 'text'],
       ['src="https://preview.example/" sandbox="allow-scripts" title="Proof"', undefined, null],
     ];
-    for (const [index, [attrs, policy, refusal, expectedOrigin]] of cases.entries()) {
+    for (const [index, [attrs, policy, refusal, expectedOrigin, tag = 'iframe']] of cases.entries()) {
       const site = resolve(app, 'out-' + index);
       writeFileSync(resolve(app, 'app.json'), JSON.stringify({...manifest,
         ...(policy && {web_previews:policy})}));
@@ -111,7 +115,7 @@ test('preview publication checks origin and sandbox before emitting a page', () 
   action ready(payload: string):
     value = payload
   view:
-    iframe ${attrs}
+    ${tag} ${attrs}
 `);
       const result = Bun.spawnSync([cli,'--static-web','build',app,'--out',site,'--json'], {cwd:root});
       const record = JSON.parse(result.stdout.toString());
@@ -142,7 +146,7 @@ test('preview publication checks origin and sandbox before emitting a page', () 
   }
 });
 
-test('two sandboxed previews deliver readiness only from their current documents', async () => {
+test('sandboxed previews size and deliver readiness only from their current documents', async () => {
   const app = mkdtempSync(resolve(tmpdir(), 'exact-previews-'));
   let site = resolve(app, 'out');
   let browser, editor, preview, secondPreview, unlisted;
@@ -153,6 +157,13 @@ test('two sandboxed previews deliver readiness only from their current documents
     }});
     const servePreview = () => Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
       const path = new URL(request.url).pathname;
+      if (['/initial', '/selected', '/message', '/bare'].includes(path)) {
+        const allow = path === '/selected' ? 'https://other.example' : editor.url.origin;
+        const permission = path === '/bare' ? '' : `content="allow-origins=${allow}"`;
+        return new Response(`<!doctype html><meta name="responsive-embedded-sizing" ${permission}>
+          <body style="margin:0;height:480px"><script>document.body.style.height='50px'</script>`,
+          {headers:{'content-type':'text/html'}});
+      }
       return new Response(`<!doctype html><script>
         addEventListener('message', e => {
           if (e.origin !== ${JSON.stringify(editor.url.origin)} || e.source !== parent ||
@@ -234,7 +245,14 @@ test('two sandboxed previews deliver readiness only from their current documents
     url = "${secondOrigin}/selected"
   view:
     column:
-      iframe src=url sandbox=""
+      iframe src=url sandbox="" frame-sizing="content-height" max-height=240
+      iframe src="${origin}/message" sandbox="" frame-sizing="content-height"
+      iframe src="${origin}/message" sandbox="" frame-sizing="auto"
+      iframe src="${origin}/bare" sandbox="" frame-sizing="content-height"
+      column height=200:
+        iframe src="${origin}/message" sandbox="" height="40%"
+      column height=200:
+        iframe src=url title="Bounded" sandbox="" height="40%" frame-sizing="content-height"
       button "Switch project" press=next
 `);
       publish();
@@ -243,10 +261,20 @@ test('two sandboxed previews deliver readiness only from their current documents
         page.waitForEvent('framenavigated', at(origin + '/initial')),
         page.goto(editor.url.href),
       ]);
+      const height = (selector, expected) => page.waitForFunction(([selector, expected]) => {
+        const host = document.querySelector(selector);
+        return (host?.shadowRoot?.querySelector('iframe') ?? host)?.clientHeight === expected;
+      }, [selector, expected], {timeout:5000});
+      await height('exact-preview', 240);
+      await height('exact-preview[title="Bounded"]', 80);
+      await height('iframe', 480);
+      expect(await page.evaluate(() => Array.from(document.querySelectorAll('iframe'),
+        f => [f.clientHeight, f.getAttribute('sandbox')]))).toEqual([[480, ''], [150, ''], [150, ''], [80, '']]);
       await Promise.all([
         page.waitForEvent('framenavigated', at(secondOrigin + '/selected')),
         page.getByRole('button',{name:'Switch project'}).click(),
       ]);
+      await height('exact-preview', 150);
     } finally { await page.close(); }
   } finally {
     await browser?.close();
