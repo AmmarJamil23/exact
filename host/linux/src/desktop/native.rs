@@ -205,7 +205,7 @@ impl WidgetImpl for PressableData {
 }
 
 impl Pressable {
-    fn update_caption(&self, c: &Control) -> bool {
+    fn update_caption(&self, c: &Control, sources: &mut raster::Sources) -> bool {
         let caption = &self.imp().caption;
         // Keep a label when its words add to the accessible name.
         if c.symbol.is_some()
@@ -228,13 +228,11 @@ impl Pressable {
             self.set_child(None::<&Widget>);
         }
         let run = c.runs.first().filter(|_| c.runs.len() == 1).copied();
-        let attrs = std::cell::OnceCell::new();
+        let attrs = LazyCell::new(|| sources.caption(c, run));
         if !caption.borrow().as_ref().is_some_and(|(title, list, old)| {
-            *title == c.title
-                && (run.is_some() && run == *old || list == attrs.get_or_init(|| text::attrs(c)))
+            *title == c.title && (run.is_some() && run == *old || list == &*attrs)
         }) {
-            let attrs = attrs.into_inner().unwrap_or_else(|| text::attrs(c));
-            caption.replace(Some((c.title.clone(), attrs, run)));
+            caption.replace(Some((c.title.clone(), attrs.clone(), run)));
             self.queue_draw();
         }
         true
@@ -426,6 +424,8 @@ struct GroupData {
     surface: Cell<glass::Surface>,
     passive: Cell<bool>,
     single: Cell<bool>,
+    // A previous frame may have installed a controller that stays attached.
+    bound: Cell<bool>,
 }
 
 #[glib::object_subclass]
@@ -736,8 +736,10 @@ pub(super) fn restack<'a>(
 
 mod content;
 mod hints;
+mod rows;
 use content::replace_entry;
 pub(super) use content::replace_text;
+pub(super) use rows::Mounts;
 #[cfg(feature = "commands")]
 pub(super) mod history;
 
@@ -966,7 +968,7 @@ impl Native {
         c: &Control,
         tx: Sender<Action>,
         serial: Rc<Cell<u64>>,
-        button_focus: &std::cell::OnceCell<gtk4::CssProvider>,
+        mounts: &Mounts,
         #[cfg(feature = "providers")] views: &views::Registry,
     ) -> Result<Self, String> {
         let applying: LazyCell<Rc<Cell<bool>>> = LazyCell::default();
@@ -1085,9 +1087,7 @@ impl Native {
                 spinner.start();
                 spinner.upcast()
             }
-            _ if c.group && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
-                glib::Object::new::<Group>().upcast()
-            }
+            _ if c.group && !matches!(c.kind, Kind::Pressable | Kind::Button) => mounts.group(c),
             _ if c.symbol.is_some() && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
             }
@@ -1095,7 +1095,7 @@ impl Native {
                 let button = if c.kind == Kind::Pressable && c.role == Role::Button && !c.group {
                     let button: Button = glib::Object::new::<Pressable>().upcast();
                     button.set_has_frame(false);
-                    let style = button_focus.get_or_init(|| {
+                    let style = mounts.focus.get_or_init(|| {
                         let style = gtk4::CssProvider::new();
                         style.load_from_string(
                             "* { padding: 0; min-width: 0; min-height: 0; border-width: 0; }\n\
@@ -1203,6 +1203,9 @@ impl Native {
         if let Some(group) = w.downcast_ref::<Group>() {
             #[cfg(feature = "glass-trial")]
             glass::apply(group, c);
+            if !rows::plain(c) {
+                group.imp().bound.set(true);
+            }
             group.imp().passive.set(c.passive);
             group.imp().single.set(false);
             // Fixed clips by default, including a child's shadow and focus ring.
@@ -1379,7 +1382,7 @@ impl Native {
             forms::apply(w, form);
             self.applying.set(false);
         }
-        if pressable.is_some_and(|button| button.update_caption(c)) {
+        if pressable.is_some_and(|button| button.update_caption(c, sources)) {
             // The button draws this caption itself. It still needs its name below.
         } else if c.kind == Kind::Button
             && !c.title.is_empty()
