@@ -26,7 +26,8 @@ pub fn render(
     render_compiled(&plan, &map, app, url, limit, fetch)
 }
 
-pub(crate) fn render_compiled(
+/// [`render`] over an app compiled once, so a server compiles at startup instead of per request.
+pub fn render_compiled(
     plan: &exact_plan::Plan,
     map: &contract::SourceMap,
     app: &Path,
