@@ -284,8 +284,7 @@ fn post_drop(e: &mut CoreEngine, target: Target, value: &str) -> Verdict {
     })
 }
 
-const SECTION: &str =
-    include_str!("../../../../contract/lower/tests/fixtures/section-reorder.contract");
+const SECTION: &str = include_str!("../../../../contract/tests/fixtures/section-reorder.contract");
 
 fn first_scene(source: &str) -> exact_scene::Snapshot {
     let plan = contract::compile(source).unwrap();

@@ -213,8 +213,7 @@ fn check_admits_video_controls_and_refuses_audio() {
     );
 }
 
-const REORDER: &str =
-    include_str!("../../../contract/lower/tests/fixtures/section-reorder.contract");
+const REORDER: &str = include_str!("../../../contract/tests/fixtures/section-reorder.contract");
 
 #[test]
 fn grouped_reorder_is_refused_at_the_list_on_unsupported_hosts() {

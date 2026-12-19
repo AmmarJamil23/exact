@@ -375,7 +375,7 @@ fn only_generated_grouped_deletes_claim_the_next_swipe() {
 
 #[test]
 fn grouped_reorder_focus_requires_a_drop_handler() {
-    let source = include_str!("../../../../contract/lower/tests/fixtures/section-reorder.contract");
+    let source = include_str!("../../../../contract/tests/fixtures/section-reorder.contract");
     for (binding, expected) in [("reorderdrop=drop", true), ("", false)] {
         let plan = contract::compile(&source.replace("reorderdrop=drop", binding)).unwrap();
         let mut links = String::new();

@@ -297,7 +297,7 @@ fn grouped_reorder_is_refused_before_writing_the_windows_or_terminal_plan() {
     let app = crate::diagnostics::App::new("section-reorder");
     app.write(
         "app.contract",
-        include_str!("../../../lower/tests/fixtures/section-reorder.contract"),
+        include_str!("../../../tests/fixtures/section-reorder.contract"),
     );
     for (flag, target) in [("--target", "windows"), ("--surface", "terminal")] {
         let built = app.run(&["app.contract", "-o", "app.plan", flag, target, "--json"]);
