@@ -1459,8 +1459,12 @@ the rank computed from the node itself
 
 During a list refill, index a published row by slot and check its
 generation before using the stored position. Keep colliding generations
-under their full identities. Layout pages likewise compare the full key
-when a recycled node shares an index with a live node.
+under their full identities. Moving or retiring one generation leaves
+the others and any earlier snapshot intact. A retired identity cannot
+move the replacement
+(`published_positions_distinguish_overlapping_generations_after_recycling`).
+Layout pages likewise compare the full key when a recycled node
+shares an index with a live node.
 
 When a list sheds rows at one end and creates rows at the other, compare
 the overlapping child numbers directly. If they match, publish the two

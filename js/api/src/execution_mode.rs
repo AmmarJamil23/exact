@@ -373,12 +373,45 @@ pub const SCRUBBED_WEB_WORKER_GLOBALS: &[&str] = &[
 
 /// Looks up the authoritative E14 access policy for `global_name`.
 pub fn global_access(global_name: &str, mode: ExecutionMode, actor_context: bool) -> GlobalAccess {
-    EXECUTION_MODE_GLOBALS
-        .iter()
-        .find(|row| row.name == global_name)
-        .map_or(GlobalAccess::Forbidden, |row| {
-            row.access(mode, actor_context)
-        })
+    let idx = match global_name {
+        "URL" => 0,
+        "URLSearchParams" => 1,
+        "TextEncoder" => 2,
+        "TextDecoder" => 3,
+        "structuredClone" => 4,
+        "queueMicrotask" => 5,
+        "AbortSignal" => 6,
+        "EventTarget" => 7,
+        "console" => 8,
+        "Intl" => 9,
+        "Date" => 10,
+        "performance" => 11,
+        "crypto" => 12,
+        "Buffer" => 13,
+        "fetch" => 14,
+        "Headers" => 15,
+        "Request" => 16,
+        "Response" => 17,
+        "ReadableStream" => 18,
+        "Blob" => 19,
+        "File" => 20,
+        "FormData" => 21,
+        "WebSocket" => 22,
+        "EventSource" => 23,
+        "setTimeout" => 24,
+        "clearTimeout" => 25,
+        "setInterval" => 26,
+        "clearInterval" => 27,
+        "process" => 28,
+        "eval" => 29,
+        "Function" => 30,
+        "XMLHttpRequest" => 31,
+        "indexedDB" => 32,
+        "caches" => 33,
+        "importScripts" => 34,
+        _ => return GlobalAccess::Forbidden,
+    };
+    EXECUTION_MODE_GLOBALS[idx].access(mode, actor_context)
 }
 
 #[cfg(test)]

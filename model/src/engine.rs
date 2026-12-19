@@ -349,6 +349,9 @@ impl<A: App> Model<A> {
     }
 
     fn release_ready(&mut self, record: &mut Record) {
+        if self.held.is_empty() {
+            return;
+        }
         let held = core::mem::take(&mut self.held);
         for work in held {
             let blocked = match work.intent.ordering {
@@ -489,10 +492,10 @@ impl<A: App> Model<A> {
             }
             return Verdict::CommitRefused;
         }
-        let final_values: State = proposal.writes.iter().map(|w| (w.key, w.value)).collect();
-        let mut changed = final_values
-            .iter()
-            .any(|(key, value)| self.state.get(key).copied().unwrap_or(0) != *value);
+        let mut changed = proposal.writes.iter().enumerate().any(|(i, w)| {
+            !proposal.writes[i + 1..].iter().any(|n| n.key == w.key)
+                && self.state.get(&w.key).copied().unwrap_or(0) != w.value
+        });
         for write in &proposal.writes {
             if self.state.get(&write.key) != Some(&write.value) {
                 self.state.insert(write.key, write.value);
