@@ -335,6 +335,7 @@ pub(super) struct WindowRequests {
     pub(super) shortcut: Option<u64>,
     projected_shortcut: Option<u64>,
     in_flight: bool,
+    pub(super) last_frame: Option<Arc<Frame>>,
     #[cfg(any(exact_mac_selection, exact_mac_replacements))]
     pub(super) input_through: Option<u64>,
 }
@@ -462,37 +463,36 @@ impl WorkerCore {
 
     // A change in padding source can leave every scene row intact. Recheck only
     // the displayed primary scrolls, outside the UI lock and after acknowledgement.
-    fn refresh_scroll_clearance(&self) {
-        if self.live_scroll_nodes.is_empty() {
-            return;
-        }
-        let Some(frame) = self.meta.0.lock().unwrap().appkit.visible.clone() else {
+    fn refresh_scroll_clearance(&mut self) {
+        let Some((revision, clearances)) = (!self.live_scroll_nodes.is_empty())
+            .then_some(self.requests.last_frame.as_ref())
+            .flatten()
+            .and_then(|f| Some((f.revision, f.clearance.as_deref()?)))
+        else {
             return;
         };
-        let mut changed = None;
-        for (index, &(node, previous)) in frame.clearance.iter().enumerate() {
-            let Some(next) = self
-                .loaded
-                .engine
-                .navigation_clearance(frame.revision, node)
-            else {
+        let mut changed: Option<Vec<_>> = None;
+        for (index, &(node, previous)) in clearances.iter().enumerate() {
+            let Some(next) = self.loaded.engine.navigation_clearance(revision, node) else {
                 return;
             };
             if next != previous {
-                changed.get_or_insert_with(|| frame.clearance.clone())[index].1 = next;
+                changed.get_or_insert_with(|| clearances.to_vec())[index].1 = next;
             }
         }
         let Some(next) = changed else { return };
-        drop(frame);
-        let wake = {
+        let last = self.requests.last_frame.as_mut().unwrap();
+        Arc::make_mut(last).clearance = Some(next.into());
+        let updated = last.clone();
+        let (wake, prev) = {
             let mut meta = self.meta.0.lock().unwrap();
-            // Only a concurrent reader of identifiers can still hold this frame.
             let Some(visible) = meta.appkit.visible.as_mut() else {
                 return;
             };
-            Arc::make_mut(visible).clearance = next;
-            meta.wake.clone()
+            let prev = std::mem::replace(visible, updated);
+            (meta.wake.clone(), prev)
         };
+        drop(prev);
         if let Some(wake) = wake {
             wake.call();
         }
@@ -500,10 +500,14 @@ impl WorkerCore {
 
     // Neither a successful acknowledgement nor a cancel decision needs a new frame.
     fn publish_updates(&self, updates: impl IntoIterator<Item = WindowUpdate>) {
+        let batch: Vec<_> = updates.into_iter().collect();
+        if batch.is_empty() {
+            return;
+        }
         let wake = {
             let mut meta = self.meta.0.lock().unwrap();
             let empty = meta.appkit.updates.is_empty();
-            meta.appkit.updates.extend(updates);
+            meta.appkit.updates.extend(batch);
             if !empty {
                 return;
             }
@@ -906,9 +910,9 @@ pub(super) struct Frame {
     #[cfg(all(exact_host_appkit, exact_native))]
     column: exact_apple_session::ColumnRectC,
     #[cfg(all(exact_host_appkit, exact_native))]
-    scroll_targets: Vec<(ContentOwnerId, u8, Option<ScrollMeasurement>)>,
+    scroll_targets: Option<Arc<[(ContentOwnerId, u8, Option<ScrollMeasurement>)]>>,
     #[cfg(exact_host_appkit)]
-    list_rows: BTreeMap<u32, exact_apple_session::ListRows>,
+    list_rows: Option<Arc<[(u32, exact_apple_session::ListRows)]>>,
     #[cfg(all(exact_core_product, exact_tier2_text))]
     fonts: exact_apple_session::tier2_text::appkit::DrawFonts,
     quiet: Quiet,
@@ -917,7 +921,7 @@ pub(super) struct Frame {
     #[cfg(exact_native)]
     cover: bool,
     #[cfg(exact_native)]
-    clearance: Vec<(u32, exact_apple_session::NavigationClearance)>,
+    clearance: Option<Arc<[(u32, exact_apple_session::NavigationClearance)]>>,
     pub(super) shown: Option<ShownIdentity>,
     #[cfg(exact_mac_reader)]
     readers: Readers,
@@ -934,12 +938,12 @@ type Intervals = BTreeMap<u32, (f64, f64)>;
 #[derive(Clone)]
 enum Quiet {
     Plain(Arc<Intervals>),
-    Lists(Intervals),
+    Lists(Arc<Intervals>),
 }
 
 impl Default for Quiet {
     fn default() -> Self {
-        Self::Lists(Intervals::new())
+        Self::Lists(Arc::default())
     }
 }
 
@@ -986,8 +990,15 @@ impl Projection {
     }
 
     #[cfg(any(exact_native, test))]
-    pub(super) fn stage_reveals(&mut self, ack: Acknowledgement, wire: Vec<(u32, u32)>) {
-        self.pending_reveals = (!wire.is_empty()).then_some((ack, wire));
+    pub(super) fn stage_reveals(
+        &mut self,
+        ack: Acknowledgement,
+        wire: Vec<(u32, u32)>,
+    ) -> Option<FrameReveals> {
+        std::mem::replace(
+            &mut self.pending_reveals,
+            (!wire.is_empty()).then_some((ack, wire)),
+        )
     }
 
     #[cfg(any(exact_native, test))]
@@ -1000,6 +1011,32 @@ impl Projection {
 }
 
 impl WorkerCore {
+    fn project_list_quiet(&self, prior: Option<&Frame>) -> Quiet {
+        let Some(frame) = prior else {
+            return Quiet::Lists(Arc::new(self.quiet_intervals()));
+        };
+        let prev = frame.quiet();
+        let (mut matched, mut changed) = (0usize, None);
+        for &node in &self.live_scroll_nodes {
+            let cur = self.loaded.engine.scroll_quiet_interval(node);
+            if cur == prev.get(&node).copied() {
+                matched += usize::from(cur.is_some());
+                continue;
+            }
+            let table = changed.get_or_insert_with(|| prev.clone());
+            match cur {
+                Some(interval) => table.insert(node, interval),
+                None => table.remove(&node),
+            };
+        }
+        if changed.is_none() && matched == prev.len() {
+            return frame.quiet.clone();
+        }
+        let mut table = changed.unwrap_or_else(|| prev.clone());
+        table.retain(|node, _| self.live_scroll_nodes.contains(node));
+        Quiet::Lists(Arc::new(table))
+    }
+
     // The one-in-flight rule keeps this table pinned until the presenter
     // finishes applying and acknowledges or refuses the revision.
     pub(super) fn prepare_frame(&mut self, revision: &Revision, scrolls_changed: bool) {
@@ -1008,6 +1045,9 @@ impl WorkerCore {
         } else {
             Recovery::Ready
         };
+        #[cfg(all(exact_host_appkit, exact_native))]
+        let visible = self.requests.last_frame.clone();
+        #[cfg(not(all(exact_host_appkit, exact_native)))]
         let visible = self.meta.0.lock().unwrap().appkit.visible.clone();
         let shown = Some(self.loaded.engine.shown_identity());
         let prior = visible
@@ -1020,7 +1060,7 @@ impl WorkerCore {
         // A list can remeasure rows without changing its scroll node. Ordinary
         // scrolls depend only on the mounted site and its scroll handler.
         let quiet = if has_lists {
-            Quiet::Lists(self.quiet_intervals())
+            self.project_list_quiet(prior)
         } else if let Some(frame) = prior.filter(|_| !scrolls_changed) {
             frame.quiet.clone()
         } else {
@@ -1034,31 +1074,35 @@ impl WorkerCore {
             #[cfg(all(exact_host_appkit, exact_native))]
             column: inspector::project(&self.loaded.engine),
             #[cfg(all(exact_host_appkit, exact_native))]
-            scroll_targets: {
-                let mut cursor = 0;
-                std::iter::from_fn(|| {
-                    self.loaded
-                        .engine
-                        .next_projected_scroll_geometry(&mut cursor)
-                })
-                .collect()
-            },
+            scroll_targets: list_placement::project_scroll_targets(
+                &self.loaded.engine,
+                prior.and_then(|f| f.scroll_targets.as_ref()),
+            ),
             shown,
             quiet,
             #[cfg(exact_host_appkit)]
-            list_rows: self
-                .live_scroll_nodes
-                .iter()
-                .take_while(|_| has_lists)
-                .copied()
-                .filter_map(|node| Some((node, self.loaded.engine.list_rows(node)?)))
-                .collect(),
+            list_rows: if has_lists {
+                list_placement::project_list_rows(
+                    &self.loaded.engine,
+                    &self.live_scroll_nodes,
+                    prior.and_then(|f| f.list_rows.as_ref()),
+                )
+            } else {
+                None
+            },
             #[cfg(exact_native)]
             revision: revision.header.revision,
             #[cfg(exact_native)]
             cover: self.loaded.engine.viewport_cover(),
             #[cfg(exact_native)]
-            clearance: self.loaded.engine.navigation_scroll_clearances(),
+            clearance: {
+                let cur = self.loaded.engine.navigation_scroll_clearances();
+                let prev = prior.and_then(|f| f.clearance.as_ref());
+                (!cur.is_empty()).then(|| match prev.filter(|p| p.as_ref() == cur.as_slice()) {
+                    Some(same) => same.clone(),
+                    None => cur.into(),
+                })
+            },
             ..Frame::default()
         };
         #[cfg(all(exact_core_product, exact_tier2_text))]
@@ -1088,10 +1132,19 @@ impl WorkerCore {
                 .collect();
             (ack, wire)
         };
-        let mut meta = self.meta.0.lock().unwrap();
-        #[cfg(all(exact_native, exact_host_appkit))]
-        meta.appkit.stage_reveals(ack, wire);
-        meta.appkit.pending = Some(Arc::new(names));
+        let next = Arc::new(names);
+        #[cfg(all(exact_host_appkit, exact_native))]
+        let prev = {
+            self.requests.last_frame = Some(next.clone());
+            let mut meta = self.meta.0.lock().unwrap();
+            (
+                meta.appkit.stage_reveals(ack, wire),
+                meta.appkit.pending.replace(next),
+            )
+        };
+        #[cfg(not(all(exact_host_appkit, exact_native)))]
+        let prev = self.meta.0.lock().unwrap().appkit.pending.replace(next);
+        drop(prev);
     }
 
     #[cfg(all(exact_mac_calls, not(exact_mac_modules)))]
@@ -1169,10 +1222,9 @@ pub unsafe extern "C" fn exact_worker_mac_calls_pump(
         return false;
     };
     #[cfg(exact_mac_modules)]
-    if exact_apple_session::mac_calls::take_worker_modules(
-        raw,
-        &mut s.meta.0.lock().unwrap().appkit.modules.inbox,
-    ) {
+    if exact_apple_session::mac_calls::take_worker_modules(raw, |push| {
+        push(&mut s.meta.0.lock().unwrap().appkit.modules.inbox);
+    }) {
         worker.mailbox().request_revision();
     }
     let result = exact_apple_session::mac_calls::exchange_worker_calls(raw, |answers| {
@@ -1231,7 +1283,13 @@ pub unsafe extern "C" fn exact_worker_native(
 ) -> bool {
     let s = &mut *raw.cast::<WorkerSession>();
     *queued = false;
-    let bound = s.meta.0.lock().unwrap().appkit.bound;
+    let (bound, _shown_rev) = {
+        let meta = s.meta.0.lock().unwrap();
+        (
+            meta.appkit.bound,
+            meta.appkit.visible.as_ref().map(|frame| frame.revision),
+        )
+    };
     match exact_apple_session::captured_session::native_input(
         *target, kind, request, value, len, bound,
     ) {
@@ -1242,7 +1300,7 @@ pub unsafe extern "C" fn exact_worker_native(
             kind:
                 exact_scene::NativeEvent::SelectionChange | exact_scene::NativeEvent::RangeReplacement,
             ..
-        }) if !s.frame_value(|frame| frame.revision == target.revision) => false,
+        }) if _shown_rev != Some(target.revision) => false,
         Ok(input) => s.queue_input(*target, identity, input, queued),
         Err(error) => {
             s.error = error;
@@ -1341,7 +1399,11 @@ pub unsafe extern "C" fn exact_worker_navigation_clearance(
         if frame.revision != revision {
             return false;
         }
-        let Some((_, value)) = frame.clearance.iter().find(|(id, _)| *id == node) else {
+        let Some((_, value)) = frame
+            .clearance
+            .as_deref()
+            .and_then(|rows| rows.iter().find(|(id, _)| *id == node))
+        else {
             return false;
         };
         *out = *value;
@@ -1400,8 +1462,12 @@ pub unsafe extern "C" fn exact_worker_next_scroll_geometry(
     prior: *mut ScrollMeasurement,
 ) -> i32 {
     let session = &*raw.cast::<WorkerSession>();
-    let Some((id, mask, sample)) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied())
-    else {
+    let Some((id, mask, sample)) = session.frame_value(|f| {
+        f.scroll_targets
+            .as_deref()
+            .and_then(|rows| rows.get(*cursor))
+            .copied()
+    }) else {
         return 0;
     };
     *cursor += 1;

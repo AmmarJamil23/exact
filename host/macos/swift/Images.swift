@@ -706,6 +706,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     super.init(frame: frame, autoresizes: true)
     imageLayer.actions = [
       "position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "contentsGravity": NSNull(),
+      "contentsScale": NSNull(), "geometryFlipped": NSNull(),
     ]
     layer?.cornerCurve = .continuous
     layer?.addSublayer(imageLayer)
@@ -1039,9 +1040,6 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
   }
 
   private func applyImageLayer() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
     let scale = displayScale
     if imageLayer.frame != bounds { imageLayer.frame = bounds }
     // The layer already holds the tinted pixels. Layout only changes how they fit.

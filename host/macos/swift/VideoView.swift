@@ -43,13 +43,14 @@ final class SceneVideoView: NSView, MacBorderSurface {
     super.init(frame: frame)
     wantsLayer = true
     layer?.masksToBounds = true
+    let n = NSNull()
     snapshotStillLayer.contentsGravity = .resizeAspect
     snapshotStillLayer.actions = [
-      "position": NSNull(), "bounds": NSNull(), "frame": NSNull(), "contents": NSNull(),
+      "position": n, "bounds": n, "frame": n, "contents": n, "contentsGravity": n,
     ]
     playerLayer.videoGravity = .resizeAspect
     playerLayer.frame = bounds
-    playerLayer.actions = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull()]
+    playerLayer.actions = ["position": n, "bounds": n, "frame": n, "videoGravity": n]
     layer?.addSublayer(snapshotStillLayer)
     layer?.addSublayer(playerLayer)
   }
@@ -255,9 +256,6 @@ final class SceneVideoView: NSView, MacBorderSurface {
   }
 
   private func updateVideoLayout() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
     let natural = player?.currentItem?.presentationSize ?? .zero
     let hasIntrinsic =
       natural.width > 0 && natural.height > 0 && natural.width.isFinite && natural.height.isFinite

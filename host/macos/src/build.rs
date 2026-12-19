@@ -46,6 +46,7 @@ pub const HOST_SOURCES: &[&str] = &[
     "../../../apple/scene/SceneReads.swift",
     "SessionView.swift",
     "Applier.swift",
+    "AccessibilityRoles.swift",
     "Text.swift",
     "IdentifiedView.swift",
     "Borders.swift",
