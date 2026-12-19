@@ -53,6 +53,7 @@
   init(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {
     viewportChanged = host.layoutViewport.changed(host)
     if revision.header.whole != 0 {
+      guard snapshot.hasTable(.transform) else { return }
       for id in host.views.keys { capture(host, snapshot, id) }
     } else {
       for row in revision.transforms {
@@ -75,7 +76,8 @@
   // Placement includes descendants carried by a layout-only parent.
   // The transform row is unchanged unless we handled it before the commit.
   mutating func placing(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) {
-    guard MacLayoutViewport.enabled, !introduced.contains(id), host.views[id]?.superview != nil
+    guard MacLayoutViewport.enabled, snapshot.hasTable(.transform),
+      !introduced.contains(id), host.views[id]?.superview != nil
     else { return }
     capture(host, snapshot, id, layoutOnly: true)
   }
@@ -117,17 +119,18 @@
   }
 
   static func clearLayout(_ layer: CALayer?) {
-    guard MacLayoutViewport.enabled else { return }
+    guard MacLayoutViewport.enabled, let layer, layer.animationKeys() != nil else { return }
     for key in ["position.x", "position.y", "bounds.size.width", "bounds.size.height"] {
-      layer?.removeAnimation(forKey: "exact.layout." + key)
+      layer.removeAnimation(forKey: "exact.layout." + key)
     }
   }
 
   static func reset(_ view: NSView) {
-    clearLayout(view.layer)
+    guard let layer = view.layer, layer.animationKeys() != nil else { return }
+    clearLayout(layer)
     settleScale(view)
     for key in ["transform.translation.x", "transform.translation.y", "opacity"] {
-      view.layer?.removeAnimation(forKey: "exact." + key)
+      layer.removeAnimation(forKey: "exact." + key)
     }
   }
 

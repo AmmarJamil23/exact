@@ -1,11 +1,34 @@
 import UIKit
 
 @MainActor
-func watchOwnerEdge(_ content: SceneContent) {
+func watchOwnerEdge(_ content: UIView, changed: @escaping @MainActor () -> Void) {
   guard readsVerticalBarEdge else { return }
-  // The registration ends with this view. Resolve the current mount on delivery.
-  _ = FoldHost.observeBarEdge(content) { [weak content] in
-    if let content { content.host?.scheduleOwnerReport(content) }
+  _ = FoldHost.observeBarEdge(content, changed: changed)
+}
+
+@inline(__always) private func sampleTabSidebar<T: UIView>(_: T, _: UIViewController) -> UInt8 { 0 }
+
+@inline(__always) private func readAdjacentBar<T: UIViewController>(_: T, _: inout ExactNativeBand)
+{}
+
+@inline(__always) private func refreshPresentedRoute<T: UIView>(_: T, _: UINavigationController) {}
+
+@inline(__always) private func refreshPresentedDialog<T: UIViewController>(_: T) {}
+
+@MainActor func refreshDocumentPresentation(_ host: SessionView) {
+  guard readsNativeHierarchy, let root = host.window?.rootViewController else { return }
+  refreshPresentation(host, root)
+}
+
+// UIKit can change a presenter’s safe area without laying out its sheet again.
+@MainActor private func refreshPresentation(_ host: SessionView, _ owner: UIViewController) {
+  guard let child = owner.presentedViewController, child.presentingViewController === owner,
+    !child.isBeingDismissed
+  else { return }
+  if let nav = child as? UINavigationController {
+    refreshPresentedRoute(host, nav)
+  } else {
+    refreshPresentedDialog(child)
   }
 }
 
@@ -17,8 +40,10 @@ func reportController(
   _ right: Float,
   _ keyboard: UnsafePointer<Float>?, _ regions: UnsafePointer<ExactLayoutRegions>?
 ) -> Int32 {
+  let sidebar = sampleTabSidebar(host, controller)
   guard readsNativeHierarchy else {
-    var owner = ownerBand(controller.viewIfLoaded)
+    var owner = ownerBand(controller.viewIfLoaded, sidebar: sidebar)
+    readAdjacentBar(controller, &owner)
     return exact_session_update_controller_chain(
       session, id, sample, left, right, keyboard, regions, &owner, 1)
   }
@@ -26,6 +51,7 @@ func reportController(
   var current: UIViewController? = controller
   var tab: UITabBarController?
   while let owner = current {
+    refreshPresentation(host, owner)
     var kinds: UInt16 = 0
     if owner is UINavigationController { kinds |= 1 }
     if let tabs = owner as? UITabBarController {
@@ -36,10 +62,11 @@ func reportController(
     if owner.parent is UISplitViewController { kinds |= 8 }
     entries.append(
       owner === controller
-        ? ownerBand(owner.viewIfLoaded, kinds: kinds)
+        ? ownerBand(owner.viewIfLoaded, kinds: kinds, sidebar: sidebar)
         : nativeBand(owner.viewIfLoaded, kinds: kinds))
     current = owner.parent
   }
+  readAdjacentBar(controller, &entries[0])
   if let presenter = controller.presentingViewController {
     entries.append(nativeBand(presenter.viewIfLoaded, relation: 1))
   }

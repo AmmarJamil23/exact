@@ -388,24 +388,8 @@ impl<'a> ColdS0<'a> {
             }
             let ops = active::walk(plan, vec![s.init]);
             if ops.iter().any(|ins| {
-                matches!(
-                    ins.op,
-                    Opcode::LoadSlot
-                        | Opcode::LoadDerive
-                        | Opcode::LoadResource
-                        | Opcode::PendingResource
-                        | Opcode::HasMoreResource
-                        | Opcode::CappedResource
-                        | Opcode::PendingMoreResource
-                        | Opcode::FailedMoreResource
-                        | Opcode::FailureMoreResource
-                        | Opcode::FailedResource
-                        | Opcode::FailureResource
-                        | Opcode::CurrentResource
-                        | Opcode::PendingMutation
-                        | Opcode::FailedMutation
-                        | Opcode::FailureMutation
-                )
+                matches!(ins.op, Opcode::LoadSlot | Opcode::LoadDerive)
+                    || active::reads_request_state(ins.op)
             }) {
                 continue;
             }
@@ -428,23 +412,9 @@ impl<'a> ColdS0<'a> {
                     .get(ins.args[0] as usize)
                     .copied()
                     .unwrap_or(false),
-                Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::PendingMutation
-                | Opcode::FailedMutation
-                | Opcode::FailureMutation
-                | Opcode::LoadParam
-                | Opcode::LoadItem
-                | Opcode::LoadIndex
-                | Opcode::LoadBound => false,
+                Opcode::LoadParam | Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => {
+                    false
+                }
                 Opcode::LoadDerive => {
                     let Some(d) = self.plan.derives.get(ins.args[0] as usize) else {
                         return false;
@@ -452,23 +422,9 @@ impl<'a> ColdS0<'a> {
                     d.owner.is_none() && !d.unsettled
                 }
                 Opcode::Call => !Stdlib::from_wire(ins.args[0] as u8).is_some_and(|f| {
-                    matches!(
-                        f,
-                        Stdlib::PerformanceNow
-                            | Stdlib::SearchParam
-                            | Stdlib::Fragment
-                            | Stdlib::SharedFiles
-                            | Stdlib::Frame
-                            | Stdlib::Measure
-                            | Stdlib::RangeFrame
-                            | Stdlib::ElementFromPoint
-                            | Stdlib::ElementsFromPoint
-                            | Stdlib::QuerySelectorAll
-                            | Stdlib::Top
-                            | Stdlib::Stack
-                    )
+                    active::reads_host_or_url(f) || matches!(f, Stdlib::Top | Stdlib::Stack)
                 }),
-                _ => true,
+                op => !active::reads_request_state(op),
             })
     }
 

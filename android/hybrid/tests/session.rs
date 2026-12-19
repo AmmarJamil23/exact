@@ -544,6 +544,8 @@ fn hybrid_link_keeps_the_version_script_path_in_one_argument() {
     let script = include_str!("../build.sh");
     let helper = &script[script.find("run_locked_cdylib_build() {").unwrap()..];
     let helper = &helper[..helper.find("\n}").unwrap() + 2];
+    let play = &script[..script.find("\nrun_locked_cdylib_build()").unwrap()];
+    let play = &play[play.rfind("\nif [ -n \"$play_input\" ]").unwrap()..];
     let flags = &script[script
         .find("rustflags=\"--cfg exact_android_canvas")
         .unwrap()..script.find("\nlink_extra_flags=").unwrap()];
@@ -579,6 +581,10 @@ import json, os, sys
 from pathlib import Path
 encoded = os.environ.get("CARGO_ENCODED_RUSTFLAGS")
 flags = encoded.split("\x1f") if encoded is not None else os.environ["RUSTFLAGS"].split()
+play = bool(os.environ["play_input"])
+if ("link-arg=-Wl,--build-id=sha1" in flags) != play or (
+        os.environ.get("CARGO_PROFILE_RELEASE_DEBUG") == "line-tables-only") != play:
+    sys.exit("Play needs build IDs and debug lines in both native libraries")
 maps = [f for f in flags if "--version-script" in f]
 if "--profile" in sys.argv:
     path = Path.cwd() / "Project SDK, copy/target/android/jni.map"
@@ -594,10 +600,17 @@ elif maps or "exact_baked_shaders" not in flags or "link-arg=-Wl,-z,max-page-siz
 Path("library.so").touch()
 print(json.dumps(dict(reason="compiler-artifact", target=dict(crate_types=["cdylib"]), filenames=["library.so"])))
 PY
+export play_input=""
 profile=web
 ({})
 export CARGO_ENCODED_RUSTFLAGS="--cfg=inherited"
 profile=release
+play_input="$stage/play"
+use_core=1
+allow_cleartext=0
+origin_set=0
+world_game=plant-life
+{play}
 ({})
 ({})
 "#,
@@ -988,5 +1001,36 @@ fn closing_press_checks_the_live_button_and_publishes_the_edits() {
             .expect("publish the edits even after a refused press");
         assert!(find_text_node(&session, expected).is_some(), "{expected}");
         assert!(session.take_and_acknowledge_delta().is_none());
+    }
+}
+
+#[cfg(exact_typography)]
+#[test]
+fn pre_text_remeasures_when_android_wraps_at_a_narrower_width() {
+    let plan = compile_plan(
+        r#"component App:
+  view:
+    column width="100%":
+      text "Several words" font-size=16 line-height="24px" white-space="pre" testId="pre"
+"#,
+    );
+    let viewport = |width| Viewport {
+        width,
+        height: 844.0,
+        font: 16.0,
+    };
+    let insets = SafeAreaInsets::default();
+    let mut session = Session::boot(&plan, 1, viewport(160.0), insets, FixedMeasure).unwrap();
+    let mut mirror = wire::Mirror::default();
+    for (step, (width, height)) in [(160.0, 24.0), (48.0, 72.0), (160.0, 24.0)]
+        .into_iter()
+        .enumerate()
+    {
+        if step != 0 {
+            assert!(session.resize(viewport(width), insets, step as u64));
+        }
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        let node = &mirror.nodes[&mirror.by_test_id("pre").unwrap()];
+        assert_eq!(&node.frame[2..], &[width, height]);
     }
 }

@@ -13,6 +13,152 @@ fn packages_with(views: bool, calls: bool) -> super::native_views::local::Packag
 }
 
 #[test]
+fn macos_release_keeps_reflection_for_swift_compiled_with_the_host() {
+    let mut packages = packages_with(false, false);
+    let trims_fields = |packages: &super::native_views::local::Packages, launch| {
+        let compile = super::macos_release_swift_flags(super::has_app_swift(packages, launch));
+        compile
+            .windows(2)
+            .any(|pair| pair == ["-Xfrontend", "-disable-reflection-metadata"])
+    };
+    assert!(trims_fields(&packages, false));
+    assert!(!trims_fields(&packages, true));
+    packages.legacy.push("Panel.swift".into());
+    assert!(!trims_fields(&packages, false));
+}
+
+#[test]
+fn macos_release_passes_options_to_the_right_driver_stage() {
+    for unsigned in [true, false] {
+        let compile = super::macos_release_swift_flags(false);
+        let link = super::macos_release_link_flags(unsigned, &[]).unwrap();
+        for flag in [
+            "-internalize-at-link",
+            "-conditional-runtime-records",
+            "-mergeable-traps",
+        ] {
+            assert!(
+                compile.windows(2).any(|pair| pair == ["-Xfrontend", flag]),
+                "{compile:?}"
+            );
+        }
+        assert!(!compile.iter().any(|arg| arg == "-mergeable-symbols"));
+        assert!(link.iter().any(|arg| arg == "-no-stdlib-rpath"));
+        let passes = |flag: &str| link.windows(2).any(|pair| pair == ["-Xlinker", flag]);
+        for flag in [
+            "-dead_strip_dylibs",
+            "-no_exported_symbols",
+            "-objc_stubs_small",
+            "-no_function_starts",
+        ] {
+            assert!(passes(flag), "{link:?}");
+        }
+        assert_eq!(passes("-no_adhoc_codesign"), !unsigned);
+        // Preserve DWARF for dsymutil and the Rust thread-local zero-fill layout.
+        assert!(!link
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "-S" | "-merge_zero_fill_sections")));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_release_exports_only_compiled_app_and_provider_hooks() {
+    use super::*;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let app = dir.join("App.swift");
+    fs::write(
+        &app,
+        r#"import Darwin
+@_cdecl(/* callback */ "app_hook")
+public func appHook() -> Int32 { 42 }
+@_cdecl("exact_mac_bundled_plan")
+public func hostCallback() {}
+@_cdecl("private_hook")
+private func hidden() -> Int32 { 99 }
+#if os(iOS)
+@_cdecl("ios_only")
+public func inactive() -> Int32 { 23 }
+#endif
+
+struct Entry { let price: Int }
+
+@main struct App {
+  static func main() {
+    let fields = Mirror(reflecting: Entry(price: 13)).children
+    print(fields.first?.label ?? "missing")
+    for name in ["app_hook", "_provider_hook"] {
+      guard let address = dlsym(UnsafeMutableRawPointer(bitPattern: -5), name) else {
+        print("missing", name)
+        continue
+      }
+      let f = unsafeBitCast(address, to: (@convention(c) () -> Int32).self)
+      print(f())
+    }
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let provider = dir.join("Provider.swift");
+    fs::write(
+        &provider,
+        r#"@_cdecl("_provider_hook")
+public func providerHook() -> Int32 { 77 }
+public func deadModuleHelper() -> Int32 { 88 }
+"#,
+    )
+    .unwrap();
+    let archive = dir.join("libLocalHook.a");
+    let mut compile = strings(&[
+        "swiftc",
+        "-parse-as-library",
+        "-whole-module-optimization",
+        "-Osize",
+    ]);
+    let mut module = compile.clone();
+    module.extend(strings(&[
+        "-emit-library",
+        "-static",
+        provider.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
+    ]));
+    run_swift(&module, dir).unwrap();
+    let obj = dir.join("host_swift.o");
+    compile.extend(strings(&[
+        "-g",
+        "-emit-object",
+        app.to_str().unwrap(),
+        "-o",
+        obj.to_str().unwrap(),
+    ]));
+    compile.extend(macos_release_swift_flags(true));
+    run_swift(&compile, dir).unwrap();
+    let bin = dir.join("release_app");
+    let mut link = strings(&["swiftc", obj.to_str().unwrap(), "-Xlinker", "-dead_strip"]);
+    link.extend(macos_release_link_flags(false, &[obj, archive.clone()]).unwrap());
+    link.extend(strings(&[
+        archive.to_str().unwrap(),
+        "-o",
+        bin.to_str().unwrap(),
+    ]));
+    run_swift(&link, dir).unwrap();
+
+    let path = bin.to_str().unwrap();
+    run("/usr/bin/strip", &strings(&["-S", "-x", path])).unwrap();
+    run("codesign", &strings(&["--force", "--sign", "-", path])).unwrap();
+    let exports = run("/usr/bin/nm", &strings(&["-gUj", path])).unwrap();
+    assert_eq!(
+        exports.lines().collect::<Vec<_>>(),
+        ["__provider_hook", "_app_hook", "_main"]
+    );
+    assert_eq!(run(path, &[]).unwrap(), "price\n42\n77");
+}
+
+#[test]
 fn the_module_worker_wake_forwards_imports_before_requesting_a_take() {
     use super::native_views::calls::{HEADER, WORKER};
 
@@ -99,8 +245,9 @@ component App:
     let plan = contract::compile_path(&entry).unwrap();
     let mut sources = Vec::new();
     let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
-    let hosts =
-        select_opt_in_hosts(&plan, root, false, false, false, &mut sources, &mut own).unwrap();
+    own.select_plan_providers(&plan, &serde_json::Value::Null, root, (false, false, false))
+        .unwrap();
+    let hosts = select_opt_in_hosts(&plan, root, false, false, false, &mut sources, &own).unwrap();
     assert!(!hosts.native_views);
     assert!(!own.packages.views);
     assert!(own.packages.calls);
@@ -175,6 +322,13 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
     let hello_plan = contract::compile_path(&hello_dir.join("app.contract")).unwrap();
     let mut sources = Vec::new();
     let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+    own.select_plan_providers(
+        &hello_plan,
+        &serde_json::Value::Null,
+        &hello_dir,
+        (false, false, false),
+    )
+    .unwrap();
     let hosts = select_opt_in_hosts(
         &hello_plan,
         &hello_dir,
@@ -182,7 +336,7 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
         false,
         false,
         &mut sources,
-        &mut own,
+        &own,
     )
     .unwrap();
     assert!(!hosts.native_views);
@@ -447,6 +601,67 @@ fn only_a_product_with_a_switch_reaches_scene_switch() {
 }
 
 #[test]
+fn grouped_switch_leaves_button_metrics_to_authored_buttons() {
+    use super::super::button_metrics;
+    let source = r#"component App:
+  view:
+    column:
+      list listStyle="inset-grouped":
+        section:
+          row:
+            text "Planned"
+            input type="checkbox" switch checked=true disabled=true aria-label="Planned"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let admission = exact_core_link::admit_ios(&plan, false).unwrap();
+    assert!(!admission.used.contains_key("style.control_size"));
+    exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
+    assert!(!button_metrics::sized(&plan));
+    assert!(!exact_core_link::plan_uses_material(&plan));
+
+    let mixed = contract::compile(&format!(
+        "{source}      button \"Save\" -exact-control-size=\"small\"\n"
+    ))
+    .unwrap();
+    exact_core_link::emit_uikit(&mixed, false, false, true, false).unwrap();
+    let admission = exact_core_link::admit_ios(&mixed, false).unwrap();
+    assert_eq!(admission.used["style.control_size"], 1);
+    assert!(button_metrics::sized(&mixed));
+    assert!(exact_core_link::plan_uses_material(&mixed));
+    assert_eq!(
+        button_metrics::content(&mixed)
+            .unwrap()
+            .titles
+            .into_keys()
+            .collect::<Vec<_>>(),
+        [(1, 1)]
+    );
+
+    let size = plan
+        .bindings
+        .iter()
+        .position(|b| exact_core_plan::implicit_control_size(&b))
+        .unwrap();
+    let code = plan.code(plan.bindings.get(size).unwrap().expr);
+    let id = exact_core_plan::direct(code, exact_plan::Opcode::Str).unwrap() as usize;
+    let row = exact_schema::metrics::named(plan.strings.get(id).unwrap()).unwrap();
+    assert_eq!(row.ios, exact_schema::MetricValue::Text("unset"));
+    assert_eq!(row.web, row.ios);
+    assert_eq!(row.macos, exact_schema::MetricValue::Text("mini"));
+
+    let mut authored = plan.clone();
+    authored.bindings.to_mut()[size].written = true;
+    let mut wrong_word = plan;
+    wrong_word.strings.set(id, "small");
+    for invalid in [authored, wrong_word] {
+        assert!(exact_core_link::admit_ios(&invalid, false)
+            .unwrap_err()
+            .contains("value.style.control_size"));
+    }
+}
+
+#[test]
 fn a_switch_without_handlers_posts_through_the_shown_native_entry() {
     use super::super::captured_inputs::CapturedInputs;
     let plan = contract::compile(
@@ -461,7 +676,7 @@ fn a_switch_without_handlers_posts_through_the_shown_native_entry() {
 }
 
 #[test]
-fn video_controls_are_admitted_only_on_uikit() {
+fn video_controls_are_admitted_on_both_apple_hosts() {
     use exact_core_plan::{AdmissionHost, StyleColumn};
     let links = exact_core_link::dynamic(StyleColumn::Web);
     for (props, controls) in [
@@ -475,13 +690,16 @@ fn video_controls_are_admitted_only_on_uikit() {
         )).unwrap();
         for host in [
             AdmissionHost::Portable,
+            AdmissionHost::Gtk,
+            AdmissionHost::AndroidCanvas,
             AdmissionHost::AppKit,
             AdmissionHost::UIKit,
         ] {
             let admission = links.admit_on(host, &plan, |_, _| {}).unwrap();
+            let refuses = matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk);
             assert_eq!(
                 admission.missing.contains_key("value.prop.controls"),
-                controls && host != AdmissionHost::UIKit,
+                controls && refuses,
                 "{props}: {:?}",
                 admission.missing
             );
@@ -511,7 +729,7 @@ fn video_controls_link_only_when_reachable() {
             "component App\n  state shown = false\n  view\n    video \"demo.mp4\" {props} width=160 height=90\n"
         )).unwrap();
         let mut sources = vec![];
-        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let own = super::core_product::Selected::of(&super::BuildAction::Link);
         let selection = super::select_opt_in_hosts(
             &plan,
             dir.path(),
@@ -519,7 +737,7 @@ fn video_controls_link_only_when_reachable() {
             resident,
             false,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         assert!(selection.video);
@@ -537,13 +755,33 @@ fn video_controls_link_only_when_reachable() {
 fn package_views_select_shown_input_before_a_view_mounts() {
     use super::super::captured_inputs::CapturedInputs;
     let plan = contract::compile("component App:\n  view:\n    text \"Ready\"\n").unwrap();
-    let mut hosts = super::OptInHosts::default();
-    let inputs = |hosts: &super::OptInHosts| {
+    let mut hosts = SwiftHooks::default();
+    let inputs = |hosts: &SwiftHooks| {
         CapturedInputs::for_plan(&plan, false, false, false, hosts.needs_shown_input(false))
     };
     assert!(inputs(&hosts).is_none());
     hosts.native_views = true;
     assert!(inputs(&hosts).is_some_and(|inputs| inputs.shown));
+}
+
+#[test]
+fn navigation_observers_follow_module_selection_without_pulling_in_views() {
+    for (native_views, app_modules) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let mut swift = String::new();
+        SwiftHooks {
+            native_views,
+            app_modules,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut swift);
+        assert_eq!(
+            swift.matches("func projectNativeNavigationItem(").count(),
+            usize::from(native_views || app_modules),
+            "native_views={native_views} app_modules={app_modules}"
+        );
+        assert_eq!(swift.contains("SceneNativeViewContainer"), native_views);
+    }
 }
 
 #[test]
@@ -631,7 +869,8 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         false,
         Vec::new(),
         &notes,
-    );
+    )
+    .unwrap();
     let resident_xml = exact_apple_stamp::plist::render_info_plist(&resident_opts);
     assert!(resident_xml.contains("<key>CFBundleExecutable</key><string>Hello</string>"));
     assert!(resident_xml.contains("<key>CFBundleName</key><string>Notes</string>"));
@@ -673,7 +912,8 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         false,
         Vec::new(),
         &local_manifest,
-    );
+    )
+    .unwrap();
     resolved.apply(&mut local_opts);
     let local_xml = exact_apple_stamp::plist::render_info_plist(&local_opts);
     assert!(local_xml.contains("<key>CFBundleDisplayName</key><string>Foo Short</string>"));
@@ -891,4 +1131,160 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
     let pipe_err = crate::selection::symbols::run_demangler(&mut early_close, &big_batch)
         .expect_err("early stdin close must fail instead of returning a partial index");
     assert!(pipe_err.to_string().contains("closed stdin"));
+}
+
+#[test]
+fn radio_segments_follow_the_plan_and_reloadable_host() {
+    let source = r#"component App:
+  state current = "A"
+  action choose(value: string):
+    current = value
+  view:
+    row role="radiogroup" aria-label="Mode":
+      for item in ["A", "B"] key=item:
+        button role="radio" aria-checked=(current == item) press=choose(item) flex-grow=1 flex-basis=0:
+          text item
+"#;
+    let selects = |source: &str, reloadable| {
+        let plan = contract::compile(source).unwrap();
+        let mut sources = Vec::new();
+        let own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let hosts = select_opt_in_hosts(
+            &plan,
+            &super::root().join("apps/hello"),
+            false,
+            false,
+            reloadable,
+            &mut sources,
+            &own,
+        )
+        .unwrap();
+        let selected = sources.iter().any(|s| s.ends_with("RadioSegments.swift"));
+        assert_eq!(selected, hosts.radio_segments);
+        let mut links = String::new();
+        SwiftHooks {
+            radio_segments: selected,
+            scroll_touch: true,
+            ..Default::default()
+        }
+        .emit(&mut links);
+        assert_eq!(links.contains("struct RadioGroups"), !selected);
+        assert_eq!(
+            links.contains("extension RadioSegments: SceneTapTarget"),
+            selected
+        );
+        selected
+    };
+    assert!(selects(source, false));
+    let mixed = include_str!("../../tests/accessibility/radio.contract");
+    assert!(selects(mixed, false));
+    exact_core_link::admit_ios(&contract::compile(mixed).unwrap(), false).unwrap();
+    for role in ["radio", "radiogroup"] {
+        let custom = source.replace(
+            &format!("role=\"{role}\""),
+            &format!("role=\"{role}\" appearance=\"none\""),
+        );
+        assert!(!selects(&custom, false), "{role}");
+    }
+    let plain = source.replace("radiogroup", "group");
+    assert!(!selects(&plain, false));
+    assert!(selects(&plain, true));
+    assert!(!selects(
+        include_str!("../../../../apps/hello/app.contract"),
+        false
+    ));
+}
+
+#[test]
+fn only_observed_textareas_link_selection_beside_a_search_field() {
+    for (handler, observed) in [("", false), ("selectionchange=moved", true)] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state report = ""
+  action moved(e: InputEvent):
+    report = e.value
+  view:
+    column:
+      input type="search" aria-label="Search"
+      textarea aria-label="Draft" {handler}
+"#
+        ))
+        .unwrap();
+        let mut hooks = SwiftHooks {
+            field: true,
+            textarea: crate::selection::textarea(&plan),
+            textarea_selection: crate::selection::textarea_selection(&plan),
+            ..Default::default()
+        };
+        hooks.configure_window_hosts(&plan, false, false, false, false, false);
+        let mut sources = Vec::new();
+        hooks.select_editors(false, true, &mut sources);
+        let linked = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert!(linked("SearchField.swift") && linked("TextArea.swift"));
+        assert_eq!(linked("TextAreaSelection.swift"), observed);
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert_eq!(links.contains("struct TextAreaSelections"), !observed);
+    }
+}
+
+#[test]
+fn only_search_inputs_select_the_search_editor() {
+    let hello = contract::compile(include_str!("../../../../apps/hello/app.contract")).unwrap();
+    let mut sources = Vec::new();
+    let mut hello_hooks = SwiftHooks {
+        field: crate::selection::native(&hello, "Field"),
+        ..Default::default()
+    };
+    hello_hooks.configure_window_hosts(&hello, false, false, false, false, false);
+    hello_hooks.select_editors(false, false, &mut sources);
+    assert!(!hello_hooks.search_field && sources.is_empty());
+
+    for (ty, padded, reloadable, selected) in [
+        (r#""text""#, false, false, false),
+        (r#"(secure ? "password" : "text")"#, true, false, false),
+        (r#""search""#, false, false, true),
+        (r#""SEARCH""#, false, false, true),
+        (r#"(secure ? "text" : "search")"#, true, false, true),
+        (r#""text""#, true, true, true),
+    ] {
+        let padding = if padded { " padding=8" } else { "" };
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state secure = false
+  view:
+    input type={ty}{padding} placeholder="Code" aria-label="Code"
+"#,
+        ))
+        .unwrap();
+        let mut hooks = SwiftHooks {
+            field: crate::selection::native(&plan, "Field"),
+            native_hints: crate::selection::native_hints(&plan),
+            padded_fields: crate::selection::field_insets(&plan),
+            ..Default::default()
+        };
+        let mut sources = Vec::new();
+        hooks.configure_window_hosts(&plan, false, false, false, false, reloadable);
+        hooks.select_editors(false, true, &mut sources);
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        let linked = |name: &str| sources.iter().any(|path| path.ends_with(name));
+        assert!(links.contains("func applyTextInputHints("));
+        assert_eq!(linked("SearchField.swift"), selected, "{ty}");
+        assert_eq!(
+            linked("InsetSearchTextField.swift"),
+            selected && padded,
+            "{ty}"
+        );
+        assert_eq!(
+            links.contains("return singleLineFieldType("),
+            selected,
+            "{ty}"
+        );
+        assert_eq!(
+            links.contains("typealias PlatformSearchField"),
+            selected && !padded,
+            "{ty}"
+        );
+    }
 }

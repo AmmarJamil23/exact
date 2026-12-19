@@ -29,6 +29,7 @@ use exact_module_schema::{
 };
 use handles::{HandleId, HandleTable};
 use lease::{Admission, HostCoordinatorRegistry, LeaseId, LeaseManager};
+use reply::CompactIdSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -416,12 +417,12 @@ pub struct ModuleDoor {
     pub snapshots: PublishedSnapshots,
     pub handles: HandleTable,
     pending_calls: BTreeMap<u64, PendingCall>,
-    resolved_calls: BTreeSet<u64>,
+    resolved_calls: CompactIdSet,
     active_busy: BTreeMap<u64, String>,
     deferred_boot_roots: Vec<(String, String)>,
-    started_roots: BTreeSet<(String, String)>,
+    started_roots: BTreeMap<String, BTreeSet<String>>,
     durable_results: BTreeMap<String, DurableCompletion>,
-    response_predicates: BTreeMap<(String, String), Vec<ResponsePredicate>>,
+    response_predicates: BTreeMap<String, BTreeMap<String, Vec<ResponsePredicate>>>,
     trace: Vec<DoorTraceEvent>,
     /// Optional seeded defect switch for tests (`#[cfg(test)]` only).
     #[cfg(test)]
@@ -466,10 +467,10 @@ impl ModuleDoor {
             snapshots: PublishedSnapshots::default(),
             handles: HandleTable::default(),
             pending_calls: BTreeMap::new(),
-            resolved_calls: BTreeSet::new(),
+            resolved_calls: CompactIdSet::default(),
             active_busy: BTreeMap::new(),
             deferred_boot_roots: Vec::new(),
-            started_roots: BTreeSet::new(),
+            started_roots: BTreeMap::new(),
             durable_results: BTreeMap::new(),
             response_predicates: BTreeMap::new(),
             trace: Vec::new(),
@@ -623,7 +624,10 @@ impl ModuleDoor {
                     root_id: root_id.clone(),
                 });
             } else {
-                self.started_roots.insert((pkg.clone(), root_id.clone()));
+                self.started_roots
+                    .entry(pkg.clone())
+                    .or_default()
+                    .insert(root_id.clone());
                 self.trace.push(DoorTraceEvent::ActivationStarted {
                     package_id: pkg.clone(),
                     root_id: root_id.clone(),
@@ -637,7 +641,10 @@ impl ModuleDoor {
         self.active_prewarm = false;
         let to_start = std::mem::take(&mut self.deferred_boot_roots);
         for (pkg, root_id) in &to_start {
-            self.started_roots.insert((pkg.clone(), root_id.clone()));
+            self.started_roots
+                .entry(pkg.clone())
+                .or_default()
+                .insert(root_id.clone());
             self.trace.push(DoorTraceEvent::ActivationStarted {
                 package_id: pkg.clone(),
                 root_id: root_id.clone(),
@@ -648,7 +655,8 @@ impl ModuleDoor {
 
     pub fn is_activation_started(&self, package_id: &str, root_id: &str) -> bool {
         self.started_roots
-            .contains(&(package_id.into(), root_id.into()))
+            .get(package_id)
+            .is_some_and(|roots| roots.contains(root_id))
     }
 
     /// Admits an operation call through the single common door before any provider executes (E2, E3, E7, E11, E12).
@@ -748,8 +756,7 @@ impl ModuleDoor {
             .ok_or_else(|| DoorError::Unlinked {
                 package_id: package_id.into(),
                 slice: "*".into(),
-            })?
-            .clone();
+            })?;
         let op = schema
             .operations
             .iter()
@@ -771,18 +778,30 @@ impl ModuleDoor {
             .ok_or_else(|| DoorError::Unlinked {
                 package_id: package_id.into(),
                 slice: op.slice.clone(),
-            })?
-            .clone();
+            })?;
 
         // 1. Declared support (immutable upper bound across double, fixture, real).
-        let avail = self.availability(package_id, &op.slice, &BTreeMap::new());
-        if let DeclaredSupportStatus::DeclaredRefusal { reason } = avail.declared_support {
-            return Err(DoorError::DeclaredRefusal {
-                package_id: package_id.into(),
-                reason,
-            });
+        #[cfg(test)]
+        let skip_support =
+            self.seed_allow_double_widen_support && pkg_bind.binding == Binding::Double;
+        #[cfg(not(test))]
+        let skip_support = false;
+        if !skip_support {
+            let empty_options = BTreeMap::new();
+            if let Err(reason) = self.support_table.evaluate_declared_support(
+                package_id,
+                &pkg_bind.provider,
+                &op.slice,
+                self.target,
+                &empty_options,
+            ) {
+                return Err(DoorError::DeclaredRefusal {
+                    package_id: package_id.into(),
+                    reason,
+                });
+            }
         }
-        if !avail.linked {
+        if !pkg_bind.linked_slices.contains(&op.slice) {
             return Err(DoorError::Unlinked {
                 package_id: package_id.into(),
                 slice: op.slice.clone(),
@@ -812,21 +831,22 @@ impl ModuleDoor {
         }
 
         // 4. Typed argument validation (range, finiteness, enum membership, max_bytes, E3).
-        validate_operation_args(&schema, op, args, bytes)?;
+        validate_operation_args(schema, op, args, bytes)?;
 
         // 5. Globally ordered resource + OS-coordinator reservations & 4-way reentrancy (E2).
-        let resources = effective_resources(&schema, op);
-        let allowed_reentrant_ops: BTreeSet<String> = op
+        let resources = effective_resources(schema, op);
+        let allowed_reentrant_ops = op
             .callbacks
             .iter()
             .flat_map(|cb| cb.allowed_reentrant_ops.iter().cloned())
             .collect();
-        let admission = self.leases.admit(
+        let durable = op.durable;
+        let admission = self.leases.admit_owned(
             coordinators,
             self.session_id,
             request_id,
             operation_name,
-            &resources,
+            resources,
             op.contention,
             op.retain_lease_across_callbacks,
             allowed_reentrant_ops,
@@ -848,11 +868,11 @@ impl ModuleDoor {
             parent_lease,
             presentation_id,
         };
-        let durable_op_id = op.durable.map(|_| {
+        let durable_op_id = durable.map(|_| {
             self.next_durable_op_id += 1;
             self.next_durable_op_id
         });
-        if let (Some(op_id), Some(recovery)) = (durable_op_id, op.durable) {
+        if let (Some(op_id), Some(recovery)) = (durable_op_id, durable) {
             let rec = match recovery {
                 RecoveryKind::Idempotent => Recovery::Idempotent,
                 RecoveryKind::Unknown => Recovery::Unknown,
@@ -916,8 +936,9 @@ impl ModuleDoor {
         lease: LeaseId,
         mutated: bool,
     ) -> Vec<(u64, LeaseId)> {
-        let mut woken = Vec::new();
-        for (_, req_id, new_lease) in self.leases.release(coordinators, lease, mutated) {
+        let released = self.leases.release(coordinators, lease, mutated);
+        let mut woken = Vec::with_capacity(released.len());
+        for (_, req_id, new_lease) in released {
             if let Some(pending) = self.pending_calls.get_mut(&req_id) {
                 pending.lease = Some(new_lease);
             }
@@ -1189,9 +1210,33 @@ fn validate_operation_args(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum FieldPath<'a> {
+    Root(&'a str),
+    Nested(&'a FieldPath<'a>, &'a str),
+}
+
+impl std::fmt::Display for FieldPath<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Root(name) => f.write_str(name),
+            Self::Nested(parent, name) => write!(f, "{parent}.{name}"),
+        }
+    }
+}
+
 fn validate_json_value(
     schema: &ModuleSchema,
     field: &str,
+    ty: &TypeRef,
+    val: &Json,
+) -> Result<(), DoorError> {
+    validate_json_value_at(schema, FieldPath::Root(field), ty, val)
+}
+
+fn validate_json_value_at(
+    schema: &ModuleSchema,
+    field: FieldPath<'_>,
     ty: &TypeRef,
     val: &Json,
 ) -> Result<(), DoorError> {
@@ -1201,18 +1246,18 @@ fn validate_json_value(
             .as_bool()
             .map(|_| ())
             .ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
+                field: field.to_string(),
                 reason: "expected bool".into(),
             }),
         TypeRef::Int { min, max } => {
             let n = val.as_i64().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
+                field: field.to_string(),
                 reason: "expected integer".into(),
             })?;
             if let Some(lo) = min {
                 if n < *lo {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into(),
+                        field: field.to_string(),
                         reason: format!("{n} is below minimum {lo}"),
                     });
                 }
@@ -1220,7 +1265,7 @@ fn validate_json_value(
             if let Some(hi) = max {
                 if n > *hi {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into(),
+                        field: field.to_string(),
                         reason: format!("{n} is above maximum {hi}"),
                     });
                 }
@@ -1229,19 +1274,19 @@ fn validate_json_value(
         }
         TypeRef::Float { min, max } => {
             let n = val.as_f64().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
+                field: field.to_string(),
                 reason: "expected finite number".into(),
             })?;
             if !n.is_finite() {
                 return Err(DoorError::InvalidArgument {
-                    field: field.into(),
+                    field: field.to_string(),
                     reason: "must be finite".into(),
                 });
             }
             if let Some(lo) = min {
                 if n < *lo {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into(),
+                        field: field.to_string(),
                         reason: format!("{n} is below minimum {lo}"),
                     });
                 }
@@ -1249,7 +1294,7 @@ fn validate_json_value(
             if let Some(hi) = max {
                 if n > *hi {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into(),
+                        field: field.to_string(),
                         reason: format!("{n} is above maximum {hi}"),
                     });
                 }
@@ -1258,13 +1303,13 @@ fn validate_json_value(
         }
         TypeRef::String { max_bytes } => {
             let s = val.as_str().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
+                field: field.to_string(),
                 reason: "expected string".into(),
             })?;
             if let Some(limit) = max_bytes {
                 if s.len() > *limit as usize {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into(),
+                        field: field.to_string(),
                         reason: format!("string length {} exceeds max_bytes {limit}", s.len()),
                     });
                 }
@@ -1275,36 +1320,36 @@ fn validate_json_value(
             if val.is_null() {
                 Ok(())
             } else {
-                validate_json_value(schema, field, inner, val)
+                validate_json_value_at(schema, field, inner, val)
             }
         }
         TypeRef::List { item, max_len } => {
             let arr = val.as_array().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
+                field: field.to_string(),
                 reason: "expected list".into(),
             })?;
             if let Some(limit) = max_len {
                 if arr.len() > *limit as usize {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into(),
+                        field: field.to_string(),
                         reason: format!("list length {} exceeds max_len {limit}", arr.len()),
                     });
                 }
             }
             for elem in arr {
-                validate_json_value(schema, field, item, elem)?;
+                validate_json_value_at(schema, field, item, elem)?;
             }
             Ok(())
         }
         TypeRef::Named { name } => {
             if let Some(e) = schema.enums.iter().find(|e| e.name == *name) {
                 let s = val.as_str().ok_or_else(|| DoorError::InvalidArgument {
-                    field: field.into(),
+                    field: field.to_string(),
                     reason: format!("expected enum {name} string"),
                 })?;
                 if !e.members.iter().any(|m| m == s) {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into(),
+                        field: field.to_string(),
                         reason: format!("{s:?} is not a member of enum {name}"),
                     });
                 }
@@ -1312,17 +1357,22 @@ fn validate_json_value(
             }
             if let Some(shape) = schema.shapes.iter().find(|s| s.name == *name) {
                 let obj = val.as_object().ok_or_else(|| DoorError::InvalidArgument {
-                    field: field.into(),
+                    field: field.to_string(),
                     reason: format!("expected object for shape {name}"),
                 })?;
                 for f in &shape.fields {
                     match obj.get(&f.name) {
                         Some(v) if !(v.is_null() && f.optional) => {
-                            validate_json_value(schema, &format!("{field}.{}", f.name), &f.ty, v)?;
+                            validate_json_value_at(
+                                schema,
+                                FieldPath::Nested(&field, &f.name),
+                                &f.ty,
+                                v,
+                            )?;
                         }
                         None if !f.optional => {
                             return Err(DoorError::InvalidArgument {
-                                field: format!("{field}.{}", f.name),
+                                field: FieldPath::Nested(&field, &f.name).to_string(),
                                 reason: "missing required field".into(),
                             });
                         }
@@ -1335,13 +1385,13 @@ fn validate_json_value(
         }
         TypeRef::Bytes { max_bytes } => {
             let arr = val.as_array().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
+                field: field.to_string(),
                 reason: "expected byte array".into(),
             })?;
             if let Some(limit) = max_bytes {
                 if arr.len() > *limit as usize {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into(),
+                        field: field.to_string(),
                         reason: format!("byte length {} exceeds max_bytes {limit}", arr.len()),
                     });
                 }
@@ -1352,7 +1402,7 @@ fn validate_json_value(
             val.as_u64()
                 .map(|_| ())
                 .ok_or_else(|| DoorError::InvalidArgument {
-                    field: field.into(),
+                    field: field.to_string(),
                     reason: "expected handle id".into(),
                 })
         }
@@ -1367,14 +1417,16 @@ fn parse_origin(url: &str) -> Option<Origin> {
     }
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) => (h, p.parse::<u16>().ok()?),
-        None => (
-            authority,
-            match scheme.to_ascii_lowercase().as_str() {
-                "http" | "ws" => 80,
-                "https" | "wss" => 443,
-                _ => return None,
-            },
-        ),
+        None => {
+            let port = if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") {
+                80
+            } else if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {
+                443
+            } else {
+                return None;
+            };
+            (authority, port)
+        }
     };
     Some(Origin::new(scheme, host, port))
 }

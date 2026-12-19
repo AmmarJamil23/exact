@@ -110,11 +110,15 @@ fn producer_diff_handles_text_edit_reparent_reorder_generation_bump_and_range_re
     // 1. No-op walk produces no revision.
     assert!(producer.walk_projection(Some(&base), Cow::Borrowed(&base)).unwrap().is_none());
 
+    assert!(Revision::compared(Header::default(), &base, &base).unwrap().is_none());
+
     // A shorter edit fits in the held string.
     let mut step2 = base.clone();
     let held = consumer.row::<Text>(5).unwrap().1.as_ptr();
     step2.sides.texts.get_mut(&5).unwrap().1 = "edit".into();
     let r2 = producer.walk_projection(Some(&base), Cow::Borrowed(&step2)).unwrap().unwrap();
+    let header = Header { roots: 0, tables: 0, ..r2.header };
+    assert_eq!(Revision::compared(header, &base, &step2).unwrap().unwrap(), r2);
     assert!(r2.nodes.is_empty() && r2.removals.is_empty() && r2.texts.len() == 1);
     consumer.apply(&r2).unwrap();
     assert_eq!(consumer.row::<Text>(5).unwrap().1.as_ptr(), held);
@@ -142,6 +146,8 @@ fn producer_diff_handles_text_edit_reparent_reorder_generation_bump_and_range_re
     step3.items.push(make_item(3, 1, Kind::Box, 0, vec![]));
 
     let r3 = producer.walk_projection(Some(&step2), Cow::Borrowed(&step3)).unwrap().unwrap();
+    let header = Header { roots: 0, tables: 0, ..r3.header };
+    assert_eq!(Revision::compared(header, &step2, &step3).unwrap().unwrap(), r3);
     assert!(r3.nodes.iter().any(|n| n.node == 5), "reparented node must be emitted");
     assert!(r3.nodes.iter().any(|n| n.node == 10 && n.generation == 2));
     consumer.apply(&r3).unwrap();
@@ -190,4 +196,254 @@ fn producer_diff_handles_text_edit_reparent_reorder_generation_bump_and_range_re
     let lr2 = lp.walk_projection(Some(&list_base), Cow::Borrowed(&list_next)).unwrap().unwrap();
     let pairs = exact_scene::row_pairs::collect_from_revision(&list_base, &lr2, &[1], None);
     assert_eq!(pairs, vec![Replace::new(30, 10)]);
+}
+
+#[test]
+fn gapped_multi_run_retirement_and_small_localized_diffs_match_fresh_tables() {
+    // Persistent dividers separate the cards into disjoint runs of retiring ids.
+    let build = |base_id: u32, variant: u32| {
+        let mut t = Tables { roots: vec![1], ..Tables::default() };
+        let mut kids = Vec::new();
+        for c in 0..40u32 {
+            if c > 0 && c % 10 == 0 {
+                kids.push(10 + c / 10);
+            }
+            kids.push(base_id + c * 3 + (c / 10) * 5);
+        }
+        t.items.push(make_item(1, 1, Kind::Box, 0, vec![2, 3]));
+        t.items.push(make_item(2, 1, Kind::Scroll, flag::SCROLLS, kids));
+        for c in 0..40u32 {
+            if c > 0 && c % 10 == 0 {
+                let pin = 10 + c / 10;
+                t.items.push(make_item(pin, 1, Kind::Box, 0, vec![]));
+                t.sides.paints.insert(
+                    u64::from(pin),
+                    (Paint { node: pin, ..Default::default() }, String::new()),
+                );
+            }
+            let cid = base_id + c * 3 + (c / 10) * 5;
+            let txt = cid + 1;
+            let badge = cid + 2;
+            t.items.push(make_item(cid, 1, Kind::Box, flag::PRESSABLE, vec![txt, badge]));
+            t.items.push(make_item(txt, 1, Kind::Text, 0, vec![]));
+            t.items.push(make_item(badge, 1, Kind::Text, 0, vec![]));
+            t.sides.texts.insert(
+                u64::from(txt),
+                (Text { node: txt, ..Default::default() }, format!("v{variant}-card-{c}")),
+            );
+            t.sides.texts.insert(
+                u64::from(badge),
+                (Text { node: badge, ..Default::default() }, format!("b{c}")),
+            );
+            t.sides.fonts.insert(u64::from(txt), (Font { node: txt, size: 14.0 }, String::new()));
+            t.sides
+                .paints
+                .insert(u64::from(cid), (Paint { node: cid, ..Default::default() }, String::new()));
+        }
+        t.items.push(make_item(3, 1, Kind::Text, 0, vec![]));
+        t.sides.texts.insert(3, (Text { node: 3, ..Default::default() }, "footer".into()));
+        t
+    };
+
+    let s1 = build(100, 1);
+    let s2 = build(1000, 2);
+    let mut prod = Producer::new(9, 1).unwrap();
+    let mut snap = Snapshot::default();
+
+    let r1 = prod.walk_projection(None, Cow::Borrowed(&s1)).unwrap().unwrap();
+    snap.apply(&r1).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r1.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), s1);
+
+    // Change the footer without moving it.
+    let mut geom = s1.clone();
+    geom.items.last_mut().unwrap().node.height = 48.0;
+    geom.sides.texts.get_mut(&3).unwrap().1 = "footer-edited".into();
+    let r2 = prod.walk_projection(Some(&s1), Cow::Borrowed(&geom)).unwrap().unwrap();
+    assert_eq!(r2.nodes.len(), 1);
+    assert_eq!(r2.nodes[0].node, 3);
+    assert!(r2.removals.is_empty());
+    snap.apply(&r2).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r2.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), geom);
+
+    // Add and remove a popover while keeping the list.
+    let mut pop = geom.clone();
+    pop.items[0].children.push(9001);
+    pop.items.push(make_item(9001, 1, Kind::Text, 0, vec![]));
+    pop.sides.texts.insert(9001, (Text { node: 9001, ..Default::default() }, "tip".into()));
+    let r3 = prod.walk_projection(Some(&geom), Cow::Borrowed(&pop)).unwrap().unwrap();
+    assert_eq!(r3.nodes.len(), 2);
+    assert!(r3.removals.is_empty());
+    snap.apply(&r3).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r3.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), pop);
+
+    let r4 = prod.walk_projection(Some(&pop), Cow::Borrowed(&geom)).unwrap().unwrap();
+    assert_eq!(r4.nodes.len(), 1);
+    assert_eq!(r4.removals.len(), 1);
+    snap.apply(&r4).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r4.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), geom);
+
+    // Replace the cards in both directions.
+    let r5 = prod.walk_projection(Some(&geom), Cow::Borrowed(&s2)).unwrap().unwrap();
+    snap.apply(&r5).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r5.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), s2);
+
+    let r6 = prod.walk_projection(Some(&s2), Cow::Borrowed(&s1)).unwrap().unwrap();
+    snap.apply(&r6).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r6.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), s1);
+}
+
+#[test]
+fn shared_chunks_resend_text_at_replaced_generations() {
+    let mut before = Tables::default();
+    for node in 1..=192 {
+        before.roots.push(node);
+        before.items.push(make_item(node, 1, Kind::Text, 0, vec![]));
+        before
+            .sides
+            .texts
+            .insert(node.into(), (Text { node, ..Default::default() }, format!("row {node}")));
+    }
+    let mut after = before.clone();
+    // The producer shares every chunk. Apply must merge the replacement
+    // generations back between the surviving rows.
+    let replaced = std::iter::once(64).chain((65..=191).step_by(2));
+    for node in replaced.clone() {
+        after.items[node as usize - 1].node.generation += 1;
+    }
+    let mut producer = Producer::new(1, 1).unwrap();
+    producer.walk_projection(None, Cow::Borrowed(&before)).unwrap();
+    producer.acknowledge(&Acknowledgement::new(1, 1, 1)).unwrap();
+    let delta = producer.walk_projection(Some(&before), Cow::Borrowed(&after)).unwrap().unwrap();
+    assert!(delta.texts.iter().map(|t| t.node).eq(replaced));
+    assert_eq!(producer.snapshot().tables(), after);
+}
+
+#[test]
+fn the_largest_node_number_can_be_a_parent() {
+    let root = u32::MAX;
+    let children = [2, u32::MAX - 1, 1_000_042];
+    let mut sparse = Tables { roots: vec![root], ..Tables::default() };
+    let mut parent = make_item(root, 1, Kind::Box, 0, children.to_vec());
+    parent.node.x = 1.25;
+    sparse.items.push(parent);
+    for child in children {
+        sparse.items.push(make_item(child, 1, Kind::Text, 0, vec![]));
+    }
+    let mut producer = Producer::new(10, 1).unwrap();
+    producer.walk_projection(None, Cow::Borrowed(&sparse)).unwrap().unwrap();
+    let snap = producer.snapshot();
+    assert_eq!(snap.parent(root), None);
+    for child in children {
+        assert_eq!(snap.parent(child), Some(root));
+    }
+    assert_eq!(snap.tables(), sparse);
+    let mut grid = PixelGrid::default();
+    grid.update(snap, true, 2., &[], []);
+    assert_eq!(grid.frame(Some(root), [0.25, 3.25, 100., 24.]), [0., 3.5, 100., 24.]);
+}
+
+#[test]
+fn retaining_only_the_tail_matches_a_fresh_snapshot_and_pixel_grid() {
+    let window = |start| {
+        let mut t = Tables { roots: vec![1], ..Tables::default() };
+        t.items.push(make_item(1, 1, Kind::Box, 0, (start..=512).collect()));
+        for id in start..=512 {
+            let mut item = make_item(id, 1, Kind::Text, 0, vec![]);
+            item.node.y = id as f32 * 0.375;
+            t.items.push(item);
+        }
+        t
+    };
+    let mut producer = Producer::new(11, 1).unwrap();
+    let mut grid = PixelGrid::default();
+    producer.walked(window(2)).unwrap().unwrap();
+    grid.update(producer.snapshot(), true, 2., &[], []);
+    producer.acknowledge(&Acknowledgement::new(11, 1, 1)).unwrap();
+
+    let tail = window(501);
+    let delta = producer.walked(tail.clone()).unwrap().unwrap();
+    let snap = producer.snapshot();
+    let removed = delta.removals.iter().map(|r| r.key as u32);
+    grid.update(snap, false, 2., &[1], removed);
+    assert_eq!(snap.tables(), tail);
+    assert!(snap.item(250).is_none());
+    assert_eq!(snap.parent(250), None);
+
+    let mut fresh = Producer::new(12, 1).unwrap();
+    fresh.walked(tail).unwrap().unwrap();
+    let mut fresh_grid = PixelGrid::default();
+    fresh_grid.update(fresh.snapshot(), true, 2., &[], []);
+    for id in 501..=512 {
+        assert_eq!(snap.parent(id), Some(1));
+        let rect = [0., 0.125, 100., 24.];
+        assert_eq!(grid.frame(Some(id), rect), fresh_grid.frame(Some(id), rect));
+    }
+}
+
+#[test]
+fn scrolling_between_unchanged_siblings_matches_the_full_diff() {
+    let build = |start| {
+        let mut t = Tables { roots: vec![1], ..Tables::default() };
+        let siblings = (2..=21).chain(500..=520).collect();
+        t.items.push(make_item(1, 1, Kind::Box, 0, siblings));
+        for id in 2..=20 {
+            t.items.push(make_item(id, 1, Kind::Box, 0, vec![]));
+        }
+        let rows = start..start + 160;
+        t.items.push(make_item(21, 1, Kind::Scroll, flag::SCROLLS, rows.clone().collect()));
+        for id in rows.chain(500..=520) {
+            t.items.push(make_item(id, 1, Kind::Text, 0, vec![]));
+        }
+        t
+    };
+    let base = build(100);
+    let scrolled = build(180);
+    let mut producer = Producer::new(13, 1).unwrap();
+    producer.walk_projection(None, Cow::Borrowed(&base)).unwrap().unwrap();
+    producer.acknowledge(&Acknowledgement::new(13, 1, 1)).unwrap();
+    let delta = producer.walk_projection(Some(&base), Cow::Borrowed(&scrolled)).unwrap().unwrap();
+    let header = Header { roots: 0, tables: 0, ..delta.header };
+    assert_eq!(Revision::compared(header, &base, &scrolled).unwrap().unwrap(), delta);
+    assert_eq!(producer.snapshot().tables(), scrolled);
+}
+
+#[test]
+fn unchanged_suffix_resends_a_child_that_moves_to_its_grandparent() {
+    let mut base = Tables { roots: vec![1], ..Tables::default() };
+    for id in 1..=3 {
+        base.items.push(make_item(id, 1, Kind::Box, 0, vec![id + 1]));
+    }
+    base.items.push(make_item(4, 1, Kind::Text, 0, vec![]));
+    let mut moved = base.clone();
+    moved.items[1].children.push(4);
+    moved.items[2].children.clear();
+    let mut producer = Producer::new(14, 1).unwrap();
+    producer.walk_projection(None, Cow::Borrowed(&base)).unwrap().unwrap();
+    producer.acknowledge(&Acknowledgement::new(14, 1, 1)).unwrap();
+    let delta = producer.walk_projection(Some(&base), Cow::Borrowed(&moved)).unwrap().unwrap();
+    let header = Header { roots: 0, tables: 0, ..delta.header };
+    assert_eq!(Revision::compared(header, &base, &moved).unwrap().unwrap(), delta);
+    assert_eq!(producer.snapshot().parent(4), Some(2));
+}
+
+#[test]
+fn a_duplicate_of_an_unchanged_node_cannot_disappear_from_the_diff() {
+    let mut base = Tables { roots: vec![1], ..Tables::default() };
+    base.items.push(make_item(1, 1, Kind::Box, 0, vec![2, 3]));
+    for id in [2, 3] {
+        base.items.push(make_item(id, 1, Kind::Text, 0, vec![]));
+    }
+    let mut producer = Producer::new(15, 1).unwrap();
+    producer.walked(base.clone()).unwrap().unwrap();
+    producer.acknowledge(&Acknowledgement::new(15, 1, 1)).unwrap();
+    let mut dup = base.clone();
+    dup.items.insert(2, base.items[1].clone());
+    assert_eq!(producer.walked(dup).unwrap_err(), "node 2 has two records in one revision");
+    assert_eq!(producer.snapshot().tables(), base);
 }

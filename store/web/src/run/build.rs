@@ -137,11 +137,11 @@ impl Tree {
 
     /// The run this tree indexes, once its footer is written. It holds the root.
     pub(crate) fn run(&self, file: File, shape: (usize, u64, u64, u64), cache: usize) -> Run {
-        let root = Page {
-            entries: Rc::from(&self.root[..]),
-            offset: file.length - (FOOTER + self.root.len() + CHECKSUM) as u64,
-            level: self.depth,
-        };
+        let root = Page::from_entries(
+            &self.root[..],
+            file.length - (FOOTER + self.root.len() + CHECKSUM) as u64,
+            self.depth,
+        );
         Run::new(file, shape, self.index_at, root, cache)
     }
 }
@@ -314,9 +314,9 @@ impl Cursor {
         #[cfg(test)]
         let prune = prune && defect != Defect::ScanEveryRun;
         if prune
-            && entry(&run.root.entries, 0, run.root.level).is_none_or(|(first, _)| match hi {
-                Bound::Included(key) => first.first > key,
-                Bound::Excluded(key) => first.first >= key,
+            && run.root.first_at(0).is_none_or(|first| match hi {
+                Bound::Included(key) => first > key,
+                Bound::Excluded(key) => first >= key,
                 Bound::Unbounded => false,
             })
         {

@@ -331,9 +331,9 @@ fn prepare_inner(
     } else {
         let compiling = timed();
         let (compiled, map, lw) = compile_publication_warned(&entry, census).map_err(|errors| {
-            let mut diagnostics = errors
-                .into_iter()
-                .map(|error| admission::compile_refusal(error, &entry, &app));
+            let mut diagnostics = errors.into_iter().map(|error| {
+                diagnostic::compiler_refusal(error, &entry, &app, census.compile_session.as_ref())
+            });
             census.additional_refusals.extend(&mut diagnostics);
             Box::new(
                 census
@@ -367,18 +367,22 @@ fn prepare_inner(
         .into());
     }
     let manifest = &admitted.json;
+    if !compiled.mutation_failures.is_empty() {
+        return Err(refusal(
+            INPUT,
+            "Static web cannot run a mutation's `on failed(e)` handler",
+            "For a web build, use `failed(m)` to display the latest failure and offer a retry button",
+        )
+        .into());
+    }
     admission::authored_account(manifest)?;
-    census.edit_scheme = match manifest
-        .get("userInterfaceStyle")
-        .and_then(|style| style.as_str())
-    {
+    census.edit_scheme = match manifest["userInterfaceStyle"].as_str() {
         Some("light") => "light",
         Some("dark") => "dark",
         _ => "light dark",
     };
-    let title = manifest
-        .get("name")
-        .and_then(|v| v.as_str())
+    let title = manifest["name"]
+        .as_str()
         .filter(|v| !v.is_empty())
         .unwrap_or(&admitted.name);
     let lang = match manifest.get("lang") {
@@ -574,7 +578,7 @@ fn prepare_inner(
         refusal(
             INPUT,
             why,
-            "Restore the referenced asset inside the app directory",
+            "Check the web settings in app.json and the referenced files under assets/",
         )
     })?;
     #[cfg(test)]
@@ -587,6 +591,9 @@ fn prepare_inner(
         .map_err(|why| refusal(INPUT, why, "Use a local font file in the assets directory"))?;
     let mut assets = collected.files;
     let mut external_inputs = BTreeMap::new();
+    for (name, value) in map.api_bases() {
+        external_inputs.insert(format!("env:{name}"), value.as_bytes().to_vec());
+    }
     let snapshot =
         snapshot::Snapshot::read(manifest.get("web"), &app, &mut external_inputs, resolve)?;
     if plan.facts.replies.enabled()
@@ -883,7 +890,9 @@ fn prepare_inner(
         && can_split;
     census.tx_split = tx_split;
     let release_single_session = tx_opt::release_single_session(&plan, options, census, tx_split);
+    let account = admission::auth::declared(&plan);
     census.data_regions = full_documents
+        && !account
         && drawing::Drawings::can_share_data(&plan)
         && routed
         && !(options.development || census.split_regions || tx_split || census.edit_only)
@@ -904,8 +913,9 @@ fn prepare_inner(
     };
     census.literal_regions = literal_regions;
     let baked_stack = census.split_regions && !regions::stack_views(&plan).is_empty();
+    // Startup transports run before the document can fence a change of login.
     census.route_launch =
-        options.fragment.is_none() && census.embed.is_none() && snapshot.is_none();
+        !account && options.fragment.is_none() && census.embed.is_none() && snapshot.is_none();
     let mut control_needs = BTreeMap::new();
     let mut route_records = Vec::new();
     let mut long_list_hints = BTreeMap::new();
@@ -985,7 +995,7 @@ fn prepare_inner(
                     && routed
                     && options.fragment.is_none()
                     && census.embed.is_none()
-                    && (!options.development || all_tabs.enabled)
+                    && (!options.development || all_tabs.script.is_some())
                     && snapshot.is_none()
                     && !window_mode::enabled(&plan)
                     && !route_draws)
@@ -1008,7 +1018,7 @@ fn prepare_inner(
                     || window_mode::enabled(&plan);
                 let activates = !census.native && publishes_runtime;
                 let grouped = grouped::selected(document_plan);
-                let can_change_route = (all_tabs.enabled || grouped)
+                let can_change_route = (all_tabs.script.is_some() || grouped)
                     && plan.router.is_some()
                     && !native
                     && publishes_runtime
@@ -1019,7 +1029,7 @@ fn prepare_inner(
                         || regions::continues(&plan, &runner).map_err(projection::unsupported)?);
                 let mut route_arms: Option<BTreeMap<u32, usize>> = None;
                 let current;
-                let tabs = if all_tabs.enabled && plan.router.is_some() {
+                let tabs = if all_tabs.script.is_some() && plan.router.is_some() {
                     if can_change_route && !tx_split {
                         &all_tabs
                     } else {
@@ -1035,8 +1045,14 @@ fn prepare_inner(
                     &all_tabs
                 };
                 census.authored_tab_keys.clone_from(&tabs.authored);
-                if tabs.enabled {
-                    tabs_by_document.insert(file.clone(), !tabs.authored.is_empty());
+                // Sibling templates share the first installed listener.
+                let script = if tx_split {
+                    tabs.script.and(all_tabs.script)
+                } else {
+                    tabs.script
+                };
+                if let Some(script) = script {
+                    tabs_by_document.insert(file.clone(), script);
                 }
                 let mut projection_plan = plan::Plan::for_projection(&plan, runner.plan());
                 projection_plan.facts.embed_non_doc.set(
@@ -1365,9 +1381,9 @@ fn prepare_inner(
     let mut tab_scripted = std::collections::BTreeSet::new();
     for file in &document_files {
         let bytes = files.get_mut(file).expect("a published document exists");
-        if let Some(authored) = tabs_by_document.remove(file) {
+        if let Some(script) = tabs_by_document.remove(file) {
             tab_scripted.insert(file.clone());
-            tab_keys::emit(bytes, options.fragment.as_deref(), authored);
+            tab_keys::emit(bytes, options.fragment.as_deref(), script);
         }
         if options.fragment.is_none() {
             bytes.extend_from_slice(output::DOCUMENT_END.as_bytes());
@@ -1419,10 +1435,10 @@ fn prepare_inner(
         census.finish(&plan, base_live || census.live_style)?;
     }
     let mut ranges = provenance::NodeRanges::new(map);
-    let mut warnings: Vec<_> = readonly_sites
-        .into_iter()
-        .map(|site| control::readonly_diagnostic(ranges.range(site, &app).ok()))
-        .collect();
+    let mut warnings = collected.warnings;
+    for site in readonly_sites {
+        warnings.push(control::readonly_diagnostic(ranges.range(site, &app).ok()));
+    }
     warnings.extend(type_warning);
     if census.emitted_live && (options.development || routes::enabled(&plan)) {
         warnings.extend(routes::kept_values_note(&plan, map, &app));

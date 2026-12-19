@@ -1,7 +1,5 @@
 //! Shared form controls for desktop presenters (LLP 1258.001 D1, LLP 1231.000 D22).
 use super::*;
-#[cfg(exact_core_no_std)]
-use crate::no_std_prelude::*;
 use exact_plan::Value;
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -268,7 +266,7 @@ mod desktop {
                     .session
                     .as_mut()
                     .unwrap()
-                    .dispatch_control_event(id, kind, payload, record, sample)
+                    .dispatch_at_args(id, kind, &[payload, record], sample)
                     .map_err(|e| format!("control dispatch failed: {e:?}"))?;
                 self.after_companion_event(&changed);
                 delivered = true;

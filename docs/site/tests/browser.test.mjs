@@ -18,6 +18,7 @@ import { registerScrollbarLayoutTests } from './scrollbar-layout.mjs';
 import { registerDocsRouteTests } from './docs-routes.mjs';
 import { registerVersioningTests } from './versioning.mjs';
 import { registerWebMcpTests } from './webmcp.mjs';
+import { registerLandingArtTests } from './landing-art.mjs';
 
 const STATE_PREFIX = 'dev.exact.docs:';
 const dist = resolve(import.meta.dir, '../dist');
@@ -1061,7 +1062,37 @@ for (const [from, label, path, title] of [
   }));
 }
 
-for (const path of ['/', '/docs', '/docs/start-site', '/dev-components']) {
+registerLandingArtTests({ visit, withPage });
+
+test('landing page links and copy control have no underline at rest or hover and show a keyboard focus ring', () => withPage({ reducedMotion: 'reduce' }, async page => {
+  await visit(page, '/');
+  const links = await page.locator('#landing-header a[href], #landing-actions a[href], #landing-actions button').all();
+  expect(links.length).toBeGreaterThan(0);
+  for (const link of links) {
+    const label = await link.innerText();
+    const read = () => link.evaluate(async a => {
+      await Promise.all(a.getAnimations().map(animation => animation.finished));
+      const style = getComputedStyle(a);
+      return {
+        decoration: style.textDecorationLine,
+        focusVisible: a.matches(':focus-visible'),
+        outline: style.outlineStyle === 'none' ? null : [style.outline, style.outlineOffset],
+      };
+    });
+    const rest = await read();
+    expect(rest, label).toMatchObject({ decoration: 'none', outline: null });
+    await link.hover();
+    expect(await read(), label).toEqual(rest);
+    await page.mouse.move(0, 0);
+    await link.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    expect(await read(), label).toEqual({
+      ...rest, focusVisible: true, outline: ['2px solid rgb(120, 131, 144)', '4px'],
+    });
+  }
+}));
+
+for (const path of ['/docs', '/docs/start-site', '/dev-components']) {
   test(`no chrome link on ${path} takes the accent colour or an underline on hover`, () => withPage({}, async page => {
     await visit(page, path);
     const devtools = await page.context().newCDPSession(page);

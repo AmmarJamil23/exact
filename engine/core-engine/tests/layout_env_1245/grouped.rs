@@ -1,22 +1,22 @@
 use super::*;
 use exact_kernel_style::style::metrics::Column;
 
-fn uikit_links() -> exact_core_plan::Links {
-    use exact_core_plan::{native_tables::NativeTables, AdmissionHost};
+pub(super) fn uikit(plan: &Plan, inputs: exact_core_engine::HostInputs) -> CoreEngine {
+    with_row_inset(plan, inputs, 20.)
+}
 
-    // UIKit uses shared metrics. A portable native test selects UIKit through the iOS column.
-    let column = if cfg!(exact_native) && AdmissionHost::CURRENT == AdmissionHost::Portable {
-        Column::Ios
-    } else {
-        Column::Web
+fn with_row_inset(
+    plan: &Plan,
+    mut inputs: exact_core_engine::HostInputs,
+    inset: f32,
+) -> CoreEngine {
+    inputs.column = Column::Ios;
+    let links = exact_core_plan::Links {
+        uikit_row_inset: Some(exact_core::layout_seam::point_units(inset).unwrap()),
+        native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
+        ..exact_core_link::DYNAMIC.in_column(Column::Web)
     };
-    exact_core_plan::Links {
-        #[cfg(exact_native)]
-        native: Some(&const { NativeTables::select::<{ u8::MAX }>() }),
-        #[cfg(not(exact_native))]
-        native: Some(&NativeTables::UIKIT_TEST),
-        ..exact_core_link::DYNAMIC.in_column(column)
-    }
+    CoreEngine::product(plan, 1, inputs, links).unwrap()
 }
 
 fn press_toggle(engine: &mut CoreEngine) {
@@ -85,12 +85,13 @@ component App:
 
 #[test]
 fn grouped_list_pays_the_remaining_sides_once_inside_its_width() {
-    for style in ["inset-grouped", "grouped", "plain", ""] {
-        let attrs = if style.is_empty() {
-            r#"width="100%" class=Cards"#
-        } else {
-            r#"width="100%""#
-        };
+    for (style, attrs) in [
+        ("inset-grouped", r#"width="100%""#),
+        ("inset-grouped", r#"width="100%" cardInset=8"#),
+        ("grouped", r#"width="100%""#),
+        ("plain", r#"width="100%""#),
+        ("", r#"width="100%" class=Cards"#),
+    ] {
         let (mut engine, mut scene, owner) = list(style, attrs);
         let port = node_id(&mut engine, "list");
         let initial = node_frame(&mut engine, &scene, "row").2;
@@ -444,6 +445,12 @@ fn check_controller_margins(column: Column) {
 
 #[test]
 fn inset_section_labels_follow_the_card_and_keep_authored_edges() {
+    for inset in [16., 20., 17.5] {
+        check_label_inset(inset);
+    }
+}
+
+fn check_label_inset(inset: f32) {
     let plan = compile(
         r#"
 routes nav:
@@ -468,10 +475,7 @@ component App:
                 text "More"
 "#,
     );
-    let mut inputs = host(sample_at(466., 678.).viewport());
-    inputs.column = Column::Ios;
-    let links = uikit_links();
-    let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
+    let mut engine = with_row_inset(&plan, host(sample_at(466., 678.).viewport()), inset);
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -499,8 +503,8 @@ component App:
         sync_snapshot(&mut engine, &mut scene);
         let [left, right] = margins.unwrap_or([16., 16.]);
         for (parent, text, start) in [
-            ("header", "heading", left + 20.),
-            ("footer", "note", left + 20.),
+            ("header", "heading", left + inset),
+            ("footer", "note", left + inset),
             ("custom", "override", 7.),
         ] {
             let frame = node_frame(&mut engine, &scene, parent);
@@ -508,11 +512,11 @@ component App:
             assert_eq!(x, start, "{text} at {margins:?}");
             assert_eq!(
                 frame.2 - x - w,
-                right + 20.,
+                right + inset,
                 "{text} trailing at {margins:?}"
             );
         }
-        assert_eq!(node_frame(&mut engine, &scene, "label").0, 20.);
+        assert_eq!(node_frame(&mut engine, &scene, "label").0, inset);
         if let Some(sides) = margins {
             assert_eq!(
                 engine.update_controller(owner, report, None, sides),
@@ -1063,10 +1067,8 @@ component App:
             font,
         };
         let mut inputs = host(at(17.));
-        inputs.column = Column::Ios;
         inputs.platform = Box::new(label.clone());
-        let links = uikit_links();
-        let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
+        let mut engine = uikit(&plan, inputs);
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
         sync_snapshot(&mut engine, &mut scene);
@@ -1102,14 +1104,12 @@ component App:
             text "Notes" testId="notes"
 "#,
     );
-    let mut inputs = host(Viewport {
+    let inputs = host(Viewport {
         width: 466.,
         height: 678.,
         font: 17.,
     });
-    inputs.column = Column::Ios;
-    let links = uikit_links();
-    let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
+    let mut engine = uikit(&plan, inputs);
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -1167,9 +1167,8 @@ component App:
         } else {
             column
         };
-        let mut engine =
-            CoreEngine::product(&plan, 1, inputs, exact_core_link::DYNAMIC.in_column(column))
-                .unwrap_or_else(|err| panic!("{column:?} {err}"));
+        let mut engine = CoreEngine::product(&plan, 1, inputs, exact_core_link::dynamic(column))
+            .unwrap_or_else(|err| panic!("{column:?} {err}"));
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
         sync_snapshot(&mut engine, &mut scene);
@@ -1187,6 +1186,11 @@ component App:
         let expected = ink("reference");
         let red = ink("red");
         assert!(expected.0.is_some(), "{column:?}");
+        if column == Column::Ios {
+            use exact_kernel_style::style::roles;
+            let role = roles::role(reference).and_then(roles::role_of).unwrap();
+            assert_eq!(expected, (Some((role.light, role.dark)), None));
+        }
         assert_ne!(expected, red);
         assert_eq!(ink("override"), red);
         assert_eq!(ink("heading"), expected, "{column:?}");
@@ -1415,10 +1419,7 @@ component App:
             image "symbol:forward-chevron"
 "##,
     );
-    let mut inputs = host(sample_at(402., 874.).viewport());
-    inputs.column = Column::Ios;
-    let links = uikit_links();
-    let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
+    let mut engine = uikit(&plan, host(sample_at(402., 874.).viewport()));
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -1482,3 +1483,6 @@ component App:
         }
     }
 }
+
+#[path = "grouped/card_inset.rs"]
+mod card_inset;

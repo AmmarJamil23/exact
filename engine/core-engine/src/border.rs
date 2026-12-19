@@ -1,9 +1,9 @@
 //! A painted side is the width and colours the core's published row resolved, unless the
 //! side has a selected colour pair; the background, corners and the roles a scene row
 //! cannot carry as colours are the selected paint's.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::string::String;
+#[cfg(feature = "development")]
+use alloc::{borrow::ToOwned, vec::Vec};
 use exact_core::style_ir::{BorderPaint, ComputedStyle};
 use exact_core_plan::paint::PaintInputs;
 use exact_scene::KernelBorderStyle;
@@ -379,7 +379,7 @@ pub(super) fn image_tint(
         row.tint = ColourRole::of(role.into()).ok_or("unknown raster tint role")?;
     }
     #[cfg(any(target_os = "ios", exact_no_scene_colours))]
-    return Err(format!("raster tint requires colour role {role}"));
+    return Err(alloc::format!("raster tint requires colour role {role}"));
     #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
     Ok([0; 2])
 }
@@ -405,13 +405,13 @@ pub(super) fn unsupported_colours(plan: &exact_plan::Plan) -> Vec<(u32, &'static
                 Some("border_left_color") => "border-left-color",
                 _ => continue,
             };
-            let [op, b0, b1, b2, b3, ret] = plan.read_code(plan.code(b.expr)).0 else {
+            let [op, b0, b1, b2, b3, ret] = *plan.read_code_at(b.expr).0 else {
                 continue;
             };
-            if *op != Opcode::Str as u8 || *ret != Opcode::Return as u8 {
+            if op != Opcode::Str as u8 || ret != Opcode::Return as u8 {
                 continue;
             }
-            let raw = plan.str(StrId(u32::from_le_bytes([*b0, *b1, *b2, *b3])));
+            let raw = plan.str(StrId(u32::from_le_bytes([b0, b1, b2, b3])));
             if raw.trim_start().starts_with("color(") {
                 out.push((i as u32, css, raw.to_owned()));
             }
@@ -421,50 +421,8 @@ pub(super) fn unsupported_colours(plan: &exact_plan::Plan) -> Vec<(u32, &'static
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A host paints a border by the core's resolved row: a side in a written colour paints
-    /// its exact width and colours, a side the core leaves to a role is the scene's text
-    /// colour role beside the paint (refused where a platform carries no role), and a box
-    /// with no painted side and no selected paint paints nothing.
-    #[test]
-    fn a_border_paints_the_cores_side_and_its_role() {
-        let style = ComputedStyle::default();
-        let mut sides = exact_scene::Sides::default();
-        let mut border = BorderPaint::default();
-        border.widths[3] = 1.001f32.to_bits();
-        border.colours[3] = (0x336699ff, 0x112233ff);
-        let painted = paint::<true>(&mut sides, 7, border, &style, None, false, false);
-        let painted = painted.unwrap().unwrap();
-        let left = (painted.left, painted.left_light, painted.left_dark);
-        assert_eq!((painted.node, left), (7, (1.001, 0x336699ff, 0x112233ff)));
-        border.roles = 1 << 3;
-        let role = paint::<true>(&mut sides, 7, border, &style, None, false, false);
-        #[cfg(any(target_os = "ios", exact_no_scene_colours))]
-        assert_eq!(
-            role.err().as_deref(),
-            Some("border needs a scene colour role")
-        );
-        #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
-        {
-            use exact_scene::{ColourRole, ColourRoles, Side};
-            assert_eq!(role.unwrap().map(|p| p.left), Some(1.001));
-            let roles = ColourRoles::of(&sides).get(&7).map(|(r, _)| r.left);
-            assert_eq!(roles, Some(ColourRole::CanvasText));
-        }
-        let none = paint::<true>(
-            &mut sides,
-            7,
-            BorderPaint::default(),
-            &style,
-            None,
-            false,
-            false,
-        );
-        assert!(none.unwrap().is_none());
-    }
-}
+#[path = "border_tests.rs"]
+mod tests;
 
 /// The path row transports a bounded, parsed record. Empty means no outline.
 #[cfg(all(exact_vectors, any(not(exact_core_product), exact_bound_path)))]

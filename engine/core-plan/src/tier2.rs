@@ -2,10 +2,8 @@
 //!
 //! Single source of truth consumed by Apple (`apple/tool`), Android (`exact-core-link --has-tier2`),
 //! and Tier-2 product link emitters (`P11`, `P18`).
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use alloc::collections::BTreeSet;
+use alloc::{format, string::String, vec::Vec};
 use exact_plan::{BindingKind, Code, Opcode, Operand, Plan, StrId};
 use exact_schema::StyleId as S;
 
@@ -37,12 +35,12 @@ fn is_inline_box_edge_style(id: u32) -> Option<&'static str> {
 }
 
 fn literal_string<'a>(plan: &'a Plan, code: Code) -> Option<&'a str> {
-    let id = crate::direct(plan.code(code), Opcode::Str)?;
+    let id = crate::direct(&plan.code_at(code), Opcode::Str)?;
     Some(plan.str(StrId(id)))
 }
 
 fn pushes_str(plan: &Plan, code: Code, target: &str) -> bool {
-    let bytes = plan.code(code);
+    let bytes = plan.code_at(code);
     let mut at = 0usize;
     while at < bytes.len() {
         let Some(op) = Opcode::from_wire(bytes[at]) else {

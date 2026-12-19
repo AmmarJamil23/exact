@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 mod authored_scroll;
+mod focus;
 mod menus;
 mod named;
 mod offline_images;
@@ -104,7 +105,7 @@ impl Locations {
 pub struct Compiled {
     manifest: PathBuf,
     plan: exact_core_plan::PlanRef,
-    portable: std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>,
+    portable: [std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>; 2],
     dev: DevState,
 }
 
@@ -187,7 +188,8 @@ impl Compiled {
 #[derive(Clone)]
 pub(super) struct DevState {
     pub(super) authored: bool,
-    pub(super) focused_field: Option<(exact_core::SlotId, u32)>,
+    focused: Option<focus::Mount>,
+    autofocus: Option<Box<focus::Autofocus>>,
     pub(super) tracks_context: bool,
     pub(super) open_menu: Option<(exact_core::SlotId, u32)>,
     directory: PathBuf,
@@ -198,6 +200,7 @@ pub(super) struct DevState {
     pub(super) viewport: Viewport,
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
+    list_error: Option<String>,
     offline_images: Option<Box<offline_images::Images>>,
     sizes: Option<Box<viewport::Sizes>>,
     #[cfg(debug_assertions)]
@@ -208,7 +211,8 @@ impl DevState {
     fn new(locations: Locations, viewport: Viewport) -> Self {
         Self {
             authored: false,
-            focused_field: None,
+            focused: None,
+            autofocus: None,
             tracks_context: false,
             open_menu: None,
             directory: PathBuf::from("."),
@@ -218,6 +222,7 @@ impl DevState {
             details: BTreeMap::new(),
             viewport,
             scroll_requests: None,
+            list_error: None,
             offline_images: None,
             sizes: None,
             #[cfg(debug_assertions)]
@@ -226,7 +231,10 @@ impl DevState {
     }
 
     pub(super) fn opened(&mut self) {
-        self.focused_field = None;
+        self.focused = None;
+        if let Some(autofocus) = self.autofocus.as_mut() {
+            **autofocus = Default::default();
+        }
         self.tracks_context = false;
         self.open_menu = None;
         if let Some(images) = self.offline_images.as_mut() {
@@ -387,6 +395,40 @@ impl CoreEngine {
         }))
     }
 
+    /// Preserve the live viewport and unrelated host facts across authored changes.
+    pub fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        use exact_plan_analysis::viewport::Preferences;
+        let mut sample = self.viewport_sample();
+        let mut media = Preferences::from_bits(sample.preferences);
+        let before = media.bits();
+        match (name, value) {
+            ("prefers-reduced-motion", "reduce" | "no-preference") => {
+                media.reduced_motion = value == "reduce"
+            }
+            ("prefers-color-scheme", "dark" | "light") => media.dark = value == "dark",
+            ("root-font-size", size) => {
+                let Ok(font) = size.strip_suffix("px").unwrap_or(size).parse() else {
+                    return Verdict::AppRefused;
+                };
+                sample.font = font;
+            }
+            ("visibility-state", "hidden" | "visible") => {
+                let mut page = self.window_page();
+                let hidden = value == "hidden";
+                if page.hidden == hidden && page.has_focus != hidden {
+                    return Verdict::Idle;
+                }
+                page.hidden = hidden;
+                page.has_focus = !hidden;
+                return self.update_host_facts(|facts| facts.window_page = Some(page));
+            }
+            _ => return Verdict::AppRefused,
+        }
+        // The sample also carries pane flags outside the media bit field.
+        sample.preferences ^= before ^ media.bits();
+        self.resize_with_sample(sample)
+    }
+
     fn development(
         app: &Compiled,
         session: u64,
@@ -394,9 +436,16 @@ impl CoreEngine {
         test: bool,
     ) -> Result<Self, String> {
         use exact_core_plan::StyleColumn;
-        // A hostless test reads the wake result, so it admits `wakelock`.
-        let links =
-            |column| exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
+        let plan = &app.plan;
+        let hostless = test && exact_core_plan::lists::uses_window(plan);
+        let links = |column| {
+            let mut links =
+                exact_core_link::development(plan, column, accounts).with_wakelock(true);
+            if let Some(regions) = &mut links.regions {
+                regions.hostless_lists = hostless;
+            }
+            links.with_orientationlock(!accounts)
+        };
         let start = |column, links| {
             let host = HostInputs {
                 viewport: DEFAULT_VIEWPORT,
@@ -404,19 +453,18 @@ impl CoreEngine {
                 column,
             };
             if accounts || !matches!(column, StyleColumn::Web) {
-                return Self::selected(&app.plan, session, host, links);
+                return Self::selected(plan, session, host, links);
             }
             Self::product_with(app.plan.clone(), session, host, links, |plan, links| {
-                app.portable
+                app.portable[usize::from(hostless)]
                     .get_or_init(|| Admitted::new(plan, links))
                     .clone()
             })
         };
         let portable = start(StyleColumn::Web, links(StyleColumn::Web));
         let mut engine = match (portable, test) {
-            #[cfg(not(exact_native))]
             (Err(_), true) => {
-                let writer = exact_core_link::app_clipboard_writer(&app.plan, &app.manifest)?;
+                let writer = exact_core_link::app_clipboard_writer(plan, &app.manifest)?;
                 let ios = Links {
                     native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
                     ..links(StyleColumn::Ios)
@@ -428,14 +476,17 @@ impl CoreEngine {
         let mut dev = app.dev.clone();
         dev.authored = test;
         if test {
-            dev.scroll_requests = authored_scroll::bound(&app.plan).then(BTreeMap::new);
-            dev.offline_images = offline_images::configured(&app.plan);
-            if app
-                .plan
-                .handlers
-                .iter()
-                .any(|h| h.event == EventKind::Resize)
+            if engine.admitted.used().contains_key("prop.autofocus") {
+                dev.autofocus = Some(Box::default());
+            }
+            dev.scroll_requests = authored_scroll::bound(plan).then(BTreeMap::new);
+            #[cfg(exact_native)]
             {
+                engine.select_declared_back_guards();
+                // The authored menu driver owns popovers, even without a UIKit presenter.
+                engine.view.sites.dialogs = false;
+            }
+            if plan.handlers.iter().any(|h| h.event == EventKind::Resize) {
                 dev.sizes = Some(Box::default());
             }
         }
@@ -547,7 +598,8 @@ where
     ) -> Verdict {
         use exact_core_plan::vocab::PropId;
         use exact_plan::Value;
-        if props.flag(PropId::Editable as u16) == Some(false) || self.visible_mount(id).is_none() {
+        if props.flag(PropId::Editable as u16) == Some(false) || self.focusable_mount(id).is_none()
+        {
             return Verdict::Dropped;
         }
         let (text, input_type) = if paste {
@@ -562,9 +614,9 @@ where
         };
         let caret = text.encode_utf16().count();
         let value = Value::str(&text);
-        let record =
-            crate::input::controls::input_record(&value, false, caret, input_type, Some(data));
-        self.deliver_control_event(id, kind, value, record, writes)
+        use exact_core_plan::input_record;
+        let record = input_record(&value, false, [caret; 2], "none", input_type, Some(data));
+        self.deliver_action_args(id, kind, &[value, record], writes)
     }
 
     /// Prefer the direct handler. Resolve the same fallback for dispatch and its record.
@@ -575,14 +627,15 @@ where
         if listens(kind) {
             return kind;
         }
-        let authored = self.inspect.dev.as_ref().is_some_and(|dev| dev.authored);
+        let authored = self.authored_test();
         let root = self.view.sites.roots.first() == Some(&id);
         let control = self.view.sites.site(session.core(), id).map(|(k, _)| k);
         match (kind, control) {
             (Input, _) if authored && root && listens(Navigate) => Navigate,
             (Press, Some(Kind::Field)) if authored => Focus,
-            #[cfg(not(exact_native))]
-            (Press, Some(Kind::Checkbox | Kind::Switch)) => self.edit_kind(id).unwrap_or(kind),
+            (Press, Some(Kind::Checkbox | Kind::Switch)) if self.hostless_input() => {
+                self.edit_kind(id).unwrap_or(kind)
+            }
             _ => kind,
         }
     }
@@ -595,52 +648,7 @@ where
         let session = self.session.as_ref()?;
         let (node, kind) = match event {
             #[cfg(exact_native)]
-            Event::Native { target, kind, .. } => (
-                target.node,
-                match kind {
-                    exact_scene::NativeEvent::Activate => EventKind::Press,
-                    exact_scene::NativeEvent::Close => EventKind::Close,
-                    exact_scene::NativeEvent::RequestClose => EventKind::Cancel,
-                    exact_scene::NativeEvent::Navigate => EventKind::Navigate,
-                    exact_scene::NativeEvent::Key => EventKind::Key,
-                    exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave => {
-                        EventKind::Hover
-                    }
-                    exact_scene::NativeEvent::PointerDown => EventKind::Pointerdown,
-                    exact_scene::NativeEvent::PointerMove => EventKind::Pointermove,
-                    exact_scene::NativeEvent::PointerUp => EventKind::Pointerup,
-                    exact_scene::NativeEvent::SwipeRight => EventKind::Swiperight,
-                    exact_scene::NativeEvent::SwipeLeft => EventKind::Swipeleft,
-                    exact_scene::NativeEvent::DetentRelease => EventKind::Detentrelease,
-                    exact_scene::NativeEvent::HeightRelease => EventKind::Heightrelease,
-                    exact_scene::NativeEvent::TransformRelease => EventKind::Transformrelease,
-                    exact_scene::NativeEvent::TransformGeometry => EventKind::Transformgeometry,
-                    exact_scene::NativeEvent::DoubleTap => EventKind::Dblclick,
-                    exact_scene::NativeEvent::LongPress => EventKind::Longpress,
-                    exact_scene::NativeEvent::Pan => EventKind::Pan,
-                    exact_scene::NativeEvent::PanCancel => EventKind::Pancancel,
-                    exact_scene::NativeEvent::PanRelease => EventKind::Panrelease,
-                    exact_scene::NativeEvent::ReorderDrop => EventKind::Reorderdrop,
-                    exact_scene::NativeEvent::Focus => EventKind::Focus,
-                    exact_scene::NativeEvent::Blur => EventKind::Blur,
-                    exact_scene::NativeEvent::Contextmenu => EventKind::Contextmenu,
-                    exact_scene::NativeEvent::DragStart => EventKind::Dragstart,
-                    exact_scene::NativeEvent::DragEnd => EventKind::Dragend,
-                    exact_scene::NativeEvent::LocalDrop
-                    | exact_scene::NativeEvent::LocalDropPreviewed => EventKind::Drop,
-                    exact_scene::NativeEvent::LocalEnter => EventKind::Dragenter,
-                    exact_scene::NativeEvent::LocalOver => EventKind::Dragover,
-                    exact_scene::NativeEvent::LocalLeave => EventKind::Dragleave,
-                    exact_scene::NativeEvent::ControlInput => EventKind::Input,
-                    exact_scene::NativeEvent::ControlChange => EventKind::Change,
-                    exact_scene::NativeEvent::Load => EventKind::Load,
-                    exact_scene::NativeEvent::ImageError => EventKind::Error,
-                    exact_scene::NativeEvent::Message => EventKind::Message,
-                    exact_scene::NativeEvent::IntrinsicSize => return None,
-                    exact_scene::NativeEvent::Submit => EventKind::Submit,
-                    exact_scene::NativeEvent::Refresh => EventKind::Refresh,
-                },
-            ),
+            Event::Native { target, kind, .. } => (target.node, crate::input::native_kind(*kind)?),
             Event::KeyboardHeight { points }
                 if self
                     .window
@@ -656,36 +664,38 @@ where
                 )
             }
             Event::Field { node, action } => (*node, crate::input::field_kind(action)),
+            Event::Enter { node } => (*node, EventKind::Submit),
             Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
-            Event::Text { node, .. } | Event::Paste { node, .. } => (*node, EventKind::Input),
+            Event::Pick { node, wire: None } => (*node, EventKind::Cancel),
+            Event::Text { node, .. } | Event::Paste { node, .. } | Event::Pick { node, .. } => {
+                (*node, EventKind::Input)
+            }
             #[cfg(exact_native)]
             Event::Submit { target } => (target.node, EventKind::Submit),
             Event::Scroll { node, .. } => (*node, EventKind::Reachend),
             _ => (0, EventKind::Press),
         };
+        let old = Self::snapshot_slots(&self.plan, session);
         let reader = session.reader();
-        let (target, handler) = match self.view.numbers.resolve(&reader, node) {
-            Some(id) if node != 0 => {
-                let target = reader
-                    .get(id)
-                    .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
-                let kind = match event {
-                    Event::Text { .. } => self
-                        .edit_kind(id)
-                        .unwrap_or_else(|| self.authored_kind(id, kind)),
-                    Event::Paste { .. } => self.edit_kind(id).unwrap_or(kind),
-                    Event::Press { .. } => self.authored_kind(id, kind),
-                    _ => kind,
-                };
-                let handler = session
-                    .handler(id, kind)
-                    .map(|action| self.plan.str(self.plan.action(action).name).to_string());
-                (target, handler)
-            }
-            _ => (None, None),
+        let Some(id) = reader.resolve(node) else {
+            return Some((None, None, old));
         };
-        Some((target, handler, Self::snapshot_slots(&self.plan, session)))
+        let target = reader
+            .get(id)
+            .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
+        let kind = match event {
+            Event::Text { .. } => self.authored_kind(id, self.edit_kind(id).unwrap_or(kind)),
+            Event::Paste { .. } | Event::Pick { wire: Some(_), .. } => {
+                self.edit_kind(id).unwrap_or(kind)
+            }
+            Event::Press { .. } => self.authored_kind(id, kind),
+            _ => kind,
+        };
+        let handler = session
+            .handler(id, kind)
+            .map(|action| self.plan.str(self.plan.action(action).name).to_string());
+        Some((target, handler, old))
     }
 
     pub(super) fn dev_snapshot_slots(&self) -> Option<Vec<(String, String)>> {
@@ -781,6 +791,9 @@ where
         view: &PublicationState<SELECT>,
         dev: Option<&DevState>,
     ) -> Result<exact_scene::Tables, String> {
+        if let Some(error) = dev.and_then(|d| d.list_error.as_ref()) {
+            return Err(error.clone());
+        }
         let mut numbers = view.numbers.clone();
         let projection =
             view.sites
@@ -790,29 +803,31 @@ where
             dev.visits
                 .set(dev.visits.get() + projection.tables.items.len());
         }
-        #[cfg(not(debug_assertions))]
-        let _ = dev;
         #[cfg(not(exact_native))]
         view.scene.mark_input_stamp();
         Ok(projection.tables)
     }
 
-    /// The active screen's text, in the scene's reading order, for development sessions.
-    pub fn screen(&self) -> Result<Vec<String>, String> {
-        let tables = self
-            .walk()?
+    fn read_scene(&self) -> Result<(&Session<DATA, SELECT>, exact_scene::Producer), String> {
+        let session = self
+            .session
+            .as_ref()
             .ok_or("open the app before reading the screen")?;
+        let tables = Self::walked(session, &self.view, self.inspect.dev.as_deref())?;
         let mut producer = exact_scene::Producer::new(1, 1)?;
         producer.walked(tables)?;
+        Ok((session, producer))
+    }
+
+    /// The active screen's text, in the scene's reading order, for development sessions.
+    pub fn screen(&self) -> Result<Vec<String>, String> {
+        let (_, producer) = self.read_scene()?;
         let scene = producer.snapshot();
         Ok(scene
             .reading_order()
             .into_iter()
-            .filter_map(|node| {
-                scene
-                    .row::<exact_scene::Text>(node)
-                    .map(|(_, text)| text.clone())
-            })
+            .filter_map(|node| scene.row::<exact_scene::Text>(node))
+            .map(|(_, text)| text.clone())
             .collect())
     }
 
@@ -1121,6 +1136,10 @@ where
         let admitted = Admitted::<DATA, SELECT>::new(shared.clone(), self.links)?;
         let mut sites = publication::Sites::new(shared.clone(), admitted.used(), self.links)?;
         sites.back_guards = self.view.sites.back_guards;
+        #[cfg(exact_native)]
+        if self.authored_test() {
+            sites.dialogs = false;
+        }
         sites.drawn_bars = self.view.sites.drawn_bars;
         #[cfg(exact_canvas_images)]
         {
@@ -1251,7 +1270,7 @@ fn subject_reads(
         (BTreeSet::new(), BTreeSet::new(), vec![(code, frames.len())]);
     while let Some((code, depth)) = todo.pop() {
         let Ok(code) =
-            exact_plan::bytecode::instructions(plan.code(code)).collect::<Result<Vec<_>, _>>()
+            exact_plan::bytecode::instructions(&plan.code_at(code)).collect::<Result<Vec<_>, _>>()
         else {
             continue;
         };

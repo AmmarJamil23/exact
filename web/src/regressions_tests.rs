@@ -31,6 +31,174 @@ fn refused(request: &Build, feature: &str) -> Diagnostic {
 }
 
 #[test]
+fn web_admits_the_photo_picker_and_refuses_library_access_at_the_call() {
+    let picker = include_str!("../../modules/packages/photos/tests/picker.contract");
+    let (_temp, request) = fixture(picker);
+    let entry = request.app.join("app.contract");
+    let plan = contract::compile_path(&entry).unwrap();
+    let packages: Vec<_> = plan.package_extensions().into_values().collect();
+    let manifest = |grants: &[&str]| {
+        let value = json!({
+            "app": {"id": "dev.exact.test", "name": "Test"},
+            "packages": packages,
+            "grants": grants
+        });
+        std::fs::write(request.app.join("app.json"), value.to_string()).unwrap();
+    };
+    manifest(&[]);
+    assert!(check_source(&entry, picker).is_empty());
+
+    manifest(&["photos.library"]);
+    let query = picker
+        .replace("pickMedia,", "queryLibrary as browse,")
+        .replace("pickMedia()", "browse()");
+    let findings = check_source(&entry, &query);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let error = &findings[0];
+    assert_eq!(error.id, "contract-module-target-unsupported");
+    assert!(error.message.contains("queryLibrary") && error.message.contains("pickMedia"));
+    let at = error.range.as_ref().unwrap();
+    assert_eq!(at.file, "app.contract");
+    assert_eq!(at.start, query.find("browse()").unwrap());
+    assert_eq!(&query[at.start..at.end], "browse");
+}
+
+#[test]
+fn routed_share_target_reaches_the_linked_web_manifest() {
+    let (_temp, mut request) = fixture(
+        r#"routes nav:
+  home "/" render=build
+  inbox "/share" render=build
+  folder "/box/:id" render=build pages=["saved"]
+component App:
+  view:
+    text top(nav).name
+"#,
+    );
+    request.development = false;
+    let app = &request.app;
+    std::fs::create_dir(app.join("assets")).unwrap();
+    std::fs::write(app.join("assets/icon.svg"), "<svg/>").unwrap();
+    let mut manifest = json!({
+        "app": {"id": "dev.exact.test", "name": "Test"},
+        "start_url": "/",
+        "icons": [{"src": "assets/icon.svg"}],
+        "share_target": {
+            "action": "/share",
+            "params": {"title": "subject", "text": "body", "url": "link"},
+            "apple": {"postTitle": "Device"}
+        }
+    });
+    let publish = |input: &serde_json::Value| {
+        std::fs::write(app.join("app.json"), input.to_string()).unwrap();
+        prepare(&request)
+    };
+    let linked_manifest = |site: &Prepared| {
+        let html = std::str::from_utf8(&site.files["share/index.html"]).unwrap();
+        let (_, href) = html.split_once(r#"rel="manifest" href="/"#).unwrap();
+        let path = href.split_once('"').unwrap().0;
+        serde_json::from_slice::<serde_json::Value>(&site.files[path]).unwrap()
+    };
+    let site = publish(&manifest).unwrap();
+    assert!(site.warnings.is_empty(), "{:?}", site.warnings);
+    assert_eq!(
+        linked_manifest(&site)["share_target"],
+        json!({
+            "action": "/share", "method": "GET", "enctype": "application/x-www-form-urlencoded",
+            "params": {"title": "subject", "text": "body", "url": "link"}
+        })
+    );
+    let mut plain = manifest.clone();
+    plain.as_object_mut().unwrap().remove("share_target");
+    assert!(linked_manifest(&publish(&plain).unwrap())
+        .get("share_target")
+        .is_none());
+
+    let refused = |input: &serde_json::Value, field: &str| {
+        let Err(errors) = publish(input) else {
+            panic!("Expected a refusal for {field} in {input}");
+        };
+        assert!(errors[0].message.contains(field), "{errors:?}");
+    };
+    for key in ["icons", "start_url"] {
+        let mut missing = manifest.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        refused(&missing, key);
+    }
+    manifest["share_target"]["action"] = "/share/".into();
+    refused(&manifest, "share_target.action");
+    manifest["share_target"]["action"] = r"/share\..\share".into();
+    refused(&manifest, "same-origin");
+    manifest["share_target"]["action"] = "/box/missing".into();
+    refused(&manifest, "share_target.action");
+
+    manifest["share_target"] = json!({
+        "action": "/box/saved", "method": "POST", "enctype": "multipart/form-data",
+        "params": {"text": "caption", "files": [{"name": "photo", "accept": "image/png"}]}
+    });
+    let site = publish(&manifest).unwrap();
+    assert_eq!(
+        linked_manifest(&site)["share_target"],
+        json!({
+            "action": "/box/saved", "method": "GET", "enctype": "application/x-www-form-urlencoded",
+            "params": {"text": "caption"}
+        })
+    );
+    assert_eq!(site.warnings[0].id, "web.share-target-get");
+    manifest["share_target"]["params"] =
+        json!({"files": [{"name": "photo", "accept": "image/png"}]});
+    refused(&manifest, "share_target.params");
+    manifest["share_target"]["params"] = json!({"title": "data", "text": "data"});
+    refused(&manifest, "distinct names");
+}
+
+#[test]
+fn mutable_background_resolves_forma_tokens_in_the_snapshot_and_script() {
+    use crate::component_factories::component_dom;
+
+    let html = crate::expr_tests::build(
+        r##"theme:
+  ocean="#123456"
+  sky="#abcdef"
+  unused="#fedcba"
+
+component App:
+  state fill = "ocean"
+  action change:
+    fill = "sky"
+  view:
+    column:
+      button "Change" press=change
+      view background-color=fill
+"##,
+    )
+    .unwrap();
+    let (snapshot, _) = html.rsplit_once("<script>").unwrap();
+    assert!(snapshot.contains("background-color:#123456"));
+    assert!(!html.contains("#fedcba"));
+    component_dom::run(
+        &component_dom::extract_scripts(&html),
+        r#"
+const swatch = root.firstElementChild.children[1];
+function expectColor(hex) {
+  const style = swatch.getAttribute('style');
+  if (!style.includes('background-color:' + hex)) throw Error(style);
+}
+expectColor('#123456');
+buttons(root)[0].onclick(ev());
+expectColor('#abcdef');
+"#,
+    );
+}
+
+#[test]
+fn conditional_badge_tints_publish_the_payload_of_each_present_arm() {
+    let source = include_str!("../tests/fixtures/viewport/tints.contract");
+    let html = crate::expr_tests::build(source).unwrap();
+    assert!(html.contains(">Token<") && html.contains(">Hex<"));
+}
+
+#[test]
 fn badge_selects_only_custom_contrast() {
     let badge = r#"use Badge from "exact:content"
 component App:
@@ -168,6 +336,42 @@ component App:
 }
 
 #[test]
+fn sign_in_publishes_only_the_selected_client_id() {
+    let package = format!("{}/sign-in", "@exact");
+    let apple = "dev.example.notes";
+    let google = "notes.apps.googleusercontent.com";
+    for (provider, selected, unused) in [("Apple", apple, google), ("Google", google, apple)] {
+        let (_temp, request) = fixture(&format!(
+            r#"use signInWith{provider}, SignInCredential from "{package}"
+component App:
+  mutation result as shape SignInCredential
+  action signIn:
+    send result = signInWith{provider}(nonce="sign-in-test-12345678")
+  view:
+    button "Sign in" press=signIn
+"#
+        ));
+        let manifest = serde_json::json!({
+            "app": {"id": "dev.exact.test", "name": "Test"},
+            "packages": [package],
+            "grants": [format!("signin.{}", provider.to_lowercase())],
+            "config": { (package.clone()): {
+                "apple.clientId": apple, "google.serverClientId": google
+            }},
+        });
+        std::fs::write(request.app.join("app.json"), manifest.to_string()).unwrap();
+        let result = build(&request);
+        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+        let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+        assert!(html.contains(selected), "missing {provider} client ID");
+        assert!(
+            !html.contains(unused),
+            "published unused client ID {unused}"
+        );
+    }
+}
+
+#[test]
 fn sending_to_an_http_source_named_copy_text_keeps_the_declared_destination() {
     let (_temp, req) = fixture(
         r#"source copyText(value: string) -> bool:
@@ -243,6 +447,63 @@ component App:
             ]
         );
         assert!(!request.out.exists());
+    }
+}
+
+#[test]
+fn static_route_refuses_persisted_resource_and_timer_inputs() {
+    use crate::native_route::{prove, Proof, Reason, SlotReason};
+    for input in [
+        "resource item = readItem() when prefs > 0 as shape Item else empty()",
+        "task later when prefs > 0:\n    after(300, tick)",
+        "task later when true key=prefs:\n    after(300, tick)",
+        "task later when true:\n    after(prefs, tick)",
+    ] {
+        let source = format!(
+            r#"type Item = {{
+  title: string,
+}}
+source readItem() -> Item:
+  url "https://example.test/item"
+routes nav:
+  home "/" render=build
+  notfound render=build
+component App:
+  state prefs = 300 persist
+  action tick:
+    let done = true
+  {input}
+  view:
+    text "Home"
+"#
+        );
+        let (_temp, request) = fixture(&source);
+        let entry = request.app.join("app.contract");
+        let (raw, map) = contract::compile_path_mapped(&entry).unwrap();
+        let plan = crate::plan::Plan::new(&raw);
+        assert_eq!(
+            prove(&plan, &map, &request.app, "/", None),
+            Proof::Refused(Reason::Slot {
+                slot: "prefs".into(),
+                why: SlotReason::Persist,
+            }),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn only_computed_delays_publish_the_interval_check() {
+    let source = include_str!("../../semantics/corpus/timers/reconnect.contract");
+    for (app, computed) in [
+        (source.to_owned(), true),
+        (source.replace("delayMs / divisor", "250"), false),
+    ] {
+        let (_temp, request) = fixture(&app);
+        let result = build(&request);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let page = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+        assert_eq!(page.contains("TaskInterval"), computed);
     }
 }
 
@@ -455,6 +716,72 @@ fn regions_reading_local_state_choose_their_publication() {
     assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
 }
 
+pub(crate) const DECIMAL_COUNTER: &str = r#"component App:
+  state count = 999
+  action increment:
+    count = count + 1
+  view:
+    column:
+      text formatNumber(count, "decimal") testId="value"
+      button "Add" press=increment testId="run"
+"#;
+
+#[test]
+fn live_decimal_counter_selects_one_formatter_only_when_needed() {
+    for route in ["", crate::expr_tests::days::BUILD_ROUTE] {
+        let source = format!("{route}{DECIMAL_COUNTER}");
+        let (_temp, request) = fixture(&source);
+        let findings = check_source(&request.app.join("app.contract"), &source);
+        assert!(findings.is_empty(), "{findings:?}");
+        let html = crate::expr_tests::build(&source).unwrap();
+        assert!(html.contains(">999<"));
+        assert_eq!(html.matches("Intl.NumberFormat").count(), 1);
+
+        let fixed = source.replace("  state count", "  state fixed = 1234.5\n  state count");
+        for number in ["1234.5", "fixed"] {
+            let source = fixed.replace("formatNumber(count,", &format!("formatNumber({number},"));
+            let html = crate::expr_tests::build(&source).unwrap();
+            assert!(html.contains(">1,234.5<"));
+            assert!(!html.contains("Intl.NumberFormat"), "{source}");
+        }
+    }
+}
+
+fn add_format_locales(request: &Build) {
+    let strings = request.app.join("strings");
+    std::fs::create_dir(&strings).unwrap();
+    for locale in ["en", "de"] {
+        std::fs::write(strings.join(format!("{locale}.json")), "{}").unwrap();
+    }
+}
+
+#[test]
+fn seeded_live_decimal_variants_are_refused_by_check_and_build() {
+    for route in ["", crate::expr_tests::days::BUILD_ROUTE] {
+        for style in [
+            r#""compact""#,
+            r#""percent""#,
+            r#""currency", "USD""#,
+            r#""decimal", 0"#,
+            r#""decimal""#,
+        ] {
+            let source = format!("{route}{}", DECIMAL_COUNTER.replace(r#""decimal""#, style));
+            let (_temp, mut request) = fixture(&source);
+            request.development = false;
+            if style == r#""decimal""# {
+                add_format_locales(&request);
+            }
+            let form = r#"formatNumber(n, "decimal")"#;
+            let findings = check_source(&request.app.join("app.contract"), &source);
+            assert!(
+                findings.iter().any(|d| d.message.contains(form)),
+                "{findings:?}"
+            );
+            refused(&request, form);
+        }
+    }
+}
+
 pub(crate) const DAY_BUTTON: &str = r#"component App:
   state day = 86400000
   action next:
@@ -473,11 +800,7 @@ fn an_interactive_day_label_publishes_in_the_scalar_page() {
     let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
     assert!(html.contains("Tomorrow") && html.contains("function $day("));
 
-    let strings = request.app.join("strings");
-    std::fs::create_dir(&strings).unwrap();
-    for locale in ["en", "de"] {
-        std::fs::write(strings.join(format!("{locale}.json")), "{}").unwrap();
-    }
+    add_format_locales(&request);
     request.out = request.out.with_file_name("localized");
     refused(&request, "format locale's table");
 }

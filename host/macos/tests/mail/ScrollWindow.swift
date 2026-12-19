@@ -299,7 +299,9 @@ private final class LabelLayer: CALayer {
     }
     let image: CGImage?
     if view.superview == nil {
-      image = cache.image(view.label!, ink, size, scale, space, draw)
+      let key = MacTextImageKey(
+        label: view.label!, ink: ink, size: size, scale: scale, space: space)
+      image = cache.image(for: key, allowPreview: scale >= 2, draw)
     } else {
       view.setFrameSize(size)
       image = appRowImage(view, view.label!, ink, scale, space, draw)

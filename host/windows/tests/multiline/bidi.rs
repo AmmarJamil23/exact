@@ -248,6 +248,12 @@ fn seeded_wrapped_edge_arrows_match_the_painted_selection() -> Result<()> {
         ("(cat", "end)"),
         ("[42]", "x{})"),
         ("東京", "東京"),
+        ("서울", "한글"),
+        ("한국", "바다"),
+        ("किताब", "हिंदी"),
+        ("বিকেল", "বাংলা"),
+        ("हिंदी", "शक्ति"),
+        ("ক্ষিতি", "মুক্তি"),
         ("かな", "カナ"),
         ("été", "имя"),
         ("Ελλάδα", "έ"),
@@ -379,7 +385,25 @@ fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
         ("אב", "Greek", false),
         ("كتب", "Αθήνα", false),
         ("א", "Київ", false),
+        ("אב ", "2048", false),
+        ("الخط ", "٢٠٤٨", false),
+        ("س", "۲۴", false),
+        ("第", "２駅", false),
+        ("\u{2067}", "4.50\u{2069}", false),
+        ("\u{202b}", "٥٠\u{202c}", false),
         ("A", "東京", false),
+        ("א", "서울", false),
+        ("A", "한국", false),
+        ("א", "किताब", false),
+        ("A", "हिंदी", false),
+        ("ش", "क्षिति", false),
+        ("\u{2067}", "रिश्ता\u{2069}", false),
+        ("A", "বিকেল", false),
+        ("א", "বাংলা", false),
+        ("\u{2067}", "কোথা\u{2069}", false),
+        ("A", "শুক্র", false),
+        ("ق", "ক্তি", false),
+        ("\u{2067}", "각도\u{2069}", false),
         ("A", "𠮷い", false),
         ("e\u{301}", "x", false),
         ("x", "école", false),
@@ -497,6 +521,8 @@ fn seeded_pending_collapse_follows_visual_order() -> Result<()> {
         ("", "𠮷 ", "", true),
         ("ta", "i", "l", true),
         ("tai", "l", "", true),
+        ("אב ", "2048", " גד", false),
+        ("محطة ", "٢٠٤٨", "", false),
         ("", "אבג", "", false),
         ("", "كتب", "", false),
         ("", " \u{200e}", " ", false),
@@ -617,6 +643,93 @@ fn seeded_emergency_wrap_never_selects_part_of_an_emoji() -> Result<()> {
             assert_eq!(store.selection(), start..end);
             store.insert("X")?;
             assert_eq!(store.value()?, format!("{prefix}X"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a signed-in Windows desktop with TSF"]
+fn seeded_distant_arrows_select_and_replace_one_grapheme() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let line = Line::new()?;
+    let prefix = "The quick brown fox jumps over the lazy dog. ".repeat(37_000);
+    let letters = ["W", "\u{200a}", "i", "🦊", "5", "e\u{301}", "Z"];
+    for (units, dpi) in [
+        (524_288, 144),
+        (1_048_576, 192),
+        (1_280_000, 120),
+        (1_650_000, 144),
+    ] {
+        let mut text = prefix[..units].to_owned();
+        let mut stops = vec![units];
+        for letter in letters {
+            text.push_str(letter);
+            stops.push(stops.last().unwrap() + letter.encode_utf16().count());
+        }
+        let end = *stops.last().unwrap();
+        let mut doc = Document::new(FIELD, 1, &text).unwrap();
+        doc.select(end..end).unwrap();
+        let store = Store::new(hwnd, doc);
+        store.enable_history();
+        let binding = Binding::focus(&store)?;
+        let paint = || line.paint(&store, RECTANGLE, dpi);
+        paint()?;
+        let mut x = caret(hwnd)?.x;
+        for right in [false, true] {
+            for i in 1..stops.len() {
+                let at = stops[if right { i } else { stops.len() - 1 - i }];
+                store.navigate(if right { Motion::Right } else { Motion::Left }, false)?;
+                assert_eq!(
+                    store.selection(),
+                    at..at,
+                    "dpi {dpi}, right {right}, step {i}"
+                );
+                paint()?;
+                let next = caret(hwnd)?.x;
+                assert!(if right { next > x } else { next < x });
+                x = next;
+            }
+        }
+        store.navigate(Motion::Left, false)?;
+        store.navigate(Motion::Left, true)?;
+        let accent = end - 3..end - 1;
+        assert_eq!(store.selection(), accent);
+        assert_eq!(store.selected_text()?, "e\u{301}");
+        paint()?;
+        let visible = store.span_rects(accent.clone())?;
+        assert_eq!(visible.len(), 1);
+        store.insert("Q")?;
+        paint()?;
+        assert_eq!(store.selection(), end - 2..end - 2);
+        assert_eq!(query(&binding, (end - 3) as i32)?.2, Some((end - 3) as i32));
+        assert!(store.value()?.ends_with("5QZ"));
+        assert!(store.undo()?);
+        paint()?;
+        assert_eq!(store.selection(), accent);
+        assert_eq!(store.selected_text()?, "e\u{301}");
+        assert_eq!(store.span_rects(accent.clone())?, visible);
+
+        store.insert("a\u{200a}אבג\u{200a}b")?;
+        paint()?;
+        // From the leading edge of א, Right enters the second space.
+        for (from, space) in [(1, 1), (2, 5)] {
+            let at = accent.start + from;
+            store.select_span(at..at)?;
+            store.navigate(Motion::Right, true)?;
+            let left = accent.start + space;
+            assert_eq!(store.selection(), left..left + 1, "dpi {dpi}, from {from}");
+            assert_eq!(store.caret_offset(), left + 1);
+        }
+        // A range client can put the caret on the leading edge of
+        // any letter, even after the last key left a trailing caret.
+        for at in units - 16..units {
+            store.select_span(at..at)?;
+            store.navigate(Motion::Right, true)?;
+            assert_eq!(store.selection(), at..at + 1);
         }
     }
     Ok(())

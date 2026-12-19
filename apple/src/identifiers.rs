@@ -2,12 +2,12 @@ use std::{collections::BTreeMap, ffi::c_void, ptr};
 
 /// Literal names on fixed mounts keep both their slot and their host number.
 /// A region can replace a named row even when its name is a literal.
-pub fn fixed(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().all(|b| {
+pub fn fixed(p: &exact_plan::Plan) -> bool {
+    p.bindings.iter().all(|b| {
         b.kind != exact_plan::BindingKind::Prop
             || b.id != exact_schema::PropId::TestId as u16
-            || (plan.regions.is_empty()
-                && exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str).is_some())
+            || (p.regions.is_empty()
+                && exact_core_plan::direct(&p.code_at(b.expr), exact_plan::Opcode::Str).is_some())
     })
 }
 
@@ -15,6 +15,13 @@ pub fn fixed(plan: &exact_plan::Plan) -> bool {
 pub struct Cursor {
     since: Option<(u64, u64)>,
     names: BTreeMap<u32, (u32, Box<str>, bool)>,
+}
+
+impl Cursor {
+    #[inline]
+    pub fn matches_stamp(&self, stamp: Option<(u64, u64)>) -> bool {
+        self.since == stamp
+    }
 }
 
 pub type Receive = extern "C" fn(*mut c_void, u32, u32, *const u8, usize);
@@ -118,6 +125,8 @@ mod tests {
     #[test]
     fn publish_emits_only_changed_identifiers_unless_seeded() {
         let mut state = Cursor::default();
+        assert!(state.matches_stamp(None));
+        assert!(!state.matches_stamp(Some((1, 1))));
         let mut run = |id, name: Option<&str>, excess| {
             let mut updates = Vec::new();
             let query = |_, f: &mut dyn FnMut(u32, u32, &str)| {
@@ -145,5 +154,7 @@ mod tests {
         assert!(run(2, same, false).is_empty());
         assert_eq!(run(2, None, false), [(2, 0, None)]);
         assert!(state.names.is_empty());
+        assert!(state.matches_stamp(Some((1, 1))));
+        assert!(!state.matches_stamp(Some((1, 2))));
     }
 }

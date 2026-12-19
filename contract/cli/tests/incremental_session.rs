@@ -471,3 +471,87 @@ fn an_oversized_load_preserves_retained_parses_until_they_are_read() {
     session.clear_cache();
     assert_eq!(diagnostics(&mut session), warm_diagnostics);
 }
+
+#[test]
+fn api_base_setting_changes_the_request_and_grant_on_a_cache_hit() {
+    let tmp = TempDir::new("api-base");
+    let entry = tmp.path().join("app.contract");
+    let manifest = tmp.path().join("app.json");
+    let local = tmp.path().join(".env.local");
+    let source = r#"app App uses [http("https://stage.example"), http("https://api.example")]
+api demo:
+  url "{env:TEST_API_BASE}"
+  source ping() -> string:
+    get "/ping"
+component App:
+  resource pong = demo.ping()
+  view:
+    text(pong)
+"#;
+    let raw = contract::compile(source).unwrap_err();
+    assert_eq!(raw.span.line, 3);
+    assert!(raw.message.contains("TEST_API_BASE"));
+    let declare = |env: &str| {
+        fs::write(
+            &manifest,
+            format!(r#"{{"app":{{"id":"org.example.api","name":"API"}},"env":[{env}]}}"#),
+        )
+        .unwrap();
+    };
+    fs::write(&entry, source).unwrap();
+    declare(r#""TEST_API_BASE""#);
+    let mut session = CompileSession::new();
+    for (file, origin) in [
+        (".env", "https://stage.example"),
+        (".env.local", "https://api.example"),
+    ] {
+        let base = format!("{origin}/v1/");
+        fs::write(tmp.path().join(file), format!("TEST_API_BASE='{base}'")).unwrap();
+        let (compiled, paths) = session.observe_source_paths(|s| s.compile_path(&entry));
+        let plan = compiled.unwrap();
+        for file in [".env", ".env.local"] {
+            assert!(paths.contains(&tmp.path().canonicalize().unwrap().join(file)));
+        }
+        assert_eq!(plan.fetches.len(), 1);
+        assert_eq!(plan.str(plan.fetches[0].url), format!("{origin}/v1/ping"));
+        assert_eq!(plan.str(plan.fetches[0].origin), origin);
+        let literal =
+            contract::compile_path_source(&entry, &source.replace("{env:TEST_API_BASE}", &base))
+                .unwrap();
+        assert_eq!(plan.encode(), literal.encode());
+    }
+    assert_eq!(session.cache_stats().file_hits, 1);
+    fs::write(&local, "TEST_API_BASE=https://other.example").unwrap();
+    assert_eq!(
+        session.compile_path(&entry).unwrap_err().id,
+        "analyze-undeclared-capability"
+    );
+
+    let mut refused = || {
+        let error = session.compile_path(&entry).unwrap_err();
+        assert_eq!((error.span.line, error.span.col), (3, 3), "{error}");
+        assert!(error.message.contains("TEST_API_BASE"), "{error}");
+    };
+    declare("");
+    refused();
+    declare(r#"{"name":"TEST_API_BASE","launch":true}"#);
+    refused();
+    declare(r#""TEST_API_BASE""#);
+    for bad in [
+        "",
+        "/v1",
+        "ftp://api.example",
+        "https://api.example:bad",
+        "https://user@api.example",
+        "https://api.example/%xx",
+        "https://api.example/{id}",
+        "https://api.example?q",
+        "https://api.example/#fragment",
+    ] {
+        fs::write(&local, format!("TEST_API_BASE={bad}")).unwrap();
+        refused();
+    }
+    fs::remove_file(local).unwrap();
+    fs::remove_file(tmp.path().join(".env")).unwrap();
+    refused();
+}

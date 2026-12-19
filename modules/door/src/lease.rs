@@ -136,7 +136,6 @@ pub struct LeaseManager {
     next_lease: u64,
     next_waiter: u64,
     active: BTreeMap<LeaseId, ActiveLease>,
-    released: BTreeSet<LeaseId>,
     /// Owner lease currently holding each resource (sorted deterministically by `ResourceKey`).
     resource_owner: BTreeMap<ResourceKey, LeaseId>,
     /// Monotonic mutation epoch per resource for `StaleLease` detection on non-reentrant resume.
@@ -161,6 +160,32 @@ impl LeaseManager {
         request_id: u64,
         operation_name: &str,
         resources: &BTreeSet<ResourceKey>,
+        contention: ContentionPolicy,
+        retain_across_callbacks: bool,
+        allowed_reentrant_ops: BTreeSet<String>,
+        parent_lease: Option<LeaseId>,
+    ) -> Result<Admission, DoorError> {
+        self.admit_owned(
+            coordinators,
+            session_id,
+            request_id,
+            operation_name,
+            resources.clone(),
+            contention,
+            retain_across_callbacks,
+            allowed_reentrant_ops,
+            parent_lease,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn admit_owned(
+        &mut self,
+        coordinators: &mut HostCoordinatorRegistry,
+        session_id: u64,
+        request_id: u64,
+        operation_name: &str,
+        resources: BTreeSet<ResourceKey>,
         contention: ContentionPolicy,
         retain_across_callbacks: bool,
         allowed_reentrant_ops: BTreeSet<String>,
@@ -199,11 +224,6 @@ impl LeaseManager {
                 outer.depth += 1;
                 return Ok(Admission::Inherited(parent_id));
             }
-            if self.released.contains(&parent_id) {
-                return Err(DoorError::StaleLease {
-                    lease_id: parent_id.0,
-                });
-            }
             return Err(DoorError::StaleLease {
                 lease_id: parent_id.0,
             });
@@ -211,14 +231,11 @@ impl LeaseManager {
 
         // Case 4: top-level or non-reentrant call (`parent_lease = None`).
         // Check all resources and coordinators in deterministic `BTreeSet<ResourceKey>` order.
-        let mut busy_resource: Option<ResourceKey> = None;
-        for key in resources {
-            if !coordinators.can_acquire(key, session_id)? {
-                busy_resource = Some(key.clone());
-                break;
-            }
-            if self.resource_owner.contains_key(key) {
-                busy_resource = Some(key.clone());
+        let mut busy_resource = None;
+        for key in &resources {
+            if !coordinators.can_acquire(key, session_id)? || self.resource_owner.contains_key(key)
+            {
+                busy_resource = Some(key);
                 break;
             }
         }
@@ -236,7 +253,7 @@ impl LeaseManager {
                         session_id,
                         request_id,
                         operation_name: operation_name.to_string(),
-                        resources: resources.clone(),
+                        resources,
                         retain_across_callbacks,
                         allowed_reentrant_ops,
                     });
@@ -250,7 +267,7 @@ impl LeaseManager {
             session_id,
             request_id,
             operation_name.to_string(),
-            resources.clone(),
+            resources,
             retain_across_callbacks,
             allowed_reentrant_ops,
         );
@@ -310,7 +327,6 @@ impl LeaseManager {
             return vec![];
         }
         let lease = self.active.remove(&lease_id).unwrap();
-        self.released.insert(lease_id);
         for key in &lease.resources {
             self.resource_owner.remove(key);
             coordinators.mark_released(key, lease.session_id);
@@ -397,6 +413,9 @@ impl LeaseManager {
     }
 
     fn drain_queue(&mut self, coordinators: &mut HostCoordinatorRegistry) -> Vec<WokenWaiter> {
+        if self.queue.is_empty() {
+            return Vec::new();
+        }
         let mut woken = Vec::new();
         let mut remaining = VecDeque::new();
         while let Some(waiter) = self.queue.pop_front() {
@@ -438,7 +457,6 @@ impl LeaseManager {
         self.queue.retain(|w| w.session_id != session_id);
         for lease_id in doomed {
             if let Some(lease) = self.active.remove(&lease_id) {
-                self.released.insert(lease_id);
                 for key in &lease.resources {
                     self.resource_owner.remove(key);
                 }

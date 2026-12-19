@@ -3,6 +3,37 @@ use super::{validate_json_value, DoorError, DoorTraceEvent, ModuleDoor, PROTOCOL
 use crate::lease::{HostCoordinatorRegistry, LeaseId};
 use exact_module_schema::{evaluate_response_predicate, ResponsePredicate};
 use serde_json::Value as Json;
+use std::collections::BTreeMap;
+
+/// Inclusive runs of resolved requests. A refusal or cancellation leaves a gap,
+/// so the next run must compact even if that gap never closes.
+#[derive(Default)]
+pub(super) struct CompactIdSet {
+    runs: BTreeMap<u64, u64>,
+}
+
+impl CompactIdSet {
+    fn contains(&self, id: u64) -> bool {
+        self.runs
+            .range(..=id)
+            .next_back()
+            .is_some_and(|(_, &end)| id <= end)
+    }
+
+    pub(super) fn insert(&mut self, id: u64) {
+        let end = id
+            .checked_add(1)
+            .and_then(|next| self.runs.remove(&next))
+            .unwrap_or(id);
+        if let Some((_, previous)) = self.runs.range_mut(..=id).next_back() {
+            if previous.saturating_add(1) >= id {
+                *previous = (*previous).max(end);
+                return;
+            }
+        }
+        self.runs.insert(id, end);
+    }
+}
 
 impl ModuleDoor {
     /// Registers optional relational `response_predicates` for `(package_id, operation)` (`LLP 1196` D4).
@@ -11,10 +42,13 @@ impl ModuleDoor {
         package_id: impl Into<String>,
         predicates: Vec<ResponsePredicate>,
     ) {
-        let pkg = package_id.into();
+        let pkg_map = self
+            .response_predicates
+            .entry(package_id.into())
+            .or_default();
         for pred in predicates {
-            self.response_predicates
-                .entry((pkg.clone(), pred.operation.clone()))
+            pkg_map
+                .entry(pred.operation.clone())
                 .or_default()
                 .push(pred);
         }
@@ -61,7 +95,7 @@ impl ModuleDoor {
         mutated: bool,
         value: Option<&Json>,
     ) -> (Result<(), DoorError>, Vec<(u64, LeaseId)>) {
-        if self.resolved_calls.contains(&request_id) {
+        if self.resolved_calls.contains(request_id) {
             return (
                 Err(DoorError::DuplicateResolution { request_id }),
                 Vec::new(),
@@ -91,12 +125,16 @@ impl ModuleDoor {
             if let Err(error) = validate_json_value(schema, "result", &op.result, value) {
                 return (Err(error), Vec::new());
             }
-            let key = (call.package_id.clone(), call.operation.clone());
-            if let Some(pred) = self.response_predicates.get(&key).and_then(|preds| {
-                preds.iter().find(|pred| {
-                    pred.admission && !evaluate_response_predicate(pred, &call.args, value)
+            if let Some(pred) = self
+                .response_predicates
+                .get(&call.package_id)
+                .and_then(|ops| ops.get(&call.operation))
+                .and_then(|preds| {
+                    preds.iter().find(|pred| {
+                        pred.admission && !evaluate_response_predicate(pred, &call.args, value)
+                    })
                 })
-            }) {
+            {
                 let reason = format!(
                     "{PROTOCOL_VIOLATION}: response predicate `{}` failed for `{}.{}`",
                     pred.name, call.package_id, call.operation
@@ -131,4 +169,16 @@ impl ModuleDoor {
         });
         (result, woken)
     }
+}
+
+#[test]
+fn resolved_ids_compact_runs_across_gaps_and_late_replies() {
+    let mut ids = CompactIdSet::default();
+    for id in [2, 3, 5, 6, 4, 6] {
+        ids.insert(id);
+    }
+    assert!(!ids.contains(1));
+    assert!((2..=6).all(|id| ids.contains(id)));
+    assert!(!ids.contains(7));
+    assert_eq!(ids.runs.len(), 1);
 }

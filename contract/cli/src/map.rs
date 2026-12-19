@@ -168,6 +168,19 @@ pub fn contract_revision_label(revision: &[u8; 32]) -> String {
 }
 
 impl SourceMap {
+    pub(crate) fn check_mouse_detail(&self, target: &str) -> Result<(), Vec<CompileError>> {
+        if let Some(span) = self.sites.mouse_detail {
+            if !matches!(target, "web" | "macos") {
+                return Err(vec![self.sources.resolve(contract_lower::LowerError {
+                    id: "mouse-detail-target",
+                    message: format!("`{target}` cannot distinguish clicks from keyboard or assistive presses. Omit `MouseEvent.detail` or target web or macOS."),
+                    span,
+                }.into())]);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn parts(&self) -> (&Sites, &Sources) {
         (&self.sites, &self.sources)
     }
@@ -214,6 +227,14 @@ impl SourceMap {
     /// The app directory the compiler used for the manifest and local resources.
     pub fn compiled_app_root(&self) -> &Path {
         &self.graph_base.app_root
+    }
+
+    /// Literal SVG image sources relative to the app, including missing files.
+    pub fn bundled_svg_images(&self) -> impl Iterator<Item = &Path> {
+        self.graph_base.images.iter().map(|path| {
+            path.strip_prefix(self.compiled_app_root())
+                .expect("the source graph joins image paths to the app root")
+        })
     }
 
     /// Resolve the source graph from this compilation's already-loaded sources and design

@@ -129,7 +129,7 @@ component Pane
 "#,
     ),
     (
-        "handler-capture-evaluated-at-dispatch",
+        "unread-prop-on-press",
         r#"component App
   state n = -1
   view
@@ -263,6 +263,47 @@ mod checks {
 
     fn program(name: &str) -> &'static str {
         PROGRAMS.iter().find(|(n, _)| *n == name).unwrap().1
+    }
+
+    #[test]
+    fn an_unread_prop_keeps_a_stateful_button_shared() {
+        let mut source = String::from("component App:\n  state n = -1\n  view:\n    column:\n");
+        for i in 0..8 {
+            source += &format!("      Counter(unused=range(n), tag=\"{i}\")\n");
+        }
+        source += r#"component Counter:
+  props:
+    unused: number[]
+    tag: string
+  state count = 0
+  derive caption = `${tag}=${count}`
+  action inc:
+    count = count + 1
+  view:
+    button appearance="none" press=inc:
+      text caption testId=tag
+"#;
+        let file = contract_syntax::parse(&source).unwrap();
+        let checked = contract_types::check(&file, contract_lower::is_module_tag).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        let plan = contract_lower::lower(&checked, &analysis, None).unwrap();
+        assert_eq!(plan.component_defs.len(), 1);
+        assert!(checked.expanded.unexpanded.contains("Counter"));
+        assert_eq!(plan.component_def_frames.len(), 1);
+        assert_eq!(plan.component_uses.len(), 8);
+        assert!(plan.component_uses.iter().all(|call| call.args.len == 1));
+
+        let mut runner = boot(plan.redecode().unwrap()).unwrap();
+        let buttons = pressable_views(&runner);
+        runner.dispatch(buttons[0], Event::Press).unwrap();
+        for (tag, expected) in [("0", "0=1"), ("1", "1=0")] {
+            let view = find_by_test_id(&runner, tag).unwrap();
+            let node = runner.kernel().node(view).unwrap();
+            assert_eq!(node.props.str(PropId::Text), Some(expected));
+        }
+
+        let mistyped = source.replacen("range(n)", "false", 1);
+        assert_eq!(contract::compile(&mistyped).unwrap_err().id, "type-prop");
     }
 
     #[test]
@@ -1006,6 +1047,20 @@ component Badge
     ));
 
     let source = std::fs::read_to_string(&entry).unwrap();
+    for attr in ["font-weight=700", "font-style=\"italic\""] {
+        let rows =
+            format!("text \"first\" {attr}\n      text \"second\" font-family=\"Bundled\" {attr}");
+        std::fs::write(
+            &entry,
+            source.replace("Badge(weight=400)\n      Badge(weight=700)", &rows),
+        )
+        .unwrap();
+        assert_eq!(
+            contract::compile_path(&entry).unwrap_err().id,
+            "lower-font-face",
+            "{attr}"
+        );
+    }
     std::fs::write(
         &entry,
         source.replace("font-family=\"Bundled\"", "font-family=\"serif\""),

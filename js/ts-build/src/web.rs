@@ -3,7 +3,6 @@ use crate::{
     bundle_error, check, snapshot, BuildError, BuildMode, BuildRequest, Tools,
     TARGET_ECMASCRIPT_EDITION,
 };
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,7 +33,8 @@ pub(super) fn checked_snapshot(
 /// Bundle the source methods the web host calls, with a separate chunk for lazy imports.
 pub fn bundle_app_sources(
     app: &Path,
-    manifest: &Value,
+    settings: &BTreeMap<String, Option<String>>,
+    contract_reads: &BTreeMap<String, String>,
     contract_dts: &str,
     expected_sources: &[String],
     pick_files: bool,
@@ -42,10 +42,9 @@ pub fn bundle_app_sources(
     mut observe: impl FnMut(&Path),
 ) -> Result<BTreeMap<String, Vec<u8>>, BuildError> {
     let tools = Tools::resolve()?;
-    let keys = public_keys(manifest)?;
     let mut types = contract_dts.to_owned();
     types.push_str("\ndeclare global { interface ImportMeta { readonly env: {\n");
-    for key in &keys {
+    for key in settings.keys() {
         types.push_str(&format!("readonly {key}?: string;\n"));
     }
     types.push_str("} } }\n");
@@ -60,7 +59,7 @@ pub fn bundle_app_sources(
     };
     let mut probes = BTreeSet::new();
     let staged = checked_snapshot(&tools, &req, Some(&mut probes));
-    if !keys.is_empty() {
+    if !settings.is_empty() {
         probes.extend([".env.local", ".env"].map(|name| app.join(name)));
     }
     for path in probes {
@@ -79,10 +78,13 @@ pub fn bundle_app_sources(
             "Read each public setting as import.meta.env.NAME",
         ));
     }
-    if let Some(key) = reads.difference(&keys).next() {
+    if let Some(key) = reads.iter().find(|key| !settings.contains_key(*key)) {
         return Err(bundle_error(format!("Declare {key} in app.json env")));
     }
-    if let Some(key) = keys.difference(reads).next() {
+    if let Some(key) = settings
+        .keys()
+        .find(|key| !reads.contains(*key) && !contract_reads.contains_key(*key))
+    {
         return Err(bundle_error(format!(
             "Remove unused {key} from app.json env"
         )));
@@ -118,7 +120,12 @@ pub fn bundle_app_sources(
             "--metafile=meta.json",
             "--outdir=__exact_web",
         ])
-        .args(public_env(app, keys)?)
+        .args(settings.iter().map(|(key, value)| {
+            let literal = value
+                .as_ref()
+                .map_or_else(|| "undefined".into(), |v| serde_json::json!(v).to_string());
+            format!("--define:import.meta.env.{key}={literal}")
+        }))
         .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))
         .env_remove("NODE_PATH")
         .output()?;
@@ -135,75 +142,4 @@ pub fn bundle_app_sources(
         files.insert(name.to_owned(), fs::read(snapshot::input(&stage, path)?)?);
     }
     Ok(files)
-}
-
-fn public_keys(manifest: &Value) -> Result<BTreeSet<String>, BuildError> {
-    let Some(env) = manifest.get("env") else {
-        return Ok(BTreeSet::new());
-    };
-    let entries = env
-        .as_array()
-        .ok_or_else(|| bundle_error("List public settings in app.json env"))?;
-    let mut keys = BTreeSet::new();
-    for entry in entries {
-        let name = entry
-            .as_str()
-            .or_else(|| entry["name"].as_str())
-            .ok_or_else(|| bundle_error("Give each app.json env entry a name"))?;
-        if !name.starts_with(|c: char| c.is_ascii_uppercase())
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-            || (entry["launch"] == true && name.starts_with("EXACT_"))
-            || !keys.insert(name.to_owned())
-        {
-            return Err(bundle_error(format!(
-                "Invalid or duplicate app.json env name {name:?}"
-            )));
-        }
-    }
-    Ok(keys)
-}
-
-fn public_env(app: &Path, keys: BTreeSet<String>) -> Result<Vec<String>, BuildError> {
-    let mut values = BTreeMap::new();
-    for key in &keys {
-        if let Ok(value) = std::env::var(key) {
-            values.insert(key.as_str(), value);
-        }
-    }
-    for name in [".env.local", ".env"] {
-        if values.len() == keys.len() {
-            break;
-        }
-        let path = app.join(name);
-        if !path.try_exists()? {
-            continue;
-        }
-        let path = path.canonicalize()?;
-        if !path.starts_with(app) || !path.is_file() {
-            return Err(bundle_error(format!(
-                "Keep {name} inside the app directory"
-            )));
-        }
-        for line in fs::read_to_string(path)?.lines() {
-            let Some((name, value)) = line.split_once('=') else {
-                continue;
-            };
-            if let Some(key) = keys.get(name.trim()) {
-                values
-                    .entry(key)
-                    .or_insert_with(|| value.trim().trim_matches(['"', '\'']).to_owned());
-            }
-        }
-    }
-    Ok(keys
-        .iter()
-        .map(|key| {
-            let literal = values
-                .get(key.as_str())
-                .map_or_else(|| "undefined".into(), |v| serde_json::json!(v).to_string());
-            format!("--define:import.meta.env.{key}={literal}")
-        })
-        .collect())
 }

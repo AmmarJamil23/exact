@@ -643,6 +643,7 @@ impl Parser<'_> {
         let span = self.expect_word("api")?;
         let api_name = self.named_ident(span)?;
         let mut base_url = String::new();
+        let mut setting = None;
         let mut shared_lines: Vec<SourceLine> = Vec::new();
         let mut endpoints: Vec<(String, Vec<Param>, TypeExpr, Vec<SourceLine>, Span)> = Vec::new();
         self.block_or_brace(|p| {
@@ -773,6 +774,20 @@ impl Parser<'_> {
                 }
                 if key == "url" {
                     if let Some(SourceWord::Quoted(u)) = words.first() {
+                        setting = if u.contains("{env:") {
+                            let name = u.strip_prefix("{env:")
+                                .and_then(|s| s.strip_suffix('}'))
+                                .filter(|s| !s.contains(['{', '}']) && words.len() == 1)
+                                .ok_or_else(|| SyntaxError {
+                                    id: "syntax-source-line",
+                                    message: format!("use `{{env:NAME}}` as the entire API base URL in place of `{u}`"),
+                                    span: kspan,
+                                })?;
+                            p.names.vnext_mut().api_settings.push((name.to_owned(), kspan));
+                            Some(name.to_owned())
+                        } else {
+                            None
+                        };
                         base_url = u.trim_end_matches('/').to_string();
                     }
                 } else {
@@ -787,6 +802,19 @@ impl Parser<'_> {
         })?;
         self.finish(am, crate::cst::SyntaxKind::ApiDecl);
 
+        let url_words = |path: Option<&str>| {
+            if let Some(path) =
+                path.filter(|p| p.starts_with("http://") || p.starts_with("https://"))
+            {
+                return vec![SourceWord::Quoted(path.to_owned())];
+            }
+            if let Some(name) = &setting {
+                let mut words = vec![SourceWord::ApiBase(name.clone())];
+                words.extend(path.map(|p| SourceWord::Quoted(p.to_owned())));
+                return words;
+            }
+            vec![SourceWord::api_url(&base_url, path)]
+        };
         for (ep_name, params, shape, ep_lines, sspan) in endpoints {
             let lowered_name = format!("{api_name}__{ep_name}");
             let mut merged_lines = Vec::new();
@@ -798,18 +826,9 @@ impl Parser<'_> {
                         Some(SourceWord::Quoted(p)) => p.as_str(),
                         _ => "",
                     };
-                    let full_url = if path.starts_with("http://") || path.starts_with("https://") {
-                        path.to_string()
-                    } else if path.starts_with('/') {
-                        format!("{base_url}{path}")
-                    } else if base_url.is_empty() {
-                        path.to_string()
-                    } else {
-                        format!("{base_url}/{path}")
-                    };
                     merged_lines.push(SourceLine {
                         key: "url".into(),
-                        words: vec![SourceWord::Quoted(full_url)],
+                        words: url_words(Some(path)),
                         span: line.span,
                     });
                     has_url = true;
@@ -837,7 +856,7 @@ impl Parser<'_> {
                     0,
                     SourceLine {
                         key: "url".into(),
-                        words: vec![SourceWord::Quoted(base_url.clone())],
+                        words: url_words(None),
                         span: sspan,
                     },
                 );

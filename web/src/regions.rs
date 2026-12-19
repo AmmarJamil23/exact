@@ -27,7 +27,8 @@ mod name_guards;
 pub(crate) use eligibility::REPEATED_MANIFEST;
 use eligibility::*;
 pub(crate) use eligibility::{
-    admit_stack_entry, can_defer, data_eligible, eligible, own_selection, share_url, stack_views,
+    admit_stack_entry, can_defer, changes_router, data_eligible, eligible, guarded_frames,
+    own_selection, share_url, stack_views,
 };
 use loader::*;
 use name_guards::*;
@@ -56,10 +57,24 @@ pub(crate) struct Document {
 }
 
 impl Document {
-    pub(crate) fn remap_ranges(&mut self, map: &impl Fn(usize) -> usize) {
+    pub(crate) fn remap_ranges(
+        &mut self,
+        map: impl Fn(usize) -> usize,
+        mut resolve: impl FnMut(&str) -> String,
+    ) {
         self.view = map(self.view.start)..map(self.view.end);
+        let mut expand = |text: &mut String| {
+            if text.contains(crate::css_sheet::Sheet::MARK) {
+                *text = resolve(text);
+            }
+        };
         for edit in &mut self.edits {
             edit.range = map(edit.range.start)..map(edit.range.end);
+            // Preserve the independent edit check across CSS expansion.
+            expand(&mut edit.source);
+            if let Change::Replace(body) = &mut edit.change {
+                expand(body);
+            }
         }
     }
 }
@@ -85,32 +100,40 @@ impl Draft {
 pub(crate) struct Edit {
     range: std::ops::Range<usize>,
     source: String,
-    body: Option<String>,
-    covering: bool,
-    route_url: bool,
+    change: Change,
+}
+
+#[derive(Clone)]
+enum Change {
+    Replace(String),
+    RemoveCover,
+    // The shared URL codec gets its name after the documents are emitted.
+    RouteUrl,
 }
 
 impl Edit {
-    pub(crate) fn at(start: usize, source: &str, body: Option<String>) -> Self {
+    fn new(start: usize, source: &str, change: Change) -> Self {
         Self {
             range: start..start + source.len(),
             source: source.into(),
-            body,
-            covering: false,
-            route_url: false,
+            change,
         }
     }
 
+    pub(crate) fn at(start: usize, source: &str, body: String) -> Self {
+        Self::new(start, source, Change::Replace(body))
+    }
+
     pub(crate) fn covering(start: usize, source: &str) -> Self {
-        let mut edit = Self::at(start, source, Some(String::new()));
-        edit.covering = true;
-        edit
+        Self::new(start, source, Change::RemoveCover)
+    }
+
+    fn removes_cover(&self) -> bool {
+        matches!(self.change, Change::RemoveCover)
     }
 
     pub(crate) fn route_url(start: usize) -> Self {
-        let mut edit = Self::at(start, "", None);
-        edit.route_url = true;
-        edit
+        Self::new(start, "", Change::RouteUrl)
     }
 
     pub(crate) fn template(
@@ -124,7 +147,7 @@ impl Edit {
             .next()
             .filter(|_| matches.next().is_none())
             .ok_or_else(|| format!("Continuation template needs one {source:?} point"))?;
-        Ok(Self::at(start + offset, source, Some(body.into())))
+        Ok(Self::at(start + offset, source, body.into()))
     }
 
     pub(crate) fn shift(&mut self, start: usize, bytes: usize) {
@@ -153,7 +176,6 @@ fn continuation(
     script: &str,
     document: &Document,
     view: &str,
-    live: &str,
     handoff: Handoff<'_>,
     local: bool,
 ) -> Result<String, String> {
@@ -168,7 +190,7 @@ fn continuation(
     let mut edits = document
         .edits
         .iter()
-        .filter(|edit| !edit.covering || !handoff.keep_covering)
+        .filter(|edit| !edit.removes_cover() || !handoff.keep_covering)
         .collect::<Vec<_>>();
     let start = document
         .view
@@ -179,7 +201,7 @@ fn continuation(
         .get(start..document.view.end)
         .filter(|text| text.starts_with("const view="))
         .ok_or("Continuation view definition")?;
-    let view = Edit::at(start, definition, Some(view.into()));
+    let view = Edit::at(start, definition, view.into());
     edits.push(&view);
     // A control can enlarge the row writer after the transaction template is assembled.
     // Locate the patch in the final script, outside the authored view.
@@ -226,11 +248,11 @@ fn continuation(
             ));
         }
         js.push_str(&script[at..edit.range.start]);
-        if edit.route_url {
-            js.push_str(route_url);
-        } else {
-            js.push_str(edit.body.as_deref().unwrap_or(live));
-        }
+        js.push_str(match &edit.change {
+            Change::Replace(body) => body,
+            Change::RemoveCover => "",
+            Change::RouteUrl => route_url,
+        });
         at = edit.range.end;
     }
     js.push_str(&script[at..end]);
@@ -358,7 +380,11 @@ pub(crate) fn split(
     if let Some(url) = url {
         let replaced: BTreeSet<_> = outcome.scripted.iter().chain(&outcome.stripped).collect();
         for (file, document) in scripts.iter().filter(|(file, _)| !replaced.contains(file)) {
-            if let Some(edit) = document.edits.iter().find(|edit| edit.route_url) {
+            if let Some(edit) = document
+                .edits
+                .iter()
+                .find(|edit| matches!(edit.change, Change::RouteUrl))
+            {
                 let at = document.activation.start + edit.range.start;
                 files
                     .get_mut(file)
@@ -468,7 +494,7 @@ pub(crate) fn evaluate(
 
 // A pattern document knows its route name even when its parameters and query
 // are supplied by the URL that opens it.
-fn only_route_names(plan: &Plan, gate: Code, router: u64) -> bool {
+pub(crate) fn only_route_names(plan: &Plan, code: Code, router: u64) -> bool {
     let is_top = |op: exact_plan::bytecode::Instruction| {
         op.op == Opcode::Call && op.args[0] == Stdlib::Top as u64
     };
@@ -477,7 +503,7 @@ fn only_route_names(plan: &Plan, gate: Code, router: u64) -> bool {
     let is_name = |op: exact_plan::bytecode::Instruction| op.op == Opcode::Field && op.args[0] == 1;
     let instructions =
         |code| exact_plan::bytecode::instructions(plan.code(code)).map(Result::unwrap);
-    let mut pending = vec![gate];
+    let mut pending = vec![code];
     let mut seen = BTreeSet::new();
     while let Some(body) = pending.pop() {
         if !seen.insert((body.offset, body.len)) {
@@ -654,20 +680,22 @@ pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
     codes_for(plan, plan.facts.cold_region.is_some(), &BTreeSet::new())
 }
 
+pub(crate) fn codes_with_timer_actions(plan: &Plan) -> Vec<Code> {
+    let mut bodies = codes(plan);
+    bodies.extend(
+        plan.timers
+            .iter()
+            .map(|timer| plan.action(timer.action).body),
+    );
+    bodies
+}
+
 fn codes_for(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Code> {
     let mut codes = node_codes(plan, cold, stack_views);
     if cold {
-        codes.extend(
-            plan.timers
-                .iter()
-                .flat_map(|timer| timer_codes(plan, timer)),
-        );
+        codes.extend(plan.all_timer_codes());
     }
     codes
-}
-
-fn timer_codes(plan: &Plan, timer: &exact_plan::TimersRow) -> [Code; 3] {
-    [timer.gate, timer.key, plan.action(timer.action).body]
 }
 
 fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Code> {
@@ -713,10 +741,6 @@ fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Cod
         }
     }
     codes
-}
-
-pub(crate) fn guarded_frames_pub(plan: &Plan) -> bool {
-    guarded_frames(plan)
 }
 
 pub(crate) fn has_multi_route_guards(plan: &Plan) -> bool {

@@ -118,16 +118,31 @@ fn tree(n: &Node, out: &mut String) {
 
 /// `env()` without a fallback, as CSS writes it, or a local inset's `var()`.
 pub(super) fn env(term: EnvTerm, out: &mut String) {
-    if let EnvTerm::WindowInset(screen, edge, fallback) = term {
-        use super::super::env::{SCREEN_PREFIX, WINDOW_PREFIX};
-        out.push_str("var(");
-        out.push_str(if screen { SCREEN_PREFIX } else { WINDOW_PREFIX });
-        out.push_str(edge.name());
+    use super::super::env::InlineInset;
+    let inset = match term {
+        EnvTerm::WindowInset(screen, edge, fallback) => {
+            Some((InlineInset::Window { screen }, edge.name(), fallback))
+        }
+        EnvTerm::Inline(source, end, fallback) => {
+            Some((source, if end { "end" } else { "start" }, fallback))
+        }
+        _ => None,
+    };
+    if let Some((source, side, fallback)) = inset {
+        out.push_str("var(--");
+        out.push_str(source.prefix());
+        out.push_str(side);
         if let Some(bits) = fallback {
             out.push_str(", ");
             out.push_str(&f32::from_bits(bits).to_string());
             out.push_str("px");
         }
+        out.push(')');
+        return;
+    }
+    if let EnvTerm::Bar(end) = term {
+        out.push_str("var(");
+        out.push_str(super::super::env::BAR_INSETS[usize::from(end)]);
         out.push(')');
         return;
     }
@@ -153,6 +168,7 @@ pub(super) fn env(term: EnvTerm, out: &mut String) {
     }
     out.push_str("env(");
     match term {
+        EnvTerm::InputPx => unreachable!("binding inputs exist only during linking"),
         EnvTerm::Inset(edge) => {
             out.push_str("safe-area-inset-");
             out.push_str(edge.name());
@@ -178,7 +194,9 @@ pub(super) fn env(term: EnvTerm, out: &mut String) {
                 p => value(f64::from(p), Unit::Percent, out),
             }
         }
-        EnvTerm::KeyboardBottom
+        EnvTerm::Inline(..)
+        | EnvTerm::Bar(_)
+        | EnvTerm::KeyboardBottom
         | EnvTerm::Local(_)
         | EnvTerm::LocalRegion(..)
         | EnvTerm::WindowInset(..) => {

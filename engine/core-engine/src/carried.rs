@@ -1,8 +1,5 @@
 //! What each node carries, for a comparison with the current engine's properties.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -134,73 +131,71 @@ pub(super) fn separator_role(
     .then_some(exact_scene::Role::Separator as u32)
 }
 
-/// Carried video media state for `<video>` nodes (`LLP 1042`).
+/// Audio shares the source and transport flags of its VideoMedia row.
 #[cfg(exact_native)]
-pub(super) struct VideoRow {
-    pub(super) flags: u32,
-    pub(super) src: String,
-}
-
-/// Read `<video>` playback attributes from carried columns (skipping `<audio>` nodes).
-#[cfg(exact_native)]
-pub(super) fn video_props(properties: &exact_core::scene_delta::Properties) -> Option<VideoRow> {
+pub(super) fn publish_media(
+    sides: &mut exact_scene::Sides,
+    node: u32,
+    properties: &exact_core::scene_delta::Properties,
+    fit: u32,
+) -> Result<(), exact_core::CoreFault> {
     use exact_core::scene_delta::{columns::Value, StringProperty};
     use exact_core_plan::vocab::PropId;
+    let Some(set) = properties.carried() else {
+        return Ok(());
+    };
     if properties
-        .owned(StringProperty::SemanticTag)
-        .ok()
-        .flatten()
-        .as_deref()
-        == Some("audio")
+        .string(StringProperty::SemanticTag)
+        .is_some_and(|tag| tag == "audio")
     {
-        return None;
+        #[cfg(not(exact_audio))]
+        return Ok(());
+        #[cfg(exact_audio)]
+        {
+            let number = |id: PropId| match set.get(id as u16) {
+                Some(Value::Float(bits)) if f64::from_bits(*bits).is_finite() => {
+                    f64::from_bits(*bits) as f32
+                }
+                Some(Value::Int(n)) => *n as f32,
+                _ => 1.,
+            };
+            let volume = number(PropId::Volume).clamp(0., 1.);
+            let rate = number(PropId::PlaybackRate).clamp(0.25, 4.);
+            crate::publication::side(sides, exact_scene::AudioPlayback::new(node, volume, rate));
+        }
     }
-    let set = properties.carried()?;
     let src = match set.get(PropId::Src as u16) {
-        Some(Value::Str(s)) => s.try_string().ok()?,
+        Some(Value::Str(s)) => s.try_string()?,
         _ => String::new(),
     };
-    let is_url = src.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-    });
-    let has_other_scheme = !is_url
-        && src.split_once(':').is_some_and(|(scheme, _)| {
-            !scheme.is_empty()
-                && !scheme.contains('/')
-                && scheme
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-        });
-    let bundled = !src.is_empty() && !is_url && !has_other_scheme;
-    let flags = video_flags(set.as_ref(), bundled);
-    Some(VideoRow { flags, src })
+    let flags = video_flags(set.as_ref(), &src);
+    crate::publication::insert(sides, exact_scene::VideoMedia::new(node, flags, fit), src);
+    Ok(())
 }
 
 #[cfg(any(test, exact_native))]
-fn video_flags(set: &dyn exact_core::scene_delta::columns::Set, bundled: bool) -> u32 {
+fn video_flags(set: &dyn exact_core::scene_delta::columns::Set, src: &str) -> u32 {
     use exact_core::scene_delta::columns::Value;
     use exact_core_plan::vocab::PropId;
-    let flag = |id: PropId, bit: u32| -> u32 {
-        if matches!(set.get(id as u16), Some(Value::Bool(true))) {
-            bit
-        } else {
-            0
-        }
-    };
+    let has_scheme = src.split_once(':').is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    });
+    let bundled = !src.is_empty() && !has_scheme;
+    let enabled = |id: PropId| matches!(set.get(id as u16), Some(Value::Bool(true)));
     let paused = match set.get(PropId::Paused as u16) {
         Some(Value::Bool(v)) => *v,
-        _ => match set.get(PropId::Autoplay as u16) {
-            Some(Value::Bool(v)) => !*v,
-            // Match HTML <video> default: paused unless playback is requested via `paused=false` or `autoplay=true`.
-            _ => true,
-        },
+        // Media starts paused unless the app requests playback.
+        _ => !enabled(PropId::Autoplay),
     };
     u32::from(paused)
-        | flag(PropId::Loop, 1 << 1)
-        | flag(PropId::Muted, 1 << 2)
-        | flag(PropId::Playsinline, 1 << 3)
+        | (u32::from(enabled(PropId::Loop)) << 1)
+        | (u32::from(enabled(PropId::Muted)) << 2)
+        | (u32::from(enabled(PropId::Playsinline)) << 3)
         | (u32::from(bundled) << 4)
-        | flag(PropId::Controls, 1 << 5)
+        | (u32::from(enabled(PropId::Controls)) << 5)
 }
 
 #[cfg(test)]
@@ -253,16 +248,19 @@ pub(super) fn native_view_payload(
         let Some(Value::Str(hatch)) = set.get(PropId::Hatch as u16) else {
             return None;
         };
-        if *hatch != "arranged-panes" {
-            return None;
-        }
         let Some(Value::Str(data)) = set.get(PropId::Dataset as u16) else {
             return None;
         };
-        return data.with_str(|dataset| {
-            exact_core_plan::presentation::pane_layout(dataset)?;
-            Some(format!("arranged-panes\0{dataset}"))
-        });
+        if *hatch == "navigation-bar" {
+            return data.with_str(|dataset| Some(format!("navigation-bar\0{dataset}")));
+        }
+        if *hatch == "arranged-panes" {
+            return data.with_str(|dataset| {
+                exact_core_plan::presentation::pane_layout(dataset)?;
+                Some(format!("arranged-panes\0{dataset}"))
+            });
+        }
+        return None;
     }
     let set = properties.carried()?;
     let tag = match set.get(PropId::NativeViewModuleName as u16) {
@@ -273,6 +271,50 @@ pub(super) fn native_view_payload(
         return None;
     }
     let props = match set.get(PropId::NativeViewProps as u16) {
+        Some(Value::Str(s)) => s.try_string().ok().unwrap_or_else(|| "{}".into()),
+        _ => "{}".into(),
+    };
+    let mut payload = String::with_capacity(tag.len() + 1 + props.len());
+    payload.push_str(&tag);
+    payload.push('\0');
+    payload.push_str(&props);
+    Some(payload)
+}
+
+/// Read a declared UIKit element hatch and its serialized dataset JSON packed as
+/// `"{hatch}\0{dataset_json}"` (`LLP 1075.003.000`).
+#[cfg(all(exact_native, exact_hatches))]
+pub(super) fn hatch_payload(
+    kind: exact_scene::Kind,
+    properties: &exact_core::scene_delta::Properties,
+    plan: &exact_plan::Plan,
+    uikit: bool,
+) -> Option<String> {
+    use exact_core::scene_delta::columns::Value;
+    use exact_core_plan::vocab::PropId;
+    if !uikit || kind == exact_scene::Kind::NativeView {
+        return None;
+    }
+    let set = properties.carried()?;
+    let Some(Value::Str(hatch)) = set.get(PropId::Hatch as u16) else {
+        return None;
+    };
+    if *hatch == "arranged-panes" {
+        return None;
+    }
+    let ios = exact_plan::Plan::hatch_platform_bit("ios");
+    let declared = hatch.with_str(|word| {
+        !word.is_empty()
+            && plan
+                .hatches
+                .iter()
+                .any(|h| plan.str(h.word) == word && (h.platforms & ios) != 0)
+    });
+    if !declared {
+        return None;
+    }
+    let tag = hatch.try_string().ok()?;
+    let props = match set.get(PropId::Dataset as u16) {
         Some(Value::Str(s)) => s.try_string().ok().unwrap_or_else(|| "{}".into()),
         _ => "{}".into(),
     };
@@ -744,10 +786,18 @@ pub(super) fn transform_row(
     if let Some(paint) = paint {
         // Keep the same policy and keys. The next change starts at the model
         // value reached during direct manipulation, including a reversal.
+        if let Some(list) = paint.transition {
+            list.apply(&mut policy);
+        }
         if paint.skip_transition[0] {
-            policy.timing = Default::default();
-            policy.background = Default::default();
-            policy.rotate = Default::default();
+            // Distinguish none from a zero-duration linear transition.
+            let disabled = exact_scene::TransitionTiming {
+                curve: u32::MAX,
+                ..Default::default()
+            };
+            policy.timing = [disabled; 4];
+            policy.background = disabled;
+            policy.rotate = disabled;
         }
         if let Some(duration) = paint.layout_duration {
             policy.layout.duration = duration;
@@ -890,14 +940,7 @@ pub(super) fn keyframe_anim_row(
     let Some(paint) = paint else {
         return Ok(None);
     };
-    let enter = paint
-        .owned_enter_anims
-        .as_ref()
-        .map_or(paint.enter_anims, |l| l.entries());
-    let exit = paint
-        .owned_exit_anims
-        .as_ref()
-        .map_or(paint.exit_anims, |l| l.entries());
+    let [enter, exit] = &paint.animations;
     if enter.is_empty() && exit.is_empty() {
         return Ok(None);
     }
@@ -945,15 +988,8 @@ pub(super) fn keyframe_anim_row(
     };
     let enter_wire = map_entries(enter);
     let exit_wire = map_entries(exit);
-    let flags = (if !enter_wire.is_empty() {
-        anim_flag::HAS_ENTER
-    } else {
-        0
-    }) | (if !exit_wire.is_empty() {
-        anim_flag::HAS_EXIT
-    } else {
-        0
-    });
+    let flags = u32::from(!enter_wire.is_empty()) * anim_flag::HAS_ENTER
+        | u32::from(!exit_wire.is_empty()) * anim_flag::HAS_EXIT;
     let wire = encode_base64_wire(&enter_wire, &exit_wire)
         .map_err(|e| format!("node {node} keyframe animation wire encoding failed: {e}"))?;
     Ok(Some((exact_scene::KeyframeAnim::new(node, flags), wire)))
@@ -1068,6 +1104,8 @@ pub(super) fn uses_pointer(uses: &exact_core_plan::Counts) -> bool {
         "handlers.event.pointerdown",
         "handlers.event.pointermove",
         "handlers.event.pointerup",
+        "handlers.event.wheel",
+        "handlers.event.historyswipe",
     ]
     .iter()
     .any(|key| uses.contains_key(*key))
@@ -1116,8 +1154,16 @@ pub(super) fn pointer_target(
     }
     let item = plan.node(NodesId(site.declaration));
     let (mut down, mut motion, mut up) = (0, 0, 0);
+    let (mut wheel, mut history) = (0, 0);
     for id in item.handlers.iter() {
-        match plan.handler(id).event {
+        let handler = plan.handler(id);
+        match handler.event {
+            EventKind::Wheel => {
+                let veto = exact_core_plan::wheel_consumption(plan, handler.action)
+                    .expect("conditional wheel veto refused at admission");
+                wheel = if veto { 2 } else { 1 };
+            }
+            EventKind::Historyswipe => history = 1,
             EventKind::Pointerdown => down = 1,
             EventKind::Pointermove => motion = 1,
             EventKind::Pointerup => up = 1,
@@ -1132,13 +1178,13 @@ pub(super) fn pointer_target(
             if b.kind != BindingKind::Style || b.id != exact_schema::StyleId::Cursor as u16 {
                 return None;
             }
-            exact_core_plan::direct(plan.code(b.expr), Opcode::Str).map(|i| plan.str(StrId(i)))
+            exact_core_plan::direct(&plan.code_at(b.expr), Opcode::Str).map(|i| plan.str(StrId(i)))
         })
         .unwrap_or("");
-    if down | motion | up != 0 || !cursor.is_empty() {
+    if down | motion | up | wheel | history != 0 || !cursor.is_empty() {
         crate::publication::insert(
             sides,
-            exact_scene::PointerTarget::new(node, down, motion, up),
+            exact_scene::PointerTarget::new(node, down, motion, up, wheel, 0, 0),
             cursor.into(),
         );
     }

@@ -65,27 +65,32 @@ pub fn authored_test(request: &Request) -> Outcome {
     run_tests(request, None)
 }
 
-/// The CLI owns the TypeScript toolchain. Device session libraries never link it.
-pub type AppBuilder = fn(&Path, &str, &[String]) -> Result<Vec<u8>, String>;
+pub type RustAnswers = std::collections::BTreeMap<(String, Vec<u8>), Vec<u8>>;
+
+/// The CLI owns the compilers. Device session libraries never link them.
+#[derive(Clone, Copy, Debug)]
+pub struct AppBuilder {
+    pub typescript: fn(&Path, &str, &[String]) -> Result<Vec<u8>, String>,
+    pub rust: fn(&Path, &exact_plan::Plan) -> Result<Option<RustAnswers>, String>,
+}
 
 pub fn test_with_builder(request: &Request, build: AppBuilder) -> Outcome {
     run_tests(request, Some(build))
 }
 
+fn offline_images() -> bool {
+    std::env::var_os("EXACT_TEST_OFFLINE_IMAGES").is_some_and(|v| v == "1")
+}
+
 fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
-    let raw_target = request.target.as_deref().unwrap_or("app.test.contract");
-    let raw_path = request.cwd.join(raw_target);
-    let (file, path) = if raw_path.is_dir() {
-        let joined = raw_path.join("app.test.contract");
-        (
-            format!("{}/app.test.contract", raw_target.trim_end_matches('/')),
-            joined,
-        )
-    } else {
-        (raw_target.to_string(), raw_path)
-    };
+    use crate::test_driver;
+    let mut file = PathBuf::from(request.target.as_deref().unwrap_or("app.test.contract"));
+    if request.cwd.join(&file).is_dir() {
+        file.push("app.test.contract");
+    }
+    let path = request.cwd.join(&file);
     let refused = |why: String| {
-        let refusal = explained(ids::SESSION_REFUSED, format!("{file}: {why}"));
+        let refusal = explained(ids::SESSION_REFUSED, format!("{}: {why}", file.display()));
         Outcome::refused(vec![refusal])
     };
     let text = std::fs::read_to_string(&path).map_err(|error| error.to_string());
@@ -95,57 +100,51 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
     // component is run standalone: its first component is the root, and
     // the session compiles the file itself.
     let root = match &text {
-        Ok(text) => contract::standalone_root(text).map_err(|error| error.to_string()),
-        Err(why) if request.target.is_some() => Err(why.clone()),
-        Err(_) => Ok(None),
+        Ok(text) => match contract::standalone_root(text) {
+            Ok(root) => root,
+            Err(error) => return refused(error.to_string()),
+        },
+        Err(why) if request.target.is_some() => return refused(why.clone()),
+        Err(_) => None,
     };
-    let root = match root {
-        Ok(root) => root,
-        Err(why) => return refused(why),
-    };
+    let fixtures = path.parent().unwrap_or(&request.cwd);
     let app = match &root {
-        Some(_) => path,
-        None => {
-            let parent_app = path
-                .parent()
-                .filter(|dir| dir.join("app.contract").is_file())
-                .map(Path::to_path_buf);
-            match parent_app.ok_or(()).or_else(|_| app(request)) {
-                Ok(app) => app,
-                Err(refusal) => return Outcome::refused(vec![refusal]),
-            }
-        }
+        Some(_) => path.clone(),
+        None if fixtures.join("app.contract").is_file() => fixtures.to_owned(),
+        None => match app(request) {
+            Ok(app) => app,
+            Err(refusal) => return Outcome::refused(vec![refusal]),
+        },
     };
-    let mode = crate::test_driver::CompileMode::Authored;
+    let mode = test_driver::CompileMode::Authored;
     let tests = text.and_then(|text| {
         if let Some(root) = root {
-            crate::test_driver::standalone(&root, &mode.engine(&app)?)?;
+            test_driver::standalone(&root, &mode.engine(&app)?)?;
         }
-        crate::test_driver::parse(&app, &text, mode)
+        test_driver::parse(&app, &text, mode)
     });
     let tests = match tests {
         Ok(tests) if tests.is_empty() => return refused("declare at least one test".into()),
         Ok(tests) => tests,
         Err(why) => return refused(why),
     };
-    let shared = tests.len() > 1 || tests.iter().any(crate::test_driver::reloads);
-    let suite = crate::startup::SuitePlan::new(shared, build);
+    let shared = tests.len() > 1 || tests.iter().any(test_driver::reloads);
+    let suite = crate::startup::SuitePlan::new(shared, build).with_offline_images(offline_images());
     let mut rows = Vec::with_capacity(tests.len());
     let mut failed = 0;
     let mut unknown = 0;
     let mut findings = Vec::new();
-    let cases = crate::test_driver::TestApp {
+    let cases = test_driver::TestApp {
         path: &app,
+        fixtures,
         carrying: &crate::built_carrier(),
         suite: Some(&suite),
     };
     for test in tests {
-        if let Some(reason) = crate::test_driver::host_requirement(&test) {
+        let explain = |id, why: &str| explained(id, format!("{}: {why}", test.name));
+        if let Some(reason) = test_driver::host_requirement(&test) {
             unknown += 1;
-            findings.push(explained(
-                ids::VERIFY_INCOMPLETE,
-                format!("{}: {reason}", test.name),
-            ));
+            findings.push(explain(ids::VERIFY_INCOMPLETE, &reason));
             rows.push(json!({
                 "name": test.name, "unknown": reason, "failures": [], "injected": [],
                 "carrier_asks": 0, "inputs": [], "checkpoint": null,
@@ -157,11 +156,8 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
             refused.failures.push(why);
             (refused, vec![])
         });
-        let inputs: Vec<_> = result
-            .turns
-            .into_iter()
-            .map(|turn| turn.input.to_string())
-            .collect();
+        let turns = result.turns.into_iter();
+        let inputs: Vec<_> = turns.map(|turn| turn.input.to_string()).collect();
         let hits: Vec<_> = result
             .hits
             .into_iter()
@@ -172,15 +168,22 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         // What the session's end said that fails nothing: beside the test's row, and a
         // warning.
         for sentence in &said {
-            let mut finding = explained(ids::SESSION_REFUSED, format!("{}: {sentence}", test.name));
+            let mut finding = explain(ids::SESSION_REFUSED, sentence);
             finding.severity = exact_diag::Severity::Warning;
             findings.push(finding);
         }
-        for why in &result.failures {
-            findings.push(explained(
-                ids::VERIFY_FALSE,
-                format!("{}: {why}", test.name),
-            ));
+        // A launch preference can fail at the initial checkpoint, before any input.
+        let end = result.checkpoint.as_deref().filter(|_| !inputs.is_empty());
+        for (index, why) in result.failures.iter().enumerate() {
+            let mut finding = explain(ids::VERIFY_FALSE, why);
+            if let Some(checkpoint) = end {
+                finding = finding.lost("The test failed.");
+                if index == 0 {
+                    let trace = format!("{} -> checkpoint {checkpoint}", inputs.join("; "));
+                    finding = finding.actual(trace);
+                }
+            }
+            findings.push(finding);
         }
         let mut row = json!({
             "name": test.name, "failures": result.failures, "injected": hits,
@@ -1335,11 +1338,12 @@ const VERIFY_WAIT_MS: u64 = 5_000;
 /// asked with `--handle`, answers with its handle, and `exact wait` takes the receipt.
 pub fn verify(request: &Request) -> Outcome {
     acted(app(request).and_then(|app| start(&app)), |client| {
-        let op = Op::StartVerify {
+        let op = Op::StartVerify(api::VerifyRequest {
             depth: request.integer("depth").map(|d| d as u32),
             states: request.integer("states").map(|n| n as u64),
             merge: request.string("merge").map(String::from),
-        };
+            offline_images: offline_images(),
+        });
         let info = ask(client, op, pick!(Answer::Handle, h => h))?;
         if request.flag("handle") {
             return Ok(handle_outcome(info, client.checkpoint()));

@@ -216,6 +216,29 @@ struct RowRasterRuntimeTests {
       "resting trim must reclaim unpinned tiles"
     )
 
+    let cache = RowRasterShelf(sessionId: 8, maxBytes: tileBytes * 9)
+    let keys = (0..<9).map {
+      RowRasterKey(contentDigest: UInt64($0), envEpoch: 1, widthPx: 100, heightPx: 100)
+    }
+    for key in keys { cache.storeRendered(key: key, image: out) }
+    cache.pin(keys[0])
+    cache.pin(keys[0])
+    cache.unpin(keys[0])
+    precondition(cache.cachedImage(for: keys[1]) === out)
+    precondition(cache.reserve(node: 2, nodeGeneration: 1, key: keys[2]) == .hitCached)
+
+    // Both ways of hitting the cache must refresh the tile's age.
+    cache.trimUnpinnedForRefill(neededBytes: tileBytes)
+    precondition(cache.cachedCount == 8 && cache.cachedImage(for: keys[3]) == nil)
+    cache.trimUnpinnedForRefill(neededBytes: 6 * tileBytes)
+    precondition(cache.totalChargedBytes == 3 * tileBytes)
+    for key in keys.prefix(3) { precondition(cache.cachedImage(for: key) === out) }
+    cache.handleMemoryWarning()
+    precondition(cache.residentBytes == tileBytes && cache.cachedImage(for: keys[0]) === out)
+    cache.unpin(keys[0])
+    cache.trimUnpinnedForRefill(neededBytes: Int.max)
+    precondition(cache.cachedCount == 0 && cache.totalChargedBytes == 0)
+
     // 4. Monospace font rendering and RowRasterRenderCache key separation between sans and monospace.
     let fontCache = RowRasterRenderCache()
     let sansStyle = RowRasterTextStyle(weight: 400, monospace: false)

@@ -34,8 +34,11 @@ component Now
 - **The answer** is the JSON at `pointer` (`/data/items/0`), read field by field: other
   fields are left out, an absent `option` is `none`, anything else missing is `shape`.
   Rename in a `derive`.
-- **A failure** is a TypeScript `fetch`'s: `offline`, `timeout`, `refused`; `error` for a
-  status outside 200–299.
+- **A failure** can be `offline`, `timeout` or `refused`. For an HTTP error, Exact reads
+  a top-level string `reason` from the JSON body. Only successful replies use `pointer`.
+  For example, a 409 with `{"reason":"duplicate_post"}` sets both `failure(x).reason`
+  and `failure(x).code` to `"duplicate_post"`. Without a nonempty string, `reason`
+  is `""` and `code` is `"error"`.
 
 ## GraphQL, with a token the data module keeps
 

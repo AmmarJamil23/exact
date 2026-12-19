@@ -256,7 +256,14 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     if tbc.view.frame != targetBounds {
       tbc.view.frame = targetBounds
     }
-    tbc.view.layoutIfNeeded()
+    // When a bar changes edges it can cover the whole controller and give
+    // the selected child a full-height bottom inset. Let UIKit place it again.
+    if !hidden, tbc.view.window != nil, !tbc.view.bounds.isEmpty,
+      tbc.tabBar.bounds.size == tbc.view.bounds.size, !tbc.tabBar.isHidden,
+      tbc.tabBar.convert(tbc.tabBar.bounds, to: tbc.view) == tbc.view.bounds
+    {
+      tbc.view.setNeedsLayout()
+    }
     #if NAVIGATION
       if session.splitColumnCount(outletNode) > 1 {
         session.layoutSplitColumns(outletNode)
@@ -273,13 +280,16 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
         }
         if nav.view.frame != container.view.bounds {
           nav.view.frame = container.view.bounds
-          nav.view.layoutIfNeeded()
         }
       }
     #endif
     if let wrap = accessoryWrapper, let view = accessoryView {
       let sz = wrap.bounds.size
-      if sz.width > 0 && sz.height > 0 && view.frame != CGRect(origin: .zero, size: sz) {
+      if hatchesSelected(session) {
+        if sz.width > 0 && sz.height > 0 {
+          placeAccessory(accessoryNode, view, size: sz, notify: false, on: session)
+        }
+      } else if sz.width > 0 && sz.height > 0 && view.frame != CGRect(origin: .zero, size: sz) {
         view.frame = CGRect(origin: .zero, size: sz)
       }
     }
@@ -1108,10 +1118,12 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       return
     }
     if accessoryNode == accessoryId && accessoryView === view, let wrap = accessoryWrapper {
-      if view.superview !== wrap {
-        wrap.addSubview(view)
+      if view.superview !== wrap { wrap.addSubview(view) }
+      if hatchesSelected(session) {
+        placeAccessory(accessoryId, view, size: view.bounds.size, notify: false, on: session)
+      } else {
+        view.frame = CGRect(origin: .zero, size: view.frame.size)
       }
-      view.frame = CGRect(origin: .zero, size: view.frame.size)
       return
     }
     let old = accessoryNode
@@ -1119,24 +1131,61 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     if old != 0 && old != accessoryId && session.views[old] != nil {
       session.mount(old, ordering: true, framing: true)
     }
-    let wrap = UIView(frame: CGRect(origin: .zero, size: view.frame.size))
+    let size = hatchesSelected(session) ? view.bounds.size : view.frame.size
+    let wrap = UIView(frame: CGRect(origin: .zero, size: size))
     wrap.backgroundColor = .clear
     view.removeFromSuperview()
     if !syncNativeAccessoryMaskHook(session, view, true) {
       view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     }
-    view.frame = CGRect(origin: .zero, size: view.frame.size)
     wrap.addSubview(view)
-    #if APPEARANCE
-      if let layer = session.layers[accessoryId] {
-        session.placeLayer(layer, below: view.layer, in: wrap.layer)
-        layer.frame = view.frame
-      }
-    #endif
     accessoryNode = accessoryId
     accessoryView = view
     accessoryWrapper = wrap
+    if hatchesSelected(session) {
+      placeAccessory(accessoryId, view, size: size, notify: true, on: session)
+    } else {
+      view.frame = CGRect(origin: .zero, size: size)
+      #if APPEARANCE
+        if let layer = session.layers[accessoryId] {
+          session.placeLayer(layer, below: view.layer, in: wrap.layer)
+          layer.frame = view.frame
+        }
+      #endif
+    }
     tbc.bottomAccessory = UITabAccessory(contentView: wrap)
+  }
+
+  func placeAccessory(
+    _ id: UInt32, _ view: UIView, size: CGSize, notify: Bool?, on session: SessionView
+  ) {
+    guard id != 0, accessoryNode == id, accessoryView === view, let wrap = accessoryWrapper else {
+      return
+    }
+    let rect = CGRect(origin: .zero, size: size)
+    let owns = { [weak self] in
+      self?.accessoryNode == id && self?.accessoryView === view && self?.accessoryWrapper === wrap
+    }
+    let needsChild = {
+      view.bounds.size != rect.size || view.center != CGPoint(x: rect.midX, y: rect.midY)
+    }
+    func settleLayer() {
+      #if APPEARANCE
+        if let layer = session.layers[id] {
+          session.placeLayer(layer, below: view.layer, in: wrap.layer)
+          session.frameLayer(layer, rect)
+        }
+      #endif
+    }
+    guard let force = notify, force || needsChild() || hatchFrameChanged(session, view, rect) else {
+      settleLayer()
+      return
+    }
+    withHatchFrame(session, id, view, rect) {
+      guard owns() else { return }
+      settleLayer()
+      if owns() && needsChild() { session.frameView(view, rect) }
+    }
   }
 
   private func releaseAccessory() {
@@ -1183,6 +1232,12 @@ extension SessionView {
     -> Bool
   {
     guard let host = TabBarHost.attached(to: self), host.ownsAccessory(id) else { return false }
+    if hatchesSelected(self) {
+      host.placeAccessory(
+        id, object, size: framing ? frame.size : object.bounds.size,
+        notify: framing ? true : nil, on: self)
+      return true
+    }
     if framing { frameView(object, CGRect(origin: .zero, size: frame.size)) }
     #if APPEARANCE
       if let layer = layers[id] {
@@ -1222,6 +1277,13 @@ extension SessionView {
 
 @inline(__always) private func syncNativeAccessoryMaskHook<T: UIView>(
   _: T, _: UIView, _: Bool
+) -> Bool { false }
+@inline(__always) private func hatchesSelected<T: UIView>(_: T) -> Bool { false }
+@inline(__always) private func withHatchFrame<T: UIView>(
+  _: T, _: UInt32, _: UIView, _: CGRect, _ body: () -> Void
+) { body() }
+@inline(__always) private func hatchFrameChanged<T: UIView>(
+  _: T, _: UIView, _: CGRect
 ) -> Bool { false }
 
 #if NAVIGATION && NATIVE_HINTS

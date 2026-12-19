@@ -12,6 +12,51 @@ const ROUTED: &str = "apps/web-fixture/routes";
 const READ: &str = "web/tests/route-loading/read-routes";
 const STACK_ROUTES: &str = "web/tests/route-loading/stack-routes";
 
+#[test]
+fn the_activation_range_must_include_both_script_boundaries() {
+    let html = format!("{}'é'{}", crate::expr::SCRIPT_START, super::SCRIPT_END);
+    let read = |range| super::activation_body(html.as_bytes(), range, "index.html");
+    assert_eq!(read(0..html.len()).unwrap(), "'é'");
+    for range in [1..html.len(), 0..html.len() - 1, 0..html.len() + 1] {
+        assert!(read(range).unwrap_err().contains("index.html"));
+    }
+}
+
+#[test]
+fn only_a_moved_view_needs_the_arrival_guard() {
+    let hook = "/*split-blur{*/turn.receive=/*}split-blur*/";
+    let label = format!("const label={hook:?};");
+    let source = format!("{label}{hook}()=>0;");
+    for moved in [false, true] {
+        let read = super::select_waits(&source, moved).unwrap();
+        let prefix = if moved { "turn.receive=" } else { "" };
+        assert_eq!(read, format!("{label}{prefix}()=>0;"));
+    }
+    let broken = source.replace("/*}split-blur*/", "");
+    assert_eq!(
+        super::select_waits(&broken, false).unwrap_err(),
+        "Missing end of split-blur"
+    );
+}
+
+#[test]
+fn field_retries_survive_only_in_the_shared_runtime_of_a_moved_view() {
+    let entry = include_str!("../route-turn-entry.js");
+    let body = format!("function turn(){{{entry}}}");
+    let plain = crate::routes::split_hooks(&body, false);
+    let deferred = crate::routes::split_hooks(&body, true);
+    let inline = super::select_waits(&deferred, false).unwrap();
+    assert_eq!(inline, plain);
+    assert!(!inline.contains("routeBlur.pending"));
+    let moved = super::select_waits(&deferred, true).unwrap();
+    assert!(moved.contains("routeBlur.pending"));
+    assert!(moved.contains("routeBlur.steps.push"));
+    for source in [inline, moved] {
+        assert_eq!(source.matches("return routeReceive(arguments)").count(), 1);
+        assert!(!source.contains("split-blur"));
+    }
+}
+
 fn publish(app: &str, cold: ColdEntries, work: PublicationWork) -> (Envelope, tempfile::TempDir) {
     publish_at(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(app),
@@ -592,6 +637,61 @@ fn cold_home(app: &str, work: PublicationWork) -> (String, BTreeMap<String, Stri
         .iter()
         .map(|(route, path)| (route.clone(), read(path)));
     (cold.concat(), modules.collect())
+}
+
+#[test]
+fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"id":"test.local.routes","name":"Routes"}}"#,
+    )
+    .unwrap();
+    let mut source = String::from("routes nav:\n  home \"/\" render=client\n");
+    for i in 1..8 {
+        source.push_str(&format!("  page{i} \"/page{i}\" render=client\n"));
+    }
+    source.push_str(
+        r#"component App:
+  state count = 0
+  action increment:
+    count = count + 1
+  action visit(url: string):
+    nav = push(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=visit:
+      button count.toString() press=increment
+      button "Next" press=visit("/page1")
+      if top(nav).name == "home":
+        text "Welcome"
+"#,
+    );
+    for i in 1..8 {
+        source.push_str(&format!("      if top(nav).name == \"page{i}\":\n"));
+        for row in 0..20 {
+            source.push_str(&format!("        text \"Screen {i} row {row}\"\n"));
+        }
+    }
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    let (cold, modules) = cold_home(app.path().to_str().unwrap(), Default::default());
+    assert!(!cold.contains("Screen "), "home fetches another screen");
+    assert!(cold.contains("routeRows"));
+    for i in 1..8 {
+        let module = &modules[&format!("page{i}")];
+        assert!(module.contains(&format!("Screen {i} row 0")));
+        assert_eq!(module.matches("Screen ").count(), 20);
+        assert!(!module.contains("routeRows"), "page {i} repeats the router");
+    }
+}
+
+#[test]
+fn shared_start_keeps_global_reads_outside_the_loaders_scope() {
+    let start = "export default function(regionScript,regionLibrary){regionModule(regionScript)}";
+    let mut modules = BTreeMap::from([("home", start.to_owned()), ("item", start.to_owned())]);
+    let mut library = String::new();
+    super::share_start(&mut library, &mut modules).unwrap();
+    assert!(library.is_empty());
+    assert!(modules.values().all(|module| module == start));
 }
 
 /// A route drawn by two separate branches draws both from its module: neither is in what a
