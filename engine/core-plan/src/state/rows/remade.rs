@@ -249,29 +249,31 @@ impl Rows {
         writes: &LocalWrites<Value>,
         sites: &[String],
     ) -> Result<bool, Failure> {
-        let under = |address: String, site: &String| {
-            let tail = site.strip_prefix(address.as_str());
-            tail.is_some_and(|t| t.starts_with('/'))
-        };
         let mut own: Vec<String> = Vec::new();
         let mut inner: Vec<(String, usize, Vec<String>)> = Vec::new();
         for site in sites {
-            let ids = self.identities(Some(patch));
-            let Some(id) = ids.into_iter().find(|id| under(self.address(id), site)) else {
+            let Some(id) = site
+                .strip_prefix(&self.path)
+                .and_then(|r| r.strip_prefix(':')?.split_once(':'))
+                .filter(|(d, _)| *d == "0" || d.starts_with(|c: char| ('1'..='9').contains(&c)))
+                .and_then(|(d, a)| a.split_at_checked(d.parse().ok()?))
+                .and_then(|(id, tail)| tail.starts_with('/').then_some(id))
+                .filter(|id| match (&patch.runs, &patch.order) {
+                    (Some(runs), _) => runs.index_of(id, &self.at).is_some(),
+                    (_, Some(order)) => order.iter().any(|o| &**o == *id),
+                    _ => self.at.contains_key(*id),
+                })
+            else {
                 return Ok(false);
             };
             let stays = !patch.kept.iter().any(|(k, _)| &**k == id);
             let kept = self.get(id).filter(|_| stays);
-            let mut held = None;
-            for (k, n) in kept.iter().flat_map(|kept| kept.nested.iter().enumerate()) {
-                let under_nested = site
-                    .strip_prefix(n.rows.path.as_str())
-                    .is_some_and(|t| t.starts_with(':'));
-                if under_nested {
-                    held = Some(k);
-                    break;
-                }
-            }
+            let held = kept.and_then(|kept| {
+                kept.nested.iter().position(|n| {
+                    site.strip_prefix(n.rows.path.as_str())
+                        .is_some_and(|t| t.starts_with(':'))
+                })
+            });
             match held {
                 Some(k) => match inner.iter_mut().find(|(o, at, _)| o == id && *at == k) {
                     Some((_, _, sub)) => sub.push(site.clone()),

@@ -23,7 +23,7 @@ fn idle_turns_share_both_maps_and_removal_only_copies_the_affected_map() {
         .turn(|t| Ok((t.create_text("")?, t.create_text("")?)))
         .unwrap();
     let mut live = LiveTimes::new(&crate::COLUMNS, None);
-    Rc::make_mut(&mut live.nodes).insert(
+    live.nodes.insert(
         clock,
         LiveNode {
             is_time: true,
@@ -45,7 +45,7 @@ fn idle_turns_share_both_maps_and_removal_only_copies_the_affected_map() {
         .unwrap();
     assert!(!changed);
     assert!(Rc::ptr_eq(&idle.context, &live.context));
-    assert!(Rc::ptr_eq(&idle.nodes, &live.nodes));
+    assert!(idle.nodes.ptr_eq(&live.nodes));
     assert!(Rc::ptr_eq(&idle.intervals, &live.intervals));
     let (next, _) = core
         .turn(|t| {

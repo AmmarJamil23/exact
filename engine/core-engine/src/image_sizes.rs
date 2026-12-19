@@ -319,12 +319,20 @@ where
         let core = session.core();
         let style_reader = session.style_reader();
         let reader = style_reader.reader();
-        let mut numbers = self.view.numbers.clone();
-        let _ =
+        let mut owned;
+        let numbers = if !self.view.status.dirty()
+            && !self.view.status.recovering()
+            && self.view.last.is_some()
+        {
+            &self.view.numbers
+        } else {
+            owned = self.view.numbers.clone();
             self.view
                 .sites
-                .project::<EDITS>(&style_reader, &self.view.entries, &mut numbers)?;
-        self.collect_image_and_vector_rows(core, &style_reader, &reader, &numbers)
+                .project::<EDITS>(&style_reader, &self.view.entries, &mut owned)?;
+            &owned
+        };
+        self.collect_image_and_vector_rows(core, &style_reader, &reader, numbers)
     }
 
     fn collect_image_and_vector_rows(
@@ -342,7 +350,10 @@ where
         let mut vectors = Vec::new();
         let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
         while let Some(slot) = stack.pop() {
-            if let Some((kind, site)) = self.view.sites.site(core, slot) {
+            if let Some((kind, site)) = self.view.sites.site(core, slot).filter(|(k, s)| {
+                s.node_type == NodeType::Image as u8
+                    || matches!(k, exact_scene::Kind::Svg | exact_scene::Kind::SvgPart)
+            }) {
                 if let (Some(node), Some(row)) = (numbers.held(slot), reader.get(slot)) {
                     let size = row.layout.map_or([0.; 2], |l| {
                         [l.rect.width as f32 / 64., l.rect.height as f32 / 64.]
@@ -414,7 +425,7 @@ where
                                 lazy,
                             });
                         }
-                    } else if matches!(kind, exact_scene::Kind::Svg | exact_scene::Kind::SvgPart) {
+                    } else {
                         let data = crate::border::resolve_vector_paint(
                             kind,
                             site,
