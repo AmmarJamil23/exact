@@ -54,8 +54,6 @@ private final class OwnerReport {
   OwnerReport.forContent(content).deliver(content)
 }
 
-// UIKit can commit a push before the run loop waits. Consume the pending
-// report after the page and its bar are installed, while the scene is held.
 @MainActor func flushPushLayout(_ host: SessionView, _ revision: Revision) -> Bool {
   for entry in revision.entries {
     guard let page = host.controllers[entry.visit], host.isPushing(page),
@@ -74,8 +72,7 @@ private final class OwnerReport {
 }
 
 extension SessionView {
-  // UIKit may call both layout and safe-area callbacks during apply. Resolve the
-  // mount again after layout, either inside the resize animation or on the next turn.
+  // Coalesce layout and safe-area callbacks for the same mount during apply.
   func scheduleOwnerReport(_ content: SceneContent) {
     guard content.host === self, let node = UInt32(exactly: content.tag),
       let entry = entryByNode[node],
@@ -122,14 +119,12 @@ extension SessionView {
       let result = submitControllerSample(
         controller, content, node, generation, session, safe: safe, cover: cover && !sheet)
     else { return }
-    if result < 0 { self.refuse(self.sessionError()) }
-    if result >= 0 {
-      let measured = sampleViewGeometry(self)
-      if result > 0, acknowledgement != nil, isPushing(controller) {
-        pendingPushOwner = controller
-      }
-      if result > 0 || measured { self.take() }
+    guard result >= 0 else { return refuse(sessionError()) }
+    let measured = sampleViewGeometry(self)
+    if result > 0, acknowledgement != nil, isPushing(controller) {
+      pendingPushOwner = controller
     }
+    if result > 0 || measured { take() }
     // Cover can change only the inset terms, with no new scene to take.
     if result == 0 { refreshScrollTerms(self, within: content) }
   }

@@ -213,12 +213,10 @@ extension SessionView {
     renewNearbyImagesHook(self)
     captureViewportFrame(revision.header.revision)
     // The acknowledgement is after this turn's layout and before another input turn.
-    // A push can receive data and field commands while its bar moves. Acknowledge Back
-    // once the outgoing bar items disappear, which can happen after didShow.
+    // Back waits for the outgoing bar items to disappear, even after didShow.
     let acknowledge = { [weak self] (observer: CFRunLoopObserver?, _: CFRunLoopActivity) in
-      guard let self = self, let session = self.session, let snapshot = self.snapshot else {
-        CFRunLoopObserverInvalidate(observer)
-        return
+      guard let self, let session = self.session, let snapshot = self.snapshot else {
+        return CFRunLoopObserverInvalidate(observer)
       }
       beginHatchBorrow(self)
       defer { endHatchBorrow(self) }
@@ -234,11 +232,8 @@ extension SessionView {
       #else
         let takePushLayout = false
       #endif
-      guard hatchObserverAlive(self, session, snapshot, observer) else {
-        CFRunLoopObserverInvalidate(observer)
-        return
-      }
       CFRunLoopObserverInvalidate(observer)
+      guard hatchObserverAlive(self, session, snapshot, observer) else { return }
       let h = snapshot.header
       var ack = ExactSceneAcknowledgement(
         session: h.session, revision: h.revision, generation: h.generation)
@@ -301,7 +296,6 @@ extension SessionView {
         if accepted { held.forEach { $0() } }
       #endif
       if accepted { self.notifyCanvasImageMountAcknowledged() }
-      // Apply the destination's measured layout before Core Animation commits the frame.
       let tookPushLayout = takePushLayout && accepted
       if tookPushLayout { self.take() }
       DispatchQueue.main.async { [weak self] in
@@ -321,6 +315,8 @@ extension SessionView {
     acknowledgement = CFRunLoopObserverCreateWithHandler(
       nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_500_000, acknowledge)
     CFRunLoopAddObserver(CFRunLoopGetMain(), acknowledgement, .commonModes)
+    // UIKit can commit a push before the run loop waits. Deliver the pending
+    // measurement now that the page and bar are installed and the scene is held.
     if flushPushLayout(self, revision) { acknowledge(acknowledgement, .beforeWaiting) }
   }
 
