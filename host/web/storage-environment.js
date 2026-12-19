@@ -173,11 +173,11 @@ export function exclusiveSecret(store, prefix, name, work) {
     // A prior failed write belongs to an older snapshot, never this lease.
     discard();
     if (localStorage.getItem(marker) != null) {
-      localStorage.removeItem(key); localStorage.removeItem(marker); store.map.delete(name);
+      localStorage.removeItem(key); localStorage.removeItem(marker); store.peer(name, null);
     }
     const fresh = localStorage.getItem(key);
-    if (fresh != null) store.map.set(name, fresh);
-    else if (!store.map.get(name)?.startsWith(MEM)) store.map.delete(name);
+    // A lease can see another tab's change before its storage event. Wake readers on the first observation.
+    if (fresh != null || !store.map.get(name)?.startsWith(MEM)) store.peer(name, fresh);
     // Recovery is armed before the lease's first write (the store's `set`) or request with effects (`work`'s
     // argument), as on every host (LLP 1146 D5): an armed lease that fails or is cut off loses the secret.
     let armed = false;
@@ -186,12 +186,12 @@ export function exclusiveSecret(store, prefix, name, work) {
     let completed = false;
     try { const value = await work(arm); completed = true; return value; } finally {
       try { store.persist(); } finally { store.leased.delete(name); }
-      if (store.pending.has(name)) {
-        discard(); store.map.delete(name);
-        localStorage.removeItem(key);
-        throw new Error('The shared secret could not be persisted');
+      const failed = store.pending.has(name);
+      if (failed || (!completed && armed)) {
+        discard();
+        try { localStorage.removeItem(key); } finally { store.peer(name, null); }
+        if (failed) throw new Error('The shared secret could not be persisted');
       }
-      if (!completed && armed) { discard(); store.map.delete(name); localStorage.removeItem(key); }
       localStorage.removeItem(marker);
     }
   });
