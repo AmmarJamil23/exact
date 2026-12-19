@@ -92,6 +92,10 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
                 }
                 continue;
             }
+            AstKind::MethodDefinition(m) if !m.computed => m.key.span(),
+            AstKind::ObjectProperty(p) if !p.computed && (p.method || p.kind.is_accessor()) => {
+                p.key.span()
+            }
             AstKind::ExportSpecifier(spec) if spec.exported.name() == "crypto" => {
                 spec.exported.span()
             }

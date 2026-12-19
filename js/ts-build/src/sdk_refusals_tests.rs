@@ -197,8 +197,6 @@ fn fallback(symbol: &str, path: &str) -> &'static str {
         ("Function", "zod/v4/core/doc.js") => "yes, allowsEval gates fast parsing",
         ("Function", "zod/v4/core/compile.js") => "default compile falls back, strict rethrows",
         ("globalThis.crypto", _) => "no, presence check only",
-        ("process", "@noble/hashes/esm/sha2.js" | "zod/v4/core/json-schema-generator.js")
-        | ("with", "zod/v4/classic/schemas.js") => "n/a, method name",
         (".constructor", "@noble/hashes/esm/utils.js") => "no, isView check only",
         (".constructor", "date-fns/constructFrom.js") => "no, instanceof Date only",
         ("[<dynamic>]", "date-fns/constructFrom.js") => "no, symbol presence only",

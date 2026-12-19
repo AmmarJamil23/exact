@@ -532,17 +532,25 @@ fn inspect(
             i += 1;
             continue;
         }
-        let import_refusal = if import_meta_at(&tokens, i) {
+        let followed_by_paren = matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen));
+        let syntax_refusal = if import_meta_at(&tokens, i) {
             let reason = "App logic has no module URL. Pass the URL as an argument or use an explicit configured URL.";
             Some(("import.meta", i + 2, reason))
-        } else if matches!(&tok.kind, TokKind::Ident(id) if id == "import")
-            && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen))
-        {
+        } else if matches!(&tok.kind, TokKind::Ident(id) if id == "import") && followed_by_paren {
             Some(("import(...)", i + 1, "dynamic import() is build-refused"))
+        } else if matches!(&tok.kind, TokKind::Ident(id) if id == "with")
+            && followed_by_paren
+            && !locals().names.contains(&(tok.start, tok.end))
+        {
+            Some((
+                "with",
+                i,
+                "with statement creates dynamic object scope and is build-refused",
+            ))
         } else {
             None
         };
-        if let Some((symbol, last, reason)) = import_refusal {
+        if let Some((symbol, last, reason)) = syntax_refusal {
             report.findings.push(Finding {
                 symbol: symbol.into(),
                 line: tok.line,
@@ -554,23 +562,6 @@ fn inspect(
                 reason,
             });
             i = last + 1;
-            continue;
-        }
-        // `with (...)` creates dynamic object environments and is forbidden in ES modules.
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "with")
-            && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen))
-        {
-            report.findings.push(Finding {
-                symbol: "with".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tok.end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "with statement creates dynamic object scope and is build-refused",
-            });
-            i += 1;
             continue;
         }
         // Destructured or bare `constructor` identifier is build-refused everywhere except
@@ -588,9 +579,7 @@ fn inspect(
                             '=' | ',' | ':' | '?' | '!' | '+' | '-' | '*' | '/' | '&' | '|' | '^'
                         )
                 );
-            let is_class_ctor = in_class_body
-                && !prev_is_expr_op
-                && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen));
+            let is_class_ctor = in_class_body && !prev_is_expr_op && followed_by_paren;
             if !is_class_ctor {
                 report.findings.push(Finding {
                     symbol: "constructor".into(),
@@ -607,7 +596,7 @@ fn inspect(
             }
         }
         if matches!(&tok.kind, TokKind::Ident(id) if id == "require") {
-            if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen)) {
+            if followed_by_paren {
                 if let Some(close) = find_matching_rparen(&tokens, i + 1) {
                     let mut at = i + 2;
                     match eval_const_string_expr(&tokens, &mut at, 0) {

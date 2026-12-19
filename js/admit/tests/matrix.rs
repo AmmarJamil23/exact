@@ -76,6 +76,9 @@ fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
         export const hasFetch = typeof globalThis.fetch === "function";
         export const safeMath = Math.floor(10 / 2) + Math.max(1, 2) + .5;
         export const objKey = { window: 1, document: 2, with: 3 };
+        export const schema = { with(...checks) { return checks; } };
+        export const reader = { get process() { return schema; } };
+        export class Parser { process(input) { return schema.with(input); } }
         export const member = ({ import: { meta: "import.meta" } }).import.meta;
         export const tern = (ok, item) => [ok ? [item] : [], ok ? "constructor" : ""];
         export const arrAndDestruct = (xs, i) => {
@@ -211,6 +214,11 @@ fn seeded_residual_dynamic_regex_terminator_escape_probe_and_constructor_bypasse
     let ls_eval = "// comment\u{2028}eval(\"1\");";
     let ps_eval = "// comment\u{2029}eval(\"1\");";
     let cases: &[(&str, &str)] = &[
+        ("computed method", "class Parser { [process]() {} }"),
+        ("shorthand read", "const opts = { process };"),
+        ("method body", "const obj = { with() { return process; } };"),
+        ("method default", "class C { process(p = process) {} }"),
+        ("dynamic scope", "with (value) {}"),
         ("regex quote before eval", "let x = /\"/; eval(\"code\");"),
         (
             "regex char class quote before eval",
