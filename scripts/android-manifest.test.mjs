@@ -63,9 +63,9 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
     assert.deepEqual(nativePackageConfig(manifest, 'android', env), { 'implementations.@exact/maps': { provider: null } });
     assert.deepEqual(nativePackageConfig({ implementations: { '@exact/maps': null } }, 'android'), {});
     const empty = resolve(app, 'node_modules/empty');
-    mkdirSync(empty);
-    writeFileSync(resolve(empty, 'package.json'), JSON.stringify({ exports: './exact.json' }));
-    writeFileSync(resolve(empty, 'exact.json'), JSON.stringify({ kind: 'implementation', implements: '@exact/maps@^1', targets: ['android'], platform: 'android' }));
+    mkdirSync(resolve(empty, 'android'), { recursive: true });
+    writeFileSync(resolve(empty, 'package.json'), JSON.stringify({ exports: './android/exact.json' }));
+    writeFileSync(resolve(empty, 'android/exact.json'), JSON.stringify({ kind: 'implementation', implements: '@exact/maps@^1', targets: ['android'], platform: 'android' }));
     manifest.implementations['@exact/maps'].android = 'empty';
     writeFileSync(resolve(app, 'app.json'), JSON.stringify(manifest));
     assert.deepEqual(android(), []);
@@ -74,8 +74,7 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
     const { required, unbound } = androidHostInputs(app, fixture, { extensions });
     const metadata = nativeManifestMetadata(manifest, 'android', target, env, true, unbound);
     const evidence = { metadata, files: [], directories: [], absent: [], links: [] };
-    // Adding Kotlin to the selected provider changes the binary. Rotating an unused key does not.
-    assert.ok(required.includes(resolve(empty, 'exact.json')));
+    for (const file of ['package.json', 'android/exact.json']) assert.ok(required.includes(resolve(empty, file)), file);
     assert.equal(metadata['packages.@exact/maps'], undefined);
     assert.deepEqual(binaryInputChanges(null, fixture, compat, [], evidence, {}, extensions), []);
 }));

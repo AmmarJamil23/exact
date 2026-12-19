@@ -1199,8 +1199,8 @@ export function hostImplementation(app, iface, target, unbound) {
   if (target === 'web') return json?.sources?.javascript?.[0] ? impl : null;
   const android = target === 'android', sources = android ? json?.sources?.kotlin : json?.sources?.swift;
   if (json?.platform === (android ? 'android' : 'apple') && sources?.length && json.class) return impl;
-  // Adding sources to a selected, empty provider changes the next build.
-  if (impl) unbound?.set(iface.name, resolve(impl.dir, 'exact.json'));
+  // An empty provider can gain sources by editing its declaration or changing its package export.
+  if (impl) unbound?.set(iface.name, impl);
   return null;
 }
 

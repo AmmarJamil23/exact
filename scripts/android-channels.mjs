@@ -151,7 +151,7 @@ export function androidHostInputs(root, app, { compat, extensions, env = process
   const { bound, unbound } = androidBindings(app.dir, extensions, compat);
   const required = ANDROID_READER_INPUTS.map((path) => resolve(root, path));
   const optional = ['modules/android', 'gradle.lockfile', 'gradle-verification.xml'].map(path => resolve(app.dir, path));
-  required.push(...unbound.values());
+  for (const impl of unbound.values()) required.push(resolve(impl.root, 'package.json'), resolve(impl.dir, 'exact.json'));
   for (const impl of bound) required.push(...impl.dirs, impl.mavenSource);
   if (bound.some(b => b.extension === 'push' || b.callsPush)) {
     const configs = targetConfigs(app.manifest, 'android', (compat?.embedded?.trust ?? env.EXACT_UPDATE_TRUST) !== 'production');
