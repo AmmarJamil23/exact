@@ -1452,10 +1452,8 @@ struct MacUpdateFonts {
   ) -> NSFont {
     let heading: ExactSceneHeading? = snapshot.row(id, .heading)
     let size = CGFloat(heading?.size ?? snapshot.font(id) ?? Float(NSFont.systemFontSize))
-    let (weight, family, slant, numeric) = (
-      row?.weight ?? heading?.weight ?? 0, style?.family ?? 0, style?.slant ?? 0,
-      style?.numeric ?? 0
-    )
+    let weight = row?.weight ?? heading?.weight ?? 0
+    let (family, slant, numeric) = (style?.family ?? 0, style?.slant ?? 0, style?.numeric ?? 0)
     return resolveMacCustomFont(host, family, size, weight, slant, numeric)
       ?? resolve(size: size, weight: weight, slant: slant, numeric: numeric, family: family)
   }

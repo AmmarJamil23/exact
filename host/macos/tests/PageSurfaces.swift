@@ -1,6 +1,9 @@
 @MainActor final class Toolbar {
   let toolbar = NSToolbar(identifier: "zoom")
-  func sync(items: [Int], showBack: Bool, search: Int? = nil) {}
+  var empty = false
+  func sync(items: [Int], showBack: Bool, search: Int? = nil) {
+    empty = items.isEmpty && !showBack && search == nil
+  }
 }
 
 let macosHasDialogs = true
@@ -74,6 +77,7 @@ MainActor.assumeIsolated {
       let auxiliary = auxiliarySize(host)
       toolbar(window, th, showBack: attach)
       precondition((window.toolbar === th.toolbar) == attach)
+      precondition(th.empty == !attach)
       if auxiliary != size || host.frame.size != size
         || host.bounds.size != host.pageZoom.logical(size)
       {

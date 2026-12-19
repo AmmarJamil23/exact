@@ -1,13 +1,19 @@
 import AppKit
 
-// NSPopover sizes this view in window points; its content keeps session points.
+// NSPopover sizes this view in window points. Its content keeps session points.
 private final class MacPagePopover: NSView {
   var factor: CGFloat = 1
 
   override func setFrameSize(_ points: NSSize) {
     super.setFrameSize(points)
     setBoundsSize(NSSize(width: points.width / factor, height: points.height / factor))
-    for view in subviews { view.frame = bounds }
+    subviews.first?.frame = bounds
+  }
+
+  override func layout() {
+    super.layout()
+    // Auto Layout can assign the window size again during a popover resize.
+    subviews.first?.frame = bounds
   }
 }
 

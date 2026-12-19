@@ -3,15 +3,12 @@ import AppKit
 struct MacPageZoom {
   var low: UInt32 = 0
   var factor: CGFloat = 1
-
   func logical(_ size: CGSize) -> CGSize {
     CGSize(width: size.width / factor, height: size.height / factor)
   }
-
   func points(_ size: CGSize) -> CGSize {
     CGSize(width: size.width * factor, height: size.height * factor)
   }
-
   // AppKit reports the title bar in window points even on a scaled content view.
   func insets(_ safe: NSEdgeInsets) -> NSEdgeInsets {
     NSEdgeInsets(
@@ -25,8 +22,7 @@ struct MacPageZoom {
     host.pageZoom.low = word
     return
   }
-  let bits = UInt64(word) << 32 | UInt64(host.pageZoom.low)
-  let next = CGFloat(Double(bitPattern: bits))
+  let next = CGFloat(Double(bitPattern: UInt64(word) << 32 | UInt64(host.pageZoom.low)))
   guard next.isFinite && next > 0 else {
     host.presentRefusal("Page zoom requires a positive finite factor")
     return

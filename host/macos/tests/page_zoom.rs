@@ -56,7 +56,8 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
         .unwrap()
         .0;
     let applier = include_str!("../swift/Applier.swift");
-    let grid = &applier[..applier.find("// Changes to a caption").unwrap()];
+    let grid = &applier[applier.find("struct PixelGrid").unwrap()
+        ..applier.find("// Changes to a caption").unwrap()];
     let (document_grid, _) = include_str!("../swift/DocumentMotion.swift")
         .split_once("@MainActor struct MacDocumentMotion")
         .unwrap();
@@ -88,7 +89,7 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
         include_str!("PageZoom.swift"),
         grid, document_grid, "extension SessionView {", placement, attach,
         "extension SessionView { func appliedFrame(_ id: UInt32, _ snapshot: Snapshot) -> CGRect {",
-        "let grid = PixelGrid(scale: textScale)", "let node = snapshot.node(id)", surfaces, cached, snapping,
+        "let grid = PixelGrid(scale: textScale); let node = snapshot.node(id)", surfaces, cached, snapping,
         "_ = targetParent", "return snapped", "}", "}",
         "@MainActor func auxiliarySize(_ host: SessionView) -> NSSize {", auxiliary, "}",
         "@MainActor func toolbar(_ win: NSWindow, _ th: Toolbar, showBack: Bool) {",

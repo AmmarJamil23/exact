@@ -409,7 +409,6 @@ let macosHasScroll = true
 let macosHasRouter = true
 let macosHasDialogs = true
 func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
-func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
 let macosHasTestIdentifiers = false
 let macosHasMaterial = false
 let macosHasNavChrome = false
@@ -504,10 +503,10 @@ func exact_snapshot_side_text(_ raw: Int, _ table: UInt32, _ id: UInt64, _ targe
 }
 
 struct MacRouteOwners {
-  func retainMounted(_ snapshot: Snapshot) {}
   var mount: (node: UInt32, pane: NSView)?
   var hasMounts: Bool { mount != nil }
   func pane(_ id: UInt32, _ gen: UInt32) -> NSView? { mount?.node == id ? mount?.pane : nil }
+  func retainMounted(_ snapshot: Snapshot) {}
   func localOrigin(_ id: UInt32, _ gen: UInt32, _ o: CGPoint) -> CGPoint { o }
 }
 
@@ -1089,11 +1088,8 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
     for id in snap.all {
       guard let view = host.views[id] else { continue }
       let (expectedParent, rawFrame, absOrigin, _) = host.placement(id, in: snap)
-      var expectedFrame = PixelGrid(scale: host.textScale).snapRect(rawFrame, origin: absOrigin)
-      if let document = expectedParent as? FlippedDocumentView {
-        expectedFrame.origin.x += document.bounds.minX
-        expectedFrame.origin.y += document.bounds.minY
-      }
+      let expectedFrame = PixelGrid(scale: host.textScale).snapRect(
+        rawFrame, origin: absOrigin, in: expectedParent)
       precondition(view.superview === expectedParent, "\(label): wrong superview for \(id)")
       precondition(view.frame == expectedFrame, "\(label): wrong frame for \(id)")
     }
@@ -1376,7 +1372,7 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(row.convert(row.bounds, to: list).minX == 26)
 
   // Half a sheet pixel is a whole pixel in the zoomed window.
-  let prevScale = host.textScale
+  let priorScale = host.textScale
   let sheet = NSWindow(
     contentRect: win.frame, styleMask: [.titled], backing: .buffered, defer: false)
   let scale = sheet.backingScaleFactor
@@ -1390,7 +1386,7 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(list.flippedDoc.bounds.minY == 8 && host.lastApplyPlacementCount == 1)
   precondition(button.frame.minY == 106 + 1 / scale)
   host.routeOwners.mount = nil
-  host.textScale = prevScale
+  host.textScale = priorScale
 
   // The tick and both labels move. Only one label also changes its paint.
   func labels(_ offset: Float, whole: Bool = false, paint: ExactScenePaint? = nil) {

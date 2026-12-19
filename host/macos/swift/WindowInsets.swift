@@ -1,15 +1,12 @@
 import AppKit
 
 struct WindowSample: Equatable {
-  var content: SIMD4<Float>?
-  var screen: SIMD4<Float>?
+  var content, screen: SIMD4<Float>?
   var frames: Frames?
   var scheme = SchemeReading()
 
   struct Frames: Equatable {
-    let session: CGRect
-    let content: CGRect
-    let display: CGRect
+    let session, content, display: CGRect
     let safe: SIMD4<Float>
   }
 

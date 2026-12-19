@@ -150,22 +150,28 @@ extension ExactMacAppDelegate {
     checkMinimum(compose)
     compose.styleMask = [.borderless, .resizable]
     checkMinimum(compose)
-    let beforeClose = dockPin()
-    let menuHost = host.menuHostStorage as! MacMenuHost
     let settingsBefore = app.items.first { $0.keyEquivalent == "," }!
-    let installsBefore = menuHost.projectionInstallCount
-    // App deactivation retains the window's projection across reactivation.
-    NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: NSApp)
+    let center = NotificationCenter.default
+    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
     window.resignKey()
     window.becomeKey()
-    NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-    guard menuHost.projectionInstallCount == installsBefore,
-      app.items.first(where: { $0.keyEquivalent == "," }) === settingsBefore
+    center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+    guard app.items.first(where: { $0.keyEquivalent == "," }) === settingsBefore
     else { fatalError("single-window reactivation rebuilt link window menus") }
-    // Switching to another window while retained replaces the projection cleanly.
-    NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: NSApp)
+
+    // Offscreen orderOut has no key callback. Supply it after the actual close request.
+    window.performClose(nil)
+    precondition(keptWindow.active && !host.retired)
+    window.resignKey()
+    precondition(applicationShouldHandleReopen(NSApp, hasVisibleWindows: false) == false)
+    window.becomeKey()
+    precondition(app.items.first(where: { $0.keyEquivalent == "," }) === settingsBefore)
+
+    // A different window can take over a retained menu bar.
+    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
     window.resignKey()
     compose.becomeKey()
+    center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
     precondition(!app.items.contains { $0.keyEquivalent == "," })
     checkStandardItems()
     compose.resignKey()
@@ -173,9 +179,11 @@ extension ExactMacAppDelegate {
     guard app.items.contains(where: { $0.keyEquivalent == "," }) else {
       fatalError("returning from second window did not reinstall Settings")
     }
-    // Closing the window while retained tears down its projection and restores standard menus.
-    NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: NSApp)
+    let beforeClose = dockPin()
+    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
     window.resignKey()
+    checkStandardItems()
+    precondition(app.items.contains { $0.keyEquivalent == "," })
     window.close()
     precondition(close.keyEquivalent == "w" && close.keyEquivalentModifierMask == .command)
     precondition(

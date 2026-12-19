@@ -29,10 +29,27 @@ impl<V> Local<V> {
     }
 }
 
+enum FrameAddress {
+    Owned(String),
+    Shared(Rc<str>),
+}
+
+impl FrameAddress {
+    #[inline]
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Owned(s) => s,
+            Self::Shared(s) => s,
+        }
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<FrameAddress>() == core::mem::size_of::<String>());
+
 struct Frame<V> {
     region: Option<u32>,
     outer: Context<V>,
-    address: String,
+    address: FrameAddress,
     value: Option<V>,
     index: Option<usize>,
     locals: BTreeMap<u32, Rc<Local<V>>>,
@@ -63,7 +80,7 @@ impl<V> Context<V> {
         let mut frame = self.0.as_deref();
         while let Some(f) = frame {
             if let Some(v) = f.locals.get(&id) {
-                return Some((&f.address, v));
+                return Some((f.address.as_str(), v));
             }
             frame = f.outer.0.as_deref();
         }
@@ -273,19 +290,23 @@ impl<V: Clone> Instances<V> {
         init: impl FnOnce() -> Result<BTreeMap<u32, V>, E>,
     ) -> Result<Context<V>, E> {
         let locals = previous.locals(&address, writes, init)?;
-        let has_locals = !locals.is_empty();
+        let (frame_address, indexed_key) = if !locals.is_empty() {
+            let shared: Rc<str> = Rc::from(address);
+            (FrameAddress::Shared(shared.clone()), Some(shared))
+        } else {
+            (FrameAddress::Owned(address), None)
+        };
         let frame = Rc::new(Frame {
             region,
             outer: outer.clone(),
-            address,
+            address: frame_address,
             value,
             index: index.into(),
             locals,
             component_use: None,
         });
-        if has_locals {
-            self.frames
-                .insert(Rc::from(frame.address.as_str()), frame.clone());
+        if let Some(key) = indexed_key {
+            self.frames.insert(key, frame.clone());
         }
         Ok(Context(Some(frame)))
     }
@@ -306,19 +327,23 @@ impl<V: Clone> Instances<V> {
         init: impl FnOnce() -> Result<BTreeMap<u32, V>, E>,
     ) -> Result<Context<V>, E> {
         let locals = previous.locals(&address, writes, init)?;
-        let has_locals = !locals.is_empty();
+        let (frame_address, indexed_key) = if !locals.is_empty() {
+            let shared: Rc<str> = Rc::from(address);
+            (FrameAddress::Shared(shared.clone()), Some(shared))
+        } else {
+            (FrameAddress::Owned(address), None)
+        };
         let frame = Rc::new(Frame {
             region: Some(region),
             outer: outer.clone(),
-            address,
+            address: frame_address,
             value: None,
             index: None,
             locals,
             component_use: Some((use_id, props_start, prop_values)),
         });
-        if has_locals {
-            self.frames
-                .insert(Rc::from(frame.address.as_str()), frame.clone());
+        if let Some(key) = indexed_key {
+            self.frames.insert(key, frame.clone());
         }
         Ok(Context(Some(frame)))
     }
@@ -347,12 +372,12 @@ impl<V: Clone> Instances<V> {
             return;
         }
         self.fields.overlay(render.fields);
-        for (key, frame) in render.frames.iter() {
+        render.frames.for_each(|key, frame| {
             self.frames.insert(key.clone(), frame.clone());
-        }
-        for (key, site) in render.sites.iter() {
+        });
+        render.sites.for_each(|key, site| {
             self.sites.insert(key.clone(), site.clone());
-        }
+        });
     }
     /// A static site owns both its direct node path and every keyed arm
     /// at that position. A colon can also occur *inside* a key, so this
@@ -404,18 +429,33 @@ fn drop_under<T: Clone>(
     stays: &Ordered<Rc<str>, T>,
     root: bool,
 ) {
-    let under: Vec<Rc<str>> = map
-        .range_from(prefix)
-        .take_while(|(k, _)| k.starts_with(prefix))
-        .filter(|(k, _)| {
-            k.len() == prefix.len()
-                || k.as_bytes()[prefix.len()] == b'/'
-                || (root && k.as_bytes()[prefix.len()] == b':')
-        })
-        .filter(|(k, _)| !stays.contains_key(&***k))
-        .map(|(k, _)| k.clone())
-        .collect();
-    for k in under {
+    if map.is_empty() {
+        return;
+    }
+    let mut inline: [Option<Rc<str>>; 4] = [None, None, None, None];
+    let mut inline_len = 0usize;
+    let mut overflow = Vec::new();
+    map.for_each_from(prefix, |k, _| {
+        if !k.starts_with(prefix) {
+            return core::ops::ControlFlow::Break(());
+        }
+        let sep = k.len() == prefix.len()
+            || k.as_bytes()[prefix.len()] == b'/'
+            || (root && k.as_bytes()[prefix.len()] == b':');
+        if sep && !stays.contains_key(&**k) {
+            if inline_len < inline.len() {
+                inline[inline_len] = Some(k.clone());
+                inline_len += 1;
+            } else {
+                overflow.push(k.clone());
+            }
+        }
+        core::ops::ControlFlow::Continue(())
+    });
+    for k in inline.into_iter().take(inline_len).flatten() {
+        map.remove(&*k);
+    }
+    for k in overflow {
         map.remove(&*k);
     }
 }
@@ -424,16 +464,17 @@ impl<V: Clone> Instances<V> {
     /// A tab panel whose contents were made at `address`, its node's site. It is held as a
     /// frame without locals, so it lasts while a render keeps the panel and goes with it.
     pub fn make(&mut self, address: String) {
+        let key: Rc<str> = Rc::from(address);
         let frame = Rc::new(Frame {
             region: None,
             outer: Context::default(),
-            address: address.clone(),
+            address: FrameAddress::Shared(key.clone()),
             value: None,
             index: None,
             locals: BTreeMap::new(),
             component_use: None,
         });
-        self.frames.insert(Rc::from(address), frame);
+        self.frames.insert(key, frame);
     }
     /// Whether the contents of the tab panel at `address` were made.
     pub fn made(&self, address: &str) -> bool {
@@ -541,5 +582,71 @@ mod tests {
             }
             assert_eq!(refused, if seed { 2 } else { 0 }, "seed={seed}");
         }
+    }
+
+    #[test]
+    fn drop_under_handles_inline_and_overflow_sets_with_shared_frame_addresses() {
+        let mut live = Instances::<u32>::default();
+        let prev = Instances::<u32>::default();
+        let writes = LocalWrites::<u32>::new();
+        let root_ctx = Context::default();
+
+        // Populate >4 keys under `/0:1:a` (exercises overflow path) and 2 keys under `/0:1:b` (inline path).
+        let mut ctx_a0 = Context::default();
+        for i in 0..7u32 {
+            let addr = format!("/0:1:a/{i}");
+            let ctx = live
+                .enter_in(
+                    &prev,
+                    &writes,
+                    &root_ctx,
+                    addr.clone(),
+                    Some(i),
+                    Some(i as usize),
+                    None,
+                    || {
+                        let mut m = BTreeMap::new();
+                        m.insert(0, i * 10);
+                        Ok::<_, ()>(m)
+                    },
+                )
+                .unwrap();
+            if i == 0 {
+                ctx_a0 = ctx.clone();
+            }
+            live.bind(addr, i, &ctx);
+        }
+        for i in 0..2u32 {
+            let addr = format!("/0:1:b/{i}");
+            let ctx = live
+                .enter_in(
+                    &prev,
+                    &writes,
+                    &root_ctx,
+                    addr.clone(),
+                    None,
+                    None,
+                    None,
+                    || Ok::<_, ()>(BTreeMap::new()),
+                )
+                .unwrap();
+            live.bind(addr, 100 + i, &ctx);
+        }
+        live.make("/0:1:tab".into());
+        assert!(live.made("/0:1:tab"));
+        assert_eq!(
+            ctx_a0.owner_slot(0).map(|(a, v)| (a.to_string(), *v)),
+            Some(("/0:1:a/0".into(), 0))
+        );
+
+        let mut render = Instances::<u32>::default();
+        site(&mut render, "/0:1:a/2");
+        let next = live.staged(&["/0:1:a".into(), "/0:1:b".into()], &[], render);
+        assert!(next.site("/0:1:a/2").is_some());
+        assert!(next.site("/0:1:a/0").is_none());
+        assert!(next.site("/0:1:a/6").is_none());
+        assert!(next.site("/0:1:b/0").is_none());
+        assert!(next.made("/0:1:tab"));
+        assert_eq!(live.sites.len(), 9);
     }
 }

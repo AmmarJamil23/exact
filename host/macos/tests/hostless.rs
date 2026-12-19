@@ -564,8 +564,7 @@ fn macos_video_origin_image_schema_back_and_dialog_regressions_hold() {
     assert!(!links_video.contains("ExactSceneVideo?"));
     assert!(!links_video.contains("snapshot.row(id, .video)"));
 
-    // 2. Origin dev + clock build aliases `exact_origin_view_{live_clock,deadline,wake}`
-    //    and never references unexported `exact_session_fixtures` or `exact_session_url`.
+    // The Origin clock runs on its own session.
     let timed_plan = contract::compile(
         "component App:\n  state n = 0\n  action tick:\n    n = n + 1\n  task t mount:\n    every(1000, tick)\n  view:\n    text `n:${n}`\n",
     )
@@ -579,9 +578,11 @@ fn macos_video_origin_image_schema_back_and_dialog_regressions_hold() {
     assert!(hdr_origin.contains("exact_origin_view_live_clock"));
     assert!(hdr_origin.contains("exact_origin_view_deadline"));
     assert!(hdr_origin.contains("exact_origin_view_wake"));
-    assert!(links_origin.contains("let exact_session_live_clock = exact_origin_view_live_clock"));
-    assert!(links_origin.contains("let exact_session_deadline = exact_origin_view_deadline"));
-    assert!(links_origin.contains("let exact_session_wake = exact_origin_view_wake"));
+    for name in ["resize", "scrolled", "live_clock", "deadline", "wake"] {
+        let alias = format!("let exact_session_{name} = exact_origin_view_{name}");
+        assert!(links_origin.contains(&alias), "missing {alias}");
+    }
+    assert!(!links_origin.contains("exact_origin_view_take_renewed"));
     assert!(!links_origin.contains("exact_session_fixtures"));
     assert!(!links_origin.contains("exact_session_url"));
     assert!(links_origin.contains("func queryAppSessionURL("));
@@ -843,7 +844,7 @@ component Detail:
     assert!(scroll.contains("verticalScroller?.hitPart == .knob"));
     assert!(scroll.contains("axis == .horizontal && range.width > 0"));
     assert!(scroll.contains("axis == .vertical && range.height > 0"));
-    assert!(links_full.contains("th.sync(items: [], showBack: false)"));
+    assert!(links_full.contains("th.sync(items: items, showBack: showBack, search: search)"));
     assert!(links_full.contains("win.toolbar === th.toolbar"));
     assert!(!links_full.contains("snapshot.all"));
     assert!(links_full.contains("activeRoutes.contains(action.route)"));
@@ -973,11 +974,8 @@ fn macos_wave4_dogfood_regressions_hold() {
         text "Hello"
 "#;
     let origin_rich_plan = contract::compile(origin_rich_src).expect("compile rich origin");
-    let mut sel_origin_rich = select_for_plan(
-        &origin_rich_plan,
-        &MacosAppConfig::defaults_for("rich"),
-        true,
-    );
+    let rich_config = MacosAppConfig::defaults_for("rich");
+    let mut sel_origin_rich = select_for_plan(&origin_rich_plan, &rich_config, true);
     sel_origin_rich.origin = true;
     sel_origin_rich.captured = None;
     sel_origin_rich.archive_plan.piece = "origin".to_owned();
@@ -1044,17 +1042,15 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
 
     // 5. Multi-window `MacMainMenuController` & `MacProjectedMenuItem` ownership (`LLP 1253.001` D2).
     let menus = read("swift/Menus.swift");
-    let chrome = read("swift/Chrome.swift");
     let links_opt = read("src/links_optional.rs");
     assert!(menus.contains("struct MacProjectedMenuItem: Equatable"));
     assert!(menus.contains("final class MacMainMenuController"));
     assert!(menus.contains("func setProjectedMenuItems(_ items: [MacProjectedMenuItem])"));
-    assert!(menus.contains("func syncMountedProjection(on mainMenu: NSMenu)"));
-    assert!(input.contains("var resigningKey = false"));
+    assert!(menus.contains("func syncMountedProjection()"));
     assert!(input.contains("activateAppWindowMenus(sessionView)"));
-    assert!(chrome.contains("deactivateAppWindowMenus(sv)"));
+    assert!(menus.contains("NSWindow.willCloseNotification"));
     assert!(links_opt.contains("func activateAppWindowMenus(_ host: SessionView)"));
-    assert!(links_opt.contains("func deactivateAppWindowMenus(_ host: SessionView)"));
+    assert!(menus.contains("NSApplication.willResignActiveNotification"));
 
     // 6. WebView package AppKit slice, async policy decider, and isolated WKContentWorld height (`LLP 1253.002`).
     let webview = manifest_dir.join("../../modules/packages/webview/swift");

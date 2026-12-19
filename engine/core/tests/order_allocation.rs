@@ -1184,3 +1184,48 @@ fn a_fresh_child_only_copies_its_label_into_the_scene() {
         );
     }
 }
+
+#[test]
+fn multi_split_and_move_preserve_ranks_and_snapshot_isolation() {
+    use exact_core::{order_tree::CountedOrderTree, CoreFault, SlotId};
+
+    let mut tree = CountedOrderTree::default();
+    let mut model = Vec::new();
+    for i in 0..160u32 {
+        let id = SlotId::initial(i);
+        let at = if i % 5 == 0 { i / 2 } else { i };
+        let before = tree.insert_at(at, id, 1).unwrap();
+        assert_eq!(before, at);
+        model.insert(at as usize, id);
+    }
+    let snapshot = tree.clone();
+
+    // Refused operations on promoted BTree must leave the tree untouched.
+    assert_eq!(
+        tree.insert_at(tree.len() + 1, SlotId::initial(999), 1),
+        Err(CoreFault::OutOfBounds)
+    );
+    assert_eq!(
+        tree.move_to_post_removal(model[0], tree.len()),
+        Err(CoreFault::OutOfBounds)
+    );
+    assert_eq!(tree.remove(SlotId::initial(999)), Err(CoreFault::StaleBase));
+
+    // Valid moves and removals match the Vec oracle and leave snapshot unchanged.
+    for step in 0..24u32 {
+        let idx = (step as usize * 7) % model.len();
+        let id = model.remove(idx);
+        let dest = (step as usize * 11) % (model.len() + 1);
+        let (from, to, w) = tree.move_to_post_removal(id, dest as u32).unwrap();
+        assert_eq!((from, to, w), (idx as u32, dest as u32, 1));
+        model.insert(dest, id);
+    }
+    for _ in 0..40 {
+        let mid = model.len() / 2;
+        let id = model.remove(mid);
+        let (before, w) = tree.remove(id).unwrap();
+        assert_eq!((before, w), (mid as u32, 1));
+    }
+    assert_eq!(tree.iter().collect::<Vec<_>>(), model);
+    assert_eq!(snapshot.len(), 160);
+}

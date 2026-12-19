@@ -372,7 +372,6 @@ extension NSWindow {
 // Tab, Full Keyboard Access and VoiceOver can enter through any traversal method.
 final class ExactWindow: NSWindow {
   weak var sessionView: SessionView?
-  var resigningKey = false
 
   override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
     if macVideoBlocksFocus(responder) { return false }
@@ -421,8 +420,5 @@ final class ExactWindow: NSWindow {
     super.resignKey()
     // Update visual window key state without blurring logical text-field focus (`LLP 1252` D3.3).
     sessionView?.isWindowKey = false
-    resigningKey = true
-    defer { resigningKey = false }
-    if let sessionView { deactivateAppWindowMenus(sessionView) }
   }
 }

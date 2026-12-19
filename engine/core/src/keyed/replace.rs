@@ -1,10 +1,76 @@
 use super::*;
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 
 fn text_key(fields: &[Scalar], key: usize) -> Option<&str> {
     match fields.get(key) {
         Some(Scalar::Utf8(s)) => Some(s.as_str()),
         _ => None,
+    }
+}
+
+struct OldEntry<'a> {
+    key: &'a str,
+    index: usize,
+    id: SlotId,
+    row: &'a KeyedRow,
+    // Holds the wanted occurrence count before retirement, then the reuse offset.
+    cursor: u32,
+    kept: bool,
+}
+
+enum IndexBitset {
+    Small([u64; 4]),
+    Large(Vec<u64>),
+}
+
+impl IndexBitset {
+    fn new(len: usize) -> Result<Self, CoreFault> {
+        let words = len.div_ceil(64);
+        if words <= 4 {
+            return Ok(Self::Small([0; 4]));
+        }
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(words)?;
+        buf.resize(words, 0);
+        Ok(Self::Large(buf))
+    }
+
+    #[inline]
+    fn words(&self) -> &[u64] {
+        match self {
+            Self::Small(w) => w,
+            Self::Large(v) => v,
+        }
+    }
+
+    #[inline]
+    fn words_mut(&mut self) -> &mut [u64] {
+        match self {
+            Self::Small(w) => w,
+            Self::Large(v) => v,
+        }
+    }
+
+    #[inline]
+    fn set(&mut self, index: usize) {
+        self.words_mut()[index >> 6] |= 1u64 << (index & 63);
+    }
+
+    #[inline]
+    fn clear(&mut self, index: usize) {
+        self.words_mut()[index >> 6] &= !(1u64 << (index & 63));
+    }
+
+    #[inline]
+    fn first_from(&self, word_cursor: &mut usize) -> Option<usize> {
+        let words = self.words();
+        while *word_cursor < words.len() {
+            let word = words[*word_cursor];
+            if word != 0 {
+                return Some((*word_cursor << 6) + word.trailing_zeros() as usize);
+            }
+            *word_cursor += 1;
+        }
+        None
     }
 }
 
@@ -108,74 +174,150 @@ impl Turn<'_> {
         selected: Option<(&[SlotId], &[u32])>,
     ) -> Result<(), CoreFault> {
         let current = self.collection(parent).ok_or(CoreFault::InvalidPlan)?;
-        let string_key = |fields: &[Scalar]| match fields.get(current.schema.key_field) {
-            Some(Scalar::Utf8(s)) => Ok(s.clone()),
-            _ => Err(CoreFault::TypeMismatch),
-        };
+        let key_field = current.schema.key_field;
         if selected.is_none()
             && current.order().is_empty()
-            && rows
-                .iter()
-                .all(|row| text_key(row, current.schema.key_field).is_some())
+            && rows.iter().all(|row| text_key(row, key_field).is_some())
         {
             return self.populate(current.base(), rows.into_iter(), &mut Vec::new(), None);
         }
-        // Each key's occurrences, in collection order: the nth wanted row with a key takes
-        // its nth current occurrence, and occurrences beyond the wanted count are deleted.
-        let mut old = BTreeMap::<_, VecDeque<_>>::new();
+        let old_count = match selected {
+            Some((ids, _)) => ids.len(),
+            None => current.order().len() as usize,
+        };
+        let mut entries: Vec<OldEntry<'_>> = Vec::new();
+        entries.try_reserve_exact(old_count)?;
+        let mut sorted = true;
         let mut record = |(index, id)| {
             let row = current.row(id).ok_or(CoreFault::StaleBase)?;
-            let key = match row.key(current.schema.key_field) {
-                Some(Scalar::Utf8(s)) => s.clone(),
+            let key = match row.key(key_field) {
+                Some(Scalar::Utf8(s)) => s.as_str(),
                 _ => return Err(CoreFault::TypeMismatch),
             };
-            old.entry(key).or_default().push_back((index, id, row));
+            if let Some(prev) = entries.last() {
+                if prev.key > key {
+                    sorted = false;
+                }
+            }
+            entries.push(OldEntry {
+                key,
+                index,
+                id,
+                row,
+                cursor: 0,
+                kept: false,
+            });
             Ok::<_, CoreFault>(())
         };
         match selected {
             Some((ids, _)) => ids.iter().copied().enumerate().try_for_each(&mut record)?,
             None => current.iter().enumerate().try_for_each(record)?,
         }
-        let mut wanted = BTreeMap::<_, usize>::new();
         // Each current row's key is read once and each wanted row's twice.
-        self.table_work().count(|c| {
-            let current = old.values().map(VecDeque::len).sum::<usize>();
-            c.keys_compared += (current + 2 * rows.len()) as u64
-        });
+        self.table_work()
+            .count(|c| c.keys_compared += (entries.len() + 2 * rows.len()) as u64);
+
+        if rows.is_empty() {
+            if entries.is_empty() {
+                return Ok(());
+            }
+            let mut edits = Vec::new();
+            edits.try_reserve_exact(entries.len())?;
+            for entry in &entries {
+                edits.push(KeyedEdit::Delete(entry.id));
+            }
+            let base = current.base();
+            drop(entries);
+            return self.apply_keyed(KeyedReceipt { base, edits });
+        }
+
+        if entries.is_empty() {
+            let mut edits = Vec::new();
+            edits.try_reserve_exact(rows.len())?;
+            for (i, row) in rows.into_iter().enumerate() {
+                text_key(&row, key_field).ok_or(CoreFault::TypeMismatch)?;
+                let at = match selected {
+                    Some((_, positions)) => positions[i],
+                    None => u32::try_from(i).map_err(|_| CoreFault::IntegerOverflow)?,
+                };
+                edits.push(KeyedEdit::Insert { at, fields: row });
+            }
+            let base = current.base();
+            return self.apply_keyed(KeyedReceipt { base, edits });
+        }
+
+        if !sorted {
+            entries.sort_unstable_by(|a, b| a.key.cmp(b.key).then_with(|| a.index.cmp(&b.index)));
+        }
+        // Count wanted occurrences per existing key and remember each row's key-group start
+        // so the edit pass avoids a second binary search per row.
+        let mut matched_group = Vec::new();
+        matched_group.try_reserve_exact(rows.len())?;
         for row in &rows {
-            *wanted.entry(string_key(row)?).or_default() += 1;
+            let key = text_key(row, key_field).ok_or(CoreFault::TypeMismatch)?;
+            let start = entries.partition_point(|e| e.key < key);
+            if let Some(first) = entries.get_mut(start).filter(|e| e.key == key) {
+                first.cursor = first.cursor.saturating_add(1);
+                matched_group.push(start as u32);
+            } else {
+                matched_group.push(u32::MAX);
+            }
         }
         let mut retired = Vec::new();
-        let mut remaining = BTreeSet::new();
-        for (key, occurrences) in &mut old {
-            let keep = wanted.get(key).copied().unwrap_or(0);
-            for (position, id, _) in occurrences.drain(keep.min(occurrences.len())..) {
-                retired.push((position, id));
+        let mut remaining = IndexBitset::new(old_count)?;
+        let mut i = 0;
+        while i < entries.len() {
+            let key = entries[i].key;
+            let keep = entries[i].cursor as usize;
+            entries[i].cursor = 0;
+            let mut j = i;
+            while j < entries.len() && entries[j].key == key {
+                if j - i < keep {
+                    entries[j].kept = true;
+                    remaining.set(entries[j].index);
+                } else {
+                    retired.push((entries[j].index, entries[j].id));
+                }
+                j += 1;
             }
-            remaining.extend(occurrences.iter().map(|(index, ..)| *index));
+            i = j;
         }
         // Retirement follows the previous display order, also after rows have moved.
         retired.sort_unstable_by_key(|(position, _)| *position);
-        let mut edits: Vec<_> = retired
-            .into_iter()
-            .map(|(_, id)| KeyedEdit::Delete(id))
-            .collect();
+        let mut edits = Vec::new();
+        edits.try_reserve(retired.len())?;
+        for (_, id) in retired {
+            edits.push(KeyedEdit::Delete(id));
+        }
+        let mut remaining_word = 0usize;
         for (i, row) in rows.into_iter().enumerate() {
             let at = match selected {
                 Some((_, positions)) => positions[i],
                 None => u32::try_from(i).map_err(|_| CoreFault::IntegerOverflow)?,
             };
-            let reused = old
-                .get_mut(&string_key(&row)?)
-                .and_then(VecDeque::pop_front);
+            let start = matched_group[i];
+            let reused = if start != u32::MAX {
+                let start = start as usize;
+                let key = entries[start].key;
+                let target = start + entries[start].cursor as usize;
+                if entries.get(target).is_some_and(|e| e.key == key && e.kept) {
+                    entries[start].cursor += 1;
+                    let e = &entries[target];
+                    Some((e.index, e.id, e.row))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             if let Some((before, id, fields)) = reused {
-                if remaining.first() != Some(&before) {
+                if remaining.first_from(&mut remaining_word) != Some(before) {
                     edits.push(KeyedEdit::Move {
                         id,
                         dest_after_removal: at,
                     });
                 }
-                remaining.remove(&before);
+                remaining.clear(before);
                 if !fields.equals_fields(&row) {
                     edits.push(KeyedEdit::Update { id, fields: row });
                 }
@@ -187,6 +329,7 @@ impl Turn<'_> {
             return Ok(());
         }
         let base = current.base();
+        drop(entries);
         self.apply_keyed(KeyedReceipt { base, edits })
     }
 }

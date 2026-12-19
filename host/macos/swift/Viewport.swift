@@ -6,6 +6,7 @@ import AppKit
 final class AppViewport {
   private struct Sample: Equatable {
     let size: CGSize
+    let zoom: CGFloat
     let font = Float(NSFont.systemFontSize)
     let insets: SIMD4<Float>
     let window: WindowSample
@@ -21,7 +22,8 @@ final class AppViewport {
     opening = false
     source = WindowSource()
     source?.followSystem(view)
-    last = Sample(size: view.bounds.size, insets: .zero, window: WindowSample())
+    last = Sample(
+      size: view.bounds.size, zoom: view.pageZoom.factor, insets: .zero, window: WindowSample())
     fit(view, cover: openingViewportCover(session))
     observation = view.observe(\.safeAreaInsets) { view, _ in
       // Sample only the settled value in layout. Changing window style can
@@ -68,7 +70,8 @@ final class AppViewport {
     let safe = view.pageZoom.insets(points)
     let edges = SIMD4(Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left))
     let next = Sample(
-      size: size, insets: edges, window: source.sample(view, safe: points, view.pageZoom))
+      size: size, zoom: view.pageZoom.factor, insets: edges,
+      window: source.sample(view, safe: points, view.pageZoom))
     let changed = next != last
     var result: Int32 = 0
     if changed {

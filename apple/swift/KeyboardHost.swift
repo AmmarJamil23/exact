@@ -78,11 +78,21 @@ final class KeyboardHost: NSObject {
       revealCaret(in: scroll, owner: owner)
     }
 
+    // A text view tracks the tap that selects a line. Only its enclosing
+    // scroll views can veto revealing that selection.
+    private static func isScrolling(_ input: UIView) -> Bool {
+      sequence(first: input, next: { $0.superview }).dropFirst().contains { view in
+        guard let scroll = view as? UIScrollView else { return false }
+        return scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+      }
+    }
+
     fileprivate static func revealCaret(in scroll: UIScrollView, owner: SessionView) {
       guard let window = scroll.window, window.isKeyWindow,
         !window.isHidden, let screen = window.rootViewController as? ScreenController,
         let input = attached(to: screen)?.activeEditor(in: window) as? (UIView & UITextInput),
-        input.isDescendant(of: scroll), owns(input, in: owner), !nativeSearchField(input)
+        input.isDescendant(of: scroll), owns(input, in: owner), !nativeSearchField(input),
+        !isScrolling(input)
       else { return }
       reveal(input, in: scroll, owner: owner)
     }
@@ -95,6 +105,7 @@ final class KeyboardHost: NSObject {
       else { return }
       if host.laidOutMinY != nil {
         #if VIEWPORT
+          guard !isScrolling(input) else { return }
           revealDockedCaret(input, in: owner)
         #endif
         return
@@ -167,9 +178,7 @@ final class KeyboardHost: NSObject {
     fileprivate static func reveal(
       _ input: UIView & UITextInput, in scroll: UIScrollView, owner: SessionView
     ) {
-      guard scroll.isScrollEnabled, !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating,
-        let end = input.selectedTextRange?.end
-      else { return }
+      guard scroll.isScrollEnabled, let end = input.selectedTextRange?.end else { return }
       let paid = credit(scroll, in: owner)
       let visible = scroll.bounds.inset(by: scroll.adjustedContentInset).inset(by: paid)
       let caret = input.convert(input.caretRect(for: end), to: scroll)

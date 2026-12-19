@@ -219,6 +219,34 @@ extension ExactMacAppDelegate {
     }
     checkOwner(send)
     checkMuted(false)
+    let center = NotificationCenter.default
+    func resign(_ name: Notification.Name) {
+      center.post(name: name, object: NSApp)
+      window.resignKey()
+    }
+    func reactivate() {
+      window.becomeKey()
+      center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+    }
+
+    resign(NSApplication.willResignActiveNotification)
+    precondition(!handler.validateMenuItem(mark))
+    choose(mark)
+    reactivate()
+    checkTitles(false)
+    checkMuted(false)
+    precondition(mark.menu === edit && handler.validateMenuItem(mark))
+
+    // A change while hidden must update the same items and transfer both shortcuts.
+    resign(NSApplication.willHideNotification)
+    precondition(host.performAccessiblePress(UInt32(mute.tag)))
+    reactivate()
+    checkMuted(true)
+    checkOwner(retry)
+    precondition(selectAll.keyEquivalent == "a" && forwardItem.keyEquivalent.isEmpty)
+    choose(mute)
+    checkMuted(false)
+    checkOwner(send)
     choose(mute)
     checkMuted(true)
     checkOwner(retry)
@@ -399,69 +427,35 @@ extension ExactMacAppDelegate {
     handler.setProjectedMenuItems(replacement)
     precondition(!handler.validateMenuItem(stale))
     handler.publishCommands()
-    // Single-window app deactivation/hide retains the mounted projection and skips full rebuild.
-    let center = NotificationCenter.default
-    let retainedMenus = bar.items.compactMap(\.submenu)
     let retainedMark = edit.items.first { $0.title == "Mark read" }!
-    let retainedMute = retainedMenus[3].items.first { $0.title == "Mute" }!
-    let installsBefore = handler.projectionInstallCount
-    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
-    window.resignKey()
+    resign(NSApplication.willHideNotification)
+    handler.setProjectedMenuItems(replacement)
+    reactivate()
     precondition(!handler.validateMenuItem(retainedMark))
-    window.becomeKey()
-    center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-    guard handler.projectionInstallCount == installsBefore,
-      bar.items.compactMap(\.submenu).elementsEqual(retainedMenus, by: ===),
-      edit.items.first(where: { $0.title == "Mark read" }) === retainedMark,
-      retainedMenus[3].items.contains(where: { $0 === retainedMute }),
-      handler.validateMenuItem(retainedMark)
-    else { fatalError("single-window reactivation rebuilt menus unnecessarily") }
-    checkWindowMenu(active: true)
-    // State-only changes while hidden sync in place on reactivation without tearing down menus.
-    center.post(name: NSApplication.willHideNotification, object: NSApp)
-    window.resignKey()
-    var mutedWhileHidden = handler.projectedItems
-    let muteIndex = mutedWhileHidden.firstIndex { $0.title == "Mute" }!
-    let origMute = mutedWhileHidden[muteIndex]
-    mutedWhileHidden[muteIndex] = MacProjectedMenuItem(
-      menuTitle: origMute.menuTitle, title: "Unmute", nodeId: origMute.nodeId,
-      generation: origMute.generation, chord: origMute.chord, enabled: origMute.enabled,
-      checked: true, startsSection: origMute.startsSection, toolTip: "Resume alerts")
-    handler.setProjectedMenuItems(mutedWhileHidden)
-    window.becomeKey()
-    center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-    guard handler.projectionInstallCount == installsBefore,
-      retainedMute.title == "Unmute", retainedMute.state == .on,
-      retainedMute.toolTip == "Resume alerts"
-    else { fatalError("hidden state update forced a menu rebuild or went stale") }
     handler.publishCommands()
-    guard handler.projectionInstallCount == installsBefore,
-      retainedMute.title == "Mute", retainedMute.state == .off
-    else { fatalError("restoring hidden state rebuilt menus") }
-    // A non-Exact window becoming key while retained immediately restores standard menus.
-    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
-    window.resignKey()
+
+    // A panel can become key before the app reactivates.
+    let beforePanel = edit.items.first { $0.title == "Mark read" }!
+    resign(NSApplication.willResignActiveNotification)
     let foreignPanel = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
       styleMask: [.titled], backing: .buffered, defer: true)
     center.post(name: NSWindow.didBecomeKeyNotification, object: foreignPanel)
     checkWindowMenu(active: false)
     precondition(selectAll.keyEquivalent == "a" && bar.items.elementsEqual(standard, by: ===))
-    window.becomeKey()
-    guard handler.projectionInstallCount == installsBefore + 1 else {
+    reactivate()
+    guard contains(edit, "Mark read"), !handler.validateMenuItem(beforePanel) else {
       fatalError("reactivating after a foreign panel did not reinstall menus")
     }
     checkWindowMenu(active: true)
-    // Reactivating the app with no key ExactWindow restores standard menus.
-    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
-    window.resignKey()
+
+    // The app may also return with no key window.
+    resign(NSApplication.willResignActiveNotification)
     center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
     checkWindowMenu(active: false)
     precondition(bar.items.elementsEqual(standard, by: ===))
     window.becomeKey()
-    guard handler.projectionInstallCount == installsBefore + 2 else {
-      fatalError("reactivating after an inactive app activation did not reinstall menus")
-    }
+    checkTitles(false)
     window.resignKey()
     checkWindowMenu(active: false)
     let inactiveDock = dock(false)
@@ -475,5 +469,13 @@ extension ExactMacAppDelegate {
     for (menu, original) in zip([app, edit, windows], builtIns) {
       precondition(menu.items.elementsEqual(original, by: ===))
     }
+
+    // A standalone window can close without a registry or a window delegate.
+    window.becomeKey()
+    resign(NSApplication.willResignActiveNotification)
+    checkWindowMenu(active: true)
+    window.close()
+    checkWindowMenu(active: false)
+    precondition(bar.items.elementsEqual(standard, by: ===))
   }
 }
