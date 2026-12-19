@@ -4246,13 +4246,20 @@ directory beside the app's `app:/cache`, so a remote image survives a launch, an
 and later downloads `https` images over one HTTP/2 connection for each origin (older Android
 uses HTTP/1.1);
 the web is the browser's `<img>` (its cookies and `Referer` rules, no size cap). Every
-graphical host draws PNG, JPEG, GIF and WebP. Apple also draws HEIF and AVIF through
-ImageIO; Android draws HEIF (Android 10, API 29, and later) and AVIF (Android 12, API 31,
-and later) through Android's platform decoder (`AImageDecoder` on API 30+, `ImageDecoder`
-on API 29), which supplies natural dimensions, orientation, scaling and primary-item
-selection. Windows also draws BMP and ICO. It draws HEIF and AVIF when the installed
-Windows Imaging Component codecs can decode the image. Linux does not decode HEIF or
-AVIF. Apple and Linux also draw SVG images, with scripts, external references and animation dropped.
+graphical host draws PNG, JPEG, GIF and WebP. Apple draws HEIF and AVIF through ImageIO.
+Android draws HEIF from Android 10 (API 29) and AVIF from Android 12 (API 31). Its decoder
+(`ImageDecoder` on API 29, `AImageDecoder` from API 30) supplies dimensions, orientation,
+scaling and primary item selection. Windows draws BMP and ICO, plus HEIF and AVIF with
+the right Windows Imaging Component codecs. Linux decodes neither HEIF nor AVIF.
+
+On Linux and Windows your app can stream decoded pixels to an uncompressed PNG.
+Write upright sRGB rows (RGB8 or straight RGBA8) without interlacing. In Rust use
+`png` 0.18’s `Compression::NoCompression` and `stream_writer()`. Finish the file before
+setting `src` to a fresh path such as `app:/tmp/preview-42.png`. Only store unencrypted
+pixels where safe. A 4000 × 3000 RGBA file fits the 64 MiB file limit but exceeds the
+default 32 MiB decode budget at full size. Write near display size, allowing for zoom.
+
+Apple and Linux also draw SVG images, with scripts, external references and animation dropped.
 The compiler checks literal `assets/…svg` and `deck/…svg` image sources with that parser:
 a dropped construct warns at the source; a refused file fails a build that ships a native
 target. Editing or creating a named file rebuilds the plan. Raster bytes keep their format

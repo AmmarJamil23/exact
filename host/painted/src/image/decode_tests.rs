@@ -1002,6 +1002,9 @@ fn normalized_color_formats_match_the_full_frame_oracle() {
         let mut encoder = png::Encoder::new(&mut bytes, w, h);
         encoder.set_color(color);
         encoder.set_depth(depth);
+        if matches!(color, png::ColorType::Rgb | png::ColorType::Rgba) {
+            encoder.set_compression(png::Compression::NoCompression);
+        }
         if color == png::ColorType::Indexed {
             encoder.set_palette(vec![12, 180, 70, 211, 30, 230]);
             encoder.set_trns(vec![128, 255]);
@@ -1015,7 +1018,14 @@ fn normalized_color_formats_match_the_full_frame_oracle() {
             .write_image_data(&raw)
             .unwrap();
         let metadata = inspect(&mut Cursor::new(&bytes), bytes.len() as u64).unwrap();
-        let (full, _, _) = decode_reference(&bytes).unwrap();
+        let full = decode_reference(&bytes).unwrap();
+        let natural = DecodePlan::new(metadata, (w, h)).unwrap();
+        let crop = natural.part(3, 9, (14, 4)).unwrap();
+        let cut = decode_rows(Cursor::new(&bytes), &crop, || false).unwrap();
+        for (y, row) in cut.data().chunks_exact(14 * 4).enumerate() {
+            let start = ((9 + y) * w as usize + 3) * 4;
+            assert_eq!(row, &full[start..start + row.len()]);
+        }
         for (dw, dh) in [(7, 5), (w, 5), (7, h), (w, h)] {
             let plan = DecodePlan::new(metadata, (dw, dh)).unwrap();
             let actual = decode_rows(Cursor::new(&bytes), &plan, || false).unwrap();
@@ -1236,46 +1246,27 @@ fn scaled_adam7_storage_is_bounded_without_reducing_decode_size() {
     }
 }
 
-fn decode_reference(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+fn decode_reference(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
-    let (w, h) = (info.width, info.height);
-    if w == 0 || h == 0 {
+    if info.color_type == png::ColorType::Indexed {
         return None;
     }
-    let src = &buf[..info.buffer_size()];
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    let push = |out: &mut Vec<u8>, r: u8, g: u8, b: u8, a: u8| {
-        let p = |c: u8| (c as u32 * a as u32 / 255) as u8;
-        out.extend_from_slice(&[p(r), p(g), p(b), a]);
-    };
-    match info.color_type {
-        png::ColorType::Rgba => {
-            for px in src.as_chunks::<4>().0 {
-                push(&mut out, px[0], px[1], px[2], px[3]);
-            }
-        }
-        png::ColorType::Rgb => {
-            for px in src.as_chunks::<3>().0 {
-                push(&mut out, px[0], px[1], px[2], 255);
-            }
-        }
-        png::ColorType::GrayscaleAlpha => {
-            for px in src.as_chunks::<2>().0 {
-                push(&mut out, px[0], px[0], px[0], px[1]);
-            }
-        }
-        png::ColorType::Grayscale => {
-            for px in src {
-                push(&mut out, *px, *px, *px, 255);
-            }
-        }
-        png::ColorType::Indexed => return None,
+    let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+    for px in buf[..info.buffer_size()].chunks_exact(info.color_type.samples()) {
+        let rgba = match *px {
+            [r, g, b, a] => [r, g, b, a],
+            [r, g, b] => [r, g, b, 255],
+            [g, a] => [g, g, g, a],
+            [g] => [g, g, g, 255],
+            _ => return None,
+        };
+        out.extend_from_slice(&premultiplied(rgba));
     }
-    Some((out, w, h))
+    Some(out)
 }
 
 /// A part of a picture is the whole decode's pixels of that part, bit for

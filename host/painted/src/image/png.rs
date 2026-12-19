@@ -780,13 +780,10 @@ pub(super) fn decode_rows<R: Read + Seek>(
         return Err(Refusal::DecodeFailed);
     }
     let color = reader.output_color_type().0;
-    let channels = match color {
-        png::ColorType::Rgba => 4,
-        png::ColorType::Rgb => 3,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Grayscale => 1,
-        png::ColorType::Indexed => return Err(Refusal::DecodeFailed),
-    };
+    if color == png::ColorType::Indexed {
+        return Err(Refusal::DecodeFailed);
+    }
+    let channels = color.samples();
     let size = IntSize::from_wh(plan.pixels.width, plan.pixels.height)
         .ok_or(Refusal::InvalidDimensions)?;
     let mut out = Pixmap::new(size.width(), size.height()).ok_or(Refusal::DecodeFailed)?;
@@ -829,25 +826,29 @@ pub(super) fn decode_rows<R: Read + Seek>(
                 area.push(&row, channels, (x0, y, dx), plan);
                 continue;
             }
-            let oy = (u64::from(y) * u64::from(full.height) / u64::from(h)) as u32;
-            for oy in oy.saturating_sub(1)..(oy + 2).min(full.height) {
-                if sample(oy, full.height, h) != y
-                    || oy < plan.crop.y
-                    || oy - plan.crop.y >= plan.pixels.height
-                {
-                    continue;
+            // Downsampling maps at most one output row to this source row.
+            let oy = sample(y, h, full.height);
+            if sample(oy, full.height, h) != y
+                || oy < plan.crop.y
+                || oy - plan.crop.y >= plan.pixels.height
+            {
+                continue;
+            }
+            let width = plan.pixels.width as usize;
+            let first = (oy - plan.crop.y) as usize * width;
+            let dest = &mut out.data_mut().as_chunks_mut::<4>().0[first..first + width];
+            if !scaled && dx == 1 {
+                let row = &row[plan.crop.x as usize * channels..];
+                for (pixel, src) in dest.iter_mut().zip(row.chunks_exact(channels)) {
+                    *pixel = premultiplied(src);
                 }
-                for ox in 0..plan.pixels.width {
-                    let sx = sample(ox + plan.crop.x, full.width, w);
-                    if sx < x0 || !(sx - x0).is_multiple_of(dx) {
-                        continue;
-                    }
+                continue;
+            }
+            for (ox, pixel) in dest.iter_mut().enumerate() {
+                let sx = sample(ox as u32 + plan.crop.x, full.width, w);
+                if sx >= x0 && (sx - x0).is_multiple_of(dx) {
                     let i = ((sx - x0) / dx) as usize * channels;
-                    let at = ((oy - plan.crop.y) as usize * plan.pixels.width as usize
-                        + ox as usize)
-                        * 4;
-                    out.data_mut()[at..at + 4]
-                        .copy_from_slice(&premultiplied(&row[i..i + channels]));
+                    *pixel = premultiplied(&row[i..i + channels]);
                 }
             }
         }
