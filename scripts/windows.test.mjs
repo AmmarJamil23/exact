@@ -977,7 +977,7 @@ test('ancestor source watches include ordinary native source changes', () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('packaged native freshness rejects changed source and copied binary bytes', () => {
+test('packaged native freshness checks sources once per run and binaries and shaders on every launch', () => {
   const root=mkdtempSync(resolve(tmpdir(),'exact-package-receipt-'));
   // Cargo's executable is the crate's; the package names it for the app, as Visual Studio would.
   const app={id:'com.exact.game',displayName:'Game: Two',crate:()=>'game-windows'};
@@ -991,7 +991,11 @@ test('packaged native freshness rejects changed source and copied binary bytes',
     writeFileSync(receipt,JSON.stringify(build));
     expect(packagedBuildChanges(receipt,root,app)).toEqual(['invalid compiler build receipt']);
     build.sourceInputs=bakeSourceInputs({dir:root,manifest:{}},[],[root]);
-    build.compat = { inputs: { platform: 'windows' } };
+    const name = 'shaders/fog.wgsl', shader = resolve(root, name), copy = resolve(root, 'compat.json');
+    mkdirSync(resolve(root, 'shaders'));
+    writeFileSync(shader, 'shader');
+    build.compat = { inputs: { platform: 'windows' }, embedded: { assets: [{ name, bytes: 6, sha256: digest(shader) }] } };
+    writeFileSync(copy, JSON.stringify(build.compat));
     build.settings = { env: { PATH: { source: 'environment', value: 'baked', launch: true } } };
     writeFileSync(receipt, JSON.stringify(build));
     const checkOut = resolve(root, 'checked');
@@ -1008,26 +1012,20 @@ test('packaged native freshness rejects changed source and copied binary bytes',
     writeFileSync(receipt, JSON.stringify(build) + '\n');
     expect(packagedBuildChanges(receipt, root, app, { checked })).toEqual(['source']);
     writeFileSync(receipt, JSON.stringify(build));
+    writeFileSync(shader, 'edited');
+    expect(packagedBuildChanges(receipt, root, app, { checked })).toEqual([shader]);
+    rmSync(copy);
+    expect(packagedBuildChanges(receipt, root, app, { checked })).toEqual([shader]);
+    rmSync(shader);
+    expect(packagedBuildChanges(receipt, root, app, { checked })).toEqual([shader]);
+    writeFileSync(shader, 'shader');
     writeFileSync(gpu, 'changed');
     expect(packagedBuildChanges(receipt, root, app, { checked })).toEqual([gpu]);
     writeFileSync(source,source); writeFileSync(gpu,'changed'); expect(packagedBuildChanges(receipt,root,app)).toEqual([gpu]);
     rmSync(binary); expect(packagedBuildChanges(receipt,root,app)).toEqual([binary,gpu]);
-  } finally { rmSync(root,{recursive:true,force:true}); }
-});
-
-
-test('packaged native freshness verifies executable-relative shader bytes', () => {
-  const root=mkdtempSync(resolve(tmpdir(),'exact-package-shaders-'));
-  const receipt=resolve(root,'build.json'), binary=resolve(root,'game.exe'), shader=resolve(root,'shaders/fog.wgsl');
-  const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
-  try {
-    mkdirSync(resolve(root,'shaders')); writeFileSync(binary,'exe'); writeFileSync(shader,'shader');
-    writeFileSync(receipt,JSON.stringify({version:1,binary:{inputs:[],missing:[],directories:[]},sourceInputs:bakeSourceInputs({dir:root,manifest:{}},[],[root]),products:[{path:binary,sha256:digest('exe')}]}));
-    writeFileSync(resolve(root,'compat.json'),JSON.stringify({embedded:{assets:[{name:'shaders/fog.wgsl',bytes:6,sha256:digest('shader')}]}}));
-    const app={id:'com.exact.game',displayName:'game',crate:()=>'game-windows'};
-    expect(packagedBuildChanges(receipt,root,app)).toEqual([]);
-    writeFileSync(shader,'edited'); expect(packagedBuildChanges(receipt,root,app)).toEqual([shader]);
-    rmSync(shader); expect(packagedBuildChanges(receipt,root,app)).toEqual([shader]);
+    delete build.compat.embedded;
+    writeFileSync(receipt, JSON.stringify(build));
+    expect(packagedBuildChanges(receipt, root, app, { checked })).toEqual(['invalid compiler build receipt']);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 
