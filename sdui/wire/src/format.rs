@@ -73,18 +73,36 @@ pub fn canonical_eq(a: f64, b: f64) -> bool {
     }
 }
 
+const DEC_PAIR: &[u8; 200] = b"\
+00010203040506070809\
+10111213141516171819\
+20212223242526272829\
+30313233343536373839\
+40414243444546474849\
+50515253545556575859\
+60616263646566676869\
+70717273747576777879\
+80818283848586878889\
+90919293949596979899";
+
 /// Round half away from zero at `decimals` fractional digits (deterministic across Rust and JS).
-fn round_scaled(abs_val: f64, decimals: u32) -> (u128, u128) {
-    let scale = match decimals {
-        0 => 1.0,
-        1 => 10.0,
-        2 => 100.0,
-        _ => 1000.0,
+#[inline]
+fn round_scaled(abs_val: f64, decimals: u32) -> (u128, u32) {
+    let (scale, div) = match decimals {
+        0 => (1.0, 1u64),
+        1 => (10.0, 10u64),
+        2 => (100.0, 100u64),
+        _ => (1000.0, 1000u64),
     };
     let scaled = libm::floor(abs_val * scale + 0.5 + 1e-12);
-    let capped = if scaled >= 1e30 { 1e30 } else { scaled } as u128;
-    let div = scale as u128;
-    (capped / div, capped % div)
+    if scaled < 18_446_744_073_709_551_616.0 {
+        let n = scaled as u64;
+        (u128::from(n / div), (n % div) as u32)
+    } else {
+        let capped = if scaled >= 1e30 { 1e30 } else { scaled } as u128;
+        let div128 = u128::from(div);
+        (capped / div128, (capped % div128) as u32)
+    }
 }
 
 // The 1e30 cap permits at most 31 whole digits and ten grouping commas.
@@ -109,9 +127,50 @@ impl StackBuf<'_> {
     }
 
     #[inline]
+    fn push_u64(&mut self, mut n: u64, grouped: bool) {
+        if n < 10 {
+            self.push_byte(b'0' + n as u8);
+            return;
+        }
+        let mut tmp = [0u8; 32];
+        let mut pos = tmp.len();
+        if !grouped {
+            while n >= 100 {
+                let rem = ((n % 100) as usize) * 2;
+                n /= 100;
+                pos -= 2;
+                tmp[pos] = DEC_PAIR[rem];
+                tmp[pos + 1] = DEC_PAIR[rem + 1];
+            }
+            if n >= 10 {
+                let rem = (n as usize) * 2;
+                pos -= 2;
+                tmp[pos] = DEC_PAIR[rem];
+                tmp[pos + 1] = DEC_PAIR[rem + 1];
+            } else {
+                pos -= 1;
+                tmp[pos] = b'0' + n as u8;
+            }
+        } else {
+            let mut count = 0usize;
+            while n > 0 {
+                if count > 0 && count % 3 == 0 {
+                    pos -= 1;
+                    tmp[pos] = b',';
+                }
+                pos -= 1;
+                tmp[pos] = b'0' + (n % 10) as u8;
+                n /= 10;
+                count += 1;
+            }
+        }
+        self.push_bytes(&tmp[pos..]);
+    }
+
+    #[inline]
     fn push_u128(&mut self, mut n: u128, grouped: bool) {
-        if n == 0 {
-            self.push_byte(b'0');
+        if n <= u128::from(u64::MAX) {
+            self.push_u64(n as u64, grouped);
             return;
         }
         let mut tmp = [0u8; 56];
@@ -260,8 +319,59 @@ pub(crate) fn format_number_buf(value: f64, fmt: NumFmt, out: &mut [u8; 64]) -> 
     core::str::from_utf8(&stack.buf[..stack.len]).expect("number formatting emits valid UTF-8")
 }
 
+/// Appends the formatted representation of `value` directly into `out` without an intermediate
+/// `String` allocation.
+pub fn format_number_into(value: f64, fmt: NumFmt, out: &mut String) {
+    let mut buf = [0u8; 64];
+    out.push_str(format_number_buf(value, fmt, &mut buf));
+}
+
 /// Formats `value` using the explicit cross-host formatting table.
 /// Non-finite inputs (`NaN`, `±Inf`) deterministically yield `"—"`.
 pub fn format_number(value: f64, fmt: NumFmt) -> String {
     String::from(format_number_buf(value, fmt, &mut [0; 64]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_number_into_matches_format_number_across_u64_and_u128_ranges() {
+        let fmts = [
+            NumFmt::Plain,
+            NumFmt::Usd,
+            NumFmt::UsdWhole,
+            NumFmt::Percent0,
+            NumFmt::Percent1,
+            NumFmt::Percent2,
+            NumFmt::Compact,
+            NumFmt::Fixed0,
+            NumFmt::Fixed1,
+            NumFmt::Fixed2,
+        ];
+        let values = [
+            0.0,
+            -0.0,
+            -0.004,
+            -0.006,
+            42.5,
+            1_234_567.89,
+            1e19,
+            -1e19,
+            1e307,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let mut out = String::new();
+        for &v in &values {
+            for fmt in fmts {
+                out.clear();
+                out.push_str("pfx:");
+                format_number_into(v, fmt, &mut out);
+                assert_eq!(&out[4..], format_number(v, fmt));
+            }
+        }
+    }
 }

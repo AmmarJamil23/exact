@@ -150,6 +150,25 @@ impl StreamDecoder {
                     return Err(self.latch(WireError::BudgetExceeded));
                 }
                 self.stream_bytes_charged = next_total;
+                if self.payload_buf.is_empty() && chunk.len() >= raw_len {
+                    let raw_slice = &chunk[..raw_len];
+                    chunk = &chunk[raw_len..];
+                    let frame = match self.profile {
+                        Profile::FirstParty => decode_x3rs(raw_slice, &mut self.budget),
+                        Profile::Sandboxed => decode_x3wd(raw_slice, &mut self.budget),
+                    };
+                    match frame {
+                        Ok(f) => {
+                            if matches!(f, Frame::Done { .. }) {
+                                self.saw_done = true;
+                            }
+                            self.frames_decoded += 1;
+                            out.push((f, raw_slice.to_vec()));
+                            continue;
+                        }
+                        Err(e) => return Err(self.latch(e)),
+                    }
+                }
                 self.expected_len = Some(raw_len);
                 self.payload_buf.clear();
                 self.payload_buf.reserve(raw_len);
@@ -294,6 +313,23 @@ impl PushStreamDecoder {
                 if raw_len > self.max_frame_bytes {
                     return Err(self.latch(WireError::BudgetExceeded));
                 }
+                if self.payload_buf.is_empty() && chunk.len() >= raw_len {
+                    let raw_slice = &chunk[..raw_len];
+                    chunk = &chunk[raw_len..];
+                    let mut budget = DecodeBudget {
+                        max_bytes: self.max_frame_bytes,
+                        ..DecodeBudget::first_party_remote()
+                    }
+                    .track();
+                    match decode_x3rs(raw_slice, &mut budget) {
+                        Ok(f) => {
+                            self.frames_decoded = self.frames_decoded.saturating_add(1);
+                            out.frames.push((f, raw_slice.to_vec()));
+                            continue;
+                        }
+                        Err(e) => return Err(self.latch(e)),
+                    }
+                }
                 self.expected_len = Some(raw_len);
                 self.payload_buf.clear();
                 self.payload_buf.reserve(raw_len);
@@ -323,5 +359,48 @@ impl PushStreamDecoder {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{encode_frame, Profile};
+
+    #[test]
+    fn single_chunk_fast_path_matches_bytewise_streaming_for_both_decoders() {
+        let f1 = Frame::SlotDelta {
+            skeleton_id: 7,
+            seq: 1,
+            patches: alloc::vec![(0, crate::ScalarValue::Str("alpha".into()))],
+        };
+        let f2 = Frame::Done { skeleton_id: 7 };
+        let mut wire = Vec::new();
+        for f in [&f1, &f2] {
+            let raw = encode_frame(Profile::FirstParty, f);
+            wire.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            wire.extend_from_slice(&raw);
+        }
+
+        let mut fast = StreamDecoder::new(Profile::FirstParty);
+        let fast_frames = fast.push(&wire).unwrap();
+        let mut slow = StreamDecoder::new(Profile::FirstParty);
+        let mut slow_frames = Vec::new();
+        for b in wire.chunks(3) {
+            slow_frames.extend(slow.push(b).unwrap());
+        }
+        assert_eq!(fast_frames, slow_frames);
+        assert_eq!(fast_frames.len(), 2);
+
+        let mut pfast = PushStreamDecoder::new();
+        let pfast_out = pfast.push(&wire).unwrap();
+        let mut pslow = PushStreamDecoder::new();
+        let mut pslow_frames = Vec::new();
+        for b in wire.chunks(5) {
+            pslow_frames.extend(pslow.push(b).unwrap().frames);
+        }
+        assert_eq!(pfast_out.frames, pslow_frames);
+        assert_eq!(pfast.frames_decoded(), 2);
+        assert_eq!(pslow.frames_decoded(), 2);
     }
 }

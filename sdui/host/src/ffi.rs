@@ -11,10 +11,11 @@ use crate::remote_runtime::RemoteRegion;
 use crate::runtime::{
     bump_revision, FilePoisonLedger, WidgetHost, WidgetRegion, WidgetRenderState,
 };
-use crate::scene_project::ProjectedScene;
+use crate::scene_project::{push_json_str, ProjectedScene};
 use exact_core::sub_arena::{SubArenaId, SubArenaProfile, SubArenaQuota};
 use exact_pkg_webview::artifact_jail::{ArtifactSessionController, SheetDetent};
-use exact_sdui_wire::{encode_length_prefixed_event, ScalarValue, WireError};
+use exact_sdui_wire::{encode_length_prefixed_event, ScalarValue, WireError, MAX_STRING_BYTES};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
@@ -74,11 +75,25 @@ impl ExactSduiHost {
             .set_poison_ledger(Box::new(FilePoisonLedger::new(path)));
     }
 
-    fn record_projection(&mut self, arena_id: u32, texts: &[String], scene: &ProjectedScene) {
-        self.last_texts_json = serde_json::to_vec(texts).unwrap_or_else(|_| b"[]".to_vec());
-        let prev = self.projected_scenes.remove(&arena_id).map(|(cur, _)| cur);
-        self.projected_scenes
-            .insert(arena_id, (scene.clone(), prev));
+    fn record_projection_owned(&mut self, arena_id: u32, texts: &[String], scene: ProjectedScene) {
+        self.last_texts_json.clear();
+        self.last_texts_json.push(b'[');
+        for (i, text) in texts.iter().enumerate() {
+            if i > 0 {
+                self.last_texts_json.push(b',');
+            }
+            push_json_str(&mut self.last_texts_json, text);
+        }
+        self.last_texts_json.push(b']');
+        match self.projected_scenes.entry(arena_id) {
+            Entry::Occupied(mut entry) => {
+                let (cur, prev) = entry.get_mut();
+                *prev = Some(std::mem::replace(cur, scene));
+            }
+            Entry::Vacant(entry) => {
+                entry.insert((scene, None));
+            }
+        }
         self.last_arena_id = Some(arena_id);
     }
 
@@ -295,7 +310,7 @@ pub unsafe extern "C" fn exact_sdui_mount_x3wd_widget(
                 Ok(Ok(outcome)) => {
                     let _ = h.host.acknowledge_and_bless(message_id, widget_hash);
                     h.pending_widget_events.remove(&arena_id);
-                    h.record_projection(arena_id, &outcome.rendered_texts, &outcome.projected);
+                    h.record_projection_owned(arena_id, &outcome.rendered_texts, outcome.projected);
                     SDUI_OK
                 }
                 Ok(Err(_quarantined_reason)) => SDUI_ERR_QUARANTINED,
@@ -308,12 +323,12 @@ pub unsafe extern "C" fn exact_sdui_mount_x3wd_widget(
             Ok(outcome) => {
                 if matches!(region.state, WidgetRenderState::FallbackQuarantined { .. }) {
                     h.pending_widget_events.remove(&arena_id);
-                    h.record_projection(arena_id, &outcome.rendered_texts, &outcome.projected);
+                    h.record_projection_owned(arena_id, &outcome.rendered_texts, outcome.projected);
                     return SDUI_ERR_QUARANTINED;
                 }
                 let _ = h.host.acknowledge_and_bless(message_id, widget_hash);
                 h.pending_widget_events.remove(&arena_id);
-                h.record_projection(arena_id, &outcome.rendered_texts, &outcome.projected);
+                h.record_projection_owned(arena_id, &outcome.rendered_texts, outcome.projected);
                 h.widgets.insert(arena_id, region);
                 SDUI_OK
             }
@@ -376,15 +391,13 @@ pub unsafe extern "C" fn exact_sdui_widget_set_number_cell(
         let Some(region) = h.widgets.get_mut(&arena_id) else {
             return SDUI_ERR_INVALID_ARG;
         };
-        let prev_rev = region.revision;
-        match region.set_cell(&mut h.host, cell_idx, ScalarValue::Number(value)) {
-            Ok(outcome) => {
-                if outcome.projected.revision != prev_rev {
-                    let _ = h.host.acknowledge_committed_revision();
-                    h.record_projection(arena_id, &outcome.rendered_texts, &outcome.projected);
-                }
+        match region.set_cell_if_changed(&mut h.host, cell_idx, ScalarValue::Number(value)) {
+            Ok(Some(outcome)) => {
+                let _ = h.host.acknowledge_committed_revision();
+                h.record_projection_owned(arena_id, &outcome.rendered_texts, outcome.projected);
                 SDUI_OK
             }
+            Ok(None) => SDUI_OK,
             Err(e) => wire_err_code(e),
         }
     })
@@ -408,15 +421,13 @@ pub unsafe extern "C" fn exact_sdui_widget_set_bool_cell(
         let Some(region) = h.widgets.get_mut(&arena_id) else {
             return SDUI_ERR_INVALID_ARG;
         };
-        let prev_rev = region.revision;
-        match region.set_bool_cell(&mut h.host, cell_idx, value) {
-            Ok(outcome) => {
-                if outcome.projected.revision != prev_rev {
-                    let _ = h.host.acknowledge_committed_revision();
-                    h.record_projection(arena_id, &outcome.rendered_texts, &outcome.projected);
-                }
+        match region.set_cell_if_changed(&mut h.host, cell_idx, ScalarValue::Bool(value)) {
+            Ok(Some(outcome)) => {
+                let _ = h.host.acknowledge_committed_revision();
+                h.record_projection_owned(arena_id, &outcome.rendered_texts, outcome.projected);
                 SDUI_OK
             }
+            Ok(None) => SDUI_OK,
             Err(e) => wire_err_code(e),
         }
     })
@@ -444,15 +455,25 @@ pub unsafe extern "C" fn exact_sdui_widget_set_string_cell(
         let Some(region) = h.widgets.get_mut(&arena_id) else {
             return SDUI_ERR_INVALID_ARG;
         };
-        let prev_rev = region.revision;
-        match region.set_string_cell(&mut h.host, cell_idx, value) {
-            Ok(outcome) => {
-                if outcome.projected.revision != prev_rev {
-                    let _ = h.host.acknowledge_committed_revision();
-                    h.record_projection(arena_id, &outcome.rendered_texts, &outcome.projected);
-                }
+        if value.len() > MAX_STRING_BYTES {
+            return SDUI_ERR_BUDGET_EXCEEDED;
+        }
+        if region
+            .graph
+            .as_ref()
+            .and_then(|g| g.cell_value(cell_idx))
+            .is_some_and(|cur| matches!(cur, ScalarValue::Str(s) if s == value))
+        {
+            return SDUI_OK;
+        }
+        match region.set_cell_if_changed(&mut h.host, cell_idx, ScalarValue::Str(value.to_owned()))
+        {
+            Ok(Some(outcome)) => {
+                let _ = h.host.acknowledge_committed_revision();
+                h.record_projection_owned(arena_id, &outcome.rendered_texts, outcome.projected);
                 SDUI_OK
             }
+            Ok(None) => SDUI_OK,
             Err(e) => wire_err_code(e),
         }
     })
@@ -483,7 +504,7 @@ pub unsafe extern "C" fn exact_sdui_widget_press_node(
                 let changed = region.revision != prev_rev;
                 if changed {
                     let _ = h.host.acknowledge_committed_revision();
-                    h.record_projection(arena_id, &outcome.rendered_texts, &outcome.projected);
+                    h.record_projection_owned(arena_id, &outcome.rendered_texts, outcome.projected);
                 }
                 if let Some((action, payload)) = outcome.emitted_event {
                     match encode_length_prefixed_event(&action, &payload) {
@@ -624,11 +645,10 @@ pub unsafe extern "C" fn exact_sdui_deliver_x3rs_frame(
         );
         match res {
             Ok(texts) => {
-                let scene = remote.projected.clone();
-                let changed = scene.revision != prev_rev;
-                if changed {
+                if remote.projected.revision != prev_rev {
+                    let scene = remote.projected.clone();
                     let _ = h.host.acknowledge_committed_revision();
-                    h.record_projection(arena_id, &texts, &scene);
+                    h.record_projection_owned(arena_id, &texts, scene);
                 }
                 SDUI_OK
             }
@@ -668,11 +688,10 @@ pub unsafe extern "C" fn exact_sdui_deliver_x3rs_stream(
         let prev_rev = remote.revision;
         match whost.feed_screen(remote, stream_id, stream) {
             Ok(texts) => {
-                let scene = remote.projected.clone();
-                let changed = scene.revision != prev_rev;
-                if changed {
+                if remote.projected.revision != prev_rev {
+                    let scene = remote.projected.clone();
                     let _ = h.host.acknowledge_committed_revision();
-                    h.record_projection(arena_id, &texts, &scene);
+                    h.record_projection_owned(arena_id, &texts, scene);
                 }
                 SDUI_OK
             }
@@ -764,10 +783,10 @@ pub unsafe extern "C" fn exact_sdui_remote_push_feed(
         *app_ref = u32::try_from(applied).unwrap_or(u32::MAX);
         *ka_ref = u32::try_from(keepalives).unwrap_or(u32::MAX);
         if applied > 0 && remote.revision != prev_rev {
-            let texts = remote.visible_texts();
+            let texts = remote.projected.visible_texts();
             let scene = remote.projected.clone();
             let _ = h.host.acknowledge_committed_revision();
-            h.record_projection(arena_id, &texts, &scene);
+            h.record_projection_owned(arena_id, &texts, scene);
         }
         match res {
             Ok(()) => SDUI_OK,

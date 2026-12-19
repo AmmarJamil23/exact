@@ -22,12 +22,7 @@ pub fn rows_run<E: Engine>(mut e: E, n: usize, turn: usize) -> Sample {
         let c = work(&mut e, "GET", "/notes");
         settle(&mut e, &mut snapshot);
         let body = if turn == 4 {
-            serde_json::to_vec(
-                &(1..=n)
-                    .map(|id| json!({"id":id,"title":format!("Note {id}x")}))
-                    .collect::<Vec<_>>(),
-            )
-            .unwrap()
+            bodies_with(n, |_| true)
         } else {
             bodies(n, turn == 3)
         };

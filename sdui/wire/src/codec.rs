@@ -269,7 +269,22 @@ pub(crate) fn estimated_frame_bytes(profile: Profile, frame: &Frame) -> usize {
                 + table_bytes
                 + calcs.len() * 24
                 + series.len() * 48
-                + nodes.iter().map(|n| 12 + n.attrs.len() * 24).sum::<usize>()
+                + nodes
+                    .iter()
+                    .map(|n| {
+                        let attr_bytes: usize = n
+                            .attrs
+                            .iter()
+                            .map(|a| match a {
+                                NodeAttr::MathAst(b)
+                                | NodeAttr::DiagramSpec(b)
+                                | NodeAttr::VectorScene(b) => 5 + b.len(),
+                                _ => 24,
+                            })
+                            .sum();
+                        12 + attr_bytes
+                    })
+                    .sum::<usize>()
                 + style_ir.len()
         }
         Frame::SlotDelta { patches, .. } => 24 + patches.len() * 16,
@@ -539,22 +554,37 @@ fn decode_with_profile(
                 .charge_items(node_count, rem)
                 .map_err(|_| WireError::BudgetExceeded)?;
             let mut nodes = Vec::with_capacity(node_count);
-            let mut depths = Vec::with_capacity(node_count);
+            let mut stack_depths = [0u8; 512];
+            let mut heap_depths = if node_count > stack_depths.len() {
+                Vec::with_capacity(node_count)
+            } else {
+                Vec::new()
+            };
+            let max_depth = profile.max_depth() as u8;
             for i in 0..node_count {
                 let node = r.node()?;
                 let depth = if node.parent == u16::MAX {
-                    0usize
+                    0u8
                 } else {
                     let p = usize::from(node.parent);
                     if p >= i {
                         return Err(WireError::CyclicParent);
                     }
-                    depths[p] + 1
+                    let parent_depth = if node_count > stack_depths.len() {
+                        heap_depths[p]
+                    } else {
+                        stack_depths[p]
+                    };
+                    parent_depth + 1
                 };
-                if depth > profile.max_depth() {
+                if depth > max_depth {
                     return Err(WireError::DepthExceeded);
                 }
-                depths.push(depth);
+                if node_count > stack_depths.len() {
+                    heap_depths.push(depth);
+                } else {
+                    stack_depths[i] = depth;
+                }
                 validate_node(
                     &node,
                     profile,
@@ -573,7 +603,7 @@ fn decode_with_profile(
             let spt1_count = if style_ir.is_empty() {
                 0usize
             } else if style_ir.starts_with(&SPT1_MAGIC) {
-                StylePresetTable::decode(&style_ir)?.len()
+                StylePresetTable::validate_count(&style_ir)?
             } else if profile == Profile::Sandboxed {
                 // LLP 1219.000 D1: ban raw SIR1 in X3WD (prevents POSITION/OVERFLOW escape).
                 return Err(WireError::ProfileMismatch);
@@ -713,11 +743,23 @@ fn validate_node(
     tables: &[StaticTable],
     series_count: usize,
 ) -> Result<(), WireError> {
-    validate_node_stateless(node, profile)?;
+    if profile == Profile::Sandboxed && node.kind.is_first_party_only() {
+        return Err(WireError::ProfileMismatch);
+    }
+    if node.kind.is_reserved_unrendered() {
+        return Err(WireError::UnsupportedNodeKind);
+    }
     let mut dummy = 0usize;
     for attr in &node.attrs {
         match attr {
-            NodeAttr::TextSink { expr, .. } => {
+            NodeAttr::ForbiddenStringSink(_) => return Err(WireError::NonTextStringSink),
+            NodeAttr::IslandRef { .. } if profile == Profile::Sandboxed => {
+                return Err(WireError::ProfileMismatch);
+            }
+            NodeAttr::TextSink { sink, expr } => {
+                if *sink > 5 {
+                    return Err(WireError::NonTextStringSink);
+                }
                 validate_expr(expr, cell_count, calc_count, tables, false, 0, &mut dummy)?;
             }
             NodeAttr::Visibility(expr) => {
@@ -728,8 +770,8 @@ fn validate_node(
                     return Err(WireError::InvalidTag);
                 }
             }
-            NodeAttr::ChartSpec { series_idx, .. } => {
-                if usize::from(*series_idx) >= series_count {
+            NodeAttr::ChartSpec { mark, series_idx } => {
+                if *mark > 5 || usize::from(*series_idx) >= series_count {
                     return Err(WireError::InvalidTag);
                 }
             }
@@ -741,18 +783,30 @@ fn validate_node(
             _ => {}
         }
     }
-    if let NodeAction::Local { assignments, emit } = &node.action {
-        for op in assignments {
-            if usize::from(op.target_cell) >= cell_count {
-                return Err(WireError::InvalidTag);
+    match &node.action {
+        NodeAction::None => {}
+        NodeAction::ServerAction { .. } => {
+            if profile == Profile::Sandboxed {
+                return Err(WireError::ProfileMismatch);
             }
-            validate_expr(
-                &op.expr, cell_count, calc_count, tables, false, 0, &mut dummy,
-            )?;
         }
-        if let Some((_, fields)) = emit {
-            for (_, expr) in fields {
-                validate_expr(expr, cell_count, calc_count, tables, false, 0, &mut dummy)?;
+        NodeAction::Local { assignments, emit } => {
+            if assignments.len() > MAX_ASSIGNMENTS_PER_EVENT {
+                return Err(WireError::BudgetExceeded);
+            }
+            for (i, op) in assignments.iter().enumerate() {
+                op.check_target(&assignments[..i])?;
+                if usize::from(op.target_cell) >= cell_count {
+                    return Err(WireError::InvalidTag);
+                }
+                validate_expr(
+                    &op.expr, cell_count, calc_count, tables, false, 0, &mut dummy,
+                )?;
+            }
+            if let Some((_, fields)) = emit {
+                for (_, expr) in fields {
+                    validate_expr(expr, cell_count, calc_count, tables, false, 0, &mut dummy)?;
+                }
             }
         }
     }

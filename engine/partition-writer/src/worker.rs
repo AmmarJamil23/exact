@@ -754,31 +754,36 @@ impl<W: ServedWork> Inbox<W> {
         // A close asked during the launch keeps admission closed.
         state.admitting = !state.stop;
         self.report(state, ServedReport::Launched(Ok(writer.epoch())), callbacks);
-        let (mut wait, mut owed) = (Wait::No, 0);
-        while self.take(wait, &mut writer, callbacks) {
+        let (mut running, mut owed) = (self.take(Wait::No, None, &mut writer, callbacks), 0);
+        while running {
             let step = writer.step();
             // A store may keep reporting work owed without making progress. Rest
             // after RESTLESS of those units before trying again.
             owed = if let Served::Owed = step { owed + 1 } else { 0 };
-            wait = match step {
+            running = match step {
                 Served::Answered(answer) => {
-                    self.answered(answer, callbacks);
-                    Wait::No
+                    self.take(Wait::No, Some(answer), &mut writer, callbacks)
                 }
-                Served::Ran => Wait::No,
+                Served::Ran => self.take(Wait::No, None, &mut writer, callbacks),
                 #[cfg(test)]
-                Served::Waiting if self.lock().seed == crate::tests::Seed::BlockOwed => Wait::Post,
-                Served::Waiting => Wait::Rest,
+                Served::Waiting if self.lock().seed == crate::tests::Seed::BlockOwed => {
+                    self.take(Wait::Post, None, &mut writer, callbacks)
+                }
+                Served::Waiting => self.take(Wait::Rest, None, &mut writer, callbacks),
                 #[cfg(test)]
-                Served::Owed if self.lock().seed == crate::tests::Seed::BlockOwed => Wait::Post,
+                Served::Owed if self.lock().seed == crate::tests::Seed::BlockOwed => {
+                    self.take(Wait::Post, None, &mut writer, callbacks)
+                }
                 #[cfg(test)]
-                Served::Owed if self.lock().seed == crate::tests::Seed::Restless => Wait::No,
+                Served::Owed if self.lock().seed == crate::tests::Seed::Restless => {
+                    self.take(Wait::No, None, &mut writer, callbacks)
+                }
                 Served::Owed if owed == RESTLESS => {
                     owed = 0;
-                    Wait::Rest
+                    self.take(Wait::Rest, None, &mut writer, callbacks)
                 }
-                Served::Owed => Wait::No,
-                Served::Idle => Wait::Post,
+                Served::Owed => self.take(Wait::No, None, &mut writer, callbacks),
+                Served::Idle => self.take(Wait::Post, None, &mut writer, callbacks),
             };
         }
         // After the last unit: an orderly close closes the handle here, on its owner's
@@ -802,17 +807,35 @@ impl<W: ServedWork> Inbox<W> {
         }
     }
 
-    /// Hand what is posted to `writer`, first waiting as `wait` says. A read that
-    /// replaces one waiting in the writer has it answered after the handover and before
-    /// the next step. False once the worker is dropped.
+    /// Report any completed answer, wait as `wait` says, and hand ready posts to `writer`
+    /// under one lock when accepted. False once the worker is dropped.
     fn take<S: Serve<Work = W>>(
         &self,
         wait: Wait,
+        answer: Option<W::Answer>,
         writer: &mut S,
         callbacks: &(impl Fn(Message<W>) -> Result<(), Message<W>>, impl Fn()),
     ) -> bool {
         let first = S::OPEN_FIRST;
         let mut state = self.lock();
+        if let Some(answer) = answer {
+            let kind = W::answered(&answer);
+            if kind != SlotKind::Read {
+                state.replace_slot(kind, Slot::Free);
+            }
+            #[cfg(test)]
+            {
+                state.answers += 1;
+            }
+            let rejected = (callbacks.0)(ServedReport::Answered(answer)).err();
+            if rejected.is_none() {
+                self.notify(&callbacks.1);
+            } else {
+                drop(state);
+                drop(rejected);
+                state = self.lock();
+            }
+        }
         let idle = |s: &mut Slots<W>| !s.occupied() && !s.stop;
         state = match wait {
             Wait::No => state,
@@ -866,21 +889,6 @@ impl<W: ServedWork> Inbox<W> {
             self.report(state, ServedReport::Answered(answer), callbacks);
         }
         true
-    }
-
-    /// Free the answered item's slot and report the answer, under one lock, so a post
-    /// after the report is taken.
-    fn answered(
-        &self,
-        answer: W::Answer,
-        callbacks: &(impl Fn(Message<W>) -> Result<(), Message<W>>, impl Fn()),
-    ) {
-        let mut state = self.lock();
-        let kind = W::answered(&answer);
-        if kind != SlotKind::Read {
-            state.replace_slot(kind, Slot::Free);
-        }
-        self.report(state, ServedReport::Answered(answer), callbacks);
     }
 }
 
