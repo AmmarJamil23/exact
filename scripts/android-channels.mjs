@@ -148,18 +148,13 @@ const ANDROID_READER_INPUTS = [
 export function androidHostInputs(root, app, { compat, extensions, env = process.env } = {}) {
   const bound = extensions ? androidBindings(app.dir, extensions, compat) : [];
   const required = ANDROID_READER_INPUTS.map((path) => resolve(root, path));
-  const optional = [
-    resolve(app.dir, 'modules/android'),
-    resolve(app.dir, 'gradle.lockfile'),
-    resolve(app.dir, 'gradle-verification.xml'),
-  ];
+  const optional = ['modules/android', 'gradle.lockfile', 'gradle-verification.xml'].map(path => resolve(app.dir, path));
   for (const impl of bound) required.push(...impl.dirs, impl.mavenSource);
   if (bound.some(b => b.extension === 'push' || b.callsPush)) {
-    const development = (compat?.embedded?.trust ?? env.EXACT_UPDATE_TRUST) !== 'production';
-    const configs = targetConfigs(app.manifest, 'android', development);
-    const pick = ext => bound.some(b => b.extension === ext) ? configs.get(extensions[ext])?.given?.googleServices : undefined;
+    const configs = targetConfigs(app.manifest, 'android', (compat?.embedded?.trust ?? env.EXACT_UPDATE_TRUST) !== 'production');
+    const path = ['push', 'calls'].map(ext => bound.some(b => b.extension === ext) && configs.get(extensions[ext])?.given?.googleServices).find(Boolean);
     const id = (app.manifest.host?.android?.id ?? app.manifest.app?.id ?? app.id).replaceAll('-', '_');
-    optional.push(...readGoogleServices(app.dir, id, pick('push') ?? pick('calls')).files);
+    optional.push(...readGoogleServices(app.dir, id, path).files);
   }
   return { required, optional };
 }

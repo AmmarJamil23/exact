@@ -121,7 +121,7 @@ test('Android receipts follow the Firebase files and Kotlin used by bound provid
     writeFileSync(resolve(dir, 'app.json'), JSON.stringify(manifest));
     return androidHostInputs(root, { dir, manifest }, { extensions, compat: { reach: { rows }, embedded: { trust: 'production' } } });
   };
-  const files = (...args) => inputs(...args).optional.filter(f => f.endsWith('.json'));
+  const files = (...args) => inputs(...args).optional.filter(f => f === dir || f.endsWith('.json'));
   const fallback = resolve(dir, 'google-services.json'), custom = resolve(dir, 'firebase.json');
   const client = JSON.stringify({ client: [{ client_info: { mobilesdk_app_id: 'app', android_client_info: { package_name: id } } }] });
   assert.deepEqual(files({}), []);
@@ -139,4 +139,8 @@ test('Android receipts follow the Firebase files and Kotlin used by bound provid
   assert.ok(inputs(both, wake).required.some(f => f.endsWith('android-push')));
   manifest.implementations['@exact/calls'] = { android: null };
   assert.deepEqual(files(both, wake), []);
+  delete manifest.implementations;
+  manifest.packages = { '@exact/push': { android: { googleServices: '' } }, '@exact/calls': { android: { googleServices: 'firebase.json' } } };
+  assert.deepEqual(files(push), [fallback]);
+  assert.deepEqual(files(both, wake), [custom]);
 }));
