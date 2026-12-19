@@ -485,12 +485,14 @@ fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
 #[test]
 fn photo_paging_only_commits_a_one_finger_pan() {
     use PointerPhase::{Cancel, Down, LostCapture, Move, Up};
-    for (pinch, end) in [
-        (None, Up),
-        (Some(false), Up),
-        (Some(true), Up),
-        (Some(true), Cancel),
-        (Some(true), LostCapture),
+    for (pinch, end, replace_twice) in [
+        (None, Up, false),
+        (Some(false), Up, false),
+        (Some(true), Up, false),
+        (Some(true), Cancel, false),
+        (Some(true), LostCapture, false),
+        (Some(true), Cancel, true),
+        (Some(true), LostCapture, true),
     ] {
         let mut engine = Engine::new();
         let mut rt = GestureRuntime::new();
@@ -537,9 +539,25 @@ fn photo_paging_only_commits_a_one_finger_pan() {
                 step(1, end, 48., 0.5);
                 step(3, Down, 224., 0.6);
                 step(3, Move, 120., 0.7);
-                step(3, Up, 120., 0.8);
-                step(2, Up, start, 0.9);
-                assert!(releases.is_empty(), "{releases:?}");
+                if replace_twice {
+                    step(2, Up, start, 0.8);
+                    step(4, Down, 224., 0.9);
+                    step(4, Move, 210., 1.);
+                    step(4, Move, 120., 1.1);
+                    step(4, Up, 120., 1.2);
+                    step(3, Up, 120., 1.3);
+                    assert!(
+                        matches!(
+                            releases.as_slice(),
+                            [GestureCommitKind::TransformRelease { .. }]
+                        ),
+                        "{releases:?}"
+                    );
+                } else {
+                    step(3, Up, 120., 0.8);
+                    step(2, Up, start, 0.9);
+                    assert!(releases.is_empty(), "{releases:?}");
+                }
                 continue;
             }
             step(2, Up, start, 0.5);
