@@ -246,10 +246,60 @@ impl LiveSessionState {
                 return Err(DenialReason::BudgetExhausted);
             }
         }
-        let key = package.map_or_else(|| Arc::from(principal), |(key, _)| key.clone());
-        app.apply(debit);
-        self.pkg_accounts.entry(key.clone()).or_default()[index].apply(debit);
+        let key = match package {
+            Some((key, _)) => {
+                let key = key.clone();
+                app.apply(debit);
+                if let Some(accounts) = self.pkg_accounts.get_mut(principal) {
+                    accounts[index].apply(debit);
+                }
+                key
+            }
+            None => {
+                let key: Arc<str> = Arc::from(principal);
+                app.apply(debit);
+                let mut accounts = [BudgetUsage::default(); CapFamily::COUNT];
+                accounts[index].apply(debit);
+                self.pkg_accounts.insert(key.clone(), accounts);
+                key
+            }
+        };
         Ok(Some(key))
+    }
+
+    fn debit_existing(
+        &mut self,
+        pkg_principal: Option<&str>,
+        family: CapFamily,
+        debit: BudgetDebit,
+        app_limit: Option<&CarrierBudgetSpec>,
+        package_limit: Option<&CarrierBudgetSpec>,
+    ) -> Result<(), DenialReason> {
+        let index = family as usize;
+        let app = &mut self.app_accounts[index];
+        if app_limit.is_some_and(|limit| !app.can_admit(limit, debit)) {
+            return Err(DenialReason::BudgetExhausted);
+        }
+        let Some(principal) = pkg_principal else {
+            app.apply(debit);
+            return Ok(());
+        };
+        if let Some(accounts) = self.pkg_accounts.get_mut(principal) {
+            if package_limit.is_some_and(|limit| !accounts[index].can_admit(limit, debit)) {
+                return Err(DenialReason::BudgetExhausted);
+            }
+            app.apply(debit);
+            accounts[index].apply(debit);
+            return Ok(());
+        }
+        if package_limit.is_some_and(|limit| !BudgetUsage::default().can_admit(limit, debit)) {
+            return Err(DenialReason::BudgetExhausted);
+        }
+        app.apply(debit);
+        let mut accounts = [BudgetUsage::default(); CapFamily::COUNT];
+        accounts[index].apply(debit);
+        self.pkg_accounts.insert(Arc::from(principal), accounts);
+        Ok(())
     }
 }
 
@@ -506,9 +556,31 @@ impl CapSecSession {
         lease: &BudgetLease,
         bytes: u64,
     ) -> Result<(), DenialRecord> {
-        let principal = lease.principal();
         let fam = lease.family;
         let family = fam.as_str();
+        let principal = lease.principal();
+        if bytes == 0 {
+            let res = {
+                let state = self.live.lock().unwrap_or_else(|e| e.into_inner());
+                if state.revoked || state.session_epoch != lease.session_epoch {
+                    Err(DenialRecord {
+                        turn_id: state.turn_id,
+                        principal: principal.to_owned(),
+                        cap: family.to_owned(),
+                        operation_summary: family.to_owned(),
+                        reason: DenialReason::Revoked,
+                        untrusted: true,
+                        suggested_minimal_grant: None,
+                    })
+                } else {
+                    Ok(())
+                }
+            };
+            if let Err(ref record) = res {
+                self.emit_denial(record);
+            }
+            return res;
+        }
         let debit = BudgetDebit {
             response_bytes: bytes,
             ..BudgetDebit::default()
@@ -520,9 +592,13 @@ impl CapSecSession {
             let result = if state.revoked || state.session_epoch != lease.session_epoch {
                 Err(DenialReason::Revoked)
             } else {
-                state
-                    .debit(principal, fam, debit, app_budget, pkg_budget)
-                    .map(|_| ())
+                state.debit_existing(
+                    lease.pkg_principal.as_deref(),
+                    fam,
+                    debit,
+                    app_budget,
+                    pkg_budget,
+                )
             };
             result.map_err(|reason| DenialRecord {
                 turn_id: state.turn_id,
