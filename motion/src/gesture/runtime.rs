@@ -986,19 +986,17 @@ fn apply_transform_event(
         return Ok(());
     }
     match ev.kind {
-        GestureEventKind::Began if !is_pinch || active.is_none() => {
-            if active.is_none() {
-                if engine.value(program.node, Property::Translate).is_none() {
-                    return Err(GestureError::UnobservedSlot {
-                        node: program.node,
-                        property: Property::Translate,
-                    });
-                }
-                if engine.value(program.node, Property::Scale).is_none() {
-                    return Err(GestureError::UnobservedSlot {
-                        node: program.node,
-                        property: Property::Scale,
-                    });
+        GestureEventKind::Began | GestureEventKind::Changed => {
+            let began = ev.kind == GestureEventKind::Began;
+            let starting = active.is_none();
+            if starting && began {
+                for property in [Property::Translate, Property::Scale] {
+                    if engine.value(program.node, property).is_none() {
+                        return Err(GestureError::UnobservedSlot {
+                            node: program.node,
+                            property,
+                        });
+                    }
                 }
                 let Some(pair) = engine.begin_transform_hold(program.node, now_s, None)? else {
                     return Err(GestureError::UnobservedSlot {
@@ -1018,30 +1016,17 @@ fn apply_transform_event(
                 let t = pair.translate().value;
                 let s = pair.scale().value.x;
                 let s = if rotate_id.is_some() { s.max(1e-4) } else { s };
-                let focal = match ev.payload {
-                    GesturePayload::Pan { x, y, .. } => [x, y],
-                    // The first move past slop already changes both span and midpoint.
-                    GesturePayload::Pinch { focal, .. } => {
-                        arena.pinch_anchor(pinch_id, pan_id).unwrap_or(focal)
-                    }
-                    GesturePayload::Rotate { focal, .. } => focal,
-                    _ => program.center,
-                };
-                let last_rotate_rad = match ev.payload {
-                    GesturePayload::Rotate { rotation_rad, .. } => rotation_rad,
-                    _ => 0.0,
-                };
                 *active = Some(ActiveTransform {
                     pair,
                     rotate_token,
                     caught_translate: t,
-                    anchor_focal: focal,
+                    anchor_focal: program.center,
                     last_pan_tr: [0.0, 0.0],
                     last_pinch_scale: 1.0,
-                    last_rotate_rad,
-                    pan_active: is_pan,
-                    pinch_active: is_pinch,
-                    rotate_active: is_rotate,
+                    last_rotate_rad: 0.,
+                    pan_active: false,
+                    pinch_active: false,
+                    rotate_active: false,
                     cur_translate: [t.x, t.y],
                     cur_scale: s,
                     cur_rotate_deg: r_deg,
@@ -1055,49 +1040,27 @@ fn apply_transform_event(
                     committed: false,
                     velocity: [0.0, 0.0],
                 });
-                out.push(GestureProgramEvent::Present {
-                    program_id: pid,
-                    node: program.node,
-                    property: Property::Translate,
-                    value: t,
-                });
-                out.push(GestureProgramEvent::Present {
-                    program_id: pid,
-                    node: program.node,
-                    property: Property::Scale,
-                    value: Value::scalar(s),
-                });
-            } else if let Some(a) = active.as_mut() {
-                // Additional recognizer joined: re-anchor focal/translate/scale/rotate cleanly.
-                if is_pan {
-                    a.pan_active = true;
-                    if let GesturePayload::Pan {
-                        x, y, translation, ..
-                    } = ev.payload
-                    {
-                        a.anchor_focal = [x, y];
-                        a.last_pan_tr = translation;
-                    }
-                }
-                if is_rotate {
-                    a.rotate_active = true;
-                    if let GesturePayload::Rotate {
-                        focal,
-                        rotation_rad,
-                        ..
-                    } = ev.payload
-                    {
-                        a.anchor_focal = focal;
-                        a.last_rotate_rad = rotation_rad;
-                    }
-                }
             }
-        }
-        GestureEventKind::Began | GestureEventKind::Changed => {
             let Some(a) = active.as_mut() else {
                 return Ok(());
             };
             match ev.payload {
+                GesturePayload::Pan {
+                    x, y, translation, ..
+                } if began => {
+                    a.pan_active = true;
+                    a.anchor_focal = [x, y];
+                    a.last_pan_tr = translation;
+                }
+                GesturePayload::Rotate {
+                    focal,
+                    rotation_rad,
+                    ..
+                } if began => {
+                    a.rotate_active = true;
+                    a.anchor_focal = focal;
+                    a.last_rotate_rad = rotation_rad;
+                }
                 GesturePayload::Pan { translation, .. } => {
                     let dx = translation[0] - a.last_pan_tr[0];
                     let dy = translation[1] - a.last_pan_tr[1];
@@ -1108,7 +1071,7 @@ fn apply_transform_event(
                     a.anchor_focal[1] += dy;
                 }
                 GesturePayload::Pinch { focal, scale, .. } => {
-                    if ev.kind == GestureEventKind::Began {
+                    if began {
                         a.pinch_active = true;
                         a.anchor_focal = arena.pinch_anchor(pinch_id, pan_id).unwrap_or(focal);
                         a.last_pinch_scale = 1.;
@@ -1179,7 +1142,13 @@ fn apply_transform_event(
                 a.caught_translate.w,
             );
             let s_val = Value::scalar(a.cur_scale);
-            let _ = engine.update_transform_hold(a.pair, now_s, [t_val, s_val])?;
+            // A pinch can change both span and midpoint on its first sample.
+            // A pan or rotation only sets its anchor when it begins.
+            if !began || is_pinch {
+                engine.update_transform_hold(a.pair, now_s, [t_val, s_val])?;
+            } else if !starting {
+                return Ok(());
+            }
             out.push(GestureProgramEvent::Present {
                 program_id: pid,
                 node: program.node,
