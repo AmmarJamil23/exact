@@ -1,7 +1,7 @@
 //! Bounded analysis of authored line-height values, including template operands.
 use super::*;
 use alloc::rc::Rc;
-use exact_plan::Code;
+use exact_plan::{Code, SlotsId, Stdlib, TypeKind};
 
 // A local and both arms of a choice can share the same results. The flag
 // records whether a value can reach the first mount without an action.
@@ -17,10 +17,20 @@ pub(super) struct HeightReads {
     remaining: usize,
 }
 
+// Guards, unused locals and unrelated stores can discard a load without
+// visiting any of its writers. Resolve it only when a value is needed.
+#[derive(Clone, Default)]
+enum Operand {
+    #[default]
+    Unknown,
+    Ready(Candidates),
+    Load(bool, u32),
+}
+
 #[derive(Default)]
 struct Template {
-    locals: Rc<Vec<Candidates>>,
-    stack: Vec<Candidates>,
+    locals: Rc<Vec<Operand>>,
+    stack: Vec<Operand>,
     joined: bool,
 }
 
@@ -39,37 +49,36 @@ impl HeightReads {
     fn writers(&mut self, p: &Plan, id: u32) -> Option<Rc<Vec<Code>>> {
         if self.writers.is_none() {
             let mut seen = alloc::collections::BTreeSet::new();
-            let mut index = BTreeMap::new();
+            let mut index = BTreeMap::<_, Rc<Vec<Code>>>::new();
             for action in p.actions.iter() {
-                if self.charge(1 + action.writes.len as usize).is_none() {
-                    break;
-                }
+                self.charge(1 + action.writes.len as usize)?;
                 let body = action.body;
                 for w in action.writes.iter() {
                     let slot = p.write(w).slot.0;
                     if seen.insert((slot, body.offset, body.len)) {
-                        let bodies: &mut Rc<Vec<Code>> = index.entry(slot).or_default();
-                        Rc::make_mut(bodies).push(body);
+                        Rc::make_mut(index.entry(slot).or_default()).push(body);
                     }
                 }
             }
             self.writers = Some(index);
         }
-        self.writers.as_ref()?.get(&id).cloned()
+        let bodies = self.writers.as_ref()?.get(&id)?.clone();
+        // Pay for every dispatch, including an empty or unaffordable body.
+        self.charge(bodies.len())?;
+        Some(bodies)
     }
 
-    fn read(&mut self, p: &Plan, slot: bool, id: u32) -> Candidates {
-        use exact_plan::{SlotsId, TypeKind};
-        let key = (slot, id);
+    fn pop(&mut self, p: &Plan, t: &mut Template) -> Candidates {
+        let key @ (slot, id) = match t.stack.pop().unwrap_or_default() {
+            Operand::Ready(values) => return values,
+            Operand::Load(slot, id) => (slot, id),
+            Operand::Unknown => return Candidates::default(),
+        };
         if let Some(v) = self.values.get(&key) {
             return v.clone().unwrap_or_else(|active| {
                 self.earliest = self.earliest.min(active);
                 Candidates::default()
             });
-        }
-        if self.depth == crate::code::MAX_CHOICE_DEPTH {
-            self.earliest = 0;
-            return Candidates::default();
         }
         let ty = if slot {
             p.slots.get(id as usize).map(|r| r.ty)
@@ -85,24 +94,25 @@ impl HeightReads {
         {
             return Candidates::default();
         }
+        if self.depth == crate::code::MAX_CHOICE_DEPTH {
+            self.earliest = 0;
+            return Candidates::default();
+        }
+        // Zero invalidates the whole read if its work or depth limit is hit.
+        self.depth += 1;
         let previous = core::mem::replace(&mut self.earliest, self.depth);
         self.values.insert(key, Err(self.depth));
-        self.depth += 1;
         let mut values = Vec::new();
-        if !slot {
-            if let Some(body) = crate::code::alternative_body(p, id) {
-                self.heights::<false>(p, body, None, &mut values);
-            }
-        } else {
-            let slot = SlotsId(id);
-            self.heights::<false>(p, p.slot(slot).init, None, &mut values);
+        if slot {
+            self.heights::<false>(p, p.slot(SlotsId(id)).init, None, &mut values);
             if let Some(bodies) = self.writers(p, id) {
                 for &body in bodies.iter() {
                     self.heights::<false>(p, body, Some(id), &mut values);
                 }
             }
+        } else if let Some(body) = crate::code::alternative_body(p, id) {
+            self.heights::<false>(p, body, None, &mut values);
         }
-        self.depth -= 1;
         let result = Rc::new(values);
         // A dependency that read an unfinished ancestor must be revisited.
         if self.earliest < self.depth {
@@ -110,6 +120,7 @@ impl HeightReads {
         } else {
             self.values.insert(key, Ok(result.clone()));
         }
+        self.depth -= 1;
         self.earliest = self.earliest.min(previous);
         result
     }
@@ -117,7 +128,7 @@ impl HeightReads {
     pub(super) fn heights<const FIXED: bool>(
         &mut self,
         p: &Plan,
-        body: exact_plan::Code,
+        body: Code,
         writer: Option<u32>,
         output: &mut Vec<(Value, bool)>,
     ) -> Option<()> {
@@ -138,12 +149,12 @@ impl HeightReads {
             if let Some((locals, depth)) = scopes.remove(&reader.position()) {
                 t.locals = locals;
                 self.charge(depth.saturating_sub(t.stack.len()))?;
-                t.stack.resize_with(depth, Candidates::default);
+                t.stack.resize_with(depth, Operand::default);
             }
             if let Some(mut choices) = joins.remove(&reader.position()) {
-                let other = t.stack.pop().unwrap_or_default();
+                let other = self.pop(p, &mut t);
                 self.merge(&mut choices, other)?;
-                t.stack.push(choices);
+                t.stack.push(Operand::Ready(choices));
             }
             let (op, [arg, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
             if matches!(op, BindLocal | DropLocal) && Rc::strong_count(&t.locals) > 1 {
@@ -165,26 +176,27 @@ impl HeightReads {
                     scopes.insert(operand, (t.locals.clone(), t.stack.len()));
                 }
                 Jump => {
-                    let top = t.stack.pop().unwrap_or_default();
+                    let top = self.pop(p, &mut t);
                     self.merge(joins.entry(operand).or_default(), top)?;
                 }
-                LoadSlot | LoadDerive => t.stack.push(self.read(p, op == LoadSlot, arg as u32)),
+                LoadSlot | LoadDerive => t.stack.push(Operand::Load(op == LoadSlot, arg as u32)),
                 // Keep the scalar payload. A match pops it on the absent arm.
                 exact_plan::Opcode::Some | Unwrap => {}
                 Map | Filter => {
                     // Callback locals and their result belong to the list.
                     reader.bytes(operand.checked_sub(reader.position())?).ok()?;
-                    *t.stack.last_mut()? = Candidates::default();
+                    *t.stack.last_mut()? = Operand::Unknown;
+                }
+                StoreSlot if writer == Some(arg as u32) => {
+                    let choices = self.pop(p, &mut t);
+                    self.charge(choices.len())?;
+                    output.extend(choices.iter().map(|(v, _)| (v.clone(), false)));
                 }
                 StoreSlot | Pop => {
-                    let choices = t.stack.pop()?;
-                    if op == StoreSlot && writer == Some(arg as u32) {
-                        self.charge(choices.len())?;
-                        output.extend(choices.iter().map(|(v, _)| (v.clone(), false)));
-                    }
+                    t.stack.pop()?;
                 }
                 Return if writer.is_none() && reader.is_empty() => {
-                    let choices = t.stack.pop()?;
+                    let choices = self.pop(p, &mut t);
                     self.charge(choices.len())?;
                     output.extend_from_slice(&choices);
                     return (fixed && choices.len() == 1 && (!FIXED || t.joined)).then_some(());
@@ -195,14 +207,14 @@ impl HeightReads {
                     let arity = match op {
                         Add | Sub | Mul | Div | Rem | Eq | Ne | Lt | Le | Gt | Ge | Concat => 2,
                         Field | Neg | Not => 1,
-                        Call => exact_plan::Stdlib::from_wire(arg as u8)?.arity(),
+                        Call => Stdlib::from_wire(arg as u8)?.arity(),
                         List => operand,
                         NativeProps => operand.checked_mul(2)?,
                         Record => p.type_(exact_plan::TypesId(arg as u32)).fields.len as usize,
                         _ => 0,
                     };
                     t.stack.truncate(depth.checked_sub(arity)?);
-                    t.stack.push(Candidates::default());
+                    t.stack.push(Operand::Unknown);
                 }
             }
             fixed = false;
@@ -234,7 +246,7 @@ impl HeightReads {
         input: Candidates,
         extra: usize,
         f: impl Fn(&Value) -> Option<Value>,
-    ) -> Option<Candidates> {
+    ) -> Option<Operand> {
         self.charge(input.len())?;
         input
             .iter()
@@ -244,14 +256,11 @@ impl HeightReads {
                 Some((f(v)?, *initial))
             })
             .collect::<Option<Vec<_>>>()
-            .map(Rc::new)
+            .map(|values| Operand::Ready(Rc::new(values)))
     }
 
     fn step(&mut self, t: &mut Template, p: &Plan, op: exact_plan::Opcode, arg: u64) -> Option<()> {
-        use exact_plan::{
-            Opcode::{BindLocal, Call, Concat, DropLocal, LoadLocal, Neg, Number, Str},
-            Stdlib,
-        };
+        use exact_plan::Opcode::{BindLocal, Call, Concat, DropLocal, LoadLocal, Neg, Number, Str};
         let value = match op {
             BindLocal => {
                 Rc::make_mut(&mut t.locals).push(t.stack.pop().unwrap_or_default());
@@ -265,17 +274,21 @@ impl HeightReads {
             Str => {
                 let text = p.strings.get(arg as usize)?;
                 self.charge(text.len() / 32)?;
-                Rc::new(vec![(Value::str(text), true)])
+                Operand::Ready(Rc::new(vec![(Value::str(text), true)]))
             }
-            Number => Rc::new(vec![(Value::Number(f64::from_bits(arg)), true)]),
-            Neg => self.map(t.stack.pop()?, 0, |v| Some(Value::Number(-v.as_number()?)))?,
+            Number => Operand::Ready(Rc::new(vec![(Value::Number(f64::from_bits(arg)), true)])),
+            Neg => {
+                let input = self.pop(p, t);
+                self.map(input, 0, |v| Some(Value::Number(-v.as_number()?)))?
+            }
             Call if arg == Stdlib::ToString as u64 => {
-                self.map(t.stack.pop()?, 0, exact_core_eval::calls::text_of)?
+                let input = self.pop(p, t);
+                self.map(input, 0, exact_core_eval::calls::text_of)?
             }
             Concat => {
                 t.joined = true;
-                let right = t.stack.pop()?;
-                let left = t.stack.pop()?;
+                let right = self.pop(p, t);
+                let left = self.pop(p, t);
                 use exact_core_eval::strings::join_text;
                 if let [(prefix, true)] = left.as_slice() {
                     let prefix = prefix.as_str()?;
@@ -293,3 +306,7 @@ impl HeightReads {
         Some(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/fixtures/height_reads.rs"]
+mod tests;

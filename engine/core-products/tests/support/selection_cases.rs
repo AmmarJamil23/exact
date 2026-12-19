@@ -526,9 +526,33 @@ component App:
         r#"component App:
   state size = some("space.md")
   action change:
-    size = some("space.sm")
+    size = size == none ? some("space.sm") : none
 "#,
         r#"(match size { case some(h) => h, case none => "20px" })"#,
+    ),
+    metric_pair!(
+        "rotate-guard-leading",
+        r#"component App:
+  state a = some(1)
+  state b = some(2)
+  state c = some(3)
+  state d = some(4)
+  state e = some(5)
+  state f = some(6)
+  state g = some(7)
+  state height = "26px" persist
+  action change:
+    let temp = a
+    a = b
+    b = c
+    c = d
+    d = e
+    e = f
+    f = g
+    g = temp
+    height = "space.md"
+"#,
+        r#"(match a { case some(n) => height, case none => "20px" })"#,
     ),
     metric_pair!(
         "conditional-setting-leading",
