@@ -52,12 +52,10 @@ final class SceneScroll: SceneScrollBase {
     sceneHit(self, point, event)
   }
   override var preferredFocusEnvironments: [any UIFocusEnvironment] {
-    if #available(iOS 15.0, *), window?.windowScene?.focusSystem?.focusedItem == nil { return [] }
     return hasFocusableChildren ? super.preferredFocusEnvironments : []
   }
   override func focusItems(in rect: CGRect) -> [any UIFocusItem] {
     guard hasFocusableChildren else { return [] }
-    if #available(iOS 15.0, *), window?.windowScene?.focusSystem?.focusedItem == nil { return [] }
     return super.focusItems(in: rect)
   }
 }

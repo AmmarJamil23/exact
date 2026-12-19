@@ -1056,6 +1056,19 @@ pub(super) fn inspect<const SELECT: u32>(
                 count(format!("value.prop.{name}"), site);
             }
         }
+        let portable = host == AdmissionHost::Portable
+            && matches!(
+                links.style_column,
+                Some(crate::StyleColumn::Web | crate::StyleColumn::Ios)
+            );
+        if host != AdmissionHost::UIKit
+            && !portable
+            && n.handlers
+                .iter()
+                .any(|h| p.handler(h).event == EventKind::Reorderdrop)
+        {
+            count("list.section-reorder".into(), AdmissionSite::Node(id));
+        }
         use EventKind::{Reachend, Reachstart};
         let edge = |h| matches!(p.handler(h).event, Reachstart | Reachend);
         if n.handlers.iter().any(edge) {
@@ -1137,6 +1150,7 @@ pub fn repair_for(key: &str) -> Option<&'static str> {
 
 fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
     [
+        ("list.section-reorder", "Use a virtualized list on this host or remove reorderdrop and reorderFor"),
         ("list.window-unlinked", "Regenerate the product links with the virtual-window entry"),
         (
             "list.window-content",

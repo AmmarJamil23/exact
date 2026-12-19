@@ -735,7 +735,7 @@ function bindReorder(w, root) {
       if (!n.$reorderdrop || (n.dataset.reordergroup || '') !== group || !n.id || n.closest('[inert]')) continue;
       const rail = [...n.children].find(el=>el._windowRail);
       if (!n.getClientRects().length) continue;
-      const box = n.getBoundingClientRect(), rows = [...(rail || n).children];
+      const box = n.getBoundingClientRect(), rows = [...(rail || /*sections{*/drag.card || /*}else{*//*}sections*/n).children];
       const top = box.y + n.clientTop;
       w.m_order_list(intern(n), group ? 1 : 0, rail ? rows[0]?.getAttribute('aria-setsize') ?? 0 : rows.length,
         box.x+n.clientLeft, top, n.clientWidth, n.clientHeight, n.scrollTop, n.scrollHeight);
@@ -793,7 +793,9 @@ function bindReorder(w, root) {
       drag.x=e.clientX;
       drag.y=e.clientY;
     }
-    if (!root.contains(grip) || key(row)!==item || grip.dataset.reorderfor!==from.id ||
+    /*sections{*/if (drag.card && (grip.parentElement!==row || row.parentElement!==drag.card ||
+        drag.card.parentElement!==drag.section || drag.section.parentElement!==from)) return stop();
+    /*}else{*//*}sections*/if (!root.contains(grip) || key(row)!==item || grip.dataset.reorderfor!==from.id ||
         (from.dataset.reordergroup||'')!==group || grip.closest('[inert],:disabled,[aria-disabled="true"]')) return stop();
     if ((dirty || kind===3 || kind===9) && !measure()) return stop();
     const now = performance.now()/1000;
@@ -835,11 +837,17 @@ function bindReorder(w, root) {
       row=from;
     }
     if (row===root) return;
-    if (!from?.$reorderdrop || grip.dataset.reorderfor!==from.id || key(row)===undefined) return;
+    /*sections{*/const section = row.localName==='section' ? row : null;
+    const card = section && grip.parentElement.parentElement;
+    if (card) {
+      if (card.parentElement!==section || from.dataset.reordergroup) return;
+      row=grip.parentElement;
+    }
+    /*}else{*//*}sections*/if (!from?.$reorderdrop || grip.dataset.reorderfor!==from.id || key(row)===undefined) return;
     e.stopPropagation();
     e.preventDefault();
     w.m_order_reset(matchMedia('(prefers-reduced-motion:reduce)').matches);
-    drag={grip,row,from,item:key(row),group:from.dataset.reordergroup||'',width:row.getBoundingClientRect().width,pointer:e.pointerId};
+    drag={grip,row,from,/*sections{*/section,card,/*}else{*//*}sections*/item:key(row),group:from.dataset.reordergroup||'',width:row.getBoundingClientRect().width,pointer:e.pointerId};
     last=performance.now()/1000;
     dirty=true;
     if (kind===1) root.setPointerCapture(e.pointerId);

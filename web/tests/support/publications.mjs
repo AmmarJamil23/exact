@@ -318,6 +318,69 @@ component App:
         expect(page.url()).toBe(url.href);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
     });
+    test(`grouped reorder stays inside the keyed card (dev=${dev})`, async () => {
+      const source = `component App:
+  state rows = ["Alpha", "Beta", "Gamma"]
+  state result = "Ready"
+  action drop(item: string, before: string?):
+    result = item + "/" + (match before { case some(other) => other, case none => "end" })
+    rows = before == none ? ["Beta", "Gamma", "Alpha"] : ["Beta", "Alpha", "Gamma"]
+  view:
+    column:
+      list id="pins" height=400 listStyle="inset-grouped" reorderdrop=drop:
+        section:
+          row:
+            text "Above"
+        section:
+          header:
+            text "Agents"
+          for name in rows key=name:
+            row height=60:
+              box reorderFor="pins" aria-label=name touch-action="none" width=44 height=44
+              text name
+        section:
+          row:
+            text "Below"
+      text result
+`;
+      const {result,out} = build(`section-order-${dev}`,source,dev);
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
+      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
+        await page.goto(url.href);
+        const grip = name => page.getByRole('button',{name});
+        const alpha = grip('Alpha');
+        const press = async (...keys) => {
+          for (const key of keys) await page.keyboard.press(key);
+        };
+        await alpha.focus();
+        await press('Space','ArrowUp','Enter');
+        expect(await page.getByText('Ready').count()).toBe(1);
+        for (const change of ['disabled','stale','section']) {
+          await alpha.focus();
+          await press('Space','ArrowDown');
+          expect(await alpha.getAttribute('aria-pressed')).toBe('true');
+          await alpha.evaluate((grip,change) => {
+            const row=grip.parentElement;
+            if (change==='disabled') grip.setAttribute('aria-disabled','true');
+            if (change==='stale') row.removeAttribute('data-k');
+            if (change==='section') document.querySelector('section').append(row.parentElement);
+          },change);
+          await press('Enter');
+          expect(await page.getByText('Ready').count()).toBe(1);
+          await page.reload();
+        }
+        await alpha.hover();
+        const end = await grip('Gamma').boundingBox();
+        await page.mouse.down();
+        await page.mouse.move(end.x+10,end.y+end.height,{steps:12});
+        await page.mouse.up();
+        await page.getByText('Alpha/end',{exact:true}).waitFor();
+        await alpha.focus();
+        await press('Space','ArrowUp','Enter');
+        await page.getByText('Alpha/Gamma',{exact:true}).waitFor();
+        expect(await page.locator('section').allTextContents()).toEqual(['Above','AgentsBetaAlphaGamma','Below']);
+      }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
+    });
     test(`a keyed list can reorder without a virtual rail (dev=${dev})`, async () => {
       const source = `component App:
   state result = ""

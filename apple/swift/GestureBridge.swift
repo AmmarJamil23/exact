@@ -407,6 +407,10 @@ final class GestureSessionHost {
         return MainActor.assumeIsolated {
           guard let v = p.pointee.sv.views[lid] else { return false }
           p.pointee.activeLists.insert(lid)
+          #if APPEARANCE
+            // Grips become focusable after the scroll view checks its children.
+            (v as? SceneScroll)?.hasFocusableChildren = true
+          #endif
           if let s = v as? UIScrollView, p.pointee.reported.insert(lid).inserted {
             p.pointee.sv.reorderEnqueueScroll(s, interactive: false)
           }
@@ -434,6 +438,7 @@ final class GestureSessionHost {
         view.addGestureRecognizer(rec)
       }
       rec.isEnabled = !disabled
+      view.isAccessibilityElement = true
       reorderRecognizers[h64] = rec
       updateHandleActions(view: view, handleNode: h64, disabled: disabled)
     }
