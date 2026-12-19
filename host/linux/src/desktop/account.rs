@@ -17,121 +17,12 @@ use exact_engine_origin::{Collecting, Origin};
 use exact_origin_state::Draws;
 use exact_secrets::LeasedBackend;
 pub use product::run as run_product;
-use std::sync::{mpsc::Receiver, Arc, Weak};
+#[cfg(feature = "script")]
+pub use product::run_script as run_script_product;
+use std::sync::{mpsc::Receiver, Arc};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Default)]
-pub(super) enum Screen {
-    #[default]
-    Fixed,
-    Waiting,
-    Active(Weak<()>),
-}
-
-impl Screen {
-    pub(super) fn expired(&self) -> bool {
-        matches!(self, Self::Active(screen) if screen.upgrade().is_none())
-    }
-}
-
-pub(super) struct Opening {
-    status: gtk4::Box,
-    screen: RefCell<Screen>,
-    delay: Cell<Option<glib::JoinHandle<()>>>,
-}
-
-impl Opening {
-    const MESSAGE: &'static str = "Opening account…";
-
-    fn new(root: &gtk4::Overlay) -> Self {
-        let status = gtk4::Box::builder()
-            .accessible_role(gtk4::AccessibleRole::Status)
-            .halign(gtk4::Align::Center)
-            .valign(gtk4::Align::Center)
-            .can_target(false)
-            .visible(false)
-            .build();
-        // A label with the status role loses its accessible name on GTK 4.14.
-        status.append(&Label::new(Some(Self::MESSAGE)));
-        root.add_overlay(&status);
-        let opening = Self {
-            status,
-            screen: RefCell::default(),
-            delay: Cell::default(),
-        };
-        opening.mount(&Screen::Waiting);
-        opening
-    }
-
-    fn mount(&self, screen: &Screen) -> bool {
-        if screen.expired() {
-            return false;
-        }
-        let previous = self.screen.replace(screen.clone());
-        if matches!(screen, Screen::Waiting) {
-            if !matches!(previous, Screen::Waiting) {
-                let status = self.status.clone();
-                self.delay.set(Some(glib::spawn_future_local(async move {
-                    glib::timeout_future(Duration::from_millis(200)).await;
-                    status.set_visible(true);
-                    status.announce(Self::MESSAGE, gtk4::AccessibleAnnouncementPriority::Medium);
-                })));
-            }
-        } else {
-            self.stop();
-        }
-        true
-    }
-
-    pub(super) fn stop(&self) {
-        if let Some(delay) = self.delay.take() {
-            delay.abort();
-            self.status.set_visible(false);
-        }
-    }
-}
-
-impl GroundData {
-    pub(super) fn start_account(
-        &self,
-        target: Option<Rc<glib::WeakRef<Window>>>,
-        window: &Window,
-        root: &gtk4::Overlay,
-    ) {
-        if let Some(target) = target {
-            target.set(Some(window));
-            self.opening.get_or_init(|| Opening::new(root));
-        }
-    }
-
-    // An account can retire after projection but before the frame clock fires.
-    pub(super) fn can_present(&self) -> bool {
-        self.opening.get().is_none_or(|opening| {
-            let screen = opening.screen.borrow();
-            !matches!(*screen, Screen::Waiting) && !screen.expired()
-        })
-    }
-}
-
-impl WindowState {
-    pub(super) fn mount_account(&mut self, screen: &Screen) -> bool {
-        let ground = self.ground.imp();
-        if let Some(opening) = ground.opening.get() {
-            if !opening.mount(screen) {
-                return false;
-            }
-        }
-        if matches!(screen, Screen::Waiting) {
-            ground.aim.take();
-            ground.pending.take();
-            ground.node.take();
-            ground.shapes.borrow_mut().clear();
-            self.return_to = None;
-            gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&Widget>);
-        }
-        true
-    }
-}
+pub(super) use super::opening::Screen;
 
 pub(super) fn wait(events: &Receiver<Action>, deadline: Option<f64>, now: f64) -> Action {
     let Some(at) = deadline else {
@@ -151,9 +42,14 @@ enum Answer {
     Profile(DoorCapability, Reply),
 }
 
+#[cfg(feature = "script")]
+type Calls = script::AccountCalls<DoorCapability>;
+
 type Authorize = Arc<dyn Fn(&str) -> Result<String, AuthError> + Send + Sync>;
 
 struct Session<'a, B: LeasedBackend + 'static> {
+    #[cfg(feature = "script")]
+    calls: Option<Calls>,
     door: AccountDoor<'a, B>,
     born: Option<(u64, Arc<()>)>,
     view: origin::Display,
@@ -177,6 +73,25 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         });
     }
 
+    fn dispatch_calls(
+        &mut self,
+        work: Vec<exact_engine_api::Call<DoorCapability>>,
+    ) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            let generation = self.door.generation();
+            let mut work = work;
+            // Dispatching a credentialed request can retire the same batch.
+            work.retain(|call| call.capability.generation() == generation);
+            calls.dispatch(generation, work, &self.input);
+            return Ok(());
+        }
+        if !work.is_empty() {
+            return Err("Unsupported account source".into());
+        }
+        Ok(())
+    }
+
     fn pump(&mut self) -> Result<(), String> {
         if let Some(engine) = self.door.engine() {
             while engine.run() != exact_engine_api::Verdict::Idle {}
@@ -188,6 +103,12 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 Answer::Refresh(ticket, reply) => self.door.refreshed(&ticket, reply),
                 Answer::Profile(cap, reply) => self.door.deliver(&cap, reply),
             };
+        }
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            calls.drain(|capability, reply| {
+                self.door.deliver(&capability, reply);
+            });
         }
         let outbound = self.door.take_outbound();
         for step in outbound.sign_in {
@@ -241,9 +162,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         if again {
             let _ = self.input.send(Action::Wake);
         }
-        if !outbound.calls.is_empty() {
-            return Err("Unsupported account source".into());
-        }
+        self.dispatch_calls(outbound.calls)?;
         if self.door.failure().is_some() {
             return Err("Cannot open the account view".into());
         }
@@ -288,6 +207,11 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
 
     fn provider(&self) -> &impl Http {
         &()
+    }
+
+    #[cfg(feature = "commands")]
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
+        std::mem::take(&mut self.view.aim)
     }
 
     fn stale(&self) -> bool {
@@ -353,6 +277,8 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         events: &Receiver<Action>,
         #[cfg(feature = "commands")] _: &super::windows::Ticket,
     ) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        drop(self.calls);
         if let Some(closing) = self.door.begin_close() {
             origin::drain(closing, events)?;
         }
@@ -366,6 +292,7 @@ fn present(
     browser: Browser,
     name: String,
     options: Options,
+    #[cfg(feature = "script")] script: Option<(exact_plan::Plan, Vec<u8>)>,
 ) -> Result<(), String> {
     let Browser {
         route,
@@ -377,7 +304,7 @@ fn present(
     let result = window(
         name,
         Options {
-            account_window: Some(target),
+            collection: Some(opening::Collection::Account(target)),
             ..options
         },
         move |font, channels| {
@@ -391,7 +318,20 @@ fn present(
                     let _ = input.send(Action::Wake);
                 })
                 .map_err(|e| e.to_string())?;
-            run(config, &store, authorize, font, channels, size)
+            #[cfg(feature = "script")]
+            let calls = script
+                .map(|(plan, module)| Calls::open(plan, module))
+                .transpose()?;
+            run(
+                config,
+                &store,
+                authorize,
+                font,
+                channels,
+                size,
+                #[cfg(feature = "script")]
+                calls,
+            )
         },
     );
     dialogs.abort();
@@ -429,6 +369,7 @@ fn run<B: LeasedBackend + 'static>(
     font: text::Font,
     channels: worker::Channels,
     size: (u32, u32),
+    #[cfg(feature = "script")] calls: Option<Calls>,
 ) -> Result<(), String> {
     let endpoint = format!("{}/api/me", config.auth.issuer);
     let zero = Instant::now();
@@ -455,6 +396,8 @@ fn run<B: LeasedBackend + 'static>(
     let door = origin::timed(zero, || AccountDoor::open(config, store, opener, wake))??;
     let (send, answers) = mpsc::channel();
     let mut session = Session {
+        #[cfg(feature = "script")]
+        calls,
         door,
         born: None,
         view: Default::default(),

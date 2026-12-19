@@ -17,24 +17,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
-fn sim_sdk() -> String {
-    let out = Command::new("xcrun")
-        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
-        .output()
-        .expect("xcrun --sdk iphonesimulator --show-sdk-path");
-    assert!(out.status.success());
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
 fn sim_target() -> String {
     let arch = std::env::consts::ARCH;
     let swift_arch = if arch == "aarch64" { "arm64" } else { "x86_64" };
@@ -1055,10 +1037,14 @@ struct KeyboardResizeMain {
 #[test]
 #[ignore = "runs production and seeded hosts on a dedicated iOS simulator"]
 fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
-    let sdk = sim_sdk();
+    let sdk = exact_apple_tool::sdk_tool(
+        "xcrun",
+        &exact_apple_tool::strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
+    )
+    .unwrap();
     let fold_sdk = exact_apple_tool::build::fold_sdk_source(&sdk).unwrap();
     let triple = sim_target();
-    let swift_dir = repo_root().join("apple/swift");
+    let swift_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../swift");
     let app_src = fs::read_to_string(swift_dir.join("App.swift"))
         .unwrap()
         .replacen(

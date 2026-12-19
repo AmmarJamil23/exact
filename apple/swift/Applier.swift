@@ -99,6 +99,7 @@ final class SessionView: UIView {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
+  let radioGroups = RadioGroups()
   #if TEST_IDENTIFIERS
     var testIdentifiers = TestIdentifiers()
   #endif
@@ -106,6 +107,35 @@ final class SessionView: UIView {
     var layers: [UInt32: CALayer] = [:]
     let groupedLines = GroupedLines()
     var paintCache: [ObjectIdentifier: LayerPaint] = [:]
+
+    func refreshAppearance() {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      defer { CATransaction.commit() }
+      refreshStyles()
+      updateViewportGround()
+    }
+
+    func updateViewportGround() {
+      guard let host = superview, let screen = host.next as? ScreenController,
+        screen.soleSession === self, host.layer.backgroundColor?.alpha == 1
+      else { return }
+      var root = mountedRoots.first
+      #if VIEWPORT
+        if viewportCover { root = nil }
+      #endif
+      var ground = UIColor.systemBackground
+      if let root, let paint = layers[root] ?? views[root]?.layer,
+        paint.superlayer === layer, !paint.isHidden, paint.opacity == 1,
+        paint.mask == nil, paint.cornerRadius == 0, paint.frame.contains(bounds),
+        let fill = paint.backgroundColor, fill.alpha == 1,
+        snapshot?.row(root, .paint) as ExactScenePaint? != nil
+      {
+        if host.layer.backgroundColor == fill { return }
+        ground = UIColor(cgColor: fill)
+      }
+      if host.backgroundColor != ground { host.backgroundColor = ground }
+    }
     var objectIDs: Set<UInt32> { Set(views.keys).union(layers.keys) }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
       sceneHit(self, point, event)
@@ -258,6 +288,7 @@ final class SessionView: UIView {
     }
   #else
     @inline(__always) func clearDepartingLayers() {}
+    @inline(__always) func keepsDepartingAttachment(_ layer: CALayer) -> Bool { false }
   #endif
   var publishingKeyboardHeight = false
   #if VIEWPORT
@@ -455,7 +486,7 @@ final class SessionView: UIView {
     override func didMoveToWindow() {
       super.didMoveToWindow()
       updateHapticWindow(self)
-      updateWakelockWindow(self)
+      updateScreenWindow(self)
       #if CANVAS
         if window != nil, session == nil, failure == nil {
           do {
@@ -576,7 +607,12 @@ final class SessionView: UIView {
   }
   func resize(_ frame: CGRect) -> Bool {
     let changed = frame != self.frame
-    if changed { self.frame = frame }
+    if changed {
+      self.frame = frame
+      #if APPEARANCE
+        updateViewportGround()
+      #endif
+    }
     #if NAVIGATION
       #if ROUTED_PAINT
         if changed { navigationAncestors.removeAll() }
@@ -688,6 +724,7 @@ final class SessionView: UIView {
     if let refusal { refuse(refusal) }
   }
   func refuse(_ message: String) {
+    settleBarSelection(self, false)
     NSLog("Exact refused: %@", message)
     let label = failure ?? UILabel()
     (label.text, label.textColor, label.font, label.numberOfLines, label.frame) = (
@@ -697,8 +734,10 @@ final class SessionView: UIView {
     failure = label
   }
   func dispose() {
+    radioGroups.dispose()
     acknowledgement.map(CFRunLoopObserverInvalidate)
     (acknowledgement, snapshot) = (nil, nil)
+    settleBarSelection(self, false)
     fieldCompletionAcknowledged(false)
     #if DIALOG_COMMANDS
       heldDialogPresses.removeAll()
@@ -739,7 +778,7 @@ final class SessionView: UIView {
     closeWorkerHost(self)
     closeHapticCommands(self)
     closeClipboardWriter(self)
-    closeWakelock(self)
+    closeScreenRequests(self)
     closeFoldHost(self)
     disposeVideoViews(self)
     disposeNativeViews(self)
@@ -931,6 +970,7 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func closeRefreshHost<T: UIView>(_: T) {}
 @inline(__always) private func closeMotionHost<T: UIView>(_: T) {}
 @inline(__always) private func closeArrangements<T: UIView>(_: T) {}
+@inline(__always) func settleBarSelection<T: UIView>(_: T, _: Bool) {}
 @inline(__always) private func closeTabBarHost<T: UIView>(_: T) {}
 @inline(__always) private func attachTabBarControllerHook<T: UIView>(_: T, _: UIViewController) {}
 @inline(__always) private func prepareCustomFontsHook<T: UIView>(_: T) {}
@@ -941,8 +981,8 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func closeImageLoadHost<T: UIView>(_: T) {}
 
 @inline(__always) private func closeClipboardWriter<T: UIView>(_: T) {}
-@MainActor @inline(__always) private func closeWakelock<T: UIView>(_: T) {}
-@MainActor @inline(__always) private func updateWakelockWindow<T: UIView>(_: T) {}
+@MainActor @inline(__always) private func closeScreenRequests<T: UIView>(_: T) {}
+@MainActor @inline(__always) private func updateScreenWindow<T: UIView>(_: T) {}
 @inline(__always) private func refreshMountedOwners<T: UIView>(_: T) {}
 @MainActor @inline(__always) private func isFixedCoverViewport<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func resolveFontFamilyHook<T: UIView>(_: T, _: UInt32, _ f: UIFont)

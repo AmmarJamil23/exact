@@ -117,11 +117,11 @@ extension SessionView {
       let oldKids = snapshot.children(n.node)
       #if SCROLL || NOTES
         // A moving inset can translate direct rows without changing their content.
-        if !whole, revision.removals.isEmpty, !shape, let old, old.y != n.y,
+        if !whole, !shape, let old, old.y != n.y,
           (old.x, old.width, old.height) == (n.x, n.width, n.height),
           n.children_count == 0, oldKids.isEmpty,
           let view = views[n.node], view.superview is UIScrollView,
-          (n.kind == SceneKind.text.rawValue && type(of: view) == PlatformLabel.self)
+          (n.kind == SceneKind.text.rawValue && isScrollLabel(type(of: view)))
             || (n.kind == SceneKind.box.rawValue && type(of: view) == PlatformBox.self)
         {
           translated.insert(n.node)
@@ -353,8 +353,12 @@ extension SessionView {
     noteListPlacementsHook(self, revision)
     addVectorTouched(&touched, revision, snapshot)
     addGlyphTextTouched(&touched, revision)
+    for r in revision.removals
+    where r.table != SceneTable.node.rawValue && r.table != SceneTable.entry.rawValue {
+      touched.insert(UInt32(truncatingIfNeeded: r.key))
+    }
     #if SCROLL || NOTES
-      let stableTree = !navChanged && !rootsChanged && movedChildren.isEmpty
+      let stableTree = !navChanged && !rootsChanged && movedChildren.isEmpty && removed.isEmpty
       translated.subtract(touched)
     #endif
     touched.formUnion(revision.nodes.map(\.node))
@@ -368,10 +372,6 @@ extension SessionView {
       removed.forEach { paintOrderNodes.remove($0) }
       reordered += revision.stacking.map(\.node) + droppedStack
     #endif
-    for r in revision.removals
-    where r.table != SceneTable.node.rawValue && r.table != SceneTable.entry.rawValue {
-      touched.insert(UInt32(truncatingIfNeeded: r.key))
-    }
     prepareHeaderSearch(
       self, snapshot, revision, navChanged || !generations.isEmpty, &touched, &gates, &geometry)
     var ancestors = Set<UInt32>()
@@ -700,20 +700,6 @@ extension SessionView {
       syncAccess(view, id, n, snapshot, inert: inertValue)
       vectorAccessibilitySeed(view)
     }
-    #if VIEWPORT
-      let cover = viewportCover
-      #if SCROLL
-        #if NAV_CHROME
-          applyScrollInsets(
-            cover: cover, barChanges: insetBarChanges, positions: positions,
-            checkRoutes: checkScrollRoutes)
-        #else
-          applyScrollInsets(cover: cover, barChanges: [], positions: positions)
-        #endif
-        for scroll in shortened { revealResizedEditor(scroll, in: self) }
-      #endif
-    #endif
-    writes.apply(to: views)
     #if NAV_CHROME
       let coverage =
         whole
@@ -763,11 +749,30 @@ extension SessionView {
     #else
       let titleCoverageChanged = false
     #endif
+    // Selecting the bar's scroll view can supply both native insets. Only
+    // add missing clearance after selection, then resolve explicit positions.
+    #if VIEWPORT
+      let cover = viewportCover
+      #if SCROLL && NAV_CHROME
+        applyScrollInsets(
+          cover: cover, barChanges: insetBarChanges, positions: positions,
+          checkRoutes: checkScrollRoutes)
+      #elseif SCROLL
+        applyScrollInsets(cover: cover, barChanges: [], positions: positions)
+      #endif
+      #if SCROLL
+        for scroll in shortened { revealResizedEditor(scroll, in: self) }
+      #endif
+    #endif
+    writes.apply(to: views)
     #if VIEWPORT
       applyViewportFit(cover: cover, revision: revision)
     #endif
     refreshFitDetents(self, geometry)
     applyNativeAppearances(touched, gates)
+    applyRadioGroups(
+      self, snapshot, whole, removed,
+      whole ? gates : touched.union(gates).union(frameSet).union(orderSet).union(tailSet))
     updateDocumentTitle(
       contextChanged: whole || rootsChanged || !reordered.isEmpty || !inertNodes.isEmpty
         || titleCoverageChanged,
@@ -780,6 +785,11 @@ extension SessionView {
     #endif
     #if APPEARANCE
       groupedLines.apply(self, snapshot, touched, ancestors)
+      if rootsChanged
+        || newRoots.first.map({ touched.contains($0) || frameSet.contains($0) }) == true
+      {
+        updateViewportGround()
+      }
       #if SCROLL || NOTES
         applySectionHeaders(self, snapshot, scrolls, touched)
       #endif
@@ -887,11 +897,7 @@ extension SessionView {
       groupedLines.retire(id, departing)
       if let layer = layers.removeValue(forKey: id) {
         paintCache.removeValue(forKey: ObjectIdentifier(layer))
-        #if NAVIGATION || ALERTS
-          if !keepsDepartingAttachment(layer) { poolRemovedLayer(layer) }
-        #else
-          poolRemovedLayer(layer)
-        #endif
+        if !keepsDepartingAttachment(layer) { poolRemovedLayer(layer) }
       }
       retireBoxShadowHook(self, id)
     #endif
@@ -973,22 +979,14 @@ extension SessionView {
         : n.flags & SceneFlag.scrolls != 0
           ? PlatformScroll.self
           : (n.kind == SceneKind.box.rawValue ? PlatformBox.self : PlatformLabel.self)
-      if n.kind == SceneKind.canvas.rawValue, let canvasType = canvasViewType() {
-        type = canvasType
-      }
-      if n.kind == SceneKind.video.rawValue, let videoType = videoViewType(self) {
-        type = videoType
-      }
-      if n.kind == SceneKind.nativeview.rawValue, let nativeType = nativeViewType(self) {
-        type = nativeType
-      }
-      if n.kind == SceneKind.text.rawValue, let glyphType = tier2TextViewType(id) {
-        type = glyphType
-      }
+      if n.kind == SceneKind.canvas.rawValue { type = canvasViewType() ?? type }
+      if n.kind == SceneKind.video.rawValue { type = videoViewType(self) ?? type }
+      if n.kind == SceneKind.nativeview.rawValue { type = nativeViewType(self) ?? type }
+      if n.kind == SceneKind.text.rawValue { type = tier2TextViewType(id) ?? type }
       type = selectedViewType(self, n) ?? type
       #if ACCESSIBILITY
         type = separatorViewType(self, id, type)
-        if let progress = progressType(n) { type = progress }
+        type = progressType(n) ?? type
         if recreatesOnState(id) { remove(id) }
       #endif
       #if HREFS
@@ -1378,6 +1376,9 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
 @inline(__always) private func mountBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func selectedViewType<T>(_: T, _: ExactSceneNode) -> UIView.Type? { nil }
 @inline(__always) private func applyControlFace<T>(_: T, _: UInt32, _: UInt32) {}
+@inline(__always) private func applyRadioGroups<T: UIView>(
+  _: T, _: Snapshot, _: Bool, _: [UInt32], _: @autoclosure () -> Set<UInt32>
+) {}
 @inline(__always) private func makeControlView<T: UIView>(_: T, _: UIView.Type) -> UIView? {
   nil
 }

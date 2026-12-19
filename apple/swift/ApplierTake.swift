@@ -76,7 +76,7 @@ extension SessionView {
     #endif
     drainHapticCommands(self)
     drainClipboardWrites(self)
-    syncWakelock(self)
+    syncScreenRequests(self)
     guard let raw = taken else {
       let error = sessionError()
       completeModuleCommands(self, error.isEmpty)
@@ -202,7 +202,8 @@ extension SessionView {
     renewNearbyImagesHook(self)
     captureViewportFrame(revision.header.revision)
     // The acknowledgement is after this turn's layout and before another input turn.
-    // It also waits for UIKit's bar chrome, which can still move after a pop's didShow.
+    // A push can receive data and field commands while its bar moves. Back waits for the
+    // outgoing bar items to disappear, which can happen after didShow.
     acknowledgement = CFRunLoopObserverCreateWithHandler(
       nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_500_000
     ) { [weak self] observer, _ in
@@ -216,8 +217,8 @@ extension SessionView {
         if self.dialogues.moving { return }
       #endif
       #if NAVIGATION
+        if self.barsMoving(ignoringPushes: true) { return }
         let takePushLayout = self.isPushing(self.pendingPushOwner)
-        if !takePushLayout && self.barsMoving() { return }
         self.pendingPushOwner = nil
       #else
         let takePushLayout = false
@@ -270,6 +271,7 @@ extension SessionView {
       #endif
       self.acknowledgement = nil
       if accepted {
+        settleBarSelection(self, true)
         self.drainWorldCommands()
         sampleScrollGeometry(self)
         _ = sampleViewGeometry(self)
@@ -485,6 +487,6 @@ private func reconcileRefreshHost<T: UIView>(_: T, _: UInt64) {}
 
 @inline(__always) private func activateNativeModules<T: UIView>(_: T) {}
 
-@MainActor @inline(__always) private func syncWakelock<T: UIView>(_: T) {}
+@MainActor @inline(__always) private func syncScreenRequests<T: UIView>(_: T) {}
 @inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
 @MainActor @inline(__always) func settleFoldDisplay<T: UIView>(_: T) {}
