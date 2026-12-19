@@ -58,6 +58,10 @@ component App:
     let plan = contract::compile_path(&entry).unwrap();
     let local = ios(&plan, root).unwrap();
     assert!(local.providers[0].bindings.contains("AsyncStream<String>"));
+    assert_eq!(
+        local.swift_sources(),
+        vec![dir.join("ios/Provider.swift").as_path()]
+    );
     assert!(local.calls);
 }
 

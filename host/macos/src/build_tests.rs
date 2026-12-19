@@ -338,3 +338,70 @@ fn a_provider_free_app_can_share_compilers_without_a_reusable_host() {
     assert!(packages.shares_compiler_work());
     assert!(!packages.can_reuse_host());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cdecl_defined_external_symbols_filters_inactive_and_private_hooks() {
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let src = dir.join("Hooks.swift");
+    fs::write(
+        &src,
+        r#"@_cdecl("active_hook")
+public func activeHook() -> Int32 { 1 }
+
+@_cdecl("private_hook")
+private func privateHook() -> Int32 { 2 }
+
+#if os(iOS)
+@_cdecl("ios_only_hook")
+public func iosOnlyHook() -> Int32 { 3 }
+#endif
+"#,
+    )
+    .unwrap();
+    let mut exported = super::cdecl::collect_from_files([src.as_path()]).unwrap();
+    assert_eq!(exported.len(), 3);
+
+    let sdk = super::sdk_tool(
+        "xcrun",
+        &super::strings(&["--sdk", "macosx", "--show-sdk-path"]),
+    )
+    .unwrap();
+    let triple = super::swift_target_triple(crate::DEFAULT_MIN_OS);
+    let obj = dir.join("hooks.o");
+    let out = Command::new("xcrun")
+        .args([
+            "--sdk",
+            "macosx",
+            "swiftc",
+            "-target",
+            &triple,
+            "-sdk",
+            &sdk,
+            "-parse-as-library",
+            "-swift-version",
+            "5",
+            "-whole-module-optimization",
+        ])
+        .args(super::release_swift_flags())
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let defined = super::cdecl::defined_external_symbols(&[obj]).unwrap();
+    exported.retain(|sym| defined.contains(sym));
+    assert_eq!(
+        exported.into_iter().collect::<Vec<_>>(),
+        vec!["active_hook"]
+    );
+}
