@@ -62,7 +62,8 @@ fn format7_table_masks_partition_tables_and_optional_edits_preserve_core_digest(
             | table_id::FRAMES_MASK
             | table_id::PAGINATED_MASK
             | table_id::FAILURE_MASK
-            | table_id::TIMER_MASK,
+            | table_id::TIMER_MASK
+            | table_id::DEFAULT_MASK,
         table_id::ALL_MASK
     );
     assert_eq!(table_id::CORE_MASK & table_id::OPTIONAL_MASK, 0);
@@ -115,4 +116,49 @@ fn paginated_opcodes_negotiate_with_their_table() {
         format_digest::core_abi_digest(value.clone()),
         exact_plan::FORMAT_DIGEST
     );
+}
+
+#[test]
+fn omitted_fields_use_a_separate_admitted_table() {
+    use exact_plan::{builder::PlanBuilder, table_id, FieldsId, Plan, PlanError, TypeKind, Value};
+    let mut builder = PlanBuilder::new(1, 1);
+    let number = builder.primitive(TypeKind::Number);
+    let text = builder.primitive(TypeKind::String);
+    builder.record_with_defaults(
+        "Item",
+        &[
+            ("title", text, None),
+            ("count", number, Some(&Value::Number(-2.5))),
+        ],
+    );
+    let mut plan = builder.finish().unwrap();
+    let bytes = plan.encode();
+    assert_eq!(table_id::FIELD_DEFAULTS, 62);
+    assert_eq!(
+        plan.populated_tables_mask() & table_id::OPTIONAL_MASK,
+        table_id::DEFAULT_MASK
+    );
+    assert!(matches!(
+        Plan::decode_admitted::<{ table_id::BASE_MASK }>(&bytes),
+        Err(PlanError::UnadmittedTable {
+            id: table_id::FIELD_DEFAULTS,
+            ..
+        })
+    ));
+    let read =
+        Plan::decode_admitted::<{ table_id::BASE_MASK | table_id::DEFAULT_MASK }>(&bytes).unwrap();
+    assert_eq!(read.encode(), bytes);
+    assert!(read.default_for_field(FieldsId(0)).is_none());
+    assert_eq!(
+        Value::from_bytes(read.default_for_field(FieldsId(1)).unwrap()).unwrap(),
+        Value::Number(-2.5)
+    );
+    assert_eq!(Plan::decode_schema(&bytes).unwrap().fields, read.fields);
+
+    plan.field_defaults.push(plan.field_defaults[0].clone());
+    assert!(Plan::decode(&plan.encode()).is_err());
+    plan.field_defaults.pop();
+    plan.field_defaults[0].field = FieldsId(0);
+    assert!(Plan::decode(&plan.encode()).is_err());
+    assert!(Plan::decode_schema(&plan.encode()).is_err());
 }

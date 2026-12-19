@@ -40,39 +40,14 @@ pub fn typescript_exporting(
     // First-party storage declaration source; compiler needs no native runtime.
     out.push_str(include_str!("../../../data/storage.d.ts"));
     out.push('\n');
-    for (i, row) in plan.types.iter().enumerate() {
-        write!(out, "type T{i} = ").unwrap();
-        match row.kind {
-            TypeKind::Number => out.push_str("number"),
-            TypeKind::Bool => out.push_str("boolean"),
-            TypeKind::String => out.push_str(&string_type(plan, row)),
-            TypeKind::Unit => out.push_str("null"),
-            TypeKind::Option | TypeKind::List => {
-                let elem = row.elem.ok_or_else(|| format!("type {i} has no element"))?;
-                write!(
-                    out,
-                    "T{}{}",
-                    elem.0,
-                    if row.kind == TypeKind::Option {
-                        " | null"
-                    } else {
-                        "[]"
-                    }
-                )
-                .unwrap();
-            }
-            TypeKind::Record => {
-                out.push_str("{ ");
-                for field in &plan.fields
-                    [row.fields.start as usize..row.fields.start as usize + row.fields.len as usize]
-                {
-                    write!(out, "{}: T{}; ", quoted(plan.str(field.name)), field.ty.0).unwrap();
-                }
-                out.push('}');
-            }
-        }
-        out.push_str(";\n");
-    }
+    emit_type_rows(plan, "T", false, &mut out)?;
+    // Named record exports can include A0. The compiler reserves names starting with __.
+    let answer = if !plan.field_defaults.is_empty() {
+        emit_type_rows(plan, "__A", true, &mut out)?;
+        "__A"
+    } else {
+        "T"
+    };
     emit_named_record_exports(plan, &mut out);
     let mutation_sources: BTreeSet<_> = plan
         .actions
@@ -142,7 +117,8 @@ pub fn typescript_exporting(
             }
             write!(out, "T{}", param.ty.0).unwrap();
         }
-        writeln!(out, "]; result: T{} }};", row.ty.0).unwrap();
+        let id = row.ty.0;
+        writeln!(out, "]; result: {answer}{id}; settled: T{id} }};").unwrap();
     }
     out.push_str(
         "}\n\n\
@@ -201,7 +177,9 @@ pub fn typescript_exporting(
            function fetch<T>(input: RequestInfo | URL, init: Omit<RequestInit, \"exactUploadProgress\"> & { exactUploadProgress?: boolean; exactStream: (event: StreamEvent, socket?: StreamSocket) => T }): Promise<T>;\n\
          }\n\
          export type Sources = { [S in Source]: (...args: Args<S>) => Result<S> | Promise<Result<S>> };\n\
-         export type Answer = <S extends Source>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;\n",
+         export type Answer = <S extends Source>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;\n\
+         /** A source answer after the decoder fills in omitted fields. */\n\
+         export type Settled<S extends Source> = SourceMap[S]['settled'];\n",
     );
     let rust: BTreeSet<_> = rust_sources.iter().map(|s| quoted(s)).collect();
     writeln!(
@@ -480,6 +458,59 @@ fn string_type(plan: &Plan, row: &TypesRow) -> String {
     string_union(&values)
 }
 
+fn emit_type_rows(
+    plan: &Plan,
+    prefix: &str,
+    optional_defaults: bool,
+    out: &mut String,
+) -> Result<(), String> {
+    let quoted = |s: &str| serde_json::to_string(s).expect("a string is JSON");
+    for (i, row) in plan.types.iter().enumerate() {
+        write!(out, "type {prefix}{i} = ").unwrap();
+        match row.kind {
+            TypeKind::Number => out.push_str("number"),
+            TypeKind::Bool => out.push_str("boolean"),
+            TypeKind::String => out.push_str(&string_type(plan, row)),
+            TypeKind::Unit => out.push_str("null"),
+            TypeKind::Option | TypeKind::List => {
+                let elem = row.elem.ok_or_else(|| format!("type {i} has no element"))?;
+                write!(
+                    out,
+                    "{prefix}{}{}",
+                    elem.0,
+                    if row.kind == TypeKind::Option {
+                        " | null"
+                    } else {
+                        "[]"
+                    }
+                )
+                .unwrap();
+            }
+            TypeKind::Record => {
+                out.push_str("{ ");
+                for id in row.fields.iter() {
+                    let field = plan.field(id);
+                    let opt = if optional_defaults && plan.default_for_field(id).is_some() {
+                        "?"
+                    } else {
+                        ""
+                    };
+                    write!(
+                        out,
+                        "{}{opt}: {prefix}{}; ",
+                        quoted(plan.str(field.name)),
+                        field.ty.0
+                    )
+                    .unwrap();
+                }
+                out.push('}');
+            }
+        }
+        out.push_str(";\n");
+    }
+    Ok(())
+}
+
 fn string_union(values: &[&str]) -> String {
     if values.is_empty() {
         "string".into()
@@ -622,6 +653,7 @@ fn emit_named_record_exports(plan: &Plan, out: &mut String) {
     const BUILTIN_EXPORTS: &[&str] = &[
         "Sources",
         "Answer",
+        "Settled",
         "MutationSource",
         "ResourceSource",
         "SourceMap",

@@ -151,6 +151,37 @@ fn direct_carrier_bytes_roundtrip_all_plan_types_and_zero_args() {
 }
 
 #[test]
+fn reply_defaults_fill_missing_fields_and_preserve_zero_and_null_checks() {
+    let mut builder = PlanBuilder::new(0, 0);
+    let number = builder.primitive(TypeKind::Number);
+    let row = builder.record_with_defaults("Row", &[("count", number, Some(&Value::Number(3.0)))]);
+    builder.source("load", &[number], row);
+    let plan = Plan::decode(&builder.finish().unwrap().encode()).unwrap();
+    let source = r#"
+        export function load(index: number) {
+            if (index === 0) return {};
+            return { count: index === 1 ? 0 : null };
+        }
+    "#;
+    let module = compile_module("load.ts", source).unwrap();
+    let mut carrier =
+        IbexAppCarrier::from_plan(plan, module.bytes, EngineConfig::default()).unwrap();
+    let mut load = |index| {
+        let args = Value::list(vec![Value::Number(index)]).to_bytes();
+        carrier.invoke_bytes("load", &args).unwrap().0
+    };
+    assert_eq!(
+        load(0.0),
+        Value::record(vec![Value::Number(3.0)]).to_bytes()
+    );
+    assert_eq!(
+        load(1.0),
+        Value::record(vec![Value::Number(0.0)]).to_bytes()
+    );
+    assert!(load(2.0).is_empty());
+}
+
+#[test]
 fn direct_carrier_bytes_matches_conforms_refusals_without_spinning_vm() {
     let fx = build_fixture();
     let mut carrier =
@@ -437,6 +468,7 @@ fn carrier_and_signatures_share_reused_nested_record_dag_before_first_call() {
                     }
                 }
                 Shape::Option(inner) | Shape::List(inner) => walk(inner, seen),
+                Shape::Default(inner, _) => walk(inner, seen),
                 _ => {}
             }
         }
