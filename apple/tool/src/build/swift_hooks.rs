@@ -1,4 +1,6 @@
 use std::fmt::Write;
+#[path = "background.rs"]
+pub(super) mod background;
 #[path = "control_hooks.rs"]
 mod control_hooks;
 #[path = "row_raster.rs"]
@@ -202,6 +204,7 @@ pub(super) struct SwiftHooks {
     pub image_edges: bool,
     pub symbol_paint: bool,
     pub video: bool,
+    pub audio: bool,
     pub native_views: bool,
     pub app_modules: bool,
     pub menu_interactions: bool,
@@ -234,6 +237,7 @@ pub(super) struct SwiftHooks {
     pub scroll_touch: bool,
     pub pinned_headers: bool,
     pub grouped_rows: bool,
+    pub delete_rows: bool,
     pub chrome_badges: bool,
     pub chrome_readouts: bool,
     pub viewport: bool,
@@ -276,6 +280,8 @@ pub(super) struct SwiftHooks {
     pub delivery: DeliveryHooks,
     /// The sign-in hooks of an app whose manifest signs in, for its callback (`auth.rs`).
     pub auth: Option<String>,
+    /// Declared `BGTaskScheduler` tasks registered before any scene opens (`background.rs`).
+    pub background_tasks: Vec<exact_apple_stamp::plist::BackgroundTaskSpec>,
     pub gestures: bool,
     pub gesture_commits: bool,
     pub layout_pan: bool,
@@ -1000,9 +1006,7 @@ impl SwiftHooks {
         }
         if self.field && self.textarea {
             out.push_str(
-                "@MainActor @inline(__always) func retireTextArea(_ view: SessionView, _ id: UInt32, _ child: UIView) { if let area = child as? SceneTextArea { view.retireTextInput(id, area) } }\n\
-                 @MainActor @inline(__always) func disposeTextArea(_ view: SessionView, _ id: UInt32, _ child: UIView) { if let area = child as? SceneTextArea { area.textInputRetireDelegate(); view.retireTextInput(id, area) } }\n\
-                 @MainActor @inline(__always) func applyTextAreaGate(_ view: SessionView, _ child: UIView, enabled: Bool, node: ExactSceneNode) { if let area = child as? SceneTextArea { area.textInputApplyEnabled(enabled, editable: node.flags & SceneFlag.editable != 0, readonly: node.flags & SceneFlag.fieldReadonly != 0) } }\n",
+                "@MainActor @inline(__always) func applyTextAreaGate(_ view: SessionView, _ child: UIView, enabled: Bool, node: ExactSceneNode) { if let area = child as? SceneTextArea { area.textInputApplyEnabled(enabled, editable: node.flags & SceneFlag.editable != 0, readonly: node.flags & SceneFlag.fieldReadonly != 0) } }\n",
             );
         }
         window_hooks::emit_initial_detent_hook(out, self.window_host, &self.route_detents);
@@ -1010,17 +1014,12 @@ impl SwiftHooks {
         if self.switch_control {
             out.push_str(&super::swift_link::switch_hooks(self.colour_scopes));
         }
-        if self.video {
+        if self.vectors {
             out.push_str(
-                "@MainActor @inline(__always) func videoViewType(_ view: SessionView) -> UIView.Type? { SceneVideoView.self }\n\
-                 @MainActor @inline(__always) func videoFace(_ view: SessionView, _ id: UInt32) { view.syncVideoFace(id) }\n\
-                 @MainActor @inline(__always) func clipVideoCornersHook(_ view: SessionView, _ id: UInt32, _ layer: CALayer?) { view.clipVideoCorners(id, layer) }\n\
-                 @MainActor @inline(__always) func isVideoViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneVideoView }\n\
-                 @MainActor @inline(__always) func retireVideo(_ view: SessionView, _ child: UIView, keepingDisplay: Bool) { view.retireVideoView(child, keepingDisplay: keepingDisplay) }\n\
-                 @MainActor @inline(__always) func disposeVideoViews(_ view: SessionView) { view.disposeAllVideoViews() }\n\
-                 @MainActor @inline(__always) func resetRecycledVideo(_ view: SessionView, _ child: UIView) { view.resetRecycledVideoView(child) }\n",
+                "@MainActor @inline(__always) func isVectorViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneVectorView }\n",
             );
         }
+        self.emit_media_hooks(out);
         if self.material {
             out.push_str(
                 "@MainActor @inline(__always) func materialFace(_ view: SessionView, _ id: UInt32) { view.syncMaterialFace(id) }\n\
@@ -1250,6 +1249,7 @@ impl SwiftHooks {
             }
         }
         out.push_str("}\n");
+        background::emit_hooks(out, &self.background_tasks);
         if self.has_acceptance() {
             out.push_str("extension SceneDelegate {\n");
             if self.scene_admission_acceptance || self.canvas_acceptance {

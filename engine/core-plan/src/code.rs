@@ -78,6 +78,7 @@ pub fn native_action_entries(
         .chain(plan.tools.iter().map(|t| t.action))
         .chain(plan.sequences.iter().filter_map(|s| s.ended))
         .chain(plan.mutations.iter().filter_map(|m| m.then))
+        .chain(plan.mutation_failures.iter().map(|m| m.action))
         .filter(move |action| seen.insert(*action))
 }
 
@@ -686,8 +687,8 @@ mod domain {
             let mut values = Vec::new();
             branch::<SELECT>(p, b, &steps, ret, &mut values, &mut BTreeSet::new(), 0)?;
             let repeated_policy = b.kind == exact_plan::BindingKind::Style
-                && b.id == crate::vocab::StyleId::SafeArea as u16
-                && steps.len() > 1;
+                && (b.id == crate::vocab::StyleId::SafeArea as u16 && steps.len() > 1
+                    || b.id == crate::vocab::StyleId::Transition as u16);
             let single = allow_identical_arms || crate::paint::rotates(b) || super::press_cue(b);
             if values.len() < 2 && !single && !repeated_policy {
                 return None;
@@ -1393,9 +1394,7 @@ pub fn binding_closed_values_with<const SELECT: u32>(
 
 /// An authored press action or link can turn a label into a press target.
 pub fn has_press_action(plan: &exact_plan::Plan, node: &exact_plan::NodesRow) -> bool {
-    node.handlers
-        .iter()
-        .any(|id| plan.handler(id).event == exact_plan::EventKind::Press)
+    crate::sites::press_handler(plan, node)
         || node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
             b.kind == exact_plan::BindingKind::Prop && b.id == crate::vocab::PropId::Href as u16
         })
