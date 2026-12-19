@@ -896,6 +896,53 @@ impl TextPresentation {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct Tokens(Option<Rc<Vec<(u16, Option<StyleValue>)>>>);
+
+impl core::ops::Deref for Tokens {
+    type Target = [(u16, Option<StyleValue>)];
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
+impl PartialEq for Tokens {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => true,
+            _ => **self == **other,
+        }
+    }
+}
+impl Eq for Tokens {}
+
+impl Tokens {
+    pub(super) fn from_vec(values: Vec<(u16, Option<StyleValue>)>) -> Self {
+        Self((!values.is_empty()).then(|| Rc::new(values)))
+    }
+
+    fn try_set(&mut self, id: u16, value: StyleValue) -> Result<(), CoreFault> {
+        let mut owned = None;
+        let vec = match self.0.as_mut().and_then(Rc::get_mut) {
+            Some(vec) => vec,
+            None => owned.insert(copy_slice(self)?),
+        };
+        match vec.binary_search_by_key(&id, |(k, _)| *k) {
+            Ok(at) => vec[at].1 = Some(value),
+            Err(at) => {
+                vec.try_reserve(1)?;
+                vec.insert(at, (id, Some(value)));
+            }
+        }
+        if let Some(next) = owned {
+            self.0 = Some(Rc::new(next));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComputedStyle {
     pub text: TextPresentation,
@@ -936,7 +983,7 @@ pub struct ComputedStyle {
     /// Named styles and root-relative lengths read the body even under a fixed font.
     pub(crate) named: bool,
     inset_hidden: bool,
-    tokens: Vec<(u16, Option<StyleValue>)>,
+    tokens: Tokens,
 }
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(core::mem::size_of::<ComputedStyle>() <= 384);
@@ -978,7 +1025,7 @@ impl Default for ComputedStyle {
             inherits: 4095,
             named: false,
             inset_hidden: false,
-            tokens: Vec::new(),
+            tokens: Tokens::default(),
         }
     }
 }
@@ -1068,7 +1115,7 @@ impl ComputedStyle {
     }
     pub(crate) fn try_copy(&self) -> Result<Self, CoreFault> {
         Ok(Self {
-            tokens: copy_slice(&self.tokens)?,
+            tokens: self.tokens.clone(),
             ..*self
         })
     }
@@ -1140,6 +1187,13 @@ impl ComputedStyle {
         self.tokens.first().is_some_and(|(id, _)| *id < 0x8000)
     }
 
+    pub(super) fn custom_tokens_shared(&self) -> Option<Tokens> {
+        self.tokens
+            .last()
+            .is_some_and(|(id, _)| *id < 0x8000)
+            .then(|| self.tokens.clone())
+    }
+
     fn custom_tokens(&self) -> &[(u16, Option<StyleValue>)] {
         &self.tokens[..self.tokens.partition_point(|(id, _)| *id < 0x8000)]
     }
@@ -1179,15 +1233,7 @@ impl ComputedStyle {
     }
 
     fn set_extension(&mut self, property: StylePropId, value: StyleValue) -> Result<(), CoreFault> {
-        let id = property.0 | 0x8000;
-        match self.tokens.binary_search_by_key(&id, |(id, _)| *id) {
-            Ok(at) => self.tokens[at].1 = Some(value),
-            Err(at) => {
-                self.tokens.try_reserve(1)?;
-                self.tokens.insert(at, (id, Some(value)));
-            }
-        }
-        Ok(())
+        self.tokens.try_set(property.0 | 0x8000, value)
     }
 
     pub fn token(&self, k: u16) -> Option<StyleValue> {

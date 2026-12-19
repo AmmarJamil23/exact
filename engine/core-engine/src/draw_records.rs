@@ -8,7 +8,9 @@ use exact_engine_api::{
     DrawRequest, DrawStamp, Reply, Verdict,
 };
 use exact_plan::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+#[cfg(exact_app_calls)]
+use std::collections::BTreeMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Stable mounted Canvas identity `(host_node, mount_generation)`.
 pub(super) type CanvasKey = (u32, u32);
@@ -131,12 +133,16 @@ impl Record {
 
 impl DrawRecords {
     pub(super) fn observe(&mut self, live: Vec<CanvasBinding>, now_ms: f64) {
-        let live_keys: BTreeSet<CanvasKey> = live.iter().map(CanvasBinding::key).collect();
+        let live_keys = (!self.records.is_empty() && live.len() > 8)
+            .then(|| live.iter().map(CanvasBinding::key).collect::<BTreeSet<_>>());
         let gone: Vec<CanvasKey> = self
             .records
             .keys()
             .copied()
-            .filter(|k| !live_keys.contains(k))
+            .filter(|key| match &live_keys {
+                Some(set) => !set.contains(key),
+                None => !live.iter().any(|b| b.key() == *key),
+            })
             .collect();
         for key in gone {
             self.remove(key);
@@ -218,13 +224,21 @@ impl DrawRecords {
         if self.seed_scan {
             self.geometry.extend(self.records.keys().copied());
         }
-        let keys: Vec<CanvasKey> = self.records.keys().copied().collect();
-        for key in keys {
-            if let Some((content, environment)) = read(key) {
-                self.update_inputs(key, content, environment);
-            } else {
-                self.remove(key);
+        let (mut changed, mut gone) = (Vec::new(), Vec::new());
+        for (&key, record) in &self.records {
+            match read(key) {
+                Some((c, e)) if record.content != Some(c) || record.environment != e => {
+                    changed.push((key, c, e));
+                }
+                Some(_) => {}
+                None => gone.push(key),
             }
+        }
+        for key in gone {
+            self.remove(key);
+        }
+        for (key, content, environment) in changed {
+            self.update_inputs(key, content, environment);
         }
         self.geometry.clear();
     }
@@ -280,8 +294,8 @@ impl DrawRecords {
         time_ms: f64,
         #[cfg(exact_app_calls)] resources: &super::draw_resources::Resources,
     ) -> Result<Vec<DrawRequest<DrawingCapability>>, String> {
-        let mut out = Vec::new();
         let room = std::mem::take(&mut self.room);
+        let mut out = Vec::with_capacity(self.due.len() + self.retry.len().min(room));
         let retry = std::iter::from_fn(|| self.retry.pop_first()).take(room);
         for key in retry.chain(std::mem::take(&mut self.due)) {
             #[cfg(debug_assertions)]
@@ -476,9 +490,11 @@ impl DrawRecords {
         scale: f64,
         revision: u64,
     ) -> Vec<CanvasDrawing> {
-        let mut drawings = Vec::new();
+        let mut drawings = Vec::with_capacity(self.ready.len() + self.cleared.len());
         let mut changed = std::mem::take(&mut self.ready);
-        changed.append(&mut self.cleared);
+        if !self.cleared.is_empty() {
+            changed.append(&mut self.cleared);
+        }
         self.rescaling = false;
         for key in changed {
             let Some(record) = self.records.get_mut(&key) else {

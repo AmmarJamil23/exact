@@ -1,4 +1,4 @@
-use super::{copy_slice, ComputedStyle, CoreFault, StyleOperand, StyleValue, TokenWork};
+use super::{copy_slice, ComputedStyle, CoreFault, StyleOperand, StyleValue, TokenWork, Tokens};
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy)]
@@ -26,11 +26,15 @@ pub(super) fn resolve_tokens(
     mut local: Vec<Declaration>,
     parent: Option<&ComputedStyle>,
     work: &TokenWork,
-) -> Result<Vec<(u16, Option<StyleValue>)>, CoreFault> {
-    let inherited = parent.map_or(&[][..], ComputedStyle::custom_tokens);
+) -> Result<Tokens, CoreFault> {
     if local.is_empty() {
-        return copy_slice(inherited);
+        if let Some(shared) = parent.and_then(ComputedStyle::custom_tokens_shared) {
+            return Ok(shared);
+        }
+        let inherited = parent.map_or(&[][..], ComputedStyle::custom_tokens);
+        return Ok(Tokens::from_vec(copy_slice(inherited)?));
     }
+    let inherited = parent.map_or(&[][..], ComputedStyle::custom_tokens);
     // Within a token the last matching declaration wins the cascade.
     local.sort_unstable_by(|a, b| {
         work.visit();
@@ -115,5 +119,5 @@ pub(super) fn resolve_tokens(
         tokens.push((d.token, value));
     }
     tokens.extend(inherited);
-    Ok(tokens)
+    Ok(Tokens::from_vec(tokens))
 }

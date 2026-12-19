@@ -94,3 +94,93 @@ fn a_single_caption_needs_no_pending_siblings() {
         }
     }
 }
+
+#[test]
+fn scroll_clip_matches_nested_and_deep_window_frames() {
+    let mut scene = Snapshot::default();
+    scene.roots.push(1);
+    let depth = 40u32;
+    for id in 1..=depth {
+        let children = if id < depth { vec![id + 1] } else { vec![] };
+        scene.put_item(Item {
+            node: Node { node: id, x: 2., y: 3., width: 500., height: 500., ..Node::default() },
+            children,
+        });
+        if id > 1 {
+            scene.parents.insert(id, id - 1);
+        }
+        if id % 10 == 0 && id < depth {
+            scene.sides.clips.insert(
+                id.into(),
+                (ClipRect { node: id, x: 5., y: 4., width: 200., height: 150. }, String::new()),
+            );
+        }
+    }
+    // Clips at 10, 20, 30 have window origins (20, 30), (40, 60), (60, 90) ->
+    // clip rects (25,34,200,150), (45,64,200,150), (65,94,200,150).
+    // Intersection: left=65, top=94, right=225, bottom=184 -> (65, 94, 160, 90).
+    assert_eq!(scene.scroll_clip(depth), Some((65., 94., 160., 90.)));
+    assert_eq!(scene.scroll_clip(1), None);
+    // Missing intermediate item invalidates clip resolution just like window_frame.
+    scene.items.remove(&5);
+    assert_eq!(scene.scroll_clip(depth), None);
+}
+
+#[test]
+fn paint_order_and_hit_handle_inline_and_spill_sibling_counts() {
+    for count in [6u32, 24u32] {
+        let mut scene = Snapshot::default();
+        scene.roots.push(1);
+        let children: Vec<u32> = (2..2 + count).collect();
+        scene.put_item(Item {
+            node: Node { node: 1, width: 100., height: 100., ..Node::default() },
+            children: children.clone(),
+        });
+        for &id in &children {
+            scene.parents.insert(id, 1);
+            scene.put_item(Item {
+                node: Node {
+                    node: id,
+                    flags: flag::PRESSABLE,
+                    width: 100.,
+                    height: 100.,
+                    ..Node::default()
+                },
+                children: vec![],
+            });
+            let rank = if id == 3 { 10 } else { -(id as i64) };
+            scene
+                .sides
+                .stacking
+                .insert(id.into(), (PaintOrder::new(id, rank, 0, 0), String::new()));
+        }
+        assert_eq!(scene.hit(10., 10., &|_| (0., 0.)), Some(3));
+        let order = scene.paint_order();
+        assert_eq!(order.first().copied(), Some(1));
+        assert_eq!(order.last().copied(), Some(3));
+        assert_eq!(order.len(), (count + 1) as usize);
+    }
+}
+
+#[test]
+fn name_and_walk_handle_wide_fanout_and_single_or_multi_text() {
+    let mut scene = Snapshot::default();
+    scene.roots.push(1);
+    let children: Vec<u32> = (2..=22).collect();
+    scene.put_item(Item {
+        node: Node { node: 1, kind: Kind::Button as u32, ..Node::default() },
+        children: children.clone(),
+    });
+    for &id in &children {
+        scene.parents.insert(id, 1);
+        scene.put_item(Item {
+            node: Node { node: id, kind: Kind::Text as u32, ..Node::default() },
+            children: vec![],
+        });
+    }
+    scene.sides.texts.insert(2, (Text::new(2), "Only".into()));
+    assert_eq!(scene.name(1).as_deref(), Some("Only"));
+    scene.sides.texts.insert(22, (Text::new(22), "Tail".into()));
+    assert_eq!(scene.name(1).as_deref(), Some("Only Tail"));
+    assert_eq!(scene.reading_order().len(), 22);
+}

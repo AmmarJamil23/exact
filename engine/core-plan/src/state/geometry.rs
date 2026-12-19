@@ -200,7 +200,7 @@ fn record(
     if row.kind != TypeKind::Record {
         return None;
     }
-    let mut fields = Vec::new();
+    let mut fields = Vec::with_capacity(row.fields.len as usize);
     for id in row.fields.iter() {
         let f = plan.field(id);
         let value = field(plan.str(f.name), f.ty)?;

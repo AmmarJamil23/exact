@@ -631,13 +631,14 @@ impl Shaper for CoreTextShaper {
                 let advances: f64 = runs[0].advances.iter().map(|a| a.width).sum();
                 (runs[0].width - advances).abs() <= 1e-3
             };
-            glyphs = Vec::new();
-            for (run, pens) in runs.iter().zip(pens(&runs)) {
+            glyphs = Vec::with_capacity(runs.iter().map(|r| r.advances.len()).sum());
+            for_each_run_pens(&runs, |run, mut pen, lead| {
                 // The first run's face is the reply's; a second face means the
                 // engine's fallback ranges and Core Text's disagree, and the
                 // engine asks again in the face reported.
                 font.get_or_insert_with(|| self.fonts.intern(&run.font));
-                for (i, (pen, advance)) in pens.into_iter().enumerate() {
+                for (i, advance) in run.advances.iter().enumerate() {
+                    let advance = advance.width + if i == 0 { lead } else { 0. };
                     glyphs.push(Glyph {
                         id: run.glyphs[i].into(),
                         advance: advance as f32,
@@ -646,8 +647,9 @@ impl Shaper for CoreTextShaper {
                         cluster: (req.context.start + self.scratch.utf16.byte(run.indices[i]))
                             as u32,
                     });
+                    pen += advance;
                 }
-            }
+            });
         }
 
         monotone(&mut glyphs, rtl, |glyph| &mut glyph.cluster);
@@ -1139,32 +1141,26 @@ impl CoreTextShaper {
 /// width holds beyond its glyphs' advances is what the face displaces its
 /// first glyphs by; the first glyph carries it, so that the advances sum to
 /// the width.
-pub(crate) fn pens(runs: &[Run<'_>]) -> Vec<Vec<(f64, f64)>> {
+pub(crate) fn for_each_run_pens<'a>(
+    runs: &'a [Run<'a>],
+    mut visit: impl FnMut(&'a Run<'a>, f64, f64),
+) {
     let lead = |run: &Run<'_>| {
         let advances: f64 = run.advances.iter().map(|a| a.width).sum();
         Some(run.width - advances)
             .filter(|lead| lead.abs() > 1e-3)
             .unwrap_or(0.)
     };
-    let enters = |run: &Run<'_>| {
+    let mut start = runs.first().map_or(0., |run| {
         let first = run.advances.iter().position(|a| a.width != 0.);
-        let at = run.positions.get(first.unwrap_or(0));
-        at.map_or(0., |position| position.x - lead(run))
-    };
-    let mut start = runs.first().map_or(0., enters);
-    let mut out = Vec::with_capacity(runs.len());
+        run.positions
+            .get(first.unwrap_or(0))
+            .map_or(0., |position| position.x - lead(run))
+    });
     for run in runs {
-        let mut pen = start;
-        let mut glyphs = Vec::with_capacity(run.advances.len());
-        for (i, advance) in run.advances.iter().enumerate() {
-            let advance = advance.width + if i == 0 { lead(run) } else { 0. };
-            glyphs.push((pen, advance));
-            pen += advance;
-        }
-        out.push(glyphs);
+        visit(run, start, lead(run));
         start += run.width;
     }
-    out
 }
 
 /// Core Text reports a reordered cluster's glyphs with their own string
