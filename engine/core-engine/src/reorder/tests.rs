@@ -153,7 +153,7 @@ fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
             text "Agents"
           for x in rows key=x:
             row height=60:
-              box reorderFor="items" disabled=(x == "b") width=44 height=44
+              box reorderFor="items" aria-disabled=(x == "b") disabled=(x == "c") width=44 height=44
               text x
         section:
           row:
@@ -230,7 +230,7 @@ fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
         rows.values()
             .filter(|(r, _)| r.role == 2 && r.flags != 0)
             .count(),
-        1
+        2
     );
     let send = |engine: &mut CoreEngine, list, value| {
         assert_eq!(post_drop(engine, list, value), Verdict::Queued);
@@ -242,6 +242,7 @@ fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
         r#"["a","b","items","items"]"#,
         r#"["c",null,"items","items"]"#,
         r#"["b",null,"items","items"]"#,
+        r#"["c","a","items","items"]"#,
         r#"["a",null,"other","items"]"#,
     ] {
         assert_eq!(
@@ -281,4 +282,40 @@ fn post_drop(e: &mut CoreEngine, target: Target, value: &str) -> Verdict {
         request: 0,
         value: value.into(),
     })
+}
+
+const SECTION: &str =
+    include_str!("../../../../contract/lower/tests/fixtures/section-reorder.contract");
+
+fn first_scene(source: &str) -> exact_scene::Snapshot {
+    let plan = contract::compile(source).unwrap();
+    let mut engine = CoreEngine::new(&plan, 1, host()).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = exact_scene::Snapshot::default();
+    scene
+        .apply(&engine.take_revision().unwrap().unwrap())
+        .unwrap();
+    scene
+}
+
+#[test]
+fn handlerless_grouped_list_publishes_no_reorder_controls() {
+    let scene = first_scene(&SECTION.replace(" reorderdrop=drop", ""));
+    assert!(scene.rows::<exact_scene::Reorder>().is_empty());
+}
+
+#[test]
+fn grouped_reorder_names_unlabelled_grips() {
+    let scene = first_scene(SECTION);
+    let rows = scene.rows::<exact_scene::Reorder>();
+    let mut count = 0;
+    for (grip, _) in rows.values().filter(|(r, _)| r.role == 2) {
+        let key = &scene.row::<exact_scene::Reorder>(grip.row_node).unwrap().1;
+        assert_eq!(
+            scene.row::<exact_scene::Label>(grip.node).unwrap().1,
+            format!("Reorder {key}")
+        );
+        count += 1;
+    }
+    assert_eq!(count, 2);
 }

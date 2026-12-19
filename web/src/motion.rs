@@ -56,14 +56,14 @@ impl Motion {
             "photo",
             motion.photo_geometry,
         );
-        let sections = motion.reorder
-            && exact_core_plan::native_tables::listeners(plan, EventKind::Reorderdrop).any(
-                |(id, _)| {
-                    crate::projection::props::literal(plan, id.0 as usize, PropId::ListStyle)
-                        .is_some_and(|style| style != "none")
-                },
+        let sections = motion.reorder && exact_core_plan::lists::uses_section_reorder(plan);
+        let mut module = crate::routes::select_template(&module, "sections", sections);
+        if sections {
+            module = module.replace(
+                "REORDER_DROP_MAX_PAYLOAD_BYTES",
+                &exact_motion::gesture::REORDER_DROP_MAX_PAYLOAD_BYTES.to_string(),
             );
-        let module = crate::routes::select_template(&module, "sections", sections);
+        }
         let module = crate::routes::select_template(&module, "order", motion.reorder);
         assets.insert("exact-motion.mjs".into(), module.into_bytes());
         assets.insert("motion.wasm".into(), wasm);

@@ -433,6 +433,7 @@ fn grouped_reorder_requires_one_keyed_section_and_a_matching_grip() {
     compile(source, false).unwrap();
     let (_, keyed) = source.split_at(source.rfind("      section:").unwrap());
     for invalid in [
+        format!("{source}      section:\n        section:\n          row:\n            text \"Nested\"\n"),
         format!("{source}{keyed}"),
         source.replace("key=item", "key=i"),
         source.replace(r#"id="items" "#, ""),

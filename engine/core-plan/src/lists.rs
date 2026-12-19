@@ -164,6 +164,11 @@ pub(crate) fn fallback_eager(p: &Plan, id: NodesId, links: &crate::Links) -> boo
         .any(|b| window_policy_gap(p, &b, end).is_some() || unsupported_window_inset(p, &b))
 }
 
+/// Eager drops are admitted only for a grouped list with one keyed section.
+pub fn uses_section_reorder(plan: &Plan) -> bool {
+    crate::native_tables::listeners(plan, EventKind::Reorderdrop).any(|(id, _)| !enabled(plan, id))
+}
+
 pub(crate) fn enabled(p: &Plan, id: NodesId) -> bool {
     p.node(id).node_type == NodeType::List as u8
         && bindings(p, id).any(|b| sets_virtualized(p, &b, true))

@@ -807,7 +807,8 @@ function bindReorder(w, root) {
     const to = values[target];
     if (count<0) {
       const neighbor = values[before];
-      stop();
+      /*sections{*/if (drag.card && new TextEncoder().encode(JSON.stringify([item,neighbor,from.id,to.id])).length > REORDER_DROP_MAX_PAYLOAD_BYTES) return stop();
+      /*}else{*//*}sections*/stop();
       if (root.contains(to)) to.$reorderdrop(item,neighbor,{from:from.id,to:to.id});
       return;
     }

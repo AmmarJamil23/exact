@@ -245,16 +245,32 @@ fn reorder_section<'a>(attrs: &[Attr], sections: &'a [Node]) -> Option<&'a Node>
         .filter(|s| !s.is_empty())?;
     let mut each = None;
     let mut grips = 0;
-    for node in Node::walk(sections) {
-        match node {
-            Node::Each { .. } if each.is_none() => each = Some(node),
-            Node::Element { tag, attrs, .. } if tag != "list" => {
-                grips += usize::from(literal(attrs, "reorderFor").is_some());
+    let mut loops = 0;
+    for section in sections {
+        let Node::Element { tag, children, .. } = section else {
+            return None;
+        };
+        if tag != "section" {
+            return None;
+        }
+        let mut rows = children.iter().filter(|n| {
+            !matches!(n,
+            Node::Element { tag, .. } if tag == "header" || tag == "footer")
+        });
+        if let (Some(row @ Node::Each { .. }), None) = (rows.next(), rows.next()) {
+            each = Some(row);
+        }
+        for node in Node::walk(children) {
+            match node {
+                Node::Each { .. } => loops += 1,
+                Node::Element { tag, attrs, .. } if tag != "list" && tag != "section" => {
+                    grips += usize::from(literal(attrs, "reorderFor").is_some());
+                }
+                _ => return None,
             }
-            _ => return None,
         }
     }
-    let Node::Each { body, .. } = each? else {
+    let each @ Node::Each { body, .. } = each? else {
         return None;
     };
     let [Node::Element { tag, children, .. }] = body.as_slice() else {
@@ -264,25 +280,58 @@ fn reorder_section<'a>(attrs: &[Attr], sections: &'a [Node]) -> Option<&'a Node>
         Node::Element { attrs, .. } => literal(attrs, "reorderFor").and_then(string) == Some(id),
         _ => false,
     };
-    if tag != "row" || grips != 1 || !children.iter().any(matching_grip) {
-        return None;
-    }
-    for section in sections {
-        let Node::Element { tag, children, .. } = section else {
-            return None;
+    (tag == "row" && loops == 1 && grips == 1 && children.iter().any(matching_grip)).then_some(each)
+}
+
+pub(super) fn name_section_grip(rows: &mut [Node]) {
+    use contract_syntax::TemplatePart;
+    let [Node::Each { key, body, .. }] = rows else {
+        return;
+    };
+    let [Node::Element { children, .. }] = body.as_mut_slice() else {
+        return;
+    };
+    let title = children
+        .iter()
+        .find_map(|node| match node {
+            Node::Element {
+                tag, positional, ..
+            } if tag == "text" => positional.first(),
+            _ => None,
+        })
+        .unwrap_or(key)
+        .clone();
+    for node in children {
+        let Node::Element { attrs, span, .. } = node else {
+            continue;
         };
-        if tag != "section" {
-            return None;
-        }
-        let mut rows = children.iter().filter(|n| match n {
-            Node::Element { tag, .. } => tag != "header" && tag != "footer",
-            _ => true,
-        });
-        if let (Some(row @ Node::Each { .. }), None) = (rows.next(), rows.next()) {
-            return Some(row);
+        if literal(attrs, "reorderFor").is_some() && literal(attrs, "aria-label").is_none() {
+            attrs.push(Attr {
+                name: "aria-label".into(),
+                value: Expr::Template(
+                    vec![
+                        TemplatePart::Text("Reorder ".into()),
+                        TemplatePart::Expr(title),
+                    ],
+                    *span,
+                ),
+                span: *span,
+                written: crate::IMPLIED,
+            });
+            break;
         }
     }
-    None
+}
+
+impl LowerError {
+    /// A grouped drop requires a host that can identify the originating card.
+    pub fn section_reorder(target: &str, span: Span) -> Self {
+        Self {
+            id: "lower-reorder-collection",
+            message: format!("The {target} host cannot reorder a grouped section. Target iOS or web, or remove `reorderdrop` and `reorderFor`."),
+            span,
+        }
+    }
 }
 
 impl Lowerer<'_> {
@@ -422,7 +471,7 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn check_collection(
-        &self,
+        &mut self,
         tag: &str,
         attrs: &[Attr],
         children: &[Node],
@@ -458,8 +507,14 @@ impl Lowerer<'_> {
                 children.first()
             } else if grouped {
                 let Some(each) = reorder_section(attrs, children) else {
-                    return err("lower-reorder-collection", "Give the grouped list a literal `id`. Use one section with one string-keyed `for` whose `row` contains a single grip with `reorderFor` naming the list. Keep other sections fixed or remove `reorderdrop` and `reorderFor`.", drop.span);
+                    return err("lower-reorder-collection", "Give the grouped list a literal `id`. Use one section with one string-keyed `for` whose `row` contains a single grip with `reorderFor` naming the list. Keep the other sections fixed and do not nest sections. To disable reordering, remove `reorderdrop` and `reorderFor`.", drop.span);
                 };
+                if self.profile == super::Profile::Terminal {
+                    return Err(LowerError::section_reorder("terminal", span));
+                }
+                if let Some(sites) = &mut self.sites {
+                    sites.section_reorder.get_or_insert(span);
+                }
                 Some(each)
             } else {
                 return err("lower-reorder-collection", "Use `reorderdrop` on a `list virtualized=true` with one keyed loop or on a grouped list with one keyed section. Give each row a grip with `reorderFor` naming the list.", drop.span);

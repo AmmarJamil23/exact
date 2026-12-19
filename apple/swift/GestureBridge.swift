@@ -183,6 +183,11 @@ final class GestureSessionHost {
     return created
   }
 
+  static func hasGrips(in view: SessionView, list: UInt32) -> Bool {
+    let host = objc_getAssociatedObject(view, gestureSessionAssocKey) as? GestureSessionHost
+    return host?.initialScrollReported.contains(list) == true
+  }
+
   static func closeHost(_ host: SessionView) {
     if let h = objc_getAssociatedObject(host, gestureSessionAssocKey) as? GestureSessionHost {
       h.close()
@@ -407,10 +412,6 @@ final class GestureSessionHost {
         return MainActor.assumeIsolated {
           guard let v = p.pointee.sv.views[lid] else { return false }
           p.pointee.activeLists.insert(lid)
-          #if APPEARANCE
-            // Grips become focusable after the scroll view checks its children.
-            (v as? SceneScroll)?.hasFocusableChildren = true
-          #endif
           if let s = v as? UIScrollView, p.pointee.reported.insert(lid).inserted {
             p.pointee.sv.reorderEnqueueScroll(s, interactive: false)
           }

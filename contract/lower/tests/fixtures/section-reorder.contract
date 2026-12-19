@@ -1,0 +1,16 @@
+component App:
+  state rows = ["a", "b"]
+  state moved = ""
+  action drop(item: string, before: string?):
+    moved = item
+  view:
+    column:
+      list id="items" listStyle="inset-grouped" reorderdrop=drop:
+        section:
+          row:
+            text "Top"
+        section:
+          for item in rows key=item:
+            row:
+              box reorderFor="items"
+              text item
