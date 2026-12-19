@@ -971,6 +971,14 @@ impl CoreArchivePlan {
     }
 }
 
+/// Merge identical functions and tail blocks on macOS release archives without altering
+/// hot `-O3` crates.
+const MACOS_RELEASE_RUSTFLAGS: [&str; 3] = [
+    "-Cpasses=mergefunc",
+    "-Cllvm-args=-mergefunc-use-aliases",
+    "-Cllvm-args=-tail-merge-size=2",
+];
+
 /// Build the exact `cargo rustc` arguments for a single Apple Core-product staticlib
 /// archive (`session`, `shown`, `inputs`, or `transport`), shared by iOS and macOS (`P11`).
 pub fn core_archive_recipe(
@@ -984,8 +992,10 @@ pub fn core_archive_recipe(
     }
     let mut args = recipe_for_plan(directory, plan, links_path);
     if plan.debug_info {
-        args.push("--config".into());
-        args.push("profile.release.debug=\"line-tables-only\"".into());
+        args.extend(strings(&[
+            "--config",
+            "profile.release.debug=\"line-tables-only\"",
+        ]));
     }
     let mut extra_cfgs = Vec::new();
     if plan.mac_store.is_some() {
@@ -1022,21 +1032,23 @@ pub fn core_archive_recipe(
             extra_cfgs.push("exact_mac_calls");
         }
     }
-    if !extra_cfgs.is_empty() {
-        let extra = extra_cfgs
+    let mut extra_flags: Vec<&str> = extra_cfgs.into_iter().flat_map(|c| ["--cfg", c]).collect();
+    if !plan.development && plan.target.ends_with("-darwin") {
+        extra_flags.extend(MACOS_RELEASE_RUSTFLAGS);
+    }
+    if !extra_flags.is_empty() {
+        let extra = extra_flags
             .iter()
-            .map(|c| format!("'--cfg','{c}'"))
+            .map(|flag| format!("'{flag}'"))
             .collect::<Vec<_>>()
             .join(",");
         if let Some(last) = args
             .last_mut()
             .filter(|a| a.starts_with("build.rustflags=["))
         {
-            let trimmed = last.trim_end_matches(']');
-            *last = format!("{trimmed},{extra}]");
+            *last = format!("{},{extra}]", last.trim_end_matches(']'));
         } else {
-            args.push("--config".into());
-            args.push(format!("build.rustflags=[{extra}]"));
+            args.extend(["--config".into(), format!("build.rustflags=[{extra}]")]);
         }
     }
     Ok(args)
@@ -1099,6 +1111,8 @@ fn archive_command(
                 out,
                 &plan.target,
                 plan.deployment_target.as_deref(),
+                !plan.development,
+                plan.debug_info,
                 &mut cargo,
                 &mut args,
             )?;

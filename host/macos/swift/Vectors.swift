@@ -170,18 +170,19 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   func setPath(_ node: Int, _ wire: String) {
     guard pathWires[node] != wire else { return }
     pathWires[node] = wire
-    let path: CGPath =
-      if !wire.isEmpty, let data = Data(base64Encoded: wire),
-        let decoded = try? VectorRecord.decodeRuntime(data),
-        decoded.nodes.count == 1, let shape = decoded.nodes[0].shape
-      {
-        shape.path
-      } else {
-        CGMutablePath()
+    guard !wire.isEmpty, let data = Data(base64Encoded: wire),
+      let decoded = try? VectorRecord.decodeRuntime(data),
+      decoded.nodes.count == 1, let shape = decoded.nodes[0].shape
+    else {
+      boundPaths[node] = CGMutablePath()
+      if shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer {
+        layer.path = CGMutablePath()
       }
-    boundPaths[node] = path
+      return
+    }
+    boundPaths[node] = shape.path
     if shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer {
-      layer.path = path
+      layer.path = shape.path
     }
   }
 

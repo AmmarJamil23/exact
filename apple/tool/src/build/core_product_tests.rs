@@ -1467,3 +1467,26 @@ fn inline_control_geometry_is_selected_only_for_interactive_paragraphs() {
         }
     }
 }
+
+#[test]
+fn macos_release_core_and_store_recipes_add_size_passes_only_for_darwin_releases() {
+    let own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+    for (target, dev, expect) in [
+        ("aarch64-apple-darwin", false, true),
+        ("aarch64-apple-darwin", true, false),
+        ("aarch64-apple-ios", false, false),
+    ] {
+        let mut plan = own.ios_plan(dev, ("rust-native", target, "inputs"), true);
+        plan.appkit_host = target.ends_with("-darwin");
+        plan.debug_info = expect;
+        let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+        let joined = args.join(" ");
+        for flag in MACOS_RELEASE_RUSTFLAGS {
+            assert_eq!(
+                joined.contains(flag),
+                expect,
+                "{target} dev={dev}: {joined}"
+            );
+        }
+    }
+}

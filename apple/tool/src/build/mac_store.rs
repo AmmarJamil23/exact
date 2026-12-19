@@ -82,21 +82,18 @@ impl Package {
         self.local_work = Some(work.to_owned());
     }
 
-    pub(super) fn link(
+    pub(super) fn build_args(
         &self,
-        out: &Path,
+        directory: &Path,
         target: &str,
-        deployment: Option<&str>,
-        archive: &mut Command,
-        recipe: &mut Vec<String>,
-    ) -> Result<()> {
-        let directory = self
-            .local_work
-            .as_deref()
-            .unwrap_or(out)
-            .canonicalize()
-            .map_err(|e| e.to_string())?
-            .join("rust-mac-data");
+        release: bool,
+        debug_info: bool,
+    ) -> Result<Vec<String>> {
+        let lto = if self.local_work.is_some() {
+            "profile.release.lto=\"off\""
+        } else {
+            "profile.release.lto=\"fat\""
+        };
         let mut args = strings(&[
             "build",
             "--locked",
@@ -111,18 +108,55 @@ impl Package {
             "--target",
             target,
             "--target-dir",
-            path_text(&directory)?,
+            path_text(directory)?,
             "--config",
             "profile.release.panic=\"abort\"",
             "--config",
-            if self.local_work.is_some() {
-                "profile.release.lto=\"off\""
-            } else {
-                "profile.release.lto=\"fat\""
-            },
+            lto,
             "--config",
             "profile.release.build-override.strip=false",
         ]);
+        // Match the size profile and isolate crate metadata from host workspace dependencies.
+        if release && self.local_work.is_none() && target.ends_with("-darwin") {
+            args.extend(strings(&[
+                "--config",
+                "profile.release.opt-level=\"z\"",
+                "--config",
+                "profile.release.codegen-units=1",
+                "--config",
+                "profile.release.strip=false",
+                "--config",
+                "build.rustflags=['-Cmetadata=exact-mac-store']",
+            ]));
+            if debug_info {
+                args.extend(strings(&[
+                    "--config",
+                    "profile.release.debug=\"line-tables-only\"",
+                ]));
+            }
+        }
+        Ok(args)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn link(
+        &self,
+        out: &Path,
+        target: &str,
+        deployment: Option<&str>,
+        release: bool,
+        debug_info: bool,
+        archive: &mut Command,
+        recipe: &mut Vec<String>,
+    ) -> Result<()> {
+        let directory = self
+            .local_work
+            .as_deref()
+            .unwrap_or(out)
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .join("rust-mac-data");
+        let mut args = self.build_args(&directory, target, release, debug_info)?;
         let mut command = catalogue::device_cargo(&root(), &directory, &mut args)?;
         if let Some(deployment) = deployment {
             command.env("MACOSX_DEPLOYMENT_TARGET", deployment);
@@ -233,64 +267,5 @@ fn path_text(path: &Path) -> Result<&str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn store_imports_reject_artifacts_outside_the_locked_target() {
-        let root = Path::new("/app/data");
-        let imports = Path::new("/slot/imports/data");
-        assert_eq!(
-            import_path(root, imports, Path::new("/app/data/deps")).unwrap(),
-            imports.join("deps")
-        );
-        assert!(import_path(root, imports, Path::new("/other/data/deps")).is_err());
-    }
-
-    #[test]
-    fn seeded_store_rejects_another_packages_library_and_tracks_its_inputs() {
-        let root = tempfile::tempdir().unwrap();
-        let library = root.path().join("libjournal.rlib");
-        let module = Package {
-            local_work: None,
-            manifest: root.path().join("Cargo.toml"),
-            package: "journal".into(),
-            id: "local".into(),
-            library: "journal".into(),
-        };
-        let dependency = root.path().join("build-a/libmodel.rlib");
-        let derive = root.path().join("build-b/libderive.dylib");
-        for path in [&library, &dependency, &derive] {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "first").unwrap();
-        }
-        let event = |package: &str, name: &str, path: &Path| {
-            serde_json::json!({
-                "reason": "compiler-artifact", "package_id": package,
-                "target":{"name":name}, "filenames": [path]
-            })
-            .to_string()
-        };
-        let read = |id| {
-            let messages = [
-                event(id, "journal", &library),
-                event("model", "model", &dependency),
-                event("derive", "derive", &derive),
-            ]
-            .join("\n");
-            let mut directories = BTreeSet::new();
-            let (path, hash) = module.artifacts(&messages, &mut directories)?;
-            assert_eq!(path, library);
-            assert_eq!(directories.len(), 3);
-            Ok::<_, crate::Failure>(hash)
-        };
-        assert!(read("other").is_err());
-        let old = read("local").unwrap();
-        assert_eq!(read("local").unwrap(), old);
-        fs::write(&dependency, "other").unwrap();
-        let changed = read("local").unwrap();
-        assert_ne!(changed, old);
-        fs::write(&derive, "other").unwrap();
-        assert_ne!(read("local").unwrap(), changed);
-    }
-}
+#[path = "mac_store_tests.rs"]
+mod tests;
