@@ -104,6 +104,7 @@ private final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControl
       bind(next, host, scene)
       applySearchGate(next, scene, node)
       host.fieldFace(id)
+      hatchFace(host, id, replacing: editor)
     }
     return host
   }
@@ -416,4 +417,24 @@ func prepareHeaderSearch(
     touched.insert(id)
     gates.insert(id)
   }
+}
+
+@inline(__always) private func hatchFace<T: UIView>(_: T, _: UInt32, replacing _: UIView? = nil) {}
+
+@MainActor
+func restoreSearchEditorAfterHatchEnd(
+  _ host: SessionView, _ id: UInt32, _ editor: UISearchTextField
+) {
+  guard let scene = host.snapshot, let node = scene.node(id), host.views[id] === editor else {
+    return
+  }
+  editor.accessibilityLabel = scene.name(id)
+  editor.accessibilityIdentifier = host.testIdentifier(id)
+  applySearchGate(editor, scene, node)
+  #if ACCESSIBILITY
+    if host.accessPathHidden(id, in: scene, covered: nil) {
+      editor.accessibilityElementsHidden = true
+    }
+  #endif
+  host.fieldFace(id)
 }

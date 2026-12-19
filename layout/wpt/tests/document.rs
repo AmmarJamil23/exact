@@ -287,6 +287,13 @@ pub fn final_check(source: &str) -> Result<Selectors, String> {
 /// matches many elements, called many times, multiplies into the visit list.
 pub const MAX_VISITS: usize = 1 << 16;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AhemLoad {
+    Unavailable,
+    FontsReady,
+    CheckAtLoad,
+}
+
 pub struct Document<'a> {
     pub rules: Vec<Rule>,
     pub elements: Vec<DomNode>,
@@ -298,7 +305,7 @@ pub struct Document<'a> {
     pub grid_resize: Option<mutations::GridResize>,
     pub harness_tests: usize,
     pub calls: usize,
-    pub loads_ahem: bool,
+    pub ahem: AhemLoad,
     pub inline_call: bool,
     html: &'a Html,
 }
@@ -473,7 +480,7 @@ pub fn encoding(source: &str, html: &Html) -> Result<(), String> {
         meta.attr("http-equiv").is_none()
             && meta
                 .attr("charset")
-                .is_none_or(|s| s.eq_ignore_ascii_case("utf-8"))
+                .is_none_or(|s| s.eq_ignore_ascii_case("utf-8") || s.eq_ignore_ascii_case("utf8"))
     };
     let meta = scraper::Selector::parse("meta").unwrap();
     if !html.select(&meta).all(valid) {
@@ -656,7 +663,7 @@ impl<'a> Document<'a> {
             grid_resize: None,
             harness_tests: 0,
             calls: 0,
-            loads_ahem: false,
+            ahem: AhemLoad::Unavailable,
             inline_call: false,
             html,
         };
@@ -708,7 +715,12 @@ impl<'a> Document<'a> {
                         if found.is_empty() || is_setup || when.installs_load_handler() {
                             return Err("script event handler".into());
                         }
-                        load_calls.push((when, found));
+                        let handler = if when.waits_for_fonts() {
+                            When::LoadAndFonts
+                        } else {
+                            When::Load
+                        };
+                        load_calls.push((handler, found));
                     }
                     Err(e) => {
                         if let Some(fn_call) = mutations::parse_onload_fn_call(value) {
@@ -880,7 +892,9 @@ impl<'a> Document<'a> {
             if !last_check_done && !parsed.has_done_call {
                 return Err("checkLayout sequence".into());
             }
-            result.loads_ahem = font_sheet && when.waits_for_fonts();
+            if font_sheet && when.waits_for_fonts() {
+                result.ahem = AhemLoad::FontsReady;
+            }
             if scripts != HARNESS.len() {
                 return Err("script harness order".into());
             }
@@ -902,7 +916,19 @@ impl<'a> Document<'a> {
             inline_time = Some(when);
             calls = found;
         }
-        result.loads_ahem = font_sheet && inline_time.is_some_and(When::waits_for_fonts);
+        if font_sheet && inline_time.is_some_and(When::waits_for_fonts) {
+            result.ahem = AhemLoad::FontsReady;
+        } else if font_sheet
+            && inline_time == Some(When::Load)
+            && result.cascades().any(|rule| {
+                rule.is_ok_and(|c| {
+                    (c.get("grid-template-columns") == Some("subgrid"))
+                        != (c.get("grid-template-rows") == Some("subgrid"))
+                })
+            })
+        {
+            result.ahem = AhemLoad::CheckAtLoad;
+        }
         if scripts != HARNESS.len() {
             return Err("script harness order".into());
         }

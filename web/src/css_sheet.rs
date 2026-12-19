@@ -661,12 +661,13 @@ impl Sheet {
     }
 
     fn doc_allowed(&self, html: &str) -> BTreeSet<usize> {
-        let mut counts = BTreeMap::new();
-        self.count_tokens(html, &mut counts);
         let mut allowed = BTreeSet::new();
         if !self.enabled {
             return allowed;
         }
+        let mut counts = BTreeMap::new();
+        self.count_tokens(html, &mut counts);
+        let mut saved = 0;
         for (id, uses) in counts {
             if uses < 2 {
                 continue;
@@ -681,7 +682,13 @@ impl Sheet {
             let hoisted_cost = (entry.css.len() + 4 + name.len()) + uses * (9 + name.len());
             if hoisted_cost + 32 < inline_cost {
                 allowed.insert(id);
+                saved += inline_cost - hoisted_cost;
             }
+        }
+        // Brotli can copy the repeated style attribute. A lone class on a static
+        // page adds a selector and a new attribute even when it saves raw bytes.
+        if allowed.len() == 1 && saved < 128 && !html.contains("<script") {
+            allowed.clear();
         }
         allowed
     }

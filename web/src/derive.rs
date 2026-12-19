@@ -570,54 +570,25 @@ fn indexed_range(plan: &Plan, d: &exact_plan::DerivesRow) -> bool {
 
 /// True when validation root `id` is provably invariant on the currently selected route.
 pub(crate) fn validator_disjoint_on_route(plan: &Plan, id: u32) -> bool {
+    use crate::active;
     let d = &plan.derives[id as usize];
-    let ops = crate::active::walk(plan, vec![d.body]);
+    let ops = active::walk(plan, vec![d.body]);
     if ops.iter().any(|i| {
-        matches!(
-            i.op,
-            Opcode::PendingMutation
-                | Opcode::FailedMutation
-                | Opcode::FailureMutation
-                | Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-        ) || (i.op == Opcode::Call
-            && matches!(
-                exact_plan::Stdlib::from_wire(i.args[0] as u8),
-                Some(
-                    exact_plan::Stdlib::PerformanceNow
-                        | exact_plan::Stdlib::SearchParam
-                        | exact_plan::Stdlib::Fragment
-                        | exact_plan::Stdlib::SharedFiles
-                        | exact_plan::Stdlib::Frame
-                        | exact_plan::Stdlib::Measure
-                        | exact_plan::Stdlib::RangeFrame
-                        | exact_plan::Stdlib::ElementFromPoint
-                        | exact_plan::Stdlib::ElementsFromPoint
-                        | exact_plan::Stdlib::QuerySelectorAll
-                )
-            ))
+        active::reads_request_state(i.op)
+            || (i.op == Opcode::Call
+                && exact_plan::Stdlib::from_wire(i.args[0] as u8)
+                    .is_some_and(active::reads_host_or_url))
     }) {
         return false;
     }
-    let read_slots = crate::active::access(plan, d.body, Opcode::LoadSlot);
+    let read_slots = active::access(plan, d.body, Opcode::LoadSlot);
     if plan.router.is_some_and(|r| read_slots.contains(&r.0)) {
         return false;
     }
-    let writes = plan.facts.validation_writes.get_or_init(|| {
-        let mut queue = crate::regions::codes(plan);
-        for timer in &plan.timers {
-            queue.push(plan.action(timer.action).body);
-        }
-        crate::active::stores(plan, queue, true)
-    });
+    let writes = plan
+        .facts
+        .validation_writes
+        .get_or_init(|| active::stores(plan, crate::regions::codes_with_timer_actions(plan), true));
     read_slots.is_disjoint(writes)
 }
 

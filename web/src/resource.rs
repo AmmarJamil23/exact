@@ -781,7 +781,6 @@ fn nested(
                     if scope.guarded_resource
                         || guarded(plan, None)
                         || crate::mutation::can_cycle_gates(plan)
-                        || crate::routes::visit_state(plan)
                         || scope.instances
                             && crate::routes::wrap_direct_handlers(plan, census.development)
                     {
@@ -1365,39 +1364,23 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     for (id, r) in plan.resources.iter().enumerate() {
         let initial = sources::resource(plan, r)?;
         let fetch = plan
-            .fetches
-            .iter()
-            .find(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(r.source))
+            .fetch_named(plan.str(r.source))
             .ok_or("resource needs a declared source")?;
+        if fetch.params.len != r.args.len {
+            return Err("resource source argument count".into());
+        }
         let request = if sources::carried(plan, fetch) || !plan.str(fetch.body).is_empty() {
-            if fetch.params.len != r.args.len {
-                return Err("resource source argument count".into());
-            }
             let args = sources::arguments(plan, r)?;
             format!("({})([{args}])", sources::request(plan, fetch)?)
         } else {
             let mut url = plan.str(fetch.url).to_string();
-            if fetch.params.len != r.args.len {
-                return Err("resource source argument count".into());
-            }
-            for (part, arg) in fetch.params.iter().zip(r.args.iter()) {
+            for ((name, _), arg) in plan.fetch_parts(fetch.params).zip(r.args.iter()) {
                 let arg = crate::lowering::lower(plan, plan.arg(arg).expr)?;
                 let crate::lowering::Expr::Text(value) = arg.value else {
                     return Err("resource request needs constant string arguments".into());
                 };
-                let encoded = value.bytes().fold(String::new(), |mut out, b| {
-                    use std::fmt::Write;
-                    if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                        out.push(b as char);
-                    } else {
-                        write!(out, "%{b:02X}").unwrap();
-                    }
-                    out
-                });
-                url = url.replace(
-                    &format!("{{{}}}", plan.str(plan.fetch_parts[part.0 as usize].name)),
-                    &encoded,
-                );
+                let encoded = exact_data_seam::fetch_template::encode(&value);
+                url = url.replace(&format!("{{{name}}}"), &encoded);
             }
             format!(
                 "({{method:{},url:{},body:'',headers:[]}})",

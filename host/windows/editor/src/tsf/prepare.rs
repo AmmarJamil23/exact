@@ -1,6 +1,6 @@
 // Attach every effect before measurement. Adding a brush later
 // makes DirectWrite measure the paragraph again on the window thread.
-use super::Decoration;
+use super::{caret, Decoration};
 use ropey::Rope;
 use std::{
     cell::{Cell, RefCell},
@@ -255,6 +255,9 @@ impl Preparation {
         // Let the update region collect them before submitting the job.
         if queued_span.is_some() && self.requested.replace(Some(key)) != Some(key) {
             drop(slot);
+            // Windows can leave the caret pixels in an invalid region.
+            // Remove them while the previous text is still valid.
+            caret::clear(self.hwnd)?;
             unsafe { InvalidateRect(Some(self.hwnd), None, false).ok()? };
             return Err(TS_E_NOLAYOUT.into());
         }

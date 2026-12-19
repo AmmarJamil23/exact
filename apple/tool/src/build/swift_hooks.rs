@@ -12,6 +12,9 @@ pub use row_raster::{emit_row_raster_list_links, WORKER_ENGINE_C_HEADER};
 pub(super) mod window_hooks;
 pub(super) use window_hooks::{attach_development_sources, attach_navigation_hosts, owner_policy};
 
+#[doc(hidden)]
+pub const TRANSFORM_FRAME_VIEW_HOOK: &str = "  @inline(__always) func frameView(_ v: UIView, _ f: CGRect) { if CATransform3DIsIdentity(v.layer.transform) { if v.frame != f { v.frame = f } } else { (v.bounds.size, v.center) = (f.size, CGPoint(x: f.midX, y: f.midY)) } }\n";
+
 /// Delivery hooks for an app with `delivery.json`. They outrank the session view's private
 /// generic fallbacks so the host can recover a refused launch (LLP 1172.014 E4).
 const DELIVERY_HOOKS: &str = "\
@@ -223,7 +226,9 @@ pub(super) struct SwiftHooks {
     pub video: bool,
     pub audio: bool,
     pub native_views: bool,
+    pub hatches: bool,
     pub app_modules: bool,
+    pub background_calls: bool,
     pub menu_interactions: bool,
     pub select_control: bool,
     pub slider: bool,
@@ -604,7 +609,7 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func detachAllGestureBridges() {}\n");
         }
         if super::motion::presents_transforms(self) {
-            out.push_str("  @inline(__always) func frameView(_ v: UIView, _ f: CGRect) { if CATransform3DIsIdentity(v.layer.transform) { if v.frame != f { v.frame = f } } else { (v.bounds.size, v.center) = (f.size, CGPoint(x: f.midX, y: f.midY)) } }\n");
+            out.push_str(TRANSFORM_FRAME_VIEW_HOOK);
             out.push_str("  @inline(__always) func frameLayer(_ l: CALayer, _ f: CGRect) { if CATransform3DIsIdentity(l.transform) { if l.frame != f { l.frame = f } } else { (l.bounds.size, l.position) = (f.size, CGPoint(x: f.midX, y: f.midY)) } }\n");
         } else {
             out.push_str("  @inline(__always) func frameView(_ v: UIView, _ f: CGRect) { if v.frame != f { v.frame = f } }\n");
@@ -910,6 +915,14 @@ impl SwiftHooks {
                 "@MainActor @inline(__always) func routeScopeRoot(_ host: SessionView, _ visit: UInt64) -> UIView? {{ {content} }}"
             );
         }
+        if self.scene_content {
+            let base = if self.hatches && !self.colour_scopes {
+                "HatchSceneContentBase"
+            } else {
+                "UIView"
+            };
+            let _ = writeln!(out, "typealias SceneContentBase = {base}");
+        }
         if self.appearance && !self.colour_scopes {
             out.push_str("extension SceneBox { @inline(__always) func refreshScopedPaint(after _: UITraitCollection?) {} }\n");
         }
@@ -1165,6 +1178,7 @@ impl SwiftHooks {
             self.app_modules,
             self.ibex_carrier,
             self.native_views,
+            self.hatches,
             out,
         );
         if self.window_host && self.in_app_abi {
@@ -1256,7 +1270,7 @@ impl SwiftHooks {
             }
         }
         out.push_str("}\n");
-        background::emit_hooks(out, &self.background_tasks);
+        background::emit_hooks(out, &self.background_tasks, self.background_calls);
         if self.has_acceptance() {
             out.push_str("extension SceneDelegate {\n");
             if self.scene_admission_acceptance || self.canvas_acceptance {

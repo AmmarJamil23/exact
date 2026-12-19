@@ -571,6 +571,66 @@ The reference returned to the start. The port kept the reader at the end in both
 
 The picker in the port measured 44 points high in both presentations, compared with 34.3 in the reference. Tap 21 points above and below the center of each segment before folding, in the sheet and after reopening. Each tap switched the visible list. These checks cover settled positions and touch targets on the simulator. They do not measure the transition on hardware.
 
+### R83. Does the list move with the sheet?
+
+Open `card-1016`, tap Info and keep Map selected. On the iPhone 17 Pro simulator (402 by 874 points, iOS 27.2), leave the list at the start. On the SE simulator (375 by 667, iOS 26.5), first drag the list up 36 points at 70 points per second and hold for half a second. Both builds scrolled 24.5 points.
+
+Start 29 points above the picker center. Drag down 132 points at 210 points per second, hold for 0.9 seconds, then release. After the sheet returns, repeat with 500 points on the larger phone and 410 on the SE to dismiss it. Compare the reference at `7fdeb616b` with the port at `d50600ddf8` using the radio group from R12.
+
+In the screen recording, find the top edge of the sheet across its flat center. Measure down to the top of the white card surrounding the map and to the top of the selected segment by its contrast with the adjacent segment. Count the recorded frames from the first downward movement through cancellation and the second drag while the sheet edge stays above y = 241 points. Distances in the last two columns are display pixels.
+
+| Simulator and build | Frames | Sheet top at rest and at the first hold (pt) | Card | Selection |
+|---|---:|---:|---:|---:|
+| 17 Pro reference, 3× | 184 | 62 → 184⅓ | 334–335 | 58–60 |
+| 17 Pro port, 3× | 151 | 62 → 184 | 333–334 | 58–59 |
+| SE reference, 2× | 136 | 30 → 152 | 174–175 | 38–40 |
+| SE port, 2× | 160 | 30 → 152 | 173–174 | 38–40 |
+
+Within each run the card moved at most one pixel relative to the sheet. After cancellation, the picker, list, map and Location frames returned to their starting rectangles, including the scrolled position. After dismissal, XCTest reported Info as hittable again. Recording samples establish relative motion only. They cannot count layout passes or establish a frame rate.
+
+### R84. The same text edge can hide different card margins
+
+Open the same Info sheet on both phones with both runtimes, leaving the list at the start. Compare the leading edge of Location with a separate UIKit sheet presenting an inset-grouped table in a navigation controller. Use a default header and a value cell with its default content configuration. Read the table's horizontal layout margin and the cell's content margin separately. All distances below are points in left-to-right layout at the default text size.
+
+| iOS | Width | Table margin | Cell inset | UIKit heading and label | Reference label | Port label |
+|---|---:|---:|---:|---:|---:|---:|
+| 26.5 | 375 | 16 | 16 | 32 | 32 | 36 |
+| 26.5 | 402 | 20 | 16 | 36 | 32 | 36 |
+| 27.2 | 375 | 16 | 20 | 36 | 36 | 36 |
+| 27.2 | 402 | 16 | 20 | 36 | 36 | 36 |
+
+The controller minimum was 16 in all four cases. On the wider phone, switching runtimes moved the card and its inner inset in opposite directions. The label stayed put. The map has its own 20-point padding and began at 36 in both builds throughout.
+
+The fixed 20-point row inset in LLP 1263.004 D5 misses the SE label by four points on iOS 26.5. Using 16 throughout iOS 26.5 would still leave the wider table's outer margin unresolved. A fresh inset-grouped `UITableView` reported the measured inner distance in `separatorInset.left` before attachment at widths 0, 375 and 402. Its unattached layout margins did not predict the card edge. Check the two distances independently when replacing the fixed inset. Preserve authored padding and measure the mounted table separately from the controller minimum.
+
+### R85. Measure the cell separately from the controller
+
+Repeat R84 with the inset-grouped table inside a child controller and then as a subview of an ordinary view. Both arrangements gave the same label origins as the table controller. The separator inset of a fresh table predicted the inner margin in each case.
+
+Read that metric on the host (LLP 1263.004 D5). In the R83 release case the SE assertion at 32 points failed at 36 with the fixed inset. With the host reading, Location began at 32 on both iOS 26.5 phones and 36 on the 402-point phone on iOS 27.2. The map kept its authored padding and began at 36 throughout. A cancelled dismissal preserved the label frame. All three label origins match the reference.
+
+On the 402-point phone on iOS 26.5 the separate UIKit table still places the label four points farther in. The table uses 20 for its outer margin. The contract follows the controller minimum of 16 (LLP 1263.004 D6). Changing the inner inset to compensate would misalign the cell with its own card.
+
+### R86. Which native list matches a full-width grouped section?
+
+In the pushed list check, push Detail and place a UIKit collection view with an inset-grouped list layout in the same controller at the same frame. Give a list cell its default text configuration. Compare the card width with the cell width, the text inset with the cell’s content margin and both the first label and its heading with the cell’s text edge. Check the opening scroll offset and navigation bar separately.
+
+In both the grouped list and plain scroll view, the content must fit in the window but overflow the space below the bar. Otherwise a misplaced initial scroll position can go undetected. Size the plain content from the viewport height. The list requires a finite set of row heights, so choose one by window height. Check both inequalities after layout.
+
+These measurements in points agreed within half a point in both release and development builds.
+
+| Simulator | iOS | Card width | Inner inset | Heading and row start |
+|---|---|---:|---:|---:|
+| SE | 26.5 | 343 | 16 | 32 |
+| 17 Pro | 26.5 | 370 | 16 | 32 |
+| 17 Pro | 27.2 | 370 | 20 | 36 |
+| Duo folded | 27.1 | 362 | 20 | 40 |
+| Duo open | 27.1 | 847 | 20 | 40 |
+
+On the 402-point phone on iOS 26.5 the collection list and the reference agree. The table in R84 has a different outer margin. Forcing `cardInset=20` in the pushed case narrowed the card to 362 points and moved both labels to 36. The check rejected all three changes and accepted the unchanged 16-point inner inset.
+
+Keep the controller minimum for the full-width case (LLP 1263.004 D6). A partially inset list needs a separate comparison. On the same phone on iOS 27.2, moving each edge of a native collection list inward by eight points kept its label at 36. Moving each edge inward by 16 points placed the label at 44. The two Duo measurements cover settled postures.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

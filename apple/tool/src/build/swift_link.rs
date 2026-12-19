@@ -194,7 +194,7 @@ pub(super) fn select_opt_in_hosts(
     resident: bool,
     dynamic_core: bool,
     sources: &mut Vec<PathBuf>,
-    own: &mut core_product::Selected,
+    own: &core_product::Selected,
 ) -> Result<swift_hooks::SwiftHooks> {
     if own.audio {
         sources.push(root().join("apple/video/Audio.swift"));
@@ -215,10 +215,6 @@ pub(super) fn select_opt_in_hosts(
             sources.push(root().join("apple/video/PlaybackControls.swift"));
         }
     }
-    own.packages = native_views::select(plan, app_dir, canvas, resident)?;
-    if own.module_host {
-        own.packages.enable_installed_abi();
-    }
     let native_views = own.packages.views;
     let select_control = crate::selection::select_control(plan, canvas, resident || dynamic_core);
     let slider = crate::selection::slider(plan, canvas, resident || dynamic_core);
@@ -233,6 +229,10 @@ pub(super) fn select_opt_in_hosts(
     for (selected, source) in [
         (radio_segments, "apple/controls/RadioSegments.swift"),
         (native_views, "apple/native-views/NativeViewHost.swift"),
+        (
+            own.packages.has_hatches(),
+            "apple/native-views/HatchHost.swift",
+        ),
         (select_control, "apple/swift/Select.swift"),
         (slider, "apple/swift/Slider.swift"),
         (switch_control, "apple/swift/Switch.swift"),
@@ -289,6 +289,7 @@ pub(super) fn select_opt_in_hosts(
         radio_segments,
         video,
         native_views,
+        hatches: own.packages.has_hatches(),
         select_control,
         slider,
         switch_control,
@@ -494,6 +495,9 @@ pub(super) fn compile_and_link(
     }
     if ctx.own.background_tasks {
         sources.push(root().join("apple/background/BackgroundHost.swift"));
+        if ctx.own.packages.background_calls {
+            sources.push(root().join("apple/background/BackgroundModules.swift"));
+        }
         super::swift_hooks::background::attach(
             ctx.out,
             ctx.sdk,

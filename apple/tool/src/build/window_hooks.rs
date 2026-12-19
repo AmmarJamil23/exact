@@ -70,9 +70,7 @@ fn swift_detent_spec(word: &str, route: u32, idx: usize) -> Option<SwiftDetent> 
     if word == "fit-content" {
         let id = format!("exact.route.{route}.fit.{idx}");
         return Some(SwiftDetent {
-            expr: format!(
-                ".custom(identifier: .init(\"{id}\")) {{ [weak self] ctx in let n = self?.snapshot?.entries.first(where: {{ $0.visit == visit }})?.node ?? 0; let h = n != 0 ? (self?.snapshot?.node(n)?.height ?? 0) : 0; return h > 0 ? min(max(1, CGFloat(h).rounded(.up)), ctx.maximumDetentValue) : ctx.maximumDetentValue }}"
-            ),
+            expr: format!("fittedRouteDetent(self, visit, .init(\"{id}\"))"),
             identifier: format!(".init(\"{id}\")"),
             kind: DetentKind::FitContent,
             value: 0.0,
@@ -899,17 +897,23 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 }}"#
             );
         }
+        out.push_str(include_str!("../../../swift/RouteFit.swift"));
         let _ = writeln!(
             out,
-            r#"@MainActor func refreshFitDetents(_ view: SessionView, _ geometry: [UInt32]) {{
+            r#"@MainActor func refreshFitOwner(_ view: SessionView, _ id: UInt32) {{
+  guard let entry = view.entryByNode[id], entry.modal_group != 0,
+    ({fit:?} as [UInt32]).contains(entry.route),
+    let nav = view.modals.navigation[entry.modal_group], !nav.isBeingDismissed,
+    let page = view.controllers[entry.visit], page.navigationController === nav,
+    let sheet = nav.sheetPresentationController,
+    let fit = objc_getAssociatedObject(sheet, RouteFit.key) as? RouteFit,
+    fit.visit == entry.visit, fit.measure(view, page)
+  else {{ return }}
+  sheet.invalidateDetents()
+}}
+@MainActor func refreshFitDetents(_ view: SessionView, _ geometry: [UInt32]) {{
   guard !view.modals.navigation.isEmpty else {{ return }}
-  for id in geometry {{
-    guard let entry = view.entryByNode[id], entry.modal_group != 0,
-      ({fit:?} as [UInt32]).contains(entry.route),
-      let nav = view.modals.navigation[entry.modal_group],
-      !nav.isBeingDismissed else {{ continue }}
-    nav.sheetPresentationController?.invalidateDetents()
-  }}
+  for id in geometry {{ refreshFitOwner(view, id) }}
 }}"#
         );
     }
@@ -980,12 +984,8 @@ impl super::SwiftHooks {
     ) {
         self.pinned_headers =
             self.appearance && (dynamic || crate::selection::pinned_headers(plan));
-        self.grouped_rows = self.appearance
-            && (dynamic
-                || plan
-                    .bindings
-                    .iter()
-                    .any(|b| exact_core_plan::presentation::grouped_row(&b)));
+        self.grouped_rows =
+            self.appearance && (dynamic || exact_core_plan::presentation::has_grouped_rows(plan));
         if self.pinned_headers {
             sources.push(crate::root().join("apple/swift/SectionHeaders.swift"));
         }
@@ -1007,8 +1007,16 @@ impl super::SwiftHooks {
             return;
         }
         if self.grouped_rows {
-            let end = exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET;
-            let _ = writeln!(out, "let groupedSeparatorEnd: CGFloat = {end}");
+            out.push_str(
+                r#"
+nonisolated let groupedSeparatorEnd: CGFloat = MainActor.assumeIsolated {
+  let inset = UITableView(frame: .zero, style: .insetGrouped).separatorInset
+  return max(inset.left, inset.right)
+}
+@_cdecl("exact_uikit_row_inset")
+public func exactUIKitRowInset() -> Float { Float(groupedSeparatorEnd) }
+"#,
+            );
             // Only a scene with image records can name a list symbol.
             out.push_str(if self.images {
                 include_str!("../../../image-pipeline/GroupedSymbol.swift")

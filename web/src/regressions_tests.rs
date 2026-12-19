@@ -31,6 +31,95 @@ fn refused(request: &Build, feature: &str) -> Diagnostic {
 }
 
 #[test]
+fn routed_share_target_reaches_the_linked_web_manifest() {
+    let (_temp, mut request) = fixture(
+        r#"routes nav:
+  home "/" render=build
+  inbox "/share" render=build
+  folder "/box/:id" render=build pages=["saved"]
+component App:
+  view:
+    text top(nav).name
+"#,
+    );
+    request.development = false;
+    let app = &request.app;
+    std::fs::create_dir(app.join("assets")).unwrap();
+    std::fs::write(app.join("assets/icon.svg"), "<svg/>").unwrap();
+    let mut manifest = json!({
+        "app": {"id": "dev.exact.test", "name": "Test"},
+        "start_url": "/",
+        "icons": [{"src": "assets/icon.svg"}],
+        "share_target": {
+            "action": "/share",
+            "params": {"title": "subject", "text": "body", "url": "link"},
+            "apple": {"postTitle": "Device"}
+        }
+    });
+    let publish = |input: &serde_json::Value| {
+        std::fs::write(app.join("app.json"), input.to_string()).unwrap();
+        prepare(&request)
+    };
+    let linked_manifest = |site: &Prepared| {
+        let html = std::str::from_utf8(&site.files["share/index.html"]).unwrap();
+        let (_, href) = html.split_once(r#"rel="manifest" href="/"#).unwrap();
+        let path = href.split_once('"').unwrap().0;
+        serde_json::from_slice::<serde_json::Value>(&site.files[path]).unwrap()
+    };
+    let site = publish(&manifest).unwrap();
+    assert!(site.warnings.is_empty(), "{:?}", site.warnings);
+    assert_eq!(
+        linked_manifest(&site)["share_target"],
+        json!({
+            "action": "/share", "method": "GET", "enctype": "application/x-www-form-urlencoded",
+            "params": {"title": "subject", "text": "body", "url": "link"}
+        })
+    );
+    let mut plain = manifest.clone();
+    plain.as_object_mut().unwrap().remove("share_target");
+    assert!(linked_manifest(&publish(&plain).unwrap())
+        .get("share_target")
+        .is_none());
+
+    let refused = |input: &serde_json::Value, field: &str| {
+        let Err(errors) = publish(input) else {
+            panic!("Expected a refusal for {field} in {input}");
+        };
+        assert!(errors[0].message.contains(field), "{errors:?}");
+    };
+    for key in ["icons", "start_url"] {
+        let mut missing = manifest.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        refused(&missing, key);
+    }
+    manifest["share_target"]["action"] = "/share/".into();
+    refused(&manifest, "share_target.action");
+    manifest["share_target"]["action"] = r"/share\..\share".into();
+    refused(&manifest, "same-origin");
+    manifest["share_target"]["action"] = "/box/missing".into();
+    refused(&manifest, "share_target.action");
+
+    manifest["share_target"] = json!({
+        "action": "/box/saved", "method": "POST", "enctype": "multipart/form-data",
+        "params": {"text": "caption", "files": [{"name": "photo", "accept": "image/png"}]}
+    });
+    let site = publish(&manifest).unwrap();
+    assert_eq!(
+        linked_manifest(&site)["share_target"],
+        json!({
+            "action": "/box/saved", "method": "GET", "enctype": "application/x-www-form-urlencoded",
+            "params": {"text": "caption"}
+        })
+    );
+    assert_eq!(site.warnings[0].id, "web.share-target-get");
+    manifest["share_target"]["params"] =
+        json!({"files": [{"name": "photo", "accept": "image/png"}]});
+    refused(&manifest, "share_target.params");
+    manifest["share_target"]["params"] = json!({"title": "data", "text": "data"});
+    refused(&manifest, "distinct names");
+}
+
+#[test]
 fn mutable_background_resolves_forma_tokens_in_the_snapshot_and_script() {
     use crate::component_factories::component_dom;
 

@@ -13,12 +13,8 @@ use windows::Win32::{
 use windows_core::Ref;
 
 fn range(owner: ComObject<Provider>, at: Option<Range<usize>>) -> Result<ITextRangeProvider> {
-    let span = owner.live()?.track(at)?;
-    Ok(Text {
-        owner,
-        span: RefCell::new(span),
-    }
-    .into())
+    let span = RefCell::new(owner.live()?.track(at)?);
+    Ok(Text { owner, span }.into())
 }
 
 // SafeArrayPutElement takes interface and string pointers directly.
@@ -192,24 +188,21 @@ impl Text {
         }
         Ok(other.at())
     }
+    #[allow(non_upper_case_globals)]
     fn change(&self, which: TextPatternRangeEndpoint, point: usize) -> Result<()> {
         let at = self.at();
-        if which == TextPatternRangeEndpoint_Start {
-            self.set(point..at.end.max(point))
-        } else if which == TextPatternRangeEndpoint_End {
-            self.set(at.start.min(point)..point)
-        } else {
-            Err(E_INVALIDARG.into())
+        match which {
+            TextPatternRangeEndpoint_Start => self.set(point..at.end.max(point)),
+            TextPatternRangeEndpoint_End => self.set(at.start.min(point)..point),
+            _ => Err(E_INVALIDARG.into()),
         }
     }
 }
 
 impl ITextRangeProvider_Impl for Text_Impl {
     fn Clone(&self) -> Result<ITextRangeProvider> {
-        range(
-            self.owner.clone(),
-            (!self.span.borrow().is_document()).then(|| self.at()),
-        )
+        let at = (!self.span.borrow().is_document()).then(|| self.at());
+        range(self.owner.clone(), at)
     }
     fn Compare(&self, other: Ref<ITextRangeProvider>) -> Result<BOOL> {
         Ok((self.at() == self.peer(other)?).into())
@@ -232,8 +225,15 @@ impl ITextRangeProvider_Impl for Text_Impl {
         &self,
         id: UIA_TEXTATTRIBUTE_ID,
         value: &VARIANT,
-        _: BOOL,
+        _backward: BOOL,
     ) -> Result<ITextRangeProvider> {
+        #[cfg(feature = "markdown")]
+        if id == UIA_IsItalicAttributeId {
+            if let Some(mut md) = self.owner.live()?.markdown()? {
+                let found = md.find_italic(self.at(), bool::try_from(value)?, _backward.as_bool());
+                return range(self.owner.clone(), Some(found.ok_or_else(Error::empty)?));
+            }
+        }
         match self.attribute(id)? {
             Some(actual) if actual == bool::try_from(value)? => self.Clone(),
             _ => Err(Error::empty()),
@@ -246,17 +246,26 @@ impl ITextRangeProvider_Impl for Text_Impl {
         } else {
             FIND_FROMSTART
         };
-        let found = self
-            .owner
-            .live()?
-            .span_find(self.at(), text.len(), backward, |block| {
-                let index = unsafe { FindStringOrdinal(flags, block, text, ignore.as_bool()) };
-                usize::try_from(index).ok()
-            })?;
+        let store = self.owner.live()?;
+        let found = store.span_find(self.at(), text.len(), backward, |block| {
+            let index = unsafe { FindStringOrdinal(flags, block, text, ignore.as_bool()) };
+            usize::try_from(index).ok()
+        })?;
         // A successful search without a match returns a null interface.
         range(self.owner.clone(), Some(found.ok_or_else(Error::empty)?))
     }
     fn GetAttributeValue(&self, id: UIA_TEXTATTRIBUTE_ID) -> Result<VARIANT> {
+        #[cfg(feature = "markdown")]
+        if id == UIA_IsItalicAttributeId {
+            if let Some(mut md) = self.owner.live()?.markdown()? {
+                let at = self.at();
+                return Ok(match md.find_italic(at.clone(), true, false) {
+                    None => false.into(),
+                    Some(found) if found == at => true.into(),
+                    Some(_) => unsafe { UiaGetReservedMixedAttributeValue()? }.into(),
+                });
+            }
+        }
         Ok(match self.attribute(id)? {
             Some(value) => value.into(),
             None => unsafe { UiaGetReservedNotSupportedValue()? }.into(),
@@ -266,14 +275,7 @@ impl ITextRangeProvider_Impl for Text_Impl {
         let list = self.owner.live()?.span_rects(self.at())?;
         let coords = list
             .into_iter()
-            .flat_map(|r| {
-                [
-                    r.left as f64,
-                    r.top as f64,
-                    (r.right - r.left) as f64,
-                    (r.bottom - r.top) as f64,
-                ]
-            })
+            .flat_map(|r| [r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from))
             .collect::<Vec<_>>();
         unsafe {
             array(VT_R8, coords.len(), |i| {
@@ -286,9 +288,8 @@ impl ITextRangeProvider_Impl for Text_Impl {
         Ok(self.owner.to_interface())
     }
     fn GetText(&self, max: i32) -> Result<BSTR> {
-        Ok(BSTR::from_wide(
-            &self.owner.live()?.span_text(self.at(), max)?,
-        ))
+        let units = self.owner.live()?.span_text(self.at(), max)?;
+        Ok(BSTR::from_wide(&units))
     }
     fn Move(&self, kind: TextUnit, count: i32) -> Result<i32> {
         let store = self.owner.live()?;

@@ -165,19 +165,6 @@ pub(super) struct Words {
 }
 
 impl Store {
-    fn word_state(&self) -> Option<impl PartialEq> {
-        let doc = self.document.try_borrow().ok()?;
-        (self.lock.get() == 0).then(|| {
-            (
-                doc.revision(),
-                doc.selection(),
-                doc.composition(),
-                self.style.get(),
-                self.trailing.get(),
-            )
-        })
-    }
-
     fn stops(
         &self,
         point: usize,
@@ -219,7 +206,7 @@ impl Store {
             drop(doc);
             let read = |rules: &Rules| japanese::spans(rules, &text);
             let lookup = || japanese::lookup(dictionary, || japanese::segmenter("ja-JP"), read);
-            let Ok(spans) = japanese::checked(|| self.word_state(), lookup)? else {
+            let Ok(spans) = japanese::checked(|| self.unlocked_target(), lookup)? else {
                 return Ok(stops.into());
             };
             let mut spans = spans.into_iter().peekable();
@@ -296,14 +283,14 @@ impl Store {
                 remaining -= steps;
             }
         }
-        japanese::release(dictionary, || self.word_state())?;
+        japanese::release(dictionary, || self.unlocked_target())?;
         Ok((point, (total - remaining) as i32 * count.signum()))
     }
 
     pub(super) fn word_at(&self, hit: super::viewport::Hit) -> Result<Range<usize>> {
         let mut dictionary = None;
         let stops = self.stops(hit.at, 1, true, &mut dictionary)?;
-        japanese::release(dictionary, || self.word_state())?;
+        japanese::release(dictionary, || self.unlocked_target())?;
         // The empty space at the end of a wrapped row shares an offset
         // with the first letter of the next row. Keep the two hits distinct.
         let end = stops
@@ -317,10 +304,7 @@ impl Store {
     }
 
     pub fn delete_words(&self, forward: bool, count: u16) -> Result<()> {
-        self.finish_appends()?;
-        if self.lock.get() != 0 {
-            return Err(TS_E_SYNCHRONOUS.into());
-        }
+        self.begin_host_action()?;
         let (mut at, steps) = self.document.borrow().deletion_start(forward, count);
         if forward {
             at.end = self.word_steps(at.end, true, steps)?;

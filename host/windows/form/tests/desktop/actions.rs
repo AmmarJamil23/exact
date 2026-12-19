@@ -210,6 +210,45 @@ unsafe fn inspect(button: HWND, pid: u32) -> Result<()> {
     Ok(())
 }
 
+pub(super) unsafe fn text_provider(note: &Control) -> Result<ITextProvider2> {
+    note.automation()
+        .GetPatternProvider(UIA_TextPattern2Id)?
+        .cast()
+}
+
+#[cfg(feature = "markdown")]
+pub(super) unsafe fn check_italics(
+    text: &ITextProvider2,
+    word: &ITextRangeProvider,
+    expected: &str,
+) -> Result<()> {
+    let id = UIA_IsItalicAttributeId;
+    let full = text.DocumentRange()?;
+    let italic = expected.starts_with("``\n");
+    assert_eq!(full.GetText(-1)?.to_string(), expected);
+    assert_eq!(word.GetText(-1)?.to_string(), "future");
+    assert_eq!(bool::try_from(&word.GetAttributeValue(id)?)?, italic);
+    if !italic {
+        assert!(!bool::try_from(&full.GetAttributeValue(id)?)?);
+        assert!(full.FindAttribute(id, &true.into(), false).is_err());
+        return Ok(());
+    }
+    let mixed = IUnknown::try_from(&full.GetAttributeValue(id)?)?;
+    assert_eq!(mixed, UiaGetReservedMixedAttributeValue()?);
+    let part = word.FindText(&"utur".into(), false, false)?;
+    for backward in [false, true] {
+        let found = full.FindAttribute(id, &true.into(), backward)?;
+        assert!(found.Compare(word)?.as_bool());
+        let clipped = part.FindAttribute(id, &true.into(), backward)?;
+        assert!(clipped.Compare(&part)?.as_bool());
+        assert!(part.FindAttribute(id, &false.into(), backward).is_err());
+        let plain = full.FindAttribute(id, &false.into(), backward)?;
+        let edge = if backward { "*" } else { "``\n\n*" };
+        assert_eq!(plain.GetText(-1)?.to_string(), edge);
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "run alone on Windows with the form window hidden"]
 fn seeded_search_finds_the_first_and_last_windows_text_ranges() -> Result<()> {
@@ -221,10 +260,7 @@ pub(super) unsafe fn check_search(window: &Window) -> Result<()> {
     window.activate(1);
     let note = &window.children().fields[1];
     let store = note.store();
-    let text: ITextProvider2 = note
-        .automation()
-        .GetPatternProvider(UIA_TextPattern2Id)?
-        .cast()?;
+    let text = text_provider(note)?;
     // The first block ends inside the first fox going forward and
     // starts inside the last fox going backward.
     let left = "a".repeat(4099);

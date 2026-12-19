@@ -649,3 +649,35 @@ fn a_provider_free_app_can_share_compilers_without_a_reusable_host() {
     assert!(packages.shares_compiler_work());
     assert!(!packages.can_reuse_host());
 }
+
+#[test]
+fn route_heights_select_the_first_detent_and_a_dedicated_host() {
+    let source = include_str!("../tests/mail/route-heights.contract");
+    let plain = source
+        .replace(" detents=\"fit-content large\"", "")
+        .replace(" detents=\"50%,large\"", "");
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let config = super::MacosAppConfig::defaults_for("Sheet");
+    for (text, sized) in [(source, true), (plain.as_str(), false)] {
+        fs::write(dir.join("app.contract"), text).unwrap();
+        let app = super::compile_presented_app(dir, None).unwrap();
+        for release in [true, false] {
+            let selected = super::select_for_plan(&app.plan, &config, release);
+            assert!(selected.route_sheets && !selected.dialogs);
+            let (_, swift) = super::emit_links(&selected);
+            assert_eq!(
+                swift.contains(include_str!("../swift/RouteHeight.swift")),
+                sized
+            );
+            assert_eq!(swift.contains("enum MacSheetHeight"), sized);
+            if sized {
+                assert!(swift.contains("case 2: return MacSheetHeight(\"fit-content\","));
+                assert!(swift.contains("case 3: return MacSheetHeight(\"50%\","));
+            }
+        }
+        let (_, report) = super::compatibility::requirements(&app, &config, dir, false);
+        let missing = report["missing"].as_array().unwrap();
+        assert_eq!(missing.iter().any(|key| key == "route_heights"), sized);
+    }
+}

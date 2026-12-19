@@ -386,7 +386,7 @@ pub(crate) fn scroll_session(
     let source = [
         paths.as_deref().unwrap_or_default(),
         &crate::routes::session_template()?,
-        r#"function routeCapture(/*startup{*/event/*}else{*//*shell-travel{*/event/*}else{*//*}shell-travel*//*}startup*/){/*startup{*/if(adoption&&event){if(!event.destination.sameDocument&&event.downloadRequest===null)adoption=event.signal;return;}/*}else{*//*}startup*/if(!published||traversing||publishing/*native-pop{*/||pending/*}else{*//*}native-pop*/||routeAddress()!==routeTop()[2])return;
+        r#"function routeCapture(/*startup{*/event/*}else{*//*shell-travel{*/event/*}else{*//*}shell-travel*//*}startup*/){/*startup{*/if(adoption&&event){if(!event.destination.sameDocument&&event.downloadRequest===null)adoption=event.signal;return;}/*}else{*//*}startup*/if(!published||traversing||publishing/*split-blur{*/||turn.waits?.arrival/*}else{*//*}split-blur*//*native-pop{*/||pending/*}else{*//*}native-pop*/||routeAddress()!==routeTop()[2])return;
 const node=/*shell-travel{*/routeOpener(document.activeElement,event)/*}else{*/document.activeElement/*}shell-travel*/,focus=routePath(node);"#,
         &capture,
         r#"}
@@ -425,7 +425,6 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     let source = select_template(&source, "split-scroll-reader", split && !kinds.is_empty());
     let source = select_template(&source, "split-placement", carry);
     let source = select_template(&source, "split-top", split);
-    let source = select_template(&source, "tx-split", plan.facts.tx_split);
     let shared = shared_paths(plan, kinds);
     let indexed = retained && (split || kinds.len() > 1) || shared;
     let source = select_template(&source, "scroll-peers", kinds.len() > 1 || shared);

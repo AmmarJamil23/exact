@@ -223,6 +223,7 @@ fn only_grouped_cards_link_the_row_separator_painter() {
             expected
         );
         assert_eq!(out.contains("struct GroupedLines"), !expected);
+        assert_eq!(out.contains("exact_uikit_row_inset"), expected);
         assert_eq!(out.contains("struct SidebarLists"), expected);
         assert!(!sources.iter().any(|p| p.ends_with("SidebarList.swift")));
         hooks.owner.inspector = true;

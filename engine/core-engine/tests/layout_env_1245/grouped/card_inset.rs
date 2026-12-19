@@ -37,7 +37,8 @@ fn fixed_card_insets_survive_controller_reports_and_withdrawal() {
         for fixed in [None, Some(0.), Some(8.5)] {
             let attr = fixed.map_or(String::new(), |n| format!("cardInset={n}"));
             let plan = panel(style, &attr);
-            let mut engine = uikit(&plan, host(sample_at(669., 600.).viewport()));
+            let inner = if fixed.is_some() { 16. } else { 20. };
+            let mut engine = with_row_inset(&plan, host(sample_at(669., 600.).viewport()), inner);
             engine.open("/").unwrap();
             let mut scene = Snapshot::default();
             sync_snapshot(&mut engine, &mut scene);
@@ -69,7 +70,7 @@ fn fixed_card_insets_survive_controller_reports_and_withdrawal() {
                     (0., 16., 0.)
                 } else {
                     let gutter = fixed.unwrap_or(sides.unwrap_or([16.; 2])[0]);
-                    (gutter, gutter + 20., 26.)
+                    (gutter, gutter + inner, 26.)
                 };
                 let frame = |id| scene.window_frame(id).unwrap();
                 let (x, _, width, _) = frame(node_id(&mut engine, "list"));
@@ -77,7 +78,7 @@ fn fixed_card_insets_survive_controller_reports_and_withdrawal() {
                 let case = format!("{style} {attr} step {step}");
                 assert_eq!(x, 16., "{case}");
                 assert_eq!([cx - x, x + width - cx - cw], [edge; 2], "{case}");
-                assert_eq!(frame(node_id(&mut engine, "label")).0, cx + 20., "{case}");
+                assert_eq!(frame(node_id(&mut engine, "label")).0, cx + inner, "{case}");
                 let paint = scene.row::<exact_scene::Paint>(card).unwrap().0;
                 assert_eq!(
                     [

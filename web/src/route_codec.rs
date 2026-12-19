@@ -310,7 +310,11 @@ pub(crate) fn emit_guards(plan: &Plan, reached: &[u32]) -> Result<String, String
     js.push_str("};");
     let (hold_check, set_hold_true, set_hold_false, hold_replace) = if has_settled {
         (
-            "if(g[3].length&&!g[3].every(r=>routeSettled.has(r)))return {...cur,held:true};",
+            if super::operations(plan).reset {
+                "if(g[3].length&&(routeFenceNext||!g[3].every(r=>routeSettled.has(r))))return {...cur,held:true};"
+            } else {
+                "if(g[3].length&&!g[3].every(r=>routeSettled.has(r)))return {...cur,held:true};"
+            },
             "routeSetHold(true);",
             "routeSetHold(false);",
             "const wasH=routeHolding;routeSetHold(false);const op=wasH&&nav.stack.length>1?'replace':'open';",

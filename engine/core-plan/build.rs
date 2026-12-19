@@ -28,6 +28,7 @@ macro_rules! admission {
         lists { $(($list:literal, $list_rule:expr),)* }
         mutation_work { $($mutation:literal,)* }
         native { $($native:literal,)* }
+        appkit_selection { $($selection:literal,)* }
         field_events { $($field:literal,)* }
     ) => {
         fn admission(image_nodes: bool, native: bool, field_events: bool, metadata: bool) -> String {
@@ -133,6 +134,7 @@ macro_rules! admission {
                 writeln!(out, "({id}, {kind}),").unwrap();
             }
             out.push_str("];\n");
+            writeln!(out, "pub(crate) const APPKIT_SELECTION: &[&str] = &{:?};", &[$($selection),*]).unwrap();
             unread(&mut out, &[$(StyleId::$unread),*], &[$(StyleId::$none),*]);
             let uikit_none: &[(u8, u16)] = &[
                 $($( (NodeType::$uikit_node as u8, StyleId::$none as u16), )?)*
@@ -184,6 +186,7 @@ fn main() {
     let bounds = &level[2];
     writeln!(out, "pub const HEADING_LEVEL: [u32; 2] = {bounds};").unwrap();
     println!("cargo:rustc-check-cfg=cfg(exact_delivery_check)");
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_selection)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");

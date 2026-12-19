@@ -31,9 +31,16 @@ fn resolve(browser: &OsStr) -> Result<PathBuf, String> {
         ))
     }
 }
+
+pub struct Page<'a> {
+    pub path: &'a str,
+    pub html: &'a str,
+    pub check_ahem_at_load: bool,
+}
+
 /// Replays each page and the converter's reading of it, serving the browser
 /// nothing but `files` and the readings. Returns the replay's record.
-pub fn replay(browser: &Path, files: &Files, pages: &[(&str, &str)]) -> String {
+pub fn replay(browser: &Path, files: &Files, pages: &[Page<'_>]) -> String {
     let mut stdin = Vec::new();
     let mut frame = |path: &str, bytes: &[u8]| {
         stdin.extend_from_slice(path.as_bytes());
@@ -44,15 +51,24 @@ pub fn replay(browser: &Path, files: &Files, pages: &[(&str, &str)]) -> String {
     for (path, bytes) in files {
         frame(path, bytes);
     }
-    for (path, html) in pages {
-        let served = reading::path(path);
+    for page in pages {
+        let served = reading::path(page.path);
         assert!(!files.contains_key(&served), "{served} is in the checkout");
-        frame(&served, html.as_bytes());
+        frame(&served, page.html.as_bytes());
     }
     let mut child = Command::new("bun")
         .arg("tests/browser.mjs")
         .arg(browser)
-        .args(pages.iter().map(|(path, _)| path))
+        .args(pages.iter().flat_map(|page| {
+            [
+                page.path,
+                if page.check_ahem_at_load {
+                    "check-ahem"
+                } else {
+                    "standard"
+                },
+            ]
+        }))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -123,6 +139,16 @@ mod seeds {
             "",
             r#"<div id="t" style="width:20px;height:10px" data-expected-width="20"></div>"#,
         );
+        let subgrid = format!(
+            r#"<!doctype html>{HARNESS}{AHEM}
+            <body style="font:20px/1 Ahem" onload="checkLayout('#t')">
+            <div id="t" style="display:inline-grid;grid-template-columns:auto auto">
+                <div style="display:grid;grid-template-columns:subgrid;grid-column:1 / -1;align-items:baseline">
+                    <div style="display:grid;grid-template-columns:subgrid" data-expected-height="20">XX</div>
+                    <div style="display:grid;grid-template-columns:subgrid;font-size:30px" data-offset-x="48">Y</div>
+                </div>
+            </div>"#
+        );
         let lines = simple("", crate::findings::first_line::GRID);
         let graphic = simple(
             "",
@@ -191,6 +217,34 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("subgrid-at-load", subgrid, "pass"),
+            same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
+            Seed {
+                edit: Some(("column-count:3;", "column-count:2;")),
+                ..same(
+                    "missing-empty-column",
+                    simple("", crate::findings::containment::COLUMNS),
+                    "reading-differs",
+                )
+            },
+            same("contained-scroll", simple("", crate::findings::containment::SCROLL), "pass"),
+            Seed {
+                edit: Some(("width:83px;", "width:38px;")),
+                ..same(
+                    "stale-contained-overflow",
+                    simple("", crate::findings::containment::SCROLL),
+                    "reading-differs",
+                )
+            },
+            same("contained-size", simple("", crate::findings::containment::BOX), "pass"),
+            Seed {
+                edit: Some(("contain-intrinsic-width:37px;", "contain-intrinsic-width:none;")),
+                ..same(
+                    "missing-inner-width",
+                    simple("", crate::findings::containment::BOX),
+                    "reading-differs",
+                )
+            },
             same("first-line-grid", lines.clone(), "pass"),
             Seed {
                 edit: Some(("::first-line{line-height:8px}", "::first-line{line-height:35px}")),
@@ -644,13 +698,55 @@ mod seeds {
             };
             expected.push_str(&format!("{path}\t{}\t{tests}\t{calls}\n", seed.status));
             files.insert(path.clone(), seed.original.into_bytes());
-            pages.push((path, html));
+            pages.push((path, html, run.check_ahem_at_load));
         }
         let pages: Vec<_> = pages
             .iter()
-            .map(|(p, h)| (p.as_str(), h.as_str()))
+            .map(|(path, html, check)| Page {
+                path,
+                html,
+                check_ahem_at_load: *check,
+            })
             .collect();
         assert_eq!(replay(&browser, &files, &pages), expected);
+
+        assert!(pages.iter().any(|page| page.check_ahem_at_load));
+        let missing = "css/exact-seed/missing-reading-face.html";
+        let same_geometry = "css/exact-seed/identical-reading-geometry.html";
+        let original = page(
+            "",
+            AHEM,
+            r#"<div id="t" style="font:20px/2 Ahem;width:100px;height:50px" data-expected-height="50">X</div>"#,
+            READY,
+        );
+        let reading = original.replace(AHEM, "");
+        for path in [same_geometry, missing] {
+            files.insert(path.to_owned(), original.as_bytes().to_vec());
+        }
+        let unloaded = Page {
+            path: pages[0].path,
+            html: pages[0].html,
+            check_ahem_at_load: true,
+        };
+        let geometry = Page {
+            path: same_geometry,
+            html: &reading,
+            check_ahem_at_load: false,
+        };
+        let missing_face = Page {
+            path: missing,
+            html: &reading,
+            check_ahem_at_load: true,
+        };
+        let record = replay(&browser, &files, &[unloaded, geometry, missing_face]);
+        assert_eq!(
+            record.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "css/exact-seed/control.html\tfails\t1\t1",
+                "css/exact-seed/identical-reading-geometry.html\tpass\t1\t1",
+                "css/exact-seed/missing-reading-face.html\treading-differs\t1\t1",
+            ]
+        );
 
         // Only the supplied bytes are served: without the checker the
         // control page cannot complete, though the checkout holds it.

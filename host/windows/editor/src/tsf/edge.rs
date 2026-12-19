@@ -5,9 +5,19 @@ use exact_text_tables::{
     Script::{Arabic, Cyrillic, Greek, Han, Hebrew, Hiragana, Katakana, Latin},
 };
 
-// Nonspacing marks inherit the direction of the letter (UAX #9 W1).
-pub(super) fn letter_rtl(mut chars: impl Iterator<Item = char>) -> Option<bool> {
+// A digit resolves to L, EN or AN. All three have even levels
+// without overrides (UAX #9 W2, W7, I1 and I2). Its level can exceed
+// zero, so this step cannot establish the visual order of a selection.
+pub(super) fn step_rtl(mut chars: impl Iterator<Item = char>) -> Option<bool> {
     let c = chars.next()?;
+    if matches!(c, '0'..='9' | '٠'..='٩' | '۰'..='۹' | '０'..='９') {
+        return chars.next().is_none().then_some(false);
+    }
+    letter_rtl(c, chars)
+}
+
+// Nonspacing marks inherit the direction of the letter (UAX #9 W1).
+fn letter_rtl(c: char, mut chars: impl Iterator<Item = char>) -> Option<bool> {
     if !c.is_alphabetic() || grapheme_break_class(c) != GraphemeBreakClass::Other {
         return None;
     }
@@ -29,7 +39,7 @@ pub(super) fn letter_rtl(mut chars: impl Iterator<Item = char>) -> Option<bool> 
 }
 
 pub(super) fn base_letter(c: char) -> bool {
-    letter_rtl(std::iter::once(c)) == Some(false)
+    letter_rtl(c, std::iter::empty()) == Some(false)
 }
 
 // At either end of a level-zero paragraph, a neutral picture or space
@@ -48,7 +58,7 @@ pub(super) fn outer_grapheme(mut chars: impl Iterator<Item = char>) -> bool {
         chars
             .all(|c| matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}') || picture(c))
     } else {
-        letter_rtl(std::iter::once(base).chain(chars)) == Some(false)
+        letter_rtl(base, chars) == Some(false)
     }
 }
 

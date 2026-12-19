@@ -305,7 +305,10 @@ pub struct CoreEngine<
 
 pub use data::SurfaceMessage;
 #[cfg(not(exact_core_no_std))]
-pub use state::{HostCommand, ReplacementSelection, RevealPosition, ShareRequest, TextReplacement};
+pub use state::{
+    HostCommand, RangeMode, ReplacementSelection, RevealPosition, ShareRequest, TextRange,
+    TextReplacement,
+};
 
 /// Opt-in virtualized list row-pair matcher callback (`LLP 1251.000`, P9).
 /// Installed only by Apple list constructors so `CoreEngine` never statically references

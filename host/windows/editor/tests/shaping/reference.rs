@@ -404,6 +404,12 @@ fn field_format(factory: &IDWriteFactory) -> Result<IDWriteTextFormat> {
 #[path = "suffix.rs"]
 mod suffix;
 
+#[path = "../../src/tsf/line/caret.rs"]
+#[expect(
+    dead_code,
+    reason = "The worker clears the caret. Only the field paints it."
+)]
+mod caret;
 #[path = "worker.rs"]
 mod worker;
 
@@ -736,6 +742,31 @@ mod local {
     }
 
     #[test]
+    fn seeded_local_mapping_bounds_font_names() {
+        assert!(
+            !std::mem::needs_drop::<Lookup>(),
+            "heap storage in font lookup"
+        );
+        let source = super::capture(&[65]).to_interface::<IDWriteTextAnalysisSource>();
+        let options = |family| unsafe {
+            request(
+                &source,
+                1,
+                None,
+                family,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+            )
+            .map(|(_, options)| options)
+        };
+        assert!(options(PCWSTR::null()).unwrap() != options(w!("")).unwrap());
+        let full = options(w!("01234567890123456789012345678901")).unwrap();
+        assert!(full != options(w!("01234567890123456789012345678902")).unwrap());
+        assert!(options(w!("012345678901234567890123456789012")).is_none());
+    }
+
+    #[test]
     fn seeded_local_mapping_requires_the_whole_request() -> Result<()> {
         unsafe {
             let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -784,11 +815,8 @@ mod local {
                 .by_text
                 .lock()
                 .unwrap()
-                .get_mut(&Lookup {
-                    text: Box::new([65]),
-                    weight: normal.0,
-                    style: DWRITE_FONT_STYLE_NORMAL.0,
-                })
+                .values_mut()
+                .next()
                 .unwrap()
                 .scale = marker;
             assert_eq!(call("A", 0, 1, normal)?.2, marker);
@@ -799,6 +827,10 @@ mod local {
             assert_ne!(call("BA", 1, 1, normal)?.2, marker);
             assert_ne!(call("き", 0, 1, normal)?.2, marker);
             assert_eq!(count(), 3);
+            assert_ne!(call("A\0", 0, 2, normal)?.2, marker);
+            assert_eq!(call("A", 0, 1, normal)?.2, marker);
+            call("abcdefghijklmnop", 0, 16, normal)?;
+            assert_eq!(count(), 5);
             for i in 0..1050 {
                 call(&i.to_string(), 0, i.to_string().len() as u32, normal)?;
             }

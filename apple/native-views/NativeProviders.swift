@@ -17,6 +17,7 @@ final class AppModuleHost {
   private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
   private weak var owner: AnyObject?
   var services: ModuleServiceLifetime?
+  var contextLive: (@Sendable () -> Bool)?
   private var modules: [ObjectIdentifier: ExactModule] = [:]
   private var closed = false
   var requests: [UInt64: Task<Void, Never>] = [:]
@@ -82,9 +83,11 @@ final class AppModuleHost {
   }
 
   static func detach(from owner: AnyObject) {
-    guard let host = attached(to: owner) else { return }
+    guard let host = attached(to: owner), !host.closed else { return }
     host.close()
-    objc_setAssociatedObject(owner, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    if attached(to: owner) === host {
+      objc_setAssociatedObject(owner, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
   }
 
   func module(_ type: ExactModule.Type) -> ExactModule? {
@@ -92,11 +95,18 @@ final class AppModuleHost {
     let id = ObjectIdentifier(type)
     if let instance = modules[id] { return instance }
     let context = ExactModuleContext()
+    context.isLive = contextLive
     #if os(macOS)
       context.displayView = owner as? NSView
     #endif
     let instance = type.init(context: context)
+    if closed || modules[id] != nil {
+      instance.context.close()
+      instance.destroy()
+      return closed ? nil : modules[id]
+    }
     modules[id] = instance
+    if let contextLive, !contextLive() { return nil }
     return instance
   }
 
@@ -107,6 +117,7 @@ final class AppModuleHost {
   private func close() {
     guard !closed else { return }
     closed = true
+    contextLive = nil
     services?.close()
     services = nil
     for request in requests.values { request.cancel() }

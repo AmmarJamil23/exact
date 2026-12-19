@@ -350,6 +350,19 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
 
     weak var configuredSheet: UISheetPresentationController?
     var heights: String?
+    private(set) var fitHeight: CGFloat?
+
+    func updateFitHeight(_ content: CGFloat, invalidate: Bool = true) {
+      guard let heights, heights.isEmpty || heights.contains("fit-content") else { return }
+      // UIKit adds the system bottom band to an edge-attached detent.
+      let extra = additionalSafeAreaInsets
+      let height = (content + extra.top + extra.bottom).rounded(.up)
+      guard height != fitHeight else { return }
+      fitHeight = height
+      if invalidate, presentingViewController != nil, !isBeingDismissed {
+        configuredSheet?.invalidateDetents()
+      }
+    }
   }
 
   private func configure(
@@ -359,7 +372,14 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     let id = row.node
     let heights = row.has_detents == 0 ? "" : text(id)
     // Replacing detents on an unrelated revision can reset the user's selected height.
-    if controller.configuredSheet !== sheet || controller.heights != heights {
+    let install = controller.configuredSheet !== sheet || controller.heights != heights
+    if install || resized {
+      controller.heights = heights
+      if let node = host?.snapshot?.node(id) {
+        controller.updateFitHeight(CGFloat(node.height), invalidate: !install)
+      }
+    }
+    if install {
       var detents: [UISheetPresentationController.Detent] = []
       for word in (heights.isEmpty ? "fit-content" : heights).split(separator: " ") {
         switch word {
@@ -367,11 +387,9 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         case "large": detents.append(.large())
         case "fit-content":
           detents.append(
-            .custom(identifier: .init("exact.dialog")) { [weak self] context in
-              let height =
-                self?.host?.snapshot?.node(id).map { CGFloat($0.height) }
-                ?? context.maximumDetentValue
-              return min(max(1, height.rounded(.up)), context.maximumDetentValue)
+            .custom(identifier: .init("exact.dialog")) { [weak controller] context in
+              let height = controller?.fitHeight ?? context.maximumDetentValue
+              return min(max(1, height), context.maximumDetentValue)
             })
         default:
           let percent = word.hasSuffix("%")
@@ -391,11 +409,6 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       }
       sheet.detents = detents
       controller.configuredSheet = sheet
-      controller.heights = heights
-    } else if resized, controller.presentingViewController != nil, !controller.isBeingDismissed,
-      heights.isEmpty || heights.contains("fit-content")
-    {
-      sheet.invalidateDetents()
     }
     let visible = row.grabber == 1 || (row.grabber == 0 && sheet.detents.count > 1)
     if sheet.prefersGrabberVisible != visible { sheet.prefersGrabberVisible = visible }

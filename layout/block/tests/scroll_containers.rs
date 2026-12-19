@@ -14,6 +14,51 @@ fn rect(x: i32, y: i32, width: i32, height: i32) -> LayoutRect {
 }
 
 #[test]
+fn size_containment_keeps_child_layout_and_scroll_overflow() {
+    for budget in [1, u32::MAX] {
+        let mut tree = SimpleTree::default();
+        let host = tree.insert(None, block());
+        let mut style = BoxStyle {
+            display: Display::InlineBlock,
+            overflow: [Overflow::Auto; 2],
+            ..block()
+        };
+        *style.size_containment_mut() = SizeContainment {
+            inline: Some(px(37)),
+            block: Some(px(65)),
+        };
+        let box_key = tree.insert(Some(host), style.clone());
+        tree.insert(Some(box_key), sized(83., 42.));
+        let mut child = sized(20., 0.);
+        child.size[1] = LengthValue::Percent(0.5);
+        tree.insert(Some(box_key), child);
+        let mut job = session(tree);
+        let layout = |job: &mut LayoutSession, width, height, percent| {
+            let root = run(job, host, 400, budget).root;
+            let parent = job.arena().get(root);
+            let f = job.arena().get(parent.children.get(0).unwrap().fragment);
+            assert_eq!(f.node, box_key);
+            assert_eq!([f.size.width, f.size.height], [px(width), px(height)]);
+            let last = job.arena().get(f.children.get(1).unwrap().fragment);
+            assert_eq!(last.size.height, px(percent));
+            let overflow = f.scroll.as_deref().unwrap().overflow;
+            assert_eq!(
+                overflow,
+                rect(0, 0, width.max(83), height.max(42 + percent))
+            );
+        };
+        layout(&mut job, 37, 65, 0);
+        style.size[1] = LengthValue::Px(24.);
+        style.size_containment_mut().inline = Some(px(96));
+        assert_eq!(
+            job.write(move |tree| tree.set_style(box_key, style)),
+            WriteDisposition::Applied
+        );
+        layout(&mut job, 96, 24, 12);
+    }
+}
+
+#[test]
 fn posted_gutters_leave_the_border_box_and_resize_the_scrollport() {
     for (display, solver) in [
         (Display::Block, Solver::Block),

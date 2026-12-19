@@ -11,13 +11,13 @@
 //! reassigns) and writes (a setter). The library keeps a stub of each arm's name, which draws
 //! through the module once it is loaded.
 //!
-//! A turn whose view reaches a route not loaded yet is refused, its state put back, and run
-//! again when the module arrives, unless a later visit has superseded it by then: any turn
-//! that replaced the router's top entry, a push or a replace, loaded or deferred, a traversal
-//! of the history, or any change of the URL. A failed fetch leaves
-//! it refused (LLP 1177.022 I1), and the next turn that reaches the route fetches again. A
-//! document's own routes are loaded before it activates, so its first view never waits.
-use super::data_library::{accessor, read, splice, through};
+//! A missing view rolls its turn back until the module arrives. A session with blur
+//! handlers keeps separate retries for an arrived entry and a competing action.
+//! An accepted navigation retires both. If the field's module fails to load, the
+//! browser still owns the arrival, so the turn follows it without the field edit.
+//! An ordinary action stays refused until a new attempt (LLP 1177.022 I1).
+//! A document loads its own routes before activation.
+use super::data_library::{read, splice, through};
 use crate::plan::Plan;
 use exact_plan::{ArmsId, NodesId, Opcode as O, RegionKind, Stdlib, StrId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,14 +26,13 @@ use std::collections::{BTreeMap, BTreeSet};
 const ARMS: &str = "$a";
 /// How a route module that holds its view exports it.
 pub(super) const ARM_EXPORT: &str = "export function regionArm($a){";
-/// The library's read of the router's top entry, which every navigation replaces.
-const VISIT: &str = "routeTop";
 /// The least view code worth a fetch of its own.
 pub(super) const ARM_BYTES: usize = 1_024;
 const HEAD: &str = "function regionLibrary($c){";
 /// The names the moved views add to the library and read from the runtime module.
-const NAMES: [&str; 8] = [
+const NAMES: [&str; 9] = [
     "regionTurn",
+    "regionWait",
     "regionArm",
     "regionArms",
     "regionScope",
@@ -155,7 +154,8 @@ pub(super) fn split(
     library: &str,
     modules: &mut BTreeMap<&str, String>,
     selectors: &BTreeMap<(String, String), String>,
-) -> Result<String, String> {
+    guarded: bool,
+) -> Result<Option<String>, String> {
     let body = library
         .strip_prefix(HEAD)
         .and_then(|rest| rest.strip_suffix('}'))
@@ -168,10 +168,10 @@ pub(super) fn split(
         .position(|s| s.hoisted && s.names == ["turn"]);
     let Some(turn) = turn.filter(|_| {
         !a.bound["turn"].iter().any(|u| u.write)
-            && a.statements.iter().any(|s| s.names == [VISIT])
+            && a.statements.iter().any(|s| s.names == ["routeTop"])
             && !NAMES.iter().chain([&ARMS]).any(|n| taken(n))
     }) else {
-        return Ok(library.to_owned());
+        return Ok(None);
     };
     let declares: BTreeMap<_, _> = a.declarations().collect();
     let references = a.references();
@@ -274,21 +274,10 @@ pub(super) fn split(
         stubs.extend(at.iter().map(|&i| (i, *route)));
     }
     if stubs.is_empty() {
-        return Ok(library.to_owned());
+        return Ok(None);
     }
-    let fields: Vec<String> = context
-        .iter()
-        .map(|(name, written)| {
-            let fixed = declares
-                .get(name.as_str())
-                .is_some_and(|&d| a.statements[d].hoisted)
-                && !a.bound[name].iter().any(|u| u.write);
-            match fixed {
-                true => name.clone(),
-                false => accessor((name, written)),
-            }
-        })
-        .collect();
+    let blur = declares.contains_key("routeBlur");
+    let fields = a.context_fields(&declares, &context);
     let mut out = HEAD.to_owned();
     for (i, s) in a.statements.iter().enumerate() {
         if let Some(route) = stubs.get(&i) {
@@ -303,29 +292,43 @@ pub(super) fn split(
             continue;
         }
         if i + 1 == a.statements.len() {
+            if blur || guarded {
+                // A guarded visit can outlive a session change even without a field.
+                // Capture clears the old wait before the entry listener installs the new one.
+                out.push_str(&crate::routes::select_template(
+                    include_str!("blur-retry.js"),
+                    "field-retry",
+                    blur,
+                ));
+            } else {
+                out.push_str(concat!(
+                    "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
+                    "if(routeTop()!==o)regionVisit++;",
+                    "if(!p)return v;",
+                    "const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
+                    "p.then(()=>t===regionVisit&&u===location.href&&(tr?(traversing=tr,(()=>{try{turn(...a);}finally{traversing=false;}routeRestore();})()):turn(...a)),e=>console.error(e));",
+                    "return 'Deferred'}",
+                    "let regionScope,regionVisit=0,regionEntry;addEventListener('popstate',()=>{const k=historyEntry().key;if(!globalThis.navigation||k!==regionEntry){regionEntry=k;regionVisit++;}});",
+                ));
+            }
             out.push_str(concat!(
-                "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
-                "if(routeTop()!==o)regionVisit++;if(!p)return v;const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
-                "p.then(()=>t===regionVisit&&u===location.href&&(tr?(traversing=tr,(()=>{try{turn(...a);}finally{traversing=false;}routeRestore();})()):turn(...a)),e=>console.error(e));return 'Deferred'}",
-                "let regionScope,regionVisit=0,regionEntry;addEventListener('popstate',()=>{const k=historyEntry().key;if(!globalThis.navigation||k!==regionEntry){regionEntry=k;regionVisit++;}});",
                 "const regionArms=new Map();",
                 "function regionArm(name){let f=regionArms.get(name);if(!f){const m=regionLoaded.get(name);",
                 "if(!m)throw{regionPending:regionModule(name)};",
             ));
             out.push_str(&format!(
-                "regionArms.set(name,f=m.regionArm(regionScope??={{{}}}));}}return f}}",
-                fields.join(",")
+                "regionArms.set(name,f=m.regionArm(regionScope??={{{fields}}}));}}return f}}"
             ));
         }
         let text = a.text(s);
-        match i == turn {
-            true => out.push_str(
-                &text
-                    .strip_prefix("function turn(")
-                    .map(|rest| format!("function regionTurn({rest}"))
-                    .ok_or("The library's turn is not one function declaration")?,
-            ),
-            false => out.push_str(text),
+        if i == turn {
+            let rest = text
+                .strip_prefix("function turn(")
+                .ok_or("The library's turn is not one function declaration")?;
+            out.push_str("function regionTurn(");
+            out.push_str(rest);
+        } else {
+            out.push_str(text);
         }
         if !out.ends_with([';', '}']) {
             out.push(';');
@@ -333,7 +336,7 @@ pub(super) fn split(
     }
     out.push('}');
     parses(&out)?;
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// The routes whose module holds their view, in a publication's runtime.

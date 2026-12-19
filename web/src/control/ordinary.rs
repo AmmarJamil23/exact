@@ -379,7 +379,7 @@ impl Hooks {
             let editor = pick(self.text, "if(n._control===2)controlEditor(n);else ");
             let gesture = pick(self.range_cancel, "if(n.type==='range'&&n._change){n.onpointerdown=controlNextEdit;n.onpointercancel=()=>controlCancel(n)}");
             let escape = pick(self.select_change, "if(n.localName==='select'&&n._change)n.onkeydown=e=>{if(e.key==='Escape'&&n._offer)controlCancel(n)};");
-            let change = pick(self.change, "n._change=events?.find(e=>e.event[0]==='change')?.press||(row.event?.[0]==='change'?row.press:null);if(n._change){n.onchange=e=>controlRun(n,e,n._change);if(n._control===1)n.onblur=()=>{if(n._offer)controlOffer(n,null)};}");
+            let change = self.change_reader();
             let input = pick(self.input, "n._input=events?.find(e=>e.event[0]==='input')?.press||(!row.event&&!events||row.event?.[0]==='input'?row.press:null);");
             hooks.listeners.push_str(&format!("function controlListen(n,row){{const events=row.events;{input}{change}n._reader=n._input||n._change;if(n._reader&&!n.oninput){{{editor}n.oninput=e=>controlRun(n,e,n._input);{gesture}{escape}}}{editable}}}"));
         } else if self.editable {

@@ -48,6 +48,7 @@ pub(crate) const DYNAMIC: Links = Links {
         | SCROLL_ACTIONS
         | TIMERS,
     style_column: Some(StyleColumn::Web),
+    uikit_row_inset: None,
     layout: Some(exact_core_layout::driver_all_without_inline),
     body: Bodies {
         admits: None,
@@ -690,6 +691,8 @@ component App:
             assert!(expected.remove("style.caret_color"));
         }
         if host != AdmissionHost::AppKit {
+            assert!(expected.remove("stdlib.rangeFrame"));
+            assert!(lookup("stdlib.rangeFrame").is_none());
             for key in appkit_keys {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");

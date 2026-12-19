@@ -1,5 +1,69 @@
 use super::*;
 
+#[test]
+fn shared_columns_keep_the_standalone_rows_baseline() {
+    let page = format!(
+        r#"{AHEM}<style>
+          body {{margin:0;font:15px/1 Ahem}}
+          #t {{display:inline-grid;position:relative;grid-template-columns:repeat(2,auto)}}
+          #t div {{display:grid;grid-template-columns:subgrid;align-items:baseline}}
+        </style>
+        <div id="t" data-expected-width="75"><div style="grid-column:1 / -1">
+          <div data-expected-width="45" data-offset-y="12">AAA</div>
+          <div style="font-size:30px" data-offset-x="45" data-offset-y="0">B</div>
+        </div></div>"#
+    );
+    admit(&page, READY);
+    let load = page.replace(
+        r#"<div id="t""#,
+        r#"<body onload="checkLayout('#t')"><div id="t""#,
+    );
+    let run = fixture(&load, "", crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched) && run.check_ahem_at_load);
+    refuse(&load.replace(AHEM, ""), "", "font");
+    refuse(&page, CHECK, "font");
+    let unused = format!(
+        r#"{AHEM}<style>.unused {{grid-template-columns:subgrid}}</style>
+        <body onload="checkLayout('#t')">
+        <div id="t" style="font:15px/1 Ahem" data-expected-height="15">A</div>"#
+    );
+    refuse(&unused, "", "font");
+    for invalid in [
+        page.replace("grid-column:1 / -1", "grid-column:1"),
+        page.replace("AAA", "<div>AAA</div>"),
+    ] {
+        refuse(&invalid, READY, "subgrid contribution");
+    }
+    refuse(&page.replace("AAA", "A A"), READY, "subgrid text");
+    for changed in [page.replace("AAA", "AA"), page.replace("baseline", "start")] {
+        let run = fixture(&changed, READY, crate::seeds::HARNESS);
+        assert!(matches!(run.outcome, Outcome::Differs(_)));
+    }
+    refuse(
+        &page.replace("</style>", "#t>div>div {grid-template-rows:20px}</style>"),
+        READY,
+        "subgrid row sizing",
+    );
+    let fractional = page
+        .replace("15px/1", "10.25px/1")
+        .replace("30px", "25px")
+        .replace("grid-column:1 / -1", "grid-column:1 / -1;padding:1.5px");
+    refuse(&fractional, READY, "subgrid text");
+    let rounded = page
+        .replace("15px/1", "8px/1")
+        .replace("30px", "12px")
+        .replace("75", "36")
+        .replace("45", "24")
+        .replace(r#"y="12""#, r#"y="4""#);
+    refuse(&rounded, READY, "subgrid text");
+    refuse(&page.replace("15px/1", "15px/12px"), READY, "subgrid text");
+    refuse(
+        &page.replace(">AAA", r#" style="margin-bottom:4px">AAA"#),
+        READY,
+        "subgrid row sizing",
+    );
+}
+
 const NESTED: &str = r#"<div id="t" style="position:relative;display:grid;
     grid-template:80px 90px / 70px 70px 70px;gap:4px">
   <div style="display:grid;grid-template:subgrid / subgrid;grid-column:1 / span 2;
@@ -276,4 +340,276 @@ fn shared_margins_do_not_set_the_minimum_of_a_mixed_span() {
         </div>
     </div>"#;
     refuse(page, CHECK, "subgrid tracks");
+}
+
+#[test]
+fn shared_row_baseline_includes_the_subgrids_outer_edges() {
+    let page = format!(
+        r#"{AHEM}<style>
+          body {{font:16px/1 Ahem;margin:0}}
+          #t {{display:inline-grid;position:relative;grid-template-columns:auto auto;border:2px solid}}
+          .rows {{display:grid;grid-template-rows:subgrid;margin-top:4px;padding:5px;border:3px solid}}
+          .item {{align-self:baseline}}
+        </style>
+        <div id="t" data-expected-width="68" data-expected-height="40">
+          <div class="item" data-offset-y="12">A</div>
+          <div class="rows" data-offset-x="16" data-expected-width="48" data-expected-height="32">
+            <div class="item" data-offset-x="24" data-offset-y="12">BB</div>
+          </div>
+        </div>"#
+    );
+    admit(&page, READY);
+    let shorter = page.replace("margin-top:4px", "margin-top:1px");
+    let run = fixture(&shorter, READY, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(_)));
+    refuse(
+        &page.replace("margin-top:4px", "margin-top:4px;justify-self:end"),
+        READY,
+        "subgrid stretch",
+    );
+}
+
+#[test]
+fn a_shared_row_aligns_words_across_standalone_columns() {
+    let page = format!(
+        r#"{AHEM}<style>
+          body {{margin:0;font:15px/1 Ahem}}
+          #t {{display:inline-grid;position:relative;grid-template-columns:repeat(2,auto)}}
+          .columns {{display:grid;grid-template-columns:subgrid;grid-column:1 / -1;
+                     grid-template-rows:minmax(2rem,auto) auto}}
+          .rows {{display:grid;grid-template-rows:subgrid;grid-row:1 / -1;
+                  grid-template-columns:repeat(2,auto);align-items:baseline}}
+        </style>
+        <div id="t" data-expected-width="80" data-expected-height="32"><div class="columns">
+          <div class="rows" data-expected-width="45">
+            <div data-offset-y="12">A</div><div style="font-size:30px" data-offset-y="0">B</div>
+          </div>
+          <div class="rows" data-offset-x="45" data-expected-width="35">
+            <div style="font-size:20px" data-offset-y="8">C</div><div data-offset-y="12">D</div>
+          </div>
+        </div></div>"#
+    );
+    admit(&page, READY);
+    let unaligned = page.replacen(
+        r#"class="rows""#,
+        r#"class="rows" style="align-items:start""#,
+        1,
+    );
+    let run = fixture(&unaligned, READY, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(d) if d.attribute == "data-offset-y"));
+    for edge in [
+        "padding-bottom:30px",
+        "padding-top:50px",
+        "margin-bottom:45px",
+    ] {
+        refuse(
+            &page.replace("grid-row:1 / -1", &format!("grid-row:1 / -1;{edge}")),
+            READY,
+            "subgrid edges",
+        );
+    }
+    refuse(
+        &page.replace("font-size:20px", "font-size:20px;line-height:17.5px"),
+        READY,
+        "subgrid text",
+    );
+}
+
+#[test]
+fn standalone_fixed_columns_preserve_the_shared_rows_size() {
+    let page = format!(
+        r#"{AHEM}<style>
+          body {{font:15px/1 Ahem;margin:0}}
+          #t {{display:inline-grid;position:relative;grid-template:45px / 80px;align-items:baseline}}
+          #t > div {{display:grid;grid-template:subgrid / 30px 50px;align-items:baseline}}
+          #t > div > div {{display:grid;grid-template:auto / subgrid}}
+        </style>
+        <div id="t"><div data-expected-height="45">
+          <div data-expected-width="30" data-offset-y="12">A</div>
+          <div style="font-size:30px" data-offset-x="30" data-expected-width="50">B</div>
+        </div></div>"#
+    );
+    admit(&page, READY);
+    refuse(
+        &page.replace("subgrid / 30px 50px", "subgrid / 30px 49px"),
+        READY,
+        "subgrid tracks",
+    );
+    let changed = page.replace("30px 50px", "40px 40px");
+    let run = fixture(&changed, READY, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(_)));
+}
+
+fn fixed_words(peer: &str, height: i32, top: i32) -> String {
+    format!(
+        r#"{AHEM}<style>
+          body {{margin:0;font:15px/1 Ahem}}
+          #t {{display:inline-grid;position:relative;grid-template-columns:repeat(3,auto);
+               grid-template-rows:min-content}}
+          .share {{display:grid;grid-template-columns:subgrid;grid-column:1 / -1;
+                   align-items:baseline;border:2px solid;grid-template-rows:min-content min-content}}
+          .box {{display:grid;grid-template-rows:subgrid;grid-row:1 / -1;width:40px}}
+        </style>
+        <div id="t" data-expected-width="128" data-expected-height="{height}">
+          <div class="share">{peer}
+            <div class="share" style="grid-template-rows:minmax(2rem,auto) auto">
+              <div class="box" data-offset-x="4" data-offset-y="{top}" data-expected-width="40">ABCD</div>
+              <div class="box" data-offset-x="44" data-offset-y="{top}" data-expected-height="32">2</div>
+              <div class="box" data-offset-x="84" data-offset-y="{top}">3</div>
+            </div>
+          </div>
+        </div>"#
+    )
+}
+
+#[test]
+fn a_word_wider_than_its_standalone_column_overflows_inside_the_row_subgrid() {
+    let page = fixed_words("", 40, 4);
+    admit(&page, READY);
+    let wider = page.replace("width:40px", "width:45px");
+    assert!(matches!(
+        fixture(&wider, READY, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(_)
+    ));
+    for extra in ["padding-left:5px", "grid-template-columns:20px 20px"] {
+        refuse(
+            &page.replace("width:40px", &format!("width:40px;{extra}")),
+            READY,
+            "subgrid width",
+        );
+    }
+}
+
+#[test]
+fn a_full_width_word_uses_the_same_span_at_either_baseline() {
+    let page = fixed_words(
+        r#"<div style="grid-column:1 / -1" data-offset-x="2" data-offset-y="2" data-expected-width="124">A</div>"#,
+        55,
+        19,
+    );
+    admit(&page, READY);
+    admit(&page.replace("baseline", "last baseline"), READY);
+    let moved = page.replace("15px/1", "20px/1");
+    assert!(matches!(
+        fixture(&moved, READY, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(_)
+    ));
+    let partial = page.replace("style=\"grid-column:1 / -1\"", "style=\"grid-column:2\"");
+    refuse(&partial, READY, "subgrid contribution");
+}
+
+#[test]
+fn a_full_subgrid_inherits_the_standalone_rows_and_their_names() {
+    let page = format!(
+        r#"{AHEM}<style>
+          body {{margin:0;font:15px/1 Ahem}}
+          #t {{display:inline-grid;position:relative;grid-template-columns:repeat(2,auto)}}
+          .stage {{display:grid;grid-template-columns:subgrid;grid-column:1 / -1;
+                   grid-template-rows:[head] 18px [word-start] min-content [word-end] 12px}}
+          .both {{display:grid;grid-template:subgrid/subgrid;grid-area:1/1/-1/-1}}
+          .columns {{display:grid;grid-column:1/-1;grid-row:word;
+                     grid-template-columns:subgrid;align-items:baseline}}
+          .columns>div {{display:grid;grid-template-columns:subgrid}}
+        </style>
+        <div id="t" data-expected-width="75" data-expected-height="60">
+          <div class="stage"><div class="both" data-expected-height="60">
+            <div class="columns" data-offset-y="18">
+              <div data-offset-y="30">AAA</div>
+              <div style="font-size:30px" data-offset-x="45" data-offset-y="18">B</div>
+            </div>
+          </div></div>
+        </div>"#
+    );
+    admit(&page, READY);
+    let moved = page.replace("18px", "22px").replace("12px", "8px");
+    let run = fixture(&moved, READY, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(d) if d.attribute == "data-offset-y"));
+    for partial in ["2/1/-1/-1", "1/1/-1/-1;padding:2px"] {
+        refuse(
+            &page.replace("1/1/-1/-1", partial),
+            READY,
+            "subgrid inheritance",
+        );
+    }
+    refuse(
+        &page.replace("grid-row:word", "grid-row:missing"),
+        READY,
+        "subgrid inheritance",
+    );
+}
+
+#[test]
+fn words_above_a_column_subgrid_use_its_interior_lines() {
+    let page = format!(
+        r#"{AHEM}<style>
+          body {{margin:0;font:15px/1 Ahem}}
+          #t {{display:inline-grid;position:relative;grid-template-columns:auto auto;
+               grid-template-rows:[first] min-content [next] min-content}}
+          .both {{display:grid;grid-template:subgrid/subgrid;grid-area:1/1/-1/-1;align-items:baseline}}
+          .columns {{display:grid;grid-column:1/-1;grid-row:next;grid-template-columns:subgrid;
+                     grid-template-rows:min-content min-content}}
+          .bottom {{display:grid;grid-column:1/-1;grid-template-columns:subgrid;
+                    grid-template-rows:minmax(32px,auto) auto}}
+          .rows {{display:grid;grid-row:1/-1;grid-template-rows:subgrid;
+                  grid-template-columns:auto auto;align-items:baseline}}
+        </style>
+        <div id="t" data-expected-width="95" data-expected-height="57"><div class="both">
+          <div style="grid-column:1;grid-row:first;font-size:25px">W</div>
+          <div style="grid-column:2;grid-row:first" data-offset-x="45" data-offset-y="8">X</div>
+          <div class="columns" data-offset-y="25" data-expected-height="32">
+            <div class="bottom" data-offset-y="25" data-expected-width="95">
+              <div class="rows" data-expected-width="45">
+                <div data-offset-y="37">A</div><div style="font-size:30px">B</div>
+              </div>
+              <div class="rows" data-offset-x="45" data-expected-width="50">
+                <div style="font-size:20px" data-offset-y="33">C</div><div data-offset-x="65">DD</div>
+              </div>
+            </div>
+          </div>
+        </div></div>"#
+    );
+    admit(&page, READY);
+    let changed = page.replace(">A<", ">AA<").replace(">DD<", ">D<");
+    let run = fixture(&changed, READY, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(d)
+        if d.attribute == "data-offset-x" && d.got == "60"));
+    let implicit = page
+        .replace("grid-row:1/-1", "grid-row:3")
+        .replace(r#"height="57""#, r#"height="87""#)
+        .replace(r#"height="32""#, r#"height="62""#)
+        .replace(r#"y="37""#, r#"y="69""#)
+        .replace(r#"y="33""#, r#"y="65""#);
+    admit(&implicit, READY);
+    for invalid in [
+        page.replace("grid-row:next", "grid-row:next;border:2px solid"),
+        page.replace(
+            "grid-template-rows:min-content min-content",
+            "grid-template-rows:18px min-content",
+        ),
+        page.replace("grid-row:first", "grid-row:next"),
+    ] {
+        refuse(&invalid, READY, "subgrid contribution");
+    }
+}
+
+#[test]
+fn independent_grids_can_share_different_axes_in_one_document() {
+    let page = format!(
+        r#"{AHEM}<body style="margin:0;font:15px/1 Ahem">
+          <div class="grid" style="display:inline-grid;grid-template-columns:auto">
+            <div style="display:grid;grid-template-columns:subgrid" data-expected-width="45">YYY</div>
+          </div>
+          <div class="grid" style="display:grid;position:relative;grid-template:23px / 65px">
+            <div style="display:grid;grid-template:subgrid/subgrid;padding:4px">
+              <div data-offset-x="4" data-expected-width="57"></div>
+            </div>
+          </div>"#
+    );
+    let ready = "<script>document.fonts.ready.then(()=>checkLayout('.grid'))</script>";
+    admit(&page, ready);
+    let changed = page.replace("padding:4px", "padding:5px");
+    assert!(matches!(
+        fixture(&changed, ready, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(_)
+    ));
 }

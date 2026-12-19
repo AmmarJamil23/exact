@@ -230,7 +230,7 @@ impl RecentProperties {
 
 #[derive(Default)]
 pub(crate) struct PropertyStorage {
-    pool: Option<Pool<Retained>>,
+    pub(super) pool: Option<Pool<Retained>>,
 }
 impl PropertyStorage {
     fn is_noop(current: &Properties, write: &PropertyWrite) -> bool {

@@ -504,6 +504,51 @@ fn text_query_keeps_its_snapshot_while_the_session_advances() {
 }
 
 #[test]
+fn an_update_visitor_can_release_the_previous_revision() {
+    let mut session = crate::CoreSession::new(1);
+    let [kept, a, b] = session
+        .turn(|t| {
+            Ok([
+                t.create_text("before")?,
+                t.create_text("a")?,
+                t.create_text("b")?,
+            ])
+        })
+        .unwrap();
+    let mut held = session.take_revision();
+    let epoch = held.as_ref().unwrap().epoch;
+    let removed = [a, b].map(|id| session.reader().get(id).unwrap().text);
+    session
+        .turn(|t| {
+            t.set_text(kept, "after")?;
+            t.remove(a)?;
+            t.remove(b)
+        })
+        .unwrap();
+
+    let result = session.visit_pending(|item| {
+        let PendingItem::Updated(row) = item else {
+            panic!("expected the update first");
+        };
+        drop(held.take().unwrap());
+        assert!(removed.iter().all(|text| !text.0.sole()));
+        assert_eq!(row.id, kept);
+        assert_eq!(row.text, "after");
+        false
+    });
+    assert_eq!(result, Some(false));
+    assert!(removed.iter().all(|text| text.0.sole()));
+    session.acknowledge(epoch).unwrap();
+    let next = session.take_revision().unwrap();
+    assert_eq!(next.base, epoch);
+    assert!(next
+        .delta
+        .records()
+        .map(|(edit, _)| edit.id())
+        .eq([kept, a, b]));
+}
+
+#[test]
 fn a_removal_visitor_can_release_the_previous_revision() {
     use crate::layout_seam::{Constraints, LayoutKind};
     let mut session = crate::CoreSession::new(75);
@@ -533,4 +578,26 @@ fn a_removal_visitor_can_release_the_previous_revision() {
         }),
         Some(false)
     );
+}
+
+#[test]
+fn bulk_release_preserves_a_borrowed_text() {
+    let mut session = crate::CoreSession::new(1);
+    let last = session
+        .turn(|turn| {
+            for _ in 0..256 {
+                turn.create_text("row")?;
+            }
+            turn.create_text("last")
+        })
+        .unwrap();
+    let text = session.reader().get(last).unwrap().text;
+    let epoch = session.take_revision().unwrap().epoch;
+    assert!(session.staged_text.rows.get(last.slot).is_some());
+    text.with_str(|value| {
+        session.release_records();
+        assert_eq!(value, "last");
+    });
+    assert!(session.staged_text.rows.get(last.slot).is_none());
+    session.acknowledge(epoch).unwrap();
 }

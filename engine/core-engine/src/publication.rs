@@ -1226,6 +1226,12 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some(payload) = crate::carried::native_view_payload(kind, &row.properties) {
             insert(sides, exact_scene::NativeViewData::new(node), payload);
         }
+        #[cfg(all(exact_native, exact_hatches))]
+        if let Some(payload) =
+            crate::carried::hatch_payload(kind, &row.properties, &self.plan, self.uikit)
+        {
+            insert(sides, exact_scene::Hatch::new(node), payload);
+        }
         #[cfg(exact_vectors)]
         if matches!(kind, Kind::Svg | Kind::SvgPart) {
             crate::border::project_vector_paint(

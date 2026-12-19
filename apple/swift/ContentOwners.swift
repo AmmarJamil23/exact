@@ -23,6 +23,8 @@ private final class OwnerReport {
     host.reportContentOwner(
       content, rect: host.entryContent(current), node: mount.node, generation: mount.generation,
       session: session)
+    // A bottom inset can change without moving the route or resizing its content.
+    refreshFitOwner(host, mount.node)
   }
 
   static func forContent(_ content: SceneContent) -> OwnerReport {
@@ -50,6 +52,13 @@ private final class OwnerReport {
     content.bounds.size == host.bounds.size, content.host === host
   else { return }
   OwnerReport.forContent(content).deliver(content)
+}
+
+@MainActor func refreshPresentedRoute(_ host: SessionView, _ nav: UINavigationController) {
+  guard let content = nav.topViewController?.viewIfLoaded as? SceneContent,
+    content.window != nil
+  else { return }
+  host.scheduleOwnerReport(content)
 }
 
 extension SessionView {
@@ -104,3 +113,4 @@ extension SessionView {
 }
 
 @inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
+@inline(__always) private func refreshFitOwner(_: some UIView, _: UInt32) {}

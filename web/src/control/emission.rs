@@ -72,7 +72,7 @@ pub(crate) struct RowHooks {
     pub(crate) text_input: bool,
     /// An admitted document's rows (LLP 1172.011.000 §9); otherwise the reference bodies.
     pub(crate) ordered: bool,
-    /// The route commit blurs a focused node that listens for `blur` (`events::focused_blur`).
+    /// A departing field delivers its native change and blur before the route paints.
     pub(crate) route_blur: bool,
     /// A removed row retires the managed controls inside it.
     pub(crate) control_drop: bool,

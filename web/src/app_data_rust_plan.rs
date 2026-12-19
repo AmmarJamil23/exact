@@ -261,23 +261,12 @@ fn known_at_entry(plan: &web_plan::Plan, row: &exact_plan::ResourcesRow) -> bool
                 | Opcode::PendingMutation
                 | Opcode::FailedMutation
                 | Opcode::FailureMutation => return false,
-                Opcode::Call
-                    if matches!(
-                        Stdlib::from_wire(index as u8),
-                        Some(
-                            Stdlib::PerformanceNow
-                                | Stdlib::SharedFiles
-                                | Stdlib::T
-                                | Stdlib::Frame
-                                | Stdlib::Measure
-                                | Stdlib::RangeFrame
-                                | Stdlib::ElementFromPoint
-                                | Stdlib::ElementsFromPoint
-                                | Stdlib::QuerySelectorAll
-                        )
-                    ) =>
-                {
-                    return false
+                Opcode::Call => {
+                    if Stdlib::from_wire(index as u8)
+                        .is_some_and(|f| f == Stdlib::T || active::reads_host(f))
+                    {
+                        return false;
+                    }
                 }
                 _ => {}
             }

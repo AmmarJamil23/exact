@@ -1,8 +1,11 @@
 use super::*;
 use exact_layout_grid::{project_subgrid_axis, GridPlacement};
 
+mod standalone;
+
 #[derive(Clone, Copy)]
 pub(super) struct SharedTracks {
+    axes: [bool; 2],
     normal_gap: [bool; 2],
 }
 
@@ -13,7 +16,8 @@ pub(super) fn shared_tracks(
     let get = |key: &str| rules.get(key).map(String::as_str);
     match ["grid-template-columns", "grid-template-rows"].map(|key| get(key) == Some("subgrid")) {
         [false, false] => Ok(None),
-        [true, true] if grid_item => Ok(Some(SharedTracks {
+        axes if grid_item => Ok(Some(SharedTracks {
+            axes,
             normal_gap: ["column-gap", "row-gap"]
                 .map(|key| matches!(get(key), None | Some("normal"))),
         })),
@@ -31,6 +35,17 @@ fn pixels(value: LengthValue) -> Result<LayoutUnit, String> {
 }
 
 type Lines = [[i64; 2]; 2];
+
+fn pin(style: &mut BoxStyle, lines: Lines) {
+    style.grid_item.placement = lines.map(|pair| pair.map(|n| GridLine::Line(n as i32 + 1)));
+}
+
+fn named(lines: &[String; 2]) -> bool {
+    lines
+        .iter()
+        .flat_map(|v| v.split_ascii_whitespace())
+        .any(|t| !matches!(t, "auto" | "span") && t.parse::<i32>().is_err())
+}
 
 struct Area {
     lines: Lines,
@@ -239,17 +254,19 @@ impl Projection<'_> {
     ) -> Result<GridPlacement, String> {
         for child in tree.children(node) {
             let element = self.elements.get(child).ok_or("subgrid child")?;
-            if local
-                && element
-                    .grid_placement_raw
-                    .iter()
-                    .flatten()
-                    .flat_map(|v| v.split_ascii_whitespace())
-                    .any(|t| !matches!(t, "auto" | "span") && t.parse::<i32>().is_err())
-            {
+            if local && element.grid_placement_raw.iter().any(named) {
                 return Err("subgrid line name".into());
             }
         }
+        self.place(tree, node, tracks)
+    }
+
+    fn place(
+        &mut self,
+        tree: &SimpleTree,
+        node: NodeKey,
+        tracks: [usize; 2],
+    ) -> Result<GridPlacement, String> {
         let mut placement = GridPlacement::new(tree, node, tracks, BoxChildren::new)
             .map_err(|_| "subgrid placement")?;
         loop {
@@ -328,8 +345,7 @@ impl Projection<'_> {
                 } else if lines.iter().any(|pair| pair[0] < 0) {
                     return Err("subgrid implicit track".into());
                 }
-                style.grid_item.placement =
-                    lines.map(|pair| pair.map(|n| GridLine::Line(n as i32 + 1)));
+                pin(&mut style, lines);
                 if let Some(axes) = self.shared.remove(&key) {
                     if !container(&style)
                         || style.writing.mode != writing.mode
@@ -381,10 +397,13 @@ pub(super) fn apply(
         return Err("subgrid child".into());
     }
     let elements: BTreeMap<_, _> = nodes.iter().copied().zip(styles).collect();
-    let mut roots = BTreeSet::new();
+    let mut roots = BTreeMap::new();
+    let mut owner: Vec<_> = (0..styles.len()).collect();
     let mut shared = BTreeMap::new();
     for (i, style) in styles.iter().enumerate() {
-        let Some(axes) = style.subgrid else { continue };
+        let Some(tracks) = style.subgrid else {
+            continue;
+        };
         let parent = doc.elements[i].parent.ok_or("subgrid parent")?;
         if style.hidden
             || !tree.contains(nodes[i])
@@ -393,20 +412,26 @@ pub(super) fn apply(
         {
             return Err("subgrid parent".into());
         }
-        shared.insert(nodes[i], axes);
-        if styles[parent].subgrid.is_none() {
-            roots.insert(parent);
-        }
+        shared.insert(nodes[i], tracks);
+        owner[i] = owner[parent];
+        *roots.entry(owner[i]).or_insert(false) |= tracks.axes != [true; 2];
     }
     let mut projection = Projection {
         elements,
         shared,
         budget: Budget::new(65_536),
     };
-    for root in roots {
+    for (root, standalone) in roots {
         let body_child = doc.elements[root]
             .parent
             .is_some_and(|i| doc.elements[i].name == "body");
+        if standalone {
+            if !body_child || styles[root].display != Display::InlineGrid {
+                return Err("subgrid axes".into());
+            }
+            projection.standalone(tree, nodes[root])?;
+            continue;
+        }
         let exports = !body_child || styles[root].display == Display::InlineGrid;
         projection.project_grid(tree, nodes[root], exports)?;
     }

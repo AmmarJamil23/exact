@@ -303,4 +303,8 @@ test "unknown name":
     {
         assert!(row.1[0].contains(word), "{row:?}");
     }
+    let launch = &out.findings[0];
+    assert_eq!(launch.lost.as_deref(), Some("Nothing ran."));
+    assert!(launch.actual.is_none());
+    assert_eq!(out.findings[3].lost.as_deref(), Some("The test failed."));
 }

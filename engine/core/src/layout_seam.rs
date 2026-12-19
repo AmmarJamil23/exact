@@ -532,6 +532,8 @@ pub struct LayoutSeam {
     output_reads: core::cell::Cell<usize>,
     #[cfg(test)]
     recomputed: usize,
+    #[cfg(test)]
+    mount_cascades: usize,
     token_work: crate::style_ir::TokenWork,
     /// The session's column of the kernel's text-style table, by its index.
     column: u8,
@@ -561,6 +563,9 @@ pub struct LayoutSeam {
     counters: LayoutCounters,
 }
 impl LayoutSeam {
+    pub(crate) fn reclaim_pool(&self) {
+        self.pool.give_back();
+    }
     #[inline]
     fn clear_mount_memo(&mut self) {
         if !self.has_mount_memo {
@@ -813,6 +818,7 @@ impl LayoutSeam {
         id: SlotId,
         new: Unstyled,
         text_str: &str,
+        peer: Option<SlotId>,
         j: &mut TxnJournal,
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
@@ -825,12 +831,19 @@ impl LayoutSeam {
             space,
         } = new;
         let (mut state, mut prev) = (SelectorState::default(), None);
+        let mut ready = None;
         if let Some(p) = parent {
             let parent = self.row(p)?;
             if !parent.kind.accepts_child(kind) {
                 return Err(CoreFault::TypeMismatch);
             }
             prev = parent.last.get();
+            site.last(&mut state, true)?;
+            // The previous sibling may still have the last-child style the new box needs.
+            if !inline.is_empty() {
+                ready =
+                    peer.and_then(|id| self.peer_style(id, Some(p), kind, &site, &state, &inline));
+            }
             if let Some(prev) = prev {
                 let row = self.edit(prev, j)?;
                 row.next = Some(id);
@@ -843,7 +856,6 @@ impl LayoutSeam {
                 parent.first = CompactSlot::some(id);
             }
             parent.last = CompactSlot::some(id);
-            site.last(&mut state, true)?;
         }
         #[cfg(debug_assertions)]
         {
@@ -873,7 +885,8 @@ impl LayoutSeam {
                 }
                 None
             })
-            .flatten();
+            .flatten()
+            .or(ready);
         let (style, named, inherits) = if let Some(hit) = memo_hit {
             let (named, inherits) = {
                 let style = hit.get();
@@ -884,6 +897,10 @@ impl LayoutSeam {
             };
             (hit, named, inherits)
         } else {
+            #[cfg(test)]
+            {
+                self.mount_cascades += 1;
+            }
             let parent_style = parent.and_then(|p| self.style(p));
             let style = site.compute(
                 &state,

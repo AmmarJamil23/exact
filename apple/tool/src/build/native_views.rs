@@ -40,6 +40,26 @@ pub const NATIVE_VIEW_HOOKS: &str = "\
 @MainActor @inline(__always) func resetRecycledNativeView(_ view: SessionView, _ child: UIView) { view.resetRecycledNativeViewChild(child) }\n\
 @MainActor @inline(__always) func syncNativeAccessoryMaskHook(_: SessionView, _ view: UIView, _ adopted: Bool) -> Bool { guard let box = view as? SceneNativeViewContainer else { return false }; box.setAccessoryAdopted(adopted); return true }\n";
 
+/// Generated `Links.swift` hooks bridging `SessionView` call sites to `HatchHost.swift` (`LLP 1075.003.000`).
+pub const HATCH_HOOKS: &str = "\
+@MainActor @inline(__always) func beginHatchBorrow(_ v: SessionView) { HatchHost.of(v).beginBorrow() }\n\
+@MainActor @inline(__always) func endHatchBorrow(_ v: SessionView) { HatchHost.attached(to: v)?.endBorrow() }\n\
+@MainActor @inline(__always) func withHatchApply<R>(_ v: SessionView, _ body: () throws -> R) rethrows -> R { try HatchHost.of(v).withApply(v, body) }\n\
+@MainActor @inline(__always) func hatchSessionAlive(_ v: SessionView, _ s: UnsafeMutableRawPointer) -> Bool { v.session == s }\n\
+@MainActor @inline(__always) func hatchObserverAlive(_ v: SessionView, _ s: UnsafeMutableRawPointer, _ snap: Snapshot, _ obs: CFRunLoopObserver?) -> Bool { v.session == s && v.snapshot === snap && v.acknowledgement === obs }\n\
+@MainActor @inline(__always) func beginHatchDispose(_ v: SessionView) -> Bool { HatchHost.of(v).beginDispose() }\n\
+@MainActor @inline(__always) func releaseHatchSession(_ v: SessionView, _ raw: UnsafeMutableRawPointer) { HatchHost.of(v).releaseSession(raw) }\n\
+@MainActor @inline(__always) func finishHatchDispose(_ v: SessionView, _ tail: @escaping (SessionView) -> Void) { HatchHost.of(v).finishDispose(v, tail) }\n\
+@MainActor @inline(__always) func hasActiveHatch(_ v: SessionView, _ child: UIView) -> Bool { HatchHost.attached(to: v)?.isActive(child) ?? false }\n\
+@MainActor @inline(__always) func hatchBindingLost(_ v: SessionView, _ id: UInt32, _ child: UIView) -> Bool { HatchHost.attached(to: v)?.isLost(v, id, child) ?? false }\n\
+@MainActor @inline(__always) func hatchFace(_ v: SessionView, _ id: UInt32, replacing: UIView? = nil) { HatchHost.of(v).face(v, id, replacing: replacing) }\n\
+@MainActor @inline(__always) func retireHatch(_ v: SessionView, _ child: UIView) { HatchHost.attached(to: v)?.retire(v, child) }\n\
+@MainActor @inline(__always) func withHatchFrame(_ v: SessionView, _ id: UInt32, _ child: UIView, _ resolved: CGRect, _ body: @escaping () -> Void) { HatchHost.of(v).place(v, id, child, resolved, body) }\n\
+@MainActor @inline(__always) func hatchFrameChanged(_ v: SessionView, _ child: UIView, _ resolved: CGRect) -> Bool { HatchHost.attached(to: v)?.frameDiffers(child, resolved) ?? false }\n\
+@MainActor @inline(__always) func hatchesSelected(_: SessionView) -> Bool { true }\n\
+@MainActor @inline(__always) func scheduleHatchAppearanceRefresh(_ v: SessionView) { HatchHost.of(v).armAppearance() }\n\
+@MainActor @inline(__always) func flushHatchAppearanceRefresh(_ v: SessionView) { HatchHost.attached(to: v)?.flushAppearance(v) }\n\
+@MainActor @inline(__always) func refreshScopedHatches(_ v: SessionView, _ roots: Set<UInt32>) { HatchHost.attached(to: v)?.refreshScoped(v, roots) }\n";
 /// Return sorted canonical paths to `modules/apple/*.swift` confined inside `app_dir/modules/apple`.
 pub fn discover_swift_sources(app_dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mod_dir = app_dir.join("modules/apple");
@@ -120,17 +140,14 @@ fn walk_swift(
     Ok(())
 }
 
-/// Discover and validate app-owned Apple native view Swift sources for `plan`.
-pub(crate) fn select(
-    plan: &exact_plan::Plan,
-    app_dir: &Path,
+pub(super) fn configure(
+    packages: &mut local::Packages,
     canvas: bool,
     resident: bool,
-) -> Result<local::Packages, String> {
-    let mut packages = local::resolve(plan, app_dir, exact_module_schema::Target::Ios)?;
+) -> Result<(), String> {
     packages.resident = resident;
     if !packages.selected() {
-        return Ok(packages);
+        return Ok(());
     }
     if canvas {
         return Err(
@@ -141,7 +158,7 @@ pub(crate) fn select(
     if resident {
         return Err("resident iOS sessions cannot link app-owned Swift native views; build a standalone iOS app instead".into());
     }
-    Ok(packages)
+    Ok(())
 }
 
 #[cfg(test)]
