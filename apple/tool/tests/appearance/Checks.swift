@@ -94,7 +94,9 @@ final class AppearanceChecks {
       readWindowPaint(host)
       return
     }
-    if CommandLine.arguments.contains("--paint-dark") {
+    if CommandLine.arguments.contains("--paint-dark")
+      || CommandLine.arguments.contains("--paint-viewport")
+    {
       readPaintColours(host)
       return
     }
@@ -188,6 +190,27 @@ final class AppearanceChecks {
       check(false, "disabled control missing")
     }
     #if SNAP
+      if let pages = host.views.values.compactMap({ $0 as? SceneScroll }).first(where: {
+        $0.bounds.width == 100 && $0.bounds.height == 40
+      }) {
+        // The first drag interrupts a previous page. The next stages keep only
+        // the two interior barriers and then let a flick pass every page.
+        for reverse in [false, true] {
+          func x(_ value: CGFloat) -> CGFloat { reverse ? 400 - value : value }
+          pages.contentOffset.x = x(stage == 0 ? 60 : 0)
+          host.scrollViewWillBeginDragging(pages)
+          check(pages.isPagingEnabled == (stage == 0), "native paging selection")
+          var page = CGPoint(x: x(stage == 0 ? 200 : 400), y: 0)
+          host.scrollViewWillEndDragging(
+            pages, withVelocity: CGPoint(x: reverse ? -1 : 1, y: 0), targetContentOffset: &page)
+          let expected = x([200, 100, 400][stage])
+          check(
+            page.x == expected && pages.snapDragOrigin == nil,
+            "page at \(page.x) expected \(expected)")
+        }
+      } else {
+        check(false, "pager missing")
+      }
       checkHeaders(host)
       if let scroll = host.views.values.compactMap({ $0 as? UIScrollView }).first(where: {
         $0.bounds.height == 100
@@ -199,6 +222,10 @@ final class AppearanceChecks {
           .onDrag, .interactiveWithAccessory, .none,
         ]
         check(scroll.keyboardDismissMode == dismissal[stage], "scroll keyboard dismissal")
+        check(
+          scroll.contentSize.height <= scroll.bounds.height
+            && scroll.alwaysBounceVertical == (dismissal[stage] != .none),
+          "vertical drag for keyboard dismissal on fitting content")
         snap.mode = stage
         for x: CGFloat in [0, 90, 150, 240, 280, 350, 450, 550, 600] {
           var actual = CGPoint(x: x, y: 0)
@@ -251,6 +278,8 @@ final class AppearanceChecks {
       check(false, "missing grouped row separators")
       return
     }
+    let table = UITableView(frame: .zero, style: .insetGrouped)
+    let inset = max(table.separatorInset.left, table.separatorInset.right)
     func line(_ title: String, _ x: CGFloat?) -> Bool {
       guard let label = labels.first(where: { $0.text == title }),
         let text = snapshot.node(label.tag), let row = snapshot.node(snapshot.parent(label.tag))
@@ -260,12 +289,12 @@ final class AppearanceChecks {
         path.contains(CGPoint(x: x, y: y + dy))
       }
       guard let x else { return !inside(100) }
-      let end = row.frame.maxX - 20
+      let end = row.frame.maxX - inset
       return abs(text.frame.minX - x) < 0.5 && inside(x + 0.5) && !inside(x - 0.5)
         && inside(end - 0.5) && !inside(end + 0.5) && !inside(100, -1.5) && !inside(100, 0.5)
     }
-    check(line("Atlas", 20), "plain row separator")
-    check(line("Starred", 60), "symbol row separator")
+    check(line("Atlas", inset), "plain row separator")
+    check(line("Starred", inset + 40), "symbol row separator")
     check(line("Offset", stage == 1 ? 31 : 24), "separator follows title")
     check(line("Custom", nil) && line("Last", nil), "author and end edges")
   }
@@ -528,6 +557,42 @@ final class AppearanceChecks {
     button("Advance")?.sendActions(for: .touchUpInside)
     DispatchQueue.main.async { self.next() }
   }
+  func readViewportPaint(_ host: SessionView) {
+    guard let window = host.window, let screen = window.rootViewController?.view,
+      let revision = host.snapshot?.header.revision, let advance = button("Advance")
+    else {
+      check(false, "missing viewport or button")
+      finish()
+      return
+    }
+    func sample(_ style: UIUserInterfaceStyle, _ grouped: Bool) {
+      window.overrideUserInterfaceStyle = style
+      if #available(iOS 17, *) { window.updateTraitsIfNeeded() }
+      window.layoutIfNeeded()
+      let traits = screen.traitCollection
+      let actual = colour(screen.backgroundColor, traits)?.map { Int(($0 * 255).rounded()) }
+      let system = colour(.systemBackground, traits)?.map { Int(($0 * 255).rounded()) }
+      let expected = grouped ? (style == .dark ? [0, 0, 0, 255] : [242, 242, 247, 255]) : system
+      check(actual == expected, "window fill \(String(describing: actual))")
+      check(host.frame == screen.safeAreaLayoutGuide.layoutFrame, "safe frame")
+      check(hit(advance), "button hit")
+    }
+    if stage == 0 {
+      sample(.light, true)
+      sample(.dark, true)
+    }
+    sample(.light, stage == 0 || stage == 4)
+    guard stage < 4 else {
+      writePaint([
+        "refusal": host.failure?.text ?? "", "failures": failures, "comparisons": comparisons,
+      ])
+      return
+    }
+    paintRevision = revision
+    stage += 1
+    advance.sendActions(for: .touchUpInside)
+    DispatchQueue.main.async { self.next() }
+  }
   func readWindowPaint(_ host: SessionView) {
     guard let snapshot = host.snapshot, let window = host.window else {
       check(false, "window paint did not mount")
@@ -629,6 +694,10 @@ final class AppearanceChecks {
         return
       }
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
+      return
+    }
+    if CommandLine.arguments.contains("--paint-viewport") {
+      readViewportPaint(host)
       return
     }
     var borders: [String: [Int]] = [:]

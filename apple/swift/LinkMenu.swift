@@ -70,23 +70,31 @@ final class LinkMenu: UIContextMenuInteraction {
 func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {
   guard view is UIControl else { return }
   let current = view.interactions.first { $0 is LinkMenu } as? LinkMenu
-  guard let node, let scene = host.snapshot,
-    scene.row(node.node, .contextmenu) as ExactSceneContextMenu? != nil
-  else {
-    if let current { view.removeInteraction(current) }
-    return
-  }
+  let binding: ExactSceneContextMenu? = node.flatMap { host.snapshot?.row($0.node, .contextmenu) }
   if let current {
-    if current.id == node.node && current.generation == node.generation && current.delegate === host
+    if binding != nil, current.id == node?.node, current.generation == node?.generation,
+      current.delegate === host
     {
       return
     }
     view.removeInteraction(current)
   }
-  view.addInteraction(LinkMenu(host, node))
+  if let node, binding != nil { view.addInteraction(LinkMenu(host, node)) }
 }
 
 extension SessionView: UIContextMenuInteractionDelegate {
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+    highlightPreviewForItemWithIdentifier identifier: NSCopying
+  ) -> UITargetedPreview? {
+    guard let link = interaction as? LinkMenu, link.source(self) != nil,
+      let view = link.view, let target = linkPreviewTarget(view)
+    else { return nil }
+    let parameters = UIPreviewParameters()
+    parameters.backgroundColor = .clear
+    return UITargetedPreview(view: view, parameters: parameters, target: target)
+  }
+
   func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
   ) -> UIContextMenuConfiguration? {

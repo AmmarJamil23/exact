@@ -40,7 +40,7 @@ pub enum Seg {
 
 impl Seg {
     /// Whether every coordinate is a finite number inside ±`range`.
-    fn within(&self, range: f32) -> bool {
+    pub fn within(&self, range: f32) -> bool {
         let inside = |coordinates: &[f32]| coordinates.iter().all(|v| v.abs() <= range);
         match *self {
             Seg::Move(x, y) | Seg::Line(x, y) => inside(&[x, y]),
@@ -67,6 +67,7 @@ impl Lexer<'_> {
             self.i += 1;
         }
     }
+    // In path data only a number or an arc flag can consume a following comma.
     fn skip_sep(&mut self) {
         self.skip();
         if self.i < self.s.len() && self.s[self.i] == b',' {
@@ -75,7 +76,6 @@ impl Lexer<'_> {
         }
     }
     fn number(&mut self) -> Option<f32> {
-        self.skip_sep();
         let start = self.i;
         let s = self.s;
         let mut i = self.i;
@@ -110,44 +110,39 @@ impl Lexer<'_> {
         let text = std::str::from_utf8(&s[start..i]).ok()?;
         let v = exact_num::parse_f64(text).ok()? as f32;
         self.i = i;
+        self.skip_sep();
         v.is_finite().then_some(v)
     }
     fn flag(&mut self) -> Option<bool> {
-        self.skip_sep();
         let f = match self.s.get(self.i)? {
             b'0' => false,
             b'1' => true,
             _ => return None,
         };
         self.i += 1;
+        self.skip_sep();
         Some(f)
     }
     fn command(&mut self) -> Option<u8> {
-        self.skip_sep();
         let c = *self.s.get(self.i)?;
         c.is_ascii_alphabetic().then(|| {
             self.i += 1;
+            self.skip();
             c
         })
-    }
-    fn at_number(&mut self) -> bool {
-        self.skip_sep();
-        self.s
-            .get(self.i)
-            .is_some_and(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.'))
     }
 }
 
 /// Parse `d`. A syntax error ends the path at the last complete segment, as
 /// browsers render it.
 pub fn parse_d(d: &str) -> Path {
-    parse_d_commands(d).0
+    parse::<false, false>(d).0
 }
 
 /// `d` as absolute authored commands (LLP 1055.000 D15). `None` for data with
 /// an error or an empty path.
 pub fn parse_d_authored(d: &str) -> Option<Vec<AuthoredCommand>> {
-    let (path, _, whole, commands) = parse(d);
+    let (path, _, whole, commands) = parse::<false, true>(d);
     (whole && !path.0.is_empty()).then_some(commands)
 }
 
@@ -155,48 +150,54 @@ pub fn parse_d_authored(d: &str) -> Option<Vec<AuthoredCommand>> {
 /// sits at the end of each command, so an arc drawn as several cubics is
 /// one vertex (LLP 1055.000 D9).
 pub fn parse_d_commands(d: &str) -> (Path, Vec<usize>) {
-    let (path, ends, _, _) = parse(d);
+    let (path, ends, _, _) = parse::<true, false>(d);
     (path, ends)
 }
 
 /// `d` with no error in it, or `None`: CSS's `path()` refuses the whole
 /// declaration where an SVG `path` renders up to the error.
 pub fn parse_d_whole(d: &str) -> Option<Path> {
-    let (path, _, whole, _) = parse(d);
+    let (path, _, whole, _) = parse::<false, false>(d);
     (whole && !path.0.is_empty()).then_some(path)
 }
 
 /// The path, its commands' ends, whether every byte of `d` was read, and
 /// the commands made absolute.
-fn parse(d: &str) -> (Path, Vec<usize>, bool, Vec<AuthoredCommand>) {
-    let mut ends = Vec::new();
-    let mut commands = Vec::new();
+fn parse<const WANT_ENDS: bool, const WANT_COMMANDS: bool>(
+    d: &str,
+) -> (Path, Vec<usize>, bool, Vec<AuthoredCommand>) {
+    // Whitespace and invalid tails can dwarf the commands.
+    let hint = (d.trim().len() / 8).min(64);
+    let mut ends = Vec::with_capacity(usize::from(WANT_ENDS) * hint);
+    let mut commands = Vec::with_capacity(usize::from(WANT_COMMANDS) * hint);
     let mut lx = Lexer {
         s: d.as_bytes(),
         i: 0,
     };
-    let mut out = Vec::new();
+    lx.skip();
+    let mut out = Vec::with_capacity(hint);
+    let mut last_whole = 0usize;
     let (mut cx, mut cy) = (0f32, 0f32); // current point
     let (mut sx, mut sy) = (0f32, 0f32); // subpath start
     let mut last_ctrl: Option<(u8, f32, f32)> = None; // for S and T
     let mut open = false; // a subpath is started
     let mut cmd: Option<u8> = None;
-    let mut clean = false;
+    let mut whole = false;
     loop {
         let start = lx.i;
         let c = if let Some(c) = lx.command() {
             c
-        } else if let Some(previous) = cmd.filter(|_| lx.at_number()) {
-            // An implicit repeat; a repeated move is a line.
-            match previous {
-                b'M' => b'L',
-                b'm' => b'l',
-                b'Z' | b'z' => break, // closepath has no implicit arguments
-                c => c,
-            }
-        } else {
-            clean = true; // between commands: every other `break` is an error
+        } else if lx.i == lx.s.len() {
+            whole = !d.trim_end().ends_with(',');
             break;
+        } else {
+            // Remaining input must start an implicit repeat. A repeated move is a line.
+            match cmd {
+                Some(b'M') => b'L',
+                Some(b'm') => b'l',
+                None | Some(b'Z' | b'z') => break,
+                Some(c) => c,
+            }
         };
         if out.is_empty() && !matches!(c, b'M' | b'm') {
             break;
@@ -303,27 +304,26 @@ fn parse(d: &str) -> (Path, Vec<usize>, bool, Vec<AuthoredCommand>) {
             _ => break,
         }
         // A coordinate `f32` cannot hold is an error.
-        if !finite(&out[whole_len(&ends)..]) {
+        if !finite(&out[last_whole..]) {
             break;
         }
         debug_assert!(lx.i > start, "a path command must consume input");
         last_ctrl = ctrl;
         cmd = Some(c);
-        commands.push(AuthoredCommand {
-            verb: upper,
-            args: args.map(f64::from),
-        });
-        ends.push(out.len());
+        last_whole = out.len();
+        if WANT_COMMANDS {
+            commands.push(AuthoredCommand {
+                verb: upper,
+                args: args.map(f64::from),
+            });
+        }
+        if WANT_ENDS {
+            ends.push(last_whole);
+        }
     }
     // An error leaves nothing of its command.
-    out.truncate(whole_len(&ends));
-    let whole = clean && lx.i == lx.s.len() && !d.trim_end().ends_with(',');
+    out.truncate(last_whole);
     (Path(out), ends, whole, commands)
-}
-
-/// How many segments the commands read whole have drawn.
-fn whole_len(ends: &[usize]) -> usize {
-    ends.last().map_or(0, |end| *end)
 }
 
 /// `p` reflected in `c`. In `f64`: twice `c` can be past `f32` where the
@@ -420,23 +420,22 @@ fn arc(
     let pieces = (delta.abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.0) as usize;
     let step = delta / pieces as f64;
     let k = 4.0 / 3.0 * (step / 4.0).tan();
-    let point = |t: f64| {
+    let eval = |t: f64| {
         let (s, c) = t.sin_cos();
         (
-            cx + rx * c * cos - ry * s * sin,
-            cy + rx * c * sin + ry * s * cos,
+            (
+                cx + rx * c * cos - ry * s * sin,
+                cy + rx * c * sin + ry * s * cos,
+            ),
+            (-rx * s * cos - ry * c * sin, -rx * s * sin + ry * c * cos),
         )
-    };
-    let deriv = |t: f64| {
-        let (s, c) = t.sin_cos();
-        (-rx * s * cos - ry * c * sin, -rx * s * sin + ry * c * cos)
     };
     let first = out.len();
     let mut t = theta1;
+    let (mut p0, mut d0) = eval(t);
     for i in 0..pieces {
         let t2 = t + step;
-        let (p0, d0) = (point(t), deriv(t));
-        let (p3, d3) = (point(t2), deriv(t2));
+        let (p3, d3) = eval(t2);
         let end = if i + 1 == pieces { (x2d, y2d) } else { p3 };
         out.push(Seg::Cubic(
             (p0.0 + k * d0.0) as f32,
@@ -446,7 +445,7 @@ fn arc(
             end.0 as f32,
             end.1 as f32,
         ));
-        t = t2;
+        (p0, d0, t) = (p3, d3, t2);
     }
     let limit = SCALED_ARC_LIMIT as f32;
     if far && !out[first..].iter().all(|seg| seg.within(limit)) {
@@ -462,6 +461,7 @@ pub fn parse_points(text: &str) -> Vec<(f32, f32)> {
         s: text.as_bytes(),
         i: 0,
     };
+    lx.skip_sep();
     let mut out = Vec::new();
     while let Some(x) = lx.number() {
         let Some(y) = lx.number() else { break };

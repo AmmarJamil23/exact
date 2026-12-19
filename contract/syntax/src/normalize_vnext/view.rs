@@ -11,6 +11,7 @@ use super::merge_attrs;
 use crate::ast::vnext::STYLE_LIST_ATTR;
 use crate::ast::{Attr, BinOp, Expr, Node, StyleDecl, TemplatePart, ViewMatchArm};
 use crate::parser::SyntaxError;
+use crate::spans::VisitSpans;
 use crate::state::state_of;
 use crate::Span;
 use std::collections::{BTreeMap, BTreeSet};
@@ -277,11 +278,14 @@ fn expand_style_list_attrs(
     Ok(out)
 }
 
+/// The host looks `extra` leaves over `base`, without spans: two looks match by what they
+/// write, wherever each is written.
 fn effective_host_looks(base: &[Attr], extra: &[Attr]) -> BTreeMap<String, Expr> {
     let merged = merge_attrs(base, extra);
     let mut out = BTreeMap::new();
-    for a in merged {
+    for mut a in merged {
         if is_host_look(&a.name) {
+            a.value.visit_spans(&mut |span| *span = Span::default());
             out.insert(a.name, a.value);
         }
     }
@@ -544,12 +548,23 @@ fn expr_mentions_free(expr: &Expr, target: &str) -> bool {
     }
 }
 
-/// Find the iterated list expression of the first `Node::Each` inside `nodes`.
+/// The `@empty` condition runs outside the rows. Keep the bindings the first loop's list reads.
 fn find_each_list(nodes: &[Node]) -> Option<Expr> {
     for n in nodes {
         match n {
             Node::Each { list, .. } => return Some(list.clone()),
-            Node::Let { body, .. } | Node::WithStyle { body, .. } => {
+            Node::Let {
+                name,
+                value,
+                body,
+                span,
+            } => {
+                if let Some(mut list) = find_each_list(body) {
+                    wrap_let_in_expr(&mut list, name, value, *span);
+                    return Some(list);
+                }
+            }
+            Node::WithStyle { body, .. } => {
                 if let Some(l) = find_each_list(body) {
                     return Some(l);
                 }
@@ -778,7 +793,6 @@ fn lower_list_sections(
                 view_attrs.push(a);
             }
         }
-        let iter_list = find_each_list(&grid_children);
         let grid_box = Node::Element {
             tag: "view".into(),
             positional: Vec::new(),
@@ -788,7 +802,7 @@ fn lower_list_sections(
             instance,
         };
         let grid_or_empty = if !empty_nodes.is_empty() {
-            let Some(iter_list) = iter_list else {
+            let Some(iter_list) = find_each_list(&grid_children) else {
                 return Err(SyntaxError {
                     id: "syntax-list-empty-no-loop",
                     message:
@@ -824,10 +838,9 @@ fn lower_list_sections(
             vec![grid_or_empty]
         }
     } else {
-        let iter_list = find_each_list(&row_nodes);
         let norm_rows = normalize_view_nodes(&row_nodes, styles)?;
         if !empty_nodes.is_empty() {
-            let Some(iter_list) = iter_list else {
+            let Some(iter_list) = find_each_list(&row_nodes) else {
                 return Err(SyntaxError {
                     id: "syntax-list-empty-no-loop",
                     message:

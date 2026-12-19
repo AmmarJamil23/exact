@@ -103,7 +103,7 @@ pub(crate) fn emit(
         );
     } else {
         swift.push_str(
-            "@inline(__always) func macEditsSettled(_ host: SessionView) -> Bool { true }\n",
+            "@inline(__always) func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool { true }\n",
         );
     }
     let store = selected.archive_plan.mac_store.is_some();

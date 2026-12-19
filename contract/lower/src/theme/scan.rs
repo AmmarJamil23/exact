@@ -1219,8 +1219,8 @@ fn expressions<'t>(text: &'t str, is_token: &dyn Fn(&str) -> bool) -> Vec<&'t st
     let mut from = 0;
     while let Some(open) = text[from..].find('(').map(|k| from + k) {
         let start = text[..open]
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-            .map_or(0, |k| k + 1);
+            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            .len();
         let mut depth = 0;
         let mut end = None;
         for (k, c) in text[open..].char_indices() {
@@ -1300,4 +1300,18 @@ pub(crate) fn literal_word(
         return Some(crate::LowerError { id, message, span });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    /// A multi-byte character just before a colour function is not part of
+    /// its name, and the name's start is found on a character boundary.
+    #[test]
+    fn a_colour_function_after_a_multi_byte_character_is_found() {
+        let is_token = |w: &str| w == "eu.glow";
+        assert_eq!(
+            super::expressions("→rgb(eu.glow / 50%) 1px", &is_token),
+            ["rgb(eu.glow / 50%)"]
+        );
+    }
 }

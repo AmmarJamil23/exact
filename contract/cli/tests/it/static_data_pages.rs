@@ -988,3 +988,119 @@ fn check_refuses_overlapping_siblings() {
     assert!(contract::check_path_source(&path, &typed).ok);
     assert!(contract::check_path_source(&path, &closed).ok);
 }
+
+#[test]
+fn web_publication_checks_crossed_captures_with_and_without_a_client_shell() {
+    let app = TempApp::new("crossed-captures");
+    let source = r#"routes nav:
+  tab home "/":
+    first "/fixed/:id"
+    second "/:id/fixed"
+  tab other "/other"
+component App:
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=follow:
+      text top(nav).url
+"#;
+    let typed = source.replace("/fixed/:id", "/fixed/:id: uint");
+    for client_shell in [true, false] {
+        let manifest = serde_json::json!({
+            "app": {"id": "dev.exact.routes", "name": "Routes"},
+            "web_routes": {"client_shell": client_shell}
+        });
+        app.write("app.json", &manifest.to_string());
+        let path = app.write("app.contract", source);
+        let publish = || contract::compile_path_mapped_with_omissions(&path, false).map(drop);
+        let report = contract::check_path(&path);
+        let error = report.diagnostics.into_iter().next().unwrap().error;
+        assert_eq!(error.id, "route-pattern");
+        assert_eq!(error.span.line, 4);
+        assert_eq!(publish(), Err(vec![error]), "client_shell={client_shell}");
+
+        app.write("app.contract", &typed);
+        assert!(contract::check_path(&path).ok);
+        publish().unwrap();
+    }
+}
+
+#[test]
+fn tabbed_routes_check_reserved_destinations_before_lowering() {
+    let app = TempApp::new("tabbed-reserved");
+    let source = r#"routes nav:
+  tab home "/"
+  tab shop "/shop":
+    bookmarks "/shop/bookmarks"
+    category "/shop/:category"
+component App:
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=follow:
+      link href=path("category", "figures"):
+        text top(nav).url
+"#;
+    let path = app.write("app.contract", source);
+    let publish = || contract::compile_path_mapped_with_omissions(&path, false).map(drop);
+    let manifest = |reserved: bool| {
+        serde_json::json!({
+            "app": {"id": "dev.exact.shop", "name": "Shop"},
+            "web_routes": {"client_shell": true, "reserved_literals": reserved}
+        })
+        .to_string()
+    };
+    app.write("app.json", &manifest(false));
+    let report = contract::check_path(&path);
+    assert_eq!(report.diagnostics[0].error.id, "route-pattern");
+    app.write("app.json", &manifest(true));
+    assert!(contract::check_path(&path).ok);
+    publish().unwrap();
+    app.write(
+        "app.contract",
+        &source.replace("\"figures\"", "\"bookmarks\""),
+    );
+    let report = contract::check_path(&path);
+    assert_eq!(report.diagnostics[0].error.id, "route-unknown");
+    assert_eq!(publish().unwrap_err()[0].id, "route-unknown");
+}
+
+#[test]
+fn reserved_literals_refuse_redirects_typed_parameters_and_static_pages() {
+    let app = TempApp::new("reserved-options");
+    app.write(
+        "app.json",
+        &serde_json::json!({
+            "app": {"id": "dev.exact.items", "name": "Items"},
+            "web_routes": {"reserved_literals": true}
+        })
+        .to_string(),
+    );
+    for row in [
+        r#"redirect "/old/:id" -> item"#,
+        r#"order "/orders/:number: uint""#,
+        r#"guide "/guide/:slug" render=build pages=[]"#,
+    ] {
+        let source = format!(
+            r#"routes nav:
+  home "/"
+  create "/items/new"
+  item "/items/:id"
+  {row}
+component App:
+  view:
+    text top(nav).name
+"#
+        );
+        let path = app.write("app.contract", &source);
+        let report = contract::check_path(&path);
+        let error = report.diagnostics.into_iter().next().expect(row).error;
+        assert_eq!(error.id, "route-pattern", "{row}: {error:?}");
+        assert!(
+            error.message.contains("reserved_literals"),
+            "{row}: {error:?}"
+        );
+        let published = contract::compile_path_mapped_with_omissions(&path, false).map(drop);
+        assert_eq!(published, Err(vec![error]), "{row}");
+    }
+}

@@ -2,24 +2,45 @@
 use super::*;
 use exact_session_host::{BuildInput, BuildRecord};
 
+pub(super) fn check_extensions(manifest: &serde_json::Value) -> Result<()> {
+    let (key, kind) = if manifest.pointer("/widgets/0").is_some() {
+        ("widgets", "WidgetKit")
+    } else if manifest.get("share_target").is_some() {
+        ("share_target", "share")
+    } else {
+        return Ok(());
+    };
+    Err(Failure::check(format!(
+        "The iOS builder cannot package a {kind} extension (.appex). \
+         Remove `{key}` from app.json to build the app alone."
+    )))
+}
+
 /// Apply the opt-in before linking because the Simulator reads its Keychain
 /// group from the executable even when the bundle has an ad hoc signature.
 pub(super) fn manifest_id(
     action: &BuildAction<'_>,
     manifest: &contract::Manifest,
+    options: Options,
 ) -> Result<Option<String>> {
+    let bundle = exact_apple_stamp::plist::bundle_id_override(manifest);
     if !matches!(action, BuildAction::LinkSimulatorApp) {
-        return Ok(None);
+        let device_app = !options.simulator
+            && !options.development
+            && matches!(
+                action,
+                BuildAction::Link | BuildAction::LinkOwn(core_product::Own::Core)
+            );
+        return Ok(bundle.filter(|_| device_app).map(str::to_owned));
     }
-    if !manifest.json["app"]["id"].is_string() {
-        return Err("--manifest-id requires an explicit app.id in app.json".into());
-    }
-    let id = &manifest.id;
+    let id = bundle
+        .or(manifest.json["app"]["id"].as_str())
+        .ok_or("--manifest-id requires an explicit app.id in app.json")?;
     exact_apple_stamp::plist::validate_bundle_id(id).map_err(|error| error.to_string())?;
     if id.contains('_') {
         return Err("use only letters, digits, periods and hyphens in app.id for Simulator".into());
     }
-    Ok(Some(id.clone()))
+    Ok(Some(id.to_owned()))
 }
 
 pub(super) fn identifier(
@@ -75,15 +96,7 @@ pub fn build_app_with_launch_audit(
     source: &Path,
     audit: &Path,
 ) -> Result<Product> {
-    app_product_at(
-        options,
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::LinkWithLaunchAudit(audit),
-        None,
-    )
+    options.link_standalone(app, source, BuildAction::LinkWithLaunchAudit(audit))
 }
 
 #[derive(Serialize)]
@@ -251,7 +264,8 @@ pub(super) fn plist_with_network(
         multiple_scenes,
         Vec::new(),
         &contract::Manifest::default(),
-    );
+    )
+    .unwrap();
     exact_apple_stamp::plist::render_info_plist(&opts)
 }
 
@@ -332,7 +346,7 @@ pub(super) fn plist_options(
     multiple_scenes: bool,
     app_fonts: Vec<String>,
     manifest: &contract::Manifest,
-) -> exact_apple_stamp::plist::PlistOptions {
+) -> Result<exact_apple_stamp::plist::PlistOptions> {
     let mut opts = exact_apple_stamp::plist::PlistOptions::minimal(identifier, name);
     opts.url_schemes = vec![app_url_scheme(identifier), "exact3".into()];
     opts.allows_local_networking = images;
@@ -342,6 +356,8 @@ pub(super) fn plist_options(
     opts.with_app_preferences(manifest)
         .with_url_schemes(manifest)
         .with_open_url_schemes(manifest)
+        .with_background_tasks(manifest)
+        .map_err(|e| e.to_string().into())
 }
 
 pub(super) fn worlds(
@@ -556,12 +572,16 @@ pub(super) fn check_executable_markers(
     Ok(())
 }
 
-/// A new native selection owns its whole bundle, including removed providers.
+/// Recreate the bundle to drop removed providers and all standalone icons
+/// from the previous catalog, including sizes the new build no longer uses.
 pub(super) fn prepare_bundle(bundle: &Path) -> Result<()> {
     if bundle.is_symlink() {
         return Err("product bundle cannot be a symlink".into());
     }
-    if bundle.join("ExactModules.json").is_file() || bundle.join("Frameworks").is_dir() {
+    if bundle.join("ExactModules.json").is_file()
+        || bundle.join("Frameworks").is_dir()
+        || bundle.join("Assets.car").is_file()
+    {
         fs::remove_dir_all(bundle).map_err(|e| e.to_string())?;
     }
     fs::create_dir_all(bundle).map_err(|e| e.to_string())?;

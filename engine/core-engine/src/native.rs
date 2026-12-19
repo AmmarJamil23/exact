@@ -1169,58 +1169,56 @@ fn close_id(props: &Properties) -> Option<Text> {
 pub(super) fn field(
     sides: &mut Sides,
     node: u32,
-    kind: Kind,
+    margins: [f32; 2],
     site: Site,
     control: Option<&str>,
     source: &exact_core::scene_delta::TextNode,
     linked: Option<exact_core_plan::native_tables::NativeTables>,
 ) -> Result<(), String> {
     use exact_scene::{field_capitalization, field_content, field_keyboard, field_returnkey};
-    if kind == Kind::Field {
-        let raw_ty = control.unwrap_or("text").to_ascii_lowercase();
-        let is_textarea = source
-            .properties
-            .string(StringProperty::SemanticTag)
-            .is_some_and(|tag| tag == "textarea");
-        let ty = if is_textarea { "text" } else { raw_ty.as_str() };
-        let special = matches!(ty, "email" | "url" | "password");
-        let keyboard = if ty == "password" { "text" } else { ty };
-        let keyboard_id = field_keyboard(keyboard).or_else(|_| field_keyboard("text"))?;
-        let content = match ty {
-            "email" => "email",
-            "password" => "current-password",
-            _ => "on",
-        };
-        let mut row = FieldHints {
-            node,
-            capitalization: field_capitalization(if special { "none" } else { "sentences" })?,
-            keyboard: keyboard_id,
-            returnkey: field_returnkey(if is_textarea {
-                "enter"
-            } else if ty == "search" {
-                "search"
-            } else {
-                "done"
-            })?,
-            content: field_content(content)?,
-            correction_off: special.into(),
-            secure: u32::from(ty == "password"),
-            content_sizing: u32::from(is_textarea && site.content_sizing),
-            coloured: site.placeholder_colour.is_some().into(),
-            light: site.placeholder_colour.unwrap_or_default()[0],
-            dark: site.placeholder_colour.unwrap_or_default()[1],
-            ..FieldHints::default()
-        };
-        if let Some(read) = linked.and_then(|rows| rows.field) {
-            read(&source.properties, ty, &mut row)?;
-        }
-        let placeholder = source
-            .properties
-            .owned(StringProperty::Placeholder)
-            .map_err(|e| format!("{e:?}"))?
-            .unwrap_or_default();
-        insert(sides, row, placeholder);
+    let raw_ty = control.unwrap_or("text").to_ascii_lowercase();
+    let is_textarea = source
+        .properties
+        .string(StringProperty::SemanticTag)
+        .is_some_and(|tag| tag == "textarea");
+    let ty = if is_textarea { "text" } else { raw_ty.as_str() };
+    let special = matches!(ty, "email" | "url" | "password");
+    let (keyboard, content, returnkey) = match ty {
+        _ if is_textarea => ("text", "on", "enter"),
+        "email" => ("email", "email", "done"),
+        "password" => ("text", "current-password", "done"),
+        "search" => ("search", "on", "search"),
+        _ => (ty, "on", "done"),
+    };
+    let keyboard = field_keyboard(keyboard).or_else(|_| field_keyboard("text"))?;
+    let [light, dark] = site.placeholder_colour.unwrap_or_default();
+    let mut row = FieldHints {
+        node,
+        capitalization: field_capitalization(if special { "none" } else { "sentences" })?,
+        keyboard,
+        returnkey: field_returnkey(returnkey)?,
+        content: field_content(content)?,
+        correction_off: special.into(),
+        search: u32::from(ty == "search"),
+        secure: u32::from(ty == "password"),
+        selection_change: u32::from(is_textarea && site.selection_change),
+        content_sizing: u32::from(is_textarea && site.content_sizing),
+        coloured: site.placeholder_colour.is_some().into(),
+        light,
+        dark,
+        scroll_margin_top: margins[0],
+        scroll_margin_bottom: margins[1],
+        ..FieldHints::default()
+    };
+    if let Some(read) = linked.and_then(|rows| rows.field) {
+        read(&source.properties, ty, &mut row)?;
     }
+    let placeholder = source
+        .properties
+        .owned(StringProperty::Placeholder)
+        .map_err(|e| format!("{e:?}"))?
+        .unwrap_or_default();
+    insert(sides, row, placeholder);
     Ok(())
 }
 
@@ -1238,6 +1236,7 @@ pub(super) fn press_feedback(
 }
 
 pub(super) fn present<const SELECT: u32>(
+    core: &exact_core_plan::paint::Reader<'_>,
     sides: &mut Sides,
     [w, h]: [f32; 2],
     node: u32,
@@ -1247,15 +1246,13 @@ pub(super) fn present<const SELECT: u32>(
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
     presentation: exact_core_plan::presentation::Presentation,
 ) -> Result<(), String> {
-    if kind == Kind::Scroll && !cfg!(exact_host_appkit) {
-        let offset = |prop: PropId| match row.properties.carried()?.get(prop as u16)? {
-            Value::Float(bits) => Some(f64::from_bits(*bits) as f32),
-            _ => None,
-        };
-        let left = offset(PropId::ScrollLeft);
-        let top = offset(PropId::ScrollTop);
+    if kind == Kind::Scroll {
+        use exact_core_plan::lists::scroll_offset;
+        let left = scroll_offset(&row.properties, PropId::ScrollLeft);
+        let top = scroll_offset(&row.properties, PropId::ScrollTop);
         let axes = u32::from(left.is_some()) | (u32::from(top.is_some()) << 1);
-        if axes != 0 {
+        // Leave the first request pending until a window has rows to position.
+        if axes != 0 && (!cfg!(exact_host_appkit) || core.list_total_count(row.id) != Some(0)) {
             let (x, y) = (left.unwrap_or_default(), top.unwrap_or_default());
             side(sides, exact_scene::ScrollPosition::new(node, axes, x, y));
         }

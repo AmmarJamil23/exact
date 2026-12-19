@@ -119,7 +119,7 @@ impl Gap {
     ) -> Result<Self, LayoutRefusal> {
         let terms = match value {
             LengthValue::Auto => CalcExpression {
-                px: f64::from(font),
+                px: f64::from(font.round()),
                 ..Default::default()
             },
             LengthValue::Keyword(k) => return Err(LayoutRefusal::UnlinkedSolver(k.name())),
@@ -345,7 +345,30 @@ impl Columns {
                 "aligned columns with percentage block sizes",
             ));
         }
-        self.metrics = BlockMetrics::new(style, &self.space, ctx.tree.calc_table())?;
+        let calc = ctx.tree.calc_table();
+        if style.size_containment().is_some()
+            && self.space.fixed[0].is_none()
+            && self.space.needs_intrinsic_inline(style)
+        {
+            let Some(answer) = ctx.child else {
+                return Ok(FrameStep::Ask(Question {
+                    node: ctx.node,
+                    solver: Solver::Columns,
+                    kind: QuestionKind::Intrinsic(IntrinsicInput {
+                        ignore_preferred_inline_size: true,
+                        ignore_inline_bounds: true,
+                        ..self.space.intrinsic_input(ctx.tree.epoch(ctx.node))
+                    }),
+                }));
+            };
+            let FrameAnswer::Intrinsic(sizes) = answer? else {
+                return Err(LayoutRefusal::UnsupportedSpace);
+            };
+            let metrics = BlockMetrics::new(style, &self.space, calc)?;
+            let (width, definite) = metrics.fit_inline(style, &self.space, calc, sizes)?;
+            self.space.fixed[0] = Some((width, Definite(definite)));
+        }
+        self.metrics = BlockMetrics::new(style, &self.space, calc)?;
         let inline = self
             .metrics
             .inner(0)
@@ -357,7 +380,7 @@ impl Columns {
             style.column_style().gap,
             ctx.tree.text_style(ctx.node).font.size,
             inline,
-            ctx.tree.calc_table(),
+            calc,
         )?;
         self.tracks = Some(Tracks::new(
             inline,
@@ -1031,15 +1054,9 @@ impl SolverFrame for Columns {
                     FrameStep::Ask(Question {
                         node: ctx.node,
                         solver: Solver::Columns,
-                        kind: QuestionKind::Intrinsic(IntrinsicInput {
-                            writing: self.space.writing,
-                            env: self.space.env,
-                            epoch: ctx.tree.epoch(ctx.node),
-                            percent_basis: self.space.percent_basis,
-                            definite_block: self.space.fixed[1]
-                                .and_then(|(size, definite)| definite.0.then_some(size)),
-                            ..Default::default()
-                        }),
+                        kind: QuestionKind::Intrinsic(
+                            self.space.intrinsic_input(ctx.tree.epoch(ctx.node)),
+                        ),
                     })
                 }
             }

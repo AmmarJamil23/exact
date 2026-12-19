@@ -122,7 +122,7 @@ fn solve_lanes_child(
         || !matches!(cs.position, Position::Static | Position::Relative)
         || cs.order != 0
         || cs.writing != Writing::default()
-        || cs.columns.is_some()
+        || cs.block.is_some()
         || cinfo.has_text
         || cinfo.deps.nan_lengths != 0
         || !matches!(
@@ -1199,7 +1199,7 @@ fn try_answer_cold_grid_lanes_inner(
         || s.writing != Writing::default()
         || s.aspect_ratio.is_some()
         || !non_scrolling_overflow(s)
-        || s.columns.is_some()
+        || s.block.is_some()
         || info.has_text
         || info.has_leaf
         || tree.text_style(node).properties.is_some()

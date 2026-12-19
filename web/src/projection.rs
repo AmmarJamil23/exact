@@ -427,6 +427,7 @@ pub(crate) fn project_plan<'p>(
             discrete: page.cold.discrete,
             mounted_reader: page.cold.mounted_reader,
             mounted: page.cold.mounted,
+            persisted_text: page.cold.persisted_text,
             ..Default::default()
         };
     } else {
@@ -467,8 +468,7 @@ pub(crate) fn project_plan<'p>(
                     .map_err(unsupported)?;
             crate::control::activate(plan, &mut page).map_err(unsupported)?;
             let before = page.activation.len();
-            let prefix = nodes::runtime(plan, &mut page.activation, context.census.development)
-                .map_err(unsupported)?;
+            let prefix = nodes::runtime(plan, &mut page.activation).map_err(unsupported)?;
             page.shift_activation_view(prefix);
             if let Some(view) = &page.activation_view {
                 let suffix = page.activation.len() - before - prefix;
@@ -746,10 +746,12 @@ fn emit_checked(
             }
         }
     }
-    // The live plan emits the full document list, without the runner's window wrappers.
+    // The outlet adopts visits as direct children. A window rail would be
+    // adopted as the first visit and leave its old row inside the new one.
     let cold_mount = *live
         && node.node_type == NodeType::List
-        && node.props.bool(PropId::Virtualized) == Some(true);
+        && node.props.bool(PropId::Virtualized) == Some(true)
+        && !crate::list_window::visit_list(plan, site);
     let window = cold_mount
         .then(|| crate::list_window::pitch(plan, site))
         .flatten();
@@ -838,12 +840,13 @@ fn emit_checked(
     let enabled = interactive && node.props.bool(PropId::Disabled) != Some(true);
     let authored = plan.node(site);
     let kind = crate::control::row_kind(plan, site.0 as usize, &authored);
-    let reader = authored.handlers.iter().any(|h| {
-        matches!(
-            plan.handler(h).event,
-            exact_plan::EventKind::Input | exact_plan::EventKind::Change
-        )
-    });
+    let handles = |event| {
+        authored
+            .handlers
+            .iter()
+            .any(|h| plan.handler(h).event == event)
+    };
+    let reader = handles(exact_plan::EventKind::Input) || handles(exact_plan::EventKind::Change);
     let text_reader = kind == 2 && matches!(tag, "input" | "textarea") && reader;
     if plan.router.is_some()
         && enabled
@@ -875,13 +878,8 @@ fn emit_checked(
     page.cold.mounted_reader |= text_reader;
     page.cold.reader |= enabled && text_reader;
     let control_press = plan.router.is_some() && kind == 1;
-    let records_press = enabled
-        && (tag == "button" || control_press)
-        && plan
-            .node(site)
-            .handlers
-            .iter()
-            .any(|h| plan.handler(h).event == exact_plan::EventKind::Press);
+    let records_press =
+        enabled && (tag == "button" || control_press) && handles(exact_plan::EventKind::Press);
     page.cold.press |= records_press;
     page.cold.control_press |= records_press && control_press;
     let reset = if pressable { RESET } else { "" };
@@ -940,6 +938,7 @@ fn emit_checked(
         page.cold.mounted = true;
         page.cold.discrete |= kind == 1;
     }
+    let mut row_id = String::new();
     let mut attrs = if *live {
         if census.split_regions {
             page.region_site(site);
@@ -991,7 +990,11 @@ fn emit_checked(
         page.cold.gesture_values = true;
         attrs.push_str(&format!(" data-gesture-slot=\"{slot}\""));
     }
-    if crate::control::readonly(plan, site.0 as usize, &plan.node(site)) {
+    if *live && text_reader && crate::web_persist::persisted_field(plan, census, site.0 as usize) {
+        page.cold.persisted_text = true;
+        attrs.push_str(" data-exact-persist");
+    }
+    if crate::control::readonly(plan, site.0 as usize, &authored) {
         attrs.push_str(" readonly");
     }
     let stepped_range = props::stepped_range(plan, site.0 as usize);
@@ -1217,7 +1220,9 @@ fn emit_checked(
                     if tag == "img" && id == PropId::ImageSource {
                         img_src_at = Some(attrs.len());
                     }
-                    if tag == "img" && id == PropId::Loading {
+                    if id == PropId::TestId && label.is_some_and(|l| l.fixed) {
+                        row_id = attr;
+                    } else if tag == "img" && id == PropId::Loading {
                         if let Some(pos) = img_src_at {
                             attrs.insert_str(pos, &attr);
                             img_src_at = Some(pos + attr.len());
@@ -1317,6 +1322,8 @@ fn emit_checked(
             page.html.push_str(&format!(" style=\"{css}\""));
         }
     }
+    // Group the attributes shared across rows before the item identifier.
+    page.html.push_str(&row_id);
     page.html.push('>');
     if let Some(href) = region_link.filter(|_| collect_links) {
         record_region_link(&mut page.region_links, &href);

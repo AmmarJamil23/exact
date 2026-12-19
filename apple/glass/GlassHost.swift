@@ -20,6 +20,89 @@ private final class GlassHostAssocKey {
   static let token = GlassHostAssocKey()
 }
 
+// The mask path still limits hits. Each press extends the visible area near its own edges.
+private final class GlassRoom: CALayer {}
+
+@MainActor func hasGlassRoom(_ scroll: SceneScroll?) -> Bool {
+  guard let scroll, let mask = scroll.layer.mask, mask.sublayers?.first is GlassRoom else {
+    return false
+  }
+  // A pan or resize invalidates the opening in viewport coordinates.
+  if mask.frame == scroll.bounds { return true }
+  mask.sublayers = nil
+  return false
+}
+
+private final class GlassPress: UIGestureRecognizer {
+  private weak var scroll: SceneScroll?
+  private weak var room: GlassRoom?
+  weak var target: SceneControl?
+
+  // UIKit animates glass only for touches in its subtree. Keep authored children
+  // in front and let the original control own the action and accessibility.
+  func install(on view: UIView, behindChildrenIn content: UIView) {
+    cancelsTouchesInView = false
+    delaysTouchesEnded = false
+    view.addGestureRecognizer(self)
+    guard let control = view as? SceneControl else { return }
+    let button = SceneControl(frame: content.bounds)
+    button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    button.isAccessibilityElement = false
+    button.addAction(
+      UIAction { [weak control] _ in
+        guard let control, control.isEnabled else { return }
+        control.sendActions(for: .touchUpInside)
+      }, for: .touchUpInside)
+    content.insertSubview(button, at: 0)
+    target = button
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    super.touchesBegan(touches, with: event)
+    guard room?.superlayer == nil, let view,
+      let scroll = sequence(first: view, next: \.superview).dropFirst().first(where: {
+        $0 is SceneScroll
+      }) as? SceneScroll, let host = scroll.host,
+      scroll.clipsToBounds || hasGlassRoom(scroll)
+    else { return }
+    let rect = scroll.convert(view.bounds, from: view).offsetBy(
+      dx: -scroll.bounds.minX, dy: -scroll.bounds.minY)
+    let current = scroll.layer.mask as? CAShapeLayer
+    let port = current?.path?.boundingBoxOfPath ?? CGRect(origin: .zero, size: scroll.bounds.size)
+    let expanded = rect.insetBy(dx: -8, dy: -8)
+    guard port.contains(rect), !port.contains(expanded) else { return }
+    let mask = current ?? CAShapeLayer()
+    suppressLayerActions(mask)
+    mask.frame = scroll.bounds
+    let room = GlassRoom()
+    suppressLayerActions(room)
+    room.frame = expanded
+    room.backgroundColor = UIColor.black.cgColor
+    mask.addSublayer(room)
+    if scroll.layer.mask !== mask { scroll.layer.mask = mask }
+    (self.scroll, self.room) = (scroll, room)
+    host.clip(UInt32(scroll.tag), scroll)
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+    super.touchesEnded(touches, with: event)
+    state = .failed
+  }
+  override func reset() {
+    super.reset()
+    releaseRoom()
+  }
+
+  func releaseRoom() {
+    defer { room = nil }
+    guard let scroll, let room, let mask = room.superlayer, mask === scroll.layer.mask else {
+      return
+    }
+    room.removeFromSuperlayer()
+    scroll.host?.clip(UInt32(scroll.tag), scroll)
+  }
+}
+
 private final class GlassEffectView: UIVisualEffectView {
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     let hit = super.hitTest(point, with: event)
@@ -38,26 +121,22 @@ func layoutTextMaterial(_ editor: UITextView) {
   }
 }
 
-/// Opt-in UIKit Liquid Glass and system material presenter (`LLP 1053.000`, `LLP 1069.011`,
-/// `P9` opt-in link unit, `P12` session-scoped via associated object on `SessionView`).
-///
-/// Renders `UIGlassEffect` (`backgroundMaterial="glass"` / `"glass-clear"`),
-/// `UIGlassContainerEffect` (`glassGroup`), `UIBlurEffect` system materials (and pre-iOS-26
-/// fallbacks), dynamic `-exact-glass-tint`, `glassInteractive`, and `UIButton.Configuration`
-/// glass/prominent-glass button styles.
+/// Opt-in UIKit materials and button styles (LLP 1053.000, LLP 1069.011).
 @MainActor
 final class GlassHost {
   private final class Entry {
     let effectView: UIVisualEffectView
-    var isGroup: Bool
-    var configured: Bool = false
-    var material: UInt32 = 0
-    var groupMode: UInt32 = 0
-    var groupSpacing: Float = 0
-    var interactive: Bool = false
-    var tinted: Bool = false
-    var tintLight: UInt32 = 0
-    var tintDark: UInt32 = 0
+    let isGroup: Bool
+    var applied: ExactSceneMaterial?
+    var press: GlassPress?
+
+    @MainActor func removePress() {
+      guard let press else { return }
+      press.releaseRoom()
+      press.target?.removeFromSuperview()
+      press.view?.removeGestureRecognizer(press)
+      self.press = nil
+    }
 
     init(effectView: UIVisualEffectView, isGroup: Bool) {
       self.effectView = effectView
@@ -86,6 +165,7 @@ final class GlassHost {
   static func detach(from view: SessionView) {
     guard let host = attached(to: view) else { return }
     for entry in host.entries.values {
+      entry.removePress()
       entry.effectView.removeFromSuperview()
     }
     host.entries.removeAll()
@@ -93,8 +173,6 @@ final class GlassHost {
     objc_setAssociatedObject(view, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
-  /// Return the container view that children of `view` should mount into when `view` hosts a
-  /// `glassGroup` (`UIGlassContainerEffect`) or material (`UIVisualEffectView.contentView`).
   func mountTarget(for view: UIView) -> UIView {
     guard view.tag > 0, let entry = entries[UInt32(view.tag)],
       entry.effectView.superview === view
@@ -109,13 +187,11 @@ final class GlassHost {
       retire(id, on: session)
       return
     }
-    guard let row: ExactSceneMaterial = snapshot.row(id, .material) else {
-      clearButtonStyleIfNeeded(id, view: hostView)
+    guard var row: ExactSceneMaterial = snapshot.row(id, .material) else {
       retire(id, restoringTo: hostView, on: session)
       return
     }
 
-    // Native button styles (`buttonStyle="glass"`, `"prominent-glass"`, etc.) apply to `UIButton`.
     if let button = hostView as? UIButton, row.button_style != 0 {
       // Replace a live configuration directly so UIKit never sees a missing configuration.
       if entries[id] != nil { retire(id, restoringTo: hostView, on: session) }
@@ -123,32 +199,30 @@ final class GlassHost {
       applyButtonStyle(button, id: id, row: row, session: session)
       return
     }
-    clearButtonStyleIfNeeded(id, view: hostView)
-
     let isGroup = row.group != 0
-    let hasMaterial = row.material != 0
-    guard isGroup || hasMaterial else {
+    guard isGroup || row.material != 0 else {
       retire(id, restoringTo: hostView, on: session)
       return
     }
 
-    let isInteractive: Bool
-    switch row.interactive {
-    case 1: isInteractive = false
-    case 2: isInteractive = true
-    default:
-      isInteractive =
-        (node.flags & SceneFlag.pressable != 0) && (node.flags & SceneFlag.disabled == 0)
+    clearButtonStyle(id, view: hostView)
+    if row.interactive == 0 {
+      let enabled = node.flags & (SceneFlag.pressable | SceneFlag.disabled) == SceneFlag.pressable
+      row.interactive = enabled ? 2 : 1
     }
 
     let entry: Entry
-    var containerChanged = false
     if let existing = entries[id], existing.isGroup == isGroup,
       existing.effectView.superview === hostView
     {
       entry = existing
+      let effect = entry.effectView
+      if effect.frame != hostView.bounds { effect.frame = hostView.bounds }
+      if effect.contentView.tag != Int(id) { effect.contentView.tag = Int(id) }
+      if !effect.isUserInteractionEnabled { effect.isUserInteractionEnabled = true }
     } else {
       if let old = entries.removeValue(forKey: id) {
+        old.removePress()
         reparentChildren(from: old.effectView.contentView, to: hostView)
         old.effectView.removeFromSuperview()
       }
@@ -157,71 +231,37 @@ final class GlassHost {
       ev.frame = hostView.bounds
       ev.contentView.tag = Int(id)
       ev.isUserInteractionEnabled = true
-      // Respect the box's overflow policy for groups so visible overflow children are not cut off;
-      // material backdrop views clip their own corners via `clipCorners`.
+      // A group lets its children overflow unless the box clips them.
       ev.clipsToBounds = !isGroup
       // Only scene children belong inside the effect. UIKit owns the editor's
       // scrolling text, selection and cursor.
       hostView.insertSubview(ev, at: 0)
       entry = Entry(effectView: ev, isGroup: isGroup)
       entries[id] = entry
-      containerChanged = true
-    }
-
-    if entry.effectView.frame != hostView.bounds {
-      entry.effectView.frame = hostView.bounds
-    }
-    if entry.effectView.contentView.tag != Int(id) {
-      entry.effectView.contentView.tag = Int(id)
-    }
-    if !entry.effectView.isUserInteractionEnabled {
-      entry.effectView.isUserInteractionEnabled = true
-    }
-
-    if containerChanged {
       remountSceneChildren(of: id, on: session)
     }
 
-    let needsUpdate =
-      !entry.configured
-      || entry.material != row.material
-      || entry.groupMode != row.group
-      || entry.groupSpacing != row.group_spacing
-      || entry.interactive != isInteractive
-      || entry.tinted != (row.tinted != 0)
-      || entry.tintLight != row.tint_light
-      || entry.tintDark != row.tint_dark
-
-    if needsUpdate {
-      entry.configured = true
-      entry.material = row.material
-      entry.groupMode = row.group
-      entry.groupSpacing = row.group_spacing
-      entry.interactive = isInteractive
-      entry.tinted = row.tinted != 0
-      entry.tintLight = row.tint_light
-      entry.tintDark = row.tint_dark
-      let hasVisibleTint =
-        row.tinted != 0 && ((row.tint_light & 0xFF) != 0 || (row.tint_dark & 0xFF) != 0)
-      let tint =
-        hasVisibleTint
-        ? dynamicColor(light: row.tint_light, dark: row.tint_dark)
-        : nil
-      applyEffect(
-        to: entry.effectView,
-        isGroup: isGroup,
-        groupMode: row.group,
-        groupSpacing: row.group_spacing,
-        material: row.material,
-        interactive: isInteractive,
-        tint: tint)
+    let old = entry.applied
+    if old?.material != row.material || old?.group != row.group
+      || old?.group_spacing != row.group_spacing || old?.interactive != row.interactive
+      || old?.tinted != row.tinted || old?.tint_light != row.tint_light
+      || old?.tint_dark != row.tint_dark
+    {
+      entry.applied = row
+      applyEffect(to: entry.effectView, row)
+      if #available(iOS 26, *), !isGroup, isGlassMaterial(row.material), row.interactive == 2 {
+        if entry.press == nil {
+          let press = GlassPress(target: nil, action: nil)
+          press.install(on: hostView, behindChildrenIn: entry.effectView.contentView)
+          entry.press = press
+        }
+      } else {
+        entry.removePress()
+      }
     }
 
-    #if APPEARANCE
-      let clipSource: CALayer? =
-        session.layers[id] ?? (hostView.layer.cornerRadius > 0 ? hostView.layer : nil)
-      clipCorners(id, from: clipSource)
-    #endif
+    let corners = session.layers[id] ?? (hostView.layer.cornerRadius > 0 ? hostView.layer : nil)
+    clipCorners(id, from: corners)
   }
 
   func clipCorners(_ id: UInt32, from paintLayer: CALayer?) {
@@ -250,17 +290,14 @@ final class GlassHost {
     _ id: UInt32, restoringTo parent: UIView? = nil, on session: SessionView? = nil,
     removingNode: Bool = false, keepingDisplay: Bool = false
   ) {
-    if keepingDisplay {
-      styledButtons.remove(id)
-      entries.removeValue(forKey: id)
-      return
-    }
-    if let parent {
-      clearButtonStyleIfNeeded(id, view: parent)
+    let removed = entries.removeValue(forKey: id)
+    removed?.removePress()
+    if let parent, !keepingDisplay {
+      clearButtonStyle(id, view: parent)
     } else {
       styledButtons.remove(id)
     }
-    guard let entry = entries.removeValue(forKey: id) else { return }
+    guard !keepingDisplay, let entry = removed else { return }
     if !removingNode, let parent = parent ?? entry.effectView.superview {
       reparentChildren(from: entry.effectView.contentView, to: parent)
     }
@@ -271,20 +308,13 @@ final class GlassHost {
   }
 
   func refreshAppearance(on session: SessionView) {
-    for id in Array(entries.keys) {
-      sync(id, on: session)
-    }
-    for id in Array(styledButtons) {
-      sync(id, on: session)
-    }
+    for id in entries.keys { sync(id, on: session) }
+    for id in styledButtons { sync(id, on: session) }
   }
 
   func clearButtonStyle(_ id: UInt32, view: UIView) {
-    clearButtonStyleIfNeeded(id, view: view)
-  }
-
-  private func clearButtonStyleIfNeeded(_ id: UInt32, view: UIView) {
     guard styledButtons.remove(id) != nil, let button = view as? UIButton else { return }
+    button.configurationUpdateHandler = nil
     button.configuration = nil
   }
 
@@ -307,37 +337,23 @@ final class GlassHost {
     }
   }
 
-  private func applyEffect(
-    to ev: UIVisualEffectView,
-    isGroup: Bool,
-    groupMode: UInt32,
-    groupSpacing: Float,
-    material: UInt32,
-    interactive: Bool,
-    tint: UIColor?
-  ) {
-    if isGroup {
-      ev.contentView.backgroundColor = nil
+  private func applyEffect(to ev: UIVisualEffectView, _ row: ExactSceneMaterial) {
+    ev.contentView.backgroundColor = nil
+    if row.group != 0 {
       if #available(iOS 26.0, *) {
         let container = UIGlassContainerEffect()
-        // Both mode 1 (`glassGroup="auto"`, resolved from main-axis gap) and mode 2 (explicit)
-        // carry the resolved spacing in `groupSpacing`.
-        if groupMode == 1 || groupMode == 2 {
-          container.spacing = CGFloat(groupSpacing)
-        }
+        container.spacing = CGFloat(row.group_spacing)
         ev.effect = container
       } else {
         ev.effect = nil
       }
-      return
-    }
-
-    if isGlassMaterial(material) {
+    } else if isGlassMaterial(row.material) {
+      let material = row.material
+      let tint = glassTint(row)
       if #available(iOS 26.0, *) {
         let glass = UIGlassEffect(style: material == 22 ? .clear : .regular)
-        glass.isInteractive = interactive
+        glass.isInteractive = row.interactive == 2
         glass.tintColor = tint
-        ev.contentView.backgroundColor = nil
         ev.effect = glass
       } else {
         let fallbackStyle: UIBlurEffect.Style =
@@ -352,11 +368,9 @@ final class GlassHost {
             return UIColor(white: 1.0, alpha: material == 22 ? 0.18 : 0.42)
           }
       }
-      return
+    } else {
+      ev.effect = UIBlurEffect(style: blurStyle(for: row.material))
     }
-
-    ev.effect = UIBlurEffect(style: blurStyle(for: material))
-    ev.contentView.backgroundColor = nil
   }
 
   private func blurStyle(for material: UInt32) -> UIBlurEffect.Style {
@@ -419,9 +433,7 @@ final class GlassHost {
         config.baseForegroundColor = dynamicColor(light: ink.light, dark: ink.dark)
       }
     }
-    if row.tinted != 0 && ((row.tint_light & 0xFF) != 0 || (row.tint_dark & 0xFF) != 0) {
-      config.baseBackgroundColor = dynamicColor(light: row.tint_light, dark: row.tint_dark)
-    }
+    if let tint = glassTint(row) { config.baseBackgroundColor = tint }
     #if VISUAL_STYLE
       // Preserve an authored disabled appearance without enabling the control.
       if (session.snapshot?.node(id)?.flags ?? 0) & SceneFlag.disabled != 0,
@@ -494,18 +506,17 @@ final class GlassHost {
     }
   #endif
 
-  /// Dynamic `UIColor` that automatically resolves against the view's effective `UITraitCollection`
-  /// (including local `color-scheme` overrides applied by `ColourScopes.swift`).
-  private func dynamicColor(light: UInt32, dark: UInt32) -> UIColor {
-    if light == dark {
-      return unpack(light)
-    }
-    return UIColor { traits in
-      self.unpack(traits.userInterfaceStyle == .dark ? dark : light)
-    }
+  private func glassTint(_ row: ExactSceneMaterial) -> UIColor? {
+    guard row.tinted != 0, (row.tint_light | row.tint_dark) & 255 != 0 else { return nil }
+    return dynamicColor(light: row.tint_light, dark: row.tint_dark)
   }
 
-  private func unpack(_ packed: UInt32) -> UIColor {
+  private func dynamicColor(light: UInt32, dark: UInt32) -> UIColor {
+    if light == dark { return Self.unpack(light) }
+    return UIColor { Self.unpack($0.userInterfaceStyle == .dark ? dark : light) }
+  }
+
+  private static func unpack(_ packed: UInt32) -> UIColor {
     UIColor(
       red: CGFloat((packed >> 24) & 0xFF) / 255.0,
       green: CGFloat((packed >> 16) & 0xFF) / 255.0,
@@ -533,6 +544,10 @@ extension SessionView {
   }
 
   func resetRecycledMaterialView(_ id: UInt32, _ view: UIView) {
+    if let scroll = view as? SceneScroll, hasGlassRoom(scroll) {
+      scroll.layer.mask?.sublayers = nil
+      clip(id, scroll)
+    }
     GlassHost.attached(to: self)?.retire(id, restoringTo: view, on: self, removingNode: false)
   }
 

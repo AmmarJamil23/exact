@@ -30,6 +30,10 @@ fn target(catalyst: bool) -> String {
 }
 
 fn compile_swift(files: &[&Path], out: &Path, catalyst: bool) {
+    compile_scene(files, out, catalyst, false);
+}
+
+fn compile_scene(files: &[&Path], out: &Path, catalyst: bool, material: bool) {
     let platform = if catalyst {
         "macosx"
     } else {
@@ -46,8 +50,13 @@ fn compile_swift(files: &[&Path], out: &Path, catalyst: bool) {
     let target = target(catalyst);
     let header = out.with_extension("h");
     let scene = out.with_extension("swift");
-    fs::write(&header, exact_scene::C_HEADER).unwrap();
-    fs::write(&scene, exact_scene::SWIFT).unwrap();
+    let (c, swift) = if material {
+        (exact_scene::NATIVE_C_HEADER, exact_scene::NATIVE_SWIFT)
+    } else {
+        (exact_scene::C_HEADER, exact_scene::SWIFT)
+    };
+    fs::write(&header, c).unwrap();
+    fs::write(&scene, swift).unwrap();
     let mut cmd = Command::new("xcrun");
     cmd.args([
         "swiftc",
@@ -64,6 +73,9 @@ fn compile_swift(files: &[&Path], out: &Path, catalyst: bool) {
         cmd.arg("-Fsystem")
             .arg(ios.join("System/Library/Frameworks"));
         cmd.arg("-L").arg(ios.join("usr/lib"));
+    }
+    if material {
+        cmd.arg("-DAPPEARANCE");
     }
     cmd.args(["-DBOX_PAINT", "-import-objc-header"])
         .arg(header)
@@ -83,6 +95,7 @@ import Foundation
 import UIKit
 
 typealias SceneScrollBase = UIScrollView
+typealias SceneControlBase = UIControl
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
 
@@ -93,10 +106,16 @@ final class Snapshot {
   var nodes: [UInt32: ExactSceneNode] = [:]
   var clips: [UInt32: ExactSceneClipRect] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
+  #if APPEARANCE
+    var materials: [UInt32: ExactSceneMaterial] = [:]
+  #endif
   var pattern: ExactSceneBorderPattern?
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
+    #if APPEARANCE
+      case .material: return materials[id] as? T
+    #endif
     case .cliprect: return clips[id] as? T
     case .paint: return paints[id] as? T
     case .borderpattern: return pattern?.node == id ? pattern as? T : nil
@@ -196,6 +215,115 @@ struct SolidDirectCornerMain {
 "#;
 
 #[test]
+fn only_the_pressed_glass_gets_room_outside_the_scroll_clip() {
+    let temp = tempfile::tempdir().unwrap();
+    let harness = temp.path().join("Probe.swift");
+    fs::write(
+        &harness,
+        [BOX_HOST, include_str!("GlassScrollProbe.swift")].concat(),
+    )
+    .unwrap();
+    let bin = temp.path().join("glass_scroll");
+    compile_scene(
+        &[
+            &root().join("apple/swift/Style.swift"),
+            &root().join("apple/glass/GlassHost.swift"),
+            &root().join("apple/glass/ButtonConfiguration.swift"),
+            &harness,
+        ],
+        &bin,
+        true,
+        true,
+    );
+    let run = Command::new(bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn native_clip_uses_published_size_before_placement() {
+    let temp = tempfile::tempdir().unwrap();
+    let harness = temp.path().join("Probe.swift");
+    let style = root().join("apple/swift/Style.swift");
+    let bin = temp.path().join("native_clip");
+    fs::write(
+        &harness,
+        [
+            BOX_HOST,
+            r#"
+final class NativeContainer: UIView {}
+@MainActor func isNativeViewHook(_ host: SessionView, _ view: UIView) -> Bool {
+  view is NativeContainer
+}
+@main @MainActor struct Probe {
+  static func main() {
+    let host = SessionView()
+    let scene = host.snapshot!
+    let view = NativeContainer()
+    host.views[1] = view
+    host.addSubview(view)
+    var node = ExactSceneNode()
+    node.node = 1
+    var paint = ExactScenePaint()
+    paint.top_left_x = 15
+    paint.top_left_y = 15
+    paint.bottom_right_x = 15
+    paint.bottom_right_y = 15
+    scene.paints[1] = paint
+    var clip = ExactSceneClipRect()
+    for width in [200, 90] {
+      node.width = Float(width)
+      node.height = 80
+      scene.nodes[1] = node
+      clip.width = node.width
+      clip.height = node.height
+      scene.clips[1] = clip
+      let old = view.bounds
+      host.style(1)
+      let expected = CGRect(origin: old.origin, size: node.frame.size)
+      guard let mask = view.layer.mask as? CAShapeLayer, let path = mask.path,
+        mask.frame == expected, view.bounds == old,
+        !path.contains(CGPoint(x: 1, y: 1)),
+        !path.contains(CGPoint(x: expected.width - 1, y: 79)),
+        path.contains(CGPoint(x: 20, y: 20))
+      else {
+        fputs("native clip missed published bounds", stderr)
+        exit(2)
+      }
+      view.bounds = CGRect(x: 3, y: 4, width: width, height: 80)
+    }
+    scene.clips[1] = nil
+    host.style(1)
+    precondition(view.layer.mask == nil)
+  }
+}
+"#,
+        ]
+        .concat(),
+    )
+    .unwrap();
+    compile_swift(&[&style, &harness], &bin, true);
+    let run = Command::new(&bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let source = fs::read_to_string(style).unwrap();
+    let seeded = source.replacen(" || isNativeViewHook(self, view)", "", 1);
+    assert_ne!(source, seeded);
+    let path = temp.path().join("Stale.swift");
+    fs::write(&path, seeded).unwrap();
+    compile_swift(&[&path, &harness], &bin, true);
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("native clip missed published bounds"));
+}
+
+#[test]
 fn border_patterns_paint_and_reset_on_a_retained_layer() {
     let temp = tempfile::tempdir().unwrap();
     let harness = temp.path().join("Probe.swift");
@@ -236,8 +364,8 @@ fn solid_direct_borderless_scene_box_preserves_corner_radius_with_w1_seed() {
     compile_swift(&[&style_path, &harness_path], &bin, false);
 
     let seeded_style = style_src.replacen(
-        "clipBoxCorners(id, nil, fallbackRadius: r)",
-        "clipBoxCorners(id, nil)",
+        "clipBoxCorners(id, fallbackRadius: r)",
+        "clipBoxCorners(id)",
         1,
     );
     assert_ne!(

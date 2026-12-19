@@ -24,6 +24,23 @@ impl Plan {
         (code, owner)
     }
 
+    /// Follow a body consisting of one at-read load without materializing a paged pool.
+    pub fn read_code_at(
+        &self,
+        code: crate::Code,
+    ) -> (crate::CodeSlice<'_>, Option<Option<crate::ArmsId>>) {
+        let mut slice = self.code_at(code);
+        let mut owner = None;
+        for _ in 0..64 {
+            let Some(row) = self.executable_alias(&slice) else {
+                break;
+            };
+            slice = self.code_at(row.body);
+            owner = Some(row.owner);
+        }
+        (slice, owner)
+    }
+
     fn executable_alias(&self, code: &[u8]) -> Option<&DerivesRow> {
         let [op, a, b, c, d, ret] = code else {
             return None;
@@ -86,7 +103,10 @@ impl Plan {
         Some(cut)
     }
 
-    pub(crate) fn validate_unsettled(&self) -> Result<(), PlanError> {
+    pub(crate) fn validate_unsettled_in(
+        &self,
+        code: &mut crate::code_pool::CodeReader<'_>,
+    ) -> Result<(), PlanError> {
         for (i, row) in self.derives.iter().enumerate() {
             if !row.unsettled {
                 if row.owner.is_some() {
@@ -98,7 +118,8 @@ impl Plan {
                 }
                 continue;
             }
-            let mut reader = crate::bytes::Reader::new(self.code(row.body));
+            let bytes = code.get(row.body).expect("validated derive range");
+            let mut reader = crate::bytes::Reader::new(&bytes);
             while !reader.is_empty() {
                 let op = Opcode::from_wire(reader.u8()?).expect("validated opcode");
                 for operand in op.operands() {
@@ -137,10 +158,25 @@ impl Plan {
 /// (LLP 1035.002 D5: a row bound by an expression is `dynamic`). Malformed
 /// code is not a literal.
 pub fn is_literal(plan: &Plan, code: &[u8]) -> bool {
-    let mut bodies = alloc::vec![code];
-    let mut seen = alloc::collections::BTreeSet::new();
-    while let Some(body) = bodies.pop() {
-        let mut r = crate::bytes::Reader::new(body);
+    const INLINE_CAP: usize = 8;
+    let mut inline_bodies = [crate::Code::default(); INLINE_CAP];
+    let mut inline_bodies_len = 0usize;
+    let mut heap_bodies = alloc::vec::Vec::new();
+    let mut inline_seen = [0u32; INLINE_CAP];
+    let mut inline_seen_len = 0usize;
+    let mut heap_seen = alloc::collections::BTreeSet::new();
+    let mut current = Some(crate::CodeSlice::borrowed(code));
+    while let Some(body) = current.take().or_else(|| {
+        if let Some(c) = heap_bodies.pop() {
+            Some(plan.code_at(c))
+        } else if inline_bodies_len > 0 {
+            inline_bodies_len -= 1;
+            Some(plan.code_at(inline_bodies[inline_bodies_len]))
+        } else {
+            None
+        }
+    }) {
+        let mut r = crate::bytes::Reader::new(&body);
         while !r.is_empty() {
             let Some(op) = r.u8().ok().and_then(Opcode::from_wire) else {
                 return false;
@@ -161,11 +197,29 @@ pub fn is_literal(plan: &Plan, code: &[u8]) -> bool {
                 }
             }
             if op == Opcode::LoadDerive {
-                let Some(row) = plan.unsettled_body(first as u32) else {
+                let id = first as u32;
+                let Some(row) = plan.unsettled_body(id) else {
                     return false;
                 };
-                if seen.insert(first) {
-                    bodies.push(plan.code(row.body));
+                let inserted = if !heap_seen.is_empty() {
+                    heap_seen.insert(id)
+                } else if inline_seen[..inline_seen_len].contains(&id) {
+                    false
+                } else if inline_seen_len < INLINE_CAP {
+                    inline_seen[inline_seen_len] = id;
+                    inline_seen_len += 1;
+                    true
+                } else {
+                    heap_seen.extend(inline_seen);
+                    heap_seen.insert(id)
+                };
+                if inserted {
+                    if inline_bodies_len < INLINE_CAP {
+                        inline_bodies[inline_bodies_len] = row.body;
+                        inline_bodies_len += 1;
+                    } else {
+                        heap_bodies.push(row.body);
+                    }
                 }
             } else if !matches!(
                 op,

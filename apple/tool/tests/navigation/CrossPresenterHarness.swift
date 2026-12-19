@@ -183,6 +183,7 @@ final class SessionView: UIView {
   var pendingModalBarHidden: [UInt32: Bool] = [:]
   var interactiveReconcileOutlets: [UInt32: ObjectIdentifier] = [:]
   var interactiveReconcileModals: [UInt32: ObjectIdentifier] = [:]
+  var postedPops: [ObjectIdentifier: ObjectIdentifier] = [:]
   var interactiveDivergedNavs: [ObjectIdentifier: ObjectIdentifier] = [:]
   var interactiveChromeCoords: [ObjectIdentifier: ObjectIdentifier] = [:]
 
@@ -201,7 +202,7 @@ final class SessionView: UIView {
   func publishWindowActivity() {}
   func drainWindowIntents() {}
   func syncSplitColumns(
-    _ outlet: UInt32, _ entries: [ExactSceneEntry],
+    _ outlet: UInt32, _ entries: [ExactSceneEntry], animatePush _: Bool,
     _ build: (ExactSceneEntry) -> UIViewController,
     _ makeNav: (UInt32) -> UINavigationController
   ) -> Bool { false }

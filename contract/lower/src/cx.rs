@@ -12,7 +12,8 @@ use crate::theme::rows::{Left, Row};
 use crate::var_tokens::Noted as NotedDesign;
 use contract_syntax::Span;
 use exact_forma as forma;
-use std::collections::BTreeMap;
+use exact_kernel_style::{StyleId, StyleProps, StyleValue, StyleValueError};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Early-stop mode for the design server's retention and write-check builds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +65,7 @@ pub struct LowerCapture {
 /// Per-compilation design/theme/icon/view state threaded explicitly through lowering and checks.
 #[derive(Default)]
 pub(crate) struct LowerCx {
+    pub style_cache: std::cell::RefCell<StyleValidationCache>,
     /// Resolved icons for this design, and the targets the app ships.
     pub icons: Vec<ResolvedIcon>,
     pub icon_paths: Option<Vec<std::path::PathBuf>>,
@@ -161,5 +163,47 @@ impl LowerCx {
             design_scan: self.design_scan.take(),
             framing_census: self.framing_census.take(),
         }
+    }
+}
+
+/// Only the kernel's row grammar is independent of the node's fonts and scope.
+#[derive(Default)]
+pub(crate) struct StyleValidationCache {
+    probe: Option<StyleProps>,
+    numbers: HashSet<(StyleId, u64)>,
+    strings: HashMap<StyleId, HashSet<Box<str>>>,
+}
+
+impl StyleValidationCache {
+    pub(crate) fn check(
+        &mut self,
+        row: StyleId,
+        value: &StyleValue,
+    ) -> Result<(), StyleValueError> {
+        let probe = self.probe.get_or_insert_with(|| {
+            exact_kernel_style::style::link_backdrop_filter();
+            exact_kernel_style::style::link_segments();
+            exact_kernel_style::style::link_wide_colors();
+            exact_kernel_style::timeline::link();
+            StyleProps::default()
+        });
+        match value {
+            StyleValue::Number(n) => {
+                let key = (row, n.to_bits());
+                if !self.numbers.contains(&key) {
+                    probe.set_dynamic(row, value)?;
+                    self.numbers.insert(key);
+                }
+            }
+            StyleValue::Text(text) => {
+                let valid = self.strings.entry(row).or_default();
+                if !valid.contains(text.as_ref()) {
+                    probe.set_dynamic(row, value)?;
+                    valid.insert(text.as_ref().into());
+                }
+            }
+            _ => probe.set_dynamic(row, value)?,
+        }
+        Ok(())
     }
 }

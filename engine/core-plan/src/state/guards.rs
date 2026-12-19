@@ -1,9 +1,7 @@
 //! Compiled route guard admission, settled-resource latching, and whole-tab validation
 //! (`LLP 1212` D1/D2, `LLP 1212.001` D1/D2).
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
 use exact_core::{CoreFault, Turn};
 use exact_core_eval::routes::{self, Entry, Routes, ViewportGeometry};
 use exact_core_eval::Step;
@@ -15,6 +13,8 @@ type Changes = BTreeMap<usize, Value>;
 
 /// The router link supplies these operations at boot and during settlement.
 pub struct RouteOps {
+    #[cfg(not(exact_core_product))]
+    pub(super) reload_value: fn(&Routes, &routes::Router) -> Value,
     pub(super) lower: fn(&Plan, &mut State, crate::BodyLink) -> Result<BTreeSet<usize>, String>,
     pub(super) guards: fn(&Plan, &State, &Changes, &BTreeSet<usize>, bool) -> Option<GuardWrites>,
     pub(super) reset: fn(&Routes, &Value, &Value) -> bool,
@@ -40,6 +40,8 @@ impl RouteOps {
     pub(crate) const fn selected<const DATA: bool>() -> &'static Self {
         const {
             &Self {
+                #[cfg(not(exact_core_product))]
+                reload_value: Routes::value,
                 lower: lower_guards,
                 guards: evaluate_active_and_tabs::<DATA>,
                 reset: committed_reset,
@@ -113,7 +115,7 @@ fn lower_guards(
 ) -> Result<BTreeSet<usize>, String> {
     let mut all = BTreeSet::new();
     for g in &p.route_guards {
-        let steps = lower(p.code(g.predicate))?;
+        let steps = lower(&p.code_at(g.predicate))?;
         let resources: Vec<usize> = p
             .route_guard_resources(g)
             .into_iter()
@@ -214,7 +216,7 @@ pub(super) fn check_all_tabs<const DATA: bool>(
     let Some(routes) = state.routes.as_ref() else {
         return TabGuardVerdict::Allow;
     };
-    let mut saw_hold = false;
+    let mut verdict = TabGuardVerdict::Allow;
     for tab in &router.tabs {
         for entry in &tab.stack {
             let Some(ridx) = route_index(routes, &entry.name) else {
@@ -222,16 +224,12 @@ pub(super) fn check_all_tabs<const DATA: bool>(
             };
             match eval_route_rules::<DATA>(plan, state, changes, settled, ridx) {
                 SingleVerdict::Allow => {}
-                SingleVerdict::Hold => saw_hold = true,
+                SingleVerdict::Hold => verdict = TabGuardVerdict::Hold,
                 SingleVerdict::Redirect(_) => return TabGuardVerdict::Redirect,
             }
         }
     }
-    if saw_hold {
-        TabGuardVerdict::Hold
-    } else {
-        TabGuardVerdict::Allow
-    }
+    verdict
 }
 
 fn tab_root_name(table: &routes::Table, mut idx: usize) -> Option<&str> {

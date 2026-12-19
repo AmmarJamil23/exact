@@ -140,8 +140,10 @@ fn encode_nodes_only<'a>(
     Ok(r)
 }
 
-/// Pack records and arenas from an item iterator.
-fn encode_iter<'a>(
+/// Pack the rows selected by the scene producer or the engine publisher.
+/// Borrow the items so counting their children can repeat the walk without copying them.
+#[doc(hidden)]
+pub fn encode_iter<'a>(
     header: Header,
     roots: &[u32],
     items: impl ExactSizeIterator<Item = &'a Item> + Clone,

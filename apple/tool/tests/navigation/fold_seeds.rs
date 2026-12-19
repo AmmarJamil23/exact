@@ -1,10 +1,97 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const CLOCK: &str = include_str!("FoldClock.swift");
+pub const STRIPS: &str = concat!(
+    include_str!("../../../swift/ScrollPositionAxes.swift"),
+    include_str!("../../../swift/ScrollPosition.swift"),
+    include_str!("../ScrollPositionScene.swift"),
+    include_str!("InsetStrips.swift"),
+    include_str!("CompactStrip.swift"),
+);
+
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 24] {
+) -> [(PathBuf, &'static str, bool); 64] {
     [
+        (
+            "result_title",
+            "shift.y = position.leading.y - after.top",
+            "shift.y = position.leading.y - before.top",
+            "the expanded result title covered the reader",
+        ),
+        (
+            "window_adjustment",
+            "scroll.contentInsetAdjustmentBehavior != .never",
+            "scroll.contentInsetAdjustmentBehavior == .automatic",
+            "window padding moved an adjusted reader",
+        ),
+        (
+            "window_manual",
+            "scroll.contentInsetAdjustmentBehavior != .never",
+            "true",
+            "window padding undid a manual scroll",
+        ),
+        (
+            "window_motion",
+            "scroll.contentInsetAdjustmentBehavior != .never, scroll.canRestoreReader",
+            "scroll.contentInsetAdjustmentBehavior != .never",
+            "window padding replayed live motion",
+        ),
+        (
+            "window_horizontal",
+            "horizontal: axes & 1 != 0 ? current : prior",
+            "horizontal: prior",
+            "window padding lost scrollLeft",
+        ),
+        (
+            "window_vertical",
+            "vertical: axes & 2 != 0 ? current : prior",
+            "vertical: current",
+            "window padding lost scrollLeft",
+        ),
+        (
+            "window_edge",
+            "top = y.top",
+            "top = false",
+            "window padding lost the first row",
+        ),
+        (
+            "search_new_bottom",
+            "scrollInsets.floatingSearch[id] = nil\n        _ = takeSearchOrigin(self, id, scroll)",
+            "scrollInsets.floatingSearch[id] = nil",
+            "header overrode a new bottom request",
+        ),
+        (
+            "find_new_bottom",
+            "scrollInsets.floatingSearch[id] = nil",
+            "",
+            "find overrode a new bottom request",
+        ),
+        (
+            "search_horizontal",
+            "if axes & 2 != 0 {",
+            "if axes & 1 != 0 { _ = takeSearchOrigin(self, id, scroll) }\n      if axes & 2 != 0 {",
+            "header lost its reader on a horizontal request",
+        ),
+        (
+            "unchanged_outlet",
+            "settleWindowPlacement(self, from: previous)",
+            "_ = previous",
+            "unchanged placement kept the temporary window size",
+        ),
+        (
+            "pending_outlet",
+            "rotatingFrom == nil && acknowledgement == nil",
+            "rotatingFrom == nil",
+            "pending scene replayed an old placement",
+        ),
+        (
+            "indicator_keyboard",
+            "old.keyboard ? CGFloat(old.keyboardDepth) : nil, CGFloat(bottom)",
+            "old.keyboard ? old.indicators.bottom : nil, indicators.bottom",
+            "changing the indicator policy reclaimed a manual scroll",
+        ),
         (
             "clipped_title",
             "bar.setNeedsLayout()",
@@ -48,10 +135,88 @@ pub fn viewport_seeds(
             "credited inset exchange moved",
         ),
         (
+            "missing_side_unit",
+            "(value * 64).rounded() == (edge * 64).rounded()",
+            "abs(value - edge) <= 1.0 / 64",
+            "a missing layout unit counted as full clearance",
+        ),
+        (
+            "repeated_list_credit",
+            "let paid = listCredits[id]",
+            "let paid = scrollPaddingHook(self, snapshot!.header.revision, id)?.credit",
+            "repeated gallery clearance reads",
+        ),
+        (
+            "short_list_strip",
+            "parent.contentSize.width <= parent.bounds.width,",
+            "parent.contentSize.width <= parent.bounds.width, parent.contentSize.height > parent.bounds.height,",
+            "a fitting list clipped the gallery at the safe edge",
+        ),
+        (
+            "wide_list_strip",
+            "parent.contentSize.width <= parent.bounds.width,",
+            "true,",
+            "a scrolling parent lent its horizontal clearance",
+        ),
+        (
             "staged_strip",
-            "sides == .zero || limit < saved.x",
+            "sides == .zero || limit < saved.x || nearEnd",
             "sides == .zero",
             "sidebar resize expected 21.0",
+        ),
+        (
+            "early_strip_end",
+            " || nearEnd {",
+            " {",
+            "sidebar resize expected 21.0 at 22.0",
+        ),
+        (
+            "near_strip_end",
+            "guard moved || previous != nil else { return }",
+            "guard moved else { return }",
+            "inset exchange requested the fractional end",
+        ),
+        (
+            "strip_before_resize",
+            "inset.left - expected) > halfPixel",
+            "inset.left - expected) > 0.5",
+            "compact gallery at width 350.0 expected 282.",
+        ),
+        (
+            "strip_after_resize",
+            "saved.expected) <= halfPixel",
+            "saved.expected) <= 0.5",
+            "a new scroll lost to an earlier position",
+        ),
+        (
+            "strip_pixel_edge",
+            "!left && offset.x >= size.width + inset.right - scroll.bounds.width - tolerance",
+            "!left && offset.x >= size.width + inset.right - scroll.bounds.width - 0.5",
+            "sidebar resize expected 21.0 at 22.0",
+        ),
+        (
+            "strip_new_extent",
+            "guard abs(contentOffset.x + inset.left - expected)",
+            "guard saved.size == contentSize, abs(contentOffset.x + inset.left - expected)",
+            "inset exchange requested the fractional end",
+        ),
+        (
+            "idle_strip",
+            "guard moved || previous != nil else { return }",
+            "if !moved && previous == nil { contentOffset.x = bounds.minX }",
+            "idle gallery wrote its offset",
+        ),
+        (
+            "gallery_end",
+            "prior.sameCardsAtEnd,",
+            "false,",
+            "taller gallery misplaced reader at 40.0",
+        ),
+        (
+            "gallery_append",
+            "right && sameChildren &&",
+            "right &&",
+            "taller gallery misplaced reader at 110.0",
         ),
         (
             "trailing_strip",
@@ -64,6 +229,30 @@ pub fn viewport_seeds(
             "if leavingFit && canRestoreStrip",
             "if leavingFit && false",
             "sidebar resize expected 0.0",
+        ),
+        (
+            "reset_strip",
+            "strip.rememberStripReader(.init(strip))",
+            "_ = strip",
+            "sidebar resize expected 0.0 at 40.0 points of travel, got 21.0",
+        ),
+        (
+            "compact_rotation",
+            "guard fitting || scrolled,",
+            "guard fitting,",
+            "compact gallery at width 648.0 expected 10.0, got 0.0",
+        ),
+        (
+            "compact_padding",
+            "saved.size == contentSize || fits,",
+            "saved.size == contentSize,",
+            "compact gallery at width 375.0 expected 54.0, got 0.0",
+        ),
+        (
+            "fresh_strip",
+            "guard fitting || scrolled,",
+            "guard scrolled,",
+            "sidebar resize expected 0.0 at 40.0 points of travel, got 40.0",
         ),
         (
             "lost_inspector",
@@ -79,7 +268,7 @@ pub fn viewport_seeds(
         ),
         (
             "staged_inspector",
-            "guard let held = saved, resized || !prior.bottom || !held.followsEnd else",
+            "guard let held = saved else",
             "guard let held = saved, entry.column != 3 else",
             "the narrower inspector lost its recovered travel",
         ),
@@ -93,7 +282,7 @@ pub fn viewport_seeds(
             "changed_inspector",
             "scroll.contentSize.height == prior.size.height + growth",
             "growth.isFinite",
-            "an append kept the old inspector clamp",
+            "the returning list followed an append",
         ),
         (
             "inspector_frame",
@@ -132,21 +321,81 @@ pub fn viewport_seeds(
             "local clearance 34.0 expected 7.0",
         ),
         (
+            "pixel_bar",
+            "lost > scroll.halfPixel",
+            "lost > 0.5",
+            "the returning bar lost a pixel",
+        ),
+        (
+            "pixel_top",
+            "-inset.top + tolerance",
+            "-inset.top + 0.5",
+            "the returning bar lost a pixel",
+        ),
+        (
+            "pixel_bottom",
+            "inset.bottom - height - tolerance",
+            "inset.bottom - height - 0.5",
+            "inspector height 489.0 expected 32.",
+        ),
+        (
+            "pixel_interior",
+            "abs(distance - reader.expected) < tolerance",
+            "abs(distance - reader.expected) <= 0.5",
+            "lost a one-pixel move to 6.",
+        ),
+        (
+            "pixel_end",
+            "reader.expected + tolerance",
+            "reader.expected + 0.5",
+            "lost a one-pixel move to 20.0",
+        ),
+        (
+            "pixel_clamp",
+            "y > limit + tolerance",
+            "y > limit + 0.5",
+            "inspector height 489.0 expected 33.",
+        ),
+        (
+            "pixel_fitting",
+            "limit > tolerance || (saved?.followsEnd",
+            "limit > 0.5 || (saved?.followsEnd",
+            "local clearance 34.0 expected 34.",
+        ),
+        (
             "end_inspector",
-            "limit > 0.5 || (saved?.followsEnd ?? prior.bottom)",
-            "limit > 0.5",
+            "limit > tolerance || (saved?.followsEnd ?? prior.bottom)",
+            "limit > tolerance",
             "local clearance 180.0 expected 166.0",
         ),
         (
             "moved_inspector",
-            "prior.atBottom && distance <= reader.expected + 0.5",
+            "prior.atBottom && distance <= reader.expected + tolerance",
             "prior.atBottom",
             "the sheet overrode a move to the new end",
         ),
         (
+            "repeat_inspector",
+            "!sameLayoutLength(restored.x, current.x) || !sameLayoutLength(restored.y, current.y)",
+            "position.bottom || restored != current",
+            "repeated clearance rewrote the origin",
+        ),
+        (
+            "extra_native",
+            "if reported == Float(paid) { return 0 }",
+            "if reported == Float(paid) { return paid == 0 ? 0 : CGFloat(reported.ulp) }",
+            "withdrawal discarded another writer's contribution",
+        ),
+        (
+            "past_inspector_end",
+            "guard let held = saved else",
+            "guard let held = saved, resized || !prior.bottom || !held.followsEnd else",
+            "native clearance 15.0 left 20.0 from 108.0, expected 1.0",
+        ),
+        (
             "short_inspector",
-            "resized || !prior.bottom || !held.followsEnd",
-            "resized",
+            "guard let held = saved else",
+            "guard let held = saved, resized else",
             "an inset did not recover travel from a fitting list",
         ),
     ]
@@ -173,8 +422,8 @@ pub fn compile_seeds(
         ),
         (
             "s1_fold_host_seed_horiz",
-            "if let ys = ySplit, ys.start > 0, ys.end < h {",
-            "if false, let ys = ySplit, ys.start > 0, ys.end < h {",
+            "ySplit = (relY, relY + f.height)",
+            "ySplit = nil",
             "tabletop",
             false,
         ),
@@ -222,8 +471,8 @@ pub fn compile_seeds(
         ),
         (
             "s1_fold_host_seed_visible_ancestor",
-            "cur = v.superview",
-            "cur = nil",
+            r"sequence(first: view, next: \.superview)",
+            "[view]",
             "hidden ancestor wrapper ran a fold spring",
             true,
         ),
@@ -304,6 +553,13 @@ pub fn compile_seeds(
             "pre-commit height-policy Y-only fold restarted horizontal springs",
             true,
         ),
+        (
+            "window_regions",
+            "FoldHost.sampleRegions(of: content)",
+            "FoldHost.sampleRegions(of: host)",
+            "wrong controller regions",
+            false,
+        ),
     ] {
         let src = fold_src.replacen(old, new, 1);
         assert_ne!(src, fold_src, "missing W1 anchor {old:?}");
@@ -321,16 +577,16 @@ pub fn compile_seeds(
             "nonrotating resize forced an owner report",
         ),
         (
+            "early_page",
+            "host.viewportUpdatePending,",
+            "false,",
+            "page ran ahead of a pending display resize",
+        ),
+        (
             "late_owner",
             "OwnerReport.forContent(content).deliver(content)",
             "host.scheduleOwnerReport(content)",
             "rotation waited for the next turn",
-        ),
-        (
-            "window_regions",
-            "FoldHost.sampleRegions(of: content)",
-            "FoldHost.sampleRegions(of: self)",
-            "wrong controller regions",
         ),
         (
             "window_depth",
@@ -365,15 +621,12 @@ pub fn compile_applier_probe(
     let links_path = tmp.join("FoldLinks.swift");
     fs::write(&applier_path, &applier_src).unwrap();
     let applier = include_str!("../../../swift/Applier.swift");
-    let start = applier.find("  func childPositions<").unwrap();
-    let end = applier[start..].find("  func placeLayer(").unwrap();
-    let ordering = &applier[start..start + end];
     let extents = &applier[applier.find("    func preGrowScrollExtents").unwrap()..];
     let (extents, _) = extents.split_once("\n  #endif\n}").unwrap();
     let hooks = exact_apple_tool::build::emit_fold_hooks(true);
     fs::write(
         &links_path,
-        format!("{hooks}\nextension SessionView {{\n{ordering}\n{extents}}}\n"),
+        format!("{hooks}\nextension SessionView {{\n{extents}}}\n"),
     )
     .unwrap();
 
@@ -391,6 +644,8 @@ pub fn compile_applier_probe(
             "5".to_owned(),
             "-D".to_owned(),
             "SCROLL".to_owned(),
+            "-D".to_owned(),
+            "TYPOGRAPHY".to_owned(),
             "-Xcc".to_owned(),
             "-DNATIVE_HINTS".to_owned(),
             "-I".to_owned(),
@@ -400,6 +655,8 @@ pub fn compile_applier_probe(
             "-import-objc-header".to_owned(),
             tmp.join("ProbeBridge.h").to_str().unwrap().to_owned(),
         ];
+        let clock = probe_path.with_file_name("FoldClock.swift");
+        args.push(clock.to_str().unwrap().to_owned());
         for file in files {
             args.push(file.to_str().unwrap().to_owned());
         }
@@ -431,6 +688,18 @@ pub fn compile_applier_probe(
 
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
+        (
+            "vertical_rows_only",
+            "old.x != n.x || old.y != n.y",
+            "old.x == n.x && old.y != n.y",
+            "side change reconfigured 514 direct rows",
+        ),
+        (
+            "reuse_narrow_label",
+            "old.width == n.width, old.height == n.height,",
+            "old.height == n.height,",
+            "the narrower label needs a content update",
+        ),
         (
             "snap_owner",
             "let animateFrames = inheritResize",
@@ -479,6 +748,12 @@ pub fn compile_applier_probe(
     // Also verify omitting the reversal apply or disabling its animation fails FoldApplierProbe.
     let probe_src = fs::read_to_string(&probe_path).unwrap();
     for (name, old, new, expected) in [
+        (
+            "explicit_strip_height",
+            "width: 840, height: 0",
+            "width: 840, height: 183.390625",
+            "strip gained travel from pixel alignment",
+        ),
         (
             "fold_applier_seed_skip_reverse",
             "sendFold(active: false)\n    _ = try! hostView.apply(r3)",

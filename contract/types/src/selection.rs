@@ -364,10 +364,7 @@ pub(super) fn declare(shapes: &mut Shapes) {
         "ReorderEvent".into(),
         vec![("from".into(), Ty::String), ("to".into(), Ty::String)],
     );
-    // DOM's `MouseEvent`, what a `press` action may take: the modifiers held
-    // for shift-click range selection or Command-click, and the point from the
-    // viewport, 0, 0 from a keyboard or assistive press (LLP 1021 D2: a menu
-    // at the press), in the order `exact_runner::MouseEvent` writes it.
+    // Press carries the viewport point and click count in Core's field order (LLP 1190 C10).
     shapes.map.insert(
         "MouseEvent".into(),
         vec![
@@ -377,6 +374,7 @@ pub(super) fn declare(shapes: &mut Shapes) {
             ("metaKey".into(), Ty::Bool),
             ("clientX".into(), Ty::Number),
             ("clientY".into(), Ty::Number),
+            ("detail".into(), Ty::Number),
         ],
     );
     // DOM's `WheelEvent`, in the order `exact_runner::WheelEvent` writes it: the point from
@@ -389,6 +387,7 @@ pub(super) fn declare(shapes: &mut Shapes) {
             .map(|f| (f.into(), Ty::Number))
             .into_iter()
             .chain(modifiers.clone())
+            .chain([("phase".into(), Ty::String), ("momentum".into(), Ty::Bool)])
             .collect(),
     );
     shapes.map.insert(

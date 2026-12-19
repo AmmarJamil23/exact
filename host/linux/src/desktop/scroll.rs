@@ -1,5 +1,6 @@
 //! The platform owns live offsets. Only a listener or a list window needs a report.
 use super::*;
+mod surface;
 use exact_engine_api::ScrollPosition;
 use gtk4::{Adjustment, Overlay, ScrolledWindow, Viewport};
 
@@ -36,6 +37,49 @@ pub(super) fn mounted_rows(scene: &exact_scene::Snapshot, children: &[u32]) -> O
     let start = spacer(*children.first()?).map_or(0, |n| (n.y + n.height).round() as i32);
     let end = spacer(*children.last()?).map_or(i32::MAX, |n| n.y.round() as i32);
     (start < end).then_some((start, end))
+}
+
+// Publish a new passive list item as soon as its first button has a name and size.
+pub(super) struct NewRow(Fixed, crate::Rect);
+
+impl NewRow {
+    pub fn put(
+        parent: &Fixed,
+        widget: &Widget,
+        row: &Control,
+        next: Option<&Control>,
+        old: &HashMap<Target, Native>,
+    ) -> Option<Self> {
+        if row.passive
+            && row.role == exact_scene::Role::Listitem
+            && next.is_some_and(|child| {
+                child.parent == Some(row.target)
+                    && child.kind == Kind::Pressable
+                    && child.role == exact_scene::Role::Button
+                    && !child.group
+                    && child.handle.is_none()
+                    && child.sticky.is_none()
+                    && !child.meta.has_gesture
+                    && child.meta.popover.is_none()
+                    && !old.contains_key(&row.target)
+                    && !old.contains_key(&child.target)
+            })
+        {
+            return Some(Self(parent.clone(), row.rect));
+        }
+        parent.put(widget, 0., 0.);
+        None
+    }
+
+    pub fn show(self, row: &Fixed, button: &Widget, rect: crate::Rect) {
+        // The fixed layout already starts a new child at the origin.
+        if rect.x == 0 && rect.y == 0 {
+            button.set_parent(row);
+        } else {
+            row.put(button, rect.x.into(), rect.y.into());
+        }
+        self.0.put(row, self.1.x.into(), self.1.y.into());
+    }
 }
 
 #[derive(Default)]
@@ -279,6 +323,7 @@ glib::wrapper! {
 
 #[derive(Default)]
 struct LayerData {
+    surface: std::cell::OnceCell<Box<surface::Surface>>,
     rows: Rc<Rows>,
 }
 
@@ -286,11 +331,32 @@ struct LayerData {
 impl ObjectSubclass for LayerData {
     const NAME: &'static str = "ExactDesktopScrollLayer";
     type Type = Layer;
+    type Interfaces = (gtk4::Accessible,);
     type ParentType = Fixed;
 }
 impl ObjectImpl for LayerData {}
 impl FixedImpl for LayerData {}
-impl WidgetImpl for LayerData {}
+impl AccessibleImpl for LayerData {
+    fn first_accessible_child(&self) -> Option<gtk4::Accessible> {
+        self.obj().realize_rows();
+        self.parent_first_accessible_child()
+    }
+}
+impl WidgetImpl for LayerData {
+    fn focus(&self, direction: gtk4::DirectionType) -> bool {
+        self.obj().realize_rows();
+        self.parent_focus(direction)
+    }
+    fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+        if !self
+            .surface
+            .get()
+            .is_some_and(|s| s.paint(&self.obj(), snapshot))
+        {
+            self.parent_snapshot(snapshot);
+        }
+    }
+}
 
 fn layers(field: &Widget) -> impl Iterator<Item = Layer> {
     let mut next = field.parent();
@@ -303,6 +369,17 @@ fn layers(field: &Widget) -> impl Iterator<Item = Layer> {
         next = layer.parent();
         Some(layer)
     })
+}
+
+// Otherwise GTK can reveal the first offscreen row on its next frame.
+pub(super) fn retire_press(button: &Widget, parent: &Fixed) {
+    let port = parent
+        .downcast_ref::<Layer>()
+        .filter(|l| !button.has_visible_focus() && l.imp().rows.bounds.get().is_some())
+        .and_then(|l| l.ancestor(ScrolledWindow::static_type()));
+    if let Some((root, port)) = button.root().zip(port) {
+        root.set_focus(Some(&port));
+    }
 }
 
 pub(super) fn watch_caret(field: &Widget, applying: Rc<Cell<bool>>) -> impl Fn(bool) {
@@ -381,19 +458,22 @@ impl Drop for Candidate {
     }
 }
 
+pub(super) fn input_context(field: &Widget) -> Option<gtk4::IMContext> {
+    field
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|c| c.downcast::<gtk4::EventControllerKey>().ok())
+        .find_map(|k| k.im_context())
+}
+
 impl Candidate {
     fn follow(field: &Widget) -> Option<Self> {
         if !field.has_focus() {
             return None;
         }
         let clock = field.frame_clock()?;
-        let context = field
-            .observe_controllers()
-            .iter::<glib::Object>()
-            .flatten()
-            .filter_map(|c| c.downcast::<gtk4::EventControllerKey>().ok())
-            .find_map(|k| k.im_context())?
-            .downgrade();
+        let context = input_context(field)?.downgrade();
         let weak = field.downgrade();
         let input = context.clone();
         let last = Cell::new(None);
@@ -587,8 +667,19 @@ fn stop_kinetic(port: &Viewport) {
 }
 
 pub(super) fn reveal(widget: &Widget, focus: bool) {
-    if focus {
-        widget.grab_focus();
+    // Asking an already focused entry for focus selects its entire value.
+    if focus
+        && !widget
+            .downcast_ref::<gtk4::Entry>()
+            .and_then(|entry| entry.delegate())
+            .is_some_and(|text| text.is_focus())
+    {
+        // A text area's scroll container can take focus from its editor.
+        if let Some(view) = native::editor(widget) {
+            view.grab_focus();
+        } else {
+            widget.grab_focus();
+        }
     }
     let mut child = widget.clone();
     let mut next = child.parent();

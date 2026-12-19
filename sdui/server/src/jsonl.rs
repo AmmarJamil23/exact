@@ -12,7 +12,7 @@
 //! - Semantic `"style": { surface?, tone?, emphasis?, padding?, gap?, align? }` lowers into
 //!   a closed binary `SPT1` `StylePresetTable` (`<= 64` presets).
 //! - Copy-on-write post-`done` `"patch"` op mutates existing `cells`/`calcs`/`nodes`, re-validates
-//!   via `decode_x3wd` + `WidgetCellGraph::build()`, and emits a newly sealed `Skeleton` (`version += 1`).
+//!   via `decode_x3wd` + `WidgetCellGraph::validate_defs()`, and emits a newly sealed `Skeleton` (`version += 1`).
 
 use crate::diagnostics::{
     check_allowed_fields, check_forbidden_sinks, diag_to_wire_error, format_did_you_mean,
@@ -25,7 +25,7 @@ use crate::expr_parser::{parse_formula, parse_interp, ParseCtx};
 use crate::math::compile_tex_to_wire;
 use exact_engine_wire::DecodeBudget;
 use exact_sdui_wire::{
-    compute_skeleton_id, decode_x3wd, is_reserved_unrendered_kind_name,
+    codec::try_seal_widget_skeleton, decode_x3wd, is_reserved_unrendered_kind_name,
     node_kind_from_rendered_name, try_encode_frame, AssignOp, CalcDef, CellDef, FormulaExpr, Frame,
     NodeAction, NodeAttr, NodeKind, Profile, ScalarValue, SeriesDef, StaticTable, StylePresetTable,
     WidgetCellGraph, WireError, WireNode, MAX_CALCS, MAX_CELLS, MAX_SERIES, MAX_TABLES,
@@ -58,6 +58,7 @@ pub struct JsonlCompiler {
     nodes: Vec<WireNode>,
     node_index: BTreeMap<String, u16>,
     style_presets: StylePresetTable,
+    total_table_rows: usize,
     degraded_calcs: usize,
     line_no: usize,
     version: u32,
@@ -80,6 +81,7 @@ impl Default for JsonlCompiler {
             nodes: Vec::new(),
             node_index: BTreeMap::new(),
             style_presets: StylePresetTable::new(),
+            total_table_rows: 0,
             degraded_calcs: 0,
             line_no: 0,
             version: 1,
@@ -311,8 +313,7 @@ impl JsonlCompiler {
                 Ok(Vec::new())
             }
             "row" => {
-                let total_rows: usize = self.tables.iter().map(|t| t.rows.len()).sum();
-                if total_rows >= MAX_TABLE_ROWS_TOTAL {
+                if self.total_table_rows >= MAX_TABLE_ROWS_TOTAL {
                     return Err(JsonlDiagnostic::new(
                         line_no,
                         op,
@@ -369,6 +370,7 @@ impl JsonlCompiler {
                     )
                 })?;
                 self.tables[usize::from(tbl_idx)].rows.push(row);
+                self.total_table_rows += 1;
                 Ok(vec![StreamFrame {
                     bytes,
                     degraded_calcs: self.degraded_calcs,
@@ -440,7 +442,10 @@ impl JsonlCompiler {
                             "max",
                             "TYPE_MISMATCH",
                             "series 'max' must be a positive integer",
-                            Some("set \"max\" to an integer between 1 and 256".into()),
+                            Some(format!(
+                                "set \"max\" to an integer between 1 and {}",
+                                exact_sdui_wire::MAX_SERIES_POINTS_PER
+                            )),
                         )
                     })?,
                 };
@@ -522,7 +527,7 @@ impl JsonlCompiler {
                     ));
                 }
                 let (skel_bytes, done_bytes) = self.seal_and_validate_skeleton(line_no, "done")?;
-                // Latch `self.done = true` ONLY after decode_x3wd + WidgetCellGraph::build succeed (`P13`).
+                // A failed seal leaves the document open for repair.
                 self.done = true;
                 Ok(vec![
                     StreamFrame {
@@ -554,40 +559,45 @@ impl JsonlCompiler {
         line_no: usize,
         op: &'static str,
     ) -> Result<(Vec<u8>, Vec<u8>), JsonlDiagnostic> {
-        WidgetCellGraph::build(
-            self.cells.clone(),
-            self.tables.clone(),
-            self.calcs.clone(),
-            self.series.clone(),
-        )
-        .map_err(|e| match e {
-            WireError::CyclicFormula => JsonlDiagnostic::new(
-                line_no,
-                op,
-                "calcs",
-                "CYCLE_DETECTED",
-                format!("{op} introduced a cyclic or forward calc dependency"),
-                Some("ensure each calc only references earlier calcs or cells".into()),
-            ),
-            WireError::BudgetExceeded | WireError::NestedTableScan => JsonlDiagnostic::new(
-                line_no,
-                op,
-                "",
-                "BUDGET_EXCEEDED",
-                format!("{op} exceeded widget cell graph budget: {e:?}"),
-                None,
-            ),
-            other => JsonlDiagnostic::new(
-                line_no,
-                op,
-                "",
-                "GRAPH_INVALID",
-                format!("{op} failed WidgetCellGraph validation: {other:?}"),
-                None,
-            ),
-        })?;
+        WidgetCellGraph::validate_defs(&self.cells, &self.tables, &self.calcs, &self.series)
+            .map_err(|e| match e {
+                WireError::CyclicFormula => JsonlDiagnostic::new(
+                    line_no,
+                    op,
+                    "calcs",
+                    "CYCLE_DETECTED",
+                    format!("{op} introduced a cyclic or forward calc dependency"),
+                    Some("ensure each calc only references earlier calcs or cells".into()),
+                ),
+                WireError::BudgetExceeded | WireError::NestedTableScan => JsonlDiagnostic::new(
+                    line_no,
+                    op,
+                    "",
+                    "BUDGET_EXCEEDED",
+                    format!("{op} exceeded widget cell graph budget: {e:?}"),
+                    None,
+                ),
+                other => JsonlDiagnostic::new(
+                    line_no,
+                    op,
+                    "",
+                    "GRAPH_INVALID",
+                    format!("{op} failed WidgetCellGraph validation: {other:?}"),
+                    None,
+                ),
+            })?;
 
         let style_ir = self.style_presets.encode();
+        StylePresetTable::decode(&style_ir).map_err(|e| {
+            JsonlDiagnostic::new(
+                line_no,
+                op,
+                "style",
+                "UNKNOWN_STYLE",
+                format!("sealed SPT1 style table invalid: {e:?}"),
+                None,
+            )
+        })?;
         let provisional = Frame::Skeleton {
             skeleton_id: 0,
             version: self.version,
@@ -596,7 +606,7 @@ impl JsonlCompiler {
             calcs: self.calcs.clone(),
             series: self.series.clone(),
             nodes: self.nodes.clone(),
-            style_ir: style_ir.clone(),
+            style_ir,
         };
         let map_enc = |e: WireError| {
             let code = match e {
@@ -613,19 +623,7 @@ impl JsonlCompiler {
                 None,
             )
         };
-        let raw = try_encode_frame(Profile::Sandboxed, &provisional).map_err(map_enc)?;
-        let skeleton_id = compute_skeleton_id(&raw);
-        let sealed = Frame::Skeleton {
-            skeleton_id,
-            version: self.version,
-            cells: self.cells.clone(),
-            tables: self.tables.clone(),
-            calcs: self.calcs.clone(),
-            series: self.series.clone(),
-            nodes: self.nodes.clone(),
-            style_ir: style_ir.clone(),
-        };
-        let skel_bytes = try_encode_frame(Profile::Sandboxed, &sealed).map_err(map_enc)?;
+        let (skel_bytes, skeleton_id) = try_seal_widget_skeleton(&provisional).map_err(map_enc)?;
         let done_bytes =
             try_encode_frame(Profile::Sandboxed, &Frame::Done { skeleton_id }).map_err(map_enc)?;
         let mut budget = DecodeBudget::sandboxed_widget().track();
@@ -644,21 +642,11 @@ impl JsonlCompiler {
                 None,
             )
         })?;
-        StylePresetTable::decode(&style_ir).map_err(|e| {
-            JsonlDiagnostic::new(
-                line_no,
-                op,
-                "style",
-                "UNKNOWN_STYLE",
-                format!("sealed SPT1 style table invalid: {e:?}"),
-                None,
-            )
-        })?;
         Ok((skel_bytes, done_bytes))
     }
 
     /// Copy-on-write compiler-only `"patch"` op (`LLP 1219.000` D4): stages all edits on a clone,
-    /// validates via `decode_x3wd` + `WidgetCellGraph::build()`, and swaps atomically on success.
+    /// validates via `decode_x3wd` + `WidgetCellGraph::validate_defs()`, and swaps atomically on success.
     fn apply_patch(
         &mut self,
         line_no: usize,

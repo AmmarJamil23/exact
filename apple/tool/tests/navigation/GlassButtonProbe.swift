@@ -1,6 +1,8 @@
 import Foundation
 import UIKit
 
+typealias SceneButtonBase = UIButton
+
 enum SceneTable: UInt32 {
   case material = 1
   case effect = 2
@@ -52,8 +54,11 @@ struct ExactSceneTextColour {
   var dark: UInt32
 }
 
+typealias SceneControl = UIControl
 final class SceneBox: UIView { weak var host: SessionView? }
 final class SceneScroll: UIScrollView { weak var host: SessionView? }
+
+func suppressLayerActions(_ layer: CALayer) {}
 
 final class Snapshot {
   var nodes: [UInt32: ExactSceneNode] = [:]
@@ -110,6 +115,7 @@ final class SessionView: UIView {
     }
   }
   func isNonInteractiveTextView(_ view: UIView) -> Bool { false }
+  func clip(_ id: UInt32, _ view: UIView) {}
   func mount(_ id: UInt32, ordering: Bool, framing: Bool) {}
 }
 

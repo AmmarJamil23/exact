@@ -47,6 +47,28 @@ unsafe impl GlobalAlloc for ProbeAllocator {
     }
 }
 
+// This binary links the scanner but declares no surfaces.
+#[test]
+fn scanning_the_reader_itself_finds_no_records_and_allocates_nothing() {
+    let binary = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    WATCH.with(|watch| watch.set((usize::MAX, 0)));
+    let found = exact_plan::surface_arguments::declared(&binary);
+    let (_, allocations) = WATCH.with(|watch| watch.replace((0, 0)));
+    assert!(found.unwrap().is_empty());
+    assert_eq!(allocations, 0);
+}
+
+#[test]
+fn choosing_a_plural_needs_no_language_buffer() {
+    use exact_plan::i18n::{plural_category, PluralCategory};
+
+    WATCH.with(|watch| watch.set((usize::MAX, 0)));
+    let category = plural_category(std::hint::black_box("RU-ru"), 22);
+    let (_, count) = WATCH.with(|watch| watch.replace((0, 0)));
+    assert_eq!(category, PluralCategory::Few);
+    assert_eq!(count, 0);
+}
+
 #[test]
 fn splitting_the_same_text_across_pool_entries_costs_no_allocations() {
     let allocations = |words: &[&str]| {

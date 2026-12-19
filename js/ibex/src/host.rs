@@ -11,12 +11,13 @@ use ibex_vm::host::HostRng;
 use ibex_vm::json_stringify::json_stringify;
 use ibex_vm::object::{alloc_object_with_proto, get_prop_by_atom, put_own_prop_unchecked};
 use ibex_vm::promise::{alloc_promise, settle_promise, PROMISE_FULFILLED};
-use ibex_vm::string::heap_string_to_rust;
+use ibex_vm::string::{heap_string_to_rust, string_parts};
 use ibex_vm::typed_array::{
     alloc_array_buffer_from_box, is_typed_array_detached, typed_array_effective_byte_len,
 };
 use ibex_vm::{Vm, VmError};
-use std::cell::{Cell, RefCell};
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -188,28 +189,61 @@ mod tests {
     }
 }
 
+/// Borrow a VM heap string directly when it is single-byte ASCII, avoiding a host `String`
+/// allocation on hot capability and option-parsing paths.
+#[inline]
+pub(crate) fn borrow_vm_str(vm: &Vm, ptr: ibex_value::HeapPtr32) -> Cow<'_, str> {
+    let (raw, is_two_byte, _, _) = unsafe { string_parts(&vm.heap, ptr) };
+    if !is_two_byte && raw.is_ascii() {
+        if let Ok(s) = std::str::from_utf8(raw) {
+            return Cow::Borrowed(s);
+        }
+    }
+    Cow::Owned(unsafe { heap_string_to_rust(&vm.heap, ptr) })
+}
+
+/// Per-turn counters shared between the engine, host clock, and entropy callbacks.
+#[derive(Debug, Default)]
+pub(crate) struct TurnCounters {
+    pub(crate) entropy_draws: AtomicU64,
+    pub(crate) clock_reads: AtomicU64,
+}
+
+impl TurnCounters {
+    #[inline]
+    pub(crate) fn reset(&self) {
+        self.entropy_draws.store(0, Ordering::Relaxed);
+        self.clock_reads.store(0, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn any(&self) -> bool {
+        self.entropy_draws.load(Ordering::Relaxed) != 0
+            || self.clock_reads.load(Ordering::Relaxed) != 0
+    }
+}
+
 /// State shared by a turn's prelude, clock and entropy callbacks.
 pub(crate) struct CallHostState {
     crypto: Arc<Mutex<SessionCrypto>>,
-    entropy_draws: Arc<AtomicU64>,
-    pub(crate) clock_reads: Rc<Cell<u64>>,
+    pub(crate) counters: Arc<TurnCounters>,
     pub(crate) console_lines: Vec<String>,
     console_left: Option<usize>,
 }
 
 impl CallHostState {
-    pub(crate) fn new(crypto: Arc<Mutex<SessionCrypto>>) -> Self {
+    pub(crate) fn new(crypto: Arc<Mutex<SessionCrypto>>, counters: Arc<TurnCounters>) -> Self {
         Self {
             crypto,
-            entropy_draws: Arc::new(AtomicU64::new(0)),
-            clock_reads: Rc::default(),
+            counters,
             console_lines: Vec::new(),
             console_left: Some(CONSOLE_BYTES_PER_CALL - CONSOLE_TRUNCATED.len()),
         }
     }
 
-    pub(crate) fn entropy_draws(&self) -> u64 {
-        self.entropy_draws.load(Ordering::Relaxed)
+    pub(crate) fn reset_for_turn(&mut self) {
+        self.console_lines.clear();
+        self.console_left = Some(CONSOLE_BYTES_PER_CALL - CONSOLE_TRUNCATED.len());
     }
 
     /// Build a `HostRng` wired directly into this turn's `SessionCrypto` and `entropy_draws`
@@ -219,14 +253,14 @@ impl CallHostState {
             return denied_rng();
         }
         let crypto = self.crypto.clone();
-        let draws = self.entropy_draws.clone();
+        let counters = self.counters.clone();
         let crypto_bytes = self.crypto.clone();
-        let draws_bytes = self.entropy_draws.clone();
+        let counters_bytes = self.counters.clone();
         HostRng::from_callbacks(
             move || {
                 let mut guard = crypto.lock().unwrap_or_else(|e| e.into_inner());
                 let v = guard.next_u64();
-                draws.fetch_add(1, Ordering::Relaxed);
+                counters.entropy_draws.fetch_add(1, Ordering::Relaxed);
                 v
             },
             move |dest: &mut [u8]| {
@@ -235,7 +269,7 @@ impl CallHostState {
                 }
                 let mut guard = crypto_bytes.lock().unwrap_or_else(|e| e.into_inner());
                 let result = guard.fill(dest);
-                draws_bytes.fetch_add(1, Ordering::Relaxed);
+                counters_bytes.entropy_draws.fetch_add(1, Ordering::Relaxed);
                 result
             },
         )
@@ -269,12 +303,15 @@ impl CallHostState {
 
 const RANDOM_DENIED: &str = "This call requires the crypto.random grant";
 
-pub(crate) fn probe_rng(allowed: bool, probe_draws: Arc<AtomicU64>) -> HostRng {
+pub(crate) fn probe_rng(allowed: bool, probe_counters: Arc<TurnCounters>) -> HostRng {
     if !allowed {
         return denied_rng();
     }
     HostRng::from_next_u64(move || {
-        let n = probe_draws.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let n = probe_counters
+            .entropy_draws
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
         // Varying non-zero SplitMix output so `while (u === 0) u = Math.random()` finishes
         // immediately while flagging the module for fresh per-call evaluation.
         let z = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -313,11 +350,6 @@ fn is_error_object(vm: &Vm, val: JsValue) -> bool {
 }
 
 fn format_console_arg(vm: &mut Vm, val: JsValue) -> String {
-    if val.is_string() {
-        if let Some(p) = val.as_ptr() {
-            return unsafe { heap_string_to_rust(&vm.heap, p) };
-        }
-    }
     if val.is_null() {
         return "null".into();
     }
@@ -368,7 +400,11 @@ fn make_console_cb(state: Rc<RefCell<CallHostState>>, level: &'static str) -> Ca
             });
             overflow = msg.len().saturating_add(units) > left;
             if !overflow {
-                msg.push_str(&format_console_arg(vm, v));
+                if let Some(p) = v.as_ptr().filter(|_| v.is_string()) {
+                    msg.push_str(&borrow_vm_str(vm, p));
+                } else {
+                    msg.push_str(&format_console_arg(vm, v));
+                }
                 overflow = msg.len() > left;
             }
             if overflow {
@@ -437,7 +473,7 @@ fn make_get_random_values_cb(state: Rc<RefCell<CallHostState>>) -> CapCallback {
             return Err(vm.make_range_error(&err));
         }
         if byte_len > 0 {
-            st.entropy_draws.fetch_add(1, Ordering::Relaxed);
+            st.counters.entropy_draws.fetch_add(1, Ordering::Relaxed);
         }
         Ok(target)
     })
@@ -456,7 +492,7 @@ fn make_random_uuid_cb(state: Rc<RefCell<CallHostState>>) -> CapCallback {
             {
                 return Err(vm.make_range_error(&err));
             }
-            st.entropy_draws.fetch_add(1, Ordering::Relaxed);
+            st.counters.entropy_draws.fetch_add(1, Ordering::Relaxed);
         }
         let uuid = crypto::format_uuid(bytes);
         ibex_seam::intern_host_string(vm, &uuid).map_err(|_| vm.make_range_error("out of memory"))
@@ -469,28 +505,35 @@ fn make_subtle_digest_cb() -> CapCallback {
         let data_val = args.get(1).copied().unwrap_or(JsValue::UNDEFINED);
         let saved = vm.push_root(alg_val);
         vm.push_root(data_val);
-        let alg_str = if alg_val.is_string() {
-            unsafe { heap_string_to_rust(&vm.heap, alg_val.as_ptr().unwrap()) }
+        let alg_str: Cow<'_, str> = if alg_val.is_string() {
+            borrow_vm_str(vm, alg_val.as_ptr().unwrap())
         } else if alg_val.is_object() {
             let name_atom = vm.roots.atoms.intern("name");
             let v = get_prop_by_atom(vm, vm.root_at(saved), name_atom);
             if v.is_string() {
-                unsafe { heap_string_to_rust(&vm.heap, v.as_ptr().unwrap()) }
+                borrow_vm_str(vm, v.as_ptr().unwrap())
             } else {
-                String::new()
+                Cow::Borrowed("")
             }
         } else {
-            String::new()
+            Cow::Borrowed("")
         };
-        let sha = match alg_str.to_ascii_uppercase().as_str() {
-            "SHA-256" => Sha::Sha256,
-            "SHA-384" => Sha::Sha384,
-            "SHA-512" => Sha::Sha512,
-            other => {
-                vm.pop_roots(saved);
-                return Err(vm.make_type_error(&format!("unsupported digest algorithm: {other}")));
-            }
+        let sha = if alg_str.eq_ignore_ascii_case("SHA-256") {
+            Sha::Sha256
+        } else if alg_str.eq_ignore_ascii_case("SHA-384") {
+            Sha::Sha384
+        } else if alg_str.eq_ignore_ascii_case("SHA-512") {
+            Sha::Sha512
+        } else {
+            let err_msg = format!(
+                "unsupported digest algorithm: {}",
+                alg_str.to_ascii_uppercase()
+            );
+            drop(alg_str);
+            vm.pop_roots(saved);
+            return Err(vm.make_type_error(&err_msg));
         };
+        drop(alg_str);
         let data_live = vm.root_at(saved + 1);
         let Some(input) = ibex_seam::views::as_bytes(vm, data_live) else {
             vm.pop_roots(saved);
@@ -519,7 +562,7 @@ pub(crate) fn prelude_callbacks(
     fixed: Option<i64>,
 ) -> [CapCallback; PRELUDE_CAP_COUNT] {
     let deny = || -> CapCallback { Box::new(|vm, _, _| Err(vm.make_type_error(RANDOM_DENIED))) };
-    let now = crate::clock::now(grants.clock, fixed, state.borrow().clock_reads.clone());
+    let now = crate::clock::now(grants.clock, fixed, state.borrow().counters.clone());
     let [values, uuid, digest] = if grants.crypto_random {
         [
             make_get_random_values_cb(state.clone()),
@@ -544,9 +587,9 @@ pub(crate) fn prelude_callbacks(
 /// A placeholder capability for `RealmTemplate` init probing: each call counts and throws
 /// `TypeError`, so the module falls back to fresh per-call evaluation even when guest code
 /// catches the error.
-pub(crate) fn probe_cap(calls: Arc<AtomicU64>) -> CapCallback {
+pub(crate) fn probe_cap(counters: Arc<TurnCounters>) -> CapCallback {
     Box::new(move |vm, _slot, _args| {
-        calls.fetch_add(1, Ordering::Relaxed);
+        counters.entropy_draws.fetch_add(1, Ordering::Relaxed);
         Err(vm.make_type_error("HostCap cannot be invoked during RealmTemplate initialization"))
     })
 }

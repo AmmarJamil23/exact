@@ -138,6 +138,44 @@ fn fold_env_hooks_are_absent_by_default_and_emitted_when_selected_1245() {
     assert!(styled.contains("($0.transitions & 16) == 0 && ($0.transitions & 8) != 0"));
 }
 
+#[test]
+fn delivery_checks_synchronous_sessions_in_single_and_shared_windows() {
+    use super::super::{DeliveryHooks, SwiftHooks};
+
+    let checks = |hooks: SwiftHooks| {
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        links.contains("func deliverySessionRefusal(")
+    };
+    let view = || SwiftHooks {
+        delivery: DeliveryHooks::View,
+        ..SwiftHooks::default()
+    };
+    assert!(checks(view()));
+    assert!(checks(SwiftHooks {
+        window_host: true,
+        in_app_abi: true,
+        ..view()
+    }));
+    assert!(!checks(SwiftHooks::default()));
+    assert!(!checks(SwiftHooks {
+        delivery: DeliveryHooks::Origin,
+        ..SwiftHooks::default()
+    }));
+    assert!(!checks(SwiftHooks {
+        worker_engine: true,
+        ..view()
+    }));
+    assert!(!checks(SwiftHooks {
+        canvas: true,
+        ..view()
+    }));
+    assert!(!checks(SwiftHooks {
+        resident: true,
+        ..view()
+    }));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn routed_haptic_update_selects_one_release_for_every_window() {
@@ -161,6 +199,7 @@ static inline void exact_app_destroy(void *app) {}
     )
     .unwrap();
     let fixture = include_str!("../../tests/haptics/Routed.swift");
+    let checks = include_str!("../../../delivery/swift/Checks.swift");
     for ibex_carrier in [false, true] {
         let mut links = String::new();
         SwiftHooks {
@@ -180,7 +219,7 @@ static inline void exact_app_destroy(void *app) {}
             .find(|line| line.contains("func prepareIbexCarrier("))
             .unwrap();
         let screen = format!("extension ScreenController {{\n{prepare}\n}}");
-        std::fs::write(&source, format!("{fixture}\n{hooks}\n{screen}")).unwrap();
+        std::fs::write(&source, format!("{fixture}\n{checks}\n{hooks}\n{screen}")).unwrap();
         let mut build = Command::new("xcrun");
         build.args(["swiftc", "-parse-as-library", "-warnings-as-errors"]);
         build.arg("-import-objc-header").arg(&header);
@@ -232,8 +271,17 @@ component Huge
     assert_eq!(specs[1].0, 3);
     assert_eq!(specs[1].1, ["240", "60%", "fit-content", "large"]);
     assert_eq!(specs[2], (4, vec!["1e70".into()]));
-    let mut out = String::new();
-    emit_session_hooks(&mut out, true, false, false, false, false, &[], &specs);
+    let session_hooks = |route_detents| {
+        let hooks = super::super::SwiftHooks {
+            window_host: true,
+            route_detents,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        emit_session_hooks(&mut out, &hooks);
+        out
+    };
+    let out = session_hooks(specs);
     assert!(
         out.contains("case 2: return [.medium(), .large()]"),
         "{out}"
@@ -243,24 +291,14 @@ component Huge
             && out.contains("CGFloat(2.4e2)")
             && out.contains("exact.route.3.pct.1")
             && out.contains("exact.route.3.fit.2")
-            && out.contains("$0.visit == visit")
+            && out.contains("fittedRouteDetent(self, visit, ")
             && out.contains(".large()")
             && out.contains("CGFloat(1e70)"),
         "{out}"
     );
     // Zero-cost inline stub when no route declares valid detents (P9).
-    for empty_specs in [&[][..], &[(9, vec!["bogus".into()])][..]] {
-        let mut plain = String::new();
-        emit_session_hooks(
-            &mut plain,
-            true,
-            false,
-            false,
-            false,
-            false,
-            &[],
-            empty_specs,
-        );
+    for empty_specs in [vec![], vec![(9, vec!["bogus".into()])]] {
+        let plain = session_hooks(empty_specs);
         assert!(
             plain.contains("@inline(__always) func declaredRouteDetents"),
             "{plain}"
@@ -282,17 +320,7 @@ component Huge
         (9, vec!["20%".into(), "500".into()]),
         (10, vec!["240".into(), "fit-content".into()]),
     ];
-    let mut sorted_out = String::new();
-    emit_session_hooks(
-        &mut sorted_out,
-        true,
-        false,
-        false,
-        false,
-        false,
-        &[],
-        &descending,
-    );
+    let sorted_out = session_hooks(descending.clone());
     assert!(
         sorted_out.contains("case 1: return [.medium(), .large()]"),
         "{sorted_out}"
@@ -457,6 +485,7 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
 "#).unwrap();
     let files = [
         "SelectableParagraph.swift",
+        "ParagraphLinks.swift",
         "TextSelection.swift",
         "TextSelectionLayout.swift",
         "NativeGradient.swift",
@@ -499,13 +528,19 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
         );
     }
     assert!(readers(&plain, false, false, false).is_empty());
-    assert_eq!(
-        readers(&selectable, false, false, false),
-        ["SelectableParagraph.swift"]
-    );
-    assert_eq!(readers(&grouped, false, false, false), files[1..3]);
+    let linked = contract::compile(
+        r#"component App:
+  state on = true
+  view:
+    text "Read" markup="markdown" user-select="text" data-markdown-links=(on ? "true" : "false")
+"#,
+    )
+    .unwrap();
+    assert_eq!(readers(&selectable, false, false, false), files[..1]);
+    assert_eq!(readers(&linked, false, false, false), files[..2]);
+    assert_eq!(readers(&grouped, false, false, false), files[2..4]);
     assert!(readers(&grouped, true, false, false).is_empty());
-    assert_eq!(readers(&painted, false, false, false), files[3..]);
+    assert_eq!(readers(&painted, false, false, false), files[4..]);
     assert_eq!(readers(&plain, false, true, false), files);
     assert_eq!(readers(&plain, false, false, true), files);
     let inset = contract::compile(
@@ -692,4 +727,32 @@ fn a_strip_shares_the_padding_reader_selection() {
             assert_eq!(out.contains(name), scroll && viewport && padding, "{name}");
         }
     }
+}
+
+#[test]
+fn document_region_padding_selects_scroll_clearance_without_owner_regions() {
+    use super::super::SwiftHooks;
+
+    let plan = contract::compile(
+        r#"component App
+  view
+    scroll width="100%" height="100%" padding-left="env(-exact-layout-margins-inset-left)" padding-right="env(-exact-layout-margins-inset-right)"
+      column height=900
+"#,
+    )
+    .unwrap();
+    assert!(crate::selection::fold_env(&plan));
+    let mut links = String::new();
+    SwiftHooks {
+        owner: owner_policy(&plan),
+        viewport: true,
+        window_host: true,
+        scroll: true,
+        ..Default::default()
+    }
+    .emit(&mut links);
+    assert!(links.contains("func usesScrollPadding("));
+    assert!(links.contains("exact_session_scroll_clearance("));
+    assert!(!links.contains("func usesOwnerRegions("));
+    assert!(!links.contains("exact_session_next_view_geometry("));
 }

@@ -3,6 +3,16 @@ use windows::Win32::UI::Accessibility::*;
 
 const CLIENT: &str = "EXACT_TEST_REVIEW_BUTTON";
 
+#[cfg(all(feature = "gpu-fields", feature = "markdown"))]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with hardware Direct2D"]
+fn seeded_markdown_restores_the_field_device() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("textarea value", r#"textarea markup="markdown" value"#)
+        .replace("A walk by the river?", "*Rain* after ~~lunch~~ **today**");
+    reflow::run(&source, Trial::Recovery)
+}
+
 #[test]
 #[ignore = "run alone on Windows with the form window hidden"]
 fn seeded_hidden_submit_honors_key_order_and_undo() {
@@ -210,6 +220,84 @@ unsafe fn inspect(button: HWND, pid: u32) -> Result<()> {
     Ok(())
 }
 
+pub(super) unsafe fn text_provider(note: &Control) -> Result<ITextProvider2> {
+    note.automation()
+        .GetPatternProvider(UIA_TextPattern2Id)?
+        .cast()
+}
+
+#[cfg(feature = "markdown")]
+pub(super) unsafe fn check_styles(
+    text: &ITextProvider2,
+    words: &[ITextRangeProvider; 3],
+    expected: &str,
+) -> Result<()> {
+    use windows::Win32::System::Variant::VARIANT;
+    let full = text.DocumentRange()?;
+    assert_eq!(full.GetText(-1)?.to_string(), expected);
+    let prose = expected.starts_with("``\n");
+    let cases = [
+        (
+            UIA_IsItalicAttributeId,
+            "future",
+            VARIANT::from(false),
+            VARIANT::from(true),
+        ),
+        (
+            UIA_StrikethroughStyleAttributeId,
+            "past",
+            0.into(),
+            1.into(),
+        ),
+        (UIA_FontWeightAttributeId, "now", 400.into(), 700.into()),
+    ];
+    for (word, (id, label, plain, styled)) in words.iter().zip(cases) {
+        let read = |r: &ITextRangeProvider| r.GetAttributeValue(id);
+        assert_eq!(word.GetText(-1)?.to_string(), label);
+        if !prose {
+            assert_eq!(read(word)?, plain);
+            assert_eq!(read(&full)?, plain);
+            assert!(full.FindAttribute(id, &styled, false).is_err());
+            continue;
+        }
+        assert_eq!(read(word)?, styled);
+        let mixed = IUnknown::try_from(&read(&full)?)?;
+        assert_eq!(mixed, UiaGetReservedMixedAttributeValue()?);
+        let middle = &label[1..label.len() - 1];
+        let part = word.FindText(&middle.into(), false, false)?;
+        let (left, right) = expected.split_once(label).unwrap();
+        for backward in [false, true] {
+            let found = full.FindAttribute(id, &styled, backward)?;
+            assert!(found.Compare(word)?.as_bool());
+            let clipped = part.FindAttribute(id, &styled, backward)?;
+            assert!(clipped.Compare(&part)?.as_bool());
+            assert!(part.FindAttribute(id, &plain, backward).is_err());
+            let edge = full.FindAttribute(id, &plain, backward)?;
+            assert_eq!(
+                edge.GetText(-1)?.to_string(),
+                if backward { right } else { left }
+            );
+        }
+        for (to, from, value) in [
+            (
+                TextPatternRangeEndpoint_End,
+                TextPatternRangeEndpoint_Start,
+                styled,
+            ),
+            (
+                TextPatternRangeEndpoint_Start,
+                TextPatternRangeEndpoint_End,
+                plain,
+            ),
+        ] {
+            let caret = word.Clone()?;
+            caret.MoveEndpointByRange(to, word, from)?;
+            assert_eq!(read(&caret)?, value);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "run alone on Windows with the form window hidden"]
 fn seeded_search_finds_the_first_and_last_windows_text_ranges() -> Result<()> {
@@ -221,10 +309,7 @@ pub(super) unsafe fn check_search(window: &Window) -> Result<()> {
     window.activate(1);
     let note = &window.children().fields[1];
     let store = note.store();
-    let text: ITextProvider2 = note
-        .automation()
-        .GetPatternProvider(UIA_TextPattern2Id)?
-        .cast()?;
+    let text = text_provider(note)?;
     // The first block ends inside the first fox going forward and
     // starts inside the last fox going backward.
     let left = "a".repeat(4099);
@@ -266,5 +351,174 @@ pub(super) unsafe fn check_search(window: &Window) -> Result<()> {
         .FindText(&needle, false, true)?
         .Compare(&first)?
         .as_bool());
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_drag_ends_where_the_button_lifts() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("Weekend plans", "red green blue")
+        .replace("A walk by the river?", "red green blue");
+    reflow::run(&source, Trial::Drag)
+}
+
+pub(super) unsafe fn check_release(window: &Window, events: &Receiver<Event>) -> Result<()> {
+    for (index, field) in window.children().fields.iter().enumerate() {
+        window.activate(index);
+        let hwnd = field.hwnd;
+        let store = field.store();
+        let position = |offset| -> Result<LPARAM> {
+            store.select_span(offset..offset)?;
+            field.handle(window, WM_PAINT, WPARAM(0), LPARAM(0))?;
+            let r = caret(hwnd)?;
+            Ok(LPARAM(
+                ((r.top + r.bottom) as isize / 2) << 16 | r.left as isize,
+            ))
+        };
+        let (red, green, blue) = (position(1)?, position(6)?, position(12)?);
+        let pointer = |msg, at| -> Result<_> {
+            field.handle(window, msg, WPARAM(usize::from(msg != WM_LBUTTONUP)), at)?;
+            Ok(store.selection())
+        };
+        assert_eq!(pointer(WM_LBUTTONDOWN, red)?, 1..1);
+        assert_eq!(pointer(WM_MOUSEMOVE, green)?, 1..6);
+        assert_eq!(pointer(WM_LBUTTONUP, blue)?, 1..12);
+        assert_ne!(GetCapture(), hwnd);
+        let shifted = |msg, at| -> Result<_> {
+            const SHIFT_LEFT: WPARAM = WPARAM(0x0005);
+            field.handle(window, msg, SHIFT_LEFT, at)?;
+            Ok(store.selection())
+        };
+        assert_eq!(pointer(WM_LBUTTONDOWN, green)?, 6..6);
+        assert_eq!(pointer(WM_LBUTTONUP, green)?, 6..6);
+        assert_eq!(shifted(WM_LBUTTONDOWN, red)?, 1..6);
+        assert_eq!(pointer(WM_LBUTTONUP, red)?, 1..6);
+        assert_eq!(shifted(WM_LBUTTONDOWN, blue)?, 6..12);
+        assert_eq!(pointer(WM_MOUSEMOVE, red)?, 1..6);
+        assert_eq!(pointer(WM_LBUTTONUP, blue)?, 6..12);
+        assert_eq!(shifted(WM_LBUTTONDBLCLK, blue)?, 6..14);
+        assert_eq!(pointer(WM_MOUSEMOVE, red)?, 0..10);
+        assert_eq!(pointer(WM_LBUTTONUP, green)?, 4..10);
+        assert_ne!(GetCapture(), hwnd);
+        assert_eq!(pointer(WM_LBUTTONDOWN, blue)?, 12..12);
+        pointer(WM_LBUTTONUP, blue)?;
+        assert_eq!(shifted(WM_LBUTTONDOWN, green)?, 6..12);
+        pointer(WM_LBUTTONUP, green)?;
+        assert_eq!(shifted(WM_LBUTTONDBLCLK, green)?, 4..12);
+        assert_eq!(pointer(WM_LBUTTONUP, green)?, 4..12);
+        assert_eq!(pointer(WM_LBUTTONDBLCLK, green)?, 4..10);
+        assert_eq!(pointer(WM_LBUTTONUP, red)?, 0..10);
+        assert_ne!(GetCapture(), hwnd);
+        field.handle(window, WM_CHAR, WPARAM('X' as usize), LPARAM(1))?;
+        assert_eq!(store.value()?, "Xblue");
+        assert_eq!(field.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+        assert_eq!(store.value()?, "red green blue");
+        assert_eq!(store.selection(), 0..10);
+        assert_eq!(pointer(WM_LBUTTONDOWN, blue)?, 12..12);
+        store.select_span(0..3)?;
+        assert_eq!(pointer(WM_LBUTTONUP, green)?, 0..3);
+        assert_ne!(GetCapture(), hwnd);
+        assert_eq!(pointer(WM_LBUTTONDOWN, green)?, 6..6);
+        field.handle(window, WM_CHAR, WPARAM('Y' as usize), LPARAM(1))?;
+        assert_eq!(pointer(WM_MOUSEMOVE, red)?, 7..7);
+        assert_ne!(GetCapture(), hwnd);
+        assert_eq!(pointer(WM_LBUTTONUP, blue)?, 7..7);
+        let edits: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Edit(edit) => Some(edit.replaced),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edits, [0..10, 0..1, 6..6]);
+
+        // Release and timer messages can arrive without a final mouse move.
+        field.set_limit(None);
+        store.select_span(0..15)?;
+        let text = if index == 0 {
+            "W".repeat(512)
+        } else {
+            "abc\n".repeat(100)
+        };
+        field.transfer_with(window, WM_PASTE, |_| Ok(Some(text)))?;
+        settle(hwnd)?;
+        check_drag(window, index)?;
+        assert_eq!(
+            events
+                .try_iter()
+                .filter(|e| matches!(e, Event::Edit(_)))
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_split_character_stays_at_its_original_selection() -> Result<()> {
+    reflow::run_plan(FormPlan::profile().unwrap(), Trial::Split)
+}
+
+pub(super) unsafe fn check_split(window: &Window, events: &Receiver<Event>) -> Result<()> {
+    let next_edit = || {
+        events.try_iter().find_map(|event| match event {
+            Event::Edit(edit) => Some(edit),
+            _ => None,
+        })
+    };
+    let [high, low] = [0xd83e, 0xdd8a];
+    for (index, field) in window.children().fields.iter().enumerate() {
+        window.activate(index);
+        let hwnd = field.hwnd;
+        assert_eq!(GetFocus(), hwnd);
+        let send = |unit: u16| field.handle(window, WM_CHAR, WPARAM(unit.into()), LPARAM(1));
+        let select = || reflow::press_key(window, field, VK_A, true, false, 1);
+        let paste = |value: &str| field.transfer_with(window, WM_PASTE, |_| Ok(Some(value.into())));
+        paste("ab")?;
+        let first = next_edit().unwrap();
+
+        send(high)?;
+        select()?;
+        assert_eq!(field.store().selection(), 0..2);
+        send(low)?;
+        assert!(
+            next_edit().is_none(),
+            "character replaced a new selection in field {index}"
+        );
+        assert_eq!(field.store().selection(), 0..2);
+
+        // Replace both letters and return to the same selection.
+        send(high)?;
+        paste("cd")?;
+        let next = next_edit().unwrap();
+        assert_eq!(next.revision, first.revision + 1);
+        select()?;
+        send(low)?;
+        assert!(
+            next_edit().is_none(),
+            "character crossed a revision in field {index}"
+        );
+
+        send(high)?;
+        assert_eq!(
+            field
+                .handle(
+                    window,
+                    WM_UNICHAR,
+                    WPARAM(UNICODE_NOCHAR as usize),
+                    LPARAM(0)
+                )?
+                .0,
+            1
+        );
+        send(low)?;
+        let last = next_edit().unwrap();
+        assert_eq!(last.replaced, 0..2);
+        assert!(last.inserted == "🦊");
+        assert_eq!(last.revision, next.revision + 1);
+        assert!(next_edit().is_none());
+    }
     Ok(())
 }

@@ -35,19 +35,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         BuildMode::Release
     };
-    let result = native_product(
-        &BuildRequest {
-            app_dir: &request.app_dir,
-            entry_file: "app.ts",
-            contract_dts: &request.contract_dts,
-            expected_sources: &request.sources,
-            dep_root: request.dep_root.as_deref(),
-            grants: Default::default(),
-            mode,
-        },
-        false,
-    )
-    .map(|(bundle, manifest, ibc)| [bundle, manifest, encode_hex(&ibc)]);
+    let req = BuildRequest {
+        app_dir: &request.app_dir,
+        entry_file: "app.ts",
+        contract_dts: &request.contract_dts,
+        expected_sources: &request.sources,
+        dep_root: request.dep_root.as_deref(),
+        grants: Default::default(),
+        mode,
+    };
+    let result = native_product(&req, req.dep_root.is_none())
+        .map(|(bundle, manifest, ibc)| [bundle, manifest, encode_hex(&ibc)]);
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
 }

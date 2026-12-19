@@ -1,6 +1,31 @@
 import { test, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { suiteBrowser } from '../../../tools/browser/launch.mjs';
+
+// Hold the parser before activation. Clearing the field is an edit even
+// when it leaves the same text as the original HTML.
+async function clearDuringReload(page, url, html) {
+  const held = Promise.withResolvers();
+  const at = html.lastIndexOf('<script>');
+  expect(at).toBeGreaterThan(0);
+  const body = html.slice(0, at) + '<script src="/pause.js"></script>' + html.slice(at);
+  await page.route(url.href, route => route.fulfill({ contentType: 'text/html', body }));
+  await page.route('**/pause.js', async route => {
+    await held.promise;
+    await route.fulfill({ contentType: 'text/javascript', body: 'document.currentScript.remove()' });
+  });
+  try {
+    await page.reload({ waitUntil: 'commit' });
+    const draft = page.getByLabel('Draft');
+    await draft.fill('Early edit');
+    await draft.clear();
+    expect(await page.evaluate(() => document.readyState)).toBe('loading');
+  } finally {
+    held.resolve();
+  }
+  await page.waitForLoadState();
+}
 
 export function registerPublications(build, visit, read, cli) {
   test('a client shell needs a router before startup can adopt form controls', () => {
@@ -49,26 +74,31 @@ component App:
     }
   });
   for (const dev of [false,true]) {
-    test(`changing zoom in a stale tab preserves another tab's draft (dev=${dev})`, async () => {
-      const source = `component App:
+    for (const [name, slots] of [['plain'], ['mixed', { large: {} }], ['named', { draft: {} }]]) {
+      test(`changing zoom and reloading a stale tab preserves another tab's ${name} draft (dev=${dev})`, async () => {
+        const source = `component App:
   state draft = "" persist
   state large = false persist
+  state edits = 0
   action edit(value: string):
     draft = value
+    edits = edits + 1
   action zoom:
     large = !large
   view:
     column:
       input value=draft input=edit aria-label="Draft" font-size=(large ? 20 : 16)
+      text edits.toString() testId="edits"
       button (large ? "Shrink" : "Enlarge") press=zoom
 `;
-      for (const web_settings of [undefined, { version: 1, slots: { large: {} } }]) {
+        const web_settings = slots && { version: 1, slots };
         const manifest = { app: { id: 'dev.exact.notes', name: 'Notes' }, web_settings };
-        const { result, out } = build(`draft-${dev}-${web_settings ? 'mixed' : 'plain'}`, source, dev, {
+        const { result, out } = build(`draft-${dev}-${name}`, source, dev, {
           'app.json': JSON.stringify(manifest),
         });
         expect(result.exitCode, result.stdout.toString()).toBe(0);
-        await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+        const html = readFileSync(join(out, 'index.html'), 'utf8');
+        for (const engine of ['firefox', 'chromium']) await visit(html, async (page, url) => {
           await page.goto(url.href);
           const draft = page.getByLabel('Draft');
           await draft.fill('First draft');
@@ -79,12 +109,43 @@ component App:
           await page.reload();
           expect(await draft.inputValue()).toBe('New revision');
           await stale.getByRole('button', { name: 'Enlarge' }).click();
-          await page.reload();
-          expect(await draft.inputValue()).toBe('New revision');
+          await stale.reload();
+          expect(await stale.getByLabel('Draft').inputValue(), engine).toBe('New revision');
+          expect(await read(stale, 'edits'), engine).toBe('0');
+          await page.goto(url.href);
+          expect(await draft.inputValue(), engine).toBe('New revision');
           expect(await page.getByRole('button', { name: 'Shrink' }).count()).toBe(1);
-        });
-      }
-    });
+
+          if (name === 'named') {
+            await clearDuringReload(stale, url, html);
+            expect(await read(stale, 'edits'), engine).toBe('1');
+            await page.goto(url.href);
+            expect(await draft.inputValue(), engine).toBe('');
+          }
+
+          const fits = slots?.draft ? 'a'.repeat(16384 - 2) : 'é'.repeat(65536 - 2);
+          await draft.fill(fits);
+          await draft.fill(fits + 'b');
+          const encodings = await draft.evaluate(field => {
+            const stringify = JSON.stringify;
+            let calls = 0;
+            JSON.stringify = (value, ...args) => {
+              if (value === field.value) calls++;
+              return stringify(value, ...args);
+            };
+            try { document.querySelector('button').click(); }
+            finally { JSON.stringify = stringify; }
+            return calls;
+          });
+          expect(encodings).toBe(0);
+          await draft.fill('"' + fits.slice(1));
+          if (slots?.draft) await draft.fill('é' + fits.slice(1));
+          await page.goto(url.href);
+          expect(await draft.inputValue()).toBe(fits);
+          expect(await page.getByRole('button', { name: 'Enlarge' }).count()).toBe(1);
+        }, undefined, await suiteBrowser(engine));
+      }, 30000);
+    }
     test(`declared settings survive publication and import each typed value once (${dev ? 'development' : 'release'})`, async () => {
       const source = `component App:
   state maximum = 2 persist

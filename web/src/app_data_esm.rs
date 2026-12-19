@@ -127,20 +127,32 @@ fn relative_module(
             "app.ts needs a relative named TypeScript import for {name:?}"
         ));
     }
-    let mut path = parent.join(name);
-    if path.extension().is_none() {
-        path.set_extension("ts");
+    let extension = Path::new(name).extension().and_then(|v| v.to_str());
+    let mut file = parent.join(name);
+    let index = if extension == Some("ts") {
+        None
+    } else {
+        let index = file.join("index.ts");
+        file.as_mut_os_string().push(".ts");
+        Some(index)
+    };
+    let mut invalid = false;
+    for candidate in std::iter::once(file).chain(index) {
+        let Ok(path) = resolve(&candidate) else {
+            continue;
+        };
+        if path.starts_with(root) && path.is_file() {
+            return Ok(path);
+        }
+        invalid = true;
     }
-    if path.extension().and_then(|v| v.to_str()) != Some("ts") {
-        return Err(format!("expected a .ts module for {name:?}"));
-    }
-    let path = resolve(&path).map_err(|_| format!("missing TypeScript module {name:?}"))?;
-    if !path.starts_with(root) || !path.is_file() {
-        return Err(format!(
-            "TypeScript module {name:?} must be a file inside the app directory"
-        ));
-    }
-    Ok(path)
+    Err(if invalid {
+        format!("TypeScript module {name:?} must be a file inside the app directory")
+    } else if matches!(extension, None | Some("ts")) {
+        format!("missing TypeScript module {name:?}")
+    } else {
+        format!("expected a .ts module for {name:?}")
+    })
 }
 
 /// Link native ESM imports by module index. Hashing the linked group allows
@@ -1069,20 +1081,20 @@ pub(crate) fn runtime(plan: &Plan) -> String {
         )
     };
     let local = module.local_imports;
-    let (ready, before_import, before_call) =
-        if plan.resource_pages.is_empty() && !has_provider && !owned && !local {
-            ("$appMod", "", "")
-        } else {
-            (
-                if owned {
-                    "$appMod&&$appMod[fnName]?.pure===true"
-                } else {
-                    "$appMod&&!row.afterPages"
-                },
-                "if(!prom&&(hidden||resources[i]?.seq!==seq))continue;",
-                "if(hidden||resources[i]?.seq!==seq)return;",
-            )
-        };
+    let check_owner = !plan.resource_pages.is_empty() || has_provider || owned || local;
+    let (ready, before_import, before_call) = if check_owner || plan.facts.route_blur.get() {
+        (
+            if owned {
+                "$appMod&&$appMod[fnName]?.pure===true"
+            } else {
+                "$appMod&&!row.afterPages"
+            },
+            "if(!prom&&(hidden||resources[i]?.seq!==seq))continue;",
+            "if(hidden||resources[i]?.seq!==seq)return;",
+        )
+    } else {
+        ("$appMod", "", "")
+    };
     let member = if crate::resource::sources::keyed(plan) {
         "familyRows(resources[row.family]);"
     } else {
@@ -1257,7 +1269,7 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
                     "r.entries||r.platform||r.appEsm",
                 )?;
             }
-        } else if crate::routes::repeat_page_gates(plan) {
+        } else if crate::mutation::repeat_page_gates(plan) {
             // Settle key changes before release. A prior current() check
             // must not send an obsolete reply under a new identity.
             let rows = if plan.resource_pages.is_empty() {
@@ -1282,7 +1294,22 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
             "function release(){",
             "function release(){appEsmRelease();",
         )?;
-        if runtime.contains("putBack(saved);") {
+        if plan.facts.route_blur.get() {
+            // Each gate pass starts a fresh queue. A refused blur owes the outer pass
+            // its jobs, and an accepted blur can supersede them by changing the key.
+            runtime = replace(
+                &runtime,
+                "function snapshot(){return {",
+                "function snapshot(){return {jobs:$appPending,",
+            )?;
+            runtime = replace(
+                &runtime,
+                "function putBack(saved){",
+                // Loaded exports can return promises during preparation. Observe
+                // their rejections even when rollback discards the delivery.
+                "function putBack(saved){Promise.allSettled($appPending.map(([,,,,promise])=>promise));$appPending=saved.jobs;",
+            )?;
+        } else if runtime.contains("putBack(saved);") {
             runtime = runtime.replace("putBack(saved);", "$appPending=[];putBack(saved);");
         }
     }

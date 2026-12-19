@@ -74,7 +74,7 @@ pub(crate) fn pane_row(row: String, key: Option<String>, width: Option<String>) 
     if let Some(value) = width {
         format!("((splitActive)=>({row}))(routeWidth({value}))")
     } else if let Some(key) = key {
-        format!("((splitActive)=>({row}))(routeSplitRoot({key}))")
+        format!("((splitActive)=>({row}))(String(nav.stack[0][0])===({key}))")
     } else {
         row
     }

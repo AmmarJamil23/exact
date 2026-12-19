@@ -7,6 +7,7 @@ pub mod admit;
 #[cfg(test)]
 mod admit_tests;
 pub mod build;
+mod bundle_plan;
 pub mod calls;
 mod launch;
 pub mod links;
@@ -163,33 +164,21 @@ impl MacosAppConfig {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|e| format!("parse app.json: {e}"))?;
         let mut config = Self::defaults_for(fallback_slug);
-        if let Some(name) = value
-            .pointer("/app/name")
-            .or_else(|| value.get("name"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-        {
-            config.name = name.to_owned();
+        let app = value.get("app");
+        let field = |key: &str| app.and_then(|a| a.get(key)).or_else(|| value.get(key));
+        for (key, target) in [
+            ("name", &mut config.name),
+            ("id", &mut config.bundle_id),
+            ("version", &mut config.version),
+        ] {
+            if let Some(text) = field(key)
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                *target = text.to_owned();
+            }
         }
-        if let Some(id) = value
-            .pointer("/app/id")
-            .or_else(|| value.get("id"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-        {
-            config.bundle_id = id.to_owned();
-        }
-        if let Some(ver) = value
-            .pointer("/app/version")
-            .or_else(|| value.get("version"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-        {
-            config.version = ver.to_owned();
-        }
-        if let Some(bn) = value
-            .pointer("/app/buildNumber")
-            .or_else(|| value.get("buildNumber"))
+        if let Some(bn) = field("buildNumber")
             .and_then(|v| {
                 v.as_str()
                     .map(str::to_owned)

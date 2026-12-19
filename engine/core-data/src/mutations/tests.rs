@@ -48,6 +48,7 @@ fn prepare_reserves_the_entire_release_and_cancellation_batch() {
     let plan = builder.plan();
     let call = || {
         Work::Call(Call {
+            forced: false,
             target: "save".into(),
             source: "read".into(),
             args: vec![],
@@ -61,12 +62,13 @@ fn prepare_reserves_the_entire_release_and_cancellation_batch() {
             context: 0,
             placeholder: Value::NONE,
             baked: None,
-            args: vec![],
+            args: Box::default(),
             gate: None,
             mount: None,
             held: Default::default(),
             family: None,
             binding: 0,
+            sample: SampleKind::None,
             fetch: None,
         }],
         mutations: vec![Mutation::default()],
@@ -93,7 +95,7 @@ fn prepare_reserves_the_entire_release_and_cancellation_batch() {
     let questions = [(
         0,
         Question::Ask {
-            args: vec![],
+            args: Items::default(),
             work: call(),
         },
     )]

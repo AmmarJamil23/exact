@@ -207,3 +207,28 @@ fn current_color_follows_each_image_through_a_change_of_ink() {
     assert_eq!(at(&mut host, 0, 0), 0x80_8080);
     assert_eq!(ink(&host), [Some([0x0000_ffff; 2]), pair, None]);
 }
+
+#[test]
+fn clipped_picture_keeps_its_source_coordinates() {
+    use exact_linux::{
+        frame::{Clip, SQUARE},
+        Frame, Rect,
+    };
+
+    let image = picture([
+        BLACK, GREY, CLEAR, 0xff000080, GREY, CLEAR, BLACK, 0x008800ff,
+    ]);
+    let area = Rect::snap(1., 1., 9., 6.);
+    let clip = Clip {
+        rect: area,
+        round: Some((area, [(3, 3); 4])),
+    };
+    let mut actual = Frame::new(11, 8, 0xffffffff);
+    let mut expected = actual.clone();
+    actual.picture(&image, Rect::snap(-2., 0., 12., 8.), clip);
+    for (i, colour) in image.pixels.into_iter().enumerate() {
+        let cell = Rect::snap((i % 4 * 3) as f32 - 2., (i / 4 * 4) as f32, 3., 4.);
+        expected.fill(cell, SQUARE, clip, colour);
+    }
+    assert_eq!(actual, expected);
+}

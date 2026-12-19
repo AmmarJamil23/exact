@@ -87,12 +87,8 @@ pub fn clock_object(out: &Path, args: &[String]) -> Result<PathBuf> {
             "-fcas-path",
             "-Xclang",
         ]));
-        command.push(
-            swift_module_cache(out)
-                .join("clang-cas")
-                .display()
-                .to_string(),
-        );
+        let cache = swift_module_cache(out).join("clang-cas");
+        command.push(cache.display().to_string());
     }
     command.extend(["-o".to_owned(), path.display().to_string()]);
     run("xcrun", &command)?;
@@ -142,11 +138,8 @@ fn host_command(
     }
     command.extend(sources.iter().map(|s| s.display().to_string()));
     let path = out.join("ExactHost.o");
-    command.extend([
-        "-emit-object".into(),
-        "-o".into(),
-        path.display().to_string(),
-    ]);
+    command.extend(strings(&["-emit-object", "-o"]));
+    command.push(path.display().to_string());
     if !command.iter().any(|arg| arg == "-cache-compile-job") {
         command.extend(cache_flags(out)?);
     }

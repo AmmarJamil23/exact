@@ -69,11 +69,25 @@ pub enum SourceWord {
     Quoted(String),
     /// The authored spelling of a number.
     Number(String),
+    /// A build setting followed by the optional endpoint path until the loader resolves it.
+    ApiBase(String),
 }
+impl SourceWord {
+    /// Join a literal or resolved API base to a relative endpoint.
+    pub fn api_url(base: &str, path: Option<&str>) -> Self {
+        let base = base.trim_end_matches('/');
+        Self::Quoted(match path {
+            None => base.to_owned(),
+            Some(path) if base.is_empty() || path.starts_with('/') => format!("{base}{path}"),
+            Some(path) => format!("{base}/{path}"),
+        })
+    }
+}
+
 impl crate::spans::VisitSpans for SourceWord {
     fn visit_spans(&mut self, _: &mut impl FnMut(&mut Span)) {
         match self {
-            Self::Bare(_) | Self::Quoted(_) | Self::Number(_) => {}
+            Self::Bare(_) | Self::Quoted(_) | Self::Number(_) | Self::ApiBase(_) => {}
         }
     }
 }

@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -263,13 +263,17 @@
+@@ -310,13 +310,17 @@
              self.commit_initialization()?;
              trust
          };

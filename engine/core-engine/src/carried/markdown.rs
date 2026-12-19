@@ -3,12 +3,16 @@ use exact_core::layout_seam::{font_size, run_decorations, LayoutKind, OwnedTextR
 use exact_core::style_ir::ComputedStyle;
 
 pub(crate) fn runs(text: &str, style: &ComputedStyle) -> Vec<OwnedTextRun> {
+    styled(exact_markdown::pieces(text), style)
+}
+
+fn styled(pieces: Vec<exact_markdown::Piece>, style: &ComputedStyle) -> Vec<OwnedTextRun> {
     let font = font_size(LayoutKind::Text, style);
     let typography = style.typography();
     let authored = exact_schema::WhiteSpace::from_wire(typography.whitespace).unwrap_or_default();
     let whitespace = crate::viewport::text_white_space(false, true, authored) as u8;
     let decorations = run_decorations(style);
-    exact_markdown::pieces(text)
+    pieces
         .into_iter()
         .map(|piece| {
             let mut face = font.face;
@@ -39,7 +43,7 @@ pub(crate) fn runs(text: &str, style: &ComputedStyle) -> Vec<OwnedTextRun> {
 }
 
 pub(crate) fn publish(
-    source: &str,
+    pieces: Vec<exact_markdown::Piece>,
     core: &exact_core::CoreSession,
     id: exact_core::SlotId,
     node: u32,
@@ -52,7 +56,7 @@ pub(crate) fn publish(
     let hyphens = crate::viewport::paragraph_hyphens(style.typography().hyphens);
     let mut text = String::new();
     let mut wire = Vec::new();
-    for run in runs(source, &style) {
+    for run in styled(pieces, &style) {
         let shown = hyphens.shown(run.text.into());
         if shown.is_empty() {
             continue;

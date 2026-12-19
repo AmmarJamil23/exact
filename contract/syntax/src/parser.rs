@@ -162,6 +162,7 @@ struct Parser<'src> {
     expression_work: usize,
     tokens: Vec<Token>,
     pos: usize,
+    last_content_span: Option<Span>,
     names: NameSpans,
     margin_ranges: Vec<(Span, Span, Span)>,
     /// Expression IDs index this file's ranges, including its interpolations.
@@ -241,12 +242,38 @@ impl Parser<'_> {
         &self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].kind
     }
 
-    fn next(&mut self) -> Token {
-        let t = self.peek().clone();
+    fn is_content(token: &Token) -> bool {
+        !matches!(
+            token.kind,
+            TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
+        )
+    }
+
+    fn refresh_last_content(&mut self) {
+        self.last_content_span = self.tokens[..self.pos]
+            .iter()
+            .rev()
+            .find(|t| Self::is_content(t))
+            .map(|t| t.span);
+    }
+
+    #[inline]
+    fn bump(&mut self) -> Span {
+        let token = self.peek();
+        let span = token.span;
+        if Self::is_content(token) {
+            self.last_content_span = Some(span);
+        }
         if self.pos < self.tokens.len() - 1 {
             self.pos += 1;
         }
-        t
+        span
+    }
+
+    fn next(&mut self) -> Token {
+        let token = self.peek().clone();
+        self.bump();
+        token
     }
 
     fn at_ident(&self, word: &str) -> bool {
@@ -259,7 +286,7 @@ impl Parser<'_> {
 
     fn eat_punct(&mut self, p: &str) -> bool {
         if self.at_punct(p) {
-            self.next();
+            self.bump();
             true
         } else {
             false
@@ -276,7 +303,7 @@ impl Parser<'_> {
 
     fn expect_punct(&mut self, p: &'static str) -> R<Span> {
         if self.at_punct(p) {
-            Ok(self.next().span)
+            Ok(self.bump())
         } else {
             self.err(
                 "syntax-expected",
@@ -287,7 +314,7 @@ impl Parser<'_> {
 
     fn expect_word(&mut self, w: &'static str) -> R<Span> {
         if self.at_ident(w) {
-            Ok(self.next().span)
+            Ok(self.bump())
         } else {
             self.err(
                 "syntax-expected",
@@ -320,7 +347,7 @@ impl Parser<'_> {
     fn newline(&mut self) -> R<()> {
         match self.peek_kind() {
             TokenKind::Newline => {
-                self.next();
+                self.bump();
                 Ok(())
             }
             TokenKind::Eof => Ok(()),
@@ -1114,15 +1141,22 @@ impl Parser<'_> {
 
     // ---- view -------------------------------------------------------------
 
-    fn node(&mut self, out: &mut Vec<Node>) -> R<()> {
+    fn enter_view_site(&mut self) -> R<()> {
         // The compiler accepts at most 256 nested sites. Refuse before constructing
         // a deeper AST: all later compiler passes recursively walk this tree.
         if self.view_depth >= 256 {
             return self.err("syntax-view-depth", "views nest more than 256 sites deep");
         }
         self.view_depth += 1;
+        Ok(())
+    }
+
+    fn node(&mut self, out: &mut Vec<Node>) -> R<()> {
+        // Restore the caller's depth even if an `elif` entered more sites.
+        let depth = self.view_depth;
+        self.enter_view_site()?;
         let result = self.node_inner(out);
-        self.view_depth -= 1;
+        self.view_depth = depth;
         result
     }
 
@@ -1181,13 +1215,7 @@ impl Parser<'_> {
             "with" if matches!(self.peek2(), TokenKind::Ident(w) if w == "style") => {
                 self.node_with_style(false, out)
             }
-            "children" => {
-                self.next();
-                self.newline()?;
-                self.record_extent(span);
-                out.push(Node::Children { span });
-                Ok(())
-            }
+            "children" => self.node_children(span, out),
             "if" => self.node_if(span, out),
             "for" => self.node_for(span, out),
             // @ref LLP 1116.015 D1 — the view's former words, refused with the edit.

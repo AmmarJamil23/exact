@@ -476,6 +476,10 @@ pub fn append_ack(project_dir: &Path, sid: &str, ack: &ReceiptAck) -> Result<(),
     })
 }
 
+/// The project's files without its feedback records. Git prints paths from the
+/// repository root but reads a pathspec from the working directory.
+const PROJECT_FILES: [&str; 3] = ["--", ".", ":(exclude).exact3"];
+
 fn parse_git_status_porcelain_z(stdout: &[u8]) -> BTreeSet<String> {
     let mut files = BTreeSet::new();
     let mut iter = stdout.split(|&b| b == 0);
@@ -485,10 +489,7 @@ fn parse_git_status_porcelain_z(stdout: &[u8]) -> BTreeSet<String> {
         }
         let x = entry[0];
         let y = entry[1];
-        let path = String::from_utf8_lossy(&entry[3..]);
-        if !path.is_empty() && !path.starts_with(".exact3/") {
-            files.insert(path.into_owned());
-        }
+        files.insert(String::from_utf8_lossy(&entry[3..]).into_owned());
         if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
             let _ = iter.next();
         }
@@ -501,7 +502,8 @@ fn local_git_changed_file_count(project_dir: &Path, base_head: Option<&str>) -> 
         return 0;
     }
     let mut files = Command::new("git")
-        .args(["status", "--porcelain=v1", "-z", "--", "."])
+        .args(["status", "--porcelain=v1", "-z"])
+        .args(PROJECT_FILES)
         .current_dir(project_dir)
         .output()
         .ok()
@@ -510,7 +512,8 @@ fn local_git_changed_file_count(project_dir: &Path, base_head: Option<&str>) -> 
         .unwrap_or_default();
     if let Some(base) = base_head {
         if let Ok(out) = Command::new("git")
-            .args(["diff", "--name-only", "-z", base, "HEAD", "--", "."])
+            .args(["diff", "--name-only", "-z", base, "HEAD"])
+            .args(PROJECT_FILES)
             .current_dir(project_dir)
             .output()
         {
@@ -519,10 +522,7 @@ fn local_git_changed_file_count(project_dir: &Path, base_head: Option<&str>) -> 
                     if entry.is_empty() {
                         continue;
                     }
-                    let path = String::from_utf8_lossy(entry);
-                    if !path.starts_with(".exact3/") {
-                        files.insert(path.into_owned());
-                    }
+                    files.insert(String::from_utf8_lossy(entry).into_owned());
                 }
             }
         }
