@@ -114,7 +114,12 @@ const recovery = {
     await stop(p,'radiogroup','blue');
     await key(p,'ArrowUp','red');
     assert.equal(await canceled(p,'ArrowRight','red',8),false);
-    await focus(p,'open');
+    await p.evaluate(`new Promise(done=>{
+      const menu=document.querySelector('[role=menu]');
+      menu.ontoggle=()=>done(true);
+      menu.showPopover();
+    })`);
+    await key(p,'Tab','open');
     await p.evaluate(`${node('save')}.onclick=()=>self.saved=true`);
     assert.equal(await canceled(p,'ArrowDown','save'),true);
     assert.equal(await canceled(p,'ArrowRight','save'),false);

@@ -37,7 +37,7 @@ component App:
       row role="radiogroup" aria-label="Color":
         button "Red" role="radio" aria-checked=(choice == "red") testId="red"
         button "Blue" role="radio" aria-checked=(choice == "blue") press=choose testId="blue"
-      column role="menu" aria-label="File":
+      column popover="manual" role="menu" aria-label="File":
         button "Open" role="menuitem" testId="open"
         button "Save" role="menuitem" testId="save"
       button "After" testId="after"

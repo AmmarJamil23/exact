@@ -48,19 +48,19 @@ root.addEventListener('focusout',e=>{
         if(focused===e.target&&eligible(focused))focused=null;
     });
 });
-function scan(node,dirty){
-    if(node.matches?.(groups))dirty.add(node);
-    node.querySelectorAll?.(groups).forEach(p=>dirty.add(p));
+function scan(node,visit){
+    if(node.matches?.(groups))visit(node);
+    node.querySelectorAll?.(groups).forEach(visit);
 }
 new MutationObserver(records=>{
-    const dirty=new Set();
+    const dirty=new Set(),mark=p=>dirty.add(p);
     for(const {target,addedNodes,attributeName} of records){
         const p=group(target);
-        if(p)dirty.add(p);
-        for(const n of addedNodes)scan(n,dirty);
-        if(attributeName&&target.childElementCount)scan(target,dirty);
+        if(p)mark(p);
+        for(const n of addedNodes)scan(n,mark);
+        if(attributeName&&target.childElementCount)scan(target,mark);
     }
     dirty.forEach(update);
 }).observe(root,{subtree:true,childList:true,attributeFilter:['role','disabled','aria-disabled','inert','open','hidden','tabindex','style','class']});
-root.addEventListener('toggle',e=>e.target.querySelectorAll(groups).forEach(update),true);
+root.addEventListener('toggle',e=>scan(e.target,update),true);
 root.querySelectorAll(groups).forEach(update);
