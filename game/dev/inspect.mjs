@@ -106,7 +106,7 @@ export function analyzeImage(rgba, width, height, { prevRgba = null, hadInput = 
   const pixels = width * height;
   if (!pixels || rgba.length < pixels * 4) throw new Error('invalid RGBA buffer');
   let left = width, top = height, right = 0, bottom = 0;
-  const hist = new Uint32Array(256);
+  const hist = new Float64Array(256);
   const buckets = new Uint32Array(4096); // 16x16x16 quantized RGB bins
   let lumaSum = 0, satSum = 0, crushed = 0, clipped = 0, changed = 0;
   const compare = prevRgba && prevRgba.length === rgba.length;
@@ -138,21 +138,15 @@ export function analyzeImage(rgba, width, height, { prevRgba = null, hadInput = 
     }
   }
 
-  const percentile = frac => {
-    const target = Math.max(1, Math.ceil(pixels * frac));
-    let acc = 0;
-    for (let v = 0; v < 256; v++) {
-      acc += hist[v];
-      if (acc >= target) return v;
-    }
-    return 255;
-  };
+  for (let i = 1; i < hist.length; i++) hist[i] += hist[i - 1];
+  const [p05, p50, p95] = [0.05, 0.50, 0.95].map(fraction => {
+    const rank = Math.max(1, Math.ceil(pixels * fraction));
+    const bin = hist.findIndex(total => total >= rank);
+    return bin < 0 ? 255 : bin;
+  });
   let maxBucket = 0;
   for (let i = 0; i < buckets.length; i++) if (buckets[i] > maxBucket) maxBucket = buckets[i];
 
-  const p05 = percentile(0.05);
-  const p50 = percentile(0.50);
-  const p95 = percentile(0.95);
   const contrast = p95 - p05;
   const crushed_black_pct = round1((crushed * 100) / pixels);
   const clipped_white_pct = round1((clipped * 100) / pixels);
