@@ -155,7 +155,10 @@ internal fun checkFieldScrolling(context: Context) {
         height = 48f
     }
     scene.editableIds.add(2)
+    val presses = mutableListOf<Int>()
     val footer = SceneNode(3).apply {
+        flags = FLAG_PRESSABLE
+        kind = KIND_PRESSABLE
         width = 300f
         height = 96f
         y = port.height
@@ -168,7 +171,7 @@ internal fun checkFieldScrolling(context: Context) {
         context, scene, TextMeasurer(density),
         ImageStore(context, context.assets, HttpTransport({ error("no requests") }, false), { it }, {}),
         ExactVectorRenderer(context.assets), ExactThemeState(),
-        onPress = { _, _, _ -> error("unexpected press") },
+        onPress = { _, id, _ -> presses.add(id) },
         onScrollReport = { _, _ -> },
         onGestureCommit = { _, _, _, _, _ -> },
         onLocalScroll = { fields.sync(false) },
@@ -189,12 +192,12 @@ internal fun checkFieldScrolling(context: Context) {
     layout()
     val edit = root.getChildAt(1) as EditText
     check(edit.requestFocus())
-    fun drag(distance: Int, delay: Long = 0, across: Int = 0) {
-        val start = SystemClock.uptimeMillis()
-        val y = (edit.top + edit.bottom) * 0.5f
-        fun send(action: Int, t: Long, dy: Int, dx: Int = 0) {
+    class Stroke(val y: Float) {
+        private val start = SystemClock.uptimeMillis()
+        fun send(action: Int, t: Long, dy: Int, dx: Int = 0, returnToStart: Boolean = false) {
             val event = MotionEvent.obtain(start, start + t, action, px(100 + dx).toFloat(), y + px(dy), 0)
             try {
+                if (returnToStart) event.addBatch(start + t + 1, px(100).toFloat(), y, 1f, 1f, 0)
                 event.source = InputDevice.SOURCE_TOUCHSCREEN
                 check(root.dispatchTouchEvent(event))
             } finally {
@@ -202,6 +205,8 @@ internal fun checkFieldScrolling(context: Context) {
             }
             layout()
         }
+    }
+    fun drag(distance: Int, delay: Long = 0, across: Int = 0) = with(Stroke((edit.top + edit.bottom) * 0.5f)) {
         send(MotionEvent.ACTION_DOWN, 0, 0)
         send(MotionEvent.ACTION_MOVE, delay + 20, distance / 2, across / 2)
         send(MotionEvent.ACTION_MOVE, delay + 40, distance, across)
@@ -225,4 +230,13 @@ internal fun checkFieldScrolling(context: Context) {
     }
     drag(32)
     check(abs(port.scrollY - 56f) < 1f) { "Focus overrode a later drag" }
+    fun tap(travel: Int) = with(Stroke(px(248).toFloat())) {
+        send(MotionEvent.ACTION_DOWN, 0, 0)
+        send(MotionEvent.ACTION_MOVE, 10, travel, returnToStart = true)
+        send(MotionEvent.ACTION_UP, 20, 0)
+    }
+    tap(32)
+    check(presses.isEmpty()) { "A move out and back in one batch pressed the footer" }
+    tap(1)
+    check(presses == listOf(footer.id))
 }
