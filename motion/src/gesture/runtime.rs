@@ -131,6 +131,16 @@ struct ActiveTransform {
     cur_rotate_deg: f64,
 }
 
+impl ActiveTransform {
+    // Keep the same point on the photo under the fingers as the scale changes.
+    fn around(&self, center: [f64; 2], focal: [f64; 2], ratio: f64) -> [f64; 2] {
+        std::array::from_fn(|i| {
+            let offset = self.anchor_focal[i] - center[i] - self.cur_translate[i];
+            focal[i] - center[i] - ratio * offset
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 enum RegisteredProgram {
     Single {
@@ -1093,15 +1103,7 @@ fn apply_transform_event(
                         );
                         (next, next / a.cur_scale.max(1e-6))
                     };
-                    // Focal-point coupling using post-rubber-band scale ratio k.
-                    let fx = focal[0] - program.center[0];
-                    let fy = focal[1] - program.center[1];
-                    let afx = a.anchor_focal[0] - program.center[0];
-                    let afy = a.anchor_focal[1] - program.center[1];
-                    a.cur_translate = [
-                        fx - k * (afx - a.cur_translate[0]),
-                        fy - k * (afy - a.cur_translate[1]),
-                    ];
+                    a.cur_translate = a.around(program.center, focal, k);
                     a.cur_scale = next_scale;
                     a.anchor_focal = focal;
                 }
@@ -1181,50 +1183,43 @@ fn apply_transform_event(
             let tv = clamp_velocity(engine.hold_velocity(t_tok, now_s).unwrap_or(Value::ZERO));
             let sv = clamp_velocity(engine.hold_velocity(s_tok, now_s).unwrap_or(Value::ZERO));
             let clamped_scale = a.cur_scale.clamp(program.min_scale, program.max_scale);
-            let (tx, ty) = match program.pan_bounds {
-                Some([x0, x1, y0, y1]) => (
-                    a.cur_translate[0].clamp(x0, x1),
-                    a.cur_translate[1].clamp(y0, y1),
-                ),
-                None => (a.cur_translate[0], a.cur_translate[1]),
+            // A stretched photo settles around the last focal point, then respects pan bounds.
+            let [mut tx, mut ty] = if clamped_scale != a.cur_scale && a.cur_scale > 0. {
+                a.around(program.center, a.anchor_focal, clamped_scale / a.cur_scale)
+            } else {
+                a.cur_translate
             };
+            if let Some([x0, x1, y0, y1]) = program.pan_bounds {
+                tx = tx.clamp(x0, x1);
+                ty = ty.clamp(y0, y1);
+            }
             let base_t = engine
                 .target(program.node, Property::Translate)
                 .unwrap_or(a.caught_translate);
             let target_t = Value::four(tx, ty, base_t.z, base_t.w);
             let target_s = Value::scalar(clamped_scale);
+            let targets = [
+                (t_tok, Property::Translate, target_t, [tv.x, tv.y]),
+                (s_tok, Property::Scale, target_s, [sv.x, 0.]),
+            ];
             engine.advance(now_s)?;
-            if engine.has_hold(t_tok) {
-                engine.observe(Change {
-                    node: program.node,
-                    property: Property::Translate,
-                    value: target_t,
-                    velocity: None,
-                })?;
-                let _ = engine.end_hold_with_fallback(
-                    t_tok,
-                    now_s,
-                    HoldEnd::Release {
-                        velocity: Value::new(tv.x, tv.y),
-                    },
-                    program.spring,
-                )?;
-            }
-            if engine.has_hold(s_tok) {
-                engine.observe(Change {
-                    node: program.node,
-                    property: Property::Scale,
-                    value: target_s,
-                    velocity: None,
-                })?;
-                let _ = engine.end_hold_with_fallback(
-                    s_tok,
-                    now_s,
-                    HoldEnd::Release {
-                        velocity: Value::scalar(sv.x),
-                    },
-                    program.spring,
-                )?;
+            for (token, property, value, [vx, vy]) in targets {
+                if engine.has_hold(token) {
+                    engine.observe(Change {
+                        node: program.node,
+                        property,
+                        value,
+                        velocity: None,
+                    })?;
+                    engine.end_hold_with_fallback(
+                        token,
+                        now_s,
+                        HoldEnd::Release {
+                            velocity: Value::new(vx, vy),
+                        },
+                        program.spring,
+                    )?;
+                }
             }
             if let Some(r_tok) = a.rotate_token.filter(|t| engine.has_hold(*t)) {
                 let rv = clamp_velocity(engine.hold_velocity(r_tok, now_s).unwrap_or(Value::ZERO));
@@ -1243,24 +1238,17 @@ fn apply_transform_event(
                     program.spring,
                 )?;
             }
-            out.push(GestureProgramEvent::Lifecycle {
-                program_id: pid,
-                node: program.node,
-                property: Property::Translate,
-                kind: GestureEventKind::Ended,
-                committed_target: Some(target_t),
-                committed: true,
-                velocity: [tv.x, tv.y],
-            });
-            out.push(GestureProgramEvent::Lifecycle {
-                program_id: pid,
-                node: program.node,
-                property: Property::Scale,
-                kind: GestureEventKind::Ended,
-                committed_target: Some(target_s),
-                committed: true,
-                velocity: [sv.x, 0.0],
-            });
+            for (_, property, target, velocity) in targets {
+                out.push(GestureProgramEvent::Lifecycle {
+                    program_id: pid,
+                    node: program.node,
+                    property,
+                    kind: GestureEventKind::Ended,
+                    committed_target: Some(target),
+                    committed: true,
+                    velocity,
+                });
+            }
             let commit = GestureCommit {
                 node: program.node,
                 kind: GestureCommitKind::TransformRelease {

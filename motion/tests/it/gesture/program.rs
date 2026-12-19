@@ -806,7 +806,12 @@ fn seeded_multi_owner_recipes_and_transform_pair() {
 
 #[test]
 fn pinch_midpoint_survives_crossing_pan_slop_on_the_first_sample() {
-    for (offset, radius, steps) in [(100., 80., 8), (0., 88., 1)] {
+    for (offset, radius, steps) in [
+        (100., 80., 8),
+        (0., 88., 1),
+        (100., 240., 12),
+        (-50., 20., 12),
+    ] {
         let mut engine = Engine::new();
         let translate = Value::four(0., 0., 5., -5.);
         observe_val(&mut engine, 30, Property::Translate, translate, 0.);
@@ -844,14 +849,20 @@ fn pinch_midpoint_survives_crossing_pan_slop_on_the_first_sample() {
                 })
                 .expect("presented value")
         };
-        let scale = last(Property::Scale).x;
-        let t = last(Property::Translate);
-        assert!((scale - radius / 40.).abs() < 1e-6, "scale {scale}");
-        assert!(
-            (t.x + offset * (scale - 1.)).abs() < 1e-6 && t.y.abs() < 1e-6,
-            "{t:?}"
-        );
-        assert_eq!((t.z, t.w), (translate.z, translate.w));
+        let raw = radius / 40.;
+        let check = |t: Value, scale: f64, expected: f64| {
+            assert!((scale - expected).abs() < 1e-6, "scale {scale}");
+            assert!(
+                (t.x + offset * (scale - 1.)).abs() < 1e-6 && t.y.abs() < 1e-6,
+                "{t:?}"
+            );
+            assert_eq!((t.z, t.w), (translate.z, translate.w));
+        };
+        let stretch = scale_rubber_band(raw, 1., 4., SWIPE_RESISTANCE);
+        check(last(Property::Translate), last(Property::Scale).x, stretch);
+        let end = |p| engine.target(30, p).unwrap();
+        let settled = raw.clamp(1., 4.);
+        check(end(Property::Translate), end(Property::Scale).x, settled);
         assert!(!engine.is_held(30, Property::Translate));
         assert!(!engine.is_held(30, Property::Scale));
     }
