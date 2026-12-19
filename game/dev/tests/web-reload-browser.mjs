@@ -85,6 +85,7 @@ try {
   };
   server = startWebReloadServer({
     game,
+    files: ['web/app.mjs', 'web/extra.js'],
     cacheRoot,
     port: 0,
     keyMap: { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' },
@@ -94,6 +95,10 @@ try {
         ? Response.json({ ok: true, tune: 'alive' })
         : null,
   });
+
+  const entry = 'web/index.html';
+  const starter = await Bun.file(join(STARTER_DIR, entry)).text();
+  server.setPage(new Map([[entry, starter]]));
 
   // Pre-broadcast gen 1 so EventSource delivers it immediately on page connect.
   server.broadcast('generation', {
@@ -431,6 +436,7 @@ try {
   });
   const retry = await context.newPage();
   const pageFiles = label => new Map([
+    [entry, starter],
     ['web/app.mjs', "import './extra.js';"],
     ['web/extra.js', `document.title = '${label}';`],
   ]);
