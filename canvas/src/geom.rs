@@ -130,11 +130,10 @@ pub fn angles(start: f64, end: f64, anticlockwise: bool) -> (f64, f64) {
     (s, e)
 }
 
-/// An ellipse arc as segments: the start point (joined to the path by the
-/// caller) and what follows it. Radii are non-negative; a zero radius is the
-/// degenerate case, lines through the start and end points.
+/// An ellipse arc as stack-allocated segments (at most 4 cubics): the start
+/// point, the fixed buffer, and how many segments are populated.
 #[allow(clippy::too_many_arguments)]
-pub fn ellipse(
+pub(crate) fn ellipse_stack(
     cx: f64,
     cy: f64,
     rx: f64,
@@ -143,7 +142,7 @@ pub fn ellipse(
     start: f64,
     end: f64,
     anticlockwise: bool,
-) -> ((f64, f64), Vec<Seg>) {
+) -> ((f64, f64), [Seg; 4], usize) {
     let (s, e) = angles(start, end, anticlockwise);
     let (sin_r, cos_r) = rotation.sin_cos();
     // Each angle's sine and cosine are taken once, for its point and its
@@ -159,46 +158,62 @@ pub fn ellipse(
     };
     let start = trig(s);
     let first = at(start);
-    let mut out = Vec::new();
+    let mut out = [Seg::Line(0.0, 0.0); 4];
     if rx == 0.0 || ry == 0.0 {
         let last = at(trig(e));
-        out.push(Seg::Line(last.0, last.1));
-        return (first, out);
+        out[0] = Seg::Line(last.0, last.1);
+        return (first, out, 1);
     }
     let sweep = e - s;
     if sweep == 0.0 {
-        return (first, out);
+        return (first, out, 0);
     }
-    let n = ((sweep.abs() / FRAC_PI_2) - 1e-9).ceil().max(1.0) as usize;
+    let n = (((sweep.abs() / FRAC_PI_2) - 1e-9).ceil().max(1.0) as usize).min(4);
     let step = sweep / n as f64;
     let k = 4.0 / 3.0 * (step / 4.0).tan();
     let mut c0 = start;
-    for i in 0..n {
+    for (i, slot) in out.iter_mut().take(n).enumerate() {
         let c1 = trig(s + step * (i + 1) as f64);
         let (p0, p1) = (at(c0), if i + 1 == n { at(trig(e)) } else { at(c1) });
         let (d0, d1) = (tangent(c0), tangent(c1));
         c0 = c1;
-        out.push(Seg::Cubic(
+        *slot = Seg::Cubic(
             p0.0 + k * d0.0,
             p0.1 + k * d0.1,
             p1.0 - k * d1.0,
             p1.1 - k * d1.1,
             p1.0,
             p1.1,
-        ));
+        );
     }
-    (first, out)
+    (first, out, n)
 }
 
-/// `arcTo`'s geometry from the last point `p0` (user space): `None` when the
-/// Chrome's straight-line cases apply (coincident points, zero radius,
-/// nearly collinear), else the tangent point to join with a line and the arc.
-pub fn arc_to(
+/// An ellipse arc as segments: the start point (joined to the path by the
+/// caller) and what follows it. Radii are non-negative; a zero radius is the
+/// degenerate case, lines through the start and end points.
+#[allow(clippy::too_many_arguments)]
+pub fn ellipse(
+    cx: f64,
+    cy: f64,
+    rx: f64,
+    ry: f64,
+    rotation: f64,
+    start: f64,
+    end: f64,
+    anticlockwise: bool,
+) -> ((f64, f64), Vec<Seg>) {
+    let (first, segs, len) = ellipse_stack(cx, cy, rx, ry, rotation, start, end, anticlockwise);
+    (first, segs[..len].to_vec())
+}
+
+/// `arcTo`'s geometry without heap allocation.
+pub(crate) fn arc_to_stack(
     p0: (f64, f64),
     p1: (f64, f64),
     p2: (f64, f64),
     r: f64,
-) -> Option<((f64, f64), Vec<Seg>)> {
+) -> Option<((f64, f64), [Seg; 4], usize)> {
     if p0 == p1 || p1 == p2 || r == 0.0 {
         return None;
     }
@@ -224,8 +239,21 @@ pub fn arc_to(
     let a1 = (t2.1 - c.1).atan2(t2.0 - c.0);
     // Clockwise in canvas space (y down) when the turn p0→p1→p2 is.
     let anticlockwise = cross > 0.0;
-    let (_, segs) = ellipse(c.0, c.1, r, r, 0.0, a0, a1, anticlockwise);
-    Some((t1, segs))
+    let (_, segs, len) = ellipse_stack(c.0, c.1, r, r, 0.0, a0, a1, anticlockwise);
+    Some((t1, segs, len))
+}
+
+/// `arcTo`'s geometry from the last point `p0` (user space): `None` when the
+/// Chrome's straight-line cases apply (coincident points, zero radius,
+/// nearly collinear), else the tangent point to join with a line and the arc.
+pub fn arc_to(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    r: f64,
+) -> Option<((f64, f64), Vec<Seg>)> {
+    let (t1, segs, len) = arc_to_stack(p0, p1, p2, r)?;
+    Some((t1, segs[..len].to_vec()))
 }
 
 /// One `roundRect` corner radius: horizontal and vertical.
@@ -237,10 +265,14 @@ pub struct Radius {
     pub y: f64,
 }
 
-/// `roundRect`'s subpath after the spec's normalisation, as segments from a
-/// start point, closed by the caller. `radii` has already been checked
-/// (1–4 entries, finite, non-negative).
-pub fn round_rect(x: f64, y: f64, w: f64, h: f64, radii: &[Radius]) -> ((f64, f64), Vec<Seg>) {
+/// `roundRect`'s subpath as 8 stack-allocated segments without heap allocation.
+pub(crate) fn round_rect_stack(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    radii: &[Radius],
+) -> ((f64, f64), [Seg; 8]) {
     let r = |i: usize| radii[i];
     let (mut ul, mut ur, mut lr, mut ll) = match radii.len() {
         1 => (r(0), r(0), r(0), r(0)),
@@ -281,16 +313,9 @@ pub fn round_rect(x: f64, y: f64, w: f64, h: f64, radii: &[Radius]) -> ((f64, f6
     }
     let k = 0.552_284_749_830_793_4;
     let (x1, y1) = (x0 + ww, y0 + hh);
-    // Clockwise from the top edge's start, in normalised space.
-    let mut pts: Vec<Seg> = Vec::with_capacity(8);
-    let corner = |pts: &mut Vec<Seg>,
-                  from: (f64, f64),
-                  to: (f64, f64),
-                  c: Radius,
-                  horizontal_first: bool| {
+    let corner = |from: (f64, f64), to: (f64, f64), c: Radius, horizontal_first: bool| -> Seg {
         if c.x == 0.0 || c.y == 0.0 {
-            pts.push(Seg::Line(to.0, to.1));
-            return;
+            return Seg::Line(to.0, to.1);
         }
         let (c1, c2) = if horizontal_first {
             (
@@ -303,40 +328,53 @@ pub fn round_rect(x: f64, y: f64, w: f64, h: f64, radii: &[Radius]) -> ((f64, f6
                 (to.0 - (to.0 - from.0) * k, to.1),
             )
         };
-        pts.push(Seg::Cubic(c1.0, c1.1, c2.0, c2.1, to.0, to.1));
+        Seg::Cubic(c1.0, c1.1, c2.0, c2.1, to.0, to.1)
     };
     let start = (x0 + ul.x, y0);
-    pts.push(Seg::Line(x1 - ur.x, y0));
-    corner(&mut pts, (x1 - ur.x, y0), (x1, y0 + ur.y), ur, true);
-    pts.push(Seg::Line(x1, y1 - lr.y));
-    corner(&mut pts, (x1, y1 - lr.y), (x1 - lr.x, y1), lr, false);
-    pts.push(Seg::Line(x0 + ll.x, y1));
-    corner(&mut pts, (x0 + ll.x, y1), (x0, y1 - ll.y), ll, true);
-    pts.push(Seg::Line(x0, y0 + ul.y));
-    corner(&mut pts, (x0, y0 + ul.y), start, ul, false);
+    // Clockwise from the top edge's start, in normalised space.
+    let pts = [
+        Seg::Line(x1 - ur.x, y0),
+        corner((x1 - ur.x, y0), (x1, y0 + ur.y), ur, true),
+        Seg::Line(x1, y1 - lr.y),
+        corner((x1, y1 - lr.y), (x1 - lr.x, y1), lr, false),
+        Seg::Line(x0 + ll.x, y1),
+        corner((x0 + ll.x, y1), (x0, y1 - ll.y), ll, true),
+        Seg::Line(x0, y0 + ul.y),
+        corner((x0, y0 + ul.y), start, ul, false),
+    ];
     if (w < 0.0) != (h < 0.0) {
-        return reverse(start, &pts);
+        return reverse_8(start, &pts);
     }
     (start, pts)
 }
 
-/// The same closed contour traversed the other way.
-fn reverse(start: (f64, f64), segs: &[Seg]) -> ((f64, f64), Vec<Seg>) {
-    let mut ends = vec![start];
-    for s in segs {
-        ends.push(match *s {
+/// `roundRect`'s subpath after the spec's normalisation, as segments from a
+/// start point, closed by the caller. `radii` has already been checked
+/// (1–4 entries, finite, non-negative).
+pub fn round_rect(x: f64, y: f64, w: f64, h: f64, radii: &[Radius]) -> ((f64, f64), Vec<Seg>) {
+    let (start, pts) = round_rect_stack(x, y, w, h, radii);
+    (start, pts.to_vec())
+}
+
+/// The same closed 8-segment contour traversed the other way, without heap allocation.
+fn reverse_8(start: (f64, f64), segs: &[Seg; 8]) -> ((f64, f64), [Seg; 8]) {
+    let mut ends = [(0.0, 0.0); 9];
+    ends[0] = start;
+    for (i, s) in segs.iter().enumerate() {
+        ends[i + 1] = match *s {
             Seg::Line(x, y) | Seg::Cubic(_, _, _, _, x, y) => (x, y),
-        });
+        };
     }
-    let mut out = Vec::with_capacity(segs.len());
-    for i in (0..segs.len()).rev() {
-        let from = ends[i];
-        out.push(match segs[i] {
+    let mut out = [Seg::Line(0.0, 0.0); 8];
+    for i in 0..8 {
+        let src = 7 - i;
+        let from = ends[src];
+        out[i] = match segs[src] {
             Seg::Line(..) => Seg::Line(from.0, from.1),
             Seg::Cubic(a, b, c, d, _, _) => Seg::Cubic(c, d, a, b, from.0, from.1),
-        });
+        };
     }
-    (*ends.last().unwrap(), out)
+    (ends[8], out)
 }
 
 #[cfg(test)]
