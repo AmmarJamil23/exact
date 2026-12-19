@@ -125,9 +125,7 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
     );
     let _ = writeln!(w, "    pub const fn table_digest(id: u8) -> u64 {{");
     let _ = writeln!(w, "        match id {{");
-    for t in &schema.tables {
-        let i = t.id;
-        let dig = table_digests[i];
+    for (i, &dig) in table_digests.iter().enumerate() {
         let _ = writeln!(w, "            {i} => {dig:#018x},");
     }
     let _ = writeln!(w, "            _ => 0,");
