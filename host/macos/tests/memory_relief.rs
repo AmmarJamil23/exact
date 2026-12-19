@@ -87,6 +87,13 @@ fn bundled_bytecode_uses_mapped_file_pages_and_no_process_globals_exist() {
     assert!(
         workspace.contains("(childLists, indices, selected, rows) = ([:], [:], IndexSet(), [])")
     );
+
+    let dialogs = include_str!("../swift/Dialogs.swift");
+    assert!(
+        dialogs.contains("var openDialogIds: Set<UInt32>"),
+        "MacDialogHost must keep openDialogIds for generated Links.swift and dialog tests"
+    );
+    assert!(dialogs.contains("func isOpenDialog(_ id: UInt32) -> Bool"));
 }
 
 #[cfg(target_os = "macos")]

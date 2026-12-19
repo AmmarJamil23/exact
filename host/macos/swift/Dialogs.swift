@@ -133,6 +133,9 @@ final class MacDialogHost {
   private(set) var presentedCount = 0
 
   var openDialogCount: Int { openSheets.count + openAlerts.count + openPopovers.count }
+  var openDialogIds: Set<UInt32> {
+    openDialogCount == 0 ? [] : Set(openSheets.keys).union(openAlerts.keys).union(openPopovers.keys)
+  }
   func isOpenDialog(_ id: UInt32) -> Bool {
     openSheets[id] != nil || openAlerts[id] != nil || openPopovers[id] != nil
   }
@@ -240,7 +243,8 @@ final class MacDialogHost {
           content: CGFloat(node.height), available: availableHeight(in: surface))
         let frame = sheetCardFrame(scrim.bounds, card.frame.width, height)
         guard card.frame != frame else { continue }
-        (card.frame, content.frame) = (frame, card.bounds)
+        card.frame = frame
+        content.frame = card.bounds
         card.layer?.shadowPath = sheetShadow(card.bounds)
       } else {
         resizeSheet(sheet, opening, content: CGFloat(node.height))
