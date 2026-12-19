@@ -420,7 +420,6 @@ fn build_at(
             app,
             "nested-paging" | "nested-paging-direct" | "nested-paging-placements"
         );
-    let mut dialog_access_fixture = false;
     let nav_pop_acceptance = simulator && (app == "phase-urls" || app.starts_with("phase-urls-"));
     let native_callback_acceptance =
         simulator && (app == "native-callbacks" || app.starts_with("native-callbacks-"));
@@ -635,7 +634,8 @@ fn build_at(
             || hosts.native_tab_bar
             || image_events.any();
         sources.extend(swift_if(alerts, "Dialogs"));
-        dialog_access_fixture = alerts && simulator_checks && products::is_dialog_fixture(source);
+        let dialog_access_fixture =
+            alerts && simulator_checks && products::is_dialog_fixture(source);
         if (development || simulator) && app == "apple-alerts" {
             sources.push(root().join("apple/tool/tests/alerts/Checks.swift"));
         }

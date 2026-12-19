@@ -1,4 +1,5 @@
 use super::SwiftHooks;
+use crate::build::native_session::Host;
 
 #[test]
 fn seeded_a_layout_pan_only_covers_its_own_pan_handlers() {
@@ -68,6 +69,22 @@ fn a_pan_without_styles_selects_input_and_the_uikit_scroll_policy() {
     .emit(&mut passive);
     assert!(passive.contains("return ScrollPolicyPan("));
     assert!(!passive.contains("return LayoutPan"));
+
+    let pan = || Host::default().layout_pan();
+    let bindings = pan().transform().native_hints().emit(&plan).unwrap();
+    assert!(bindings.gesture_header.is_empty());
+    assert!(bindings.required_sources.is_empty());
+    assert!(bindings.swift.contains("return LayoutPan"));
+    assert!(bindings
+        .header
+        .contains("exact_clock_shown_install_gesture_receiver("));
+    assert!(bindings
+        .swift
+        .contains("exact_clock_shown_install_gesture_receiver(session)"));
+    let bridge = Host::default().native_hints().gestures().gesture_commits();
+    for partial in [bridge.transform(), pan().native_hints(), pan().transform()] {
+        assert!(partial.emit(&plan).is_err());
+    }
 }
 
 #[test]
