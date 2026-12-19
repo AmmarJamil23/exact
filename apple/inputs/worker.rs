@@ -5,7 +5,7 @@ use exact_apple_session::{
     SessionLoader, StyledMeasure, BODY_CEILING,
 };
 use exact_engine_api::*;
-use exact_engine_worker::{Coalesced, Mailbox, Notification, Worker};
+use exact_engine_worker::{Mailbox, Notification, Worker};
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Revision, Target};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1278,22 +1278,20 @@ impl WorkerSession {
             input: Box::new(input),
         };
         let mut identities = self.pending_shown.lock().unwrap();
+        identities.push_back(identity);
         let post = || {
             #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
             if geometry {
-                return worker
-                    .post_before_revision(event)
-                    .map(|seq| (seq, Coalesced::Queued));
+                return worker.post_before_revision(event).map(|seq| (seq, false));
             }
             worker.post_pointer_coalesced(event)
         };
         match post() {
-            Ok((_sequence, coalesced)) => {
-                let last = identities.len();
-                match coalesced {
-                    Coalesced::Queued => identities.push_back(identity),
-                    Coalesced::Replaced(after) => identities[last - 1 - after] = identity,
-                    Coalesced::Cancelled(after) => _ = identities.remove(last - 1 - after),
+            Ok((_sequence, replaced)) => {
+                if replaced {
+                    // The replaced move's identity is the one before this.
+                    let replaced = identities.len() - 2;
+                    identities.remove(replaced);
                 }
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
@@ -1307,8 +1305,12 @@ impl WorkerSession {
             }
             // The observer keeps the unposted reading and reports it on a later pass.
             #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
-            Err(Verdict::QueueFull | Verdict::Dropped) if geometry => false,
+            Err(Verdict::QueueFull | Verdict::Dropped) if geometry => {
+                identities.pop_back();
+                false
+            }
             Err(v) => {
+                identities.pop_back();
                 self.error = format!("worker input {v:?}");
                 false
             }
