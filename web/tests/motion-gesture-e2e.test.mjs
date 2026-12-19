@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { engine } from '../src/motion-runtime.js';
+import { engine, mountMotion } from '../src/motion-runtime.js';
 import { publishGestures } from './support/browser.mjs';
 
 let wasmBytes;
@@ -225,4 +225,32 @@ test('spring velocity requires two CSS numbers', async () => {
 test('the spring function is case insensitive when measuring a percentage', async () => {
   const [lower, upper] = await translationFrames([['10%', '0px'], ['10%', '0px', null, '-EXACT-SPRING']]);
   expect(upper.duration).toBe(lower.duration);
+});
+
+test('a mounted photo starts its next pan at the action’s position', async () => {
+  const el = makeFakeElement(1);
+  el.getAttribute = key => key === 'data-exact-gesture' ? 'photo-transform()' : null;
+  const releases = [];
+  el.$trelease = x => {
+    releases.push(x);
+    el.style.translate = '0px 0px';
+  };
+  const clock = { agent: true, now: 0 };
+  const wasmUrl = URL.createObjectURL(new Blob([wasmBytes]));
+  let host;
+  try {
+    host = await mountMotion({querySelectorAll: () => [el]}, {clock, wasmUrl});
+    for (const distance of [96, 24]) {
+      for (const [type, x] of [['pointerdown', 150], ['pointermove', 144],
+        ['pointermove', 144 - distance], ['pointerup', 144 - distance]]) {
+        clock.now += 200;
+        el.dispatch({type, pointerId: 1, clientX: x, clientY: 0, timeStamp: clock.now});
+      }
+      await Promise.resolve();
+    }
+    expect(releases).toEqual([-96, -24]);
+  } finally {
+    host?.close();
+    URL.revokeObjectURL(wasmUrl);
+  }
 });

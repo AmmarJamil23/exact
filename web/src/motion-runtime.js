@@ -109,7 +109,7 @@ export async function engine({
   };
   const now = () => (clock.agent ? clock.now : Math.max(clock.now, wall()));
   const api = controller ?? defaultController(views);
-  const nodes = new Map(), authored = new Map(), heights = new Map(), observedEls = new Map(), gpDetachers = new Map(), gpHeightNodes = new Set();
+  const nodes = new Map(), heights = new Map(), observedEls = new Map(), gpDetachers = new Map(), gpHeightNodes = new Set();
 
   const visObserver = typeof IntersectionObserver === 'function' && w.m_set_visible
     ? new IntersectionObserver((entries) => {
@@ -318,13 +318,9 @@ export async function engine({
           const targetEl = views.get(ev.node) ?? (ev.node === id ? el : null);
           if (ev.type === 'lifecycle') {
             if (ev.kind === 'began') {
-              if (targetEl?.style && !authored.has(ev.node)) authored.set(ev.node, targetEl.style.cssText ?? '');
               api.animate?.({ op: 'animate', id: ev.node, property: ev.property, delay: 0, duration: 0, values: [] });
-            } else if (ev.kind === 'ended') {
-              if (ev.committedTarget && targetEl) applyLiveProp(targetEl, ev.property, ev.committedTarget);
-              authored.delete(ev.node);
-            } else if (ev.kind === 'cancelled') {
-              authored.delete(ev.node);
+            } else if (ev.kind === 'ended' && ev.committedTarget && targetEl) {
+              applyLiveProp(targetEl, ev.property, ev.committedTarget);
             }
             onEvent?.(ev, { ancestorScrollAxes });
           } else if (ev.type === 'present') {
@@ -419,7 +415,6 @@ export async function engine({
       if (ds) for (const d of [...ds]) d();
       heights.delete(id);
       nodes.delete(id);
-      authored.delete(id);
       w.m_remove?.(id);
       api.destroy?.(id);
     },
@@ -638,7 +633,12 @@ export async function mountMotion(root, options = {}) {
     const h = parseFloat(el.style?.height);
     if (Number.isFinite(h)) mo.height(record.id, [h, el.style?.transition || null]);
     mo.observe(record.id, [el.style?.translate || '0px 0px', parseFloat(el.style?.scale) || 1, parseFloat(el.style?.rotate) || 0, parseFloat(el.style?.opacity) || 1, el.style?.transition || null, null]);
-    mo.gesture(el, dsl);
+    mo.gesture(el, dsl, {onCommit({wireKind}) {
+      // A photo action can restore its authored position without changing the node key.
+      if (wireKind === 13 && el.$trelease) queueMicrotask(() => {
+        if (records.get(el) === record) update(el);
+      });
+    }});
   }
   function sync() {
     if (closed || !root?.querySelectorAll) return;
