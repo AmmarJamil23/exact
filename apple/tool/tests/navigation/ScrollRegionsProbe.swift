@@ -308,6 +308,19 @@ struct ProbeMain {
     strip.forcedAdjusted = nil
     strip.adjustedContentInsetDidChange()
     check(strip.contentSize.height == 100, "removing bottom inset left a short pager")
+    // While the wider frame clamps the reader, only the bottom inset changes.
+    session.termsById[12] = ExactScrollTerms()
+    strip.contentOffset.x = 54
+    let original = strip.frame
+    strip.frame = strip.stripFrame(CGRect(x: 0, y: 0, width: 890, height: 100))
+    strip.contentOffset.x = 10
+    session.applyReportedInsets()
+    strip.forcedAdjusted = UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 0)
+    strip.adjustedContentInsetDidChange()
+    session.applyReportedInsets()
+    strip.frame = strip.stripFrame(original)
+    session.applyReportedInsets()
+    check(strip.contentOffset.x == 54, "bottom inset lost the horizontal reader")
     strip.contentSize.width = 1200
     strip.forcedAdjusted = UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 84)
     strip.adjustedContentInsetDidChange()

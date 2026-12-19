@@ -25,7 +25,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     override func adjustedContentInsetDidChange() {
       super.adjustedContentInsetDidChange()
       if let host = insetOwner, let id = UInt32(exactly: tag), host.views[id] === self {
+        let height = contentSize.height
         refitScrollSize(host, self, id, stripOnly: true)
+        // Refitting the same cards must not invalidate their horizontal position.
+        if height != contentSize.height, stripReader?.size.height == height {
+          stripReader?.size.height = contentSize.height
+        }
       }
     }
 
