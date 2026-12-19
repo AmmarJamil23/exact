@@ -48,7 +48,10 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
                 return prepared
                     .warnings
                     .into_iter()
-                    .filter(|w| w.id == crate::app_data::types::SKIPPED.name)
+                    .filter(|w| {
+                        w.id == crate::app_data::types::SKIPPED.name
+                            || w.id == crate::diagnostic::SHARE_TARGET.name
+                    })
                     .collect()
             }
         };

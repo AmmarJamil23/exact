@@ -21,7 +21,10 @@ pub const FETCHES: FetchLink = FetchLink {
     failure: None,
 };
 pub const FAILURE_RECORDS: FetchLink = FetchLink {
-    failure: Some(failure),
+    failure: Some(&exact_core_data::FetchFailures {
+        decode: failure,
+        http_reason: exact_js_value::declared::http_reason,
+    }),
     ..FETCHES
 };
 

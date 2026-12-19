@@ -163,17 +163,22 @@ impl SwiftHooks {
     }
 }
 
-#[test]
-fn only_content_sizing_selects_the_growing_editor() {
-    for enabled in [false, true] {
-        let mut hooks = String::new();
-        SwiftHooks {
-            field: true,
-            textarea: true,
-            growing_textarea: enabled,
-            ..SwiftHooks::default()
-        }
-        .emit(&mut hooks);
-        assert_eq!(hooks.contains("GrowingTextArea.self"), enabled);
+pub(crate) fn markdown_source(plan: &exact_plan::Plan, textarea: bool, reloadable: bool) -> bool {
+    textarea && (reloadable || crate::selection::markdown_menu(plan))
+}
+
+pub(crate) fn link_markdown(
+    markdown: bool,
+    sources: &mut Vec<std::path::PathBuf>,
+    header: &mut String,
+) {
+    if markdown {
+        sources.push(crate::root().join("apple/selection/MarkdownEdit.swift"));
+        sources.push(crate::root().join("apple/swift/MarkdownMenu.swift"));
+        header.push_str(include_str!("../../../include/Markdown.h"));
     }
 }
+
+#[cfg(test)]
+#[path = "control_hooks/tests.rs"]
+mod tests;

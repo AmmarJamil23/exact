@@ -124,11 +124,16 @@ impl Failure {
     }
 
     pub fn new(code: &str, message: &str, reason: &str) -> Self {
-        let exposed = if reason.is_empty() { code } else { reason };
+        let detail = Value::str(reason);
+        let exposed = if reason.is_empty() {
+            Value::str(code)
+        } else {
+            detail.clone()
+        };
         Self(Cause::Report(Value::record(vec![
-            Value::str(exposed),
+            exposed,
             Value::str(message),
-            Value::str(reason),
+            detail,
         ])))
     }
 
@@ -217,12 +222,18 @@ pub type PageReply = fn(&Plan, &FetchesRow, TypesId, &[u8], (u64, usize)) -> Ans
 /// held value's own allocation.
 pub type FetchReply = fn(&Plan, &FetchesRow, TypesId, &[u8], Option<&Value>) -> Option<Value>;
 
+/// Linked only when the plan reads failure records.
+pub struct FetchFailures {
+    pub decode: fn(&Plan, &FetchesRow, TypesId, &[u8]) -> Failure,
+    pub http_reason: fn(&[u8]) -> String,
+}
+
 #[derive(Clone, Copy)]
 pub struct FetchLink {
     pub request: FetchRequest,
     pub page: Option<PageReply>,
     pub reply: FetchReply,
-    pub failure: Option<fn(&Plan, &FetchesRow, TypesId, &[u8]) -> Failure>,
+    pub failure: Option<&'static FetchFailures>,
 }
 
 #[derive(Clone, PartialEq, Eq)]

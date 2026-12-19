@@ -91,7 +91,15 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
     assert!(FindWindowExW(Some(root), None, w!("ExactField"), None).is_err());
     close("Reading list", reading, root, true)?;
 
-    fs::write(&fixture.0, encode(include_str!("../../letter.contract"))).unwrap();
+    let letter = include_str!("../../letter.contract");
+    #[cfg(feature = "markdown")]
+    let letter = &letter
+        .replace("textarea value", r#"textarea markup="markdown" value"#)
+        .replace(
+            "A walk by the river?",
+            &format!("🦊 *First*{}*Last*", r"\nplain".repeat(128) + r"\n"),
+        );
+    fs::write(&fixture.0, encode(letter)).unwrap();
     let (draft, pid) = start("/")?;
     let root = until("draft", || find(pid));
     let subject = until("Subject", || {
@@ -106,6 +114,25 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
     assert!(!value.CurrentIsReadOnly()?.as_bool());
     value.SetValue(&"東京 🦊".into())?;
     assert_eq!(value.CurrentValue()?.to_string(), "東京 🦊");
+    #[cfg(feature = "markdown")]
+    {
+        let body = FindWindowExW(Some(root), None, w!("ExactField"), w!("Message"))?;
+        let text: IUIAutomationTextPattern = client
+            .ElementFromHandle(body)?
+            .GetCurrentPatternAs(UIA_TextPatternId)?;
+        let full = text.DocumentRange()?;
+        let id = UIA_IsItalicAttributeId;
+        let mixed = windows_core::IUnknown::try_from(&full.GetAttributeValue(id)?)?;
+        assert_eq!(mixed, client.ReservedMixedAttributeValue()?);
+        for (backward, word) in [(false, "First"), (true, "Last")] {
+            let found = full.FindAttribute(id, &true.into(), backward)?;
+            assert_eq!(found.GetText(-1)?.to_string(), word);
+            assert!(bool::try_from(&found.GetAttributeValue(id)?)?);
+        }
+        let plain = full.FindText(&"plain".into(), true, false)?;
+        assert!(!bool::try_from(&plain.GetAttributeValue(id)?)?);
+        assert!(plain.FindAttribute(id, &true.into(), false).is_err());
+    }
     close("Letter", draft, root, true)?;
     assert!(value.CurrentValue().is_err());
 

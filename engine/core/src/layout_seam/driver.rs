@@ -41,6 +41,8 @@ pub struct OwnerBlock {
     pub reserved: u8,
     /// Physical left and right system minimums, independent of the safe band.
     pub minimum_margins: Option<[i32; 2]>,
+    /// A local list margin lets the list consume the distance to the controller edge.
+    pub grouped_card_floor: Option<i32>,
     /// Physical regions for this allocation, in the document region order.
     pub regions: Option<[[i32; 4]; 5]>,
 }
@@ -109,6 +111,7 @@ impl OwnerBlock {
             bar: [0; 2],
             reserved: 0,
             minimum_margins: None,
+            grouped_card_floor: None,
             regions: None,
         })
     }

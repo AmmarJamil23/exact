@@ -152,6 +152,8 @@ pub struct VNextSyntax {
     pub app: Option<AppDecl>,
     /// Spans of dev-only typed holes (`?`) written in the file.
     pub holes: Vec<Span>,
+    /// Build settings read by shared `api` URLs, including groups with absolute endpoints.
+    pub api_settings: Vec<(String, Span)>,
     /// `api` endpoint aliases `(api_name, endpoint_name) -> lowered_source_name`.
     pub api_aliases: BTreeMap<(String, String), String>,
     /// Declared `source` return shapes keyed by lowered source name (for `resource` shape inference).
@@ -178,6 +180,7 @@ impl VNextSyntax {
             self.app = other.app;
         }
         self.holes.extend(other.holes);
+        self.api_settings.extend(other.api_settings);
         self.api_aliases.extend(other.api_aliases);
         self.source_shapes.extend(other.source_shapes);
         self.data_decls.extend(other.data_decls);

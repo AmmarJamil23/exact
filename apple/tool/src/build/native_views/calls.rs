@@ -6,7 +6,12 @@ pub const WORKER: &str = "\
 void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));\n\
 bool exact_mac_calls_transfer(void *, void *);\n\
 bool exact_mac_calls_pump(void *, void *);\n\
-void exact_mac_calls_close(void *);\n";
+void exact_mac_calls_close(void *);\n\
+void *exact_ibex_local_bridge_create(void);\n\
+void exact_ibex_local_bridge_complete(void *, uint64_t, bool, const uint8_t *, size_t);\n\
+void exact_ibex_local_bridge_cancel(void *);\n\
+void exact_ibex_local_bridge_free(void *);\n\
+bool exact_ibex_carrier_call_local(void *, void *, const uint8_t *, size_t, const uint8_t *, size_t, void *, void (*)(void *, uint64_t, const uint8_t *, size_t, const uint8_t *, size_t), const uint8_t **, size_t *);\n";
 
 pub const HEADER: &str = "\
 void exact_app_modules_take(void *, void *, bool, void (*)(void *, uint64_t, uint64_t, uint64_t, uint64_t, bool, const uint8_t *, size_t, const uint8_t *, size_t), void (*)(void *, uint64_t));\n\
@@ -260,7 +265,7 @@ import Foundation
 
 pub const VIEW_ONLY_ACK:&str = "@MainActor func completeModuleCommands(_ view: SessionView, _ accepted: Bool) { AppModuleHost.attached(to: view)?.applied(accepted) }\n";
 
-pub(crate) fn pump(modules: bool, js: bool, views: bool, out: &mut String) {
+pub(crate) fn pump(modules: bool, js: bool, views: bool, hatches: bool, out: &mut String) {
     if modules || views {
         out.push_str(super::NAVIGATION_ITEM_HOOK);
     }
@@ -269,8 +274,11 @@ pub(crate) fn pump(modules: bool, js: bool, views: bool, out: &mut String) {
         if !modules {
             out.push_str(VIEW_ONLY_ACK);
         }
-    } else if modules {
+    } else if modules || hatches {
         out.push_str("@MainActor func disposeNativeViews(_ view: SessionView) { AppModuleHost.detach(from: view) }\n");
+    }
+    if hatches {
+        out.push_str(super::HATCH_HOOKS);
     }
 
     match (modules,js) {

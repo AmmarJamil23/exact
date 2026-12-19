@@ -6,6 +6,8 @@
 //! properties first); SVG 2 §8.5 (the attribute grammar: unitless numbers,
 //! commas, `rotate(a cx cy)`)
 
+use std::fmt::Write as _;
+
 /// An affine `[a, b, c, d, e, f]`: x' = a·x + c·y + e, y' = b·x + d·y + f,
 /// as SVG's `matrix()` and Core Graphics' `CGAffineTransform` write it.
 pub type Affine = [f32; 6];
@@ -133,11 +135,14 @@ impl TransformList {
             let open = rest.find('(')?;
             let name = rest[..open].trim();
             let close = rest[open..].find(')')? + open;
-            let args: Vec<&str> = rest[open + 1..close]
+            let mut iter = rest[open + 1..close]
                 .split(|c: char| c == ',' || c.is_ascii_whitespace())
-                .filter(|a| !a.is_empty())
-                .collect();
-            out.push(function(name, &args)?);
+                .filter(|a| !a.is_empty());
+            let args = std::array::from_fn(|_| iter.next());
+            if iter.next().is_some() {
+                return None;
+            }
+            out.push(function(name, args)?);
             rest = &rest[close + 1..];
             if out.len() > Self::MAX {
                 return None;
@@ -152,37 +157,33 @@ impl TransformList {
         if self.0.is_empty() {
             return "none".into();
         }
-        let n = |v: f32| exact_num::Shortest(v as f64).to_string();
-        let parts: Vec<String> = self
-            .0
-            .iter()
-            .map(|f| match *f {
-                TransformFn::Matrix(m) => format!(
-                    "matrix({}, {}, {}, {}, {}, {})",
-                    n(m[0]),
-                    n(m[1]),
-                    n(m[2]),
-                    n(m[3]),
-                    n(m[4]),
-                    n(m[5])
-                ),
-                TransformFn::Translate(x, y) => format!("translate({}px, {}px)", n(x), n(y)),
-                TransformFn::Scale(x, y) => format!("scale({}, {})", n(x), n(y)),
-                TransformFn::Rotate(a, 0.0, 0.0) => format!("rotate({}deg)", n(a)),
-                TransformFn::Rotate(a, cx, cy) => format!(
-                    "translate({}px, {}px) rotate({}deg) translate({}px, {}px)",
-                    n(cx),
-                    n(cy),
-                    n(a),
-                    n(-cx),
-                    n(-cy)
-                ),
-                TransformFn::Skew(ax, 0.0) => format!("skewX({}deg)", n(ax)),
-                TransformFn::Skew(0.0, ay) => format!("skewY({}deg)", n(ay)),
-                TransformFn::Skew(ax, ay) => format!("skew({}deg, {}deg)", n(ax), n(ay)),
-            })
-            .collect();
-        parts.join(" ")
+        let n = |v: f32| exact_num::Shortest(v as f64);
+        let mut out = String::with_capacity(self.0.len() * 24);
+        for (i, f) in self.0.iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            let _ = match *f {
+                TransformFn::Matrix(m) => {
+                    let [a, b, c, d, e, f] = m.map(n);
+                    write!(out, "matrix({a}, {b}, {c}, {d}, {e}, {f})")
+                }
+                TransformFn::Translate(x, y) => write!(out, "translate({}px, {}px)", n(x), n(y)),
+                TransformFn::Scale(x, y) => write!(out, "scale({}, {})", n(x), n(y)),
+                TransformFn::Rotate(a, 0.0, 0.0) => write!(out, "rotate({}deg)", n(a)),
+                TransformFn::Rotate(a, cx, cy) => {
+                    let (a, x, y, nx, ny) = (n(a), n(cx), n(cy), n(-cx), n(-cy));
+                    write!(
+                        out,
+                        "translate({x}px, {y}px) rotate({a}deg) translate({nx}px, {ny}px)"
+                    )
+                }
+                TransformFn::Skew(ax, 0.0) => write!(out, "skewX({}deg)", n(ax)),
+                TransformFn::Skew(0.0, ay) => write!(out, "skewY({}deg)", n(ay)),
+                TransformFn::Skew(ax, ay) => write!(out, "skew({}deg, {}deg)", n(ax), n(ay)),
+            };
+        }
+        out
     }
 
     /// The list's matrix: the functions multiplied left to right.
@@ -196,35 +197,33 @@ impl TransformList {
     }
 }
 
-fn function(name: &str, args: &[&str]) -> Option<TransformFn> {
-    let len = |a: &str| parse_length(a);
-    let num = |a: &str| number(a);
-    let ang = |a: &str| angle(a);
-    Some(match (name.to_ascii_lowercase().as_str(), args.len()) {
-        ("matrix", 6) => {
-            let mut m = [0.0; 6];
-            for (i, a) in args.iter().enumerate() {
-                m[i] = num(a)?;
-            }
-            TransformFn::Matrix(m)
+fn function(name: &str, args: [Option<&str>; 6]) -> Option<TransformFn> {
+    let mut lower = [0u8; 10];
+    let buf = lower.get_mut(..name.len())?;
+    buf.copy_from_slice(name.as_bytes());
+    buf.make_ascii_lowercase();
+    let (len, num, ang) = (parse_length, number, angle);
+    Some(match (&*buf, args) {
+        (b"matrix", [Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)]) => {
+            TransformFn::Matrix([num(a)?, num(b)?, num(c)?, num(d)?, num(e)?, num(f)?])
         }
-        ("translate", 1) => TransformFn::Translate(len(args[0])?, 0.0),
-        ("translate", 2) => TransformFn::Translate(len(args[0])?, len(args[1])?),
-        ("translatex", 1) => TransformFn::Translate(len(args[0])?, 0.0),
-        ("translatey", 1) => TransformFn::Translate(0.0, len(args[0])?),
-        ("scale", 1) => {
-            let s = num(args[0])?;
+        (b"translate" | b"translatex", [Some(x), None, ..]) => TransformFn::Translate(len(x)?, 0.0),
+        (b"translate", [Some(x), Some(y), None, ..]) => TransformFn::Translate(len(x)?, len(y)?),
+        (b"translatey", [Some(y), None, ..]) => TransformFn::Translate(0.0, len(y)?),
+        (b"scale", [Some(s), None, ..]) => {
+            let s = num(s)?;
             TransformFn::Scale(s, s)
         }
-        ("scale", 2) => TransformFn::Scale(num(args[0])?, num(args[1])?),
-        ("scalex", 1) => TransformFn::Scale(num(args[0])?, 1.0),
-        ("scaley", 1) => TransformFn::Scale(1.0, num(args[0])?),
-        ("rotate", 1) => TransformFn::Rotate(ang(args[0])?, 0.0, 0.0),
-        ("rotate", 3) => TransformFn::Rotate(ang(args[0])?, num(args[1])?, num(args[2])?),
-        ("skewx", 1) => TransformFn::Skew(ang(args[0])?, 0.0),
-        ("skewy", 1) => TransformFn::Skew(0.0, ang(args[0])?),
-        ("skew", 1) => TransformFn::Skew(ang(args[0])?, 0.0),
-        ("skew", 2) => TransformFn::Skew(ang(args[0])?, ang(args[1])?),
+        (b"scale", [Some(x), Some(y), None, ..]) => TransformFn::Scale(num(x)?, num(y)?),
+        (b"scalex", [Some(x), None, ..]) => TransformFn::Scale(num(x)?, 1.0),
+        (b"scaley", [Some(y), None, ..]) => TransformFn::Scale(1.0, num(y)?),
+        (b"rotate", [Some(a), None, ..]) => TransformFn::Rotate(ang(a)?, 0.0, 0.0),
+        (b"rotate", [Some(a), Some(x), Some(y), None, ..]) => {
+            TransformFn::Rotate(ang(a)?, num(x)?, num(y)?)
+        }
+        (b"skewx" | b"skew", [Some(a), None, ..]) => TransformFn::Skew(ang(a)?, 0.0),
+        (b"skewy", [Some(a), None, ..]) => TransformFn::Skew(0.0, ang(a)?),
+        (b"skew", [Some(x), Some(y), None, ..]) => TransformFn::Skew(ang(x)?, ang(y)?),
         _ => return None,
     })
 }

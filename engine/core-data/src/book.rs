@@ -616,7 +616,7 @@ impl<
             Target::Mutation { fetch, .. } => fetch.and_then(|i| plan.fetches.get(i)),
         };
         row.map_or_else(Failure::unspecified, |r| {
-            diagnostic(plan, r, self.reply_type(plan, target), body)
+            (diagnostic.decode)(plan, r, self.reply_type(plan, target), body)
         })
     }
 

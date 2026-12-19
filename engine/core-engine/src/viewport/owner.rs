@@ -237,6 +237,15 @@ where
         self.report_owner(owner, report, Some(keyboard), None, None, &[])
     }
 
+    /// Install the local margin of an inset list before opening the session.
+    pub fn set_grouped_card_floor(&mut self, points: f32) -> Result<(), &'static str> {
+        self.host.grouped_card_floor = Some(
+            exact_core::layout_seam::point_units(points)
+                .map_err(|_| "invalid grouped list margin")?,
+        );
+        Ok(())
+    }
+
     /// Report one controller's allocation and physical minimum margins atomically.
     pub fn update_controller(
         &mut self,
@@ -319,6 +328,7 @@ where
                 {
                     return Verdict::AppRefused;
                 }
+                block.grouped_card_floor = self.host.grouped_card_floor;
                 block.minimum_margins = Some(sides.map(|v| (f64::from(v) * 64. + 0.5) as i32));
             }
             Some(block)

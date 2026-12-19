@@ -12,3 +12,16 @@ fn dialog_insets() {
         );
     }
 }
+
+#[test]
+#[ignore = "checks fitted route heights and nested detents in AppKit windows"]
+fn route_heights() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "RouteHeights",
+            include_str!("route-heights.contract"),
+            include_str!("RouteHeights.swift"),
+        );
+    }
+}

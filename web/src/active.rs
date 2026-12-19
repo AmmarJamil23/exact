@@ -7,7 +7,7 @@ use crate::projection::props::{disposition, Disposition};
 use exact_kernel_style::{NodeType, PropId};
 use exact_plan::{
     bytecode::Instruction, BindingKind, Code, EventKind, HandlersId, NodesId, Opcode, Operand,
-    TypeKind, TypesId,
+    Stdlib, TypeKind, TypesId,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -134,6 +134,63 @@ pub(crate) fn in_region(plan: &Plan, mut node: exact_plan::NodesRow) -> bool {
         };
         node = plan.node(parent);
     }
+}
+
+fn handles_blur(plan: &Plan) -> bool {
+    plan.handlers.iter().any(|h| h.event == EventKind::Blur)
+}
+
+fn change_without_blur(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        let listens = |event| {
+            node.handlers
+                .iter()
+                .any(|id| plan.handler(id).event == event)
+        };
+        node.node_type == NodeType::TextInput as u8
+            && listens(EventKind::Change)
+            && !listens(EventKind::Blur)
+            // An admitted editor that stays mounted already stored the value
+            // at input. Its change reader can only repeat that store.
+            && (!crate::control::unconditional(plan, &node)
+                || crate::control::admission::outside(plan))
+    })
+}
+
+/// Both the document and deferred navigation select the same field delivery code.
+pub(crate) fn departing_field(plan: &Plan) -> bool {
+    handles_blur(plan) || change_without_blur(plan)
+}
+
+/// A query edit keeps its editor. An intercepted link has already moved the
+/// browser, so deliver the edit before a handler replaces that address, even
+/// when the handler reuses the current visit.
+pub(crate) fn focused_field(plan: &Plan, replace_arrival: bool) -> String {
+    let mut listeners = Vec::new();
+    if handles_blur(plan) {
+        listeners.push(if events::multiple(plan) {
+            let row = events::admit_for(EventKind::Blur, true).expect("blur is admitted");
+            format!(
+                "document.activeElement._events?.['{}:{:?}']",
+                row.dom, row.attachment
+            )
+        } else {
+            "document.activeElement._retireBlur".into()
+        });
+    }
+    if change_without_blur(plan) {
+        listeners.push("document.activeElement._control===2&&document.activeElement._offer".into());
+    }
+    if listeners.is_empty() {
+        return String::new();
+    }
+    let changed = "published.stack.at(-1)[0]!==routeTop()[0]";
+    let departure = if replace_arrival {
+        format!("(traversing==='link'&&routeTop()[2]!==routeAddress()||{changed})")
+    } else {
+        changed.to_owned()
+    };
+    format!("||{departure}&&({})", listeners.join("||"))
 }
 
 /// A form may stay independent when its turns use only the scalar emitter.
@@ -844,6 +901,43 @@ impl Active {
             + &helpers.definitions(census.development, false)?
             + &js)
     }
+}
+
+pub(crate) fn reads_request_state(op: Opcode) -> bool {
+    matches!(
+        op,
+        Opcode::PendingMutation
+            | Opcode::FailedMutation
+            | Opcode::FailureMutation
+            | Opcode::LoadResource
+            | Opcode::PendingResource
+            | Opcode::FailedResource
+            | Opcode::FailureResource
+            | Opcode::CurrentResource
+            | Opcode::HasMoreResource
+            | Opcode::CappedResource
+            | Opcode::PendingMoreResource
+            | Opcode::FailedMoreResource
+            | Opcode::FailureMoreResource
+    )
+}
+
+pub(crate) fn reads_host(f: Stdlib) -> bool {
+    matches!(
+        f,
+        Stdlib::PerformanceNow
+            | Stdlib::SharedFiles
+            | Stdlib::Frame
+            | Stdlib::Measure
+            | Stdlib::RangeFrame
+            | Stdlib::ElementFromPoint
+            | Stdlib::ElementsFromPoint
+            | Stdlib::QuerySelectorAll
+    )
+}
+
+pub(crate) fn reads_host_or_url(f: Stdlib) -> bool {
+    reads_host(f) || matches!(f, Stdlib::SearchParam | Stdlib::Fragment)
 }
 
 pub(crate) fn walk(plan: &Plan, pending: Vec<Code>) -> Vec<Instruction> {

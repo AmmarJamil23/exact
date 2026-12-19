@@ -77,6 +77,8 @@ fn navigation_observers_visit_only_loaded_modules_of_the_live_session() {
 fn navigation_fixture_selects_native_links_chrome_and_viewport() {
     use exact_apple_tool::selection;
     let p = contract::compile_path(&root().join("apps/apple-navigation/app.contract")).unwrap();
+    let nested = contract::compile(include_str!("navigation/nested-sheet.contract")).unwrap();
+    assert!(selection::native_chain(&nested));
     assert!(selection::navigation_chrome(&p));
     assert!(selection::hrefs(&p));
     assert!(selection::viewport(&p));
@@ -393,12 +395,13 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
                 ("reader", 12),
                 ("near", 11),
                 ("end", 12),
+                ("sheet-fit", 71),
                 ("sheet-reader", 22),
                 ("sheet-end", 23),
                 ("sheet-clear", 31),
                 ("sheet-covered", 32),
                 ("sheet-late", 12),
-                ("sheet-minimum", 38),
+                ("sheet-minimum", 39),
             ] {
                 // A restored sheet can obscure the home controls on the next launch.
                 let row = read_navigation(
@@ -859,9 +862,37 @@ fn pushed_list_opens_at_the_top_below_the_bar() -> Result<()> {
         Ok(())
     };
     let list = include_str!("navigation/pushed_list.contract");
-    check_scroll_clearance("pushed-list", list, "--pushed-list", check)?;
+    let inset = list.replace(
+        r#"listStyle="inset-grouped" width="100%""#,
+        r#"listStyle="inset-grouped" margin-left=6 margin-right=16"#,
+    );
+    for (name, source, start) in [
+        ("pushed-list", list, 0.),
+        ("pushed-inset", inset.as_str(), 6.),
+    ] {
+        check_scroll_clearance(name, source, "--pushed-list", |row| {
+            let card = &row["geometry"][1];
+            assert!(card["nativeCard"].is_number(), "{row}");
+            assert_eq!(card["listStart"].as_f64(), Some(start), "{row}");
+            check(row)
+        })?;
+    }
     let named = include_str!("navigation/pushed_scroll.contract");
-    check_scroll_clearance("pushed-scroll", named, "--pushed-list", check)
+    check_scroll_clearance("pushed-scroll", named, "--pushed-scroll", check)
+}
+
+#[test]
+#[ignore = "compares nested sheet readings with both UIKit controllers"]
+fn nested_route_reads_its_presenting_stack() -> Result<()> {
+    check_scroll_clearance(
+        "nested-sheet",
+        include_str!("navigation/nested-sheet.contract"),
+        "--nested-sheet",
+        |row| {
+            assert_eq!(row["comparisons"], 18, "{row}");
+            Ok(())
+        },
+    )
 }
 
 #[test]

@@ -6,7 +6,8 @@ import UIKit
   watchOwnerEdge(sheet.view) { [weak sheet] in sheet?.scheduleReport() }
   sheet.report = { [weak host] controller in
     guard let host, let session = host.session, host.dialogues.controllers[id] === controller,
-      host.snapshot?.node(id)?.generation == generation, let content = controller.viewIfLoaded
+      let node = host.snapshot?.node(id), node.generation == generation,
+      let content = controller.viewIfLoaded
     else { return }
     let result: Int32
     if content.window == nil {
@@ -16,7 +17,9 @@ import UIKit
         session, ExactContentOwnerId(node: id, generation: generation), nil)
       controller.measured = false
     } else {
-      guard controller.presentingViewController != nil, !controller.isBeingDismissed,
+      guard controller.presentingViewController != nil, !controller.isBeingDismissed else { return }
+      controller.updateFitHeight(CGFloat(node.height))
+      guard
         let change = host.submitControllerSample(
           controller, content, id, generation, session, safe: content.safeAreaInsets, cover: false)
       else { return }
@@ -34,4 +37,8 @@ import UIKit
   where sheet.measured {
     sheet.scheduleReport()
   }
+}
+
+@MainActor func refreshPresentedDialog(_ child: UIViewController) {
+  (child as? DialogHost.SheetController)?.scheduleReport()
 }

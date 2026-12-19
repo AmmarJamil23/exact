@@ -29,18 +29,9 @@ impl EditorCommand {
             (TextMethod::SelectionRange, [Value::Number(a), Value::Number(b), tail @ ..])
                 if a.is_finite() && b.is_finite() && *a >= 0. && *b >= 0. =>
             {
-                let backward = match tail {
-                    [] => false,
-                    [value] => match value.as_str()? {
-                        "forward" | "none" => false,
-                        "backward" => true,
-                        _ => return None,
-                    },
-                    _ => return None,
-                };
                 Self::Range {
                     offsets: [a.min(*b) as u32, *b as u32],
-                    backward,
+                    backward: range_mode(tail)? == RangeMode::Backward,
                 }
             }
             (TextMethod::RangeText, args) => Self::Replace(replacement(args)?),
@@ -56,6 +47,19 @@ fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
     match (name, args) {
         ("focus", _) => Some(Focus(id)),
         ("selectText", []) => Some(SelectText(id)),
+        ("setSelectionRange", [Value::Number(a), Value::Number(b), tail @ ..])
+            if a.is_finite() && b.is_finite() =>
+        {
+            Some(TextRange(
+                id,
+                Box::new(crate::TextRange {
+                    offsets: [*a, *b].map(selection_offset),
+                    mode: range_mode(tail)?,
+                    generation: 0,
+                    revision: 0,
+                }),
+            ))
+        }
         ("setRangeText", args) => Some(ReplaceText(id, replacement(args)?)),
         ("scrollBy", [Value::Number(x), Value::Number(y)]) => {
             let delta = [*x as f32, *y as f32];
@@ -68,6 +72,26 @@ fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
     }
 }
 
+fn optional_word<'a>(args: &'a [Value], default: &'a str) -> Option<&'a str> {
+    match args {
+        [] => Some(default),
+        [value] => value.as_str(),
+        _ => None,
+    }
+}
+
+fn range_mode(args: &[Value]) -> Option<RangeMode> {
+    RangeMode::parse(optional_word(args, "none")?)
+}
+
+// Web IDL converts an unsigned long before HTML checks range order.
+fn selection_offset(value: f64) -> u32 {
+    if !cfg!(exact_host_appkit) {
+        return value as u32;
+    }
+    value.trunc().rem_euclid(4_294_967_296.0) as u32
+}
+
 fn replacement(args: &[Value]) -> Option<Box<TextReplacement>> {
     let (text, rest) = args.split_first()?;
     let (range, mode) = match rest {
@@ -75,12 +99,11 @@ fn replacement(args: &[Value]) -> Option<Box<TextReplacement>> {
         [Value::Number(start), Value::Number(end), mode @ ..]
             if start.is_finite() && end.is_finite() && *start >= 0.0 && start <= end =>
         {
-            let mode = match mode {
-                [] => "preserve",
-                [value] => value.as_str()?,
-                _ => return None,
-            };
-            (Some([*start as u32, *end as u32]), mode)
+            let range = [*start, *end].map(selection_offset);
+            if range[0] > range[1] {
+                return None;
+            }
+            (Some(range), optional_word(mode, "preserve")?)
         }
         _ => return None,
     };
@@ -230,7 +253,9 @@ where
                         || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)))
                 || ((apple || exact_core_plan::ANDROID_URL_BRIDGE) && name == "openURL" && n == 1)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
-                || (cfg!(exact_host_appkit) && exact_core_plan::appkit_command(name))
+                || (cfg!(exact_host_appkit)
+                    && (exact_core_plan::appkit_command(name)
+                        || matches!(name, "setSelectionRange" | "removeAllRanges")))
         });
         let session_id = self.view.scene.session();
         for (name, args) in drained {
@@ -261,6 +286,7 @@ where
                     SetScheme(scheme)
                 }
                 ("focus", []) if cfg!(exact_host_appkit) => FocusWindow,
+                ("removeAllRanges", []) => RemoveAllRanges,
                 ("blur", _) => Blur,
                 ("hideWindow", []) => HideWindow,
                 ("exitFullscreen", []) => ExitFullscreen,
@@ -383,6 +409,13 @@ where
             let command = match cmd {
                 Focus(id) => node(&id).map(Focus),
                 SelectText(id) => node(&id).map(SelectText),
+                RemoveAllRanges => Some(RemoveAllRanges),
+                TextRange(id, mut range) => node(&id).and_then(|n| {
+                    let scene = self.view.scene.snapshot();
+                    range.generation = scene.item(n)?.node.generation;
+                    range.revision = scene.header.revision;
+                    Some(TextRange(n, range))
+                }),
                 ReplaceText(id, edit) => node(&id).map(|n| ReplaceText(n, edit)),
                 ScrollBy(id, delta) => node(&id).map(|n| ScrollBy(n, delta)),
                 RevealInsets(..) => {

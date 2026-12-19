@@ -69,8 +69,9 @@ function commandsIn(source, kind, text, root = ROOT, modules = allMjs, origins) 
   };
   const code = kind === 'script' ? text.split('\n').map(line => /^\s*(?:#|\/\/)/.test(line) ? '' : line).join('\n') : text;
   for (const match of code.matchAll(/\bbun\s+(?!test\b|-e\b)(?:run\s+)?([^\s`'";|&()]+\.mjs)\b/g)) add(match[1], match.index);
+  const bunEntry = /^(game|gpu)\//.test(source) && /^#!\/usr\/bin\/env bun\b/.test(text);
   if (kind === 'script') {
-    if (/\.(?:mjs|js)$/.test(source)) {
+    if (bunEntry || /\.(?:mjs|js)$/.test(source)) {
       for (const match of code.matchAll(/\[\s*(?:['"]bun['"]|process\.execPath)\s*,\s*['"]([^'"]+\.mjs)['"]/g)) add(match[1], match.index);
       for (const match of code.matchAll(/\[\s*(?:['"]bun['"]|process\.execPath)\s*,\s*join\(import\.meta\.dir,\s*['"]([^'"]+\.mjs)['"]\)/g)) add(match[1], match.index);
       const self = code.match(/\[\s*(?:['"]bun['"]|process\.execPath)\s*,\s*import\.meta\.path/);
@@ -79,7 +80,7 @@ function commandsIn(source, kind, text, root = ROOT, modules = allMjs, origins) 
       for (const match of code.matchAll(/\bbun\s+(?!test\b|-e\b)(?:run\s+)?(?:"([^"\n]*\.mjs)"|([^\s`'";|&()]+\.mjs))/g)) add(match[1] ?? match[2], match.index);
     }
   }
-  if (modules.includes(source) && /^#!\/usr\/bin\/env bun\b/m.test(text)) { found.push(source); origins?.push({ command: source, launcher: source, line: 1 }); }
+  if (bunEntry) { found.push(source); origins?.push({ command: source, launcher: source, line: 1 }); }
   for (const match of text.matchAll(/Command::new\(['"]bun['"]\)[\s\S]{0,400}?\.arg\([\s\S]{0,120}?['"]([^'"]+\.mjs)['"]/g)) add(match[1], match.index);
   for (const match of text.matchAll(/Command::new\(['"]bun['"]\)[\s\S]{0,400}?\.args\(\s*\[[\s\S]{0,200}?['"]([^'"]+\.mjs)['"]/g)) add(match[1], match.index);
   return [...new Set(found)];
@@ -260,6 +261,7 @@ test("machine excludes do not hide a repository's untracked command", () => {
 
 test('every bare Bun starter and printed command names an entry held by the census', () => {
   const commands = new Set(commandedDoors());
+  for (const file of ['game/scripts/architectures', 'game/scripts/architectures.mjs']) assert(commands.has(file), file);
   for (const file of ['game/fixtures/plant-life/scripts/art', 'game/fixtures/plant-life/art/art.mjs', 'gpu/device/src/javascript.rs', 'gpu/device/src/bin/frames.rs', 'game/web/build.mjs']) {
     const kind = file.endsWith('.mjs') || file.endsWith('/art') ? 'script' : 'launcher';
     assert(commandsIn(file, kind).some(command => commands.has(command)), `${file} starts no held command`);

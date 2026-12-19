@@ -140,12 +140,23 @@ fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
             .iter()
             .find(|n| n.flags & exact_scene::flag::PRESSABLE != 0)
             .expect("button node");
+        let meta = s.meta.clone();
+        meta.0.lock().unwrap().pending_shown.reserve(80);
         let id_ptr = exact_worker_shown_identity(session.0);
         let mut queued = false;
         let t1 = Target::new(rev.header.revision, btn.node, btn.generation);
         assert!(exact_worker_press(session.0, &t1, id_ptr, &mut queued));
         crate::captured::exact_shown_identity_release(id_ptr);
         let rev2 = take_unsettled(session.0, &wake);
+        let (pending, capacity) = {
+            let published = meta.0.lock().unwrap();
+            (
+                published.pending_shown.len(),
+                published.pending_shown.capacity(),
+            )
+        };
+        assert_eq!(pending, 0);
+        assert!(capacity <= 32, "retained {capacity} shown input slots");
         assert!(exact_worker_refuse(session.0, &receipt(&rev2)));
         assert!(exact_worker_resize(session.0, 420., 700., 16.));
         let whole_rev = wait_revision(session.0, &wake);

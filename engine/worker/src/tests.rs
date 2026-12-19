@@ -268,6 +268,47 @@ fn pending_input_and_unread_revisions_hold_close_review() {
     assert!(h.worker.is_settled());
 }
 
+#[cfg(not(exact_mac_replacements))]
+#[test]
+fn seeded_dialog_worker_publishes_without_reading_edit_holds() {
+    let h = harness(4, false, Seed::None);
+    // Poison the test-only slot. A dialog-only archive has no such state.
+    h.worker.mailbox.shared.state.lock().unwrap().revision_holds = 1;
+    h.sibling.send(Revision::default()).unwrap();
+    let through = h.worker.set_presented_dialogs(vec![7]).unwrap();
+    barrier(&h.worker);
+    assert_eq!(h.log.try_recv().unwrap(), "dialogs [7]");
+    let update = h.worker.drain();
+    assert!(
+        update.revision.unwrap().is_some(),
+        "dialog publication consulted an edit hold"
+    );
+    assert_eq!(update.revision_through, through);
+    assert!(h.worker.is_settled());
+}
+
+#[cfg(exact_mac_replacements)]
+#[test]
+fn a_command_batch_runs_each_turn_before_publishing_through_the_last() {
+    let h = harness(4, false, Seed::None);
+    let batch = h.worker.hold_revisions();
+    h.sibling.send(Revision::default()).unwrap();
+    h.worker.post(Event::Press { node: 1 }).unwrap();
+    barrier(&h.worker);
+    assert!(h.worker.drain().revision.unwrap().is_none());
+    assert!(!h.worker.is_settled());
+    let last = h.worker.post(Event::Press { node: 2 }).unwrap();
+    barrier(&h.worker);
+    assert_eq!(h.log.try_iter().count(), 2);
+    assert!(h.worker.drain().revision.unwrap().is_none());
+    drop(batch);
+    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    let published = h.worker.drain();
+    assert!(published.revision.unwrap().is_some());
+    assert_eq!(published.revision_through, last);
+    assert!(h.worker.is_settled());
+}
+
 #[test]
 fn sibling_wakes_an_idle_owner_without_overwriting_an_unread_frame() {
     let h = harness(1, false, Seed::None);

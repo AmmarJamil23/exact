@@ -45,7 +45,6 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
             &script,
             &document,
             definition,
-            "",
             Handoff {
                 literal_build: false,
                 redirects: false,

@@ -113,6 +113,7 @@ pub(super) fn expected() -> Vec<(&'static RecordLayout, Vec<Getter>)> {
         .iter()
         .chain(exact_scene::focus_record_layouts::FOCUS_RECORD_LAYOUTS)
         .filter(|r| !cfg!(exact_audio) || r.name != "AudioPlayback")
+        .filter(|r| !cfg!(exact_hatches) || r.name != "Hatch")
         .map(|r| (r.name, r))
         .collect();
     assert!(
@@ -167,14 +168,22 @@ fn check_selection(
     let arrays = &objects["Array"].1;
     let mut declarations = 0;
     for (id, _) in Array::SPELLINGS.split(' ').enumerate() {
-        let id = u32::try_from(id).unwrap();
-        if let Some(array) = Array::of(id) {
-            // UIKit adds one array. Android numbers the following arrays without it.
+        let raw_id = u32::try_from(id).unwrap();
+        if let Some(array) = Array::of(raw_id) {
+            // UIKit-only optional arrays are absent on Android; compute every offset from raw_id.
+            #[allow(unused_mut)]
+            let mut shift = 0u32;
             #[cfg(exact_audio)]
-            let id = match array {
+            match array {
                 Array::AudioPlayback => continue,
-                _ => id - u32::from(id > Array::AudioPlayback as u32),
-            };
+                _ => shift += u32::from(raw_id > Array::AudioPlayback as u32),
+            }
+            #[cfg(exact_hatches)]
+            match array {
+                Array::Hatches => continue,
+                _ => shift += u32::from(raw_id > Array::Hatches as u32),
+            }
+            let id = raw_id - shift;
             declarations += 1;
             let kotlin = constant(&format!("{array:?}"));
             if arrays.get(kotlin.as_str()).and_then(|number| number.parse().ok()) != Some(id) {

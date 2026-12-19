@@ -563,12 +563,12 @@ fn local_values<const COMPONENTS: bool>(
                 p,
                 None,
                 p.node(site).arm,
-                i.operand as usize,
+                i.args[0] as usize,
                 i.op,
             );
         }
         Opcode::LoadSlot => {
-            let slot = SlotsId(i.operand as u32);
+            let slot = SlotsId(i.args[0] as u32);
             scoped &= crate::code::guard_slot::<COMPONENTS>(p, p.node(site).arm, slot).is_some()
                 && (!direct || !crate::code::external_slot(p, slot));
         }

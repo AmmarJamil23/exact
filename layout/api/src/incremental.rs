@@ -277,6 +277,15 @@ enum TxnEnd {
     Rollback(usize),
 }
 
+// Reuse small turn buffers. A retirement can still be waiting for its next receipt.
+const KEPT: usize = 64;
+
+fn release_empty<T>(buffer: &mut Vec<T>) {
+    if buffer.is_empty() && buffer.capacity() > KEPT {
+        *buffer = Vec::new();
+    }
+}
+
 impl TxnState {
     /// Leaves an unfinished removal as a record of the turn, for its job's retirement.
     pub(crate) fn abandon_removal(&mut self) {
@@ -325,14 +334,13 @@ impl TxnState {
         debug_assert!(self.undo.is_empty());
         self.ending = None;
         self.validating = false;
-        // A bulk turn's lists give back what it grew them to; a small turn's are kept.
-        const KEPT: usize = 64;
         self.undo.settle();
         self.dirty.settle();
         self.other_dirty = false;
-        if self.removed_on_commit.capacity() > KEPT {
-            self.removed_on_commit = Vec::new();
-        }
+        self.removed_on_commit.clear();
+        release_empty(&mut self.removed_on_commit);
+        release_empty(&mut self.retired);
+        release_empty(&mut self.retiring);
         if self.scratch_heap.capacity() > KEPT {
             self.scratch_heap = BinaryHeap::new();
         }
@@ -341,7 +349,6 @@ impl TxnState {
             self.pending_obs = Default::default();
         }
         self.legacy_saved = false;
-        self.removed_on_commit.clear();
         self.active = false;
         self.turn_begun = false;
         // A revalidation's end and a rollback's beginning gave the table to the arena.
@@ -364,10 +371,14 @@ impl crate::job::JobState {
 
 impl LayoutJob {
     fn clear_txn(&mut self) {
+        if let Some(removed) = &mut self.tree.removed {
+            removed.clear();
+            release_empty(removed);
+        }
         self.state.txn.clear();
         self.tree.clear_shared_dependencies();
         if let Some(table) = &mut self.tree.leaves {
-            table.clear_saved(64);
+            table.clear_saved(KEPT);
         }
     }
     /// Hands the answers a revalidation kept for the boxes above them to the arena,

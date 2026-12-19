@@ -96,7 +96,7 @@ pub(super) fn failure_readers(plan: &Plan) -> Vec<usize> {
     plan.each_code(&mut |row| {
         crate::code::Scan::default().walk(&plan.code_at(row), |step| {
             if step.op == Opcode::FailureResource {
-                readers.insert(step.operand as usize);
+                readers.insert(step.args[0] as usize);
             }
         });
     });

@@ -29,13 +29,9 @@ pub(super) fn mutation_sends(plan: &Plan) -> Checked<(bool, bool)> {
     Ok((any_send, app_send))
 }
 
-pub(super) fn host_runtime(
-    plan: &Plan,
-    visit: bool,
-    census: &Census,
-    reply_cause: bool,
-) -> Checked<String> {
+pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> Checked<String> {
     let window = crate::window_mode::enabled(plan);
+    let blur = plan.facts.route_blur.get();
     let modes = crate::mode::retained(plan);
     let leaves = modes && crate::leaf_updates::enabled(plan);
     let previous = if window {
@@ -45,7 +41,20 @@ pub(super) fn host_runtime(
     };
     let result = if window { "rows" } else { "stamp" };
     let (commit, prepared, finish) = if window {
-        ("  const mode=modeTurn,rowsAtCommit=prepared;hostCommit();\n  const present=(tuple=modeTuple)=>{\n", "rowsAtCommit", "};if(mode)mode.present=present;else present();\n")
+        // A redirect can install the final view's stamp inside hostCommit.
+        let finish = if blur {
+            "};if(mode)mode.present??=present;else present();\n"
+        } else {
+            "};if(mode)mode.present=present;else present();\n"
+        };
+        ("  const mode=modeTurn,rowsAtCommit=prepared;hostCommit();\n  const present=(tuple=modeTuple)=>{\n", "rowsAtCommit", finish)
+    } else if blur {
+        // The outer call sees the final rows after history accepts the redirect.
+        (
+            "  hostCommit();if(routeBlur.field)return;\n",
+            "prepared",
+            "",
+        )
     } else {
         ("  hostCommit();\n", "prepared", "")
     };
@@ -62,7 +71,12 @@ pub(super) fn host_runtime(
         } else {
             "const stamp=JSON.stringify(prepared);"
         };
-        (format!("  {stamp}\n{commit}"),
+        let stamp = if !window && blur {
+            format!("{commit}  {stamp}\n")
+        } else {
+            format!("  {stamp}\n{commit}")
+        };
+        (stamp,
          "      const entry=hostSites[n.dataset.site],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")
     };
     if window {
@@ -137,14 +151,6 @@ pub(super) fn host_runtime(
             "hostTargets[0][resources[e.resource].family??e.resource]",
         )?;
     }
-    if visit {
-        for (anchor, replacement) in [
-            ("commitView=()=>{", "commitView=visit=>{"),
-            ("hostCommit();", "hostCommit(visit);"),
-        ] {
-            runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
-        }
-    }
     if census.uses_omitted_style_reader() {
         runtime = omitted_style_runtime(&runtime)?;
     }
@@ -186,34 +192,6 @@ fn omitted_style_runtime(base: &str) -> Checked<String> {
     )?;
     indexed.push_str(include_str!("host-style-index.js"));
     Ok(indexed)
-}
-
-#[test]
-fn seeded_omitted_style_hooks_refuse_absent_and_duplicate_anchors() {
-    let runtime = include_str!("host-dev.js");
-    for anchor in [STYLE_LOOKUP, STYLE_READ] {
-        for replacement in [String::new(), anchor.repeat(2)] {
-            let seeded = runtime.replace(anchor, &replacement);
-            assert_ne!(runtime, seeded);
-            let refusal = omitted_style_runtime(&seeded).unwrap_err();
-            assert!(refusal.contains(&format!("{anchor:?}")), "{refusal}");
-        }
-    }
-}
-
-#[test]
-fn seeded_member_target_hooks_refuse_absent_and_duplicate_anchors() {
-    let runtime = include_str!("host-dev.js");
-    for changed in [
-        runtime.replace(MEMBER_TARGET, ""),
-        runtime.replace(MEMBER_TARGET, &MEMBER_TARGET.repeat(2)),
-    ] {
-        assert!(
-            crate::active::events::replace_once(&changed, MEMBER_TARGET, "member-family")
-                .unwrap_err()
-                .contains(MEMBER_TARGET)
-        );
-    }
 }
 
 pub(super) fn host_reply(template: &str, reply_cause: bool) -> Checked<String> {
@@ -322,37 +300,6 @@ pub(super) fn local_request_rows(plan: &Plan) -> Checked<()> {
 // Local turns omit delivery and scheduling from the same turn template.
 pub(super) const DELIVERY_MARKERS: [&str; 3] = ["/*delivery{*/", "/*}else{*/", "/*}delivery*/"];
 
-#[cfg(test)]
-pub(crate) fn transaction_template(source: &str, local: bool) -> Checked<String> {
-    test_transaction(source, local, true)
-}
-
-#[cfg(test)]
-pub(crate) fn plan_transaction(plan: &Plan) -> String {
-    test_transaction(
-        include_str!("mutation.js"),
-        false,
-        !crate::resource::sources::read_only(plan),
-    )
-    .unwrap()
-}
-
-#[cfg(test)]
-fn test_transaction(source: &str, local: bool, writes: bool) -> Checked<String> {
-    transaction_with_requests(
-        &reply_recovery(&request_template(source, writes, true), true, false)?,
-        local,
-        false,
-        crate::routes::requests::Transport {
-            mutations: true,
-            ..Default::default()
-        },
-        false,
-        false,
-        None,
-    )
-}
-
 pub(super) fn transaction_with_requests(
     source: &str,
     local: bool,
@@ -384,11 +331,6 @@ pub(super) fn transaction_with_requests(
     Ok(crate::routes::select_template(&source, "delivery", !local))
 }
 
-#[cfg(test)]
-pub(crate) fn full_transaction() -> String {
-    transaction_template(include_str!("mutation.js"), false).unwrap()
-}
-
 /// Large development pages load the site table as data. The compact JSON
 /// has already been escaped for an inline script, including line separators.
 pub(super) fn inspector_sites(json: String) -> String {
@@ -408,72 +350,109 @@ pub(super) fn inspector_sites(json: String) -> String {
     out
 }
 
-#[test]
-fn large_inspector_tables_preserve_inline_text_and_source_locations() {
-    let site = serde_json::json!({"file":"it's\\quoted</script>\u{2028}漢.contract","line": 19});
-    let sites = vec![site; 4096];
-    let raw = crate::sanitize::escape_inline_script(&serde_json::to_string(&sites).unwrap());
-    assert_eq!(inspector_sites("[]".into()), "[]");
-    let script = inspector_sites(raw);
-    assert!(script.starts_with("JSON.parse("));
-    assert!(!script.contains("</script>"));
-    let mut child = std::process::Command::new("bun")
-        .arg("-")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    use std::io::Write;
-    writeln!(
-        child.stdin.take().unwrap(),
-        "console.log(JSON.stringify({script}))"
-    )
-    .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout).unwrap(),
-        sites
-    );
-}
-
 pub(super) fn route_turn(
     plan: &Plan,
     mut runtime: String,
-    visit: bool,
     local: bool,
+    data_module: bool,
 ) -> Checked<String> {
-    let (capture, arg) = if visit {
-        ("const visit=routeState();", "visit")
-    } else {
-        ("", "")
-    };
+    let hook = crate::active::events::replace_once;
     const SYNC: &str = "sync();gates();";
-    let (prepare, gates) = if local {
+    let (prepare_hook, gates) = if local {
         ("/*route.prepare*/", "")
     } else if crate::resource::sources::keyed(plan) {
         (SYNC, SYNC)
     } else {
         (SYNC, "sync();routeGates();")
     };
-    let commit = crate::routes::commit_call(plan, true);
+    let commit = crate::routes::commit_body(plan, true);
+    let blur = plan.facts.route_blur.get();
+    let paint = if blur {
+        "function routePaint(){patch(r,prepared);}"
+    } else {
+        ""
+    };
+    runtime = hook(&runtime, prepare_hook, gates)?;
+    if blur && (!local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan))
+    {
+        // Only the enclosing turn can release requests, timers and persisted writes.
+        // A successful blur supplies the timer keys for the final view.
+        let (outer, nested) = if plan.timers.is_empty() {
+            ("", "")
+        } else {
+            runtime = hook(
+                &runtime,
+                "/*clock.prepare*/",
+                "/*clock.prepare*/if(!routeBlur.field)routeBlur.timing=timing;",
+            )?;
+            ("const {timing}=routeBlur;", "routeBlur.timing=timing;")
+        };
+        let jobs = if !local && crate::app_data::esm::enabled(plan) {
+            "$appPending=saved.jobs.concat($appPending);"
+        } else {
+            ""
+        };
+        runtime = hook(
+            &runtime,
+            "/*clock.release*/",
+            &format!("if(!routeBlur.field){{{outer}/*clock.release*/"),
+        )?;
+        runtime = hook(
+            &runtime,
+            "/*mode.accept*/",
+            &format!("}}else{{{nested}{jobs}verdict='Accepted';}}/*mode.accept*/"),
+        )?;
+    }
+    // History can refuse a write after the new rows are visible. The platform
+    // sampler already repaints on refusal unless a field can join the turn.
+    let snapshot = if blur
+        || crate::routes::defers_until_stamp(plan, data_module)
+            && !crate::resource::sources::platforms(plan)
+    {
+        // A refused change must leave the field mounted for the following blur.
+        let restore_rows = if blur {
+            "if(saved?.rows&&prepared!==saved.rows){prepared=saved.rows;if(!routeBlur.field)patch(r,saved.rows);}"
+        } else {
+            "if(saved?.rows&&prepared!==saved.rows)patch(r,prepared=saved.rows);"
+        };
+        runtime = hook(
+            &runtime,
+            "turn.error=error;",
+            &format!("{restore_rows}turn.error=error;"),
+        )?;
+        "return {rows:prepared,navigation:nav,slots:read(),"
+    } else {
+        "return {navigation:nav,slots:read(),"
+    };
+    if !plan.facts.embed_non_doc.get() && crate::regions::redirects(plan) {
+        // The address already changed. Give it a fresh turn while the failed
+        // handler still returns refusal to the queue that owns its commands.
+        runtime = hook(
+            &runtime,
+            "turn.error=error;",
+            concat!(
+                "if(traversing==='refused'){",
+                "traversing='arrived';console.error(error);",
+                "routeInput(routeAddress()+location.hash,null);verdict='CommitRefused';}",
+                "turn.error=error;",
+            ),
+        )?;
+    }
+    if runtime.matches("commitView();").count() != 1 {
+        return Err("a routed turn must call commitView(); exactly once".into());
+    }
     for (anchor, replacement) in [
-        (prepare, format!("{capture}{gates}").as_str()),
-        ("commitView();", &format!("commitView({arg});")),
+        ("return {slots:read(),", snapshot),
         (
             "function commitView(){patch(r,prepared);}",
-            &format!("function commitView(){{patch(r,prepared);{commit}}}"),
-        ),
-        (
-            "return {slots:read(),",
-            "return {navigation:nav,slots:read(),",
+            &format!("{paint}function commitView(){{{commit}}}"),
         ),
         (
             "restore(saved.slots);",
             "restore(saved.slots);nav=saved.navigation;",
         ),
     ] {
-        runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
+        runtime = hook(&runtime, anchor, replacement)?;
     }
     Ok(runtime)
 }
@@ -528,3 +507,7 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
         }
     ))
 }
+
+#[cfg(test)]
+#[path = "mutation_template_tests.rs"]
+pub(crate) mod template_tests;

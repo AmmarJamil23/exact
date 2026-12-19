@@ -1,8 +1,8 @@
 //! The Apple worker owns Core, the loader and each transport exchange (LLP 1250.001 D2/D3).
 //! Only ticket identities cross to main. Main reads the published frame without waiting on Core.
 use exact_apple_session::{
-    core_engine, core_styled_engine, CoreEngine, Measure, PlatformMeasure, PlatformStyledMeasure,
-    SessionLoader, StyledMeasure, BODY_CEILING,
+    core_engine, core_styled_engine, host_viewport, CoreEngine, Measure, PlatformMeasure,
+    PlatformStyledMeasure, SessionLoader, StyledMeasure, BODY_CEILING,
 };
 use exact_engine_api::*;
 use exact_engine_worker::{Mailbox, Notification, Worker};
@@ -23,10 +23,9 @@ fn trim_deque<T>(q: &mut VecDeque<T>) {
     }
 }
 
-fn pop_trimmed<T>(q: &Mutex<VecDeque<T>>) -> Option<T> {
-    let mut g = q.lock().unwrap();
-    let item = g.pop_front();
-    trim_deque(&mut g);
+fn pop_trimmed<T>(q: &mut VecDeque<T>) -> Option<T> {
+    let item = q.pop_front();
+    trim_deque(q);
     item
 }
 
@@ -43,11 +42,18 @@ struct WorkerCapability {
     module: Option<modules::Answer>,
 }
 
-use commands::HostWake;
+use exact_apple_session::WakeBox;
+
+struct ShownInput {
+    identity: ShownIdentity,
+    #[cfg(any(exact_mac_selection, exact_mac_replacements))]
+    sequence: u64,
+}
 
 /// Metadata published atomically alongside each revision so main never blocks on the worker.
 #[derive(Default)]
 struct PublishedMeta {
+    pending_shown: VecDeque<ShownInput>,
     #[cfg(target_os = "macos")]
     idle_relief: boot::IdleRelief,
     #[cfg(exact_wakelock)]
@@ -68,7 +74,7 @@ struct PublishedMeta {
     kept_bytes: Option<Vec<u8>>,
     error: Option<String>,
     closed: bool,
-    wake: Option<Arc<HostWake>>,
+    wake: Option<Arc<WakeBox>>,
     ready_cond: bool,
     publish_seq: u64,
 }
@@ -176,7 +182,6 @@ struct WorkerCore {
     fixtures_rx: FixturesRx,
     clock: Arc<Mutex<SharedClock>>,
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
-    pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>>,
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
     #[cfg(all(exact_host_appkit, exact_native))]
     requests: mac::WindowRequests,
@@ -319,7 +324,10 @@ impl WorkerCore {
         self.apply_pending_fixtures();
         self.advance_loader_clock();
         match event {
-            Event::Clock { by_ms: None } => match pop_trimmed(&self.pending_signals) {
+            Event::Clock { by_ms: None } => match {
+                let mut signals = self.pending_signals.lock().unwrap();
+                pop_trimmed(&mut signals)
+            } {
                 #[cfg(all(exact_host_appkit, exact_native))]
                 Some(WorkerSignal::Shortcut(target, shown, request)) => {
                     self.requests.shortcut = Some(request);
@@ -355,9 +363,14 @@ impl WorkerCore {
                 generation,
                 input,
             } => {
-                let Some(identity) = pop_trimmed(&self.pending_shown) else {
+                let Some(shown) = pop_trimmed(&mut self.meta.0.lock().unwrap().pending_shown)
+                else {
                     return Verdict::WrongSession;
                 };
+                #[cfg(any(exact_mac_selection, exact_mac_replacements))]
+                {
+                    self.requests.input_through = Some(shown.sequence);
+                }
                 #[cfg(exact_mac_reader)]
                 if !self.reader_event_current(&input) {
                     return Verdict::Dropped;
@@ -365,7 +378,7 @@ impl WorkerCore {
                 return self
                     .loaded
                     .engine
-                    .post_shown(identity, revision, generation, *input);
+                    .post_shown(shown.identity, revision, generation, *input);
             }
             other => self.loaded.post(other),
         }
@@ -579,7 +592,6 @@ pub struct WorkerSession {
     fixtures_rx: FixturesRx,
     clock: Arc<Mutex<SharedClock>>,
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
-    pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>>,
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
     drained: exact_engine_worker::Published<WorkerCapability>,
     output: String,
@@ -588,8 +600,6 @@ pub struct WorkerSession {
     cancelled_queue: VecDeque<Ticket>,
     pending_replies: VecDeque<(WorkerCapability, Reply)>,
     wait_next_take_ms: u64,
-    #[cfg(any(exact_host_appkit, test))]
-    edits: BTreeMap<u32, (u32, u64)>,
     last_scroll_offset: BTreeMap<u32, f64>,
     #[cfg(exact_host_appkit)]
     scroll_interactive: bool,
@@ -633,7 +643,6 @@ impl WorkerSession {
         let clock_construct = session.clock.clone();
         let clock_core = session.clock.clone();
         let signals_construct = session.pending_signals.clone();
-        let shown_construct = session.pending_shown.clone();
         let kept_construct = session.pending_kept_seed.clone();
         let meta_wake = session.meta.clone();
 
@@ -682,7 +691,6 @@ impl WorkerSession {
                     fixtures_rx: fixtures_construct,
                     clock: clock_core,
                     pending_signals: signals_construct,
-                    pending_shown: shown_construct,
                     pending_kept_seed: kept_construct,
                     #[cfg(all(exact_host_appkit, exact_native))]
                     requests: mac::WindowRequests::default(),
@@ -738,17 +746,13 @@ impl WorkerSession {
         session
     }
 
-    fn set_wake(
+    unsafe fn set_wake(
         &mut self,
         ctx: *mut c_void,
         wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
         drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
     ) {
-        let host_wake = Arc::new(HostWake {
-            ctx: ctx as usize,
-            wake: wake_fn,
-            drop_fn,
-        });
+        let host_wake = Arc::new(WakeBox::new(ctx, wake_fn, drop_fn));
         let (old_wake, trigger_wake) = {
             let mut m = self.meta.0.lock().unwrap();
             let old = m.wake.replace(host_wake.clone());
@@ -844,7 +848,6 @@ impl WorkerSession {
                 _ => {}
             }
         }
-        let through = self.drained.revision_through;
         match std::mem::replace(&mut self.drained.revision, Ok(None)) {
             Ok(rev) => {
                 if let Some(ref r) = rev {
@@ -865,11 +868,11 @@ impl WorkerSession {
                     }
                     #[cfg(any(exact_host_appkit, test))]
                     {
-                        self.edits.retain(|_, (_, sequence)| *sequence > through);
-                        self.meta.0.lock().unwrap().appkit.take();
+                        let mut meta = self.meta.0.lock().unwrap();
+                        meta.appkit.settle_edits(self.drained.revision_through);
+                        meta.appkit.take();
                     }
                 }
-                let _ = through;
                 rev
             }
             Err(err) => {
@@ -923,7 +926,7 @@ pub unsafe extern "C" fn exact_worker_create_styled_ctx_inputs(
         bytes,
         len,
         id,
-        exact_apple_session::host_viewport(width, height, font),
+        host_viewport(width, height, font),
         links,
         move || {
             Box::new(ContextStyledMeasure {
@@ -987,7 +990,7 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
         return failed_worker("missing text measurer; supply the platform callback");
     };
     let plan_bytes = exact_apple_session::BootBytes::from(slice::from_raw_parts(bytes, len));
-    let viewport = exact_apple_session::host_viewport(width, height, font);
+    let viewport = host_viewport(width, height, font);
     let m = SendMeasure(measure);
     let session = WorkerSession::start(
         move |_| core_engine(&plan_bytes, id, Box::new(PlatformMeasure(m.0)), viewport),
@@ -1014,7 +1017,7 @@ pub unsafe extern "C" fn exact_worker_create_styled_inputs(
         bytes,
         len,
         id,
-        exact_apple_session::host_viewport(width, height, font),
+        host_viewport(width, height, font),
         links,
         move || Box::new(PlatformStyledMeasure(measure)),
     )
@@ -1208,9 +1211,7 @@ pub unsafe extern "C" fn exact_worker_resize(
     let Some(ref worker) = s.worker else {
         return false;
     };
-    worker
-        .resize(exact_apple_session::host_viewport(width, height, font))
-        .is_ok()
+    worker.resize(host_viewport(width, height, font)).is_ok()
 }
 
 #[no_mangle]
@@ -1260,18 +1261,30 @@ impl WorkerSession {
     unsafe fn queue_input(
         &mut self,
         target: Target,
-        identity: ShownIdentity,
+        identity: *const ShownIdentity,
         input: Event,
         queued: *mut bool,
     ) -> bool {
         if let Some(q) = queued.as_mut() {
             *q = false
         }
+        let Some(identity) = identity.as_ref().copied().or_else(|| self.shown()) else {
+            self.error = "missing shown identity; query shown_identity first".into();
+            return false;
+        };
         let Some(worker) = &self.worker else {
             return false;
         };
         #[cfg(any(exact_host_appkit, test))]
-        let editing = matches!(input, Event::Text { .. });
+        let editing = match input {
+            Event::Text { .. } => true,
+            #[cfg(all(exact_native, exact_mac_replacements))]
+            Event::Native {
+                kind: exact_scene::NativeEvent::RangeReplacement,
+                ..
+            } => true,
+            _ => false,
+        };
         #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
         let geometry = geometry_observation(&input);
         let event = Event::Shown {
@@ -1279,8 +1292,8 @@ impl WorkerSession {
             generation: target.generation,
             input: Box::new(input),
         };
-        let mut identities = self.pending_shown.lock().unwrap();
-        identities.push_back(identity);
+        // Keep each shown identity and its edit sequence paired with the queued input.
+        let mut meta = self.meta.0.lock().unwrap();
         let post = || {
             #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
             if geometry {
@@ -1291,13 +1304,17 @@ impl WorkerSession {
         match post() {
             Ok((_sequence, replaced)) => {
                 if replaced {
-                    // The replaced move's identity is the one before this.
-                    let replaced = identities.len() - 2;
-                    identities.remove(replaced);
+                    meta.pending_shown.pop_back();
                 }
+                meta.pending_shown.push_back(ShownInput {
+                    identity,
+                    #[cfg(any(exact_mac_selection, exact_mac_replacements))]
+                    sequence: _sequence,
+                });
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
-                    self.edits
+                    meta.appkit
+                        .edits
                         .insert(target.node, (target.generation, _sequence));
                 }
                 if let Some(q) = queued.as_mut() {
@@ -1307,37 +1324,12 @@ impl WorkerSession {
             }
             // The observer keeps the unposted reading and reports it on a later pass.
             #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
-            Err(Verdict::QueueFull | Verdict::Dropped) if geometry => {
-                identities.pop_back();
-                false
-            }
+            Err(Verdict::QueueFull | Verdict::Dropped) if geometry => false,
             Err(v) => {
-                identities.pop_back();
                 self.error = format!("worker input {v:?}");
                 false
             }
         }
-    }
-
-    unsafe fn post_input(
-        &mut self,
-        t: Target,
-        identity: *const ShownIdentity,
-        input: Event,
-        queued: *mut bool,
-    ) -> bool {
-        if let Some(q) = queued.as_mut() {
-            *q = false
-        }
-        let shown = if !identity.is_null() {
-            *identity
-        } else if let Some(id) = self.shown() {
-            id
-        } else {
-            self.error = "missing shown identity; query shown_identity first".into();
-            return false;
-        };
-        self.queue_input(t, shown, input, queued)
     }
 }
 
@@ -1349,14 +1341,8 @@ pub unsafe extern "C" fn exact_worker_press(
     queued: *mut bool,
 ) -> bool {
     let s = &mut *raw.cast::<WorkerSession>();
-    s.post_input(
-        *target,
-        identity,
-        Event::Press {
-            node: (*target).node,
-        },
-        queued,
-    )
+    let target = *target;
+    s.queue_input(target, identity, Event::Press { node: target.node }, queued)
 }
 
 #[no_mangle]
@@ -1369,21 +1355,17 @@ pub unsafe extern "C" fn exact_worker_text(
     queued: *mut bool,
 ) -> bool {
     let s = &mut *raw.cast::<WorkerSession>();
-    if !queued.is_null() {
-        *queued = false;
-    }
     let Ok(text) = exact_apple_session::captured_session::read(bytes, len) else {
+        if let Some(q) = queued.as_mut() {
+            *q = false;
+        }
         return false;
     };
-    s.post_input(
-        *target,
-        identity,
-        Event::Text {
-            node: (*target).node,
-            text: text.into(),
-        },
-        queued,
-    )
+    let input = Event::Text {
+        node: (*target).node,
+        text: text.into(),
+    };
+    s.queue_input(*target, identity, input, queued)
 }
 
 #[no_mangle]

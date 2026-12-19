@@ -9,7 +9,7 @@ lines for each. Standalone games and tests under `game/web/examples/` have their
 
 The delivery build compiles the wasm with the pinned nightly named once in
 `build.mjs` (`NIGHTLY`; a test holds the Miri unit and the root web build to it):
-`-Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size` and
+`-Zchecksum-freshness -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size` and
 `-Zunstable-options -Cpanic=immediate-abort -Zlocation-detail=none`, into
 `game/target/web-<toolchain>`. `--toolchain <name>` or `EXACT_GAME_WEB_TOOLCHAIN`
 (the flag wins) names another nightly, built the same way, or `stable`: the pin in
@@ -17,6 +17,11 @@ The delivery build compiles the wasm with the pinned nightly named once in
 builds, tests and native builds use stable. On a nightly a panic is a trap: the
 page reports `E0003` once and the loop stops. A refusal a capability raises keeps
 its sentence there: the capability writes its receipt before the trap.
+
+Both toolchains check input contents before reusing Wasm. The native
+`schema` and `sounds` examples use the same check on stable, even for a
+nightly delivery. Their `page` profile inherits `dev` and keeps its own
+cache so alternating page builds and ordinary tests can reuse both.
 
 A page build requires at least 15 GiB free on each volume that holds
 Cargo targets, intermediate files, content bake outputs or the delivery

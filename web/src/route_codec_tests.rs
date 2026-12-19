@@ -403,7 +403,14 @@ console.log(JSON.stringify({{
     // 2. Verify emitted routeMove entity-aware `replace` (VisitId minted on path or identity-query
     //    change, preserved on ordinary query/fragment update) and `reset` (clears stacks and mints
     //    strictly fresh VisitIds above prior `next`).
-    let session_js = crate::routes::session(&plan, true, false, false, (false, false)).unwrap();
+    let session_js = crate::routes::session(
+        &plan,
+        crate::routes::Session {
+            deferred_local: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     // Extract routeMove & helpers by running in a tiny stubbed environment.
     let session_script = format!(
         r#"((pathname) => {{
@@ -720,7 +727,7 @@ fn check_guarded_tabs(source: &str, cases: &[(&str, bool)], check: &str) {
         assert_eq!(reached.len(), 1);
         assert_eq!(plan.str(plan.slots[reached[0] as usize].name), "allowed");
         let codec = emit_for_plan(&plan);
-        let session = crate::routes::session(&plan, false, false, false, (false, false)).unwrap();
+        let session = crate::routes::session(&plan, Default::default()).unwrap();
         let guards = emit_guards(&plan, &reached).unwrap();
         script.push_str(&format!(
             r#"for (const [pathname, grant] of {cases}) (() => {{
@@ -784,7 +791,7 @@ component Login
     let compiled = contract::compile(source).expect("compile");
     let plan = Plan::new(&compiled);
     let codec_js = emit_for_plan(&plan);
-    let session_js = crate::routes::session(&plan, false, false, false, (false, false)).unwrap();
+    let session_js = crate::routes::session(&plan, Default::default()).unwrap();
     let script = format!(
         r#"(() => {{
 // Simulate a browser/WebView with NO `window.navigation` API!
@@ -809,7 +816,10 @@ const savedBeforeReset = structuredClone(hState);
 const visitBeforeReset = nav.stack.at(-1)[0];
 const genBefore = routeAuthGen;
 nav = routeMove('reset', nav, '/login');
+const staged = [routeAuthGen, store.has(routeAfKey)];
+stamp('/login', false);
 const genAfter = routeAuthGen;
+const stamped = hState.authGen;
 // Simulate a cold reload whose history.state still carries the pre-reset authGen.
 let adoptedStaleVisit = null;
 (() => {{
@@ -821,6 +831,8 @@ let adoptedStaleVisit = null;
 console.log(JSON.stringify({{
   bootUrl: nav.stack.at(-1)[2],
   genBefore,
+  staged,
+  stamped,
   genAfter,
   savedAuthGen: savedBeforeReset?.authGen,
   adoptedStaleVisit,
@@ -838,6 +850,8 @@ console.log(JSON.stringify({{
     let res: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(res["bootUrl"], "/login");
     assert_eq!(res["genBefore"], "0");
+    assert_eq!(res["staged"], serde_json::json!(["0", false]));
+    assert_eq!(res["stamped"], res["genAfter"]);
     let gen_after: u64 = res["genAfter"]
         .as_str()
         .expect("genAfter string")

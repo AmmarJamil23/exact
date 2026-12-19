@@ -661,7 +661,29 @@ fn emit_router_and_href_links(selected: &SelectedPlan, header: &mut String, swif
             "@inline(__always) func waitingForDialog(_ host: SessionView) -> Bool { false }\n"
         },
     );
+    if selected.dialogs || !selected.route_heights.is_empty() {
+        swift.push_str(include_str!("../swift/SheetHeight.swift"));
+    }
     if selected.route_sheets && selected.captured.is_some() && !selected.origin {
+        if selected.route_heights.is_empty() {
+            swift.push_str(r#"struct MacRouteHeight {
+  @inline(__always) mutating func open(_ route: UInt32, _ height: CGFloat, _ parent: NSWindow) -> CGFloat { height }
+  @inline(__always) func fit(_ sheet: MacRouteSheet, _ pane: NSView, _ id: ExactContentOwnerId) {}
+}
+"#);
+        } else {
+            use std::fmt::Write;
+            swift.push_str(include_str!("../swift/RouteHeight.swift"));
+            swift.push_str("private func routeDetent(_ route: UInt32) -> MacSheetHeight? {\n  switch route {\n");
+            for (route, word) in &selected.route_heights {
+                writeln!(
+                    swift,
+                    "  case {route}: return MacSheetHeight({word:?}, initial: 0)"
+                )
+                .unwrap();
+            }
+            swift.push_str("  default: return nil\n  }\n}\n");
+        }
         swift.push_str(include_str!("../swift/RouteSheets.swift"));
         if selected.field || selected.local_drops {
             swift.push_str(include_str!("../swift/SheetDrops.swift"));
@@ -967,18 +989,10 @@ func applyAppDialogCommands(_ host: SessionView, _ commands: [MacDialogCommand])
 }
 func isClosedAppDialog(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
   guard let row: ExactSceneDialog = snapshot.row(id, .dialog), row.commanded != 0 else { return false }
-  let open = (host.dialogHostStorage as? MacDialogHost)?.openDialogIds ?? []
-  return !open.contains(id)
+  return (host.dialogHostStorage as? MacDialogHost)?.openDialogIds.contains(id) != true
 }
 func handleAppDialogPress(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot, _ mouseValue: String = "") -> Bool {
-  guard let dh = host.dialogHostStorage as? MacDialogHost else { return false }
-  let inv: ExactSceneInvocation? = snapshot.row(id, .invocation)
-  let part: ExactSceneDialogPart? = snapshot.row(id, .dialogpart)
-  return dh.handleInvokerOrPart(
-    buttonId: id,
-    invTarget: inv?.target, invCommand: inv?.command,
-    partOwner: part?.owner, partKind: part?.part, mouseValue: mouseValue,
-    snapshot: snapshot)
+  (host.dialogHostStorage as? MacDialogHost)?.handleInvokerOrPart(id, snapshot, mouseValue) ?? false
 }
 func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
   guard let row: ExactSceneDialog = snapshot.row(id, .dialog), row.commanded != 0,

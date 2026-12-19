@@ -619,6 +619,51 @@ fn seeded_linux_provider_is_one_rooted_source_bound_to_the_release() {
 }
 
 #[test]
+fn ios_location_requires_when_in_use_and_pins_its_purpose() {
+    let app = App::new();
+    let key = "NSLocationWhenInUseUsageDescription";
+    let mut doc = serde_json::json!({
+        "packages":["local/scanner"], "grants":["geolocation"],
+        "apple":{"permissions":{(key):"Show nearby items."}}
+    });
+    let record = |doc: &Value| {
+        app.file("app.json", &doc.to_string());
+        release_for(&app.0, Target::Ios, "shop", &["local/scanner"])
+    };
+    let require = |grant: &str| {
+        app.file(
+            "modules/scanner/module.contract",
+            &format!("module:\n  requires {grant}\n  async allowed() -> bool\n"),
+        );
+    };
+    require("geolocation");
+    let linked = record(&doc).unwrap();
+    doc["apple"]["permissions"][key] = "Center the map.".into();
+    assert!(linked.check(&record(&doc).unwrap()).is_err());
+    for always in [
+        "NSLocationAlwaysUsageDescription",
+        "NSLocationAlwaysAndWhenInUseUsageDescription",
+    ] {
+        let mut other = doc.clone();
+        other["apple"]["permissions"][always] = "Track visits.".into();
+        let error = record(&other).unwrap_err();
+        assert!(error.contains("When In Use") && error.contains(always));
+    }
+    let mut background = doc.clone();
+    background["host"]["ios"]["backgroundModes"] = serde_json::json!(["location"]);
+    assert!(record(&background).unwrap_err().contains("When In Use"));
+    doc["apple"]["permissions"][key] = "  ".into();
+    assert!(record(&doc).unwrap_err().contains(key));
+    doc["grants"] = serde_json::json!([]);
+    assert!(record(&doc).unwrap_err().contains("Add geolocation"));
+    for grant in ["geolocation-background", "geolocation.always"] {
+        require(grant);
+        doc["grants"] = serde_json::json!([grant]);
+        assert!(record(&doc).unwrap_err().contains("When In Use"));
+    }
+}
+
+#[test]
 fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
     let app = App::new();
     app.file(

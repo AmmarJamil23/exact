@@ -445,6 +445,7 @@ pub(crate) struct Transport {
     pub startup: bool,
     pub eager: bool,
     pub development: bool,
+    pub after_history: bool,
     pub keyed: bool,
     pub mutations: bool,
     pub app_mutations: bool,
@@ -723,6 +724,12 @@ pub(crate) fn wire_transport(
         (true, true) => format!("{TRACE_REQUEST}carry(entry);"),
         (true, false) => "carry(entry);".into(),
         (false, _) => format!("{TRACE_REQUEST}carry(capability,request,controller,forced);"),
+    };
+    // A synchronous dispatch error must settle like a rejected fetch after history commits.
+    let send = if transport.after_history {
+        format!("try{{{send}}}catch(error){{queueMicrotask(()=>complete(capability,{{kind:'Network',message:error?.message}}));}}")
+    } else {
+        send
     };
     let decode = if !transport.mutations {
         "const row=resources[entry.resource],{source,origin}=row;"

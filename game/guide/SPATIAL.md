@@ -72,7 +72,7 @@ fn light_deck(renderer: &mut Renderer) -> Solid {
             .distance(40.0)
             .quality(ShadowQuality::High),
     );
-    solids.effects();
+    solids.effects_without_patterns();
     solids.dither_discard(false);
     let deck = solids.shape(Shape::cuboid(Vec3::new(0.82, 0.10, 0.65)));
     let teal = solids.material(
@@ -107,7 +107,7 @@ fn view_mood(view: &mut ViewTick<'_>) {
 
 Use the same ids in each entity's `Solid::new(deck, teal)` look. A fixed palette can name its slots and check the ids returned at producer setup.
 
-`Lighting` ships five physically calibrated rigs — `day()`, `golden_hour()`, `overcast()`, `twilight()`, and `night()` — each pairing a `Sun` (shadows on by default; call `.shadows(false)` if your producer has no cascades), opposing sky `Fill`, `Environment` sky/fog, matching `Atmosphere` (wind, horizon dusk glow, Fresnel rim), and recommended `exposure` EV. Use `lighting.present(out)` when you do not enable `solids.effects()` so `Atmosphere` is never linked.
+`Lighting` ships five physically calibrated rigs — `day()`, `golden_hour()`, `overcast()`, `twilight()`, and `night()` — each pairing a `Sun` (shadows on by default; call `.shadows(false)` if your producer has no cascades), opposing sky `Fill`, `Environment` sky/fog, matching `Atmosphere` (wind, horizon dusk glow, Fresnel rim), and recommended `exposure` EV. Use `lighting.present_with_atmosphere(out)` with either `solids.effects()` or `solids.effects_without_patterns()`. If the page uses no surface effects, call `lighting.present(out)` and omit `effects_list()`.
 
 `LookPreset` applies effects in linear-HDR order: `AmbientOcclusion` (horizon-based GTAO over scene depth before exposure) -> optional `ContactShadows` (screen-space sun grounding at sub-texel scale) -> `Grade` (linear EV exposure with a non-negative black floor) -> `Bloom` (selective glow only above the exposed threshold) -> `ToneMap::filmic()` -> `Vignette`. Use `apply_builtins(view)` with `post!(lit; builtins)` to omit `AmbientOcclusion`, `ContactShadows`, and `Bloom` completely from a web delivery.
 
@@ -314,14 +314,35 @@ Try selecting `-radius..=radius` for both cameras. The count still passes, but t
 ## Lower the world resolution and keep the HUD sharp
 
 On a 1280 × 720 page at device pixel ratio 2, the default canvas has 2560 × 1440 pixels.
-Leave the page's `renderScale` at 1. With `scene_scale(view, 80)`, the world uses
+Leave the page's `renderScale` at 1. At 80% per dimension, the world uses
 2048 × 1152 pixels. The HUD still draws at 2560 × 1440. Keep camera framing, pointer
 and touch coordinates, and safe-area placement in their usual units. Never multiply
 input coordinates by the scene percentage.
 
-Use `ScaledScene` for a custom producer that writes display colours in `Role::Color`.
-It occupies the renderer's one post slot. Lit views and effect chains need `Post`
-and their own depth and colour transfers.
+### Lit worlds
+
+Choose the percentage when installing the effect chain. For instance, the lit
+chain in the Dusk example can keep bloom and draw at 80% on each axis.
+
+```rust
+use exact_game_post::{post, Bloom};
+use exact_game_render_core::Renderer;
+
+fn install_effects(renderer: &mut Renderer) {
+    renderer.add(post!(lit; builtins, Bloom).scaled(80));
+}
+```
+
+Keep the game's existing effect declarations and its `Sprites::screen_hud()`
+producer. Scene depth, lighting and bloom use the smaller world. A single
+bilinear pass expands the finished colour before the HUD draws. Shadow maps
+keep their declared sizes. Omit `.scaled(80)` for the full-size build.
+
+### Custom colour producers
+
+Use `ScaledScene` for a custom producer that writes display colours in
+`Role::Color`. It occupies the same post slot as a lit effect chain. Choose
+the percentage for each view with `scene_scale`.
 
 ```rust
 use exact_game_2d::{HudAnchor, HudText, Sprites};
@@ -665,6 +686,9 @@ Every lit-3D feature is opt-in so a game pays only for what it enables:
 - **Soft directional shadows & screen-space grounding:** `Shadows::new().quality(ShadowQuality::High)` upgrades sun cascades from 4-tap PCF to 12-tap IGN-rotated Vogel-disk PCF with UV-space receiver-plane depth bias (acne-free slopes) and 10% cascade cross-fading + outer fadeout; pair with opt-in `ContactShadows::sun(dir)` (`contact_shadows_list()`) and horizon-based GTAO `AmbientOcclusion` (`ao_list()`) to ground curbs, foliage, and architectural corners.
 
 - **Procedural PBR surface patterns & animated water (`solids.effects()`, `effects_list()`):** `Material::pattern(SurfacePattern::{Stone, Brick, Planks, Shingles, Stucco, Cobble, Grass, Water}, scale_m, strength)` applies world-space triplanar albedo, roughness variation, and analytic bump normals (or animated dual-scroll ripple normals and caustics for `Water`) with zero external texture files.
+- **Surface effects without patterns.** The `light_deck` example uses `solids.effects_without_patterns()` for clearcoat. This call selects the same shader and bake key as `solids.effects()` with no patterned materials. Registration panics if any of that producer's materials has a pattern other than `SurfacePattern::None`.
+
+  To let the linker omit the pattern library, use `effects_without_patterns()` in place of `effects()` on every `Solids` producer that needs surface effects. Call it before `solids.translucency()` or `solids.dither_discard(...)`. Either enables pattern support if called first.
 - **Beveled, architectural & organic `Shape` builders:** `Shape::beveled_cuboid` (edges catch sun specular highlights), `Shape::arch`, `Shape::gable_roof`, `Shape::wedge`, `Shape::extrude_polygon`, `Shape::lathe`, `Shape::heightfield`, `Shape::grass_tuft` (baked root-to-tip AO ready for `.sway(...)` + `.translucency(...)`), `Shape::boulder` (deterministic displaced icosphere rock), `Shape::canopy` (multi-lobe organic foliage crown with upward-biased normals and interior-to-crown AO), and `Shape::ribbon` (miter-bevel-capped swept path ribbon for streams, roads, and banners).
 - **Sky clouds, atmosphere & foliage translucency:** `Atmosphere::clouds = [coverage, softness, drift_speed, scale]` draws sunlit drifting clouds on the sky dome and reflects them in water and glossy surfaces (enabled automatically on `Lighting` presets). Combine with `Material::grid`, `Material::clearcoat`, `Material::sway`, `Material::rim`, `Material::surface_fx(SurfaceEffect::{Gold, Rainbow, Shocked})`, `solids.translucency()` + `Material::translucency(0.0..=1.0)` for backlit foliage/grass, and `solids.dither_discard(false)` to retain hardware early-Z / HSR on opaque surfaces.
 - **Image-based lighting (`solids.ibl(map)`):** load an HDRI sky & GGX specular reflection map with `EnvironmentMap::from_bytes(bytes)?`.

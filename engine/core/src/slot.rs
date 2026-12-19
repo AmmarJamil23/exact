@@ -101,7 +101,7 @@ const _: () = assert!(core::mem::size_of::<CompactSlot>() == 8);
 /// Fixed pages keep rows in place. The directory grows by doubling up to
 /// the last page used, with one pointer per page for any row width.
 pub(crate) struct Pages<T, const WIDTH: usize = PAGE_SIZE> {
-    pages: Vec<Option<Box<[T; WIDTH]>>>,
+    pub(crate) pages: Vec<Option<Box<[T; WIDTH]>>>,
     #[cfg(test)]
     pub(crate) refuse_page: bool,
 }
@@ -147,6 +147,28 @@ impl<T, const WIDTH: usize> Pages<T, WIDTH> {
         if self.pages.len() > 2 {
             self.pages = Vec::new();
         }
+    }
+    /// Drop every page whose entries all satisfy `empty`, then trim trailing holes.
+    pub(crate) fn drop_empty(&mut self, mut empty: impl FnMut(&T) -> bool) -> bool {
+        let mut dropped = false;
+        for page in &mut self.pages {
+            if page
+                .as_ref()
+                .is_some_and(|rows| rows.iter().all(&mut empty))
+            {
+                *page = None;
+                dropped = true;
+            }
+        }
+        while self.pages.last().is_some_and(Option::is_none) {
+            self.pages.pop();
+        }
+        if self.pages.is_empty()
+            || (self.pages.capacity() > 8 && self.pages.len() * 4 <= self.pages.capacity())
+        {
+            self.pages.shrink_to_fit();
+        }
+        dropped
     }
 }
 impl<T: Default, const WIDTH: usize> Pages<T, WIDTH> {

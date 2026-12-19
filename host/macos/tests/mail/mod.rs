@@ -5,6 +5,7 @@ mod load;
 mod network;
 mod placement;
 mod retained;
+mod selection;
 mod store;
 mod video;
 mod zoom;

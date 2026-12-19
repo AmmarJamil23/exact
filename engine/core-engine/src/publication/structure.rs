@@ -202,6 +202,9 @@ fn install_splices(
         }
         range.end = end;
     }
+    if items.capacity() > 64 && items.len() * 2 + 32 < items.capacity() {
+        items.shrink_to(items.len() + (items.len() / 4).max(16));
+    }
     (placed, regions.into_iter().flat_map(|(range, _)| range))
 }
 

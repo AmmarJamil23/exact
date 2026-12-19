@@ -61,7 +61,6 @@ fn card_worker(origin: f64) -> WorkerCore {
             ..SharedClock::default()
         })),
         pending_signals: Default::default(),
-        pending_shown: Default::default(),
         pending_kept_seed: Default::default(),
         #[cfg(all(exact_host_appkit, exact_native))]
         requests: Default::default(),

@@ -686,3 +686,53 @@ fn seeded_literal_pipes_allow_local_edits_until_a_table_forms() {
         }
     }
 }
+
+#[test]
+fn seeded_find_italic_uses_the_live_utf16_styles_in_either_direction() {
+    let text = "🦊 *one*\r\n\r\n~~~\n*fake*\n~~~\n\n*two*!";
+    let mut doc = Document::new(FIELD, 1, text).unwrap().with_markdown();
+    let len = doc.units();
+    let two = len - 5..len - 2;
+    let mut view = doc.markdown().unwrap();
+    assert_eq!(view.find_italic(0..len, true, false), Some(4..7));
+    assert_eq!(view.find_italic(0..len, true, true), Some(two.clone()));
+    for backward in [false, true] {
+        assert_eq!(view.find_italic(5..6, true, backward), Some(5..6));
+        assert_eq!(view.find_italic(4..7, false, backward), None);
+        assert_eq!(view.find_italic(4..4, true, backward), Some(4..4));
+        assert_eq!(view.find_italic(7..7, false, backward), Some(7..7));
+        assert_eq!(
+            view.find_italic(6..two.start + 1, false, backward),
+            Some(7..two.start)
+        );
+        assert_eq!(view.find_italic(7..two.start, true, backward), None);
+    }
+    let nested = Document::new(FIELD, 1, "*a **bold** b*")
+        .unwrap()
+        .with_markdown();
+    let mut combined = nested.markdown().unwrap();
+    for backward in [false, true] {
+        assert_eq!(combined.find_italic(0..14, true, backward), Some(1..13));
+        assert_eq!(combined.find_italic(2..12, false, backward), None);
+    }
+    doc.replace(3..4, " ").unwrap();
+    assert_eq!(
+        doc.markdown().unwrap().find_italic(0..len, true, false),
+        Some(two)
+    );
+    assert_eq!(view.find_italic(0..len, true, false), Some(4..7));
+}
+
+#[test]
+fn seeded_italic_search_leaves_plain_groups_at_both_ends() {
+    let plain = "ordinary words\n".repeat(128);
+    let text = format!("{plain}\n*middle*\n\n{plain}");
+    let doc = Document::new(FIELD, 1, &text).unwrap().with_markdown();
+    let mut view = doc.markdown().unwrap();
+    let start = plain.len() + 2;
+    for backward in [false, true] {
+        let found = view.find_italic(0..doc.units(), true, backward);
+        assert_eq!(found, Some(start..start + 6));
+        assert_eq!(view.find_italic(0..start, true, backward), None);
+    }
+}

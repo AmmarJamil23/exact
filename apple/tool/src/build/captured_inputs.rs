@@ -91,169 +91,118 @@ impl CapturedInputs {
         *swift += &format!("let exact_session_identifiers = {symbol}\n");
     }
 
-    pub fn emit(
-        self,
-        header: &mut String,
-        swift: &mut String,
-        LinkSelection {
-            native,
-            reports,
-            development,
-            inspect,
-            companion,
-            accessible,
-            navigation,
-            dialog_sheet,
-            core_in_app,
-            styled,
-            worker,
-        }: LinkSelection,
-    ) {
-        let session = self.input_prefix(worker);
-        let images = companion && !worker;
-        let controller = navigation || dialog_sheet;
-        let mut emit = |selected: bool, name: &str, result: &str, args: &str| {
+    pub fn emit(self, header: &mut String, swift: &mut String, links: LinkSelection) {
+        // Each entry pairs its Swift namespace with the C prefix that implements it.
+        let session = ("session", self.input_prefix(links.worker));
+        let images = ("images", Self::publisher(true));
+        let publishes_images = links.companion && !links.worker;
+        let publisher = if publishes_images {
+            ("session", Self::publisher(true))
+        } else {
+            session
+        };
+        let navigation = links.navigation;
+        let controller = navigation || links.dialog_sheet;
+        let inspect = links.inspect || links.development;
+        // Workers accept posted input. Viewport and decision queries are synchronous.
+        let posted = links.native && self.shown;
+        let direct = links.native && !links.worker;
+        let bytes_in = "void *, const uint8_t *, size_t";
+        let length_out = "void *, size_t *";
+        let ack = "void *, const ExactSceneAcknowledgement *";
+        let geometry = "void *, size_t *, ExactContentOwnerId *";
+        let scroll = |output: &str| format!("void *, uint64_t, uint32_t, {output} *");
+        let owner = "void *, ExactContentOwnerId, const ExactOwnerSample *";
+        let controller_args = format!("{owner}, float, float, const float *");
+        let regions = format!("{controller_args}, const ExactLayoutRegions *");
+        let (create, measure) = if links.styled {
+            ("create_styled_in_app", "ExactStyledMeasure")
+        } else {
+            ("create_in_app", "ExactMeasure")
+        };
+        let create_args = format!(
+            "void *, uint64_t, bool, bool, float, float, float, {measure}, void *, const uint8_t *, \
+             size_t, void *, void (*)(void *), void (*)(void *)"
+        );
+        for (selected, (namespace, prefix), name, result, args) in [
+            (true, session, "open", "bool", bytes_in),
+            (true, session, "resize", "bool", "void *, float, float, float"),
+            (true, session, "back", "bool", "void *"),
+            (true, session, "dismiss_modal", "bool", "void *, uint64_t, uint32_t"),
+            (navigation, session, "set_webpage_origin", "void", bytes_in),
+            (navigation, session, "set_dual_screen", "void", "void *, bool"),
+            (navigation, session, "set_fold_geometry", "void", "void *, bool, uint32_t, uint32_t"),
+            (navigation, session, "attach_inspector", "int32_t", "void *, uint64_t, ExactContentOwnerId, bool"),
+            (controller, session, "update_owner", "int32_t", owner),
+            (navigation, session, "update_owner_with_keyboard", "int32_t", &format!("{owner}, float")),
+            (controller, session, "update_controller", "int32_t", &controller_args),
+            (navigation, session, "set_modal_bounds", "int32_t", "void *, uint32_t, float, float"),
+            (controller && links.native, session, "update_controller_chain", "int32_t", &format!("{regions}, const ExactNativeBand *, size_t")),
+            (controller && links.native, session, "update_controller_regions", "int32_t", &regions),
+            (navigation, session, "target_id", "const uint8_t *", length_out),
+            (navigation, session, "sync_auth_fence", "bool", "void *"),
+            (navigation, session, "take_window_intent", "uint32_t", "void *, const uint8_t **, size_t *, const uint8_t **, size_t *, bool *, uint64_t *"),
+            (navigation, session, "export_nav", "const uint8_t *", length_out),
+            (navigation, session, "restore_nav", "bool", bytes_in),
+            (links.core_in_app, session, create, "void *", &create_args),
+            (true, publisher, "run", "bool", "void *"),
+            (true, publisher, "take", "void *", "void *"),
+            (true, publisher, "free", "void", "void *"),
+            (true, session, "error", "const uint8_t *", length_out),
+            (true, session, "url", "const uint8_t *", length_out),
+            (true, publisher, "acknowledge", "bool", ack),
+            (true, publisher, "refuse", "bool", ack),
+            (inspect, session, "drive", "const uint8_t *", "void *, const uint8_t *, size_t, size_t *"),
+            (inspect, session, "keep_turns", "void", "void *"),
+            (true, session, "fixtures", "bool", bytes_in),
+            (links.development, session, "development_sites", "bool", bytes_in),
+            (links.reports, session, "scrolled", "bool", "void *, uint64_t, uint32_t, const ExactSceneTarget *, double, double, bool"),
+            (links.reports, session, "scroll_quiet", "bool", "void *, uint32_t, double *, double *"),
+            (links.reports, session, "scroll_interactive", "void", "void *, bool"),
+            (links.reports, session, "take_renewed", "void", "void *, void *, void (*)(void *, uint32_t)"),
+            (posted, publisher, "native", "bool", "void *, const ExactSceneTarget *, const ExactShownIdentity *, uint32_t, uint64_t, const uint8_t *, size_t, bool *"),
+            (direct, session, "native_decision", "bool", "void *, ExactSceneNativeDecision *"),
+            (direct, session, "resize_with_insets", "int32_t", "void *, float, float, float, ExactSafeAreaInsets"),
+            (direct, session, "resize_with_sample", "int32_t", "void *, const ExactViewportSample *"),
+            (direct, session, "keyboard_settled", "int32_t", "void *, float"),
+            (direct, session, "update_view_geometry", "int32_t", "void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *"),
+            (direct, session, "update_scroll_geometry", "int32_t", "void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *"),
+            (direct, session, "resize_placed", "int32_t", "void *, const ExactViewportSample *, float"),
+            (direct, session, "resize_placed_chain", "int32_t", "void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t"),
+            (direct, session, "column_rects", "size_t", "void *, ExactColumnRect *, size_t"),
+            (direct, session, "next_view_geometry", "uint8_t", geometry),
+            (direct, session, "next_scroll_geometry", "uint8_t", geometry),
+            (direct, session, "scroll_terms", "bool", &scroll("ExactScrollTerms")),
+            (direct, session, "scroll_padding", "bool", &scroll("ExactSafeAreaInsets")),
+            (direct, session, "scroll_clearance", "bool", &scroll("ExactScrollClearance")),
+            (direct, session, "navigation_clearance", "bool", &scroll("ExactNavigationClearance")),
+            (direct, session, "viewport_cover", "bool", "void *"),
+            (direct, session, "viewport_layout_pass", "uint64_t", "void *"),
+            (self.clock, session, "live_clock", "bool", "void *, ExactNow"),
+            (self.clock, session, "deadline", "bool", "void *, double, double *, double *, ExactArmedDeadline **"),
+            (self.clock, publisher, "wake", "bool", "void *, const ExactArmedDeadline *, double, bool *"),
+            (direct && self.shown, session, "alert_target", "bool", "void *, const ExactSceneTarget *"),
+            (self.shown, publisher, "run_shown", "bool", "void *, bool *"),
+            (self.shown, publisher, "shown_identity", "ExactShownIdentity *", "void *"),
+            (self.shown, publisher, "press", "bool", "void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *"),
+            (self.shown, publisher, "text", "bool", "void *, const ExactSceneTarget *, const ExactShownIdentity *, const uint8_t *, size_t, bool *"),
+            (links.companion && links.reports, images, "scrolled", "bool", "void *, uint64_t, const ExactSceneTarget *, double, double, bool"),
+            (links.companion, images, "sizes", "bool", "void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t"),
+        ] {
             if !selected {
-                return;
+                continue;
             }
-            let prefix = match name {
-                "take" | "free" | "acknowledge" | "refuse" | "press" | "text" | "native"
-                | "run" | "run_shown" | "shown_identity" | "wake"
-                    if images =>
-                {
-                    Self::publisher(true)
-                }
-                _ => session,
-            };
             let mut symbol = format!("{prefix}{name}");
-            if images && name == "take" {
-                if accessible {
+            if publishes_images && name == "take" {
+                if links.accessible {
                     symbol += "_accessible";
                 }
-                if reports {
+                if links.reports {
                     symbol += "_paired";
                 }
             }
             *header += &format!("{result} {symbol}({args});\n");
-            *swift += &format!("let exact_session_{name} = {symbol}\n");
-        };
-        let bytes_in = "void *, const uint8_t *, size_t";
-        let length_out = "void *, size_t *";
-        let ack = "void *, const ExactSceneAcknowledgement *";
-        for (selected, name, result, args) in [
-            (true, "open", "bool", bytes_in),
-            (true, "resize", "bool", "void *, float, float, float"),
-            (true, "back", "bool", "void *"),
-            (true, "dismiss_modal", "bool", "void *, uint64_t, uint32_t"),
-            (navigation, "set_webpage_origin", "void", bytes_in),
-            (navigation, "set_dual_screen", "void", "void *, bool"),
-            (navigation, "set_fold_geometry", "void", "void *, bool, uint32_t, uint32_t"),
-            (navigation, "attach_inspector", "int32_t", "void *, uint64_t, ExactContentOwnerId, bool"),
-            (controller, "update_owner", "int32_t", "void *, ExactContentOwnerId, const ExactOwnerSample *"),
-            (navigation, "update_owner_with_keyboard", "int32_t", "void *, ExactContentOwnerId, const ExactOwnerSample *, float"),
-            (controller, "update_controller", "int32_t", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *"),
-            (navigation, "set_modal_bounds", "int32_t", "void *, uint32_t, float, float"),
-            (controller && native, "update_controller_chain", "int32_t", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t"),
-            (controller && native, "update_controller_regions", "int32_t", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *"),
-            (navigation, "target_id", "const uint8_t *", length_out),
-            (navigation, "sync_auth_fence", "bool", "void *"),
-            (navigation, "take_window_intent", "uint32_t", "void *, const uint8_t **, size_t *, const uint8_t **, size_t *, bool *, uint64_t *"),
-            (navigation, "export_nav", "const uint8_t *", length_out),
-            (navigation, "restore_nav", "bool", bytes_in),
-            (core_in_app && !styled, "create_in_app", "void *", "void *, uint64_t, bool, bool, float, float, float, ExactMeasure, void *, const uint8_t *, size_t, void *, void (*)(void *), void (*)(void *)"),
-            (core_in_app && styled, "create_styled_in_app", "void *", "void *, uint64_t, bool, bool, float, float, float, ExactStyledMeasure, void *, const uint8_t *, size_t, void *, void (*)(void *), void (*)(void *)"),
-            (true, "run", "bool", "void *"),
-            (true, "take", "void *", "void *"),
-            (true, "free", "void", "void *"),
-            (true, "error", "const uint8_t *", length_out),
-            (true, "url", "const uint8_t *", length_out),
-            (true, "acknowledge", "bool", ack),
-            (true, "refuse", "bool", ack),
-            (inspect || development, "drive", "const uint8_t *", "void *, const uint8_t *, size_t, size_t *"),
-            (inspect || development, "keep_turns", "void", "void *"),
-            (true, "fixtures", "bool", bytes_in),
-            (development, "development_sites", "bool", bytes_in),
-        ] {
-            emit(selected, name, result, args);
-        }
-        emit(
-            reports,
-            "scrolled",
-            "bool",
-            "void *, uint64_t, uint32_t, const ExactSceneTarget *, double, double, bool",
-        );
-        // Posted input reaches workers, but viewport and decision queries are synchronous.
-        let posted = native && self.shown;
-        let native = native && !worker;
-        for (selected, name, result, args) in [
-            (reports, "scroll_quiet", "bool", "void *, uint32_t, double *, double *"),
-            (reports, "scroll_interactive", "void", "void *, bool"),
-            (reports, "take_renewed", "void", "void *, void *, void (*)(void *, uint32_t)"),
-            (posted, "native", "bool", "void *, const ExactSceneTarget *, const ExactShownIdentity *, uint32_t, uint64_t, const uint8_t *, size_t, bool *"),
-            (native, "native_decision", "bool", "void *, ExactSceneNativeDecision *"),
-            (native, "resize_with_insets", "int32_t", "void *, float, float, float, ExactSafeAreaInsets"),
-            (native, "resize_with_sample", "int32_t", "void *, const ExactViewportSample *"),
-            (native, "keyboard_settled", "int32_t", "void *, float"),
-            (native, "update_view_geometry", "int32_t", "void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *"),
-            (native, "update_scroll_geometry", "int32_t", "void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *"),
-            (native, "resize_placed", "int32_t", "void *, const ExactViewportSample *, float"),
-            (native, "resize_placed_chain", "int32_t", "void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t"),
-        ] {
-            emit(selected, name, result, args);
-        }
-        emit(
-            native,
-            "column_rects",
-            "size_t",
-            "void *, ExactColumnRect *, size_t",
-        );
-        emit(
-            native,
-            "next_view_geometry",
-            "uint8_t",
-            "void *, size_t *, ExactContentOwnerId *",
-        );
-        emit(
-            native,
-            "next_scroll_geometry",
-            "uint8_t",
-            "void *, size_t *, ExactContentOwnerId *",
-        );
-        for (name, output) in [
-            ("scroll_terms", "ExactScrollTerms"),
-            ("scroll_padding", "ExactSafeAreaInsets"),
-            ("scroll_clearance", "ExactScrollClearance"),
-            ("navigation_clearance", "ExactNavigationClearance"),
-        ] {
-            let args = format!("void *, uint64_t, uint32_t, {output} *");
-            emit(native, name, "bool", &args);
-        }
-        for (selected, name, result, args) in [
-            (native, "viewport_cover", "bool", "void *"),
-            (native, "viewport_layout_pass", "uint64_t", "void *"),
-            (self.clock, "live_clock", "bool", "void *, ExactNow"),
-            (self.clock, "deadline", "bool", "void *, double, double *, double *, ExactArmedDeadline **"),
-            (self.clock, "wake", "bool", "void *, const ExactArmedDeadline *, double, bool *"),
-            (native && self.shown, "alert_target", "bool", "void *, const ExactSceneTarget *"),
-            (self.shown, "run_shown", "bool", "void *, bool *"),
-            (self.shown, "shown_identity", "ExactShownIdentity *", "void *"),
-            (self.shown, "press", "bool", "void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *"),
-            (self.shown, "text", "bool", "void *, const ExactSceneTarget *, const ExactShownIdentity *, const uint8_t *, size_t, bool *"),
-        ] {
-            emit(selected, name, result, args);
-        }
-        if companion {
-            let prefix = Self::publisher(true);
-            if reports {
-                *header += &format!(
-                    "bool {prefix}scrolled(void *, uint64_t, const ExactSceneTarget *, double, double, bool);\n"
-                );
-                *swift += &format!("let exact_images_scrolled = {prefix}scrolled\n");
-            }
-            *header += &format!(
-                "bool {prefix}sizes(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n"
-            );
-            *swift += &format!("let exact_images_sizes = {prefix}sizes\n");
+            *swift += &format!("let exact_{namespace}_{name} = {symbol}\n");
         }
     }
 }
