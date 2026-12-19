@@ -702,11 +702,9 @@ fn duo_lab_keeps_live_viewports_after_loading_fixed_answers() {
             "{name}"
         );
     }
-    assert!(
-        app_bytecode::resolve(&dir, &plan, &map, false, false, false)
-            .unwrap()
-            .is_none()
-    );
+    assert!(app_bytecode::resolve(&dir, &plan, &map, false, false)
+        .unwrap()
+        .is_none());
 }
 
 #[test]

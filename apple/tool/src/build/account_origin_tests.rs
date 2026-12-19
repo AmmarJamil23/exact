@@ -14,21 +14,16 @@ fn collection(dir: &Path) -> Option<CollectionPlan> {
 /// The account fixture, with its manifest unless `signed` is false.
 fn account_app(signed: bool) -> tempfile::TempDir {
     let app = tempfile::tempdir().unwrap();
-    let fixture = root().join("contract/tests/fixtures/account");
-    fs::copy(
-        fixture.join("app.contract"),
-        app.path().join("app.contract"),
-    )
-    .unwrap();
-    let manifest = fs::read_to_string(fixture.join("app.json")).unwrap();
-    let manifest = match signed {
-        true => manifest,
-        false => {
-            let auth = manifest.find(",\n  \"auth\"").unwrap();
-            format!("{}\n}}\n", &manifest[..auth])
-        }
-    };
-    fs::write(app.path().join("app.json"), manifest).unwrap();
+    let source = include_str!("../../../../contract/tests/fixtures/account/app.contract");
+    let manifest = include_str!("../../../../contract/tests/fixtures/account/app.json");
+    fs::write(app.path().join("app.contract"), source).unwrap();
+    let path = app.path().join("app.json");
+    if signed {
+        fs::write(path, manifest).unwrap();
+    } else {
+        let (app, _) = manifest.split_once(",\n  \"auth\"").unwrap();
+        fs::write(path, format!("{app}\n}}\n")).unwrap();
+    }
     app
 }
 
@@ -257,48 +252,57 @@ fn an_account_app_with_delivery_names_the_account_scene() {
     }
 }
 
+fn account_product(dir: &Path) -> (exact_plan::Plan, origin::Origin) {
+    let ((plan, _), origin) = origin::compile_for_build(
+        &dir.join("app.contract"),
+        origin::Target::Standalone(dir, false),
+        false,
+        |errors| contract::format_compile_errors(&errors).into(),
+    )
+    .unwrap();
+    (plan, origin.expect("the account app is an origin product"))
+}
+
 #[test]
 fn account_sources_require_the_selected_account_archive() {
     let app = account_app(true);
     let source = app.path().join("app.contract");
-    let compile = || {
-        origin::compile_for_build(
-            &source,
-            origin::Target::Standalone(app.path(), false),
-            false,
-            |errors| contract::format_compile_errors(&errors).into(),
-        )
-    };
-    let ((plan, _), origin) = compile().unwrap();
+    let (plan, origin) = account_product(app.path());
     let missing = origin::admit_engine(&plan, None).unwrap_err();
     for name in ["exactAccount", "exactSignIn", "exactSignOut"] {
         assert!(missing.contains(name), "{missing}");
     }
-    origin::admit_engine(&plan, origin.as_ref()).unwrap();
-    let origin = origin.unwrap();
+    origin::admit_engine(&plan, Some(&origin)).unwrap();
     origin.check_view(false, true).unwrap();
     assert!(origin.check_view(false, false).is_err());
 
+    let check = || {
+        let compiled = contract::compile_path_collection_mapped(&source).unwrap();
+        origin::admit_ios_collection(&source, compiled)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    };
+    let text = fs::read_to_string(&source).unwrap();
+    let script = app.path().join("app.ts");
+    fs::write(&script, "export const grants = 'secret.keep notes.key';\n").unwrap();
+    check().unwrap();
+    let unused = "export function readHost() { return { subject: 'a' }; }";
+    fs::write(&script, unused).unwrap();
+    check().unwrap();
+    fs::write(&source, text.replace("= whoAmI()", "= readHost()")).unwrap();
+    assert!(check().unwrap_err().contains("app.ibc"));
+
     // A URL opener that waits for a reply is unavailable on every UIKit product.
-    let text = fs::read_to_string(&source)
-        .unwrap()
-        .replace("column:", "column id=\"status\":")
-        .replace(
-            "  action signIn:",
-            "  action signIn:\n    openURL(\"https://example.com/\", \"status\")",
-        );
-    fs::write(&source, text).unwrap();
-    let ((plan, _), origin) = compile().unwrap();
-    let error = origin::admit_engine(&plan, origin.as_ref()).unwrap_err();
-    assert!(error.contains("command.openURL.reply"), "{error}");
-    let compiled = contract::compile_path_collection_mapped(&source).unwrap();
-    let check = origin::admit_ios_collection(&source, compiled)
-        .err()
-        .unwrap();
-    assert!(
-        check.to_string().contains("command.openURL.reply"),
-        "{check}"
+    let text = text.replace("column:", "column id=\"status\":").replace(
+        "  action signIn:",
+        "  action signIn:\n    openURL(\"https://example.com/\", \"status\")",
     );
+    fs::write(&source, text).unwrap();
+    let (plan, origin) = account_product(app.path());
+    let error = origin::admit_engine(&plan, Some(&origin)).unwrap_err();
+    assert!(error.contains("command.openURL.reply"), "{error}");
+    let error = check().unwrap_err();
+    assert!(error.contains("command.openURL.reply"), "{error}");
 }
 
 #[test]
@@ -321,15 +325,7 @@ fn a_pkce_manifest_alone_explains_the_account_partition_requirement() {
 #[test]
 fn an_account_product_links_its_own_archive_in_place_of_the_sign_in_archive() {
     let app = account_app(true);
-    let built = origin::compile_for_build(
-        &app.path().join("app.contract"),
-        origin::Target::Standalone(app.path(), false),
-        false,
-        |errors| contract::format_compile_errors(&errors).into(),
-    );
-    let Ok((_, Some(origin))) = built else {
-        panic!("the account app is an origin product");
-    };
+    let (_, origin) = account_product(app.path());
     assert_eq!(origin.view_prefix(), "exact_account_view_");
     // Its door sends the app's requests, so the request carrier is not linked beside it.
     assert!(!transport(true, Some(&origin)));

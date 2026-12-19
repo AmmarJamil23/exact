@@ -243,7 +243,6 @@ fn build_at(
             &compiled.1,
             development,
             resident.is_some(),
-            origin.is_some(),
         )
         .map_err(|why| Failure::finding(why, &fix))?;
         if !compile_only && resident.is_none() {

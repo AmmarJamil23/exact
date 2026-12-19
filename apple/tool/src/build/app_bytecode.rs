@@ -10,14 +10,10 @@ pub(super) fn resolve(
     map: &SourceMap,
     development: bool,
     resident: bool,
-    origin: bool,
 ) -> Result<Option<Vec<u8>>, String> {
     let sidecar = dir.join("app.ibc");
     let sources = exact_core_plan::app_sources(plan);
     let authored = !resident && dir.join("app.ts").is_file();
-    if origin && (sidecar.is_file() || (authored && !sources.is_empty())) {
-        return Err("iOS origin and account-origin products do not carry `app.ibc` yet; build without an origin collection to use app sources.".into());
-    }
     if authored && !sources.is_empty() {
         let declarations = map
             .publication_declarations(plan, true, false)?

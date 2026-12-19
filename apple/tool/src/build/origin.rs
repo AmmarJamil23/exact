@@ -135,11 +135,16 @@ fn select_collection(
     let (plan, mut origin) =
         Origin::select(source, target, compiled, collection_declaration_range)?;
     origin.account = account;
-    if qualify || origin.account.is_some() {
-        Ok((plan, origin))
-    } else {
-        Err(origin.window_refusal(source))
+    if !qualify && origin.account.is_none() {
+        return Err(origin.window_refusal(source));
     }
+    if app.join("app.ibc").is_file()
+        || (app.join("app.ts").is_file() && exact_core_plan::has_app_sources(&plan.0))
+    {
+        let why = "iOS origin collections cannot run TypeScript app sources (`app.ibc`). Use a declared HTTP source for network reads or remove the app source.";
+        return Err(refusal(source, origin.range, why.into()));
+    }
+    Ok((plan, origin))
 }
 
 impl Origin {
