@@ -83,8 +83,8 @@ pub(super) struct Holders {
     observed: u8,
     holders: BTreeMap<SlotId, Holder>,
     ancestors: BTreeMap<SlotId, Ancestor>,
-    // Pending edits are relative to the published scene. Read the previous edits too:
-    // a withdrawal undone before publication no longer appears in the delta.
+    // Remember edits only when a holder changes. Undoing a withdrawal before
+    // publication removes its edit from the next delta.
     pub(super) seen: Vec<SlotId>,
     open: Vec<String>,
     // Count each excluded bit so withdrawal and observation do not scan other holders.
@@ -345,9 +345,8 @@ where
         };
         let mut stale = BTreeSet::new();
         if !holders.cold && !self.view.status.recovering() {
-            let previous = holders.seen.len();
-            holders.seen.extend(session.core().pending_edit_ids());
-            for &id in &holders.seen {
+            let edits = || session.core().pending_edit_ids();
+            for id in holders.seen.iter().copied().chain(edits()) {
                 let row = reader.get(id);
                 if let Some(node) = holders.ancestors.get(&id) {
                     if row.as_ref().map(link) != Some(node.link) {
@@ -362,9 +361,12 @@ where
                     stale.insert(id);
                 }
             }
-            holders.seen.drain(..previous);
             if (ROUTES && self.view.status.routed()) || holders.open != open {
                 stale.extend(holders.holders.keys().copied());
+            }
+            if !stale.is_empty() {
+                holders.seen.clear();
+                holders.seen.extend(edits());
             }
         } else {
             // Finish the fallible walk before touching any latch or journal entry.

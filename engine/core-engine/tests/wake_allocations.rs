@@ -46,14 +46,14 @@ fn present(engine: &mut CoreEngine) {
     }
 }
 
-/// The cost of a renamed label and of an idle take, with `rows` columns binding `request`.
-fn costs(request: &str, rows: usize) -> [(usize, usize); 2] {
+/// Mount unrelated labels, rename one after publication, then take an idle frame.
+fn costs(request: &str, rows: usize) -> [(usize, usize); 3] {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("app.contract");
     std::fs::write(
         &entry,
         format!(
-            "component App\n  state label = \"x\"\n  action rename\n    label = label + \"y\"\n  view\n    column\n      button \"Rename\" press=rename testId=\"rename\"\n      text label\n      for i in range({rows}) key=i\n        column {request} height=1\n"
+            "component App\n  state label = \"x\"\n  action rename\n    label = label + \"y\"\n  view\n    column\n      button \"Rename\" press=rename testId=\"rename\"\n      text label\n      for i in range({rows}) key=i\n        column {request} height=1\n      for j in range((label == \"x\" ? 0 : 500)) key=j\n        text \"independent\"\n"
         ),
     )
     .unwrap();
@@ -66,10 +66,6 @@ fn costs(request: &str, rows: usize) -> [(usize, usize); 2] {
     }) else {
         panic!("no rename button");
     };
-    // A first edit settles what the engine keeps between turns.
-    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-    assert_eq!(engine.run(), Verdict::Accepted);
-    present(&mut engine);
     let holders = engine.wakelock();
     assert_eq!(holders.held, request == r#"wakelock="screen""#);
     let orientation = engine.orientationlock();
@@ -77,27 +73,25 @@ fn costs(request: &str, rows: usize) -> [(usize, usize); 2] {
         assert_eq!(orientation.mask, 12);
     }
     let visits = engine.wake_visits();
-    let edit = measured(|| {
+    let mut edit = || {
         assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
         assert_eq!(engine.run(), Verdict::Accepted);
         present(&mut engine);
-    });
+    };
+    let first = measured(&mut edit);
+    let next = measured(edit);
     let idle = measured(|| present(&mut engine));
-    assert_eq!(
-        engine.wake_visits(),
-        visits,
-        "{request}: a holder was judged"
-    );
+    assert_eq!(engine.wake_visits(), visits, "{request}");
     assert_eq!(engine.wakelock(), holders);
     assert_eq!(engine.orientationlock(), orientation);
-    [edit, idle]
+    [first, next, idle]
 }
 
 #[test]
 fn an_unrelated_edit_costs_a_thousand_holders_nothing() {
     let held = costs(r#"wakelock="screen""#, 1000);
     let none = costs(r#"wakelock="none""#, 1000);
-    for (what, (held, none)) in ["edit", "idle take"]
+    for (what, (held, none)) in ["first edit", "next edit", "idle take"]
         .into_iter()
         .zip(held.into_iter().zip(none))
     {
@@ -110,12 +104,13 @@ fn an_unrelated_edit_costs_a_thousand_holders_nothing() {
 }
 
 #[test]
-fn orientation_adds_no_allocations_to_a_label_edit_or_idle_take() {
+fn orientation_adds_no_allocations_to_unrelated_mounts_edits_or_idle_reads() {
     for rows in [100, 1000] {
         let plain = costs("", rows);
         let locked = costs(r#"orientationlock="landscape""#, rows);
-        eprintln!("{rows} rows, edit and idle (allocations, bytes) with locks {locked:?}, without {plain:?}");
-        assert_eq!(locked, plain);
-        assert_eq!(locked[1], (0, 0));
+        eprintln!("{rows} rows, first edit, next edit and idle (allocations, bytes) with locks {locked:?}, without {plain:?}");
+        assert!(locked[0].0 <= plain[0].0 && locked[0].1 <= plain[0].1);
+        assert_eq!(locked[1..], plain[1..]);
+        assert_eq!(locked[2], (0, 0));
     }
 }

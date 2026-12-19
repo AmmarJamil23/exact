@@ -166,9 +166,11 @@ fn an_idle_read_after_publication_skips_the_published_rows() {
 fn each_eligible_interval_samples_once_even_when_the_host_skips_a_turn() {
     let mut app = App::new(PLAYER);
     assert_eq!(app.observe(1).mask, 1);
+    let rename = app.node("rename");
     for (button, bit) in [("toggle", 4), ("hide", 8), ("recycle", 2)] {
         let node = app.node(button);
         assert_eq!(app.post(Event::Press { node }), Verdict::Accepted);
+        assert_eq!(app.post(Event::Press { node: rename }), Verdict::Accepted);
         assert_eq!(app.observe(bit).mask, ALL);
         assert_eq!(app.post(Event::Press { node }), Verdict::Accepted);
         app.present();
