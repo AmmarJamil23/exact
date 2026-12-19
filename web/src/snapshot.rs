@@ -1,10 +1,10 @@
-//! Build-time URL documents and declared response bytes; CoreEngine settles both.
+//! CoreEngine settles GETs for build-time snapshots and request documents.
 use crate::diagnostic::{refusal, STATIC};
 use crate::plan::Plan;
-use exact_core_engine::{CoreEngine, DevStyleSnapshot, HostInputs};
+use exact_core_engine::{Capability, CoreEngine, DevStyleSnapshot, HostInputs};
 use exact_diag::Diagnostic;
 use exact_engine_api::{
-    Engine, Measurement, Metrics, Platform, Reply, StyledPlatform, Verdict, DEFAULT_VIEWPORT,
+    Engine, Measurement, Metrics, Platform, Reply, StyledPlatform, Verdict, Work, DEFAULT_VIEWPORT,
 };
 use exact_plan::{asm::Asm, BindingKind, NodesId, Stdlib};
 use serde::Deserialize;
@@ -27,7 +27,10 @@ impl StyledPlatform for MonospacePlatform {
     }
 }
 
-pub(crate) fn open_engine(plan: &exact_plan::Plan, url: &str) -> Result<CoreEngine, String> {
+pub(crate) fn open_engine(
+    plan: &exact_plan::Plan,
+    url: &str,
+) -> Result<(CoreEngine, String), String> {
     let mut engine = CoreEngine::new_origin(
         plan.clone(),
         1,
@@ -38,8 +41,43 @@ pub(crate) fn open_engine(plan: &exact_plan::Plan, url: &str) -> Result<CoreEngi
         },
         false,
     )?;
-    engine.open(url).map_err(|e| format!("{e:?}"))?;
-    Ok(engine)
+    let destination = engine.open(url).map_err(|e| e.to_string())?;
+    Ok((engine, destination))
+}
+
+pub(crate) fn settle_gets(
+    engine: &mut CoreEngine,
+    limit: usize,
+    mut fetch: impl FnMut(&Work<Capability>) -> Result<Reply, String>,
+) -> Result<(), String> {
+    let mut answered = std::collections::BTreeSet::new();
+    loop {
+        let work = engine.take_work();
+        if work.is_empty() {
+            return Ok(());
+        }
+        for out in work {
+            if out.method != "GET" || !out.body.is_empty() {
+                return Err(format!("Use a GET without a body for {}", out.url));
+            }
+            if answered.len() == limit {
+                return Err(format!(
+                    "GET {} exceeds the limit of {limit} requests",
+                    out.url
+                ));
+            }
+            if !answered.insert(out.url.clone()) {
+                return Err(format!(
+                    "GET {} repeats. Remove the duplicate request",
+                    out.url
+                ));
+            }
+            let verdict = engine.deliver(&out.capability, fetch(&out)?);
+            if verdict != Verdict::Accepted {
+                return Err(format!("Reply to {} refused: {verdict:?}", out.url));
+            }
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -83,38 +121,20 @@ impl Snapshot {
         if let Some(why) = crate::admission::auth::refusal(plan, census, false) {
             return Err(error(why));
         }
-        let mut engine = open_engine(plan, url)
+        let (mut engine, _) = open_engine(plan, url)
             .map_err(|e| error(format!("Snapshot settlement failed: {e}")))?;
-        let mut answered = std::collections::BTreeSet::new();
-        loop {
-            let work = engine.take_work();
-            if work.is_empty() {
-                break;
-            }
-            for out in work {
-                let body = self
-                    .replies
-                    .get(&out.url)
-                    .filter(|_| out.method == "GET" && out.body.is_empty())
-                    .ok_or_else(|| error(format!("Declare a GET snapshot for {}", out.url)))?;
-                if !answered.insert(out.url.clone()) {
-                    return Err(error(
-                        "A snapshot request repeats; remove refresh or use request rendering",
-                    ));
-                }
-                let verdict = engine.deliver(
-                    &out.capability,
-                    Reply::Response {
-                        status: 200,
-                        headers: vec![],
-                        body: body.clone(),
-                    },
-                );
-                if verdict != Verdict::Accepted {
-                    return Err(error(format!("Snapshot settlement failed: {verdict:?}")));
-                }
-            }
-        }
+        settle_gets(&mut engine, usize::MAX, |out| {
+            let body = self
+                .replies
+                .get(&out.url)
+                .ok_or_else(|| format!("Declare a GET snapshot for {}", out.url))?;
+            Ok(Reply::Response {
+                status: 200,
+                headers: vec![],
+                body: body.clone(),
+            })
+        })
+        .map_err(error)?;
         let failed = engine.failed_resources();
         if !failed.is_empty() {
             return Err(error(format!("Snapshot resources failed: {failed:?}")));

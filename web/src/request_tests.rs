@@ -3,6 +3,7 @@ use exact_engine_api::FailureKind;
 
 const FIXTURE: &str = include_str!("../tests/route-requests/app.contract");
 const MANIFEST: &str = include_str!("../tests/route-requests/app.json");
+const DETAIL: &str = "/items/7?q=blue";
 const ITEM: &str = "https://requests.example/api/item/7";
 const EXTRA: &str = "https://requests.example/api/extra/7?q=blue";
 
@@ -26,7 +27,6 @@ fn ok(value: &str) -> Reply {
     }
 }
 
-/// Renders with a stub fetcher; returns the answer and every request it was asked.
 fn serve(
     source: &str,
     url: &str,
@@ -49,41 +49,82 @@ fn answers(url: &str) -> Reply {
     }
 }
 
-/// The text a reader sees with JavaScript disabled: element content outside tags,
-/// `<head>`, `<style>` and `<script>`.
-fn visible(html: &str) -> String {
-    let mut rest = html.split_once("</head>").map_or(html, |(_, b)| b);
-    let mut out = String::new();
-    while let Some(open) = rest.find('<') {
-        out.push_str(&rest[..open]);
-        rest = &rest[open..];
-        for skip in ["<script", "<style"] {
-            if rest.starts_with(skip) {
-                let close = format!("</{}>", &skip[1..]);
-                rest = rest.find(&close).map_or("", |i| &rest[i + close.len()..]);
-            }
-        }
-        rest = rest.find('>').map_or("", |i| &rest[i + 1..]);
-        out.push(' ');
-    }
-    out.push_str(rest);
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+// Only the fixture's plain text between body tags counts toward this comparison.
+fn body_text(html: &str) -> String {
+    html.split_once("<body")
+        .unwrap()
+        .1
+        .split('<')
+        .filter_map(|tag| tag.split_once('>'))
+        .flat_map(|(_, text)| text.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn document(answer: Result<Answer, String>) -> (u16, String) {
     match answer {
-        Ok(Answer::Document { status, html }) => (status, visible(&html)),
+        Ok(Answer::Document { status, html }) => {
+            assert!(
+                !html.contains("<script"),
+                "activation would repeat the GETs"
+            );
+            (status, body_text(&html))
+        }
         other => panic!("{other:?}"),
     }
 }
 
 #[test]
 fn request_route_settles_both_answers_into_visible_html() {
-    let (answer, asked) = serve(FIXTURE, "/items/7?q=blue", answers);
+    let (answer, asked) = serve(FIXTURE, DETAIL, answers);
     let (status, text) = document(answer);
     assert_eq!(status, 200);
     assert_eq!(text, "7 first-answer second-answer List", "{text}");
     assert_eq!(asked, [format!("GET {ITEM}"), format!("GET {EXTRA}")]);
+}
+
+#[test]
+fn compiled_route_reuses_its_sources_but_never_a_previous_answer() {
+    let dir = app(FIXTURE);
+    let renderer = Renderer::compile(dir.path()).unwrap();
+    std::fs::remove_file(dir.path().join("app.contract")).unwrap();
+    for value in ["initial", "updated"] {
+        let mut asked = Vec::new();
+        let answer = renderer.render(DETAIL, 2, |work| {
+            asked.push(work.url.clone());
+            ok(value)
+        });
+        assert_eq!(document(answer).1, format!("7 {value} {value} List"));
+        assert_eq!(asked, [ITEM, EXTRA]);
+    }
+}
+
+#[test]
+fn settlement_drains_work_released_by_the_first_reply() {
+    let source = edit(
+        "extra(id, query) when detail",
+        "extra(id, query) when detail && first.value == \"first-answer\"",
+    );
+    let (answer, asked) = serve(&source, DETAIL, answers);
+    assert_eq!(asked, [format!("GET {ITEM}"), format!("GET {EXTRA}")]);
+    assert_eq!(document(answer).1, "7 first-answer second-answer List");
+}
+
+#[test]
+fn web_entry_filters_unrelated_parameters_and_refuses_duplicate_values() {
+    let (answer, asked) = serve(FIXTURE, "/items/%37?other=ignore&q=bl%75e", answers);
+    assert_eq!(asked, [format!("GET {ITEM}"), format!("GET {EXTRA}")]);
+    assert!(matches!(answer, Ok(Answer::Document { status: 200, .. })));
+    let (answer, asked) = serve(FIXTURE, "/items/7?q=blue&q=green", answers);
+    assert!(asked.is_empty());
+    assert!(answer.unwrap_err().contains("Duplicate"));
+}
+
+#[test]
+fn refused_delivery_stops_before_the_next_fetch() {
+    let (answer, asked) = serve(FIXTURE, DETAIL, |_| Reply::Called(Ok(vec![])));
+    assert!(answer.unwrap_err().contains("ReplyRefused"));
+    assert_eq!(asked, [format!("GET {ITEM}")]);
 }
 
 #[test]
@@ -105,16 +146,17 @@ fn failed_answer_shows_its_fallback_beside_the_other_answer() {
     ];
     for failure in failures {
         let mut failure = Some(failure);
-        let (answer, _) = serve(&source, "/items/7?q=blue", |url| match url {
+        let (answer, asked) = serve(&source, DETAIL, |url| match url {
             ITEM => failure.take().unwrap(),
             _ => answers(url),
         });
         let (status, text) = document(answer);
+        assert_eq!(asked, [format!("GET {ITEM}"), format!("GET {EXTRA}")]);
         assert_eq!(status, 200);
         assert_eq!(text, "7 Unavailable second-answer List", "{text}");
     }
     // The unmodified fixture cannot tell a failure from a pending answer.
-    let (answer, _) = serve(FIXTURE, "/items/7?q=blue", |url| match url {
+    let (answer, _) = serve(FIXTURE, DETAIL, |url| match url {
         ITEM => Reply::Failed {
             kind: FailureKind::Network,
             message: "offline".into(),
@@ -130,7 +172,7 @@ fn authored_head_status_is_the_page_status() {
         "        if detail:\n",
         "        if detail:\n          head status=503\n",
     );
-    let (answer, _) = serve(&source, "/items/7?q=blue", answers);
+    let (answer, _) = serve(&source, DETAIL, answers);
     assert_eq!(document(answer).0, 503);
 }
 
@@ -153,10 +195,15 @@ fn unknown_url_is_404_and_releases_no_request() {
         "        else:\n          text privateAnswer.value",
         "        else:\n          if route.name == \"notfound\":\n            text \"Missing\"\n          text privateAnswer.value",
     );
-    let (answer, asked) = serve(&source, "/no/such/page", answers);
-    let (status, text) = document(answer);
-    assert_eq!((status, text.as_str()), (404, "Missing"));
-    assert!(asked.is_empty());
+    let with_status = source.replace(
+        "text \"Missing\"",
+        "head status=503\n            text \"Missing\"",
+    );
+    for variant in [&with_status, &source] {
+        let (answer, asked) = serve(variant, "/no/such/page", answers);
+        assert!(asked.is_empty());
+        assert_eq!(document(answer), (404, "Missing".into()));
+    }
 }
 
 #[test]
@@ -169,7 +216,7 @@ fn guard_redirects_before_any_request() {
         "  state count = 0\n",
         "  state count = 0\n  state signedIn = false\n",
     );
-    let (answer, asked) = serve(&source, "/items/7?q=blue", answers);
+    let (answer, asked) = serve(&source, DETAIL, answers);
     assert_eq!(answer, Ok(Answer::Redirect("/".into())));
     assert!(asked.is_empty());
 }
@@ -178,13 +225,37 @@ fn guard_redirects_before_any_request() {
 fn seeded_work_past_the_route_limit_never_reaches_the_fetcher() {
     let dir = app(FIXTURE);
     let mut asked = 0;
-    let answer = render(dir.path(), "/items/7?q=blue", 1, |work| {
+    let answer = render(dir.path(), DETAIL, 1, |work| {
         asked += 1;
         answers(&work.url)
     });
     assert!(answer.is_err(), "{answer:?}");
     assert_eq!(asked, 1);
 }
+
+#[test]
+fn seeded_third_get_stops_even_when_the_caller_allows_more() {
+    let dir = app(&edit("closed(id) when false", "closed(id) when detail"));
+    let mut asked = Vec::new();
+    let answer = render(dir.path(), DETAIL, 3, |work| {
+        asked.push(work.url.clone());
+        ok("answer")
+    });
+    assert_eq!(asked, [ITEM, EXTRA]);
+    assert!(answer.unwrap_err().contains("limit"));
+}
+
+#[test]
+fn seeded_post_never_reaches_the_fetcher() {
+    let source = edit(
+        "  url \"https://requests.example/api/item/{id}\"",
+        "  url \"https://requests.example/api/item/{id}\"\n  method \"POST\"\n  body json",
+    );
+    let (answer, asked) = serve(&source, DETAIL, |_| ok("answer"));
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(answer.unwrap_err().contains("GET"));
+}
+
 #[test]
 fn seeded_repeated_request_never_reaches_the_fetcher_twice() {
     // Point `extra` at the item URL so both resources release the same request.
@@ -192,25 +263,35 @@ fn seeded_repeated_request_never_reaches_the_fetcher_twice() {
         "  url \"https://requests.example/api/extra/{id}?q={query}\"",
         "  url \"https://requests.example/api/item/{id}\"",
     );
-    let dir = app(&source);
-    let mut asked = Vec::new();
-    let answer = render(dir.path(), "/items/7?q=blue", 2, |work| {
-        asked.push(work.url.clone());
-        answers(&work.url)
-    });
-    assert!(answer.is_err(), "{answer:?}");
-    assert_eq!(asked, [ITEM]);
+    let (answer, asked) = serve(&source, DETAIL, answers);
+    assert!(answer.unwrap_err().contains("repeats"));
+    assert_eq!(asked, [format!("GET {ITEM}")]);
+}
+
+#[test]
+fn seeded_link_without_a_route_refuses_projection() {
+    let source = edit(
+        "href=\"/\" testId=\"list-link\"",
+        "href=first.value testId=\"list-link\"",
+    );
+    let (answer, _) = serve(&source, DETAIL, |_| ok("/missing"));
+    let error = answer.unwrap_err();
+    assert!(error.contains("Unreachable link"), "{error}");
 }
 
 #[test]
 fn seeded_map_missing_a_visible_range_refuses_the_render() {
     let dir = app(FIXTURE);
-    let (plan, _) = contract::compile_path_mapped(&dir.path().join("app.contract")).unwrap();
-    // A map compiled from a one-node app has no range for the fixture's later nodes.
-    let other = app("component App:\n  view:\n    text \"Hello\"\n");
-    let (_, map) = contract::compile_path_mapped(&other.path().join("app.contract")).unwrap();
-    let answer = render_compiled(&plan, &map, dir.path(), "/items/7?q=blue", 2, |work| {
-        answers(&work.url)
-    });
-    assert!(answer.is_err(), "{answer:?}");
+    let mut renderer = Renderer::compile(dir.path()).unwrap();
+    // Omit the last visible link from the map, keeping all earlier nodes in place.
+    let shorter = edit(
+        "          link href=\"/\" testId=\"list-link\":\n            text \"List\"\n",
+        "",
+    );
+    let path = dir.path().join("app.contract");
+    std::fs::write(&path, shorter).unwrap();
+    renderer.map = Renderer::compile(dir.path()).unwrap().map;
+    let answer = renderer.render(DETAIL, 2, |work| answers(&work.url));
+    let error = answer.unwrap_err();
+    assert!(error.contains("no compiler source range"), "{error}");
 }
