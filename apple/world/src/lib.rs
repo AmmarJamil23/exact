@@ -492,11 +492,15 @@ impl WorldSession {
         row: &WorldRow,
         window: AppleWindow,
         facts: ViewFacts,
-        sides: Sides,
+        mut sides: Sides,
         store: Option<PathBuf>,
     ) -> Result<Self, String> {
+        // Cloned side channels may share a wake callback, but never a save writer.
+        if Arc::get_mut(&mut sides.status).is_none() {
+            sides.status = Arc::default();
+        }
         let make = row.make;
-        let given = sides.clone();
+        let mut given = sides.clone();
         Self::open(
             row.surface.into(),
             window,
@@ -504,7 +508,6 @@ impl WorldSession {
             sides,
             Kept::Store(store),
             move |args, kept, at, caps| {
-                let mut given = given;
                 given.capabilities = caps;
                 make(args, kept, at, given)
             },
