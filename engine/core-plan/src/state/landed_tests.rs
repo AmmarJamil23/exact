@@ -1418,3 +1418,47 @@ component App:
     shown(&mut s);
     check(&s, false);
 }
+
+#[test]
+fn the_guide_keeps_only_the_selected_accounts_preview_until_the_reply() {
+    let guide = include_str!("../../../../docs/site/pages/contract.md");
+    let (_, example) = guide
+        .split_once("### Keep a preview when selecting a row")
+        .unwrap();
+    let (_, example) = example.split_once("```contract\n").unwrap();
+    let plan = compiled(example.split_once("\n```").unwrap().0);
+    for switch in [false, true] {
+        let mut s = boot_plan(&plan, LINKED, DELIVERING);
+        let answer = |s: &mut Session, title| {
+            let cap = s
+                .take_http()
+                .into_iter()
+                .find(|w| w.work.request.url.ends_with("/A/17"))
+                .unwrap()
+                .capability;
+            let body = format!(r#"{{"account":"A","date":"17","title":"{title}"}}"#);
+            let value = s.decode_http(cap, body.as_bytes()).unwrap();
+            s.settle_answer(cap, Some(value)).unwrap();
+            shown(s);
+        };
+        answer(&mut s, "Preview");
+        s.action(ActionsId(0), &[Value::str("17")]).unwrap();
+        shown(&mut s);
+        assert_eq!(
+            s.reader().get(s.target("preview").unwrap()).unwrap().text,
+            "Preview"
+        );
+        if switch {
+            s.action(ActionsId(1), &[]).unwrap();
+            shown(&mut s);
+            assert!(s.target("day").is_none());
+        } else {
+            answer(&mut s, "Saved");
+            assert_eq!(
+                s.reader().get(s.target("day").unwrap()).unwrap().text,
+                "Saved"
+            );
+        }
+        assert!(s.target("preview").is_none());
+    }
+}
