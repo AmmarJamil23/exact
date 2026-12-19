@@ -32,6 +32,25 @@ enum Strings {
     Many(Box<[(StringProperty, Text)]>),
 }
 
+/// Copy the two unchanged runs into their final positions. A removal
+/// reserves the smaller size so boxing the result needs no reallocation.
+pub(super) fn edited<T: Clone>(
+    rows: &[T],
+    at: Result<usize, usize>,
+    value: Option<T>,
+) -> Result<Box<[T]>, CoreFault> {
+    let (start, end) = match at {
+        Ok(i) => (i, i + 1),
+        Err(i) => (i, i),
+    };
+    let mut next = Vec::new();
+    next.try_reserve_exact(rows.len() - (end - start) + usize::from(value.is_some()))?;
+    next.extend_from_slice(&rows[..start]);
+    next.extend(value);
+    next.extend_from_slice(&rows[end..]);
+    Ok(next.into_boxed_slice())
+}
+
 impl Strings {
     #[inline]
     fn as_slice(&self) -> &[(StringProperty, Text)] {
@@ -49,23 +68,13 @@ impl Strings {
             (Ok(i), Some(t)) => match self {
                 Self::One(e) => e.1 = t,
                 Self::Many(rows) => rows[i].1 = t,
-                Self::Empty => {}
+                Self::Empty => unreachable!("found a string in an empty record"),
             },
             (Err(_), None) => {}
             (Ok(_), None) if slice.len() == 1 => *self = Self::Empty,
             (Err(_), Some(t)) if slice.is_empty() => *self = Self::One((key, t)),
             (Ok(i), None) if slice.len() == 2 => *self = Self::One(slice[1 - i].clone()),
-            (pos, val) => {
-                let mut next = Vec::new();
-                next.try_reserve_exact(slice.len() + usize::from(val.is_some()))?;
-                next.extend_from_slice(slice);
-                match (pos, val) {
-                    (Err(i), Some(t)) => next.insert(i, (key, t)),
-                    (Ok(i), None) => drop(next.remove(i)),
-                    _ => {}
-                }
-                *self = Self::Many(next.into_boxed_slice());
-            }
+            (pos, val) => *self = Self::Many(edited(slice, pos, val.map(|t| (key, t)))?),
         }
         Ok(())
     }
@@ -270,23 +279,22 @@ pub(crate) enum PropertyWrite {
 /// A change to an optional wire section. Only its writer links its representation.
 pub(crate) trait Change {
     fn apply(&self, record: &mut Retained) -> Result<(), CoreFault>;
-    fn refused(&self) -> Option<alloc::string::String> {
-        None
-    }
-    fn column(&self) -> Option<(u16, Option<&columns::Value>)> {
-        None
-    }
+    fn refused(&self) -> Option<alloc::string::String>;
+    fn column(&self) -> Option<(u16, Option<&columns::Value>)>;
 }
 
-struct Cache2<T, const N: usize>([[Option<(u64, T)>; 2]; N]);
-impl<T, const N: usize> Default for Cache2<T, N> {
+struct Recent<T, const N: usize>([[Option<(u64, T)>; 2]; N]);
+impl<T, const N: usize> Default for Recent<T, N> {
     fn default() -> Self {
         Self([const { [None, None] }; N])
     }
 }
-impl<T: Clone, const N: usize> Cache2<T, N> {
+impl<T: Clone, const N: usize> Recent<T, N> {
+    fn bucket(&mut self, hash: u64) -> &mut [Option<(u64, T)>; 2] {
+        &mut self.0[((hash ^ (hash >> 32)) as usize) & (N - 1)]
+    }
     fn get(&mut self, hash: u64, same: impl Fn(&T) -> bool) -> Option<T> {
-        let bucket = &mut self.0[((hash ^ (hash >> 32)) as usize) & (N - 1)];
+        let bucket = self.bucket(hash);
         for i in 0..2 {
             if let Some((h, cached)) = &bucket[i] {
                 if *h == hash && same(cached) {
@@ -301,7 +309,7 @@ impl<T: Clone, const N: usize> Cache2<T, N> {
         None
     }
     fn put(&mut self, hash: u64, value: T) {
-        let bucket = &mut self.0[((hash ^ (hash >> 32)) as usize) & (N - 1)];
+        let bucket = self.bucket(hash);
         bucket[1] = bucket[0].take();
         bucket[0] = Some((hash, value));
     }
@@ -309,8 +317,8 @@ impl<T: Clone, const N: usize> Cache2<T, N> {
 
 #[derive(Default)]
 pub(crate) struct RecentProperties {
-    slots: Cache2<Properties, 32>,
-    parts: Cache2<Rc<dyn Part>, 32>,
+    slots: Recent<Properties, 32>,
+    parts: Recent<Rc<dyn Part>, 32>,
 }
 impl RecentProperties {
     fn dedup_parts(&mut self, fields: &mut Retained) {

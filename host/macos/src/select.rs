@@ -269,6 +269,10 @@ impl SelectedPlan {
         }
     }
 
+    pub(crate) fn has_menu_host(&self) -> bool {
+        self.dialogs || self.menus || self.shortcuts || self.context_menus
+    }
+
     pub(crate) fn collects_menu_rows(&self) -> bool {
         self.native_hints && (self.context_menus || (self.status_items && self.dialogs))
     }

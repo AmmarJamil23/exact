@@ -556,36 +556,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         })
     }
 
-    /// Sample live time for a multi-argument event delivery (`LLP 1215.003` D3).
-    pub fn dispatch_at_args(
-        &mut self,
-        target: SlotId,
-        kind: EventKind,
-        extra_args: &[Value],
-        now: Option<f64>,
-    ) -> Result<Vec<SlotsId>, ActionError> {
-        let missing = ActionError::Event(EventError::UnknownTarget(target));
-        self.sampled(now, missing, |s| {
-            let (action, mut args, context) = s.invocation(target, kind, None)?;
-            let remaining = (s.plan.action(action).params.len as usize).saturating_sub(args.len());
-            args.extend_from_slice(selection::event_args(kind, extra_args, remaining));
-            #[cfg(exact_host_appkit)]
-            let before = s.commands().len();
-            let changed = s.invoke(action, &args, context, |_, _| Ok(()))?;
-            #[cfg(exact_host_appkit)]
-            if kind == EventKind::Wheel {
-                // AppKit applied the veto at hit testing. Only this turn's veto is spent.
-                s.state
-                    .as_mut()
-                    .unwrap()
-                    .commands
-                    .extract_if(before.., |(name, _)| name == "preventDefault")
-                    .for_each(drop);
-            }
-            Ok(changed)
-        })
-    }
-
     /// Run one turn at the sampled live time; a refused turn keeps the earlier time.
     fn sampled<T>(
         &mut self,

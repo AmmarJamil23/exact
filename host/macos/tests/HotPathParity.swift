@@ -222,7 +222,6 @@ final class Revision {
 }
 
 final class Snapshot {
-  let raw = 0
   var entries: [ExactSceneEntry] = []
   var transforms: [UInt32: ExactSceneTransform] = [:]
   var shadows = Set<UInt32>()
@@ -245,6 +244,9 @@ final class Snapshot {
   var scrollExtentCallCount = 0
   var childrenCallCount = 0
 
+  func sideText(_ id: UInt32, _ table: SceneTable) -> String {
+    table == .boxshadow && shadows.contains(id) ? wire : ""
+  }
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
   func parent(_ id: UInt32) -> Int64 { parentMap[id] ?? -1 }
   func children(_ id: UInt32) -> [UInt32] {
@@ -465,6 +467,7 @@ struct MacFades {
 
 struct ExactSceneEntry {
   var node: UInt32
+  var back_withheld: UInt32 = 0
   var outlet: UInt32 = 1
   var column: UInt32 = 0
   var modal_group: UInt32 = 0
@@ -497,6 +500,7 @@ extension AppRouteRoots {
     }
   }
 }
+func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { e.back_withheld != 0 }
 func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }
 func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { false }
 func waitingForDialog(_ host: SessionView) -> Bool { false }
@@ -507,9 +511,6 @@ func finishAppFieldComposition(_ host: SessionView) -> Bool { false }
 func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { false }
 
 struct ExactSceneBoxShadow {}
-extension Snapshot {
-  func sideText(_ id: UInt32, _ table: SceneTable) -> String { wire }
-}
 
 struct MacRouteOwners {
   var mount: (node: UInt32, pane: NSView)?

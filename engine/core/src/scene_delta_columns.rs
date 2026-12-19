@@ -228,15 +228,7 @@ fn write(
     if unchanged {
         return Ok(());
     }
-    let mut rows = Vec::new();
-    rows.try_reserve_exact(old.len() + usize::from(at.is_err()))?;
-    rows.extend_from_slice(old);
-    match (at, value) {
-        (Ok(i), Some(v)) => rows[i].1 = v.clone(),
-        (Ok(i), None) => drop(rows.remove(i)),
-        (Err(i), Some(v)) => rows.insert(i, (column, v.clone())),
-        (Err(_), None) => {}
-    }
-    *held = (!rows.is_empty()).then(|| Rc::new(Rows(rows.into_boxed_slice())) as Rc<dyn Set>);
+    let rows = super::properties::edited(old, at, value.map(|v| (column, v.clone())))?;
+    *held = (!rows.is_empty()).then(|| Rc::new(Rows(rows)) as Rc<dyn Set>);
     Ok(())
 }

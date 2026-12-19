@@ -10,25 +10,16 @@ const WHOLE_ROOT: u32 = u32::MAX - 1;
 const IN_PLACE_LIMIT: usize = 32;
 
 /// Leave malformed trees to the full walker so it reports the same first refusal.
-pub(super) fn validate_whole_tree(
-    roots: &[u32],
-    items: &[Item],
-) -> Option<(CompactMap, Vec<u32>, u32)> {
+pub(super) fn validate_whole_tree(roots: &[u32], items: &[Item]) -> Option<(CompactMap, Vec<u32>)> {
     if items.len() > WHOLE_ROOT as usize {
         return None;
     }
-    let max_id = items.iter().map(|item| item.node.node).max().unwrap_or(0);
-    let mut duplicate = false;
-    let node_idx = CompactMap::build_indexed(items.len(), max_id, |index| {
-        for (idx, item) in items.iter().enumerate() {
-            if index.insert(item.node.node, idx as u32).is_some() {
-                duplicate = true;
-                break;
-            }
+    let mut node_idx = CompactMap::default();
+    node_idx.reset_for_whole(items.len(), items.iter().map(|i| i.node.node));
+    for (idx, item) in items.iter().enumerate() {
+        if node_idx.insert(item.node.node, idx as u32).is_some() {
+            return None;
         }
-    });
-    if duplicate {
-        return None;
     }
     let mut parent_idx = vec![WHOLE_UNSET; items.len()];
     let mut list = |node: u32, parent: u32| {
@@ -78,7 +69,7 @@ pub(super) fn validate_whole_tree(
             at = p as usize;
         }
     }
-    Some((node_idx, parent_idx, max_id))
+    Some((node_idx, parent_idx))
 }
 
 impl Snapshot {
@@ -86,38 +77,32 @@ impl Snapshot {
         &mut self,
         items: &[Item],
         parents: &[u32],
-        _roots: usize,
-        max_id: u32,
+        roots: usize,
+        index: &CompactMap,
     ) {
         #[cfg(test)]
         self.work.count(|work| {
             work.listings += items.len();
-            work.parent_writes += items.len() - _roots;
+            work.parent_writes += items.len() - roots;
         });
-        let count = items.len().saturating_sub(_roots);
-        if count > 0
-            && max_id < u32::MAX
-            && (max_id as usize) <= count.saturating_mul(4).saturating_add(64)
-        {
-            let mut dense = vec![u32::MAX; max_id as usize + 1];
-            let mut installed = 0usize;
-            for (item, &parent) in items.iter().zip(parents) {
-                if parent != WHOLE_ROOT {
-                    let parent_id = items[parent as usize].node.node;
-                    dense[item.node.node as usize] = parent_id;
-                    installed += 1;
-                }
+        let count = items.len() - roots;
+        let links = items.iter().zip(parents).filter_map(|(item, &parent)| {
+            (parent != WHOLE_ROOT).then(|| (item.node.node, items[parent as usize].node.node))
+        });
+        // A fully dense index rules out the empty marker as a parent number.
+        if let Some(len) = index.dense_span(count) {
+            let mut dense = vec![u32::MAX; len];
+            for (id, parent) in links {
+                dense[id as usize] = parent;
             }
-            self.parents = CompactMap::from_dense(dense, installed);
-            return;
+            self.parents = CompactMap::from_dense(dense, count);
+        } else {
+            let eligible = links.clone().filter_map(|(id, p)| (p != u32::MAX).then_some(id));
+            self.parents.reset_for_whole(count, eligible);
+            for (id, parent) in links {
+                self.parents.insert(id, parent);
+            }
         }
-        self.parents = CompactMap::build_indexed(count, max_id, |map| {
-            for (item, &parent) in items.iter().zip(parents) {
-                if parent != WHOLE_ROOT {
-                    map.insert(item.node.node, items[parent as usize].node.node);
-                }
-            }
-        });
     }
 
     /// Only unchanged edges at held generations can skip tree validation. Keep

@@ -116,7 +116,6 @@ fn swipe_end(event: &Event) -> bool {
     matches!(&**input, Event::Native { kind: NativeEvent::HistorySwipe, value, .. }
         if HistorySwipePayload::parse(value).is_some_and(|p| matches!(p.phase, "ended" | "cancelled")))
 }
-
 impl<C> Call<C> {
     fn scroll(&self) -> Option<&Observation> {
         let (Self::Post(Event::Observed { record, .. }, _)
@@ -154,20 +153,12 @@ impl<C> Call<C> {
             #[cfg(exact_native)]
             Self::Post(event, _) => {
                 use NativeEvent::{HoverEnter, HoverLeave, PointerMove};
-                match event {
-                    Event::Shown { input, .. } => matches!(
-                        **input,
-                        Event::Native {
-                            kind: HoverEnter | HoverLeave,
-                            ..
-                        }
-                    ),
-                    Event::Native {
-                        kind: HoverEnter | HoverLeave | PointerMove,
-                        ..
-                    } => true,
-                    _ => false,
-                }
+                let input: &Event = match event {
+                    Event::Shown { input, .. } => input,
+                    Event::Native { kind, .. } if *kind == PointerMove => return true,
+                    other => other,
+                };
+                matches!(input, Event::Native { kind, .. } if matches!(kind, HoverEnter | HoverLeave))
             }
             _ => false,
         }
@@ -333,6 +324,13 @@ struct State<C> {
     seed: tests::Seed,
 }
 impl<C> State<C> {
+    fn reserve_count(&mut self, call: &Call<C>) -> &mut usize {
+        match call {
+            Call::ReservedEnd(Event::Shown { .. }, _) => &mut self.reserved_swipes,
+            _ => &mut self.reserved_ends,
+        }
+    }
+
     fn can_take_revision(&self) -> bool {
         #[cfg(exact_mac_replacements)]
         if self.revision_holds != 0 {
@@ -741,12 +739,9 @@ where
                         completed.push(Notification::Verdict { sequence, verdict });
                         held = publish(&mut e, &mut completed, active_scroll.as_mut());
                         #[cfg(exact_host_appkit)]
-                        if ack
-                            && active_scroll
-                                .as_ref()
-                                .is_some_and(|(r, _)| r.phase == Phase::Completed as u32)
-                        {
-                            active_scroll = None;
+                        if ack {
+                            // A completed scroll may still owe a refill until this publication.
+                            active_scroll.take_if(|(r, _)| r.phase == Phase::Completed as u32);
                         }
                     }
                     while !e.retire_step() {

@@ -1,5 +1,5 @@
 //! Place scene boxes on physical pixels without changing layout or scroll offsets.
-use super::compact_map::OriginMap;
+use super::compact_map::CompactMap;
 use super::Snapshot;
 use alloc::vec::Vec;
 
@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 #[derive(Default)]
 pub struct PixelGrid {
     scale: f64,
-    origins: OriginMap,
+    origins: CompactMap<[f64; 2]>,
     stack: Vec<u32>,
     changed: Vec<u32>,
 }
@@ -59,7 +59,7 @@ impl PixelGrid {
         let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
         if whole || scale != self.scale {
             self.scale = scale;
-            self.origins.reset_for_whole(s.items.len(), s.items.max_id());
+            self.origins.reset_for_whole(s.items.len(), s.items.dense.iter().map(|i| i.node.node));
             self.stack.extend(s.roots());
             while let Some(id) = self.stack.pop() {
                 let xy = self.origin(s, id).expect("validated scene preorder");

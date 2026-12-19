@@ -72,8 +72,7 @@ where
         more: impl Iterator<Item = f32>,
     ) -> Result<(), String> {
         if let Some((node, single)) = self.scroll_target((x, y), dy) {
-            if let Some((_, port, content)) = self.port(node) {
-                let most = (content - port).max(0.);
+            if let Some((_, most)) = self.port(node) {
                 let mut next = self.offset(node);
                 for delta in std::iter::once(dy).chain(more) {
                     let before = next;
@@ -82,7 +81,7 @@ where
                         break;
                     }
                 }
-                self.scroll_to(node, next, port, content);
+                self.scroll_to(node, next, most);
             }
         }
         self.settle()

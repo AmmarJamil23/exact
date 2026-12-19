@@ -94,12 +94,14 @@ fn seeded_undo_during_cancellation_requires_a_new_reply() -> Result<()> {
     // alone cannot make the original a neighbor of either half.
     let original = Rope::from_str("東京abcdef");
     let tail = Rope::from_str("abcdef");
-    let start = |revision, number, text: &Rope, document: &Rope| {
+    let submit_at = |revision, number, text: &Rope, document: &Rope, span| {
         let key = Key { revision, ..key };
         pending.requested.set(Some(key));
-        let wait = pending.paragraph(request(key, number, text), &factory, Some((7, document)));
+        let wait = pending.paragraph(request(key, number, text), &factory, Some((span, document)));
         assert_eq!(wait.unwrap_err().code(), TS_E_NOLAYOUT);
     };
+    let start =
+        |revision, n, text: &Rope, document: &Rope| submit_at(revision, n, text, document, 7);
     start(5, 0, &original, &original);
     let (held, stop) = jobs.try_recv().unwrap();
     for (revision, document, number, cancel) in [
@@ -125,6 +127,36 @@ fn seeded_undo_during_cancellation_requires_a_new_reply() -> Result<()> {
     assert!(stop.load(Relaxed));
     reply.send(retry.shape(&factory, Some(&stop))).unwrap();
     pending.finished()?;
+
+    // Several shorter lines can add up to more than the original.
+    // The pending layout must fit a single neighbor.
+    start(11, 0, &original, &original);
+    let (measuring, stop) = jobs.try_recv().unwrap();
+    for (revision, document, cancel) in [
+        (12, "東京\nabcdef\n東京abcdef", false),
+        (13, "東京\nabcdef\n東京abcdef\n", false),
+        (14, "東京\nabcdef\n東京abcdef\r\n", false),
+        (15, "東京\nabcdef\nabc\nabc\nabc", true),
+    ] {
+        start(revision, 1, &tail, &Rope::from_str(document));
+        assert_eq!(stop.load(Relaxed), cancel, "{document:?}");
+        assert!(jobs.try_recv().is_err());
+    }
+    reply.send(measuring.shape(&factory, None)).unwrap();
+    start(16, 0, &original, &original);
+    let (fresh, stop) = jobs.try_recv().unwrap();
+    reply.send(fresh.shape(&factory, Some(&stop))).unwrap();
+    pending.finished()?;
+
+    // An unbounded jump keeps the aggregate check for large ranges.
+    start(17, 0, &original, &original);
+    let (_, stop) = jobs.try_recv().unwrap();
+    for (revision, lines) in [(18, 65), (19, 64)] {
+        let document = Rope::from_str(&format!("東京\nabcdef\n{}", "abc\n".repeat(lines - 3)));
+        assert_eq!(document.len_lines(), lines);
+        submit_at(revision, 1, &tail, &document, usize::MAX);
+        assert_eq!(stop.load(Relaxed), lines == 64);
+    }
     Ok(())
 }
 

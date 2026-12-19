@@ -92,6 +92,7 @@ fn a_field_record_holds_no_word_for_columns() {
     let own = size_of::<(Option<u32>, Option<u32>, Strings)>();
     assert_eq!(size_of::<Fields>(), own);
     assert_eq!(size_of::<Retained>(), own);
+    #[cfg(target_pointer_width = "64")]
     assert_eq!(own, 40);
     assert_eq!(
         size_of::<Properties>(),
@@ -118,7 +119,6 @@ fn compact_strings_transition_empty_one_many_and_preserve_wire_order() {
         (StringProperty::Href, "/docs"),
         (StringProperty::SemanticTag, "article"),
     ];
-    // Insert one string (Empty -> One), overwrite it, then widen to Many out of enum order.
     session
         .turn(|t| {
             t.set_string_property(node, StringProperty::Label, "first")?;
@@ -148,7 +148,6 @@ fn compact_strings_transition_empty_one_many_and_preserve_wire_order() {
     for (kind, value) in ordered {
         assert_eq!(many.owned(kind).unwrap().as_deref(), Some(value));
     }
-    // Wire payload must list strings in StringProperty enum ordinal order regardless of write order.
     let mut wire = Vec::new();
     many.encode(&mut wire);
     assert_eq!(wire.len(), many.bytes());
@@ -163,7 +162,6 @@ fn compact_strings_transition_empty_one_many_and_preserve_wire_order() {
     }
     assert_eq!(wire, expected_wire);
 
-    // Clear down to two, then one (`Many -> One`), then empty (`One -> Empty`).
     session
         .turn(|t| {
             t.clear_string_property(node, StringProperty::Placeholder)?;
@@ -205,7 +203,6 @@ fn recent_properties_deduplicates_sixteen_archetypes_and_shares_parts_across_uni
                 for k in 0..16u32 {
                     let s = t.create_text("cell")?;
                     if k == 0 {
-                        // Unique label + identical shared Choices across all 8 rows.
                         t.set_string_property(
                             s,
                             StringProperty::Label,
@@ -228,7 +225,6 @@ fn recent_properties_deduplicates_sixteen_archetypes_and_shares_parts_across_uni
         })
         .unwrap();
     let reader = session.reader();
-    // All 15 non-unique archetypes across rows 0..8 must share identical pool handles.
     for k in 1..16usize {
         let first = reader.get(rows[0][k]).unwrap().properties;
         for row in &rows[1..] {
@@ -239,7 +235,6 @@ fn recent_properties_deduplicates_sixteen_archetypes_and_shares_parts_across_uni
             );
         }
     }
-    // Unique-label nodes (k == 0) hold distinct Records but share the exact same Rc<dyn Part>.
     let p0 = reader.get(rows[0][0]).unwrap().properties;
     let p1 = reader.get(rows[1][0]).unwrap().properties;
     assert!(!p0.identical(&p1));

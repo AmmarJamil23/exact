@@ -16,24 +16,17 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
 }
 
 @MainActor func applyMacPointerTarget(_ view: NSView, _ snapshot: Snapshot, _ id: UInt32) {
-  if let text = view as? SceneTextView {
-    let row: ExactScenePointerTarget? = snapshot.row(id, .pointertarget)
-    text.wheelNode =
-      (row?.wheel ?? 0) != 0 && snapshotEffectRow(snapshot, id)?.interactive != 0 ? id : nil
-    return
+  guard let box = view as? SceneBoxView else {
+    return applyMacTextWheel(view, snapshot, id)
   }
-  guard let box = view as? SceneBoxView else { return }
   let transform: ExactSceneTransform? = snapshot.row(id, .transform)
   let touch = transform?.touch_action ?? 0
   guard let row: ExactScenePointerTarget = snapshot.row(id, .pointertarget) else {
     box.pointerTarget = MacPointerTarget(touch: touch)
     return
   }
-  let name = stringBytes {
-    exact_snapshot_side_text(snapshot.raw, SceneTable.pointertarget.rawValue, UInt64(id), $0)
-  }
   let cursor: NSCursor?
-  switch name {
+  switch snapshot.sideText(id, .pointertarget) {
   case "col-resize", "ew-resize": cursor = .resizeLeftRight
   case "row-resize", "ns-resize": cursor = .resizeUpDown
   case "e-resize": cursor = .resizeRight
@@ -87,7 +80,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       let p = event.locationInWindow
       let dx = abs(p.x - start.x)
       let dy = abs(p.y - start.y)
-      guard !dragged, hypot(dx, dy) > 4 else { return }
+      guard !dragged, dx * dx + dy * dy > 16 else { return }
       dragged = true
       guard event.type == .leftMouseDragged, touch & 4 != 0 else { return }
       switch touch & 3 {
@@ -135,14 +128,16 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     return nil
   }
 
-  private func contact(_ host: SessionView, _ event: NSEvent, _ hit: NSView?) -> Contact? {
+  private func contactTarget(
+    _ host: SessionView, _ hit: NSView?, requireMotion: Bool = false
+  ) -> (SceneBoxView, ExactSceneNode)? {
     guard let snapshot = host.snapshot else { return nil }
     var view = hit
     while let box = view as? SceneBoxView {
       if box.pointerTarget.listens, !box.isDisabled, !box.pointerEventsNone,
         let node = snapshot.node(box.nodeId), !snapshot.inert(box.nodeId)
       {
-        return Contact(box, node, event)
+        return !requireMotion || box.pointerTarget.motion ? (box, node) : nil
       }
       if box.isPressable { break }
       view = box.superview
@@ -263,9 +258,16 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   }
 
   func moved(_ host: SessionView, _ event: NSEvent, _ hit: NSView?) {
-    if held == nil, let c = contact(host, event, hit), c.owner?.pointerTarget.motion == true {
-      schedule(host, c)
+    guard held == nil, let (box, node) = contactTarget(host, hit, requireMotion: true) else {
+      return
     }
+    if let existing = pending, existing.owner === box, existing.node == node.node,
+      existing.generation == node.generation
+    {
+      existing.last = event
+      return
+    }
+    schedule(host, Contact(box, node, event))
   }
 
   func route(_ host: SessionView, _ event: NSEvent, from sender: NSWindow? = nil) -> Bool {
@@ -285,7 +287,8 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       if pending != nil || held != nil { end(host) }
       guard held == nil, active() else { return false }
       let hit = host.contentHit(at: event.locationInWindow)
-      guard let c = contact(host, event, hit) else { return false }
+      guard let (targetBox, targetNode) = contactTarget(host, hit) else { return false }
+      let c = Contact(targetBox, targetNode, event)
       host.flushPendingFocusOut()
       guard held == nil, active(), let box = live(c, host) else { return true }
       self.host = host

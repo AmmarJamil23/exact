@@ -551,7 +551,10 @@ impl Links {
                 .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {
-                    (appkit && (support::APPKIT_EVENTS.contains(&key) || key == "timers.wait.2"))
+                    (appkit && (matches!(key,
+                        "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup"
+                        | "timers.wait.2")
+                        || (support::WHEEL_ROWS && support::APPKIT_WHEEL_EVENTS.contains(&key))))
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| {

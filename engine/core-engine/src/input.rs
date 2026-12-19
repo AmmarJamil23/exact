@@ -744,15 +744,6 @@ where
                 };
                 self.deliver_action(id, event, None, writes)
             }
-            NativeEvent::Contextmenu => {
-                let Some(id) = self.live_native_slot(target, true) else {
-                    return Verdict::Dropped;
-                };
-                if session.handler(id, event).is_none() {
-                    return Verdict::Accepted;
-                }
-                self.deliver_action(id, event, None, writes)
-            }
             NativeEvent::Load
             | NativeEvent::ImageError
             | NativeEvent::Message
@@ -795,51 +786,23 @@ where
             NativeEvent::Refresh | NativeEvent::ScrollDragStart => {
                 self.dispatch_scroll_action(target, event, request, value, writes)
             }
-            NativeEvent::ControlInput | NativeEvent::ControlChange => {
+            NativeEvent::Contextmenu | NativeEvent::ControlInput | NativeEvent::ControlChange => {
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;
                 };
                 if session.handler(id, event).is_none() {
                     return Verdict::Accepted;
                 }
+                if kind == NativeEvent::Contextmenu {
+                    return self.deliver_action(id, event, None, writes);
+                }
                 let Some((payload, input_record)) = self.control_value(id, value) else {
                     return Verdict::CommitRefused;
                 };
                 self.deliver_action_args(id, event, &[payload, input_record], writes)
             }
-            NativeEvent::Wheel
-            | NativeEvent::HistorySwipe
-            | NativeEvent::SwipeRight
-            | NativeEvent::SwipeLeft
-            | NativeEvent::PointerDown
-            | NativeEvent::PointerMove
-            | NativeEvent::PointerUp
-            | NativeEvent::DetentRelease
-            | NativeEvent::HeightRelease
-            | NativeEvent::TransformRelease
-            | NativeEvent::TransformGeometry
-            | NativeEvent::DoubleTap
-            | NativeEvent::LongPress
-            | NativeEvent::Pan
-            | NativeEvent::PanCancel
-            | NativeEvent::PanRelease => {
-                #[cfg(exact_host_appkit)]
-                if kind == NativeEvent::HistorySwipe {
-                    return self.history_swipe(target, request, value, writes);
-                }
-                let Some(args) = gesture_commit::parse_core_gesture_commit(kind, value) else {
-                    return Verdict::AppRefused;
-                };
-                let Some(id) = listener() else {
-                    return Verdict::Dropped;
-                };
-                if kind == NativeEvent::HeightRelease
-                    && !gesture_commit::height_release_allowed(session, id)
-                {
-                    return Verdict::Dropped;
-                }
-                self.deliver_action_args(id, event, &args, writes)
-            }
+            #[cfg(exact_host_appkit)]
+            NativeEvent::HistorySwipe => self.history_swipe(target, request, value, writes),
             NativeEvent::Key => {
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;
@@ -862,8 +825,21 @@ where
                 self.deliver_action(id, event, Some(Value::Bool(entered)), writes)
             }
             NativeEvent::ReorderDrop => self.dispatch_native_reorder_drop(target, value, writes),
-            #[allow(unreachable_patterns)]
-            _ => Verdict::Dropped,
+            // Only the gesture parser admits the remaining native records.
+            _ => {
+                let Some(args) = gesture_commit::parse_core_gesture_commit(kind, value) else {
+                    return Verdict::AppRefused;
+                };
+                let Some(id) = listener() else {
+                    return Verdict::Dropped;
+                };
+                if kind == NativeEvent::HeightRelease
+                    && !gesture_commit::height_release_allowed(session, id)
+                {
+                    return Verdict::Dropped;
+                }
+                self.deliver_action_args(id, event, &args, writes)
+            }
         }
     }
 

@@ -104,11 +104,7 @@ component Row:
     let id = s.target("list").unwrap();
     let data = Value::list((0..300).map(|i| Value::Number(i as f64)).collect());
     s.action(exact_plan::ActionsId(0), &[data]).unwrap();
-    for _ in 0..5 {
-        if s.report_window(id, 480.).unwrap().measured {
-            break;
-        }
-    }
+    assert!((0..5).any(|_| s.report_window(id, 480.).unwrap().measured));
     let before = s.list(id).unwrap();
     let site_before = Rc::clone(&before.site);
     let subject_before = Rc::clone(&before.subject);
@@ -120,7 +116,7 @@ component Row:
         .map(|m| (m.child, Rc::clone(&m.facts)))
         .collect();
 
-    // Advance by 2 rows so most mounted rows survive.
+    assert!(!body_reads_before.is_empty());
     s.report_window(id, 528.).unwrap();
     let after = s.list(id).unwrap();
     assert!(Rc::ptr_eq(&site_before, &after.site));
@@ -133,9 +129,8 @@ component Row:
             shared_survivors += 1;
         }
     }
-    assert!(shared_survivors > 10);
+    assert!(shared_survivors > 10 && shared_survivors < survivor_facts.len());
 
-    // Refused scroll turn leaves mounts.live and mounted rows unchanged.
     let live_before = after.mounts.live.clone();
     let mounted_before: Vec<_> = after.mounted.iter().map(|m| (m.child, m.slot)).collect();
     s.limits().outcome_records = s.core().outcomes().len();
@@ -149,5 +144,20 @@ component Row:
             .map(|m| (m.child, m.slot))
             .collect::<Vec<_>>(),
         mounted_before
+    );
+
+    s.limits().outcome_records = usize::MAX;
+    s.action(
+        exact_plan::ActionsId(0),
+        &[Value::list(vec![Value::Number(7.)])],
+    )
+    .unwrap();
+    let live = &s.list(id).unwrap().mounts.live;
+    assert!(live.len() < 10);
+    #[cfg(not(exact_core_no_std))]
+    assert!(
+        live.capacity() <= 64,
+        "one row retained {} slots",
+        live.capacity()
     );
 }

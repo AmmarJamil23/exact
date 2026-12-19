@@ -349,13 +349,11 @@ where
             }
         };
         #[cfg(exact_host_appkit)]
-        let projection = {
-            let mut projection = projection;
-            if history {
-                self.publish_history(&mut projection.tables, &numbers);
-            }
-            projection
-        };
+        let mut projection = projection;
+        #[cfg(exact_host_appkit)]
+        if history {
+            self.publish_history(&mut projection.tables, &numbers);
+        }
         let session = self.session.as_mut().expect("a booted session");
         if SELECT & exact_core_plan::NATIVE_BAR != 0 && self.view.sites.navigation {
             let reader = session.reader();

@@ -103,8 +103,12 @@ impl super::SizeIndex {
             .map(|(k, &v)| (k, v.wrapping_sub(self.members.origin)))
             .collect();
         format!(
-            "{rows:?} {positions:?} {} {} {:?} {:?}",
-            self.next_generation, self.epoch, self.tree.sums, self.tree.measured
+            "{rows:?} {positions:?} {} {} {} {:?} {:?}",
+            self.next_generation,
+            self.epoch,
+            self.tree.epoch_base,
+            self.tree.sums,
+            self.tree.measured
         )
     }
 
@@ -257,7 +261,6 @@ fn compact_row_height_and_epoch_rebase_preserve_measurement_and_rollback() {
             .unwrap());
     }
     assert!(index.range_measured(0..16));
-    // Simulate crossing the u32 epoch boundary and verify rebase + rollback parity.
     index.epoch = u64::from(u32::MAX) - 1;
     let tok_before = index.measurement_token_at(0).unwrap();
     assert!(index.set_measured_height_at(0, tok_before, 40.).unwrap());
@@ -268,11 +271,18 @@ fn compact_row_height_and_epoch_rebase_preserve_measurement_and_rollback() {
     assert_eq!(index.epoch, u64::from(u32::MAX));
     assert!(!index.range_measured(0..16));
     assert!(!index.is_measured_at(0));
+    assert!(!index.set_measured_height_at(0, tok_before, 40.).unwrap());
     let tok_after = index.measurement_token_at(0).unwrap();
     assert!(index.set_measured_height_at(0, tok_after, 44.).unwrap());
     assert!(index.range_measured(0..1));
     assert!(!index.range_measured(0..2));
+    index
+        .replace_keys(vec!["r1".into(), "r0".into()], None)
+        .unwrap();
+    assert!(index.range_measured(1..2));
+    assert!(!index.range_measured(0..1));
     index.rollback();
     assert_eq!(index.fingerprint(), snap);
-    assert!(index.is_measured_at(0));
+    assert!(index.range_measured(0..1));
+    assert!(!index.set_measured_height_at(0, tok_after, 44.).unwrap());
 }

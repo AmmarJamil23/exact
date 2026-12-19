@@ -145,26 +145,36 @@ pub enum CompiledMessage {
     },
 }
 
-/// Compile and validate an MF2 simple or `.match` (plural/select) message at
-/// build time (`LLP 1060`).
-///
-/// Supported syntax:
-/// - Simple messages accepted by [`validate_message`].
-/// - Plural/select messages starting with optional `.input {$name :number}`
-///   followed by `.match $name` and one or more `<key> {{<pattern>}}` arms,
-///   including a required `* {{<fallback>}}` arm.
-pub fn compile_message(text: &str) -> Result<CompiledMessage, String> {
+enum ParsedKey<'a> {
+    Exact(&'a str),
+    Plural(PluralCategory),
+    Wildcard,
+}
+
+enum ParsedMessage<'a, F> {
+    Simple(&'a str),
+    Match {
+        selector: &'a str,
+        numeric_plural: bool,
+        _marker: core::marker::PhantomData<F>,
+    },
+}
+
+fn parse_message<'a>(
+    text: &'a str,
+    mut on_variant: impl FnMut(ParsedKey<'a>, &'a str),
+) -> Result<ParsedMessage<'a, ()>, String> {
     let trimmed = text.trim();
     if !trimmed.starts_with('.') {
         validate_message(text)?;
-        return Ok(CompiledMessage::Simple(text.to_string()));
+        return Ok(ParsedMessage::Simple(text));
     }
     let mut lines = trimmed
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .peekable();
-    let mut numeric_selector: Option<String> = None;
+    let mut numeric_selector: Option<&'a str> = None;
     if let Some(first) = lines.peek().copied() {
         if let Some(rest) = first.strip_prefix(".input") {
             lines.next();
@@ -186,7 +196,7 @@ pub fn compile_message(text: &str) -> Result<CompiledMessage, String> {
                     "MF2 `.input` supports only `:number` for pre-pixel plurals, got `{inner}`"
                 ));
             }
-            numeric_selector = Some(var.to_string());
+            numeric_selector = Some(var);
         }
     }
     let match_line = lines
@@ -199,19 +209,19 @@ pub fn compile_message(text: &str) -> Result<CompiledMessage, String> {
     let selector = selector_raw
         .strip_prefix('$')
         .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
-        .ok_or_else(|| format!("MF2 `.match` requires one `$selector`, got `{selector_raw}`"))?
-        .to_string();
-    let numeric_plural = numeric_selector.as_deref() == Some(selector.as_str());
-    if let Some(ref input_var) = numeric_selector {
-        if input_var != &selector {
+        .ok_or_else(|| format!("MF2 `.match` requires one `$selector`, got `{selector_raw}`"))?;
+    let numeric_plural = numeric_selector == Some(selector);
+    if let Some(input_var) = numeric_selector {
+        if input_var != selector {
             return Err(format!(
                 "MF2 `.input` variable `${input_var}` does not match `.match ${selector}`"
             ));
         }
     }
 
-    let mut variants = Vec::new();
-    let mut seen_keys = BTreeSet::new();
+    let mut small_keys = [""; 8];
+    let mut small_len = 0usize;
+    let mut overflow_keys: Option<BTreeSet<&'a str>> = None;
     let mut has_wildcard = false;
     for arm in lines {
         let open = arm.find("{{").ok_or_else(|| {
@@ -225,39 +235,102 @@ pub fn compile_message(text: &str) -> Result<CompiledMessage, String> {
         if key_str.is_empty() || key_str.contains(char::is_whitespace) {
             return Err(format!("invalid MF2 variant key `{key_str}`"));
         }
-        if !seen_keys.insert(key_str.to_string()) {
+        let duplicate = if let Some(set) = overflow_keys.as_mut() {
+            !set.insert(key_str)
+        } else if small_keys[..small_len].contains(&key_str) {
+            true
+        } else if small_len < small_keys.len() {
+            small_keys[small_len] = key_str;
+            small_len += 1;
+            false
+        } else {
+            let mut set: BTreeSet<&'a str> = small_keys.into_iter().collect();
+            let inserted = set.insert(key_str);
+            overflow_keys = Some(set);
+            !inserted
+        };
+        if duplicate {
             return Err(format!("duplicate MF2 variant key `{key_str}`"));
         }
         validate_message(pattern)?;
         let key = if key_str == "*" {
             has_wildcard = true;
-            MatchKey::Wildcard
+            ParsedKey::Wildcard
         } else if numeric_plural {
             if let Some(cat) = PluralCategory::parse(key_str) {
-                MatchKey::Plural(cat)
+                ParsedKey::Plural(cat)
             } else if key_str.parse::<i64>().is_ok() {
-                MatchKey::Exact(key_str.to_string())
+                ParsedKey::Exact(key_str)
             } else {
                 return Err(format!(
                     "numeric `.match` key `{key_str}` must be a CLDR plural category, integer, or `*`"
                 ));
             }
         } else {
-            MatchKey::Exact(key_str.to_string())
+            ParsedKey::Exact(key_str)
         };
-        variants.push(CompiledVariant {
-            key,
-            pattern: pattern.to_string(),
-        });
+        on_variant(key, pattern);
     }
     if !has_wildcard {
         return Err("MF2 `.match` requires a `* {{...}}` wildcard fallback variant".into());
     }
-    Ok(CompiledMessage::Match {
+    Ok(ParsedMessage::Match {
         selector,
         numeric_plural,
-        variants,
+        _marker: core::marker::PhantomData,
     })
+}
+
+/// Compile and validate an MF2 simple or `.match` (plural/select) message at
+/// build time (`LLP 1060`).
+///
+/// Supported syntax:
+/// - Simple messages accepted by [`validate_message`].
+/// - Plural/select messages starting with optional `.input {$name :number}`
+///   followed by `.match $name` and one or more `<key> {{<pattern>}}` arms,
+///   including a required `* {{<fallback>}}` arm.
+pub fn compile_message(text: &str) -> Result<CompiledMessage, String> {
+    let mut variants = Vec::new();
+    match parse_message(text, |key, pattern| {
+        variants.push(CompiledVariant {
+            key: match key {
+                ParsedKey::Exact(k) => MatchKey::Exact(k.to_string()),
+                ParsedKey::Plural(cat) => MatchKey::Plural(cat),
+                ParsedKey::Wildcard => MatchKey::Wildcard,
+            },
+            pattern: pattern.to_string(),
+        });
+    })? {
+        ParsedMessage::Simple(pat) => Ok(CompiledMessage::Simple(pat.to_string())),
+        ParsedMessage::Match {
+            selector,
+            numeric_plural,
+            ..
+        } => Ok(CompiledMessage::Match {
+            selector: selector.to_string(),
+            numeric_plural,
+            variants,
+        }),
+    }
+}
+
+fn collect_placeholders<'a>(text: &'a str, out: &mut BTreeSet<&'a str>) -> Result<(), String> {
+    out.clear();
+    match parse_message(text, |_, pattern| {
+        for p in placeholders(pattern) {
+            out.insert(p);
+        }
+    })? {
+        ParsedMessage::Simple(pat) => {
+            for p in placeholders(pat) {
+                out.insert(p);
+            }
+        }
+        ParsedMessage::Match { selector, .. } => {
+            out.insert(selector);
+        }
+    }
+    Ok(())
 }
 
 impl CompiledMessage {
@@ -395,7 +468,8 @@ pub fn audit_locale_catalogs(
         return issues;
     };
 
-    let mut base_placeholders: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut base_placeholders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut scratch: BTreeSet<&str> = BTreeSet::new();
     for (key, msg) in base {
         if !referenced_keys.contains(key) {
             issues.push(CatalogIssue::UnusedKey {
@@ -403,9 +477,9 @@ pub fn audit_locale_catalogs(
                 key: key.clone(),
             });
         }
-        match compile_message(msg) {
-            Ok(compiled) => {
-                base_placeholders.insert(key.clone(), compiled.referenced_placeholders());
+        match collect_placeholders(msg, &mut scratch) {
+            Ok(()) => {
+                base_placeholders.insert(key.as_str(), scratch.iter().copied().collect());
             }
             Err(error) => issues.push(CatalogIssue::InvalidMessage {
                 locale: base_locale.to_string(),
@@ -434,16 +508,20 @@ pub fn audit_locale_catalogs(
                     key: key.clone(),
                 }),
                 Some(translated) => {
-                    match compile_message(translated) {
-                        Ok(compiled) => {
-                            if let Some(expected) = base_placeholders.get(key) {
-                                let found = compiled.referenced_placeholders();
-                                if &found != expected {
+                    match collect_placeholders(translated, &mut scratch) {
+                        Ok(()) => {
+                            if let Some(expected) = base_placeholders.get(key.as_str()) {
+                                let matches = expected.len() == scratch.len()
+                                    && expected.iter().copied().eq(scratch.iter().copied());
+                                if !matches {
                                     issues.push(CatalogIssue::PlaceholderMismatch {
                                         locale: locale.clone(),
                                         key: key.clone(),
-                                        expected: expected.iter().cloned().collect(),
-                                        found: found.iter().cloned().collect(),
+                                        expected: expected
+                                            .iter()
+                                            .map(|s| (*s).to_string())
+                                            .collect(),
+                                        found: scratch.iter().map(|s| (*s).to_string()).collect(),
                                     });
                                 }
                             }
@@ -616,9 +694,13 @@ admin {{Administrator {name}}}
         let bad_cat = ".input {$n :number}\n.match $n\nseveral {{Nope}}\n* {{Other}}";
         assert!(compile_message(bad_cat).is_err());
 
-        // Seeded: duplicate key is refused.
+        // Seeded: duplicate key is refused (both within and past inline stack cap).
         let dup = ".match $role\nadmin {{A}}\nadmin {{B}}\n* {{C}}";
         assert!(compile_message(dup).is_err());
+        let dup_many = ".match $role\nk0 {{0}}\nk1 {{1}}\nk2 {{2}}\nk3 {{3}}\nk4 {{4}}\nk5 {{5}}\nk6 {{6}}\nk7 {{7}}\nk8 {{8}}\nk0 {{dup}}\n* {{*}}";
+        assert!(compile_message(dup_many).is_err());
+        let ok_many = ".match $role\nk0 {{0}}\nk1 {{1}}\nk2 {{2}}\nk3 {{3}}\nk4 {{4}}\nk5 {{5}}\nk6 {{6}}\nk7 {{7}}\nk8 {{8}}\n* {{*}}";
+        assert!(compile_message(ok_many).is_ok());
     }
 
     #[test]

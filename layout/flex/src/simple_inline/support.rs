@@ -488,7 +488,7 @@ pub(super) fn container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: &BoxS
 #[inline]
 pub(super) fn needs_general_sizing(s: &BoxStyle) -> bool {
     // An intrinsic block limit can depend on the distributed main size.
-    s.has_stretch_size() || s.has_intrinsic_bounds(1)
+    s.has_stretch_size() || s.flex_basis.is_stretch() || s.has_intrinsic_bounds(1)
 }
 
 #[inline]

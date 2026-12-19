@@ -857,6 +857,7 @@ fn restamping_publishes_bundle_and_receipts_after_signing_succeeds() {
         part_pin: None,
     };
     let previous = stamp(&req, |_| {}).unwrap();
+    assert_eq!(previous.product.identifier, "com.example.test");
     let record = fs::read(&previous.build_record_path).unwrap();
     let before = fs::read(&previous.product_path).unwrap();
     let failed = stamp_with_signer(
@@ -875,16 +876,30 @@ fn restamping_publishes_bundle_and_receipts_after_signing_succeeds() {
     assert!(previous.bundle_path.join("hello.plan").is_file());
     assert_eq!(fs::read(&previous.product_path).unwrap(), before);
     assert_eq!(fs::read(&previous.build_record_path).unwrap(), record);
+    write_hello_app(
+        app.path(),
+        serde_json::json!({
+            "app":{"id":"com.example.test","name":"Test"},
+            "host":{"ios":{"bundleId":"org.example.2048-ios"},
+                    "android":{"applicationId":"org.example.play_app"}}
+        }),
+    );
     let signed = stamp_with_signer(
         &req,
         |_| {},
         Some(&|bundle, entitlements| {
+            let plist = fs::read_to_string(bundle.join("Info.plist")).unwrap();
+            assert!(plist
+                .contains("<key>CFBundleIdentifier</key><string>org.example.2048-ios</string>"));
             fs::write(bundle.join("signature"), fs::read(entitlements).unwrap()).unwrap();
             Ok(())
         }),
     )
     .unwrap();
     assert!(signed.product.signed);
+    assert_eq!(signed.product.identifier, "org.example.2048-ios");
+    assert_eq!(signed.cohort.bundle_id, signed.product.identifier);
+    assert_eq!(signed.cohort.plan_digest, previous.cohort.plan_digest);
     assert!(signed.bundle_path.join("signature").is_file());
     assert!(signed.product.bundle_bytes > previous.product.bundle_bytes);
     assert_eq!(
@@ -916,6 +931,7 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
             },
             "host": {
                 "ios": {
+                    "bundleId": "com.example.alder.ios",
                     "alternativeNames": [
                         { "name": "Alder & Ink", "pronunciationHint": "all-der" },
                         { "name": "Notebook" }
@@ -1063,6 +1079,7 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
         0u32.to_le_bytes()
     );
     let plist = fs::read_to_string(sim_res.bundle_path.join("Info.plist")).unwrap();
+    assert_eq!(sim_res.product.identifier, "com.example.alder.ios");
     assert!(plist.contains(
         "<key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>"
     ));

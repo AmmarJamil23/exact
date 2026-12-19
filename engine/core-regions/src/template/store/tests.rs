@@ -368,9 +368,6 @@ fn step_arena_hash_deduplicates_identical_spans_and_separates_distinct_programs(
     let mut item_asm = exact_plan::asm::Asm::new();
     item_asm.load_item(0);
     let item_a = b.code(item_asm);
-    let mut item_asm2 = exact_plan::asm::Asm::new();
-    item_asm2.load_item(0);
-    let item_b = b.code(item_asm2);
     let mut slot_asm = exact_plan::asm::Asm::new();
     slot_asm.load_slot(slot);
     let slot_code = b.code(slot_asm);
@@ -378,7 +375,15 @@ fn step_arena_hash_deduplicates_identical_spans_and_separates_distinct_programs(
     add_asm.number(1.0).number(2.0).simple(Opcode::Add);
     let add_code = b.code(add_asm);
 
-    let p = b.finish().unwrap();
+    // The builder interns equal bodies. Append a second copy at a distinct offset.
+    let mut p = b.finish().unwrap();
+    let item_b = Code {
+        offset: p.code_len() as u32,
+        len: item_a.len,
+    };
+    let start = item_a.offset as usize;
+    p.code_mut()
+        .extend_from_within(start..start + item_a.len as usize);
     let mut arena = StepArena::new(exact_core_eval::lower);
     let id_a = arena.intern(&p, item_a).unwrap();
     let id_b = arena.intern(&p, item_b).unwrap();

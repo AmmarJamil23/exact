@@ -96,6 +96,11 @@ impl Mounts {
             self.take(id);
         }
         self.retire(retired);
+        // A later scroll copies this table, including its spare buckets.
+        #[cfg(not(exact_core_no_std))]
+        if self.live.capacity() > 64 && self.live.len() * 4 < self.live.capacity() {
+            self.live.shrink_to(16);
+        }
         if self.retired.capacity() > 64 && self.retired.len() * 4 < self.retired.capacity() {
             self.retired.shrink_to(self.retired.len().max(16));
         }

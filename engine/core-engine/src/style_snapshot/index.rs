@@ -4,64 +4,25 @@
 //! `exact-core-eval` `Step` sequences per `Code` slice, and builds a string-field
 //! lookup index for immutable static-data `List<Record>` derives.
 
+use exact_core::keyed::schedule::{PackedSite, Site};
 use exact_core_eval::Step;
 use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{
-    ArmsId, Code, ComponentSlotsId, ComponentUsesId, NodesId, Opcode, Plan, RegionKind, RegionsId,
-    SlotsId, Stdlib, Value,
+    ArmsId, Code, NodesId, Opcode, Plan, RegionKind, RegionsId, SlotsId, Stdlib, Value,
 };
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-#[derive(Clone, Copy)]
-pub(super) enum ChildItem {
-    Node(NodesId),
-    Region(RegionsId),
-    Use(ComponentUsesId),
-    Slot(ComponentSlotsId),
-}
-
-/// Packed 4-byte child reference (2-bit kind tag + 30-bit index).
-#[derive(Clone, Copy)]
-pub(super) struct PackedChild(u32);
-
-impl PackedChild {
-    const ID_MASK: u32 = (1 << 30) - 1;
-
-    #[inline]
-    fn pack(item: ChildItem) -> Self {
-        let (tag, id) = match item {
-            ChildItem::Node(id) => (0u32, id.0),
-            ChildItem::Region(id) => (1u32, id.0),
-            ChildItem::Use(id) => (2u32, id.0),
-            ChildItem::Slot(id) => (3u32, id.0),
-        };
-        debug_assert!(id <= Self::ID_MASK);
-        Self((tag << 30) | (id & Self::ID_MASK))
-    }
-
-    #[inline]
-    pub(super) fn unpack(self) -> ChildItem {
-        let id = self.0 & Self::ID_MASK;
-        match self.0 >> 30 {
-            0 => ChildItem::Node(NodesId(id)),
-            1 => ChildItem::Region(RegionsId(id)),
-            2 => ChildItem::Use(ComponentUsesId(id)),
-            _ => ChildItem::Slot(ComponentSlotsId(id)),
-        }
-    }
-}
-
 /// Flat CSR storage for sorted child lists per parent node or arm.
 pub(super) struct ChildLists {
     offsets: Box<[u32]>,
-    items: Box<[PackedChild]>,
+    items: Box<[PackedSite]>,
 }
 
 impl ChildLists {
-    fn from_entries(count: usize, mut entries: Vec<(u32, u32, PackedChild)>) -> Self {
+    fn from_entries(count: usize, mut entries: Vec<(u32, u32, PackedSite)>) -> Self {
         entries.sort_unstable_by_key(|&(owner, order, _)| (owner, order));
         let mut offsets = vec![0u32; count + 1];
         for &(owner, _, _) in &entries {
@@ -70,7 +31,7 @@ impl ChildLists {
         for i in 1..=count {
             offsets[i] += offsets[i - 1];
         }
-        let items: Box<[PackedChild]> = entries.into_iter().map(|(_, _, item)| item).collect();
+        let items = entries.into_iter().map(|(_, _, item)| item).collect();
         Self {
             offsets: offsets.into_boxed_slice(),
             items,
@@ -78,7 +39,7 @@ impl ChildLists {
     }
 
     #[inline]
-    pub(super) fn get(&self, idx: usize) -> &[PackedChild] {
+    pub(super) fn get(&self, idx: usize) -> &[PackedSite] {
         if idx + 1 >= self.offsets.len() {
             return &[];
         }
@@ -124,7 +85,7 @@ pub(super) fn eval_literal(plan: &Plan, code: Code) -> Option<Value> {
 /// Shared immutable index over one compiled [`Plan`] for O(1) snapshot traversal and evaluation.
 pub struct PlanIndex {
     pub(super) plan: Arc<Plan>,
-    pub(super) root_children: Box<[PackedChild]>,
+    pub(super) root_children: Box<[PackedSite]>,
     pub(super) children_by_parent: ChildLists,
     pub(super) children_by_arm: ChildLists,
     pub(super) each_by_parent: HashMap<NodesId, RegionsId>,
@@ -147,7 +108,7 @@ impl PlanIndex {
         let mut arm_entries = Vec::new();
         let mut each_by_parent = HashMap::new();
         let mut push = |parent: Option<NodesId>, arm: Option<ArmsId>, order: u32, item| {
-            let item = PackedChild::pack(item);
+            let item = PackedSite::new(item).expect("Format 7 limits table indices to 24 bits");
             if let Some(p) = parent {
                 parent_entries.push((p.0, order, item));
             } else if let Some(a) = arm {
@@ -157,7 +118,7 @@ impl PlanIndex {
             }
         };
         for (i, n) in plan.nodes.iter().enumerate() {
-            push(n.parent, n.arm, n.order, ChildItem::Node(NodesId(i as u32)));
+            push(n.parent, n.arm, n.order, Site::Node(i as u32));
         }
         for (i, r) in plan.regions.iter().enumerate() {
             let rid = RegionsId(i as u32);
@@ -169,23 +130,13 @@ impl PlanIndex {
                     each_by_parent.entry(p).or_insert(rid);
                 }
             }
-            push(r.parent, r.arm, r.order, ChildItem::Region(rid));
+            push(r.parent, r.arm, r.order, Site::Branch(rid.0));
         }
         for (i, u) in plan.component_uses.iter().enumerate() {
-            push(
-                u.parent,
-                u.arm,
-                u.order,
-                ChildItem::Use(ComponentUsesId(i as u32)),
-            );
+            push(u.parent, u.arm, u.order, Site::Use(i as u32));
         }
         for (i, sl) in plan.component_slots.iter().enumerate() {
-            push(
-                sl.parent,
-                sl.arm,
-                sl.order,
-                ChildItem::Slot(ComponentSlotsId(i as u32)),
-            );
+            push(sl.parent, sl.arm, sl.order, Site::Slot(i as u32));
         }
         root_items.sort_unstable_by_key(|&(order, _)| order);
         let root_children = root_items.into_iter().map(|(_, item)| item).collect();
@@ -247,7 +198,7 @@ impl PlanIndex {
     }
 
     #[inline]
-    pub(super) fn children(&self, parent: Option<NodesId>, arm: Option<ArmsId>) -> &[PackedChild] {
+    pub(super) fn children(&self, parent: Option<NodesId>, arm: Option<ArmsId>) -> &[PackedSite] {
         if let Some(p) = parent {
             self.children_by_parent.get(p.0 as usize)
         } else if let Some(a) = arm {

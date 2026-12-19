@@ -15,10 +15,19 @@ extension SessionView: UITabBarController.Sidebar.Delegate {
   func tabBarController(
     _ tabs: UITabBarController, sidebarAvailabilityDidChange sidebar: UITabBarController.Sidebar
   ) {
-    for controller in controllers.values where controller.tabBarController === tabs {
-      if let content = controller.viewIfLoaded as? SceneContent, content.window != nil {
-        scheduleOwnerReport(content)
-      }
+    reportTabOwners(self, tabs)
+  }
+}
+
+@MainActor func reportTabOwners(_ host: SessionView, _ tabs: UITabBarController) {
+  reportSearchOwners(host, in: tabs)
+  reportArrangedOwners(host, in: tabs)
+  for controller in host.controllers.values where controller.tabBarController === tabs {
+    if let content = controller.viewIfLoaded as? SceneContent, content.window != nil {
+      host.scheduleOwnerReport(content)
     }
   }
 }
+
+@inline(__always) private func reportSearchOwners(_: some UIView, in _: UITabBarController?) {}
+@inline(__always) private func reportArrangedOwners(_: some UIView, in _: UITabBarController?) {}

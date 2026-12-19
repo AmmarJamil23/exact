@@ -191,7 +191,7 @@ fn build_at(
         None => return Err("app source needs a parent directory".into()),
     };
     let manifest = contract::Manifest::read(app_dir).map_err(Failure::check)?;
-    let manifest_id = publication::manifest_id(&action, &manifest)?;
+    let manifest_id = publication::manifest_id(&action, &manifest, options)?;
     let launch_link = launch_link(&manifest.json)?;
     let app_worlds = worlds(&manifest.json)?;
     let default_world = app_worlds.keys().next().map_or("world", String::as_str);

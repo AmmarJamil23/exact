@@ -6,31 +6,35 @@ use recipes::{recipe, recipe_with_options};
 
 #[test]
 fn seeded_manifest_id_survives_directory_changes_and_rejects_invalid_names() {
+    use publication::{identifier, manifest_id};
+    let sim = Options::release(true);
     let action = BuildAction::LinkSimulatorApp;
     assert!(Selected::of(&action).is_core());
+    let core = BuildAction::LinkOwn(Own::Core);
     let manifest = |id: &str| contract::Manifest {
         id: id.into(),
         json: serde_json::json!({"app":{"id":id}}),
         ..Default::default()
     };
     for id in ["notes", "org.example_bad", "org..notes"] {
-        assert!(
-            publication::manifest_id(&action, &manifest(id)).is_err(),
-            "{id}"
-        );
+        assert!(manifest_id(&action, &manifest(id), sim).is_err(), "{id}");
     }
-    let app = manifest("org.example.notes");
+    let mut app = manifest("org.example.notes");
     for directory in ["checkout", "copy"] {
         let recipe = (directory, "-core", "release");
-        let id = publication::manifest_id(&action, &app).unwrap();
-        let name = publication::identifier(id, recipe, None, None);
-        assert_eq!(name, "org.example.notes");
-        let isolated = publication::manifest_id(&BuildAction::LinkOwn(Own::Core), &app).unwrap();
+        let id = manifest_id(&action, &app, sim).unwrap();
+        assert_eq!(identifier(id, recipe, None, None), "org.example.notes");
+        let isolated = manifest_id(&core, &app, sim).unwrap();
         assert_eq!(
-            publication::identifier(isolated, recipe, None, None),
+            identifier(isolated, recipe, None, None),
             format!("org.exact.skeleton.{directory}-core.release")
         );
     }
+    app.json["host"]["ios"]["bundleId"] = "org.example.2048-ios".into();
+    let device = manifest_id(&core, &app, Options::release(false)).unwrap();
+    assert_eq!(device.as_deref(), Some("org.example.2048-ios"));
+    assert_eq!(manifest_id(&action, &app, sim).unwrap(), device);
+    assert_eq!(manifest_id(&core, &app, sim).unwrap(), None);
 }
 
 #[test]

@@ -135,10 +135,15 @@ the same platform. Keep nested executable code out of the bundle.
 The simulator and macOS builders sign the embedded code before the app.
 An iOS device build still needs provisioning and distribution signing.
 
-The Android builder compiles library resources with `aapt2`. Check
-resource names for conflicts across packages. A library that adds
-manifest components, native shared objects, embedded assets, consumer
-shrinker files or a higher minimum SDK is outside this build path.
+An Android AAR can supply compiled classes, resources and permissions
+you approve in `app.json` under `android.permissions`. The builder compiles
+resources with `aapt2`. Check resource names for conflicts across packages.
+
+Choose a library with a minimum SDK of 29 or lower and no manifest
+components, `uses-feature` declarations, native shared objects, embedded
+assets, consumer shrinker rules or Prefab files. The builder reports
+unsupported contributions and missing approvals together. Each entry
+names the package, the path inside the archive and how to resolve it.
 
 To use a Gradle library, keep the Kotlin adapter alongside a standalone
 `android/SDK/` project. Supply a Java library or an Android library with
@@ -269,6 +274,33 @@ call `events.intrinsicSize(width, height)` with positive dimensions in dp
 when its preferred size changes. The host ignores stale mount updates.
 Test navigation away and back, two widgets
 at once, focus, button overlays and denied permission on every target.
+
+#### Show a hosted page on iOS
+
+For a hosted checkout, use an app-owned widget in place of `iframe`.
+Run `exact module new hosted-page` and replace the contents of
+`modules/hosted-page/module.contract` with this declaration.
+
+```text
+module:
+  view hosted-page:
+    prop url: string
+    event navigated(url: string)
+    event navigationFailed(reason: string)
+```
+
+Add `use hosted-page from "local/hosted-page"` to `app.contract`. In
+`ios/HostedPage.swift`, replace the starter `read` method with a view factory
+as in [Shop’s UIKit provider](../apps/shop/modules/item-entry/ios/ItemEntry.swift).
+Return a `WKWebView` from `view`. Load `props.url` on the first update and
+when it changes.
+
+Choose which HTTPS origins to allow. Check the initial URL, links and
+redirects against that list. Use the
+[navigation delegate](https://developer.apple.com/documentation/webkit/wknavigationdelegate)
+to report when the main page loads or fails. Decide whether to allow new
+windows in the [UI delegate](https://developer.apple.com/documentation/webkit/wkuidelegate).
+In `destroy()`, stop loading and set both delegates to `nil`.
 
 ## Ask for access
 

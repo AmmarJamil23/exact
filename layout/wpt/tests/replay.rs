@@ -536,6 +536,20 @@ mod seeds {
                     "reading-differs",
                 )
             },
+            Seed {
+                edit: Some(("flex-basis:stretch;", "flex-basis:auto;")),
+                ..same(
+                    "stretch-flex-basis",
+                    simple(
+                        "",
+                        r#"<p>Row</p><div style="display:flex;width:120px">
+                            <div id="t" style="width:23px;flex:0 1 stretch;margin:10%;border:3px solid"
+                                data-expected-client-width="90"></div>
+                        </div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             same(
                 "anonymous-line-overflow",
                 simple(

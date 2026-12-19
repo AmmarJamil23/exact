@@ -168,9 +168,8 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     // canImport(AppKit) in Scene.swift or a package.
     sources.extend([work.join("Links.swift"), work.join("Scene.swift")]);
     let chrome = s.nav_chrome || s.material || s.router || s.multi_window || s.workspace;
-    let menus = s.dialogs || s.menus || s.shortcuts || s.context_menus;
     let shadow = s.box_shadow && s.native_hints;
-    let rules = chrome || menus || s.field || s.field_keys;
+    let rules = chrome || s.has_menu_host() || s.field || s.field_keys;
     for (enabled, name) in [
         (rules, "WorkspaceRules"),
         (s.workspace, "Workspace"),
@@ -181,7 +180,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (s.scroll, "RowRecycle"),
         (s.router, "Router"),
         (s.dialogs, "Dialogs"),
-        (menus, "Menus"),
+        (s.has_menu_host(), "Menus"),
         (s.segmented_controls(), "TabStrip"),
         (s.form_controls && s.native_hints, "FormControls"),
         (shadow, "BoxShadow"),

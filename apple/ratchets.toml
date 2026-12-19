@@ -33,7 +33,8 @@ applier_lines = 19500
 # One step covers grouped card coloring in the attached UIKit inspector (LLP 1263.001).
 # One step covers inline caret placement beside floating keyboards on either scroll axis (LLP 1263.002 D2).
 # One step covers ordinary UIKit dialog measurement and shared controller reporting (LLP 1245.000 S3).
-swift_lines = 28000
+# One step covers controller document-region sampling, clipped scroll width clamping, detail search minimum margins, and nested sidebar refreshes (LLP 1263.000 D2).
+swift_lines = 28500
 
 [device.hello]
 owed = 3781968

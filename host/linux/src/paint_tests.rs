@@ -24,11 +24,18 @@ fn seeded_bitmap_batch_falls_back_in_the_middle_of_a_line() {
 
 #[test]
 fn seeded_distant_text_skips_wrap_but_keeps_visible_overflow() {
-    let collect = |text: &str, limit, space, scale, top, clip_top| {
+    let collect = |text: &str, white_space, scale, top, y, h| {
+        let label = Label {
+            id: 0,
+            text,
+            rect: Rect::new(0, top, 2, 1),
+            clip: Clip::to(Rect::new(0, y, 2, h)),
+            ink: INK,
+            button: false,
+            white_space,
+        };
         let mut lines = Vec::new();
-        wrapped_for_paint(text, limit, space, scale, top, clip_top, |line, _| {
-            lines.push(line.to_owned())
-        });
+        wrapped_for_paint(label, scale, |line, _, _| lines.push(line.to_owned()));
         lines
     };
     use WhiteSpace::*;
@@ -37,10 +44,13 @@ fn seeded_distant_text_skips_wrap_but_keeps_visible_overflow() {
         for text in ["a b c", "\n\nA", " \n\n x  ", "ä 文 x", ""] {
             let lines = font::wrap(text, Some(1), space);
             let last = lines.len() as i32 * height;
-            assert_eq!(collect(text, 1, space, 2, -last, -1), lines);
-            assert!(collect(text, 1, space, 2, -400_000, 0).is_empty());
+            assert_eq!(collect(text, space, 2, -last, -1, 1), lines);
+            assert!(collect(text, space, 2, -400_000, 0, 1).is_empty());
+            assert_eq!(collect(text, space, 2, 0, 0, height), lines[..1]);
+            let two = &lines[..lines.len().min(2)];
+            assert_eq!(collect(text, space, 2, 0, 0, height + 1), two);
         }
     }
-    assert_eq!(collect("\n\nA", 1, Pre, 2, -3 * height + 1, 0).len(), 3);
-    assert!(!collect("x", 1, Pre, u32::MAX, i32::MIN, i32::MAX).is_empty());
+    assert_eq!(collect("\n\nA", Pre, 2, -3 * height + 1, 0, 1).len(), 3);
+    assert!(!collect("x", Pre, u32::MAX, i32::MIN, i32::MAX, 1).is_empty());
 }

@@ -1,6 +1,7 @@
 #[derive(Clone, Debug)]
 struct SumTree {
     sums: Entries<f64>,
+    // Epochs relative to epoch_base. Zero means stale and u32::MAX marks unused leaves.
     measured: Entries<u32>,
     epoch_base: u64,
     base: usize,

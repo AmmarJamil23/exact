@@ -1,5 +1,6 @@
-use super::index::{eval_literal, ChildItem, PlanIndex};
+use super::index::{eval_literal, PlanIndex};
 use super::*;
+use exact_core::keyed::schedule::Site;
 use exact_kernel_style::{PropId, PropValue};
 
 pub(super) type SharedToken = Rc<(Vec<String>, String)>;
@@ -144,9 +145,10 @@ impl<'a> Builder<'a> {
         out.reserve(items.len());
         for &item in items {
             match item.unpack() {
-                ChildItem::Node(node_id) => out.push(self.emit_node(node_id, tuple, use_id)),
-                ChildItem::Region(region_id) => self.emit_region(region_id, tuple, use_id, out),
-                ChildItem::Use(cid) => {
+                Site::Node(id) => out.push(self.emit_node(NodesId(id), tuple, use_id)),
+                Site::Branch(id) => self.emit_region(RegionsId(id), tuple, use_id, out),
+                Site::Use(id) => {
+                    let cid = ComponentUsesId(id);
                     let u = self.plan.component_use(cid);
                     let def = self.plan.component_def(u.def);
                     let carrier_region = self.plan.arm(def.arm).region.0;
@@ -175,8 +177,8 @@ impl<'a> Builder<'a> {
                     self.slot_links.pop();
                     self.pop_frame();
                 }
-                ChildItem::Slot(slot_id) => {
-                    let def = self.plan.component_slots[slot_id.0 as usize].def;
+                Site::Slot(id) => {
+                    let def = self.plan.component_slots[id as usize].def;
                     let Some(pos) = self.slot_links.iter().rposition(|l| l.0 == def) else {
                         continue;
                     };

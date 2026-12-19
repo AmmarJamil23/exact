@@ -1,7 +1,7 @@
 use super::*;
 use crate::failure_tests::{Host, Op};
 use exact_engine_api::{Engine, Event};
-use NativeEvent::{HistorySwipe, Wheel};
+use exact_scene::NativeEvent::{HistorySwipe, Wheel};
 
 #[test]
 fn history_steps_once_after_reporting_and_rechecks_the_presented_visit() {
@@ -116,59 +116,60 @@ fn nearest_forward_survives_replacement_but_not_a_new_branch_or_tab() {
 
 #[test]
 fn wheel_preserves_phases_units_modifiers_and_momentum() {
+    use super::super::{gesture_commit::parse_core_gesture_commit, native_kind};
+
+    assert_eq!(native_kind(Wheel), Some(EventKind::Wheel));
     for phase in ["began", "changed", "ended", "cancelled"] {
         for momentum in [0, 1] {
             assert_eq!(
-                parse(Wheel, &format!("1,2,-3.5,4,0,9,{phase},{momentum}")),
-                Some((
-                    EventKind::Wheel,
-                    vec![Value::record(vec![
-                        Value::Number(1.),
-                        Value::Number(2.),
-                        Value::Number(-3.5),
-                        Value::Number(4.),
-                        Value::Number(0.),
-                        Value::Bool(true),
-                        Value::Bool(false),
-                        Value::Bool(false),
-                        Value::Bool(true),
-                        Value::str(phase),
-                        Value::Bool(momentum == 1),
-                    ])]
-                ))
+                parse_core_gesture_commit(Wheel, &format!("1,2,-3.5,4,0,9,{phase},{momentum}")),
+                Some(vec![Value::record(vec![
+                    Value::Number(1.),
+                    Value::Number(2.),
+                    Value::Number(-3.5),
+                    Value::Number(4.),
+                    Value::Number(0.),
+                    Value::Bool(true),
+                    Value::Bool(false),
+                    Value::Bool(false),
+                    Value::Bool(true),
+                    Value::str(phase),
+                    Value::Bool(momentum == 1),
+                ])])
             );
         }
     }
-    assert!(parse(Wheel, "1,2,0,-1,1,0,changed,0").is_some());
+    assert!(wheel_record("1,2,0,-1,1,0,changed,0").is_some());
     assert_eq!(
-        parse(HistorySwipe, "8,9,0.25,ended,forward"),
-        Some((
-            EventKind::Historyswipe,
-            vec![Value::record(vec![
-                Value::str("ended"),
-                Value::str("forward"),
-                Value::Number(0.25),
-                Value::Number(8.),
-                Value::Number(9.)
-            ])]
-        ))
+        swipe_record(&HistorySwipePayload::parse("8,9,0.25,ended,forward").unwrap()),
+        Value::record(vec![
+            Value::str("ended"),
+            Value::str("forward"),
+            Value::Number(0.25),
+            Value::Number(8.),
+            Value::Number(9.)
+        ])
     );
 }
 
 #[test]
 fn rejects_invalid_samples_before_action_dispatch() {
-    for (kind, value) in [
-        (Wheel, "1,2,NaN,4,0,0,changed,0"),
-        (Wheel, "1,2,3,4,0,16,changed,0"),
-        (Wheel, "1,2,3,4,0,0,unknown,0"),
-        (Wheel, "1,2,3,4,0,0,ended,2"),
-        (Wheel, "1,2,3,4,2,0,changed,0"),
-        (HistorySwipe, "0,0,1.1,ended,back"),
-        (HistorySwipe, "0,0,1e90,cancelled,back"),
-        (HistorySwipe, "0,0,0,began,left"),
-        (HistorySwipe, "0,0,0,ended,back,back"),
+    for value in [
+        "1,2,NaN,4,0,0,changed,0",
+        "1,2,3,4,0,16,changed,0",
+        "1,2,3,4,0,0,unknown,0",
+        "1,2,3,4,0,0,ended,2",
+        "1,2,3,4,2,0,changed,0",
     ] {
-        assert!(parse(kind, value).is_none(), "{value}");
+        assert!(wheel_record(value).is_none(), "{value}");
+    }
+    for value in [
+        "0,0,1.1,ended,back",
+        "0,0,1e90,cancelled,back",
+        "0,0,0,began,left",
+        "0,0,0,ended,back,back",
+    ] {
+        assert!(HistorySwipePayload::parse(value).is_none(), "{value}");
     }
 }
 

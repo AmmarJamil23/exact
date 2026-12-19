@@ -23,7 +23,7 @@ pub(super) fn for_plan(
     cached(platform)
 }
 
-fn cached(platform: Box<dyn StyledPlatform>) -> Box<dyn StyledPlatform> {
+fn cached(platform: Box<dyn StyledPlatform>) -> Box<Labels> {
     Box::new(Labels {
         platform,
         cache: RefCell::new(None),
@@ -184,43 +184,33 @@ impl Cache {
         answer: Metrics,
     ) {
         let len = usize::from(self.lens[index]);
-        if len == WAYS {
-            let evicted = usize::from(self.buckets[index][WAYS - 1].slot);
-            self.paragraphs[usize::from(self.slots[evicted].paragraph)].refs -= 1;
-            let para_id = self.intern_paragraph(paragraph);
-            self.slots[evicted] = Entry {
-                text: LabelText::from_str(text),
-                width,
-                answer,
-                paragraph: para_id,
-            };
-            let bucket = &mut self.buckets[index];
-            bucket.rotate_right(1);
-            bucket[0] = Way {
-                tag,
-                slot: evicted as u16,
-            };
+        let slot = if len == WAYS {
+            let evicted = self.buckets[index][WAYS - 1].slot;
+            let old = &self.slots[usize::from(evicted)];
+            self.paragraphs[usize::from(old.paragraph)].refs -= 1;
+            evicted
         } else {
-            let para_id = self.intern_paragraph(paragraph);
-            let entry = Entry {
-                text: LabelText::from_str(text),
-                width,
-                answer,
-                paragraph: para_id,
-            };
+            self.lens[index] += 1;
+            self.slots.len() as u16
+        };
+        let entry = Entry {
+            text: LabelText::from_str(text),
+            width,
+            answer,
+            paragraph: self.intern_paragraph(paragraph),
+        };
+        if len == WAYS {
+            self.slots[usize::from(slot)] = entry;
+        } else {
             if self.slots.len() == self.slots.capacity() {
                 let target = (self.slots.capacity().max(32) * 2).min(BUCKETS * WAYS);
                 self.slots.reserve_exact(target - self.slots.len());
             }
-            let slot = self.slots.len() as u16;
             self.slots.push(entry);
-            let bucket = &mut self.buckets[index];
-            if len > 0 {
-                bucket[..=len].rotate_right(1);
-            }
-            bucket[0] = Way { tag, slot };
-            self.lens[index] = (len + 1) as u8;
         }
+        let bucket = &mut self.buckets[index];
+        bucket[..(len + 1).min(WAYS)].rotate_right(1);
+        bucket[0] = Way { tag, slot };
     }
 }
 
@@ -404,10 +394,7 @@ mod tests {
     #[test]
     fn lazy_init_inline_vs_heap_labels_lru_promotion_and_paragraph_reclamation() {
         let count = Rc::new(Cell::new(0));
-        let labels = Labels {
-            platform: Box::new(Counter(count.clone())),
-            cache: RefCell::new(None),
-        };
+        let labels = cached(Box::new(Counter(count)));
         assert!(
             labels.cache.borrow().is_none(),
             "cache must remain unallocated before first measure"
@@ -431,9 +418,8 @@ mod tests {
                 .width
         };
 
-        // Boundary lengths across inline (0, 22) and heap (23, 256) storage.
-        let s22 = "a".repeat(INLINE_BYTES);
-        let s23 = "b".repeat(INLINE_BYTES + 1);
+        let s22 = "é".repeat(INLINE_BYTES / 2);
+        let s23 = format!("{s22}b");
         let s256 = "c".repeat(MAX_BYTES);
         for sample in ["", s22.as_str(), s23.as_str(), s256.as_str()] {
             let first = measure_with(sample, 0);
@@ -445,7 +431,16 @@ mod tests {
             );
         }
 
-        // True LRU promotion: touching family 0 before filling past WAYS keeps family 0 and evicts family 1.
+        {
+            let guard = labels.cache.borrow();
+            let cache = guard.as_ref().unwrap();
+            assert_eq!(cache.paragraphs.len(), 1);
+            for (i, entry) in cache.slots.iter().enumerate() {
+                assert_eq!(matches!(entry.text, LabelText::Inline { .. }), i < 2);
+            }
+        }
+
+        // The ninth colliding label should evict family 1 after a hit on family 0.
         let base = measure_with("Hot", 0);
         for family in 1..WAYS as u16 {
             let _ = measure_with("Hot", family);

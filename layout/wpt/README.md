@@ -203,9 +203,30 @@ refuse lost matches by name, and the ordinary replay names new matches.
   For example, `width: max-width` leaves an earlier valid width in force.
   It maps `-webkit-fill-available` to `stretch`. Scripted assignments still
   require the standard value.
+  On the same static properties, `calc-size(keyword, size)` uses the
+  keyword throughout layout. The calculation returns its used size, so
+  intrinsic sizing and percentage resolution follow the ordinary rules
+  for that keyword. Accept `auto` where the property allows it, along with
+  `min-content`, `max-content`, `fit-content` and `stretch`. Refuse other
+  bases, other calculations and scripted `calc-size()` assignments.
+  [CSS Sizing 4 §7](https://drafts.csswg.org/css-sizing-4/#calc-size)
   Only the named logical box properties map to physical properties. The root
   must have zero margin and retain normal placement in the initial containing
   block. [CSS Values 4 §10](https://www.w3.org/TR/css-values-4/#calc-notation)
+- **Flex basis.** A basis can precede or follow the pair of flex factors.
+  Discard a static shorthand such as `flex: 1 0% 1` before the cascade
+  because the percentage splits the pair. A unitless zero can be a factor.
+  Refuse an invalid scripted assignment.
+
+  On an in-flow flex item, `flex-basis: stretch` fits the margin box to
+  the container's inner main size. The content size supplies the shrink
+  weight. In a 120 px row, an item with 20 px of margins and 20 px of
+  padding and borders starts with 80 px of content. Beside a 120 px item
+  with the same shrink factor, their final widths are 52 px and 48 px.
+  An indefinite main size makes the basis depend on content.
+  [Flexbox §7.1](https://www.w3.org/TR/css-flexbox-1/#flex-property) ·
+  [§7.2.3](https://www.w3.org/TR/css-flexbox-1/#flex-basis-property) ·
+  [CSS Sizing 4 §3.2](https://drafts.csswg.org/css-sizing-4/#stretch-fit-sizing)
 - **Size containment.** A horizontal inline block directly under an
   unstyled body can use `contain: size`. An empty `div`, `span` or
   `button` may have a generated block. Keep the button's native font
@@ -647,6 +668,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   its items' order. The same size and offset restrictions apply to the
   original expectations and every assignment by an auto-placement helper.
   Both browser replays retain the text and check viewport overflow.
+
+  On a static page, text blocks can move a sibling flex container without
+  changing its items' client sizes. Require every check to read a client
+  size on a direct item of a block-level flex container directly under
+  the body. Exclude existing harness logs and selectors that depend on
+  later siblings. The browser rounds the padding-box size independently
+  of the item's position.
 
   A single float can also take its width from a replaced child after
   a height change. At each layout read, follow static, marginless horizontal

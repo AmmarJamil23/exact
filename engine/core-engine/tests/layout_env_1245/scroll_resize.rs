@@ -1036,3 +1036,109 @@ component App
         assert_eq!(observed, expected, "{root:?}");
     }
 }
+
+#[test]
+fn document_region_padding_credits_matching_safe_edges_and_bounds_clipped_width() {
+    use exact_scene::ScrollExtent;
+    let plan = compile(
+        r#"
+component App
+  view
+    column width="100%" height="100%"
+      scroll testId="feed" width="100%" height=600 overflow-x="hidden" box-sizing="border-box" padding-top="env(-exact-layout-margins-inset-top)" padding-bottom="env(-exact-layout-margins-inset-bottom)" padding-left="env(-exact-layout-margins-corners-inset-left)" padding-right="calc(env(-exact-layout-margins-inset-right) + 4px)"
+        column testId="body" height=1200
+      scroll testId="cross" width="100%" height=40 overflow-x="hidden" box-sizing="border-box" padding-right="env(-exact-layout-margins-inset-left)"
+        column height=120
+      scroll testId="drawer" width=466 height=40 overflow-x="hidden"
+        column margin-left=-280 width=280 height=40 flex-shrink=0
+        column width=466 height=40 flex-shrink=0
+      scroll testId="wide" width=466 height=40 overflow-x="hidden"
+        column width=600 height=120 flex-shrink=0
+"#,
+    );
+    let mut env = sample_at(669., 951.);
+    env.safe_area = SafeAreaInsets {
+        top: 82.,
+        bottom: 34.,
+        ..Default::default()
+    };
+    env.regions = LayoutRegions::some([[82., 20., 34., 20.]; 5]);
+    let mut engine = CoreEngine::new(&plan, 1, host(env.viewport())).unwrap();
+    assert_eq!(engine.resize_with_sample(env), Verdict::Accepted);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+
+    let feed = node_id(&mut engine, "feed");
+    let cross = node_id(&mut engine, "cross");
+    let drawer = node_id(&mut engine, "drawer");
+    let wide = node_id(&mut engine, "wide");
+    let extent_w = |scene: &Snapshot, id| {
+        scene
+            .row::<ScrollExtent>(id)
+            .map_or(0., |(row, _)| row.width)
+    };
+
+    // Unfolded portrait: 20 pt left and 24 pt right margins, vertical safe bands credited.
+    let body = node_frame(&mut engine, &scene, "body");
+    assert_eq!((body.0, body.2), (20., 625.));
+    assert_eq!(
+        engine.scroll_padding(scene.header.revision, feed).unwrap(),
+        SafeAreaInsets {
+            top: 82.,
+            bottom: 34.,
+            ..Default::default()
+        }
+    );
+    // Clipped x axis publishes owner width so off-canvas children cannot leak into host walks.
+    assert_eq!(extent_w(&scene, feed), 669.);
+    assert_eq!(extent_w(&scene, drawer), 466.);
+
+    // Side-rail posture: 20 pt left margin, 84 pt right safe band credited (RegionPlus +4 stays visible).
+    env.width = 466.;
+    env.height = 678.;
+    env.safe_area = SafeAreaInsets {
+        right: 84.,
+        bottom: 34.,
+        ..Default::default()
+    };
+    env.regions = LayoutRegions::some([[0., 84., 34., 20.]; 5]);
+    assert_eq!(engine.resize_with_sample(env), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    let body = node_frame(&mut engine, &scene, "body");
+    assert_eq!((body.0, body.2), (20., 358.));
+    let expected = SafeAreaInsets {
+        right: 84.,
+        bottom: 34.,
+        ..Default::default()
+    };
+    assert_eq!(
+        engine.scroll_padding(scene.header.revision, feed).unwrap(),
+        expected
+    );
+    // AppKit navigation clearance also reports the matching physical edge mask and credit.
+    let nav = engine
+        .navigation_clearance(scene.header.revision, feed)
+        .unwrap();
+    assert_eq!(nav.credit, expected);
+    assert_eq!(nav.edges, 0b1111);
+    assert_eq!(extent_w(&scene, feed), 466.);
+    assert_eq!(extent_w(&scene, drawer), 466.);
+    // Cross-edge reading (padding-right reading left inset) must earn no right credit.
+    assert_eq!(
+        engine.scroll_padding(scene.header.revision, cross).unwrap(),
+        SafeAreaInsets::default()
+    );
+    // Clipped overflowing child stays capped at the scroll port width.
+    assert_eq!(extent_w(&scene, wide), 466.);
+
+    // Extra margin beyond the safe band stays visible (credit is capped at safe_area.right).
+    env.regions = LayoutRegions::some([[0., 100., 34., 20.]; 5]);
+    assert_eq!(engine.resize_with_sample(env), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_frame(&mut engine, &scene, "body").2, 342.);
+    assert_eq!(
+        engine.scroll_padding(scene.header.revision, feed).unwrap(),
+        expected
+    );
+}

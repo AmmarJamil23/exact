@@ -11,9 +11,9 @@ use exact_apple_tool::build::{
 macro_rules! swift_link {
     ($out:expr, $enabled:expr, $name:literal else $stub:literal) => {{
         let fallback = include_str!(concat!("../swift/", $stub, ".swift"));
-        swift_link!($out, $enabled, $name, fallback)
+        swift_link!($out, $enabled, $name => fallback)
     }};
-    ($out:expr, $enabled:expr, $name:literal, $stub:expr) => {
+    ($out:expr, $enabled:expr, $name:literal => $stub:expr) => {
         $out.push_str(if $enabled {
             include_str!(concat!("../swift/", $name, ".swift"))
         } else {
@@ -145,22 +145,21 @@ func workerTextFrame(
         swift.push_str("@inline(__always) func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool { true }\n");
     }
     crate::links_desktop::emit_selection(selected, &mut swift);
-    swift_link!(swift, selected.growing_textarea, "GrowingEditor", "");
+    swift_link!(swift, selected.growing_textarea, "GrowingEditor" => "");
     emit_field_and_tier2_links(selected, &mut swift);
     emit_media_and_vector_links(selected, &mut header, &mut swift);
     crate::reader::emit(selected, &mut header, &mut swift);
     crate::native_views::emit(selected, &mut header, &mut swift);
     emit_font_links(selected, &mut swift);
-    if selected.archive_plan.geometry_observers {
+    let observers = selected.archive_plan.geometry_observers;
+    if observers {
         swift.push_str(if selected.worker_engine && !selected.origin {
             "func geometryCanDefer(_ scene: Snapshot) -> Bool { scene.authority != nil }\n"
         } else {
             "func geometryCanDefer(_ scene: Snapshot) -> Bool { false }\n"
         });
-        swift.push_str(include_str!("../swift/GeometryObservers.swift"));
-    } else {
-        swift.push_str(
-            r#"
+    }
+    swift_link!(swift, observers, "GeometryObservers" => r#"
 typealias SessionViewBase = NSView
 extension SessionView {
   @inline(__always) var geometryObservers: SessionView { self }
@@ -169,23 +168,15 @@ extension SessionView {
   @inline(__always) func applied(_ host: SessionView, _ revision: Revision, _ accepted: Bool) {}
   @inline(__always) func moved(_ host: SessionView, _ root: UInt32) {}
 }
-"#,
-        );
-    }
+"#);
     if selected.page_zoom && !selected.origin {
         swift.push_str(include_str!("../swift/PageZoom.swift"));
-        swift.push_str(if selected.dialogs && selected.native_hints {
-            include_str!("../swift/PagePopovers.swift")
-        } else {
-            "@inline(__always) func zoomMacPresentations(_: SessionView) {}\n"
-        });
+        swift_link!(swift, selected.dialogs && selected.native_hints, "PagePopovers" => "@inline(__always) func zoomMacPresentations(_: SessionView) {}\n");
     } else {
         swift.push_str(include_str!("../swift/ActualSize.swift"));
     }
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
-    if selected.pointer {
-        crate::links_optional::emit_wheel_links(selected, &mut swift);
-    }
+    crate::links_optional::emit_wheel_links(selected, &mut swift);
     crate::links_desktop::emit_desktop_links(selected, &mut header, &mut swift);
     (header, swift)
 }
@@ -614,21 +605,17 @@ func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ 
 
 fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
     selected.emit_swift_flags(swift);
-    if selected.native_hints || selected.tier2 || selected.archive_plan.images {
-        swift.push_str(include_str!("../swift/SideText.swift"));
-    }
-    swift.push_str(if selected.scroll && !selected.transform && !selected.pinned_headers {
-        include_str!("../swift/DocumentMotion.swift")
-    } else {
-        r#"extension PixelGrid {
-  @inline(__always) func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect { snapRect(frame, origin: origin) }
+    swift_link!(swift, selected.native_hints || selected.tier2 || selected.archive_plan.images, "SideText" => "");
+    swift_link!(swift, selected.scroll && !selected.transform && !selected.pinned_headers, "DocumentMotion" => r#"extension PixelGrid {
+  @inline(__always) func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect {
+    snapRect(frame, origin: origin)
+  }
 }
 struct MacDocumentMotion {
   @inline(__always) mutating func collect(_ host: SessionView, _ snapshot: Snapshot, _ before: ExactSceneNode, _ row: ExactSceneNode) {}
   @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: inout Set<UInt32>, _ sharedGrid: PixelGrid?) {}
 }
-"#
-    });
+"#);
 
     swift.push_str(if selected.native_hints {
         "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { e.presented_stack }\n\

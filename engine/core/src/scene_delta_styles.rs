@@ -132,17 +132,7 @@ impl Retained {
                     *self = Self::Plain(own.take().map(|f| *f).unwrap_or_default());
                 }
                 (Err(_), None) => {}
-                (pos, val) => {
-                    let mut next = Vec::new();
-                    next.try_reserve_exact(parts.len() + usize::from(val.is_some()))?;
-                    next.extend_from_slice(parts);
-                    match (pos, val) {
-                        (Err(i), Some(v)) => next.insert(i, v),
-                        (Ok(i), None) => drop(next.remove(i)),
-                        _ => {}
-                    }
-                    *parts = next.into_boxed_slice();
-                }
+                (pos, val) => *parts = super::edited(parts, pos, val)?,
             }
         }
         Ok(())
@@ -173,16 +163,7 @@ impl Retained {
             _ => {}
         }
         let old = self.part::<MapPart<V, BIT>>().map_or(&[][..], |v| &v.0);
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(old.len() + usize::from(at.is_err()))?;
-        rows.extend_from_slice(old);
-        match (at, value) {
-            (Ok(i), Some(v)) => rows[i].1 = v,
-            (Ok(i), None) => drop(rows.remove(i)),
-            (Err(i), Some(v)) => rows.insert(i, (field, v)),
-            (Err(_), None) => {}
-        }
-        let boxed = rows.into_boxed_slice();
+        let boxed = super::edited(old, at, value.map(|v| (field, v)))?;
         if let Some(existing) = self.part_mut::<MapPart<V, BIT>>() {
             existing.0 = boxed;
             Ok(())

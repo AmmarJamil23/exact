@@ -43,16 +43,16 @@ fn wheel_queue(
         assert!(exact_worker_acknowledge(raw, &receipt(&resized)));
         let accepted = post(raw, target, shown);
         let session = &mut *raw.cast::<WorkerSession>();
-        let pending = session.pending_shown.lock().unwrap().clone();
+        let pending = session.meta.0.lock().unwrap().pending_shown.clone();
         drop(hold);
         session.worker.as_ref().unwrap().turns(0).unwrap();
         let frame = session.drain_mailbox();
         let error = session.error.clone();
-        let drained = session.pending_shown.lock().unwrap().is_empty();
+        let drained = session.meta.0.lock().unwrap().pending_shown.is_empty();
         exact_worker_free(raw);
         assert!(accepted && error.is_empty(), "{error}");
         assert_eq!(
-            pending.into_values().collect::<Vec<_>>(),
+            pending.into_iter().map(|(_, id)| id).collect::<Vec<_>>(),
             vec![shown; expected]
         );
         assert!(drained);
@@ -156,18 +156,20 @@ fn interleaved_wheels_replace_only_the_identity_at_the_reused_sequence() {
                 &mut queued,
             ) && queued
         };
-        let pending = (*raw.cast::<WorkerSession>()).pending_shown.clone();
-        assert!(post(a, first) && post(b, other));
-        let mut expected = pending.lock().unwrap().clone();
-        assert_eq!(
-            expected.values().copied().collect::<Vec<_>>(),
-            [first, other]
-        );
-        let a_sequence = *expected.first_key_value().unwrap().0;
-        assert!(post(a, shown));
-        expected.insert(a_sequence, shown);
-        assert_eq!(*pending.lock().unwrap(), expected);
+        let meta = (*raw.cast::<WorkerSession>()).meta.clone();
+        if !post(a, first) || !post(b, other) {
+            return false;
+        }
+        let pending = || meta.0.lock().unwrap().pending_shown.clone();
+        let mut before = pending();
+        let [(a_seq, a_id), (b_seq, b_id)] = *before.make_contiguous() else {
+            return false;
+        };
+        if [a_id, b_id] != [first, other] || !post(a, shown) {
+            return false;
+        }
+        let replaced = pending() == [(a_seq, shown), (b_seq, other)];
         // Restore the second listener's live construction before the worker runs.
-        post(b, shown)
+        post(b, shown) && replaced
     });
 }

@@ -81,14 +81,21 @@ component App:
 
 #[test]
 fn packed_plan_index_keeps_compact_child_layout_and_list_parity() {
-    assert_eq!(std::mem::size_of::<super::index::PackedChild>(), 4);
     let source = r#"component App:
+  state shown = true
   derive items = ["alpha", "beta", "gamma"]
   view:
+    Wrapper():
+      if shown:
+        list listStyle="none" virtualized=true estimated-item-height=24 height=120 width=200 testId="list":
+          for item in items key=item:
+            Row(label=item)
+
+component Wrapper:
+  slot
+  view:
     column testId="root":
-      list listStyle="none" virtualized=true estimated-item-height=24 height=120 width=200 testId="list":
-        for item in items key=item:
-          Row(label=item)
+      children
 
 component Row:
   props:
@@ -96,16 +103,26 @@ component Row:
   view:
     text label testId=`item-${label}`
 "#;
-    let plan = Arc::new(contract::compile(source).unwrap());
-    let direct = project_static_snapshot(&plan, &[]).unwrap();
-    let index = Rc::new(PlanIndex::new(Arc::clone(&plan)));
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    let index = Rc::new(PlanIndex::new(Arc::new(plan)));
+    assert_eq!(std::mem::size_of_val(&index.root_children[0]), 4);
     assert_eq!(index.each_by_parent.len(), 1);
-    let indexed = project_static_snapshot_indexed(&index, "/", None, &[]).unwrap();
-    for id in ["root", "list", "item-alpha", "item-beta", "item-gamma"] {
-        assert_eq!(
-            direct.find_views_by_test_id(id).len(),
-            indexed.find_views_by_test_id(id).len(),
-            "view count mismatch for {id}"
-        );
+    let view = project_static_snapshot_indexed(&index, "/", None, &[]).unwrap();
+    let unique = |name: &str| {
+        let ids = view.find_views_by_test_id(name);
+        assert_eq!(ids.len(), 1, "{name}");
+        ids[0]
+    };
+    let root = unique("root");
+    let list = unique("list");
+    let rows = ["item-alpha", "item-beta", "item-gamma"].map(unique);
+    assert_eq!(view.roots(), [root]);
+    assert_eq!(view.view_node(root).unwrap().children(), [list]);
+    assert_eq!(view.view_node(list).unwrap().children(), rows);
+    let collection = view.collection(list).unwrap();
+    assert_eq!(collection.count, rows.len());
+    assert_eq!(collection.rows.len(), rows.len());
+    for (index, root) in rows.into_iter().enumerate() {
+        assert_eq!(collection.rows[index], SsrCollectionRow { index, root });
     }
 }

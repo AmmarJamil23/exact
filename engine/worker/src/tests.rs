@@ -272,17 +272,18 @@ fn pending_input_and_unread_revisions_hold_close_review() {
 #[test]
 fn seeded_dialog_worker_publishes_without_reading_edit_holds() {
     let h = harness(4, false, Seed::None);
+    // A barrier after publication would request another take behind the unread update.
+    barrier(&h.worker);
     // Poison the test-only slot. A dialog-only archive has no such state.
     h.worker.mailbox.shared.state.lock().unwrap().revision_holds = 1;
     h.sibling.send(Revision::default()).unwrap();
     let through = h.worker.set_presented_dialogs(vec![7]).unwrap();
-    barrier(&h.worker);
+    h.wakes
+        .recv_timeout(Duration::from_secs(2))
+        .expect("expected a dialog update even with an edit hold");
     assert_eq!(h.log.try_recv().unwrap(), "dialogs [7]");
     let update = h.worker.drain();
-    assert!(
-        update.revision.unwrap().is_some(),
-        "dialog publication consulted an edit hold"
-    );
+    assert!(update.revision.unwrap().is_some());
     assert_eq!(update.revision_through, through);
     assert!(h.worker.is_settled());
 }
@@ -1436,7 +1437,6 @@ mod wheel;
 
 #[cfg(all(exact_native, exact_host_appkit))]
 mod interleaved;
-
 #[cfg(exact_host_appkit)]
 #[path = "scroll_publish_tests.rs"]
 mod scroll_publish_tests;

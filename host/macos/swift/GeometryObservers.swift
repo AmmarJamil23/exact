@@ -62,9 +62,16 @@ class SessionViewBase: NSView {
     }
     revision = header.revision
     pending = []
-    for row in change.removals
-    where row.table == SceneTable.node.rawValue || row.table == SceneTable.site.rawValue {
-      readings[UInt32(truncatingIfNeeded: row.key)] = nil
+    if order.isEmpty && change.sites.isEmpty {
+      layout = false
+      if scheduledDelay != nil { cancelSchedule() }
+      return
+    }
+    if !readings.isEmpty {
+      for row in change.removals
+      where row.table == SceneTable.node.rawValue || row.table == SceneTable.site.rawValue {
+        readings[UInt32(truncatingIfNeeded: row.key)] = nil
+      }
     }
     order.removeAll { id in
       guard let node = scene.node(id), let site: ExactSceneSite = scene.row(id, .site),

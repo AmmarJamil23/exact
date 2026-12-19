@@ -808,6 +808,9 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
         r#"{"name":"Test","app":{"id":"com.exact.test","name":"Test"}}"#,
     )
     .unwrap();
+    let (status, build) = run(&["build", "android", "--release"]);
+    assert_eq!(status, 3);
+    assert_eq!(build["findings"][0]["id"], "build.host-unavailable");
     let platform = sdk.join("platforms/android-36");
     std::fs::create_dir_all(&platform).unwrap();
     std::fs::write(platform.join("android.jar"), []).unwrap();

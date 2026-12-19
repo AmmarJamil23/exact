@@ -5,8 +5,7 @@ use crate::{
     input::Files,
     model_names::{
         align_name, atomic, bidi_name, blockify, browser_css, clear_name, display_from, flex,
-        float_name, grid, heading, inline, intrinsic_keyword, keyword_css, overflow_name,
-        size_keyword,
+        float_name, grid, heading, inline, intrinsic_keyword, overflow_name, size_keyword,
     },
     parity,
     replaced::{self, ReplacedInfo},
@@ -94,6 +93,7 @@ struct Resolved {
     margin_trim: Option<exact_layout_block::BlockMarginTrim>,
     size_containment: Option<SizeContainment>,
     flex_item_keywords: FlexItemKeywords,
+    stretch_basis: bool,
     size_keywords: [Option<SizeKeyword>; 2],
     min_size_keywords: [Option<SizeKeyword>; 2],
     max_size_keywords: [Option<SizeKeyword>; 2],
@@ -169,6 +169,7 @@ fn compute(
                 margin_trim: None,
                 size_containment: None,
                 flex_item_keywords: FlexItemKeywords::default(),
+                stretch_basis: false,
                 size_keywords: [None; 2],
                 min_size_keywords: [None; 2],
                 max_size_keywords: [None; 2],
@@ -449,6 +450,7 @@ fn compute(
         }
         let mut margin_trim = None;
         let mut flex_item_keywords = FlexItemKeywords::default();
+        let mut stretch_basis = false;
         let mut size_keywords: [Option<SizeKeyword>; 2] = [None; 2];
         let mut min_size_keywords: [Option<SizeKeyword>; 2] = [None; 2];
         let mut max_size_keywords: [Option<SizeKeyword>; 2] = [None; 2];
@@ -562,46 +564,25 @@ fn compute(
                 }
                 "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"
                 | "flex-basis" => {
-                    if value == "stretch" && name != "flex-basis" {
+                    if let Some(keyword) = size_keyword(value) {
                         let axis =
                             usize::from(name.ends_with("height")) ^ usize::from(mode.is_vertical());
-                        if name.starts_with("min-") {
-                            min_size_keywords[axis] = Some(SizeKeyword::Stretch);
-                        } else if name.starts_with("max-") {
-                            max_size_keywords[axis] = Some(SizeKeyword::Stretch);
-                        } else {
-                            size_keywords[axis] = Some(SizeKeyword::Stretch);
-                        }
-                        reading_extras.push_str(&format!("{name}:stretch;"));
-                        continue;
-                    }
-                    if let Some(kw) = intrinsic_keyword(value) {
                         if name == "flex-basis" {
                             if !in_flow_flex_item {
                                 return Err(format!("value {name}"));
                             }
-                            flex_item_keywords.set_basis(Some(kw));
-                            reading_extras.push_str(&format!("{name}:{};", keyword_css(kw)));
-                            continue;
-                        }
-                        if in_flow_flex_item && matches!(name.as_str(), "width" | "height") {
-                            let axis =
-                                usize::from(name == "height") ^ usize::from(mode.is_vertical());
-                            flex_item_keywords.set_preferred(axis, Some(kw));
-                            reading_extras.push_str(&format!("{name}:{};", keyword_css(kw)));
-                            continue;
-                        }
-                        let skw = size_keyword(value).unwrap();
-                        let axis =
-                            usize::from(name.ends_with("height")) ^ usize::from(mode.is_vertical());
-                        if name.starts_with("min-") {
-                            min_size_keywords[axis] = Some(skw);
+                            stretch_basis = keyword == SizeKeyword::Stretch;
+                            flex_item_keywords.set_basis(intrinsic_keyword(keyword));
+                        } else if name.starts_with("min-") {
+                            min_size_keywords[axis] = Some(keyword);
                         } else if name.starts_with("max-") {
-                            max_size_keywords[axis] = Some(skw);
+                            max_size_keywords[axis] = Some(keyword);
+                        } else if in_flow_flex_item && keyword.is_intrinsic() {
+                            flex_item_keywords.set_preferred(axis, intrinsic_keyword(keyword));
                         } else {
-                            size_keywords[axis] = Some(skw);
+                            size_keywords[axis] = Some(keyword);
                         }
-                        reading_extras.push_str(&format!("{name}:{};", keyword_css(kw)));
+                        reading_extras.push_str(&format!("{name}:{value};"));
                         continue;
                     }
                 }
@@ -840,6 +821,7 @@ fn compute(
             margin_trim,
             size_containment,
             flex_item_keywords,
+            stretch_basis,
             size_keywords,
             min_size_keywords,
             max_size_keywords,
@@ -918,6 +900,9 @@ pub fn convert_with_overrides(
         style.style.float = styles[index].float;
         style.style.clear = styles[index].clear;
         style.style.flex_item_keywords = styles[index].flex_item_keywords;
+        if styles[index].stretch_basis {
+            style.style.flex_basis = LengthValue::Keyword(SizeKeyword::Stretch);
+        }
         for a in 0..2 {
             if let Some(kw) = styles[index].size_keywords[a] {
                 style.style.size[a] = LengthValue::Keyword(kw);

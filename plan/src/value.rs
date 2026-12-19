@@ -84,7 +84,7 @@ impl PartialEq for Value {
             (Value::Unit, Value::Unit) => true,
             (Value::Option(a), Value::Option(b)) => a == b,
             (Value::List(a), Value::List(b)) | (Value::Record(a), Value::Record(b)) => a == b,
-            (a, b) => matches!((a.as_str(), b.as_str()), (Some(x), Some(y)) if x == y),
+            (a, b) => matches!((a.str_bytes(), b.str_bytes()), (Some(x), Some(y)) if x == y),
         }
     }
 }
@@ -197,10 +197,20 @@ impl Value {
 
     /// An identity for hashing what [`Value::same_str`] compares: the
     /// allocation, or the inline text's bytes.
+    #[inline]
     pub fn str_identity(&self) -> Option<u64> {
         match self {
             Value::HeapStr(s) => Some(s.0.addr() as u64),
-            Value::InlineStr(s) => Some(text_hash(s.as_str()) | 1),
+            Value::InlineStr(s) => Some(s.hash() | 1),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn str_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Value::HeapStr(s) => Some(s.0.as_bytes()),
+            Value::InlineStr(s) => Some(s.as_bytes()),
             _ => None,
         }
     }
@@ -267,11 +277,14 @@ impl Value {
             (TypeKind::Number, Value::Number(n)) => !finite || n.is_finite(),
             (TypeKind::Bool, Value::Bool(_)) => true,
             (TypeKind::String, Value::HeapStr(_) | Value::InlineStr(_)) => {
-                row.fields.is_empty()
-                    || row
-                        .fields
+                if row.fields.is_empty() {
+                    true
+                } else {
+                    let bytes = self.str_bytes().unwrap_or_default();
+                    row.fields
                         .iter()
-                        .any(|f| plan.str(plan.field(f).name) == self.text())
+                        .any(|f| plan.str(plan.field(f).name).as_bytes() == bytes)
+                }
             }
             (TypeKind::Unit, Value::Unit) => true,
             (TypeKind::Option, Value::Option(None)) => true,
@@ -309,10 +322,57 @@ impl Value {
                                         !finite || n.is_finite()
                                     }
                                     (TypeKind::Bool, Value::Bool(_)) => true,
-                                    (TypeKind::String, Value::HeapStr(_) | Value::InlineStr(_))
-                                        if f_row.fields.is_empty() =>
-                                    {
-                                        true
+                                    (TypeKind::String, Value::HeapStr(_) | Value::InlineStr(_)) => {
+                                        if f_row.fields.is_empty() {
+                                            true
+                                        } else {
+                                            let bytes = v.str_bytes().unwrap_or_default();
+                                            f_row.fields.iter().any(|ef| {
+                                                plan.str(plan.field(ef).name).as_bytes() == bytes
+                                            })
+                                        }
+                                    }
+                                    (TypeKind::Option, Value::Option(None)) => true,
+                                    (TypeKind::Option, Value::Option(Some(inner))) => {
+                                        f_row.elem.is_some_and(|oe| {
+                                            let oe_row = plan.type_(oe);
+                                            match (oe_row.kind, &**inner) {
+                                                (
+                                                    TypeKind::String,
+                                                    Value::HeapStr(_) | Value::InlineStr(_),
+                                                ) if oe_row.fields.is_empty() => true,
+                                                (TypeKind::Number, Value::Number(n)) => {
+                                                    !finite || n.is_finite()
+                                                }
+                                                (TypeKind::Bool, Value::Bool(_)) => true,
+                                                _ => inner.conforms_finite(plan, oe, finite),
+                                            }
+                                        })
+                                    }
+                                    (TypeKind::List, Value::List(list_items)) => {
+                                        if plan
+                                            .list_length_violation(f.ty, list_items.len())
+                                            .is_some()
+                                        {
+                                            return false;
+                                        }
+                                        f_row.elem.is_some_and(|le| {
+                                            let le_row = plan.type_(le);
+                                            match le_row.kind {
+                                                TypeKind::String if le_row.fields.is_empty() => {
+                                                    list_items.iter().all(Value::is_str)
+                                                }
+                                                TypeKind::Number => list_items.iter().all(|x| {
+                                                    matches!(x, Value::Number(n) if !finite || n.is_finite())
+                                                }),
+                                                TypeKind::Bool => list_items
+                                                    .iter()
+                                                    .all(|x| matches!(x, Value::Bool(_))),
+                                                _ => list_items
+                                                    .iter()
+                                                    .all(|x| x.conforms_finite(plan, le, finite)),
+                                            }
+                                        })
                                     }
                                     _ => v.conforms_finite(plan, f.ty, finite),
                                 }
@@ -349,7 +409,7 @@ impl Value {
                 buf.extend_from_slice(&[1, *b as u8]);
             }
             Value::HeapStr(_) | Value::InlineStr(_) => {
-                let bytes = self.as_str().unwrap_or_default().as_bytes();
+                let bytes = self.str_bytes().unwrap_or_default();
                 let len = (bytes.len() as u32).to_le_bytes();
                 buf.reserve(5 + bytes.len());
                 buf.extend_from_slice(&[2, len[0], len[1], len[2], len[3]]);
@@ -363,6 +423,7 @@ impl Value {
             }
             Value::List(items) => {
                 let len = (items.len() as u32).to_le_bytes();
+                buf.reserve(5 + items.len());
                 buf.extend_from_slice(&[6, len[0], len[1], len[2], len[3]]);
                 for v in items.iter() {
                     v.encode_into(buf);
@@ -370,6 +431,7 @@ impl Value {
             }
             Value::Record(fields) => {
                 let len = (fields.len() as u32).to_le_bytes();
+                buf.reserve(5 + fields.len());
                 buf.extend_from_slice(&[7, len[0], len[1], len[2], len[3]]);
                 for v in fields.iter() {
                     v.encode_into(buf);
@@ -378,25 +440,48 @@ impl Value {
         }
     }
 
-    /// O(1) initial byte-capacity estimate for [`Value::to_bytes`].
+    /// Bounded byte-capacity estimate for [`Value::to_bytes`].
     fn shallow_encoded_hint(&self) -> usize {
+        self.sampled_encoded_len(0).min(4 * 1024 * 1024)
+    }
+
+    fn sampled_encoded_len(&self, depth: u8) -> usize {
         match self {
             Value::Unit | Value::Option(None) => 1,
             Value::Bool(_) => 2,
             Value::Number(_) => 9,
             Value::HeapStr(_) | Value::InlineStr(_) => 5 + self.text_len(),
-            Value::Option(Some(_)) => 10,
+            Value::Option(Some(inner)) => {
+                if depth >= 4 {
+                    10
+                } else {
+                    1 + inner.sampled_encoded_len(depth + 1)
+                }
+            }
             Value::List(items) | Value::Record(items) => {
-                let per = match items.first() {
-                    Some(Value::Number(_)) => 9,
-                    Some(Value::Bool(_)) => 2,
-                    Some(Value::Unit | Value::Option(None)) => 1,
-                    Some(v) if v.is_str() => 5 + v.text_len(),
-                    Some(Value::Record(f) | Value::List(f)) => f.len().saturating_mul(16).max(16),
-                    _ => 12,
-                };
-                // A long first item need not be representative of the rest.
-                5 + items.len().saturating_mul(per).min(64 * 1024)
+                let n = items.len();
+                if n == 0 {
+                    return 5;
+                }
+                if depth >= 4 {
+                    return 5usize.saturating_add(n.saturating_mul(12));
+                }
+                if n <= 16 {
+                    return items.iter().fold(5usize, |acc, v| {
+                        acc.saturating_add(v.sampled_encoded_len(depth + 1))
+                    });
+                }
+                // Sample first, middle, and last rows with light headroom; cap by 2x min
+                // so a single oversized outlier cannot cause disproportionate reservation.
+                let first = items[0].sampled_encoded_len(depth + 1);
+                let mid = items[n / 2].sampled_encoded_len(depth + 1);
+                let last = items[n - 1].sampled_encoded_len(depth + 1);
+                let lo = first.min(mid).min(last);
+                let avg = (first + mid + last).div_ceil(3);
+                let per = avg
+                    .saturating_add(avg / 8)
+                    .min(lo.saturating_mul(2).max(16));
+                5usize.saturating_add(n.saturating_mul(per))
             }
         }
     }
@@ -478,11 +563,18 @@ impl Value {
             2 => {
                 let s = r.str()?;
                 charge(0, s.len())?;
-                pool.unique = s.len() > Strings::SHORT;
-                return Ok(match InlineStr::new(s) {
-                    Some(inline) => Value::InlineStr(inline),
-                    None => Value::HeapStr(HeapStr(pool.strings.get(s))),
-                });
+                if let Some(inline) = InlineStr::new(s) {
+                    pool.unique = false;
+                    return Ok(Value::InlineStr(inline));
+                }
+                let long = s.len() > Strings::SHORT;
+                pool.unique = long;
+                let shared = if long {
+                    Str::from(s)
+                } else {
+                    pool.strings.get(s, r.remaining())
+                };
+                return Ok(Value::HeapStr(HeapStr(shared)));
             }
             3 => Value::Unit,
             4 => Value::Option(None),
@@ -502,23 +594,36 @@ impl Value {
     ) -> Result<Value, E> {
         if tag == 5 {
             let inner = Self::decode_depth(r, depth + 1, pool, charge)?;
-            let inner = pool.options.get(inner, pool.unique);
+            let inner = pool.options.get(inner, pool.unique, r.remaining());
             pool.unique = true;
             return Ok(Value::Option(Some(inner)));
         }
         let n = r.count()?;
         charge(n as u64, 0)?;
+        let record = tag == 7;
+        if n == 0 {
+            let items = pool.objects.get_empty(record);
+            pool.unique = false;
+            return Ok(if record {
+                Value::Record(items)
+            } else {
+                Value::List(items)
+            });
+        }
         // Gather children on the pool's stack to avoid a temporary vector per object.
         let start = pool.stack.len();
-        pool.stack.reserve(n.min(crate::bytes::RESERVE));
+        let headroom = if depth == 0 && n > 64 { 32 } else { 0 };
+        pool.stack
+            .reserve(n.saturating_add(headroom).min(r.remaining().min(16_384)));
         let mut unique = false;
         for _ in 0..n {
             let item = Self::decode_depth(r, depth + 1, pool, charge)?;
             unique |= pool.unique;
             pool.stack.push(item);
         }
-        let record = tag == 7;
-        let items = pool.objects.get(record, &mut pool.stack, start, unique);
+        let items = pool
+            .objects
+            .get(record, &mut pool.stack, start, unique, r.remaining());
         pool.unique = unique || items.len() > Objects::LONGEST;
         Ok(if record {
             Value::Record(items)
@@ -528,7 +633,7 @@ impl Value {
     }
 }
 
-/// What one decode shares: equal short strings, small objects, and `Option::Some` wrappers.
+/// One decode shares short strings, small objects and present options.
 #[derive(Default)]
 struct Pool {
     strings: Strings,
@@ -536,9 +641,8 @@ struct Pool {
     options: Options,
     /// The items of the objects being decoded, innermost last.
     stack: Vec<Value>,
-    /// The value just decoded is a part no other object can share by
-    /// allocation (a long string, an option's box, or an object holding
-    /// one), so an object holding it is not looked up: it cannot repeat.
+    /// Skip enclosing objects when a child owns unshared storage or is a
+    /// present option. Only the innermost option can share its wrapper.
     unique: bool,
 }
 
@@ -568,7 +672,7 @@ impl Strings {
     /// Strings a value decodes before it gets a table.
     const AFTER: u32 = 64;
 
-    fn get(&mut self, s: &str) -> Str {
+    fn get(&mut self, s: &str, remaining: usize) -> Str {
         if s.len() > Self::SHORT {
             return Str::from(s);
         }
@@ -577,10 +681,12 @@ impl Strings {
             if self.seen < Self::AFTER {
                 return Str::from(s);
             }
-            self.slots = vec![None; Self::SLOTS];
+            let cap = (remaining / 16).next_power_of_two().clamp(256, Self::SLOTS);
+            self.slots = vec![None; cap];
         }
         // FxHash over the bytes; the high bits pick the slot.
-        let slot = &mut self.slots[(text_hash(s) >> 52) as usize % Self::SLOTS];
+        let mask = self.slots.len() - 1;
+        let slot = &mut self.slots[(text_hash(s) >> 52) as usize & mask];
         match slot {
             Some(rc) if **rc == *s => rc.clone(),
             _ => {
@@ -625,6 +731,8 @@ fn text_hash(s: &str) -> u64 {
 #[derive(Default)]
 struct Objects {
     slots: Vec<Option<(u64, Items)>>,
+    empty_list: Option<Items>,
+    empty_record: Option<Items>,
     seen: u32,
 }
 
@@ -636,18 +744,45 @@ impl Objects {
     /// each of its items would cost a hash.
     const LONGEST: usize = 32;
 
+    /// An empty list or record without touching the stack or hash table.
+    #[inline]
+    fn get_empty(&mut self, record: bool) -> Items {
+        if self.seen < Self::AFTER {
+            self.seen += 1;
+            if self.seen < Self::AFTER {
+                return Items::from(Vec::new());
+            }
+        }
+        let slot = if record {
+            &mut self.empty_record
+        } else {
+            &mut self.empty_list
+        };
+        slot.get_or_insert_with(|| Items::from(Vec::new())).clone()
+    }
+
     /// The object of `stack[start..]`, which it takes off the stack.
-    fn get(&mut self, record: bool, stack: &mut Vec<Value>, start: usize, unique: bool) -> Items {
+    fn get(
+        &mut self,
+        record: bool,
+        stack: &mut Vec<Value>,
+        start: usize,
+        unique: bool,
+        remaining: usize,
+    ) -> Items {
         let items = &stack[start..];
         if unique || items.len() > Self::LONGEST {
             return Items::from(stack.drain(start..));
         }
         if self.slots.is_empty() {
-            self.seen += 1;
             if self.seen < Self::AFTER {
-                return Items::from(stack.drain(start..));
+                self.seen += 1;
+                if self.seen < Self::AFTER {
+                    return Items::from(stack.drain(start..));
+                }
             }
-            self.slots = vec![None; Self::SLOTS];
+            let cap = (remaining / 16).next_power_of_two().clamp(256, Self::SLOTS);
+            self.slots = vec![None; cap];
         }
         // The kind and the length are in the hash, so a stored object
         // with the same hash is compared field by field, and only then.
@@ -656,7 +791,8 @@ impl Objects {
             .fold(mix(record as u64, items.len() as u64), |h, v| {
                 mix(h, shallow_hash(v))
             });
-        let slot = &mut self.slots[(h >> 51) as usize % Self::SLOTS];
+        let mask = self.slots.len() - 1;
+        let slot = &mut self.slots[(h >> 51) as usize & mask];
         match slot {
             Some((stored, rc))
                 if *stored == h
@@ -676,13 +812,11 @@ impl Objects {
     }
 }
 
-/// Equal `Option::Some` wrappers in one decoded value share one allocation
-/// when their inner value is already shareable (scalars, inline text, shared
-/// short strings, or shared small objects). Direct-mapped and bounded; a small
-/// value never makes a table.
+/// Present options share a wrapper when their payloads match by shallow
+/// identity. A collision evicts the previous wrapper for that slot.
 #[derive(Default)]
 struct Options {
-    slots: Vec<Option<(u64, Rc<Value>)>>,
+    slots: Vec<Option<Rc<Value>>>,
     seen: u32,
 }
 
@@ -690,7 +824,7 @@ impl Options {
     const SLOTS: usize = 4096;
     const AFTER: u32 = 64;
 
-    fn get(&mut self, inner: Value, unique: bool) -> Rc<Value> {
+    fn get(&mut self, inner: Value, unique: bool, remaining: usize) -> Rc<Value> {
         if unique {
             return Rc::new(inner);
         }
@@ -699,15 +833,17 @@ impl Options {
             if self.seen < Self::AFTER {
                 return Rc::new(inner);
             }
-            self.slots = vec![None; Self::SLOTS];
+            let cap = (remaining / 8).next_power_of_two().clamp(256, Self::SLOTS);
+            self.slots = vec![None; cap];
         }
         let h = mix(0, shallow_hash(&inner));
-        let slot = &mut self.slots[(h >> 52) as usize % Self::SLOTS];
+        let mask = self.slots.len() - 1;
+        let slot = &mut self.slots[(h >> 52) as usize & mask];
         match slot {
-            Some((stored, rc)) if *stored == h && shallow_eq(rc, &inner) => rc.clone(),
+            Some(rc) if shallow_eq(rc, &inner) => rc.clone(),
             _ => {
                 let rc = Rc::new(inner);
-                *slot = Some((h, rc.clone()));
+                *slot = Some(rc.clone());
                 rc
             }
         }
@@ -715,11 +851,13 @@ impl Options {
 }
 
 /// A field's part of an object's key (see `Objects`).
+#[inline]
 fn shallow_hash(v: &Value) -> u64 {
     match v {
         Value::Number(n) => mix(1, n.to_bits()),
         Value::Bool(b) => 2 + *b as u64,
-        Value::HeapStr(_) | Value::InlineStr(_) => mix(3, v.str_identity().unwrap_or(0)),
+        Value::HeapStr(s) => mix(3, s.0.addr() as u64),
+        Value::InlineStr(s) => mix(3, s.hash() | 1),
         Value::Unit => 4,
         Value::Option(None) => 5,
         Value::Option(Some(v)) => mix(6, Rc::as_ptr(v) as usize as u64),
@@ -954,63 +1092,36 @@ mod decode_tests {
     fn repeated_option_some_values_share_one_allocation() {
         use alloc::rc::Rc;
 
-        let long = "z".repeat(25);
-        let items: Vec<Value> = (0..400)
-            .map(|i| match i % 5 {
-                0 => Value::some(Value::str("completed-cleanly")),
-                1 => Value::some(Value::Number(0.0)),
-                2 => Value::some(Value::Number(-0.0)),
-                3 => Value::some(Value::Bool(true)),
-                _ => Value::some(Value::str(&long)),
-            })
-            .collect();
-        let big = Value::List(Items::from(items));
-        let decoded = Value::from_bytes(&big.to_bytes()).unwrap();
-        assert_eq!(decoded, big);
-        let Value::List(decoded_items) = &decoded else {
+        // Warm both tables, then pair consecutive values so a collision
+        // with another address cannot evict the first before its repeat.
+        let short = Value::str("completed-cleanly");
+        let mut items = vec![Value::some(short.clone()); 64];
+        for value in [
+            short,
+            Value::Number(0.0),
+            Value::Number(-0.0),
+            Value::Bool(true),
+            Value::str("inline"),
+            Value::str(&"z".repeat(25)),
+        ] {
+            items.extend([Value::some(value.clone()), Value::some(value)]);
+        }
+        let wire = Value::list(items).to_bytes();
+        let decoded = Value::from_bytes(&wire).unwrap();
+        assert_eq!(decoded.to_bytes(), wire);
+        let Value::List(items) = decoded else {
             panic!("list");
         };
-        let opt = |i: usize| match &decoded_items[i] {
+        let opt = |i: usize| match &items[i] {
             Value::Option(Some(rc)) => rc,
-            other => panic!("expected Option::Some at {i}, got {other:?}"),
+            other => panic!("expected a present option at {i}, got {other:?}"),
         };
-        assert!(
-            Rc::ptr_eq(opt(395), opt(390)),
-            "repeated short string options share"
-        );
-        assert!(
-            Rc::ptr_eq(opt(396), opt(391)),
-            "repeated number options share"
-        );
-        assert!(
-            Rc::ptr_eq(opt(397), opt(392)),
-            "repeated negative zero options share"
-        );
-        assert!(
-            !Rc::ptr_eq(opt(396), opt(397)),
-            "+0.0 and -0.0 stay distinct by bit pattern"
-        );
-        assert!(
-            Rc::ptr_eq(opt(398), opt(393)),
-            "repeated bool options share"
-        );
-        assert!(
-            !Rc::ptr_eq(opt(399), opt(394)),
-            "options holding long unshared strings stay separate"
-        );
-        let small = Value::List(Items::from(vec![
-            Value::some(Value::Bool(true)),
-            Value::some(Value::Bool(true)),
-        ]));
-        let decoded_small = Value::from_bytes(&small.to_bytes()).unwrap();
-        let Value::List(small_items) = &decoded_small else {
-            panic!("list");
-        };
-        let (Value::Option(Some(a)), Value::Option(Some(b))) = (&small_items[0], &small_items[1])
-        else {
-            panic!("options");
-        };
-        assert!(!Rc::ptr_eq(a, b), "a small value makes no option table");
+        for i in (64..74).step_by(2) {
+            assert!(Rc::ptr_eq(opt(i), opt(i + 1)), "pair at {i}");
+        }
+        assert!(!Rc::ptr_eq(opt(66), opt(68)), "preserve signed zero");
+        assert!(!Rc::ptr_eq(opt(74), opt(75)), "keep long strings separate");
+        assert!(!Rc::ptr_eq(opt(0), opt(1)), "no option table at first");
     }
 
     fn list_of(v: &Value) -> Items {

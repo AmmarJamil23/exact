@@ -49,7 +49,7 @@ pub struct MeasurementToken {
 struct RowHeight {
     height: f64,
     generation: u64,
-    /// `0` means unmeasured; valid layout epochs start at `1`.
+    /// Layout epochs start at one. Zero marks an unmeasured row.
     measured_epoch: u64,
 }
 

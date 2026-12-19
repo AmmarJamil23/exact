@@ -502,3 +502,30 @@ fn display_metadata_reads_role_tokens_without_copying_each_one() {
         "{both} with display, {scene} without, {count} nodes"
     );
 }
+
+#[test]
+fn replacements_without_listitem_roles_skip_pairing_allocations() {
+    use exact_scene::{row_pairs::collect_from_revision, Acknowledgement, Authored, Role};
+    let held = rows(32);
+    let mut next = held.clone();
+    next.items[1].node.generation += 1;
+    next.sides.roles.insert(
+        2,
+        (Authored::new(2, Role::Dialog as u32, 0, 0), String::new()),
+    );
+    let mut producer = Producer::new(1, 1).unwrap();
+    producer.next(held.clone()).unwrap().unwrap();
+    producer
+        .acknowledge(&Acknowledgement::new(1, 1, 1))
+        .unwrap();
+    let delta = producer.next(next).unwrap().unwrap();
+    assert_eq!(
+        (delta.nodes.len(), delta.removals.len(), delta.roles.len()),
+        (1, 1, 1)
+    );
+    ALLOCATIONS.with(|c| c.set(Some(0)));
+    let pairs = collect_from_revision(&held, &delta, &[1], None);
+    let allocated = ALLOCATIONS.with(|c| c.replace(None)).unwrap();
+    assert!(pairs.is_empty());
+    assert_eq!(allocated, 0);
+}

@@ -582,7 +582,7 @@ fn the_driver_restores_wide_child_order() {
 }
 
 #[test]
-fn a_long_ascii_run_keeps_one_grapheme_table() {
+fn a_long_ascii_run_uses_byte_offsets_for_graphemes() {
     for scalars in [8192, 65_536] {
         let world = worlds::shifted(scalars);
         let mut job = LayoutReleases::default().into_job(1, 1, world.tree, page::solvers());
@@ -599,10 +599,9 @@ fn a_long_ascii_run_keeps_one_grapheme_table() {
                 .sum::<usize>(),
             scalars
         );
-        // Plain ASCII needs one grapheme table and no line-break projection.
-        // The advance prefix (f64) matches its size on 64-bit hosts. Both
-        // trim tables (u32) match it on 32-bit hosts.
-        let expected = if usize::BITS == 64 { 2 } else { 3 };
+        // Every byte is a boundary here. Only the f64 advance prefix on
+        // 64-bit hosts or the two u32 trim tables on 32-bit hosts match.
+        let expected = if usize::BITS == 64 { 1 } else { 2 };
         assert_eq!(tables, expected, "{bytes}-byte allocations");
         println!(
             "{scalars} scalars, {tables} allocations of {bytes} bytes, {} ns",

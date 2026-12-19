@@ -94,11 +94,6 @@ impl ItemStore {
         self.index.contains_key(id)
     }
 
-    #[inline]
-    pub(crate) fn max_id(&self) -> Option<u32> {
-        self.dense.iter().map(|item| item.node.node).max()
-    }
-
     pub(crate) fn insert(&mut self, id: u32, item: Item) -> Option<Item> {
         if let Some(&idx) = self.index.get(&id) {
             return Some(core::mem::replace(&mut self.dense[idx as usize], item));
@@ -118,7 +113,7 @@ impl ItemStore {
         let idx = self.index.remove(id)? as usize;
         let removed = self.dense.swap_remove(idx);
         if let Some(moved) = self.dense.get(idx) {
-            *self.index.get_mut(&moved.node.node).unwrap() = idx as u32;
+            self.index.insert(moved.node.node, idx as u32);
         }
         Some(removed)
     }
@@ -149,12 +144,10 @@ impl ItemStore {
     }
 
     pub(crate) fn replace_whole(&mut self, items: Vec<Item>) {
-        let max_id = items.iter().map(|item| item.node.node).max().unwrap_or(0);
-        self.index = CompactMap::build_indexed(items.len(), max_id, |index| {
-            for (idx, item) in items.iter().enumerate() {
-                index.insert(item.node.node, idx as u32);
-            }
-        });
+        self.index.reset_for_whole(items.len(), items.iter().map(|i| i.node.node));
+        for (idx, item) in items.iter().enumerate() {
+            self.index.insert(item.node.node, idx as u32);
+        }
         self.dense = items;
     }
 
@@ -383,7 +376,7 @@ impl Snapshot {
             }
         };
         let after = |n: u32| match &whole_tree {
-            Some((index, _, _)) => index.contains_key(&n),
+            Some((index, _)) => index.contains_key(&n),
             None => upserts.contains_key(&n) || (self.items.contains_key(&n) && !gone.contains(n)),
         };
         #[cfg(any(test, exact_canvas_measure))]
@@ -458,7 +451,7 @@ impl Snapshot {
         if !gone.is_empty() {
             self.authored_inert -= self.items.remove_many(gone);
             if gone.len().saturating_mul(2) >= self.parents.len() && self.parents.len() > 32 {
-                self.parents.retain(|k, _| !gone.contains(*k) || upserts.contains_key(k));
+                self.parents.retain(|k| !gone.contains(*k) || upserts.contains_key(k));
             } else {
                 for &g in gone.iter() {
                     if !upserts.contains_key(&g) {
@@ -471,8 +464,8 @@ impl Snapshot {
             self.authored_inert =
                 items.iter().filter(|item| item.node.flags & flag::AUTHOREDINERT != 0).count()
                     as u32;
-            if let Some((index, parent_indices, max_id)) = whole_tree {
-                self.install_parents(&items, &parent_indices, h.roots as usize, max_id);
+            if let Some((index, parent_indices)) = whole_tree {
+                self.install_parents(&items, &parent_indices, h.roots as usize, &index);
                 self.items = ItemStore { dense: items, index };
             } else {
                 self.items.replace_whole(items);

@@ -40,7 +40,6 @@ struct Mounted {
     slot: Option<SlotId>,
     facts: Rc<RowFacts>,
 }
-#[derive(Clone)]
 struct RowFacts {
     reads: BTreeSet<usize>,
     style: Option<(usize, Rc<RowStyle>)>,
@@ -548,7 +547,6 @@ impl List {
         let window = list.children()?;
         let mut nodes = Vec::with_capacity(window.len());
         let mut mounted = Vec::with_capacity(window.len());
-        let mut body_reads = BTreeSet::new();
         for child in window {
             let rendered = list.render(
                 child,
@@ -560,7 +558,7 @@ impl List {
                 live,
                 limit.saturating_sub(list.bytes),
             )?;
-            body_reads.extend(rendered.facts.reads());
+            Rc::make_mut(&mut list.body_reads).extend(rendered.facts.reads());
             list.bytes = list.charge_row(list.bytes, rendered.facts.bytes, limit)?;
             nodes.push(rendered.node);
             mounted.push(Mounted {
@@ -569,7 +567,6 @@ impl List {
                 facts: Rc::new(rendered.facts),
             });
         }
-        list.body_reads = Rc::new(body_reads);
         list.mounted = Rc::new(mounted);
         Ok((nodes, list))
     }

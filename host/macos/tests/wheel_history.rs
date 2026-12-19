@@ -33,6 +33,11 @@ fn only_appkit_links_wheel_and_history_input() {
         let (_, swift) = emit_links(&selected);
         assert!(swift.contains("wheelInput.route("));
         assert_eq!(
+            swift.contains("var wheelNode: UInt32?")
+                && swift.contains("currentEvent?.type == .scrollWheel"),
+            source.contains(" wheel=turn")
+        );
+        assert_eq!(
             swift.contains("trackSwipeEvent("),
             source.contains("historyswipe=")
         );
@@ -43,6 +48,8 @@ fn only_appkit_links_wheel_and_history_input() {
     .unwrap();
     let (_, swift) = emit_links(&select_for_plan(&hello, &config, true));
     assert!(!swift.contains("trackSwipeEvent(") && !swift.contains("wheelInput.route("));
+    assert!(!swift.contains("wheelNode"));
+    assert!(!include_str!("../swift/Text.swift").contains("wheelNode"));
 }
 
 #[test]

@@ -484,11 +484,7 @@ fn mounted_owner_refresh_includes_each_native_pane() {
         assert!(keyboard.contains("refreshMountedOwners(view)"));
         let refresh = body("func refreshMountedOwners(");
         assert!(refresh.contains("reportSearchOwners(view)"));
-        assert_eq!(refresh.contains("Arrangements.installed(view)"), scroll);
-        assert_eq!(
-            refresh.contains("for pane in state.roots.values { pane.report() }"),
-            scroll
-        );
+        assert_eq!(refresh.contains("reportArrangedOwners(view)"), scroll);
     }
 }
 

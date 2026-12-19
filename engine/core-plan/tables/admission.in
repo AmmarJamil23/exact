@@ -484,16 +484,13 @@ admission! {
 // Only a signed UIKit product or a live GTK presenter has an updater.
 const DELIVERY_CHECK: &str = "deliveryCheck";
 
-// AppKit selects this window command through the ordered host drain.
-const PAGE_ZOOM_COMMAND: &str = "setPageZoom";
-
-const APPKIT_EVENTS: &[&str] = &[
-    "handlers.event.pointerdown",
-    "handlers.event.pointermove",
-    "handlers.event.pointerup",
+const APPKIT_WHEEL_EVENTS: &[&str] = &[
     "handlers.event.wheel",
     "handlers.event.historyswipe",
 ];
+
+// AppKit selects this window command through the ordered host drain.
+const PAGE_ZOOM_COMMAND: &str = "setPageZoom";
 
 // This command changes layout in the action's own turn.
 const ROOT_FONT_COMMAND: &str = "setRootFontSize";

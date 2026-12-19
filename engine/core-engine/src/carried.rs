@@ -1162,11 +1162,9 @@ pub(super) fn pointer_target(
         let handler = plan.handler(id);
         match handler.event {
             EventKind::Wheel => {
-                wheel = match exact_core_plan::wheel_consumption(plan, handler.action) {
-                    Some(false) => 1,
-                    Some(true) => 2,
-                    None => unreachable!("conditional wheel veto refused at admission"),
-                };
+                let veto = exact_core_plan::wheel_consumption(plan, handler.action)
+                    .expect("conditional wheel veto refused at admission");
+                wheel = if veto { 2 } else { 1 };
             }
             EventKind::Historyswipe => history = 1,
             EventKind::Pointerdown => down = 1,

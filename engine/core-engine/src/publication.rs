@@ -1409,3 +1409,7 @@ impl AsRef<Tables> for Projection {
 mod helpers;
 use helpers::fault;
 pub(super) use helpers::{extent, is_split_placeholder, navigates, Keyed, Staged};
+
+#[cfg(test)]
+#[path = "publication_tests.rs"]
+mod tests;

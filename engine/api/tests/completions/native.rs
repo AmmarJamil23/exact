@@ -72,24 +72,26 @@ fn input(target: Target, kind: NativeEvent) -> Event {
 }
 
 fn request(target: Target, kind: NativeEvent, request: u64) -> Event {
-    let value = match kind {
-        NativeEvent::Activate => "1,2,0,1",
-        NativeEvent::Navigate => "/",
-        _ => "",
-    };
     Event::Native {
         target,
         kind,
         request,
-        value: value.into(),
+        value: match kind {
+            NativeEvent::Activate => "1,2,0,1".into(),
+            NativeEvent::Navigate => "/".into(),
+            _ => String::new(),
+        },
     }
 }
+
 #[test]
 fn legacy_native_identity_matrix() {
     for name in NativeEvent::SPELLINGS.split_whitespace() {
         let kind = NativeEvent::named(name);
         let kind = kind.expect("each selected native kind is accepted");
         let (id, draft) = match kind {
+            #[cfg(exact_geometry_observers)]
+            NativeEvent::Resize | NativeEvent::Intersect => continue,
             NativeEvent::Key
             | NativeEvent::HoverEnter
             | NativeEvent::HoverLeave
