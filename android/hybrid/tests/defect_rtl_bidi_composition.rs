@@ -15,7 +15,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const PKG: &str = "org.exact.bidiprobe";
-const DUMP_PATH: &str = "/sdcard/exact-bidi-probe.xml";
 
 const BIDI_PROBE_APP: &str = r##"
 component App:
@@ -383,7 +382,6 @@ struct InstalledApk {
 impl Drop for InstalledApk {
     fn drop(&mut self) {
         let _ = adb(&self.serial, &["shell", "am", "force-stop", &self.pkg]);
-        let _ = adb(&self.serial, &["shell", "rm", "-f", DUMP_PATH]);
         let _ = adb(&self.serial, &["uninstall", &self.pkg]);
     }
 }
@@ -803,6 +801,25 @@ fn parse_bounds_center(xml: &str, resource_id: &str) -> Option<(i32, i32)> {
     Some(((l + r) / 2, (t + b) / 2))
 }
 
+// A busy device can report success without writing a dump. Never reuse an old screen.
+fn await_screen<T>(serial: &str, label: &str, read: impl Fn(&str) -> Option<T>) -> T {
+    let dump = r#"f=$(mktemp /data/local/tmp/exact-bidi.XXXXXX) || exit 1
+trap 'rm -f "$f"' EXIT
+uiautomator dump "$f" >&2 && test -s "$f" && cat "$f""#;
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (ok, xml, err) = adb(serial, &["shell", dump]);
+        if let Some(value) = ok.then(|| read(&xml)).flatten() {
+            return value;
+        }
+        assert!(
+            Instant::now() < until,
+            "missing {label} on {serial}: {err} {xml}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn verify_outside_process_shipping_bidi(serial: &str, shipping_apk: &Path) {
     let _ = adb(serial, &["shell", "am", "force-stop", PKG]);
     let _ = adb(serial, &["uninstall", PKG]);
@@ -822,55 +839,19 @@ fn verify_outside_process_shipping_bidi(serial: &str, shipping_apk: &Path) {
     assert!(ok, "shipping APK launch failed on {serial}: {out} {err}");
 
     let btn_id = format!("{PKG}:id/btn-update");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut center = None;
-    let mut last_xml = String::new();
-    while Instant::now() < deadline {
-        let (dump_ok, _, _) = adb(serial, &["shell", "uiautomator", "dump", DUMP_PATH]);
-        if dump_ok {
-            let (cat_ok, xml, _) = adb(serial, &["shell", "cat", DUMP_PATH]);
-            if cat_ok {
-                if let Some(pt) = parse_bounds_center(&xml, &btn_id) {
-                    center = Some(pt);
-                    break;
-                }
-                last_xml = xml;
-            }
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
-    let (bx, by) = center.unwrap_or_else(|| {
-        panic!(
-            "btn-update did not appear in outside-process uiautomator dump; last xml={last_xml:?}"
-        )
-    });
+    let (bx, by) = await_screen(serial, &btn_id, |xml| parse_bounds_center(xml, &btn_id));
     let (ok, out, err) = adb(
         serial,
         &["shell", "input", "tap", &bx.to_string(), &by.to_string()],
     );
     assert!(ok, "adb input tap failed: {out} {err}");
 
-    let expected_bidi =
-        "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} Exact 99 \u{05e9}\u{05dc}\u{05d5}\u{05dd}";
-    let expected_state = format!("State | v={expected_bidi} | n=0 | first=\"");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        let (dump_ok, _, _) = adb(serial, &["shell", "uiautomator", "dump", DUMP_PATH]);
-        if dump_ok {
-            let (cat_ok, xml, _) = adb(serial, &["shell", "cat", DUMP_PATH]);
-            if cat_ok
-                && xml.contains(&expected_state)
-                && xml.contains(&format!("text=\"{expected_bidi}\""))
-            {
-                return;
-            }
-            last_xml = xml;
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
-    panic!(
-        "outside-process uiautomator dump did not observe expected BiDi state {expected_state:?}; last xml={last_xml:?}"
-    );
+    let bidi = "مرحبا Exact 99 שלום";
+    let state = format!("text=\"State | v={bidi} | n=0 | first=\"");
+    let field = format!("text=\"{bidi}\"");
+    await_screen(serial, &state, |xml| {
+        (xml.contains(&state) && xml.contains(&field)).then_some(())
+    });
 }
 
 const FIRST_PREFIX: &str = "\u{0645}\u{0631}\u{062d}\u{0628}";
