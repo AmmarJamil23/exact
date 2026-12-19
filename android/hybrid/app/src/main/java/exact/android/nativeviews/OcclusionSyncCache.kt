@@ -359,7 +359,8 @@ internal class OcclusionSyncCache {
         val opaque = scene.hasOpaqueBackground(n, 255)
         val isVideoUnderlay = videoUnderlaysEnabled && n.kind == KIND_VIDEO
         val isUnderlay = n.kind == KIND_NATIVE_VIEW || isVideoUnderlay
-        if ((isUnderlay || opaque || (n.bgColor ushr 24) != 0) && n.shownWidth > 0f && n.shownHeight > 0f) {
+        val painted = (n.bgColor ushr 24) != 0 || (EXACT_GRADIENTS_ENABLED && scene.gradients.isPainted(n.id))
+        if ((isUnderlay || painted) && n.shownWidth > 0f && n.shownHeight > 0f) {
             val loX = max(x0, clipL)
             val loY = max(y0, clipT)
             val hiX = min(x1, clipR)

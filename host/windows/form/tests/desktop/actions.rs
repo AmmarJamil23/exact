@@ -3,6 +3,16 @@ use windows::Win32::UI::Accessibility::*;
 
 const CLIENT: &str = "EXACT_TEST_REVIEW_BUTTON";
 
+#[cfg(all(feature = "gpu-fields", feature = "markdown"))]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with hardware Direct2D"]
+fn seeded_markdown_restores_the_field_device() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("textarea value", r#"textarea markup="markdown" value"#)
+        .replace("A walk by the river?", "*Rain* after ~~lunch~~ **today**");
+    reflow::run(&source, Trial::Recovery)
+}
+
 #[test]
 #[ignore = "run alone on Windows with the form window hidden"]
 fn seeded_hidden_submit_honors_key_order_and_undo() {

@@ -681,7 +681,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         #[cfg(test)]
         census.observe_routes(&mut selected);
         crate::control::admission::hand(plan, &selected);
-        if crate::route_scroll::scalar_session(plan) || crate::static_pages::is_scalar_session(plan)
+        if scalar_session(plan)
+            || crate::static_pages::is_scalar_session(plan)
+            || requests::has_refresh(plan)
         {
             selected.facts.transactional.get_or_init(|| true);
         }
@@ -922,12 +924,6 @@ pub(crate) fn activated(plan: &Plan, development: bool) -> bool {
     plan.router.is_some() && (development || enabled(plan)) && plan.facts.cold_region.is_none()
 }
 
-pub(crate) fn repeat_page_gates(plan: &Plan) -> bool {
-    (!plan.resource_pages.is_empty() || plan.facts.app_module.has_owned_sources())
-        && !crate::resource::sources::keyed(plan)
-        && crate::mutation::can_cycle_gates(plan)
-}
-
 pub(crate) fn dialog_or_popover(plan: &Plan, site: usize) -> bool {
     props::has_prop(plan, site, exact_kernel_style::PropId::Popover)
         || nodes::plan_element(plan, &plan.node(exact_plan::NodesId(site as u32)))
@@ -1058,7 +1054,9 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "continuation", options.has_continuation);
     let source = select_template(&source, "startup", options.startup);
     let viewport = crate::resource::sources::platforms(plan);
-    let source = select_template(&source, "gate-sweep", repeat_page_gates(plan));
+    let mut source = select_template(&source, "refresh", requests::refreshable(plan));
+    let sweep = !options.deferred_local && crate::mutation::order_route_gates(plan, &mut source)?;
+    let source = select_template(&source, "gate-sweep", sweep);
     let source = select_template(&source, "platform-gates", viewport);
     let source = select_template(&source, "page-gates", !plan.resource_pages.is_empty());
     let source = select_template(&source, "world-gates", plan.facts.worlds.enabled());

@@ -735,6 +735,10 @@ struct PrePushAndInsetProbeMain {
       host.layoutEntries()
       check(altNav.view.frame == next, "display change combined two window sizes")
       check(tab1Root.view.bounds.size == next.size, "display change delivered an intermediate page")
+      host.viewport = next.size
+      settleWindowPlacement(host, from: old.size)
+      check(altNav.view.frame == old.intersection(next), "fixed outlet kept the new window size")
+      host.viewport = old.size
       let partial = CGRect(x: 0, y: 0, width: old.width, height: 160)
       host.placed = (host, partial)
       host.layoutEntries()

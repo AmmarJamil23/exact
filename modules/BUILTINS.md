@@ -76,7 +76,12 @@ update is ready, `staged` turns `true` and `deliveryActivate()` switches
 to it. Standalone Linux apps and `"nextLaunch"` builds refuse both
 commands.
 
-On iOS, add a signed [`delivery.json`](../toolchain/guides/app.md) beside
+On iOS, include `production: bool` in the shape you read from
+`exactDelivery()`. A release build returns `true`. A development build,
+including a preview installed on a phone, returns `false`. The flag works
+without `delivery.json` and stays the same across updates.
+
+Add a signed [`delivery.json`](../toolchain/guides/app.md) beside
 `app.contract` to use `deliveryCheck()`. The app checks automatically
 after its first frame. Check Now uses the same origin and joins any check
 in progress. A verified update runs on the next launch.

@@ -115,13 +115,13 @@ Which packages and native modules the app links, and how each is configured.
 
 List the capabilities your operations require in `app.json`. Run `exact check` with a target, such as `exact check ios`, to catch a missing capability (`manifest-grant-missing`). A check without a target can pass with a missing grant.
 
-See [standard packages](../../modules/PACKAGES.md) for target support and per-package requirements. If a target check reports a missing setting, use the diagnostic to find the key.
+Check [which standard package calls run on each host](../../modules/PACKAGES.md#where-packages-run) before adding grants. The web supports selected operations. On iOS, Android, macOS and Linux, only the `writeText` statement from `@exact/clipboard` runs from Contract. The table below lists declared capabilities, including ones a host refuses.
 
 - For `manifest-usage-description-missing`, add the Apple usage text in `apple.permissions`.
 - For `manifest-android-permission-missing`, add the Android permission and its purpose in top-level `permissions`.
 - For `manifest-config-missing`, supply the package setting in `config`.
 
-For example, an app that takes photos and copies text includes these entries in its manifest.
+For example, a web app that takes photos and copies text includes these entries in its manifest.
 
 ```json
 {
@@ -129,7 +129,7 @@ For example, an app that takes photos and copies text includes these entries in 
 }
 ```
 
-The table includes the streams and views declared by each package. Contract can import the operations and result shapes. It refuses imports of standard package streams (`contract-module-stream-unsupported`) and views (`contract-module-view-unsupported`).
+Contract refuses imports of standard package streams (`contract-module-stream-unsupported`), views (`contract-module-view-unsupported`) and operations that require bytes, such as `writePng` (`contract-module-bytes`).
 
 | Capability | Package | Needed by |
 |---|---|---|
@@ -186,7 +186,7 @@ If the app uses a Rust data crate instead, return the literal from `grants()` in
 | `net.fetch https://*.example.com` | `*` as the leftmost label of a domain with at least two labels | `fetch` to every host strictly under the domain. |
 | `net.fetch https:` | A scheme alone | `fetch` to every origin of the scheme. |
 | `net.fetch local-network` | The word `local-network` | `fetch` to devices on the local network. |
-| `net.websocket wss://feed.example.com` | The same four forms, with `ws` and `wss` | A `WebSocket` to the target. |
+| `net.websocket wss://feed.example.com` | The same four forms, with `ws` and `wss` | Limits the socket destination. The default web and native TypeScript sources have no WebSocket client. For a one-way web feed, use [server-sent events](../../web/DATA.md#follow-a-declared-stream). |
 | `net.dns-sd _wled._tcp` | A DNS-SD service type | Discovering that service on the local network. |
 | `net.listen unix:/tmp/app` | `unix:` or `unix:<absolute path prefix>` | Listening on a Unix domain socket with `exactListen` on desktop hosts. |
 | `fs.read app:/`, `fs.write doc:/` | An absolute path, `app:/`, `doc:/`, `home:/<folder>` or, for `fs.read` only, `bundle:/` (JSON-quote a path with spaces) | Reading or writing files under the path. `home:/` needs a folder under it. |

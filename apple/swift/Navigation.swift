@@ -1366,6 +1366,20 @@ private func inspectorGuardsDetail(_: some UIView, _: UINavigationController) ->
 private func mountedInspector(_: some UIView) -> UInt64? { nil }
 private func syncInspector(_: some UIView, _: [ExactSceneEntry]) -> UInt64? { nil }
 
+// A fixed root can exactly fill the old display. If the resize publishes no
+// new scene, its existing placement still determines the page to measure.
+@MainActor func settleWindowPlacement(_ host: SessionView, from previous: CGSize) {
+  guard usesOwnerViewport(host) else { return }
+  for outlet in host.navigation.keys {
+    if let (parent, frame) = host.placement(outlet), parent === host,
+      frame == CGRect(origin: .zero, size: previous)
+    {
+      host.layoutEntries()
+      return
+    }
+  }
+}
+
 private func usesOwnerViewport(_: some UIView) -> Bool { false }
 private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
   nil

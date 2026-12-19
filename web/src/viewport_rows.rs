@@ -569,11 +569,16 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         runtime.push_str("for(const [,list]of platformPointer)list.removeEventListener('change',platformChanged);");
     }
     topology.close(&mut runtime, "platformTopologyChanged");
+    runtime.push_str(PLATFORM_REMOVE);
+    if !super::read_only(plan) {
+        runtime.push_str("if(wake!==null)clearTimeout(wake);wake=null;");
+    }
     runtime.push_str(if plan.facts.development {
-        PLATFORM_LIFETIME
+        "for(const entry of book.values())if(entry.status==='Pending'){entry.status='OwnerGone';entry.controller.abort();}}"
     } else {
-        PLATFORM_LIFETIME_RELEASE
+        "for(const entry of book.values())if(entry.status==='Pending'){book.delete(entry.capability);entry.controller.abort();}}"
     });
+    runtime.push_str(PLATFORM_LIFETIME);
     if !topology.is_empty() {
         runtime.push_str("true");
     }
@@ -739,9 +744,8 @@ const PLATFORM_SAMPLE_SINGLE: &str = "const [index]=platformRows,row=resources[i
 const PLATFORM_CHANGED: &str = "function platformChanged(){if(!r.isConnected)platformRetire();if(!hidden&&platformFrame===null)platformFrame=requestAnimationFrame(()=>platformSample());}\n";
 const PLATFORM_RETIRE: &str = "
 function platformRetire(){if(platformEntry.status==='OwnerGone')return;hidden=true;platformEntry.status='OwnerGone';if(platformFrame!==null)cancelAnimationFrame(platformFrame);platformFrame=null;";
-const PLATFORM_LIFETIME: &str = r#"removeEventListener('pagehide',platformPageHide);removeEventListener('pageshow',platformPageShow);r.removeEventListener('exact-retire',platformRetire);if(wake!==null)clearTimeout(wake);wake=null;for(const entry of book.values())if(entry.status==='Pending'){entry.status='OwnerGone';entry.controller.abort();}}
-const platformPageHide=event=>{if(!event.persisted)platformRetire();},platformPageShow=event=>{if(event.persisted)platformChanged("#;
-const PLATFORM_LIFETIME_RELEASE: &str = r#"removeEventListener('pagehide',platformPageHide);removeEventListener('pageshow',platformPageShow);r.removeEventListener('exact-retire',platformRetire);if(wake!==null)clearTimeout(wake);wake=null;for(const entry of book.values())if(entry.status==='Pending'){book.delete(entry.capability);entry.controller.abort();}}
+const PLATFORM_REMOVE: &str = "removeEventListener('pagehide',platformPageHide);removeEventListener('pageshow',platformPageShow);r.removeEventListener('exact-retire',platformRetire);";
+const PLATFORM_LIFETIME: &str = r#"
 const platformPageHide=event=>{if(!event.persisted)platformRetire();},platformPageShow=event=>{if(event.persisted)platformChanged("#;
 const PLATFORM_LIFETIME_END: &str = r#");};
 addEventListener('pagehide',platformPageHide);addEventListener('pageshow',platformPageShow);r.addEventListener('exact-retire',platformRetire);

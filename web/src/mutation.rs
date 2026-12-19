@@ -370,8 +370,16 @@ pub(crate) fn script(
     let write_start = js.len();
     js.push_str(crate::tx_opt::apply_write(plan, development));
     let write_span = write_start..js.len();
-    reply_source |=
-        crate::tx_opt::emit_source_tables(plan, development, &reached, page, census, &mut js)?;
+    let direct = routed && !launch && crate::routes::requests::scalar_reads(plan);
+    reply_source |= crate::tx_opt::emit_source_tables(
+        plan,
+        development,
+        &reached,
+        page,
+        census,
+        &mut js,
+        direct,
+    )?;
     if crate::routes::joined(plan) {
         js.push_str(if crate::expr::indexed(plan) {
             "];const k='';const items=[];const indices=[];"
@@ -440,6 +448,7 @@ pub(crate) fn script(
         after_history: routed && crate::routes::defers_until_stamp(plan, data_module),
         keyed: crate::resource::sources::keyed(plan),
         mutations: !plan.mutations.is_empty(),
+        direct,
         app_mutations,
         modules: !plan.modules.is_empty(),
     };
@@ -476,27 +485,13 @@ pub(crate) fn script(
         Vec::new()
     };
     let has_kept = !kept_indices.is_empty();
+    let delivery = !cold && !local;
+    let read_only = crate::resource::sources::read_only(plan);
+    let writes = delivery && !read_only;
     let runtime = if cold {
         include_str!("region-turn.js").to_owned()
     } else {
-        let read_only = crate::resource::sources::read_only(plan);
-        let template = host::request_template(
-            include_str!("mutation.js"),
-            !local && !read_only,
-            // Keep the scheduler for host-managed pages and work that can land later.
-            development
-                || routed
-                || crate::admission::auth::declared(plan)
-                || plan
-                    .mutations
-                    .iter()
-                    .any(|m| m.mode == exact_plan::MutationMode::Queue || m.then.is_some()),
-        );
-        let template = if !development && read_only {
-            events::replace_once(&template, "function schedule(){}", "")?
-        } else {
-            template
-        };
+        let template = host::page_request_template(plan, writes, development || routed);
         let template = crate::admission::auth::reply_fields(plan, &template)?;
         let template = reply_recovery(&template, reply_source, reply_cause)?;
         let template = crate::resource::request_mount(&template, plan)?;
@@ -704,7 +699,6 @@ pub(crate) fn script(
     )?;
     let runtime = crate::commands::scheme_turn(plan, runtime, census.scheme_cookie.as_ref())?;
     let runtime = crate::number_rows::wire(plan, runtime, true)?;
-    let delivery = !cold && !local;
     let runtime = if delivery {
         crate::resource::sources::wire(plan, runtime, &instance_slots, late, development)?
     } else {
@@ -716,7 +710,7 @@ pub(crate) fn script(
     let runtime = crate::admission::clock::wire(
         plan,
         runtime,
-        delivery,
+        writes,
         census.split_regions && !cold,
         transport.after_history,
     )?;
@@ -744,10 +738,10 @@ pub(crate) fn script(
     let runtime = crate::app_data::esm::wire(plan, runtime, delivery)?;
     let runtime = crate::web_keep::wire_runtime(plan, &kept_indices, routed, runtime, &mut head);
     if plan.facts.app_module.enabled() {
-        head = crate::app_data::esm::wire_route_gates(head, crate::routes::repeat_page_gates(plan));
+        head = crate::app_data::esm::wire_route_gates(head, repeat_page_gates(plan));
     }
     let runtime = if delivery && !plan.resource_pages.is_empty() {
-        crate::resource::sources::order_gates(plan, &mut head, runtime)?
+        gates::order_page_gates(plan, &mut head, runtime)?
     } else {
         runtime
     };
@@ -1152,7 +1146,11 @@ pub(crate) fn script(
         if local {
             js.push_str("const work=[],cancelled=[],capabilities=[],deliveries=[],book=new Map(),wake=null,complete=()=>'UnknownCapability',land=()=>verdict='Accepted',schedule=()=>{};let sample=()=>performance.now();");
         }
-        js.push_str(include_str!("mutation-dev.js"));
+        js.push_str(&crate::routes::select_template(
+            include_str!("mutation-dev.js"),
+            "writes",
+            !read_only,
+        ));
     }
     if routed && development {
         js.push_str(&crate::routes::development(plan));
@@ -1455,7 +1453,8 @@ pub(crate) fn script(
 #[path = "mutation_gates.rs"]
 mod gates;
 pub(crate) use gates::{
-    can_cycle_gates, guard_gates, guarded, keyed_gate, resource_gate, unread_router,
+    can_cycle_gates, guard_gates, guarded, keyed_gate, order_route_gates, repeat_page_gates,
+    resource_gate, unread_router,
 };
 
 #[path = "mutation_host.rs"]

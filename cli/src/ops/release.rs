@@ -1408,13 +1408,16 @@ pub fn migrate(request: &Request) -> Outcome {
     }
     let from_exact2 = request.flag("from-exact2");
     let general = [
-        "contract: run `contract migrate <file.contract>` to rewrite retired syntax and type-checked record copies, then `contract check <file.contract> --fix` for other local repairs",
-        "data-layer: declare HTTP reads and mutations as Contract `source` blocks (using `{secret:name}` headers), durable local rows as Contract `collection`s, and TypeScript logic as one named export per source in `app.ts` (instead of a single `answer` dispatcher)",
-        "persist: declare exact3 persisted slots explicitly (LLP 1209.008 D4)",
-        "secret.keep: preserve Keychain/Keystore entries under same bundle ID via recoverable namespace rebinding",
-        "storage.fs: copy files by key before atomic activation",
-        "storage.sqlite: link opt-in @exact/migrate-v2 only for migration binaries (0 B in steady-state binaries)",
-        "ota: ship store binary embedding trust/ root.1 and retire legacy exact2 update directory after first blessed launch",
+        "contract: this checklist is read-only. On a copy, run `contract migrate <file.contract>` for retired syntax and record copies, then `contract check <file.contract> --fix` for local repairs.",
+        "data-layer: on all five hosts, replace `answer` with one named export per app source in `app.ts`. Declare HTTP requests in Contract `source` blocks. For account reads, web uses same-origin cookies, iOS account builds fill `{secret:name}` headers and Linux allows only GET /api/me at the issuer. Android and macOS refuse account reads.",
+        "collection: macOS and Linux admit local rows. iOS and Linux admit account rows. Web and Android refuse collections. Local iOS rows require a qualification build.",
+        "streams: web supports declared SSE via `event_streams` (LLP 1016.000). WebSocket actors are planned for web, iOS and Android (LLP 1209.001 D3).",
+        "packages: run `exact check <host>` for each target. Web supports selected standard package calls. On iOS, Android, macOS and Linux only the `writeText` statement from `@exact/clipboard` runs. Broader mobile support is planned (LLP 1209.003 D1).",
+        "persist: declare root settings on web, iOS, Android and macOS. Linux resets them at launch. Exact 2 migration by declaration is planned (LLP 1209.008 D4).",
+        "secret.keep: allow for sign-in again. Preserving Exact 2 credentials under the same app ID in Apple Keychain and Android Keystore is planned (LLP 1209.008 D4).",
+        "storage.fs: no host copies Exact 2 files automatically. Copying by key before activation is planned (LLP 1209.008 D4).",
+        "storage.sqlite: no host ships an importer. The native `@exact/migrate-v2` reader and web export scripts are planned (LLP 1209.008 D4).",
+        "ota: ship a new mobile binary. The iOS standalone build can bundle `delivery.json`. The Android hybrid builder omits it. Automatic trust handoff and cleanup of Exact 2 updates are planned (LLP 1209.008 D4).",
     ];
     let mut checklist: Vec<String> = general.into_iter().map(String::from).collect();
     if from_exact2 {

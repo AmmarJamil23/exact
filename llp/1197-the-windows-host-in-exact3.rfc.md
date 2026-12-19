@@ -1556,6 +1556,43 @@ UTF-16 units. The paragraph number helps choose what to keep. Require
 the same text and formatting checks before reuse. Release unused
 results when the view is complete.
 
+An edit can move a paragraph across the caret or split it in two.
+When a worker is still measuring a different paragraph from an
+earlier revision, its old line number can be misleading. Instead,
+count bytes in the rope within one field height plus two rows on
+either side of the requested paragraph. Include the requested
+line, then subtract its text. The remaining bytes, including line
+endings, bound the size of any neighbor. Stop work on a paragraph
+larger than that bound. For an unbounded request use the whole
+document. Keep the usual checks on completed replies.
+
+[Hold the original request](../host/windows/editor/tests/shaping/worker.rs)
+for `東京abcdef` in a five-row field. Keep it beside a new paragraph
+after CRLF and when it moves seven lines past the requested paragraph.
+Cancel it on a split after 東京 and when eight lines away with only
+blank lines between them. Reject the late reply even on return to
+the original text.
+
+In the [Letter form](../host/windows/form/tests/desktop/reflow.rs),
+submit a paste for layout and press Enter before painting the reply.
+Split 4,096 copies of `Latin עברית كتب ` at the midpoint or three
+quarters, 4,680 copies of `Αθήνα תל אביב ` at one quarter and
+2,572 copies of `GPU 렌더링 CPU 테스트 16 ms ` at the midpoint.
+Request an 8 ms delay before Enter, or 21 ms at three quarters.
+Prefix each paste with the case and cycle. On Windows 11 x64
+compare four optimized pairs, running the new editor first in the
+middle two. Exclude the first two of seven cycles per launch.
+
+Time Enter through local GDI flush. The median fell from 138.68 to
+88.55 ms and p95 from 174.16 to 122.26 ms. All 80 splits improved.
+Undo still needed the original paragraph and rose from 87.12 to
+87.35 ms at the median. Splitting the first sample at the midpoint
+before submission took 73.12 ms, up from 71.69 ms. Adding a break
+at its end after submission took 80.58 ms, down from 81.31 ms.
+All 168 pairs including controls and warmups matched on text, caret
+rectangles and field pixel hashes after Enter and Undo. These times
+exclude desktop presentation.
+
 A jump can change the destination without editing any text. When
 a key returns the active end of the selection to a paragraph in the
 last view of this revision, try painting immediately. A change of
@@ -2295,7 +2332,7 @@ target](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/ne-d2d1-d2d1_re
 among ordinary fields of a form. Create it on the first draw that needs
 it. Bind the field's own bitmap, draw text and selection with the same
 layout and finish the GDI copy before publishing geometry. Keep password
-fields, placeholders and decorated layouts on software. If initialization
+fields and placeholders on software. If initialization
 or drawing fails, discard the [target and its brush](https://learn.microsoft.com/en-us/windows/win32/direct2d/render-targets-overview)
 and repaint the whole field in software before publishing geometry.
 A field holds only a weak reference to the target that painted its
@@ -2345,8 +2382,9 @@ visible ranges, screen rectangles, hits and every channel at 96, 120, 144
 and 192 DPI. Allow up to 12 levels per channel for rasterization, 16
 within the color emoji's rectangle and a total below one level per
 32 pixels. Alternate the two painters on the same field for four pairs
-of 100 timed replacements. Exclude 20 warmups per batch. Measure from
-the first UTF-16 unit through local copy and caret placement.
+of 100 timed replacements, including edits inside emphasis. Exclude
+20 warmups per batch. Measure from the first UTF-16 unit through local
+copy and caret placement.
 
 [Hold the engine](../host/windows/tests/field.rs) until system input appears on
 the desktop. Check Contract echoes in order. Time from the first UTF-16 unit
@@ -3075,7 +3113,7 @@ dismissal against the picker window itself.
   pass the whole local source range to the [shared parser](../markdown/src/lib.rs).
   Text services, clipboard operations, Undo and UI Automation use the
   same UTF-16 positions. Draw markers, headings, emphasis, strikethrough,
-  code and links with DirectWrite on the software target. Links stay inert.
+  code and links with DirectWrite. Links stay inert.
   Collapsing syntax and replacing markers with controls need separate
   geometry and accessibility checks.
   - Use the [same worker](../host/windows/editor/src/tsf/prepare.rs)
@@ -3087,6 +3125,17 @@ dismissal against the picker window itself.
     styles before measuring. Only the window draws or changes colors.
     Attaching the brushes after measurement made DirectWrite measure
     the same paragraph again on the window thread.
+  - On hardware, pass decorated rows through the [DirectWrite
+    renderer](../host/windows/editor/src/tsf/line/visible.rs) even on a
+    full repaint. Each brush belongs to its target. Copy the current
+    effect color to the device brush for one glyph run or strikethrough,
+    then restore the default ink. If the renderer fails, discard the
+    device and repaint the whole field in software. Keep the measured
+    layout across display changes.
+  - Both painters round the strikethrough edges and thickness to
+    physical pixels, with at least one pixel of thickness. Fractional
+    rectangles can differ at the ends. Check for a continuous stroke
+    in the authored, selection and contrast colors at each scale.
   - Match both text and every decoration before accepting a layout.
     An edit above the paragraph can turn emphasis into code without
     changing a single letter in it. [Open a fence](../host/windows/form/tests/desktop/device.rs)

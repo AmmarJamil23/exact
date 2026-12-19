@@ -1122,6 +1122,7 @@ compile_host() {
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
     rm -f "$stage/classes/exact/android/OpenUrlStubKt.class"
+    rm -f "$stage/classes/exact/android/ExactGradientsStubKt.class"
     if [ "$has_date_picker" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactPickerHostStubKt.class"
     fi

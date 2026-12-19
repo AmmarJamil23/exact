@@ -147,6 +147,7 @@ extension SessionView: UITextViewDelegate {
   func textViewDidChangeSelection(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }
     textInputDidChangeSelection(area)
+    textAreaSelections.observe(area)
   }
   func textViewDidEndEditing(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }

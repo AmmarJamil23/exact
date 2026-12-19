@@ -844,9 +844,7 @@ fn nested(
             ));
         }
         let shell = !outlet.is_empty() && navigation_shell(plan, NodesId(id as u32));
-        let window = (!shell && split_key.is_none())
-            .then(|| crate::list_window::pitch(plan, node_id))
-            .flatten();
+        let window = crate::list_window::pitch(plan, node_id);
         if let Some(window) = window {
             census.list_windows.include(window);
             if !props::has_prop(plan, id, PropId::AccessibilityRole) {
@@ -905,19 +903,16 @@ fn nested(
                 } else {
                     children
                 };
-                let property = |prop: PropId| {
-                    node.bindings
-                        .iter()
-                        .map(|b| plan.binding(b))
-                        .find(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
-                        .map(|b| lower(plan, b.expr, scope))
-                        .transpose()
-                };
-                match property(PropId::Virtualized)? {
-                    Some(_) if window.is_some() => children,
-                    Some(enabled) => {
-                        let estimate =
-                            property(PropId::EstimatedItemHeight)?.unwrap_or("32".into());
+                match props::binding(plan, id, PropId::Virtualized) {
+                    Some(b) if window.is_some() || !crate::list_window::styles_rows(plan, b) => {
+                        children
+                    }
+                    Some(b) => {
+                        let enabled = lower(plan, b.expr, scope)?;
+                        let estimate = props::binding(plan, id, PropId::EstimatedItemHeight)
+                            .map(|b| lower(plan, b.expr, scope))
+                            .transpose()?
+                            .unwrap_or("32".into());
                         if crate::viewport_list::enabled(plan) {
                             format!(
                                 "viewportStyleRows({children},({enabled})?'content-visibility:auto;contain-intrinsic-size:auto '+({estimate})+'px;flex-shrink:0;':'')"

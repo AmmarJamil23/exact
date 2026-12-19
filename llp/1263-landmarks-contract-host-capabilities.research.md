@@ -671,6 +671,44 @@ UIKit had already resized the navigation view. Clipping the previous placement c
 
 Use the last reported viewport to recognize the full root until the window report catches up (LLP 1245.000 S3). Let a pending window resize run before the asynchronous page report. Each switch then delivered one changed sample at the destination size with 84 points of trailing clearance and one unchanged sample. The counts measure reports and revisions. They do not measure CPU time or physical display latency.
 
+### R90. Does removing the intermediate page save CPU time?
+
+Compare the R88 and R89 uninstrumented release builds on the iOS 27.1 Duo simulator. Both ran identical plan bytes. Measure user plus system CPU time for the app process with `proc_pid_rusage`. Convert Mach ticks with the host timebase. A 180 ms CPU clock interval on this host measured 4.32 million ticks. Start before the hinge command and stop 1.6 seconds after it returns. The next 280 ms used at most 0.30 ms of CPU time.
+
+Run the two builds in ABBA then BAAB order, with A for R88 and B for R89. Discard the first round trip after each launch. Retain three round trips per launch, 12 per build. The median CPU time for unfolding and refolding together was 94.6 ms for A and 84.6 ms for B. Median physical footprint after a display change was 18.5 and 18.6 MiB respectively.
+
+Pair adjacent launches. The differences between launch medians, B minus A, were −14.1, +10.9, +0.4 and −16.6 ms. A separate build ran during the first block. In the second block each build won one pair. The work counts in R89 are reproducible. The timings do not establish a speedup or a result on hardware.
+
+### R91. Does a fixed outlet inherit the width of the next display?
+
+Set the pushed list’s root to 466 by 678 points with `viewport-fit="cover"`. It exactly fills the folded display. Unfold to 951 by 669. The fixed page should be 466 points wide and clipped to 669 high. Its trailing edge now lies inside the safe area. This is the size R89 rejects for a root that actually grows with the window.
+
+The card looked correct when the screen lit up. In two traces UIKit had already resized the controller and the window update returned no scene changes. The page first reported the entire 951-point width with 84 points of trailing clearance. The resulting scene restored the fixed outlet, triggering a second changed report at 466 points with zero clearance.
+
+If the window size changes without a pending scene, check whether the root placement still equals the previous window and apply it before measuring the controller (LLP 1245.000 S3). On three subsequent round trips the first reported width was 466 in both directions. The trailing inset was zero open and 84 folded. Each unfold took one scene revision. The session keeps no additional copy of the placement.
+
+### R92. Can a scroll view recover a safe edge its parent cleared?
+
+At 200% page zoom put a column 12 page points inside each edge of the window. Let the primary scroll view extend 12 points beyond the column on all four sides. Compare a separate AppKit window at actual size with the same logical dimensions and scaled root clearance. In top, left, bottom, right order, the direct child receives 21, 16, 15, 12 points. The nested scroll view receives 9, 4, 3, 0, even though both cover the same rectangle. Skipping the column gave the direct child’s values.
+
+On macOS 27.0.1 compare all four clip insets at 50%, 100%, 125% and 200%. Inset the parent by 12, 48 and zero points. Check a centered scroll and one displaced five points horizontally and three vertically. All 24 placements matched AppKit when each parent passed its remaining clearance to the next view (LLP 1252 D3). At 50% move just the parent. With four points of document padding and remaining top insets of 2, 0 and 10, the clip receives 0, 0 and 6 points.
+
+Measure the isolated calculation with an optimized build, alternating implementations on the same hierarchy. With four levels inset one point each and no local additions, median time per call moved from 272 to 279 ns. At 32 levels it moved from 1.74 to 2.11 µs. Adding two points of clearance at every third level changed the 32-level result from 4.81 to 2.35 µs. These measurements cover one Mac and exclude drawing and layout. The extra work on deep hierarchies without additions remains a cost of checking each boundary.
+
+### R93. Do native children inherit the page’s clearance?
+
+At 200% zoom give the session 42, 32, 30 and 24 window points of clearance in top, left, bottom, right order. Place a primary list and an ordinary AppKit scroll view four page points inside both sides and six inside the top and bottom. Correcting only the list gave it 15, 12, 9 and 8 points while the native clip received 36, 28, 24 and 20. Converting the session view’s safe area at the page boundary gave both the first result. The intermediate parent and clip also matched AppKit in all 24 placements in R92. At a fixed size and 125% zoom, changing the window insets to 25, 10, 5 and 15 gave a native child and the engine 20, 8, 4 and 12. A repeat layout delivered no further sample.
+
+Measure the scroll view’s safe area getter in an optimized build on one Mac. Alternate the parent walk and AppKit inheritance, discard the first pair and take the median of six batches per implementation. At four levels with no local additions, 40,000 steady reads per batch took 300 and 35 ns per read. At 32 levels they took 1,879 and 34 ns. Alternating the root’s additional top inset between 44 and 16 points for 600 reads per batch at 32 levels took 24.88 and 23.18 µs per change and read. The sums of all four edges agreed. These times exclude drawing and a layout pass.
+
+### R94. Which scroll policies can move a row at fixed padding?
+
+Give a vertical scroll view at least 140 points of top padding and 90 at the bottom, each reading the corresponding window safe edge. Scroll until the large title collapses. Add 28 and 17 points to the root controller’s top and bottom insets, reduce them to 12 and 5, then remove both. Measure the same row in window coordinates after each change. The document keeps its padding and scene revision throughout.
+
+With `always` and `scrollable-axes`, saving the reader only for `automatic` let the row move from −132 to −104 points on the SE simulator running iOS 26.5. It finished at −120. On the folded Duo simulator running iOS 27.2 the row moved from −80 to −76 and back. UIKit changed the scroll view’s native top inset by 28 points on the first phone and four on the second.
+
+Remember the position for all three native adjustment policies (LLP 1245.000 S3). In release builds the row stayed at −132 on the SE and −80 on both Duo displays. Repeat with the default policy under ordinary and transparent bars. All twelve runs kept the same row position and revision. Check an elastic pull during the first change so even a window without a home indicator has bottom clearance. Under `never`, moving from 220 to 224 while a report is pending must leave the reader at 224.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

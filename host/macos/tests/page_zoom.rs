@@ -22,9 +22,8 @@ fn page_zoom_selects_only_the_window_that_can_present_it() {
     assert!(selected.host_commands && selected.window_commands && selected.viewport);
     assert!(!selected.no_std);
     let (_, swift) = emit_links(&selected);
-    assert!(swift.contains(include_str!("../swift/PageZoom.swift")));
-    let projection = include_str!("../swift/ZoomScroll.swift");
-    assert!(!swift.contains(projection));
+    let projection = include_str!("../swift/PageZoom.swift");
+    assert!(swift.contains(projection));
     let routed = contract::compile(include_str!("mail/zoom-scroll.contract")).unwrap();
     for worker in [false, true] {
         let mut options = MacosAppConfig::defaults_for("zoom-list");
@@ -38,7 +37,7 @@ fn page_zoom_selects_only_the_window_that_can_present_it() {
         contract::compile("component App\n  action dim\n    setWindowOpacity(0.75)\n  view\n    button press=dim\n      text \"Dim\"\n").unwrap(),
     ] {
         let (_, swift) = emit_links(&select_for_plan(&plain, &config, true));
-        assert!(!swift.contains(include_str!("../swift/PageZoom.swift")));
+        assert!(!swift.contains(projection));
     }
 }
 

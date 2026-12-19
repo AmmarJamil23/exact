@@ -35,7 +35,7 @@ fn seeded_undo_during_cancellation_requires_a_new_reply() -> Result<()> {
     let submit = |revision| {
         let key = Key { revision, ..key };
         pending.requested.set(Some(key));
-        pending.paragraph(request(key, 0, &text), &factory, Some(7))
+        pending.paragraph(request(key, 0, &text), &factory, Some((7, &text)))
     };
     assert_eq!(submit(1).unwrap_err().code(), TS_E_NOLAYOUT);
     let (job, stop) = jobs.try_recv().unwrap();
@@ -69,8 +69,9 @@ fn seeded_undo_during_cancellation_requires_a_new_reply() -> Result<()> {
     assert_eq!(submit(4).unwrap_err().code(), TS_E_NOLAYOUT);
     let (held, stop) = jobs.try_recv().unwrap();
     let key = Key { revision: 4, ..key };
+    let rows = Rope::from_str("A\n\n\n\n\n\n\nB\nB\nA");
     let visit = |number, current| {
-        let waiting = pending.paragraph(request(key, number, current), &factory, Some(7));
+        let waiting = pending.paragraph(request(key, number, current), &factory, Some((7, &rows)));
         assert_eq!(waiting.unwrap_err().code(), TS_E_NOLAYOUT);
         assert!(jobs.try_recv().is_err());
     };
@@ -88,6 +89,42 @@ fn seeded_undo_during_cancellation_requires_a_new_reply() -> Result<()> {
     jobs.try_recv().unwrap();
     reply.send(Err(E_ABORT.into())).unwrap();
     assert_eq!(submit(4).unwrap_err().code(), E_ABORT);
+
+    // Split an unpainted paragraph. A different paragraph number
+    // alone cannot make the original a neighbor of either half.
+    let original = Rope::from_str("東京abcdef");
+    let tail = Rope::from_str("abcdef");
+    let start = |revision, number, text: &Rope, document: &Rope| {
+        let key = Key { revision, ..key };
+        pending.requested.set(Some(key));
+        let wait = pending.paragraph(request(key, number, text), &factory, Some((7, document)));
+        assert_eq!(wait.unwrap_err().code(), TS_E_NOLAYOUT);
+    };
+    start(5, 0, &original, &original);
+    let (held, stop) = jobs.try_recv().unwrap();
+    for (revision, document, number, cancel) in [
+        (6, "東京abcdef\r\nabcdef", 1, false),
+        (7, "\nabcdef\n\n\n\n\n\n\n東京abcdef", 1, false),
+        (8, "東京\nabcdef", 1, true),
+    ] {
+        start(revision, number, &tail, &Rope::from_str(document));
+        assert_eq!(stop.load(Relaxed), cancel, "{document:?}");
+        assert!(jobs.try_recv().is_err());
+    }
+    reply.send(held.shape(&factory, None)).unwrap();
+    start(9, 0, &original, &original);
+    let (retry, stop) = jobs.try_recv().unwrap();
+    assert!(!stop.load(Relaxed));
+    // The original exists, but one row beyond the margin.
+    start(
+        10,
+        8,
+        &tail,
+        &Rope::from_str("東京abcdef\n\n\n\n\n\n\n\nabcdef"),
+    );
+    assert!(stop.load(Relaxed));
+    reply.send(retry.shape(&factory, Some(&stop))).unwrap();
+    pending.finished()?;
     Ok(())
 }
 

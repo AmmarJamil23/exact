@@ -185,7 +185,7 @@ impl Recipe {
         )
     }
 
-    pub(super) fn rust_flags(&self, measure: bool) -> String {
+    pub(super) fn rust_flags(&self, development: bool) -> String {
         let selected = if self.kind.draws() {
             ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas'"
         } else {
@@ -196,13 +196,18 @@ impl Recipe {
         } else {
             ""
         };
-        let counts = if measure && self.kind.draws() {
+        let counts = if development && self.kind.draws() {
             ",'--cfg','exact_canvas_measure'"
         } else {
             ""
         };
+        let flavor = if development {
+            format!(",'--cfg','{IOS_DEVELOPMENT}'")
+        } else {
+            String::new()
+        };
         format!(
-            "['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'{selected}{calls}{counts}]"
+            "['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'{selected}{calls}{counts}{flavor}]"
         )
     }
 

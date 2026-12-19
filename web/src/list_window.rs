@@ -119,24 +119,26 @@ fn fixed_pixels(value: Value) -> Option<f64> {
     }
 }
 
+fn constant(plan: &Plan, binding: exact_plan::BindingsRow) -> Option<Value> {
+    let mut ops = exact_plan::bytecode::instructions(plan.code(binding.expr));
+    let value = ops.next()?.ok()?;
+    if ops.next()?.ok()?.op != Opcode::Return || ops.next().is_some() {
+        return None;
+    }
+    Some(match value.op {
+        Opcode::Number => Value::Number(value.number),
+        Opcode::Bool => Value::Bool(value.args[0] != 0),
+        Opcode::Str => Value::str(plan.str(exact_plan::StrId(value.args[0] as u32))),
+        _ => return None,
+    })
+}
+
 fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
     use StyleId::*;
-    let constant = |binding: exact_plan::BindingsRow| {
-        let mut ops = exact_plan::bytecode::instructions(plan.code(binding.expr));
-        let value = ops.next()?.ok()?;
-        if ops.next()?.ok()?.op != Opcode::Return || ops.next().is_some() {
-            return None;
-        }
-        Some(match value.op {
-            Opcode::Number => Value::Number(value.number),
-            Opcode::Bool => Value::Bool(value.args[0] != 0),
-            Opcode::Str => Value::str(plan.str(exact_plan::StrId(value.args[0] as u32))),
-            _ => return None,
-        })
-    };
-    let prop = |n: &NodesRow, p: PropId| constant(binding(plan, n, BindingKind::Prop, p as u16)?);
+    let prop =
+        |n: &NodesRow, p: PropId| constant(plan, binding(plan, n, BindingKind::Prop, p as u16)?);
     let style =
-        |n: &NodesRow, s: StyleId| constant(binding(plan, n, BindingKind::Style, s as u16)?);
+        |n: &NodesRow, s: StyleId| constant(plan, binding(plan, n, BindingKind::Style, s as u16)?);
     let has_style =
         |n: &NodesRow, s: StyleId| binding(plan, n, BindingKind::Style, s as u16).is_some();
     let in_flow = |n: &NodesRow| {
@@ -268,13 +270,13 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         BindingKind::Prop,
         PropId::EstimatedItemHeight as u16,
     );
-    let pitch = match (fixed, estimate.and_then(constant)) {
+    let pitch = match (fixed, estimate.and_then(|b| constant(plan, b))) {
         (Some(n), _) => n,
         (None, Some(value)) => positive(value)?,
         _ => 32.0,
     };
     let estimate = estimate
-        .filter(|&b| fixed.is_none() && constant(b).is_none())
+        .filter(|&b| fixed.is_none() && constant(plan, b).is_none())
         .map(|b| b.expr);
     let start = node
         .handlers
@@ -409,6 +411,10 @@ fn can_pin(plan: &Plan, node: &NodesRow) -> bool {
         )
 }
 
+pub(crate) fn visit_list(plan: &Plan, id: NodesId) -> bool {
+    crate::resource::outlet_key(plan).is_some() && crate::resource::navigation_shell(plan, id)
+}
+
 fn windows<'a>(plan: &'a Plan) -> &'a BTreeMap<usize, Window> {
     plan.facts.list_windows.get_or_init(|| {
         plan.nodes
@@ -418,7 +424,11 @@ fn windows<'a>(plan: &'a Plan) -> &'a BTreeMap<usize, Window> {
                 if node.node_type != NodeType::List as u8 || crate::routes::split::pane(plan, i) {
                     return None;
                 }
-                admit(plan, NodesId(i as u32), &node).map(|window| (i, window))
+                let id = NodesId(i as u32);
+                if visit_list(plan, id) {
+                    return None;
+                }
+                admit(plan, id, &node).map(|window| (i, window))
             })
             .collect()
     })
@@ -540,8 +550,6 @@ pub(crate) fn kept_ports(plan: &Plan, qualified_keys: bool) -> Option<(bool, boo
         let node = plan.node(id);
         if !crate::regions::included(plan, node.parent, node.arm)
             || crate::bindings::dead_length_site(plan, &node)
-            || (crate::resource::outlet_key(plan).is_some()
-                && crate::resource::navigation_shell(plan, id))
         {
             continue;
         }
@@ -614,10 +622,15 @@ pub(crate) fn route_restore(
     )
 }
 
+pub(crate) fn styles_rows(plan: &Plan, virtualized: exact_plan::BindingsRow) -> bool {
+    !matches!(constant(plan, virtualized), Some(Value::Bool(false)))
+}
+
 pub(crate) fn containment(plan: &Plan) -> bool {
     plan.nodes.iter().enumerate().any(|(i, node)| {
         !windows(plan).contains_key(&i)
-            && binding(plan, &node, BindingKind::Prop, PropId::Virtualized as u16).is_some()
+            && binding(plan, &node, BindingKind::Prop, PropId::Virtualized as u16)
+                .is_some_and(|b| styles_rows(plan, b))
     })
 }
 

@@ -167,11 +167,12 @@ fn count_immediate_keys(json: &str, key: &str) -> Option<usize> {
 
 /// Every field the runner can fill, by the name a declared shape gives it.
 /// A shape that names anything else is refused at bake (`bake-delivery-field`).
-pub const FIELDS: [&str; 9] = [
+pub const FIELDS: [&str; 10] = [
     "stream",
     "seq",
     "embeddedSeq",
     "staged",
+    "production",
     "sunset",
     "interpreted",
     "compatibilityId",
@@ -204,6 +205,8 @@ pub struct Delivery {
     pub embedded_seq: u64,
     /// Whether a newer entry is downloaded and waiting for `deliveryActivate`.
     pub staged: bool,
+    /// Build flavor of the installed binary, independent of the active update.
+    pub production: bool,
     /// The sunset card, when the stream has one.
     pub sunset: Option<String>,
     /// Which of the app's data sources run on an interpreter rather than as
@@ -224,6 +227,7 @@ impl Default for Delivery {
             seq: 0,
             embedded_seq: 0,
             staged: false,
+            production: true,
             sunset: None,
             interpreted: Vec::new(),
         }
@@ -239,6 +243,7 @@ impl Delivery {
             "seq" => Value::Number(self.seq as f64),
             "embeddedSeq" => Value::Number(self.embedded_seq as f64),
             "staged" => Value::Bool(self.staged),
+            "production" => Value::Bool(self.production),
             // A resource has no absence (LLP 1004 D3): no sunset is "".
             "sunset" => Value::str(self.sunset.as_deref().unwrap_or("")),
             "interpreted" => Value::list(self.interpreted.iter().map(|s| Value::str(s)).collect()),
@@ -250,13 +255,11 @@ impl Delivery {
     }
 
     /// The binary's id, `store.L`, executors, version and embedded sequence from
-    /// its archive's `compat.json`, as
-    /// `exact_bake::Compat::to_json` writes them. Everything the store has to
-    /// say is left as it was; a field the text does not carry is left as it
-    /// was too, so a truncated or foreign file degrades to the embedded
-    /// answer rather than refusing a boot.
+    /// its archive's `compat.json`. Missing or malformed trust means
+    /// production. Missing version fields and store state retain their values.
     pub fn with_compat(&self, json: &str) -> Delivery {
         let mut out = self.clone();
+        out.production = production(json);
         if let Some(id) = member(json, "id").and_then(|rest| string_at(rest).map(|(s, _)| s)) {
             out.compatibility_id = id;
         }
@@ -439,6 +442,10 @@ mod tests {
         let dev =
             r#"{"id":"a","inputs":{"trust":"production"},"embedded":{"trust":"development"}}"#;
         assert!(!production(dev));
+        assert_eq!(
+            Delivery::default().with_compat(dev).field("production"),
+            Some(Value::Bool(false))
+        );
         assert!(!development_admitted(
             None,
             BuildAuthority::development_linked()
@@ -470,6 +477,7 @@ mod tests {
         assert_eq!(d.executors, ["native"]);
         assert_eq!(d.field("compatibilityId"), Some(Value::str("")));
         assert_eq!(d.field("sunset"), Some(Value::str("")));
+        assert_eq!(d.field("production"), Some(Value::Bool(true)));
         assert_eq!(d.field("nope"), None);
     }
 

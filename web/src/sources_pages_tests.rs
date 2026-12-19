@@ -725,8 +725,8 @@ component App:
     assert!(!runtime.contains("mutation.due=sample()"));
     assert!(!runtime.contains("scan("));
     let runtime = esm::wire(&plan, runtime, true).unwrap();
-    let dispatch = &runtime[runtime.find("function resourceKey(").unwrap()
-        ..runtime.find("function schedule(").unwrap()];
+    let dispatch = &runtime
+        [runtime.find("function resourceKey(").unwrap()..runtime.find("function turn(").unwrap()];
     let deliver = &runtime
         [runtime.find("function deliver(").unwrap()..runtime.find("function complete(").unwrap()];
     let failed = &runtime[runtime.find("function failedTurn(").unwrap()..];
@@ -813,7 +813,7 @@ component App:
     .unwrap();
     let runtime = esm::wire(&plan, runtime, true).unwrap();
     let dispatch = &runtime
-        [runtime.find("function gates(){").unwrap()..runtime.find("function schedule(").unwrap()];
+        [runtime.find("function gates(){").unwrap()..runtime.find("function turn(").unwrap()];
     let check = r#"
 const forced=new Set(),hidden=false,mutations=[],book=new Map(),calls=[];
 const mod={batch(){calls.push('batch');return {token:null}},read(){calls.push('read');return 1}};

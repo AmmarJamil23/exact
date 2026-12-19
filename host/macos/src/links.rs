@@ -46,7 +46,7 @@ func workerLabelText(_ owner: WorkerCoreTextMeasurer, _ text: String, _ whitespa
 func workerSingleLabel(
   _: WorkerCoreTextMeasurer, _ text: String, _ label: CFAttributedString, _ font: CTFont, _ spacing: Float,
   _ width: CGFloat, _ clamp: Int, _ lineHeight: CGFloat?
-) -> ExactSceneMetrics? {
+) -> (metrics: ExactSceneMetrics, singleLineAdvance: CGFloat?)? {
   measureMacLabel(text, label as NSAttributedString, font: font, spacing: spacing, width: width, clamp: clamp, lineHeight: lineHeight)
 }
 func workerTextFrame(
@@ -99,12 +99,10 @@ func workerTextFrame(
     emit_feature_flags_and_rows(selected, &mut swift);
     emit_dialog_and_origin_links(selected, &mut swift);
     if selected.markdown_editor {
-        header.push_str(
-            "char *exact_mac_markdown(const char *, size_t, uint32_t, uint32_t, const char *, const char *);\n\
-             void exact_mac_markdown_free(char *);\n",
-        );
+        header.push_str(include_str!("../../../apple/include/Markdown.h"));
         use contract_types::url::{allowed_schemes, UrlSink};
         let schemes = allowed_schemes(UrlSink::Href, &[]).join(r#"", ""#);
+        swift.push_str(include_str!("../../../apple/selection/MarkdownEdit.swift"));
         swift.push_str(&include_str!("../swift/Markdown.swift").replace("$schemes", &schemes));
         swift.push_str(include_str!("../swift/MarkdownImages.swift"));
         swift.push_str(include_str!("../swift/MarkdownPaste.swift"));
@@ -160,9 +158,6 @@ extension SessionView {
     }
     if selected.page_zoom && !selected.origin {
         swift.push_str(include_str!("../swift/PageZoom.swift"));
-        if selected.navigation_scroll {
-            swift.push_str(include_str!("../swift/ZoomScroll.swift"));
-        }
         swift.push_str(if selected.dialogs && selected.native_hints {
             include_str!("../swift/PagePopovers.swift")
         } else {
