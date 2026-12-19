@@ -714,16 +714,14 @@ mod domain {
         let rows = p.writes.iter().enumerate();
         let positions = rows.filter_map(|(i, w)| (w.slot == slot).then_some(i as u32));
         let targets = height.then(|| positions.collect::<BTreeSet<_>>());
-        let mut bodies = BTreeSet::new();
+        let mut seen = BTreeSet::new();
         let mut literals = BTreeSet::new();
         let mut remaining = p.code_len();
         'writers: for action in p.actions.iter() {
-            let body = action.body;
-            let writes = action.writes;
+            let (body, writes) = (action.body, action.writes);
             if let Some(targets) = &targets {
                 let range = writes.start..writes.start + writes.len;
-                if targets.range(range).next().is_none() || !bodies.insert((body.offset, body.len))
-                {
+                if targets.range(range).next().is_none() || !seen.insert((body.offset, body.len)) {
                     continue;
                 }
                 remaining = remaining.checked_sub(body.len as usize)?;

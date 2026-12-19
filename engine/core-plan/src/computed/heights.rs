@@ -1,6 +1,6 @@
 //! Bounded analysis of authored line-height values, including template operands.
 use super::*;
-use alloc::rc::Rc;
+use alloc::{collections::BTreeSet, rc::Rc};
 use exact_plan::{Code, SlotsId, Stdlib, TypeKind};
 
 // A local and both arms of a choice can share the same results. The flag
@@ -44,16 +44,20 @@ impl HeightReads {
         Some(())
     }
 
-    // Interned actions share bodies. Visit each write range once per expression,
-    // charging even overlapping ranges in plans not produced by the builder.
+    // Charge each action, but expand a shared body and write range only once.
     fn writers(&mut self, p: &Plan, id: u32) -> Option<Rc<Vec<Code>>> {
         if self.writers.is_none() {
-            let mut seen = alloc::collections::BTreeSet::new();
+            self.charge(p.actions.len())?;
+            let mut ranges = BTreeSet::new();
+            let mut seen = BTreeSet::new();
             let mut index = BTreeMap::<_, Rc<Vec<Code>>>::new();
             for action in p.actions.iter() {
-                self.charge(1 + action.writes.len as usize)?;
-                let body = action.body;
-                for w in action.writes.iter() {
+                let (body, writes) = (action.body, action.writes);
+                if !ranges.insert((body.offset, body.len, writes.start, writes.len)) {
+                    continue;
+                }
+                self.charge(writes.len as usize)?;
+                for w in writes.iter() {
                     let slot = p.write(w).slot.0;
                     if seen.insert((slot, body.offset, body.len)) {
                         Rc::make_mut(index.entry(slot).or_default()).push(body);
@@ -63,7 +67,6 @@ impl HeightReads {
             self.writers = Some(index);
         }
         let bodies = self.writers.as_ref()?.get(&id)?.clone();
-        // Pay for every dispatch, including an empty or unaffordable body.
         self.charge(bodies.len())?;
         Some(bodies)
     }
@@ -228,7 +231,7 @@ impl HeightReads {
         if into.is_empty() {
             *into = other;
         } else if !other.is_empty() && !Rc::ptr_eq(into, &other) {
-            let mut seen = alloc::collections::BTreeSet::new();
+            let mut seen = BTreeSet::new();
             let mut merged = Vec::new();
             for (v, initial) in into.iter().chain(other.iter()) {
                 self.charge(1 + v.text_len() / 32)?;
@@ -249,15 +252,12 @@ impl HeightReads {
         f: impl Fn(&Value) -> Option<Value>,
     ) -> Option<Operand> {
         self.charge(input.len())?;
-        input
-            .iter()
-            .map(|(v, initial)| {
-                // Charge long text in 32-byte blocks before allocating the result.
-                self.charge((v.text_len() + extra) / 32)?;
-                Some((f(v)?, fixed_initial && *initial))
-            })
-            .collect::<Option<Vec<_>>>()
-            .map(|values| Operand::Ready(Rc::new(values)))
+        let mut mapped = Vec::with_capacity(input.len());
+        for (v, initial) in input.iter() {
+            self.charge((v.text_len() + extra) / 32)?;
+            mapped.push((f(v)?, fixed_initial && *initial));
+        }
+        Some(Operand::Ready(Rc::new(mapped)))
     }
 
     fn step(&mut self, t: &mut Template, p: &Plan, op: exact_plan::Opcode, arg: u64) -> Option<()> {
