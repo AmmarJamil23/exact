@@ -77,7 +77,7 @@ public final class ExactDeviceSession: ExactDeviceCoreSlice {
     -> DeviceInfo
   {
     try ensureAlive()
-    return .current
+    return .current()
   }
 
   /// Answers the settled network, or waits for the monitor's first callback up to the bound.

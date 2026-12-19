@@ -1,7 +1,7 @@
 import Foundation
 
 extension DeviceInfo {
-  static var current: DeviceInfo {
+  static func current() -> DeviceInfo {
     let cpus = max(1, Int64(ProcessInfo.processInfo.activeProcessorCount))
     #if arch(arm64)
       let arch = "aarch64"
