@@ -987,8 +987,9 @@ test('private Windows tests share input reads across sessions and reloads only w
   const receipt = resolve(bake, 'windows-fixture.build.json'), old = new Date('2000-01-01T00:00:00Z');
   const write = (file, data) => { writeFileSync(file, data); utimesSync(file, old, old); };
   const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
-  const triple = spyOn(apps, 'bakeTarget').mockReturnValue('fixture');
-  const launch = spyOn(processes, 'spawn').mockImplementation(bin => {
+  using sweep = spyOn(await import('./sweep.mjs'), 'startSweep').mockImplementation(() => {});
+  using triple = spyOn(apps, 'bakeTarget').mockReturnValue('fixture');
+  using launch = spyOn(processes, 'spawn').mockImplementation(bin => {
     expect(bin).toBe(exe);
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null,
@@ -998,12 +999,11 @@ test('private Windows tests share input reads across sessions and reloads only w
     child.stdin.on('finish', () => { child.exitCode = 0; child.emit('close', 0); });
     return child;
   });
-  const reads = spyOn(fs, 'readFileSync');
+  using reads = spyOn(fs, 'readFileSync');
   const count = path => reads.mock.calls.filter(([file]) => file === path).length;
   try {
     mkdirSync(output, { recursive: true });
     mkdirSync(bake);
-    write(resolve(target, '.exact-sweep.json'), JSON.stringify({ disabled: true }));
     write(resolve(dir, 'app.json'), JSON.stringify({ name: 'Probe', app: { id: 'test.probe', name: 'Probe' }, host: { windows: {} } }));
     write(resolve(dir, 'app.contract'), 'component App\n  text "Probe"\n');
     for (const path of [input, source, exe]) write(path, 'one');
@@ -1045,9 +1045,6 @@ test('private Windows tests share input reads across sessions and reloads only w
     expect(await run()).toMatchObject({ passed: 2, failed: 0 });
     expect([count(input), count(source)]).toEqual([3, 3]);
   } finally {
-    reads.mockRestore();
-    launch.mockRestore();
-    triple.mockRestore();
     rmSync(dir, { recursive: true, force: true });
   }
 });
