@@ -22,6 +22,10 @@ its baked files. UI-only apps omit the renderer.
 Android `image` decodes raster files only. The build fails with
 `android-svg-image` when a reachable `image` names a literal `.svg`
 path under `assets/`. Use an inline `svg` or a PNG asset instead.
+An iOS build draws each such `.svg` asset to a PNG and keeps the
+original file. It draws static shapes and gradients but no text, and
+loads no external resources or embedded images. The build fails when it
+cannot draw the file or the drawing's longest edge exceeds 4096 pixels.
 
 ```sh
 out="$HOME/exact-release"

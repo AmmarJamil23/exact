@@ -1207,44 +1207,29 @@ fn lines<const HARDWARE: bool>(
     let alignment = snapshot
         .row::<TextStyle>(label.id)
         .map_or(0, |(style, _)| style.alignment);
-    let limit = rect.w.max(0) as u32 / scale;
-    let mut index = 0;
-    wrapped_for_paint(
-        label.text,
-        limit,
-        label.white_space,
-        scale,
-        rect.y,
-        clip.rect.y,
-        |line, width| {
-            let spare = rect.w - (width * scale) as i32;
-            let left = rect.x + (spare.max(0) as f32 * font::xalign(alignment, false)) as i32;
-            let top = rect.y + (index * font::LINE * scale) as i32;
-            caption::<HARDWARE>(frame, batch, line, (left, top), scale, clip, label.ink);
-            index += 1;
-        },
-    );
+    wrapped_for_paint(label, scale, |line, width, top| {
+        let spare = rect.w - (width * scale) as i32;
+        let left = rect.x + (spare.max(0) as f32 * font::xalign(alignment, false)) as i32;
+        caption::<HARDWARE>(frame, batch, line, (left, top), scale, clip, label.ink);
+    });
 }
 
-fn wrapped_for_paint(
-    text: &str,
-    limit: u32,
-    space: WhiteSpace,
-    scale: u32,
-    top: i32,
-    clip_top: i32,
-    emit: impl FnMut(&str, u32),
-) {
-    if top < clip_top {
-        // Each additional line consumes at least one byte, even a blank
-        // paragraph. The layout box alone cannot rule out visible overflow.
-        let line = u64::from(font::LINE) * u64::from(scale);
-        let bound = line.saturating_mul(text.len() as u64 + 1);
-        if bound <= u64::from(clip_top.abs_diff(top)) {
-            return;
-        }
+fn wrapped_for_paint(label: Label<'_>, scale: u32, mut emit: impl FnMut(&str, u32, i32)) {
+    let mut top = i64::from(label.rect.y);
+    let clip = label.clip.rect;
+    let bottom = i64::from(clip.y) + i64::from(clip.h);
+    let height = i64::from(font::LINE) * i64::from(scale);
+    // Wrapped text can overflow its box. Each extra line costs at least one byte.
+    let bound = height.saturating_mul(label.text.len() as i64 + 1);
+    if bound <= i64::from(clip.y) - top {
+        return;
     }
-    font::each_line(text, Some(limit), space, emit);
+    let limit = label.rect.w.max(0) as u32 / scale;
+    font::each_line(label.text, Some(limit), label.white_space, |line, width| {
+        emit(line, width, top as i32);
+        top += height;
+        top < bottom
+    });
 }
 
 #[cfg(test)]

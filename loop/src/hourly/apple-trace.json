@@ -21895,5 +21895,20 @@
       "spawn"
     ],
     "slots": 1
+  },
+  {
+    "id": "apple-textarea-bidi-defect",
+    "command": "cargo test -p exact-apple-tool --test s2_textarea -- --ignored --nocapture",
+    "recording": "099af984af212d404ea4e9e70c55f93e067528718a36df0a075a8d94e75b39f1",
+    "writes": [],
+    "simctl": [
+      "boot",
+      "create",
+      "delete",
+      "list",
+      "shutdown",
+      "spawn"
+    ],
+    "slots": 1
   }
 ]

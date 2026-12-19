@@ -203,6 +203,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   For example, `width: max-width` leaves an earlier valid width in force.
   It maps `-webkit-fill-available` to `stretch`. Scripted assignments still
   require the standard value.
+  On the same static properties, `calc-size(keyword, size)` uses the
+  keyword throughout layout. The calculation returns its used size, so
+  intrinsic sizing and percentage resolution follow the ordinary rules
+  for that keyword. Accept `auto` where the property allows it, along with
+  `min-content`, `max-content`, `fit-content` and `stretch`. Refuse other
+  bases, other calculations and scripted `calc-size()` assignments.
+  [CSS Sizing 4 §7](https://drafts.csswg.org/css-sizing-4/#calc-size)
   Only the named logical box properties map to physical properties. The root
   must have zero margin and retain normal placement in the initial containing
   block. [CSS Values 4 §10](https://www.w3.org/TR/css-values-4/#calc-notation)

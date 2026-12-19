@@ -222,6 +222,7 @@ css/css-flexbox/intrinsic-size/col-wrap-010.html	pass	1	1
 css/css-flexbox/intrinsic-size/col-wrap-018.html	pass	1	1
 css/css-flexbox/intrinsic-size/col-wrap-019.html	pass	1	1
 css/css-flexbox/intrinsic-size/col-wrap-baseline-001.html	pass	4	1
+css/css-flexbox/intrinsic-size/col-wrap-calc-size-001.html	pass	2	1
 css/css-flexbox/intrinsic-size/col-wrap-dynamic-002.html	pass	2	1
 css/css-flexbox/intrinsic-size/col-wrap-grid-item-001.html	pass	1	1
 css/css-flexbox/intrinsic-size/col-wrap-percentage-001.html	pass	1	1
@@ -591,6 +592,7 @@ css/css-sizing/svg-intrinsic-size-011.html	pass	4	1
 css/css-sizing/table-percentage-max-width-beside-float.html	pass	1	1
 css/css-sizing/table-percentage-min-width-below-float.html	pass	1	1
 css/css-sizing/table-percentage-min-width-beside-float.html	pass	1	1
+css/css-values/calc-size/calc-size-aspect-ratio-percentage-height-001.html	pass	2	1
 css/css-values/viewport-units-gutter-001.html	pass	1	1
 css/css-values/viewport-units-gutter-002.html	pass	1	1
 css/css-values/viewport-units-gutter-003.html	pass	1	1

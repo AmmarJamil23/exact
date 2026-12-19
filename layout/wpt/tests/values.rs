@@ -415,6 +415,20 @@ fn size_property(name: &str) -> bool {
     matches!(dimension, "width" | "height" | "inline-size" | "block-size")
 }
 
+const SIZE_KEYWORDS: &str = "min-content max-content fit-content stretch";
+
+// CSS Sizing 4 §7.1 substitutes the used size of the basis for `size`.
+// Keep the keyword so the solver still sees it during intrinsic sizing.
+fn identity_basis(value: &str) -> Option<&str> {
+    let (basis, calculation) = value
+        .strip_prefix("calc-size(")?
+        .strip_suffix(')')?
+        .split_once(',')?;
+    let basis = basis.trim_matches(space);
+    (calculation.trim_matches(space) == "size" && (basis == "auto" || one_of(basis, SIZE_KEYWORDS)))
+        .then_some(basis)
+}
+
 pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
     if grid_placement(name) {
         // A bare span invalidates the entire declaration before the cascade.
@@ -428,15 +442,17 @@ pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
         }
     }
     if size_property(name) {
+        let value = value.to_ascii_lowercase();
         // Property names such as max-width are not sizing keywords.
         // Drop invalid declarations before comparing priorities.
-        if size_property(&value.to_ascii_lowercase())
-            || value.eq_ignore_ascii_case("-moz-available")
-        {
+        if size_property(&value) || value == "-moz-available" {
             return Ok(Vec::new());
         }
-        if value.eq_ignore_ascii_case("-webkit-fill-available") {
+        if value == "-webkit-fill-available" {
             return expand(name, "stretch");
+        }
+        if let Some(basis) = identity_basis(&value) {
+            return expand(name, basis);
         }
     }
     expand(name, value)
@@ -764,16 +780,13 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "float" => one_of(value, "none left right inline-start inline-end"),
         "clear" => one_of(value, "none left right both inline-start inline-end"),
         "width" | "height" | "min-width" | "min-height" => {
-            length(value, true, false)
-                || one_of(value, "min-content max-content fit-content stretch")
+            length(value, true, false) || one_of(value, SIZE_KEYWORDS)
         }
         "flex-basis" => {
             length(value, true, false) || one_of(value, "min-content max-content fit-content")
         }
         "max-width" | "max-height" => {
-            value == "none"
-                || length(value, false, false)
-                || one_of(value, "min-content max-content fit-content stretch")
+            value == "none" || length(value, false, false) || one_of(value, SIZE_KEYWORDS)
         }
         "top" | "right" | "bottom" | "left" => length(value, true, true),
         "aspect-ratio" => {

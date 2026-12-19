@@ -315,6 +315,13 @@ its accent. Try the first letter of “סֵפֶר” or “كُتب” with Left
 and Shift+Right. Check that replacing or restoring the letter also
 replaces or restores its vowel mark.
 
+Paste a paragraph ending in “किताब” or “বিকেল”. Press Ctrl+Left,
+then Right. The vowel sign appears to the left of the consonant.
+Right moves over both. Press Shift+Left, type X and check for
+“Xताब” or “Xকেল”. Ctrl+Z should restore the word with “कि” or
+“বি” selected. With “বাংলা” at the end, press Shift+Left alone
+to select “লা”. Type X to get “বাংX”.
+
 Try a paragraph ending in “2048”. Press Ctrl+Left, Right and
 Shift+Left, then type X. Check for “X048”. Undo should restore
 “2048” with the 2 selected. Repeat with “٢٠٤٨” using the same
