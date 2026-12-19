@@ -7,7 +7,7 @@ fn accessibility_value_reaches_the_field_once_with_or_without_an_editor() {
     let source = [
         part("import AppKit", "@MainActor func applyMacFieldBox"),
         part(
-            "extension NSTextField {",
+            "private let macBareLight",
             "@MainActor final class MacFieldViews",
         ),
         part("extension NSTextView {", "final class SceneTextAreaScroll:"),

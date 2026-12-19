@@ -883,6 +883,8 @@ enum MacParagraph {{
   @MainActor static func display(_ reader: NSTextView, _ text: NSAttributedString) {{}}
 }}
 {identified}
+typealias MacTextBase = SceneBitmapView
+extension SceneTextView {{ var acceptsWheel: Bool {{ false }} }}
 class SceneControlView: SceneLayerNode {{
   func resetForRecycle(newId: UInt32) {{ nodeId = newId }}
 }}
