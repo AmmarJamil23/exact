@@ -318,6 +318,7 @@ async function costAcceptance(seed=s=>s){
  const results=[];
  for(const size of [8,64])for(const release of [false,true])await page('work-'+size+(release?'-release':''),630,async(e,send,variant)=>{
   const startup=await e('({...primitiveWork,ms:performance.now()})');
+  expect(await e(`document.querySelectorAll('[data-testid=retained]').length`)).toBe(size);
   expect(startup.rows).toBeLessThanOrEqual(2*size);expect(startup.bindings).toBeLessThanOrEqual(4*size+32);expect(startup.turns).toBe(1);expect(startup.writes).toBeLessThanOrEqual(20*size+64);
   const rows=[],scanBase=await e('document.body.turnWork?{patch:document.body.turnWork.patchRows,scans:document.body.turnWork.domScans}:null');
   for(const width of [631,639,640,641,720,799,800,801]){
