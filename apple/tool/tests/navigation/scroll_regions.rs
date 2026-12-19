@@ -120,8 +120,10 @@ fn document_regions_and_clipped_scroll_width_prevent_sideways_travel() {
     assert_ne!(seed_ext, extents);
 
     let seed_vp = viewport_src.replacen(
-        "next.replace(old, on: scroll)\n        let after = scroll.adjustedContentInset\n        if after.left != before.left || after.right != before.right || marginChanged {\n          refitScrollWidth(self, scroll, id, shrinkOnly: false)\n        }",
-        "next.replace(old, on: scroll)",
+        "if after.left != before.left || after.right != before.right || marginChanged {
+          refitScrollWidth(self, scroll, id, shrinkOnly: false)
+        }",
+        "",
         1,
     );
     assert_ne!(seed_vp, viewport_src);
@@ -218,7 +220,10 @@ fn document_regions_and_clipped_scroll_width_prevent_sideways_travel() {
         let handles: Vec<_> = variants
             .iter()
             .map(|&(name, fold, vp, ext, rf, mcb, expect_ok, needle)| {
-                scope.spawn(move || (name, expect_ok, needle, run_variant(name, fold, vp, ext, rf, mcb)))
+                scope.spawn(move || {
+                    let result = run_variant(name, fold, vp, ext, rf, mcb);
+                    (name, expect_ok, needle, result)
+                })
             })
             .collect();
         for handle in handles {
