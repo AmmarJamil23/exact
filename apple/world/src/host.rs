@@ -169,9 +169,18 @@ impl Status {
     pub(crate) fn aside(&self) -> Option<Vec<u8>> {
         lock(&self.aside).clone()
     }
-    fn opened(&self, store: Option<SaveStore>, clocks: AppleClocks) {
+
+    pub(super) fn opened(&self, store: Option<SaveStore>) {
         *lock(&self.store) = store.map(Arc::new);
-        lock(&self.clocks).get_or_insert(clocks);
+    }
+
+    pub(super) fn claim(&self, clocks: AppleClocks) -> Result<(), String> {
+        let mut slot = lock(&self.clocks);
+        if slot.is_some() {
+            return Err("create fresh Sides for each world".into());
+        }
+        *slot = Some(clocks);
+        Ok(())
     }
 
     fn written(&self, result: Result<(), Refusal>, wake: &dyn Fn()) {
@@ -296,7 +305,6 @@ impl AppleMetalHost {
         capabilities: exact_gpu_device::Capabilities,
         status: Arc<Status>,
         wake: Arc<dyn Fn() + Send + Sync>,
-        store: Option<SaveStore>,
     ) -> Self {
         let mut executor =
             exact_gpu_metal::MetalFrameExecutor::new(SURFACE).with_capabilities(capabilities);
@@ -307,7 +315,6 @@ impl AppleMetalHost {
         {
             executor = executor.with_snapshot_sink(status.snapshot_sink.clone());
         }
-        status.opened(store, clocks);
         Self {
             executor,
             clocks,
@@ -586,9 +593,7 @@ mod headless {
             clocks: AppleClocks,
             status: Arc<Status>,
             wake: Arc<dyn Fn() + Send + Sync>,
-            store: Option<SaveStore>,
         ) -> Self {
-            status.opened(store, clocks);
             Self {
                 pacer: HeadlessPacer {
                     clocks,
@@ -672,7 +677,6 @@ mod headless {
                     AppleClocks::new(),
                     Arc::new(Status::default()),
                     Arc::new(|| {}),
-                    None,
                 );
                 if own_origin {
                     host.pacer().own_origin = Some(Instant::now());
@@ -772,10 +776,7 @@ fn a_persistent_save_error_is_reported_once_until_success() {
     let partial = dir.join("world.save.partial");
     let status = Arc::new(Status::default());
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-    status.opened(
-        Some(SaveStore::open(&dir, "world").unwrap()),
-        AppleClocks::new(),
-    );
+    status.opened(Some(SaveStore::open(&dir, "world").unwrap()));
     let flush = |bytes: &[u8]| status.envelope(bytes, None, &*wake);
     flush(b"one");
     std::fs::create_dir(&partial).unwrap();

@@ -957,11 +957,7 @@ fn mount_and_close_return_while_the_world_is_still_being_made() {
     let session = WorldSession::start_row(
         &table[0],
         AppleWindow::Headless,
-        exact_game_host::ViewFacts {
-            points: [64.0, 64.0],
-            scale: 1.0,
-            safe: [0.0; 4],
-        },
+        facts(),
         Arc::new(|| {}),
         None,
     )
@@ -1288,19 +1284,16 @@ fn panicking_tick_make(
     )
 }
 
+fn facts() -> exact_game_host::ViewFacts {
+    exact_game_host::ViewFacts {
+        points: [64.0, 64.0],
+        scale: 1.0,
+        safe: [0.0; 4],
+    }
+}
+
 fn start_row(row: &WorldRow, sides: Sides, store: Option<PathBuf>) -> WorldSession {
-    WorldSession::start_row_with(
-        row,
-        AppleWindow::Headless,
-        exact_game_host::ViewFacts {
-            points: [64.0, 64.0],
-            scale: 1.0,
-            safe: [0.0; 4],
-        },
-        sides,
-        store,
-    )
-    .unwrap()
+    WorldSession::start_row_with(row, AppleWindow::Headless, facts(), sides, store).unwrap()
 }
 
 #[test]
@@ -1446,4 +1439,26 @@ fn cloned_sides_keep_each_turn_in_its_own_store() {
     assert_eq!(std::fs::read(&files[0]).unwrap(), saved);
     second.close();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_custom_mount_cannot_claim_another_worlds_saves() {
+    let sides = Sides::new(Arc::new(|| {}));
+    let mount = || {
+        let given = sides.clone();
+        WorldSession::start_rendered(
+            "world",
+            AppleWindow::Headless,
+            facts(),
+            sides.clone(),
+            None,
+            move |args, kept, at| fixture(args, kept, at, given),
+        )
+    };
+    let first = mount().unwrap();
+    assert!(matches!(mount(), Err(why) if why.contains("Sides")));
+    until(|| first.take_record()).expect("ready");
+    first.post_message("roll").unwrap();
+    until(|| first.saved()).expect("the first world still owns its save");
+    first.close();
 }
