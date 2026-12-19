@@ -140,7 +140,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       style: [.titled, .closable, .miniaturizable, .resizable], bounds: ExactWindow.options)
     let view = earlyView ?? makeView()
     view.autoresizingMask = [.width, .height]
-    view.appearance = win.appearance
+    if let explicitAppearance = win.appearance { view.appearance = explicitAppearance }
     win.contentView = view
     win.sessionView = view
     win.initialFirstResponder = view
