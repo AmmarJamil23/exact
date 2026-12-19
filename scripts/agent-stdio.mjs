@@ -102,7 +102,7 @@ export async function phoneScreenshot({ ask, udid, appId, container, path, windo
 /** One JSON-lines protocol over stdio on desktop hosts, or a phone's outbound socket. `reader`: on Android, the app
  * on the Canvas reader (its APK), not the Linux host headless; unsaid, EXACT_ANDROID_READER decides (how a script
  * that opens a drive says it). */
-export async function openStdio({ host, plan, world, size, app, appServerUrl, env: extra = {}, session, documents = [], device = false, phone: pick, touch = 'agent', reader, bin: selectedBin, onProcess }) {
+export async function openStdio({ host, plan, world, size, app, appServerUrl, env: extra = {}, session, documents = [], device = false, phone: pick, touch = 'agent', reader, bin: selectedBin, windowsCheck, onProcess }) {
   const childEnv = { ...process.env, ...extra };
   reader ??= Boolean(childEnv.EXACT_ANDROID_BIN ? childEnv.EXACT_ANDROID_BIN.endsWith('.apk') : childEnv.EXACT_ANDROID_READER);
   const linux = host === 'linux', android = host === 'android'; // @ref LLP 1107 — Android: the Linux host on a phone, under adb
@@ -137,8 +137,11 @@ export async function openStdio({ host, plan, world, size, app, appServerUrl, en
   if (!portable) assertAppleIdentity(a, device ? resolve(deviceBundle, artifacts.executable) : bin);
   if (portable && childEnv.EXACT_PROOF_PRODUCTS) refuseStale(host, bin, proofProductChanges(childEnv.EXACT_PROOF_PRODUCTS, bin, a), 'rerun the proof'); else if (windows && childEnv.EXACT_WINDOWS_BIN) unchecked('windows', 'EXACT_WINDOWS_BIN');
   else if (windows) {
-    const receipt = resolve(bakeOutput(a, childEnv), `windows-${bakeTarget('windows')}.build.json`);
-    refuseStale('windows', bin, packagedBuildChanges(receipt, dirname(bin), a, { launch: childEnv }), windowsRebuild());
+    const check = windowsCheck ?? {};
+    check.target ??= bakeTarget('windows');
+    const receipt = resolve(bakeOutput(a, childEnv), `windows-${check.target}.build.json`);
+    const changed = packagedBuildChanges(receipt, dirname(bin), a, { launch: childEnv, hashes: check.hashes });
+    refuseStale('windows', bin, changed, windowsRebuild());
   }
   else if ((linux && childEnv.EXACT_LINUX_BIN) || (android && childEnv.EXACT_ANDROID_BIN)) unchecked(host, android ? 'EXACT_ANDROID_BIN' : 'EXACT_LINUX_BIN');
   else if (android && bin.endsWith('.apk')) refuseStale(host, bin, [...apkChanges(a, bin), ...bakedSettingChanges(bin, a)], androidRebuild(a, true));

@@ -872,11 +872,11 @@ export function depInfoChanges(bin, app = null) {
 
 /** A packaged Windows app keeps compiler provenance in the private bake cache.
  * Require both unchanged source inputs and the exact copied executable/DLLs. */
-export function packagedBuildChanges(receipt, directory, app, { launch } = {}) {
+export function packagedBuildChanges(receipt, directory, app, { launch, hashes } = {}) {
   if (!existsSync(receipt)) return ['missing compiler build receipt'];
   const build = JSON.parse(readFileSync(receipt, 'utf8'));
   if (build.version !== 1 || !build.binary?.inputs || !build.sourceInputs?.inputs || !build.sourceInputs.inventory || !build.sourceInputs.outputs || !build.products?.length) return ['invalid compiler build receipt'];
-  const changed = pendingBuildInputs(build, { includeSources: true, launch });
+  const changed = pendingBuildInputs(build, { includeSources: true, launch, hashes: build.trust === 'development' ? hashes : undefined });
   const products = build.products.filter(product => /\.(exe|dll)$/.test(product.path));
   if (!products.some(product => product.path.endsWith('.exe'))) changed.push('receipt has no executable');
   changed.push(...packagedProductChanges(build, directory, app));

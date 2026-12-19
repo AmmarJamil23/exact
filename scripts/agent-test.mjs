@@ -699,6 +699,9 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
   const activeTests = tests.filter((t) => !unlaunched(t));
   if (!activeTests.length) { for (const t of tests) landed(unlaunched(t)); return outcome(); }
   const nativeBin = host !== 'web' ? resolveNativeBinary(scopedSelected, host, launched, { reader: androidReader, device: isDevice }) : null;
+  // Only sessions of this test run share reads of its private Windows build.
+  const windowsCheck = host === 'windows' && launched.EXACT_WINDOWS_OUTPUT && launched.EXACT_BAKE_OUTPUT
+    && !noCache && launched.EXACT_NO_CACHE !== '1' ? { hashes: new Map() } : null;
   const explicitWebDist = webDist;
   webDist ??= defaultWebDist(selected);
   const elsewhere = host === 'web' && /^https?:\/\//i.test(url ?? '');
@@ -847,7 +850,7 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
     // (every `clock +N`, settle and timer), as the runner reports it; whole milliseconds, which every host takes.
     const first = facts.epoch; // the test's launch date, which a `reload` moves `facts.epoch` on from
     const reached = async () => { const { clock } = await s.op({ op: 'tags' }).catch(() => ({})); return facts.epoch + Math.floor(Number.isFinite(clock) ? clock : s.now); };
-    const launch = (environment) => open({ host, browser, plan, ...facts, env: { ...environment, EXACT_AGENT_EPHEMERAL_PORT: '1' }, app, appServerUrl, webDist, webPool: activePool, ...(activePlanCache ? { planCache: activePlanCache } : {}), ...(noCache ? { noCache: true } : {}), device: isDevice, phone, reader: androidReader, bin: nativeBin, url: opensAt ?? url, storage: store, touch: fingers, chrome: bars, scale, port, ax });
+    const launch = (environment) => open({ host, browser, plan, ...facts, env: { ...environment, EXACT_AGENT_EPHEMERAL_PORT: '1' }, app, appServerUrl, webDist, webPool: activePool, ...(activePlanCache ? { planCache: activePlanCache } : {}), ...(noCache ? { noCache: true } : {}), device: isDevice, phone, reader: androidReader, bin: nativeBin, windowsCheck, url: opensAt ?? url, storage: store, touch: fingers, chrome: bars, scale, port, ax });
     let s;
     try { s = await launch(fresh); } catch (e) {
       if ((!running && !e.retrySimulator && !e.testFailure) || e.missingBuild) throw e; // no build: the next test would say the same
@@ -908,7 +911,7 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
         await s.close();
         sessionClosed = true;
         const nextUrl = overrideUrl !== undefined ? overrideUrl : url;
-        s = await open({ host, browser, plan, ...facts, failFetch: failFetch ?? '', env: environment, app, appServerUrl, webDist, device: isDevice, phone, reader: androidReader, bin: nativeBin, url: nextUrl, storage: store, touch: fingers, chrome: bars, scale, port, ax });
+        s = await open({ host, browser, plan, ...facts, failFetch: failFetch ?? '', env: environment, app, appServerUrl, webDist, device: isDevice, phone, reader: androidReader, bin: nativeBin, windowsCheck, url: nextUrl, storage: store, touch: fingers, chrome: bars, scale, port, ax });
         sessionClosed = false;
       }
       s.notes = notes;

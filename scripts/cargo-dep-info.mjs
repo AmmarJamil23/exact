@@ -91,7 +91,8 @@ export function directoryInputNames(dir, skip = watchOutput()) {
   });
 }
 
-const inputIdentity = info => info && [info.dev, info.ino, info.mode, info.size, info.mtimeMs, info.ctimeMs];
+const inputIdentity = info => info && [info.dev, info.ino, info.mode, info.size, info.mtimeNs ?? info.mtimeMs, info.ctimeNs ?? info.ctimeMs];
+const sameIdentity = (before, after) => before.every((value, i) => value === after[i]);
 
 // A reader can distinguish executable inputs. Readability is tested by opening the file.
 const buildMode = mode => mode & 0o170111;
@@ -116,7 +117,7 @@ function fileSnapshot(path, info, capture) {
 /** Identity lets an unchanged file reuse its recorded hash. A replacement must match its mode, size and bytes. */
 export function sameWatchedFile(path, previous, identity = inputIdentity(statSync(path, {throwIfNoEntry:false}))) {
   if (!previous?.identity || !identity || previous.unconfirmed) return false;
-  if (previous.identity.every((value, i) => value === identity[i])) return true;
+  if (sameIdentity(previous.identity, identity)) return true;
   if (buildMode(previous.identity[2]) !== buildMode(identity[2]) || previous.identity[3] !== identity[3] || !previous.sha256) return false;
   try { return sha256(path) === previous.sha256; } catch { return false; }
 }
@@ -315,7 +316,7 @@ export function watchedDigest(paths, outputs, options) {
 
 // Reuse the resolved output roots within this scan. A later validation
 // (including the scans on both sides of Cargo) resolves them again.
-function digestWatches(paths, roots, { inventory = false, since = Infinity, snapshots } = {}) {
+function digestWatches(paths, roots, { inventory = false, since = Infinity, snapshots, hashes } = {}) {
   const hash = createHash('sha256');
   const ancestors = new Set();
   let stable = true;
@@ -364,7 +365,7 @@ function digestWatches(paths, roots, { inventory = false, since = Infinity, snap
       } else if (inventory) {
         if (/\.(rs|ts|[cm]?js|json|contract|ttf|otf)$/.test(path)) row(path, 'source');
       } else if (info.isFile()) {
-        const digest = sha256(path);
+        const digest = hashes ? inputDigest(path, hashes) : sha256(path);
         row(path, 'file', buildMode(info.mode), digest);
         if (snapshots) Object.assign(entry, {identity:inputIdentity(info), sha256:digest});
       } else row(path, info.isSocket() ? 'socket' : info.isFIFO() ? 'fifo'
@@ -433,9 +434,22 @@ export function bakeSourceInputs(app, paths, outputs) {
   return {inputs:[...new Set(paths)].sort().map(path => ({path, sha256:digestWatches([path], roots)})), outputs, inventory};
 }
 
-export function pendingSourceInputs(record) {
+// An editor can restore the modification time after a same-size write.
+// Reuse a digest only while the file identity and change time also match.
+export function inputDigest(path, hashes) {
+  const info = statSync(path, { bigint: !!hashes });
+  if (!info.isFile()) throw new Error(`expected a file at ${path}`);
+  if (!hashes || !info.ino || !info.ctimeNs) return sha256(path);
+  const identity = inputIdentity(info), prior = hashes.get(path);
+  if (prior && sameIdentity(prior.identity, identity)) return prior.digest;
+  const digest = sha256(path, info.size);
+  hashes.set(path, { identity, digest });
+  return digest;
+}
+
+export function pendingSourceInputs(record, hashes) {
   const roots = outputRoots(record.outputs);
-  const changed = record.inputs.filter(({path, sha256}) => digestWatches([path], roots) !== sha256).map(({path}) => path);
+  const changed = record.inputs.filter(({path, sha256}) => digestWatches([path], roots, { hashes }) !== sha256).map(({path}) => path);
   const inventory = record.inventory;
   if (watchedDigest(inventory.paths, inventory.outputs, {inventory:true}) !== inventory.sha256) changed.push('app source inventory');
   return changed;

@@ -121,6 +121,7 @@ export async function open({
   phone: pick,
   reader,
   bin,
+  windowsCheck,
   timing = 'agent',
   touch = 'agent',
   chrome = 'agent',
@@ -258,7 +259,7 @@ export async function open({
             ? // The APK runs at the phone's size, and refuses another (`readerDeploy`).
               await openStdio({ host, plan, size: size ?? (isAndroidApk ? undefined : VIEWPORT), env, app, appServerUrl, reader, bin, onProcess })
             : host === 'windows'
-              ? await openStdio({ host: 'windows', plan, size: size ?? VIEWPORT, env, app, bin, onProcess })
+              ? await openStdio({ host: 'windows', plan, size: size ?? VIEWPORT, env, app, bin, windowsCheck, onProcess })
               : host === 'ios'
                 ? await openIOS({ plan, env, app, size, touch, ax, bin, onProcess })
                 : await openWeb({

@@ -177,15 +177,17 @@ afterEach(async () => {
     build.products = [{...original,path:resolve(dirname(original.path),'inputs-windows.exe')}, {path:dll,sha256:digest(dll)}];
     const receipt = resolve(bakeOutput(app), `windows-${target}.build.json`);
     writeFileSync(receipt, JSON.stringify(build));
+    const hashes = new Map();
+    const sessionChanges = () => packagedBuildChanges(receipt, dirname(binary), app, { hashes });
     const fresh = () => {
-      assert.deepEqual(packagedBuildChanges(receipt, dirname(binary), app), []);
+      assert.deepEqual(sessionChanges(), []);
       assert.deepEqual(windowsBuild(app), {bin:binary,changed:[]});
     };
     fresh();
     if (mode === 'build-script helpers') {
       const helper = resolve(dir, 'windows/bake_helper.rs'), before = readFileSync(helper);
       writeFileSync(helper, 'pub fn value() -> u8 { 2 }\n'); utimesSync(helper, old, old);
-      assert.ok(packagedBuildChanges(receipt, dirname(binary), app).length, 'the agent must detect a build-script helper edit');
+      assert.ok(sessionChanges().length, 'the agent must detect a build-script helper edit');
       assert.ok(windowsBuild(app).changed.length, 'build-first must detect a build-script helper edit');
       assert.ok(build.binary.inputs.some(file => file.path === helper), 'compiler dependencies are binary inputs');
       writeFileSync(helper, before); fresh();
@@ -194,7 +196,7 @@ afterEach(async () => {
     if (mode === 'new Rust sources') {
       for (const path of ['data/build.rs', 'data/src/main.rs', 'data/src/bin/tool.rs']) {
         write(path, 'fn main() {}\n'); utimesSync(resolve(dir, path), old, old);
-        assert.ok(packagedBuildChanges(receipt, dirname(binary), app).length, `${path}: the agent must detect a new Cargo target`);
+        assert.ok(sessionChanges().length, `${path}: the agent must detect a new Cargo target`);
         assert.ok(windowsBuild(app).changed.length, `${path}: build-first must detect a new Cargo target`);
         rmSync(resolve(dir, path)); fresh();
       }
@@ -212,7 +214,7 @@ afterEach(async () => {
       const file = resolve(dir, path), before = readFileSync(file);
       const edited = Buffer.from(before); edited[edited.length - 2] ^= 1;
       writeFileSync(file, edited); utimesSync(file, old, old);
-      assert.ok(packagedBuildChanges(receipt, dirname(binary), app).length, `${path}: the agent must reject equal-mtime edits`);
+      assert.ok(sessionChanges().length, `${path}: the agent must reject equal-mtime edits`);
       assert.ok(windowsBuild(app).changed.length, `${path}: build-first must reject equal-mtime edits`);
       writeFileSync(file, before);
       fresh(); // Identical bytes with a newer mtime are still fresh.
@@ -222,20 +224,20 @@ afterEach(async () => {
       const root = resolve(dir, path.split('/')[0]), hadRoot = existsSync(root);
       write(path, 'new');
       utimesSync(resolve(dir, path), old, old);
-      assert.ok(packagedBuildChanges(receipt, dirname(binary), app).length, `${path}: new source input`);
+      assert.ok(sessionChanges().length, `${path}: new source input`);
       assert.ok(windowsBuild(app).changed.length, `${path}: build-first must detect a new source input`);
       rmSync(resolve(dir, path));
       if (path.includes('/new.') && !hadRoot) rmSync(root, {recursive:true});
       fresh();
     }
     rmSync(resolve(dir, 'child.contract'));
-    assert.ok(packagedBuildChanges(receipt, dirname(binary), app).length, 'a missing imported Contract is stale');
+    assert.ok(sessionChanges().length, 'a missing imported Contract is stale');
     write('child.contract', 'component Child\n  text "before"\n'); fresh();
     write('notes.md', 'unused'); fresh();
     write('target/build-output.json', 'output'); fresh();
     if (blocked) {
       chmodSync(blocked, 0o600);
-      if (process.getuid?.() !== 0) assert.ok(packagedBuildChanges(receipt, dirname(binary), app).length, 'a newly readable watch changes its identity');
+      if (process.getuid?.() !== 0) assert.ok(sessionChanges().length, 'a newly readable watch changes its identity');
       chmodSync(blocked, 0);
       // Permission changes alter the guarded identity; restore the receipt for the remaining checks.
       Object.assign(build, bake(), {products:build.products});
@@ -244,7 +246,7 @@ afterEach(async () => {
     for (const path of [binary, dll]) {
       const before = readFileSync(path);
       writeFileSync(path, 'changed');
-      assert.ok(packagedBuildChanges(receipt, dirname(binary), app).includes(path));
+      assert.ok(sessionChanges().includes(path));
       assert.ok(windowsBuild(app).changed.includes(path));
       writeFileSync(path, before); fresh();
     }

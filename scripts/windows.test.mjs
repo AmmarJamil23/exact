@@ -1,6 +1,9 @@
 import { bakeSourceInputs, inputHashes, watchedDigest } from './cargo-dep-info.mjs';
 import {test, expect, spyOn} from 'bun:test';
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as processes from 'node:child_process';
+import * as apps from './app.mjs';
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -12,7 +15,7 @@ import {dirname, parse, relative, resolve} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {closeFilesystemReader, filesystem, filesystemErrorCode} from './filesystem.mjs';
 import {Cdp, captureCdpRequest, cdpFailureContext, copyCdpFailureContext, chromium, closeWindowsBrowser, retainCleanupError, packagedBuildChanges, removeBrowserProfile} from './agent-launch.mjs';
-import {browserKey, open, typeCommand} from './agent.mjs';
+import {browserKey, open, runTests, typeCommand} from './agent.mjs';
 import {cdpKey, deliverClipboard, pasteChord, withHeldModifiers} from './agent-keys.mjs';
 import {focusForKey, playwrightPointer, withHeldKeys} from './agent-playwright.mjs';
 import {runCaps} from './caps.mjs';
@@ -975,6 +978,78 @@ test('ancestor source watches include ordinary native source changes', () => {
     writeFileSync(json, '{}');
     expect(bakeSourceInputs(app, [], []).inventory.sha256).not.toBe(recorded);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('private Windows tests share input reads across sessions and reloads only within the run', async () => {
+  const dir = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-windows-run-')));
+  const target = resolve(dir, 'target'), output = resolve(target, 'windows'), bake = resolve(target, 'bake');
+  const input = resolve(dir, 'helper.rs'), source = resolve(dir, 'data.txt'), exe = resolve(output, 'Probe.exe');
+  const receipt = resolve(bake, 'windows-fixture.build.json'), old = new Date('2000-01-01T00:00:00Z');
+  const write = (file, data) => { writeFileSync(file, data); utimesSync(file, old, old); };
+  const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
+  const triple = spyOn(apps, 'bakeTarget').mockReturnValue('fixture');
+  const launch = spyOn(processes, 'spawn').mockImplementation(bin => {
+    expect(bin).toBe(exe);
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null,
+    });
+    queueMicrotask(() => child.stdout.write('{"ready":true}\n'));
+    child.stdin.on('data', () => child.stdout.write('{"clock":0,"settled":true,"mutationRequests":0,"lines":[],"next":0}\n'));
+    child.stdin.on('finish', () => { child.exitCode = 0; child.emit('close', 0); });
+    return child;
+  });
+  const reads = spyOn(fs, 'readFileSync');
+  const count = path => reads.mock.calls.filter(([file]) => file === path).length;
+  try {
+    mkdirSync(output, { recursive: true });
+    mkdirSync(bake);
+    write(resolve(target, '.exact-sweep.json'), JSON.stringify({ disabled: true }));
+    write(resolve(dir, 'app.json'), JSON.stringify({ name: 'Probe', app: { id: 'test.probe', name: 'Probe' }, host: { windows: {} } }));
+    write(resolve(dir, 'app.contract'), 'component App\n  text "Probe"\n');
+    for (const path of [input, source, exe]) write(path, 'one');
+    const env = {
+      EXACT_WINDOWS_OUTPUT: output, EXACT_BAKE_OUTPUT: bake, LOCALAPPDATA: target, PROBE_ENDPOINT: 'launch',
+      EXACT_WINDOWS_BIN: undefined, EXACT_PROOF_PRODUCTS: undefined, EXACT_NO_CACHE: '0',
+    };
+    const build = {
+      version: 1, trust: 'development', compat: { inputs: { platform: 'windows' } },
+      binary: { inputs: [{ path: input, name: 'helper.rs', sha256: digest(input) }], missing: [], directories: [] },
+      sourceInputs: bakeSourceInputs({ dir, manifest: {} }, [source], [target]),
+      settings: { dir, env: { PROBE_ENDPOINT: { source: 'environment', value: 'built', launch: true } } },
+      products: [{ path: exe, sha256: digest(exe) }],
+    };
+    write(receipt, JSON.stringify(build));
+    const authored = { properties: [], tests: [{ name: 'first', steps: [{ op: 'reload', line: 1 }] }, { name: 'second', steps: [] }] };
+    const run = atResult => runTests({ host: 'windows', app: dir, env, authored, file: resolve(dir, 'app.test.contract'), atResult });
+    reads.mockClear();
+    expect(await run()).toMatchObject({ passed: 2, failed: 0 });
+    expect(launch).toHaveBeenCalledTimes(3);
+    expect([count(input), count(source)]).toEqual([1, 1]);
+    expect(triple).toHaveBeenCalledTimes(1);
+    expect(count(exe)).toBeGreaterThanOrEqual(3);
+    await expect(run(() => {
+      expect([count(input), count(source)]).toEqual([2, 2]);
+      write(input, 'two');
+      write(source, 'two');
+    })).rejects.toThrow(/build is stale: helper\.rs, .*data\.txt/);
+    expect(launch).toHaveBeenCalledTimes(5);
+    write(input, 'one');
+    write(source, 'one');
+    await expect(run(() => { delete env.PROBE_ENDPOINT; })).rejects.toThrow(/import\.meta\.env\.PROBE_ENDPOINT/);
+    env.PROBE_ENDPOINT = 'launch';
+    await expect(run(() => write(exe, 'two'))).rejects.toThrow(/build is stale: .*Probe\.exe/);
+    write(exe, 'one');
+    await expect(run(() => write(receipt, '{}'))).rejects.toThrow(/invalid compiler build receipt/);
+    write(receipt, JSON.stringify({ ...build, trust: 'production' }));
+    reads.mockClear();
+    expect(await run()).toMatchObject({ passed: 2, failed: 0 });
+    expect([count(input), count(source)]).toEqual([3, 3]);
+  } finally {
+    reads.mockRestore();
+    launch.mockRestore();
+    triple.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('packaged native freshness rejects changed source and copied binary bytes', () => {
