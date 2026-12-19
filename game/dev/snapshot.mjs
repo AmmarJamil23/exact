@@ -7,6 +7,13 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { ownManifest, seedLock } from './new.mjs';
 import { assertLock, checkCargo, readGame, sourced } from './line.mjs';
 
+export const engineHead = engineRoot => execFileSync('git', ['-C', engineRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+
+export function ignoredPreview(path) {
+  const rel = path.replace(/^tests\/(target|engine|dist|dist-kept)(\/|$)/, '');
+  return /(?:^|\/)(?:(?:target|dist|dist-kept|node_modules|\.git|engine)\/|\.DS_Store(?:\/|$))/.test(rel);
+}
+
 /** A delivery may compile data from dist even when the web page writes elsewhere. */
 function collectTree(root, mode, output, dir = root, out = new Map()) {
   const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
@@ -17,12 +24,13 @@ function collectTree(root, mode, output, dir = root, out = new Map()) {
     const rel = relative(root, full).split(sep).join('/');
     if (rel === output) continue;
     if (mode !== 'existing' && (rel === '.git' || rel === 'node_modules' || entry.name === '.DS_Store')) continue;
-    const reserved = rel.toLowerCase();
-    if ((reserved === 'engine' || reserved === 'target') &&
-        (rel === reserved || fs.lstatSync(join(root, reserved), { throwIfNoEntry: false })?.ino === fs.lstatSync(full).ino)) continue;
+    const lower = rel.toLowerCase();
+    const known = lower === 'engine' || lower === 'target' || (mode === 'preview' && lower === 'page.mjs');
+    const reserved = known && rel !== lower && fs.lstatSync(join(root, lower), { throwIfNoEntry: false })?.ino === fs.lstatSync(full).ino ? lower : rel;
+    if (reserved === 'engine' || reserved === 'target') continue;
+    if (mode === 'preview' && reserved === 'page.mjs' && !entry.isFile()) throw new Error('page.mjs must be an ordinary file');
     if (entry.isDirectory()) {
-      if (mode === 'preview' && !/^tests\/(target|engine|dist|dist-kept)$/.test(rel) &&
-          ['target', 'dist', 'dist-kept', 'node_modules', '.git', 'engine'].includes(entry.name)) continue;
+      if (mode === 'preview' && ignoredPreview(rel + '/')) continue;
       if (mode === 'delivery') out.set(rel + '/', Buffer.alloc(0));
       collectTree(root, mode, output, full, out);
       if (mode === 'existing') out.set(rel, 'directory');
@@ -56,7 +64,7 @@ function ensureSymlink(linkPath, target) {
 }
 
 // Preserve mtimes for Cargo. Turn workspace members into standalone games for the same locked build.
-export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false, expected, previous, pageFiles } = {}) {
+export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false, expected, previous, pageFiles, htmlFile, descriptor } = {}) {
   const t0 = performance.now();
   const srcDir = resolve(game.dir);
   const dstDir = resolve(snapshotDir);
@@ -64,12 +72,12 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
 
   const target = join(srcDir, 'target');
   const output = fs.existsSync(target) ? relative(fs.realpathSync(srcDir), fs.realpathSync(target)).split(sep).join('/') : null;
-  if (output === '') throw new Error('target points at game source; use a separate Cargo output directory');
+  if (output === '' || (output && !fs.statSync(target).isDirectory())) throw new Error('target must be a separate Cargo output directory');
   const files = collectTree(srcDir, delivery ? 'delivery' : 'preview', output);
   const engineRoot = fs.realpathSync(game.engine);
 
   if (!game.own) {
-    const commit = engineCommit ?? execFileSync('git', ['-C', engineRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const commit = engineCommit ?? engineHead(engineRoot);
     const workspace = Bun.TOML.parse(fs.readFileSync(join(engineRoot, 'game/Cargo.toml'), 'utf8'));
     const rawManifest = files.get('Cargo.toml')?.toString('utf8');
     if (!rawManifest) {
@@ -124,12 +132,20 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     if (!before?.equals(lock)) changes.filesChanged++;
   }
 
-  let page, pageDigest;
-  if (pageFiles?.size) {
-    page = new Map();
+  const config = join(dstDir, 'page.mjs');
+  if (descriptor !== undefined && (fs.existsSync(config) ? fs.readFileSync(config, 'utf8') : null) !== descriptor) {
+    throw new Error('page.mjs changed. Restore the file or restart game dev');
+  }
+  const page = pageFiles && new Map();
+  let pageDigest;
+  if (page) {
     const assets = createHash('sha256');
-    for (const name of pageFiles) {
-      const bytes = files.get(name);
+    const names = new Set(pageFiles);
+    const index = join(dstDir, 'web/index.html');
+    if (htmlFile) names.add(htmlFile);
+    else if (fs.statSync(index, { throwIfNoEntry: false })?.isFile()) names.add('web/index.html');
+    for (const name of names) {
+      const bytes = files.get(name) ?? (name === 'web/index.html' && fs.existsSync(index) ? fs.readFileSync(index) : null);
       if (!bytes) throw new Error(`Missing page file ${name}. Check files in page.mjs`);
       page.set(name, bytes);
       record(name, bytes, undefined, assets);

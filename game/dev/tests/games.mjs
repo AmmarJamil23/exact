@@ -95,3 +95,10 @@ export async function withMember(engine, kind, body, own = ownDirectory) {
     for (const [file, bytes] of kept) writeFileSync(file, bytes);
   }
 }
+
+export function fakeGame(dir) {
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  writeFileSync(join(dir, 'Cargo.toml'), '[package]\nname = "fake-game"\n');
+  writeFileSync(join(dir, 'src/lib.rs'), 'pub fn tick() -> u32 { 1 }\n');
+  return { dir, own: true, engine: ENGINE, name: 'fake-game' };
+}

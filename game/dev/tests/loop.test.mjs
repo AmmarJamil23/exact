@@ -18,7 +18,7 @@ import { readGame } from '../line.mjs';
 import { scaffold } from '../new.mjs';
 import { copyGenerationArtifacts } from '../snapshot.mjs';
 import * as shell from '../web-shell.mjs';
-import { apart, copiedLock } from './games.mjs';
+import { apart, copiedLock, fakeGame } from './games.mjs';
 
 const ENGINE = resolve(import.meta.dir, '../../..');
 const temps = [];
@@ -114,13 +114,7 @@ function makeDoubleFactory(behaviors) {
   };
 }
 
-function makeFakeGame() {
-  const dir = makeTemp('exact-loop-game-');
-  mkdirSync(join(dir, 'src'), { recursive: true });
-  writeFileSync(join(dir, 'Cargo.toml'), '[package]\nname = "fake-game"\n');
-  writeFileSync(join(dir, 'src/lib.rs'), 'pub fn tick() -> u32 { 1 }\n');
-  return { dir, own: true, engine: ENGINE, name: 'fake-game' };
-}
+const makeFakeGame = () => fakeGame(makeTemp('exact-loop-game-'));
 
 describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
   test('parseDevArgs accepts valid flags and refuses unknown options', () => {
@@ -324,6 +318,14 @@ describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
     await loop.close();
   });
 
+  function previewLoop(game, cacheRoot, server) {
+    return createWebBuildLoop({
+      game, cacheRoot, webServer: server,
+      compileWasm: async ({ snapshotDir }) => ({ ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') }),
+      generateSchema: async () => ({ ok: true, schemaSource: 'export {};' }),
+    });
+  }
+
   test('reload keeps the page bootstrap and substitutes the development host at its import', async () => {
     const game = makeFakeGame();
     const author = `<canvas></canvas>
@@ -337,10 +339,21 @@ window.game = open(document.querySelector('canvas')).then(game => {
 </script>`;
     mkdirSync(join(game.dir, 'web'), { recursive: true });
     writeFileSync(join(game.dir, 'web/index.html'), author);
-    const server = startWebReloadServer({ game, cacheRoot: makeTemp('exact-loop-input-') });
+    const cacheRoot = makeTemp('exact-loop-input-');
+    const descriptor = join(game.dir, 'page.mjs');
+    writeFileSync(descriptor, 'export default {};');
+    const server = startWebReloadServer({ game, cacheRoot, ...await loadPageShellOptions(game.dir) });
+    const loop = previewLoop(game, cacheRoot, server);
     try {
+      expect((await loop.trigger()).ok).toBe(true);
+      writeFileSync(descriptor, 'export default { keys: { KeyS: "start" } };');
+      writeFileSync(join(game.dir, 'web/index.html'), '<title>Rejected</title>');
+      expect((await loop.trigger()).ok).toBe(false);
       const html = await (await fetch(server.url)).text();
       expect(html).toContain(author);
+      writeFileSync(descriptor, 'export default {};');
+      expect((await loop.trigger()).ok).toBe(true);
+      expect(await (await fetch(server.url)).text()).toContain('<title>Rejected</title>');
       const host = await fetch(server.url + '/host.mjs');
       expect(host.status).toBe(200);
       expect(host.headers.get('content-type')).toContain('text/javascript');
@@ -373,11 +386,7 @@ window.game = open(document.querySelector('canvas')).then(game => {
     writeFileSync(join(game.dir, 'web/private.js'), 'not declared');
     const server = startWebReloadServer({ game, cacheRoot, ...await loadPageShellOptions(game.dir) });
     const page = serve(0, dist);
-    const loop = createWebBuildLoop({
-      game, cacheRoot, webServer: server,
-      compileWasm: async ({ snapshotDir }) => ({ ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') }),
-      generateSchema: async () => ({ ok: true, schemaSource: 'export {};' }),
-    });
+    const loop = previewLoop(game, cacheRoot, server);
     try {
       const first = await loop.trigger();
       for (const base of [server.url, page.url]) {
@@ -410,6 +419,20 @@ window.game = open(document.querySelector('canvas')).then(game => {
       expect(edit.pageDigest).not.toBe(second.pageDigest);
       expect(await (await fetch(extra)).text()).toBe('window.loaded = 2;');
       writeFileSync(join(game.dir, 'src/lib.rs'), 'pub fn tick() {}');
+      expect((await loop.trigger()).pageDigest).toBe(edit.pageDigest);
+      const config = join(game.dir, 'page.mjs');
+      const saved = readFileSync(config);
+      for (const field of ["keys: { KeyT: 'turn' }", "files: ['web/private.js']", "start: () => ({ speed: 2 })"]) {
+        writeFileSync(config, `export default { html: 'web/index.html', ${field} };`);
+        const refused = await loop.trigger();
+        expect(refused.ok).toBe(false);
+        expect(refused.message).toContain('restart');
+      }
+      rmSync(config);
+      expect((await loop.trigger()).ok).toBe(false);
+      expect(await document()).toContain('<title>Second</title>');
+      expect((await fetch(new URL('web/private.js', server.url))).status).toBe(404);
+      writeFileSync(config, saved);
       expect((await loop.trigger()).pageDigest).toBe(edit.pageDigest);
     } finally {
       server.stop();
@@ -688,6 +711,7 @@ for await (const chunk of Bun.stdin.stream()) {
     const cacheRoot = makeTemp('exact-web-dev-loop-');
     const shellOpts = await loadPageShellOptions(game.dir);
     expect(shellOpts).toEqual({
+      descriptor: readFileSync(join(game.dir, 'page.mjs'), 'utf8'),
       keyMap: { ArrowLeft: 'left', ArrowRight: 'right' },
       defaultArgs: { stride: 7 },
     });
