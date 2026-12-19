@@ -1,0 +1,15 @@
+type Page = { onLine: bool }
+component App:
+  resource page = exactPage() as shape Page
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    column:
+      if page.onLine:
+        button "Add" press=add
+      else:
+        text "Offline"
+      for i in [1, 2] key=i:
+        input aria-label=`Note ${i}`
+      text count.toString() testId="count"

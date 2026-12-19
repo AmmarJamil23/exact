@@ -204,7 +204,11 @@ fn page_platform(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String>
             valid.push_str(&format!("&&typeof v[{i}]===typeof {default}"));
         }
     }
-    Ok(format!("{{platform:{{read:()=>[{}],key:JSON.stringify,valid:v=>{valid}}},value:[{}],enabled:true,pending:false,failed:false,failure:null,active:null,gate:()=>true}}",read.join(","),defaults.join(",")))
+    let (initial, pending) = match plan.facts.viewport_bake.get(&row.name.0) {
+        Some((baked, settled)) if crate::active::adoption(plan).page => (value(baked)?, !settled),
+        _ => (format!("[{}]", defaults.join(",")), false),
+    };
+    Ok(format!("{{platform:{{read:()=>[{}],key:JSON.stringify,valid:v=>{valid}}},value:{initial},enabled:true,pending:{pending},failed:false,failure:null,active:null,gate:()=>true}}",read.join(",")))
 }
 
 // A document has no native view hierarchy. Preserve absent readings and
@@ -428,11 +432,7 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         gated,
         scalar_resize,
     )?);
-    let initializers = plan.slots.iter().map(|slot| slot.init).collect::<Vec<_>>();
-    if sampled_fields(&Reads::of_codes(plan, &initializers, &[]))
-        .next()
-        .is_some()
-    {
+    if crate::active::adoption(plan).live_state {
         // Adoption names the baked DOM. Initialize live state during the
         // first platform turn, against that turn's accepted observation.
         let snapshot = if plan.facts.development {
@@ -440,16 +440,14 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         } else {
             "snapshot()"
         };
-        let ranges = if crate::viewport_list::enabled(plan) {
-            "viewportRegions.clear();"
-        } else {
-            ""
-        };
-        let cached = if plan.facts.cache_journal.get() {
-            "bindingCache.clear();regionCache.clear();if(typeof deriveCache!=='undefined')deriveCache.clear();"
-        } else {
-            ""
-        };
+        use crate::control::pick;
+        let ranges = pick(
+            crate::viewport_list::enabled(plan),
+            "viewportRegions.clear();",
+        );
+        let cached = pick(plan.facts.cache_journal.get(),
+            "bindingCache.clear();regionCache.clear();if(typeof deriveCache!=='undefined')deriveCache.clear();",
+        );
         use std::fmt::Write;
         writeln!(runtime, "let platformBeforeAdoption={snapshot};function platformFirst(){{putBack(platformBeforeAdoption);platformBeforeAdoption=null;{ranges}{cached}platformSample(true);}}").unwrap();
     } else {

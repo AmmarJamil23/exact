@@ -1105,3 +1105,26 @@ component App:
     let (_dir, bad) = fixture(&source.replace("top: number", "top: string"));
     assert_ne!(build(&bad).verdict, Verdict::Pass);
 }
+
+#[test]
+fn only_structural_client_reads_select_site_adoption() {
+    let source = include_str!("../tests/fixtures/viewport/adoption.contract");
+    let branch = "      if page.onLine:\n        button \"Add\" press=add\n      else:\n        text \"Offline\"";
+    let scalar = source.replace(
+        branch,
+        "      text (page.onLine ? \"Online\" : \"Offline\")",
+    );
+    let derived = source
+        .replace("if page.onLine:", "if connected:")
+        .replace("  view:", "  derive connected = page.onLine\n  view:");
+    for (app, structural) in [(source, true), (&derived, true), (&scalar, false)] {
+        let (_temp, mut request) = fixture(app);
+        request.development = false;
+        let result = build_unmeasured(&request);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+        assert_eq!(html.matches("aria-label=\"Note ").count(), 2);
+        assert_eq!(html.contains("sites[site]?.pop()"), structural);
+        assert_eq!(html.contains("value:[false],enabled:true"), structural);
+    }
+}

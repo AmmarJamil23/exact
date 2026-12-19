@@ -232,7 +232,8 @@ pub(crate) fn finish(plan: &Plan, mut source: String) -> Checked<String> {
 }
 pub(crate) fn preserve(plan: &Plan, source: String, retire: &str, window: bool) -> Checked<String> {
     let platforms = crate::resource::sources::platforms(plan);
-    if !platforms && !window {
+    let preserve = platforms || !crate::active::adoption(plan).persisted.is_empty();
+    if !preserve && !window {
         return Ok(source);
     }
     let anchor = if enabled(plan) {
@@ -264,7 +265,7 @@ pub(crate) fn preserve(plan: &Plan, source: String, retire: &str, window: bool) 
     let reuse = platforms && !plan.facts.compared_rows.borrow().is_empty();
     let (open, close) = if reuse {
         ("if(!ordered&&old.size){", "}")
-    } else if platforms {
+    } else if preserve {
         ("", "")
     } else {
         ("if(parent._windowRail){", "}")
@@ -332,7 +333,26 @@ fn ordered(mut source: String) -> Checked<String> {
 }
 const PLACE: &str = "if(node!==cursor)parent.insertBefore(node,cursor);";
 
-pub(crate) fn adopt_rows(plan: &Plan, development: bool, startup: bool) -> &'static str {
+pub(crate) fn adopt_rows(plan: &Plan, development: bool, startup: bool) -> String {
+    let inputs = crate::active::adoption(plan);
+    if inputs.page || inputs.current || !inputs.persisted.is_empty() {
+        // The document names sites. The snapshot supplies each site's instance
+        // paths in document order. A missing site cannot consume a sibling.
+        use crate::control::pick;
+        let count = development && crate::resource::sources::platforms(plan);
+        return [
+            pick(enabled(plan), "rows=viewportFlatten(rows);"),
+            "const sites=Object.create(null);",
+            "for(let n=parent.lastElementChild;n;n=n.previousElementSibling){",
+            pick(count, "$work.domScans++;"),
+            "const k=n.dataset.k;if(k)(sites[k]??=[]).push(n);}",
+            "rows.forEach(row=>{const site=row.key.match(/^[nbf]\\d+/)?.[0]??row.key;",
+            "const node=sites[site]?.pop();if(!node||node.localName!==row.tag){",
+            pick(development, "hostAdoptionAgrees=false;"),
+            "return;}",
+        ]
+        .concat();
+    }
     if startup {
         if development {
             "const children=parent===r?Array.from(parent.children).filter(n=>n.dataset.k!==undefined):parent.children;if(children.length!==rows.length){hostAdoptionAgrees=false;return;}rows.forEach((row,i)=>{const node=children[i];"
@@ -349,7 +369,7 @@ pub(crate) fn adopt_rows(plan: &Plan, development: bool, startup: bool) -> &'sta
         "let children=parent.children;if(parent===r&&children.length!==rows.length)children=Array.from(children).filter(n=>n.localName!=='script');if(children.length!==rows.length)return;rows.forEach((row,i)=>{const node=children[i];"
     } else {
         "if(parent.children.length!==rows.length)return;rows.forEach((row,i)=>{const node=parent.children[i];"
-    }
+    }.to_owned()
 }
 
 // For a change at the ends, give the ordinary patcher just the departing
@@ -620,7 +640,8 @@ mod tests {
             .is_err());
         }
         let source = include_str!("mutation.js");
-        let hooks = &[("adopt-rows", adopt_rows(&plan, false, false))];
+        let walk = adopt_rows(&plan, false, false);
+        let hooks = &[("adopt-rows", walk.as_str())];
         let marker = "/*control.adopt-rows*/";
         assert!(crate::control_emission::parts(source, hooks).is_ok());
         for replacement in [String::new(), marker.repeat(2)] {

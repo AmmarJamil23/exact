@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {webPublisher} from './support/browser.mjs';
+import {once, rejectionMessage} from './support/differential.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const fixture = name => readFileSync(resolve(import.meta.dir, 'fixtures/viewport', name + '.contract'), 'utf8');
@@ -176,5 +177,126 @@ test('a page without a canvas observes fractional display density independently 
     expect(html).not.toContain('watchViewportResolution');
     await page.goto(url);
     await page.waitForFunction(() => Number(document.querySelector('[data-testid=width]').textContent) === window.innerWidth);
+  });
+}, 30000);
+
+const online = fixture('adoption');
+const header = online.slice(0, online.indexOf('  state count'));
+const branch = online.slice(online.indexOf('      if page'), online.indexOf('      for i'));
+const repeat = '      for i in [1, 2] key=i:\n';
+const indent = body => body.replace(/^ +/gm, '  $&');
+const row = online.replace(branch + repeat, repeat + indent(branch.replace('page.onLine', 'page.onLine && i == 1')));
+const persisted = row.replace(header, `component App:
+  state ready = false persist
+`).replace('page.onLine', 'ready');
+const current = online.replace(header, `type Window = { width: number }
+component App:
+  resource vp = exactViewport() as shape Window
+`).replace('page.onLine', 'current(vp)');
+const nested = online.replace(branch, '      if count == 0:\n' + indent(branch.replace(
+  '        text "Offline"', '        text "Waiting"\n        text "Offline"')));
+
+const cases = {
+  online, row, persisted, current, nested,
+  focus: online.replaceAll('onLine', 'hasFocus'),
+  pending: row.replace('page.onLine', '!pending(page)'),
+  sameTag: online.replace('button "Add" press=add', 'text "Online"'),
+  plain: online.replace(/      for i.+\n        input.+\n/, ''),
+};
+
+// Run after the parser has made the controls and before the inline client starts.
+function editBeforeActivation() {
+  document.currentScript.remove();
+  window.notes = [...document.querySelectorAll('input')];
+  window.counter = document.querySelector('[data-testid=count]');
+  window.first = (notes[0] ?? counter).previousElementSibling;
+  window.second = notes[1]?.previousElementSibling;
+  notes[1]?.focus();
+  for (const node of notes) {
+    node.value = node.ariaLabel;
+    node.setSelectionRange(1, 4, 'backward');
+  }
+  window.detached = 0;
+  new MutationObserver(records => {
+    for (const record of records) for (const n of record.removedNodes) {
+      if (n.localName === 'input') detached++;
+    }
+  }).observe(document.body, {subtree:true, childList:true});
+}
+
+async function checkAdoption(page, url, html, name, count) {
+  const at = html.lastIndexOf('<script>');
+  expect(at).toBeGreaterThan(0);
+  const edit = `<script>(${editBeforeActivation})();</script>`;
+  await page.route(url, route => route.fulfill({contentType:'text/html', body:html.slice(0, at) + edit + html.slice(at)}));
+  if (name === 'persisted') await page.addInitScript(() =>
+    localStorage.setItem('exact:settings:dev.exact.viewport:1:ready', 'true'));
+  await page.goto(url);
+  const observed = await page.evaluate(() => ({
+    old: first.textContent,
+    kept: first.isConnected,
+    second: second?.textContent === 'Offline' && second.isConnected,
+    focused: notes.length === 0 || document.activeElement === notes[1],
+    counter: counter === document.querySelector('[data-testid=count]'),
+    detached,
+    rows: [...document.querySelectorAll('input')].map((n,i) =>
+      [n === notes[i], n.value, n.selectionStart, n.selectionEnd, n.selectionDirection]),
+  }));
+  expect(observed, 'adopted sites and drafts').toEqual({
+    old: name === 'current' ? 'Add' : 'Offline', kept: name === 'current',
+    second: ['row','persisted','pending'].includes(name), focused: true, counter: true, detached: 0,
+    rows: Array.from({length:count}, (_,i) => [true, 'Note ' + (i+1), 1, 4, 'backward']),
+  });
+  if (name === 'sameTag') {
+    expect(await page.getByText('Online').count()).toBe(1);
+  } else {
+    const add = page.getByRole('button', {name:'Add'});
+    expect(await add.count()).toBe(1);
+    await add.click();
+    expect(await page.getByTestId('count').textContent()).toBe('1');
+  }
+}
+
+for (const [name, source] of Object.entries(cases)) {
+  test(`adoption preserves authored sites with ${name}`, async () => {
+    const manifest = name === 'persisted' ? {web_settings:{version:1, slots:{ready:{}}}} : {};
+    await publications(source, manifest, async (page, url, site) => {
+      const html = readFileSync(resolve(site, 'index.html'), 'utf8');
+      await checkAdoption(page, url, html, name, name === 'plain' ? 0 : 2);
+    });
+  }, 30000);
+}
+
+test('adoption moves zero inputs and rejects a full instance key as a site', async () => {
+  for (const count of [8, 64]) {
+    const source = online.replace('[1, 2]', JSON.stringify(Array.from({length:count}, (_,i) => i+1)));
+    await publications(source, {}, async (page, url, site) => {
+      const html = readFileSync(resolve(site, 'index.html'), 'utf8');
+      await checkAdoption(page, url, html, 'online', count);
+      const wrong = once(html, 'sites[site]?.pop()', 'sites[row.key]?.pop()');
+      const failure = await rejectionMessage(checkAdoption(page, url, wrong, 'online', count));
+      expect(failure).toContain('adopted sites and drafts');
+    });
+  }
+}, 30000);
+
+test('adoption initializes row state from the live page', async () => {
+  const source = online.replace('onLine: bool', 'navigationType: string')
+    .replace(branch, '').replace('        input aria-label=', '        Badge(ready=page.navigationType != "")\n        input aria-label=') + `
+component Badge:
+  props:
+    ready: bool
+  state initial = ready
+  view:
+    text (initial ? "Online" : "Offline")
+`;
+  await publications(source, {}, async (page, url, site) => {
+    const html = readFileSync(resolve(site, 'index.html'), 'utf8');
+    await page.goto(url);
+    expect(await page.getByText('Online').count()).toBe(2);
+    const body = once(html, 'putBack(platformBeforeAdoption);', '');
+    await page.route(url, route => route.fulfill({contentType:'text/html', body}));
+    await page.reload();
+    expect(await page.getByText('Offline').count()).toBe(2);
   });
 }, 30000);

@@ -1016,6 +1016,77 @@ pub(crate) fn handler_codes<'a>(
     std::iter::once(plan.action(handler.action).body)
         .chain(handler.args.iter().map(move |id| plan.arg(id).expr))
 }
+
+#[derive(Default)]
+pub(crate) struct Adoption {
+    pub(crate) page: bool,
+    pub(crate) current: bool,
+    pub(crate) live_state: bool,
+    pub(crate) persisted: BTreeSet<u32>,
+}
+
+// Only structural reads can change the correspondence between sites and rows.
+// A derive or a state initializer can hide the read from the region itself.
+pub(crate) fn adoption<'a>(plan: &'a Plan) -> &'a Adoption {
+    plan.facts.adoption.get_or_init(|| {
+        let mut inputs = Adoption::default();
+        let platforms = crate::resource::sources::platforms(plan);
+        if !platforms && !crate::web_persist::has_persisted_slots(plan) {
+            return inputs;
+        }
+        let mut args = BTreeMap::<u32, Vec<Code>>::new();
+        for site in &plan.component_uses {
+            let props = plan.component_def(site.def).props;
+            for (prop, arg) in props.iter().zip(site.args.iter()) {
+                args.entry(prop.0).or_default().push(plan.arg(arg).expr);
+            }
+        }
+        let mut reads = |codes, structural: bool| {
+            visit(plan, codes, |ops, pending| {
+                for op in ops {
+                    let id = op.args[0] as u32;
+                    match op.op {
+                        Opcode::LoadSlot => {
+                            let slot = &plan.slots[id as usize];
+                            pending.push(slot.init);
+                            if structural && slot.persist {
+                                inputs.persisted.insert(id);
+                            }
+                        }
+                        Opcode::LoadDerive => {
+                            if let Some(values) = args.get(&id) {
+                                pending.extend_from_slice(values);
+                            }
+                        }
+                        opcode if crate::bindings::uses_resource(opcode) => {
+                            let row = &plan.resources[id as usize];
+                            let platform = crate::resource::sources::platform(plan, row);
+                            if structural {
+                                inputs.page |=
+                                    plan.str(row.source) == exact_plan_analysis::page::SOURCE;
+                                inputs.current |= platform && opcode == Opcode::CurrentResource;
+                            } else {
+                                inputs.live_state |= platform;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        };
+        let regions = plan
+            .regions
+            .iter()
+            .filter(|r| crate::regions::included(plan, r.parent, r.arm))
+            .flat_map(|r| [r.subject, r.key]);
+        reads(regions.collect(), true);
+        if platforms {
+            reads(plan.slots.iter().map(|slot| slot.init).collect(), false);
+        }
+        inputs
+    })
+}
+
 pub(crate) fn component_args<'a>(plan: &'a Plan) -> impl Iterator<Item = Code> + 'a {
     plan.component_uses
         .iter()

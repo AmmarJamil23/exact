@@ -1482,7 +1482,7 @@ fn compact_parts(template: &str, parts_: &[(&str, &str)]) -> Result<String, Stri
         .collect())
 }
 
-fn pick(needed: bool, script: &'static str) -> &'static str {
+pub(crate) fn pick(needed: bool, script: &'static str) -> &'static str {
     if needed {
         script
     } else {

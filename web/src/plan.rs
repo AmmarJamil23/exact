@@ -97,6 +97,7 @@ pub(crate) struct Facts {
     pub(crate) authored_tab_keys: BTreeSet<u32>,
     pub(crate) action_clock: OnceCell<bool>,
     pub(crate) wall_fields: OnceCell<BTreeSet<String>>,
+    pub(crate) adoption: OnceCell<crate::active::Adoption>,
     pub(crate) viewport_bake: BTreeMap<u32, (exact_plan::Value, bool)>,
     pub(crate) derive_cache: Cell<bool>,
     pub(crate) derive_facts: OnceCell<crate::expr::DeriveFacts>,

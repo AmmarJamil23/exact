@@ -320,6 +320,12 @@ pub(crate) fn page_read(plan: &Plan, op: Opcode, id: u32) -> Option<String> {
     if op == Opcode::CurrentResource
         && crate::resource::sources::platform(plan, plan.resource(exact_plan::ResourcesId(id)))
     {
+        let row = plan.resource(exact_plan::ResourcesId(id));
+        // A settled viewport already has an answer before the first subscription delivery.
+        let baked = plan.facts.viewport_bake.get(&row.name.0);
+        if matches!(baked, Some((_, true))) && crate::active::adoption(plan).current {
+            return Some(format!("resources[{id}].enabled"));
+        }
         return Some(format!(
             "(resources[{id}].enabled&&resources[{id}].platform.sequence>0)"
         ));
