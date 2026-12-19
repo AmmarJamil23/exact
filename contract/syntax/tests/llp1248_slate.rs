@@ -411,3 +411,20 @@ fn a_string_enum_reports_the_invalid_member() {
         assert!(err.message.contains(reason), "{err}");
     }
 }
+
+#[test]
+fn width_queries_point_to_the_viewport_in_styles_and_views() {
+    for (source, pos) in [
+        ("style Pane:\n  @media (max-width: 899px):\n    width=\"44%\"\n", (2, 11)),
+        ("component App:\n  view:\n    column:\n      @media (min-width: 900px):\n        width=\"100%\"\n", (4, 15)),
+    ] {
+        let err = contract_syntax::parse(source).unwrap_err();
+        assert_eq!(err.id, "syntax-media-unsupported", "{err}");
+        assert_eq!((err.span.line, err.span.col), pos);
+        assert!(err.message.contains("exactViewport()") && err.message.contains("class="));
+    }
+    contract_syntax::parse(
+        "component App:\n  view:\n    column:\n      @media(width=900):\n        text \"film\"\n",
+    )
+    .unwrap();
+}

@@ -332,18 +332,14 @@ impl Parser<'_> {
         ))
     }
 
-    /// Parse vNext `style` forms:
-    /// - `style Child = Base with { ... }` or `style Child = Base with` + indented rows
-    /// - `style chip(active: bool)` + indented rows (admits expressions, `&:hover { ... }`, `@media ...`)
-    /// - Standard `style Name` (also admits `&:hover { ... }` and `@media (prefers-reduced-motion: reduce) { ... }`)
     pub(super) fn parse_style_vnext(&mut self, file: &mut File) -> R<()> {
         let sm = self.mark();
         let span = self.expect_word("style")?;
         let name = self.named_ident(span)?;
         let owner = format!("style {name}");
 
-        // Form 1: `style Child = Base with:` + indented rows
-        if self.eat_punct("=") {
+        let mut params = Vec::new();
+        let (base, allow_expr) = if self.eat_punct("=") {
             let (base, _) = self.ident()?;
             self.expect_word("with")?;
             if self.at_punct("{") {
@@ -352,24 +348,8 @@ impl Parser<'_> {
                     "braced `style ... { ... }` was retired in Contract Slate v1 (LLP 1248): write `style Child = Base with:` with indented rows",
                 );
             }
-            self.eat_block_colon_newline()?;
-            let (attrs, reduced_motion) = self.parse_indented_style_rows(&owner, true)?;
-            unique_attrs(&attrs, &owner)?;
-            file.styles.push(StyleDecl {
-                name,
-                base: Some(base),
-                params: Vec::new(),
-                attrs,
-                reduced_motion,
-                span,
-            });
-            self.finish(sm, crate::cst::SyntaxKind::StyleDecl);
-            return Ok(());
-        }
-
-        // Form 2: Parameterized `style chip(active: bool):`
-        if self.eat_punct("(") {
-            let mut params = Vec::new();
+            (Some(base), true)
+        } else if self.eat_punct("(") {
             while !self.at_punct(")") && !matches!(self.peek_kind(), TokenKind::Eof) {
                 let (pname, pspan) = self.ident()?;
                 self.expect_punct(":")?;
@@ -390,35 +370,23 @@ impl Parser<'_> {
                     "braced `style ... { ... }` was retired in Contract Slate v1 (LLP 1248): write `style name(...):` with indented rows",
                 );
             }
-            self.eat_block_colon_newline()?;
-            let (attrs, reduced_motion) = self.parse_indented_style_rows(&owner, true)?;
-            unique_attrs(&attrs, &owner)?;
-            file.styles.push(StyleDecl {
-                name,
-                base: None,
-                params,
-                attrs,
-                reduced_motion,
-                span,
-            });
-            self.finish(sm, crate::cst::SyntaxKind::StyleDecl);
-            return Ok(());
-        }
-
-        // Form 3: Standard constant `style Name:`
-        if self.at_punct("{") {
-            return self.err(
-                "syntax-legacy-brace-block",
-                "braced `style Name { ... }` was retired in Contract Slate v1 (LLP 1248): write `style Name:` with indented rows",
-            );
-        }
+            (None, true)
+        } else {
+            if self.at_punct("{") {
+                return self.err(
+                    "syntax-legacy-brace-block",
+                    "braced `style Name { ... }` was retired in Contract Slate v1 (LLP 1248): write `style Name:` with indented rows",
+                );
+            }
+            (None, false)
+        };
         self.eat_block_colon_newline()?;
-        let (attrs, reduced_motion) = self.parse_indented_style_rows(&owner, false)?;
+        let (attrs, reduced_motion) = self.parse_indented_style_rows(&owner, allow_expr)?;
         unique_attrs(&attrs, &owner)?;
         file.styles.push(StyleDecl {
             name,
-            base: None,
-            params: Vec::new(),
+            base,
+            params,
             attrs,
             reduced_motion,
             span,
@@ -427,15 +395,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    pub(super) fn parse_indented_style_rows_pub(
-        &mut self,
-        owner: &str,
-        allow_expr: bool,
-    ) -> R<(Vec<Attr>, Vec<Attr>)> {
-        self.parse_indented_style_rows(owner, allow_expr)
-    }
-
-    fn parse_indented_style_rows(
+    pub(super) fn parse_indented_style_rows(
         &mut self,
         owner: &str,
         allow_expr: bool,
@@ -596,6 +556,22 @@ impl Parser<'_> {
         Ok(())
     }
 
+    pub(super) fn reject_width_query(&self) -> R<()> {
+        let [feature, separator, ..] = &self.tokens[self.pos + 1..] else {
+            return Ok(());
+        };
+        if matches!(separator.kind, TokenKind::Punct(":"))
+            && matches!(&feature.kind, TokenKind::Ident(name) if matches!(name.as_str(), "min-width" | "max-width" | "width"))
+        {
+            return Err(SyntaxError {
+                id: "syntax-media-unsupported",
+                message: "Contract does not support `@media` width queries. Read `width` from an `exactViewport()` resource and choose a style with `class=`".into(),
+                span: feature.span,
+            });
+        }
+        Ok(())
+    }
+
     fn parse_media_style_block(
         &mut self,
         owner: &str,
@@ -605,8 +581,10 @@ impl Parser<'_> {
         let mm = self.mark();
         self.next(); // `@`
         self.expect_word("media")?;
+        if self.at_punct("(") {
+            self.reject_width_query()?;
+        }
         self.expect_punct("(")?;
-        // Parse `(prefers-reduced-motion: reduce)` or any bounded feature pair.
         let (feat, fspan) = self.ident()?;
         self.expect_punct(":")?;
         let (val, _) = self.ident()?;

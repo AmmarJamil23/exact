@@ -818,6 +818,9 @@ impl Parser<'_> {
         };
         let mut attrs = Vec::new();
         if self.at_punct("(") {
+            if sec_name == "media" {
+                self.reject_width_query()?;
+            }
             let mut dummy_pos = Vec::new();
             self.parse_paren_element_args(&sec_name, &mut dummy_pos, &mut attrs)?;
         }
