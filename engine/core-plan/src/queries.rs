@@ -21,6 +21,10 @@ pub fn any_command(plan: &Plan, mut pred: impl FnMut(&str, u64) -> bool) -> bool
     hit
 }
 
+pub fn open_url_required(plan: &Plan) -> bool {
+    any_command(plan, |name, n| name == "openURL" && n == 1)
+}
+
 /// Whether `plan` declares any native dialog / alertdialog / popover / commandfor bindings.
 /// Shared between `engine/core-engine` (dialog row projection) and `engine/core-link`
 /// (`--has-dialogs` product selection) (`P11`).
@@ -56,7 +60,8 @@ pub fn root_font_command_required(plan: &Plan) -> bool {
 /// Select the native dialog action carrier from executable plan rows.
 pub fn dialog_commands_required(plan: &Plan) -> bool {
     any_command(plan, |name, argc| {
-        name == "showModal" || (name == "close" && argc != 0)
+        matches!(name, "showModal" | "showPopover" | "hidePopover")
+            || (name == "close" && argc != 0)
     })
 }
 
@@ -90,7 +95,7 @@ pub fn back_guards_required(plan: &Plan) -> bool {
 /// Names of the plan's app sources: rows no `fetches` or `modules` row answers
 /// and the engine does not own.
 pub fn app_source_names(plan: &Plan) -> impl Iterator<Item = &str> {
-    plan.sources.rows().map(|s| plan.str(s.name)).filter(|n| {
+    plan.sources.iter().map(|s| plan.str(s.name)).filter(|n| {
         plan.fetch_named(n).is_none()
             && plan.module_named(n).is_none()
             && !exact_plan::host_owned_source(n)
@@ -109,12 +114,12 @@ pub fn has_app_sources(plan: &Plan) -> bool {
 
 fn uses_midi(plan: &Plan) -> bool {
     plan.resources
-        .rows()
+        .iter()
         .any(|r| plan.str(r.source) == "exactMIDI")
         || plan.nodes.iter().any(|n| {
             n.handlers
                 .iter()
-                .any(|h| plan.handlers.at(h.0 as usize).event == EventKind::Midimessage)
+                .any(|h| plan.handler(h).event == EventKind::Midimessage)
         })
         || any_command(plan, |name, _| {
             matches!(name, "sendMIDI" | "requestMIDIAccess")
@@ -128,7 +133,7 @@ pub fn never_wakes(plan: &Plan) -> bool {
     let activity = |name| matches!(name, "startActivity" | "updateActivity" | "endActivity");
     let quiet_read =
         |name| fetched(name) || (exact_plan::runner_owned_source(name) && !activity(name));
-    let actions_quiet = plan.actions.rows().all(|row| {
+    let actions_quiet = plan.actions.iter().all(|row| {
         let mut ok = true;
         Scan::default().walk(&plan.code_at(row.body), |ins| {
             if ins.op == Opcode::Send {
@@ -139,6 +144,7 @@ pub fn never_wakes(plan: &Plan) -> bool {
         ok
     });
     plan.timers.is_empty()
+        && plan.mutation_failures.is_empty()
         && plan
             .mutations
             .iter()
@@ -184,7 +190,7 @@ pub fn surface_resource_reads(plan: &Plan, codes: impl Iterator<Item = Code>) ->
             let at = ins.operand as usize;
             match ins.op {
                 Opcode::LoadDerive if derives.insert(at) => {
-                    if let Some(row) = plan.derives.row(at) {
+                    if let Some(row) = plan.derives.get(at) {
                         bodies.push(row.body);
                     }
                 }
@@ -200,7 +206,7 @@ pub fn surface_resource_reads(plan: &Plan, codes: impl Iterator<Item = Code>) ->
     }
     reads
         .difference(&observes_pending)
-        .filter_map(|at| plan.resources.row(*at))
+        .filter_map(|at| plan.resources.get(*at))
         .filter(|row| plan.resource_each(row).is_none())
         .map(|row| plan.str(row.name).into())
         .collect()

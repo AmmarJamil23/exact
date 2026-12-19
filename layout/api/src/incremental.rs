@@ -48,10 +48,13 @@ impl RevalidationResult {
     }
 }
 
+type Displaced = (NodeKey, Option<NodeCache>, Option<LeafMemo>);
+
 pub(crate) enum TxnUndo {
     Insert {
         key: NodeKey,
         grew_slots: bool,
+        displaced: Option<Box<Displaced>>,
         parent_epoch: Option<(NodeKey, Epoch)>,
     },
     Fields {
@@ -234,7 +237,7 @@ pub(crate) struct TxnState {
     /// read, above the root each walk holds a reference to.
     pub(crate) retiring: Vec<Retiring>,
     /// A removal whose box is out of the tree and whose children are being orphaned.
-    removing: Option<Box<Removing>>,
+    removing: Option<Removing>,
     /// A boundary's newly solved layout that changed its parent summary. The
     /// parent can take it from cache in this flush with the very same child observations.
     /// A change that goes up a chain adds a box a level: the table grows a page at a
@@ -262,7 +265,7 @@ impl Retiring {
 }
 
 struct Removing {
-    removed: crate::style::RemovedNode,
+    removed: Box<crate::style::RemovedNode>,
     crossed: Vec<NodeKey>,
     observed: Option<Box<ObservedNode>>,
     accepted_root: Option<(SpaceId, Solver, FragmentId)>,
@@ -283,9 +286,9 @@ impl TxnState {
                 observed,
                 accepted_root,
                 ..
-            } = *removing;
+            } = removing;
             self.undo.push(TxnUndo::Remove {
-                removed: Box::new(removed),
+                removed,
                 observed,
                 accepted_root,
             });
@@ -350,6 +353,7 @@ impl TxnState {
 impl LayoutJob {
     fn clear_txn(&mut self) {
         self.state.txn.clear();
+        self.tree.clear_shared_dependencies();
         if let Some(table) = &mut self.tree.leaves {
             table.clear_saved(64);
         }
@@ -625,8 +629,21 @@ impl LayoutJob {
             if !grew_slots && (key.index as usize) < self.state.txn.initial_slots {
                 self.state.txn.recycled.insert(key);
             }
+            let displaced = if grew_slots || self.state.txn.removed_on_commit.is_empty() {
+                None
+            } else {
+                // Removal advanced the generation once. Keep both generations out of overflow.
+                let old = NodeKey {
+                    generation: key.generation - 1,
+                    ..key
+                };
+                let cache = self.state.caches.remove(&old);
+                let memo = self.state.leaf_memos.remove(&old);
+                (cache.is_some() || memo.is_some()).then(|| Box::new((old, cache, memo)))
+            };
             self.state.txn.undo.push(TxnUndo::Insert {
                 key,
+                displaced,
                 grew_slots,
                 parent_epoch,
             });
@@ -882,12 +899,12 @@ impl LayoutJob {
         if let Some(p) = parent {
             self.state.txn.mark_dirty(p);
         }
-        self.state.txn.removing = Some(Box::new(Removing {
-            removed,
+        self.state.txn.removing = Some(Removing {
+            removed: Box::new(removed),
             crossed,
             observed,
             accepted_root,
-        }));
+        });
     }
 
     /// Orphans up to 64 of the removed box's children; whether the removal is complete.
@@ -908,19 +925,17 @@ impl LayoutJob {
             crossed,
             observed,
             accepted_root,
-        } = *removing;
+        } = removing;
         let key = removed.key;
         if self.state.txn.active {
             self.state.txn.undo.push(TxnUndo::Remove {
-                removed: Box::new(removed),
+                removed,
                 observed,
                 accepted_root,
             });
             self.state.txn.removed_on_commit.push(key);
         } else {
-            self.state.caches.remove(&key);
-            self.state.leaf_memos.remove(&key);
-            self.state.arena.clear_natural(&key);
+            self.discard_node_caches(key);
             if let Some(mut obs) = observed {
                 obs.release_all(&self.state.arena);
             }
@@ -933,6 +948,16 @@ impl LayoutJob {
             self.state.txn.mark_dirty(anc);
         }
         true
+    }
+
+    fn discard_node_caches(&mut self, key: NodeKey) {
+        self.state.leaf_memos.remove(&key);
+        // A flex or grid item's anonymous text box has no removal record of its own.
+        for node in [key, key.anonymous_text()] {
+            self.state.caches.remove(&node);
+            self.state.inline_cache.evict_node(node, &self.state.arena);
+            self.state.arena.clear_natural(&node);
+        }
     }
 
     pub fn mark_dirty(&mut self, key: NodeKey) {
@@ -1150,7 +1175,7 @@ impl LayoutJob {
                     if let Some(parent) = w.stack.last_mut() {
                         parent.provisional = parent.provisional.max(provisional);
                     }
-                    if self.registry.is_default() {
+                    if frame.poolable {
                         w.recycle_frame(frame.solver_id, frame.solver);
                     }
                     if w.stack.is_empty() {

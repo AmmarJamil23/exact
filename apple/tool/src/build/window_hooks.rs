@@ -441,6 +441,7 @@ pub(crate) struct OwnerPolicy {
     pub owner_keyboard: bool,
     pub chain: bool,
     pub vertical_bar: bool,
+    pub sidebar: bool,
     pub view_geometry: bool,
     pub regions: bool,
     pub inspector: bool,
@@ -451,10 +452,12 @@ pub(crate) struct OwnerPolicy {
     pub reorder_credit: bool,
     pub element_scroll: bool,
     pub scroll_policy: bool,
+    pub scroll_content_inset: bool,
     pub view_margins: bool,
     pub controller_margins: bool,
     pub scroll_geometry: bool,
     pub scroll_indicators: bool,
+    pub scroll_drag_start: bool,
     pub scroll_changes: bool,
     pub scroll_completion: bool,
     pub routed: bool,
@@ -524,9 +527,9 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             }
             clear && scroll
         });
-    let scroll_credit = clear_scroll
-        || safe_padding
-        || crate::selection::native_property(plan, &[exact_schema::PropId::ScrollContentInset]);
+    let scroll_content_inset =
+        crate::selection::native_property(plan, &[exact_schema::PropId::ScrollContentInset]);
+    let scroll_credit = clear_scroll || safe_padding || scroll_content_inset;
     let reorder_credit = scroll_credit
         && crate::selection::native_property(plan, &[exact_schema::PropId::ReorderFor]);
     let arrangement = routed
@@ -545,16 +548,18 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
     let chain = crate::selection::native_chain(plan);
-    let vertical_bar = exact_core_plan::geometry_vertical_bar(plan);
+    let (vertical_bar, sidebar) = exact_core_plan::geometry_chrome(plan);
     let scroll_policy =
         crate::selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);
     OwnerPolicy {
         chain,
         vertical_bar,
+        sidebar,
         view_geometry: exact_core_plan::geometry_view(plan)
             || crate::selection::view_region_styles(plan),
         arrangement,
         scroll_policy,
+        scroll_content_inset,
         controller_margins: crate::selection::native_property(
             plan,
             &[exact_schema::PropId::RespectsSystemMinimumLayoutMargins],
@@ -565,6 +570,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         ),
         enabled: chain
             || vertical_bar
+            || sidebar
             || scroll_policy
             || arrangement
             || widget.is_some()
@@ -586,6 +592,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             }),
         scroll_geometry: crate::selection::geometry_scroll(plan),
         scroll_indicators: crate::selection::scroll_indicators(plan),
+        scroll_drag_start: crate::selection::scroll_drag_start(plan),
         scroll_changes: plan
             .handlers
             .iter()
@@ -617,7 +624,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if hooks.owner.view_geometry && !hooks.canvas {
         out.push_str(include_str!("../../../swift/ViewGeometry.swift"));
     }
-    if hooks.owner.chain || hooks.owner.vertical_bar {
+    if hooks.owner.chain || hooks.owner.vertical_bar || hooks.owner.sidebar {
         out.push_str(&format!(
             "let readsNativeHierarchy = {}\nlet readsVerticalBarEdge = {}\n",
             hooks.owner.chain, hooks.owner.vertical_bar
@@ -718,7 +725,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str(include_str!("../../../swift/SnapAreas.swift"));
     }
     let needs_credit = (hooks.gestures && hooks.owner.reorder_credit)
-        || (hooks.snap && hooks.owner.scroll_credit)
+        || ((hooks.snap || hooks.field) && hooks.owner.scroll_credit)
         || (hooks.owner.element_scroll && (hooks.owner.inset_padding || hooks.owner.scroll_credit));
     if needs_credit && hooks.scroll && hooks.viewport {
         out.push_str(
@@ -732,7 +739,11 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         if hooks.scroll && hooks.viewport {
             out.push_str("struct ReorderClearance: Equatable { @inline(__always) init(edges: UIEdgeInsets) {} }\n");
         }
-        if hooks.gestures || hooks.owner.element_scroll || hooks.snap {
+        if hooks.gestures
+            || hooks.owner.element_scroll
+            || hooks.snap
+            || (hooks.field && hooks.scroll)
+        {
             out.push_str("@inline(__always) func reorderCredit(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets { .zero }\n");
         }
     }
@@ -774,6 +785,15 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         && !hooks.canvas
     {
         out.push_str(include_str!("../../../swift/ScrollPolicy.swift"));
+        if hooks.owner.scroll_content_inset || hooks.resident || hooks.development {
+            out.push_str(
+                r#"@MainActor func appliedScrollMarginWidth(_ view: SessionView, _ id: UInt32) -> CGFloat {
+  guard let margin = view.scrollInsets.applied[id]?.policy?.content else { return 0 }
+  return margin.left + margin.right
+}
+"#,
+            );
+        }
     }
     if owner && hooks.scroll {
         out.push_str(r#"@MainActor func usesScrollTerms(_ view: SessionView) -> Bool { true }

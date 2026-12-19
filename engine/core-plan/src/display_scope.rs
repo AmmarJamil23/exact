@@ -36,8 +36,8 @@ fn blocked_by_fill_cycle(p: &Plan, fills: &FillCallers) -> Vec<bool> {
         return Vec::new();
     }
     let mut paths = DependencyOrder::new(p.arms.len());
-    for (i, arm) in p.arms.rows().enumerate() {
-        if let Some(parent) = p.regions.at(arm.region.0 as usize).arm {
+    for (i, arm) in p.arms.iter().enumerate() {
+        if let Some(parent) = p.region(arm.region).arm {
             paths.reads(i, parent.0 as usize);
         }
     }
@@ -85,7 +85,7 @@ fn guard_frames<const SHARED: bool>(
             continue;
         }
         if !target(id, depth) {
-            arm = p.regions.at(p.arm(id).region.0 as usize).arm;
+            arm = p.region(p.arm(id).region).arm;
             depth += 1;
             continue;
         }
@@ -102,7 +102,7 @@ fn guard_frames<const SHARED: bool>(
 
 pub(super) fn guard_in_scope(p: &Plan, arm: Option<ArmsId>, owner: ArmsId) -> bool {
     let mut fills = FillCallers::default();
-    for (caller, scope) in p.component_uses.rows().zip(component_scopes(p)) {
+    for (caller, scope) in p.component_uses.iter().zip(component_scopes(p)) {
         if p.component_def(caller.def).arm == owner && !scope.captured {
             return false;
         }
@@ -113,14 +113,14 @@ pub(super) fn guard_in_scope(p: &Plan, arm: Option<ArmsId>, owner: ArmsId) -> bo
     guard_frames::<false>(p, Some(&fills), arm, |id, _| id == owner, |_, _| true)
 }
 
-fn payload_region<const COMPONENTS: bool>(
-    p: &Plan,
+fn payload_region<'p, const COMPONENTS: bool>(
+    p: &'p Plan,
     id: ArmsId,
     op: Opcode,
     fills: Option<&FillCallers>,
-) -> Option<exact_plan::RegionsRow> {
+) -> Option<&'p exact_plan::RegionsRow> {
     let region = p.arm(id).region;
-    let row = p.regions.at(region.0 as usize);
+    let row = p.region(region);
     if COMPONENTS
         && row.arm.is_none()
         && row.parent.is_none()
@@ -145,12 +145,12 @@ pub(super) fn guard_source<const COMPONENTS: bool>(
     arm: Option<ArmsId>,
     depth: u64,
     op: Opcode,
-) -> Option<exact_plan::RegionsRow> {
+) -> Option<&exact_plan::RegionsRow> {
     // Fill arms are roots. Most scalar reads resolve before reaching one.
     let mut current = arm;
     for level in 0..=depth.min(exact_plan::MAX_SITE_DEPTH as u64) {
         let id = current?;
-        let region = p.regions.at(p.arm(id).region.0 as usize);
+        let region = p.region(p.arm(id).region);
         if COMPONENTS && region.arm.is_none() && region.parent.is_none() {
             break;
         }
@@ -259,7 +259,7 @@ fn caller_inputs(
     fills: &mut FillCallers,
 ) -> (Vec<Vec<Argument>>, Vec<usize>) {
     let mut inputs = vec![Vec::new(); p.derives.len()];
-    for (caller, scope) in p.component_uses.rows().zip(component_scopes(p)) {
+    for (caller, scope) in p.component_uses.iter().zip(component_scopes(p)) {
         if let Some(fill) = scope.slot_arm {
             fills.add(p, fill, caller.arm);
         }
@@ -279,7 +279,7 @@ fn caller_inputs(
     let mut order = input_order(p, &inputs);
     order.retain(|&i| {
         i >= p.derives.len()
-            || p.derives.at(i).owner.is_none_or(|owner| {
+            || p.derives[i].owner.is_none_or(|owner| {
                 (!inputs[i].is_empty() && inputs[i].len() == calls[owner.0 as usize].count)
                     || p.component_prop(i as u32).is_none()
             })
@@ -300,7 +300,7 @@ fn input_order(p: &Plan, inputs: &[Vec<Argument>]) -> Vec<usize> {
             }
         });
     };
-    for (i, row) in p.derives.rows().enumerate() {
+    for (i, row) in p.derives.iter().enumerate() {
         let arguments = inputs.get(i).map_or(&[][..], Vec::as_slice);
         if arguments.is_empty() {
             rank(&mut order, i, row.body);
@@ -312,7 +312,7 @@ fn input_order(p: &Plan, inputs: &[Vec<Argument>]) -> Vec<usize> {
     }
     // The renderer initializes each frame's slots in declaration order.
     let mut last = vec![None; p.arms.len()];
-    for (i, slot) in p.slots.rows().enumerate() {
+    for (i, slot) in p.slots.iter().enumerate() {
         if let Some(arm) = slot.owner {
             let id = slot_base + i;
             rank(&mut order, id, slot.init);
@@ -370,7 +370,7 @@ impl DisplayScope<'_> {
             let index = step.operand as usize;
             let owner = match step.op {
                 Opcode::LoadSlot => {
-                    let slot = p.slots.at(index);
+                    let slot = &p.slots[index];
                     if slot.owner.is_some() {
                         ready.unavailable |= inputs.ready[p.derives.len() + index].unavailable;
                     }
@@ -379,7 +379,7 @@ impl DisplayScope<'_> {
                 }
                 Opcode::LoadDerive => {
                     ready = ready.combine(inputs.ready[index]);
-                    p.derives.at(index).owner
+                    p.derives[index].owner
                 }
                 Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => {
                     if !guard_payload::<COMPONENTS>(
@@ -449,7 +449,7 @@ impl DisplayScope<'_> {
             calls.resize(p.arms.len(), BodyCalls::default());
             caller_inputs(p, &mut calls, &mut fills)
         });
-        let locals = (callers.is_none() && p.slots.rows().any(|s| s.owner.is_some()))
+        let locals = (callers.is_none() && p.slots.iter().any(|s| s.owner.is_some()))
             .then(|| input_order(p, &[]));
         let ordered = callers.as_ref().map(|(_, ids)| ids).or(locals.as_ref());
         let slots = if ordered.is_some() { p.slots.len() } else { 0 };
@@ -465,9 +465,9 @@ impl DisplayScope<'_> {
         };
         let mut blocked = vec![false; if slots == 0 { 0 } else { p.arms.len() }];
         for &i in ordered.map_or(self.order, Vec::as_slice) {
-            let Some(row) = p.derives.row(i) else {
+            let Some(row) = p.derives.get(i) else {
                 if ordered.is_some() {
-                    let slot = p.slots.at(i - p.derives.len());
+                    let slot = &p.slots[i - p.derives.len()];
                     if let Some(arm) = slot.owner {
                         // An unavailable initializer stops this arm before the next slot.
                         let failed = &mut blocked[arm.0 as usize];

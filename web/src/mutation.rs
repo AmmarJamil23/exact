@@ -113,14 +113,15 @@ pub(crate) fn script(
             crate::routes::expanded,
         );
     let instance_slots = crate::routes::InstanceSlots::select(plan, development, instances)?;
-    let flat = plan.facts.cold_region.is_none()
+    let flat = !cold
         && !crate::regions::eligible(plan)
         && ((plan.facts.tx_split && !plan.regions.is_empty())
-            || plan.regions.iter().any(|r| {
+            || plan.regions.iter().enumerate().any(|(id, r)| {
                 crate::regions::included(plan, r.parent, r.arm)
                     && (r.kind != exact_plan::RegionKind::When
                         || crate::routes::joined(plan)
-                        || plan.facts.binding_graph.get())
+                        || plan.facts.binding_graph.get()
+                        || census.data_regions && crate::regions::route_test(plan, id).is_some())
             }));
     plan.facts.flat_view.set(flat);
     let reached = slots(plan);
@@ -865,28 +866,7 @@ pub(crate) fn script(
     row_hooks.window_margin = (census.list_windows.edge_margin, census.list_windows.margin);
     row_hooks.contained_reach =
         !row_hooks.window_reach || crate::list_window::unwindowed_reach(plan);
-    if row_hooks.window_rows
-        && row_hooks.control_dispatch.is_none()
-        && !plan.nodes.iter().any(|n| {
-            crate::projection::nodes::plan_element(plan, &n).is_ok_and(|(tag, _)| {
-                matches!(tag.as_str(), "input" | "select" | "textarea" | "option")
-            })
-        })
-    {
-        row_hooks.row_input = false;
-        row_hooks.attrs.clear();
-    }
-    if cold
-        && !plan.view_nodes().any(|(_, node)| {
-            controls.ordinary
-                || crate::regions::included(plan, node.parent, node.arm)
-                    && crate::projection::nodes::plan_element(plan, &node)
-                        .is_ok_and(|(tag, _)| tag == "input")
-        })
-    {
-        row_hooks.row_input = false;
-        row_hooks.click = "";
-    }
+    controls.select_inputs(plan, &mut row_hooks);
     row_hooks.retain_events = crate::viewport_list::retain_events(plan)
         && !(development && crate::window_mode::bare(plan).is_some());
     if development {

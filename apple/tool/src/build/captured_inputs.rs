@@ -48,6 +48,7 @@ impl CapturedInputs {
                             | EventKind::Key
                             | EventKind::Keycapture
                             | EventKind::Hover
+                            | EventKind::Scrolldragstart
                             | EventKind::Load
                             | EventKind::Error
                             | EventKind::Message
@@ -284,7 +285,7 @@ impl CapturedInputs {
             ),
             (
                 "update_scroll_geometry",
-                "void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *",
+                "void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *",
             ),
             (
                 "resize_placed",
@@ -312,7 +313,7 @@ impl CapturedInputs {
         emit(
             native,
             "next_scroll_geometry",
-            "bool",
+            "uint8_t",
             "void *, size_t *, ExactContentOwnerId *",
         );
         for (name, output) in [
@@ -542,7 +543,7 @@ pub(super) fn add_event_sources(
     if observe {
         sources.push(crate::root().join("apple/swift/FieldEvents.swift"));
     }
-    if observe || other_native {
+    if observe || other_native || crate::selection::scroll_drag_start(plan) {
         sources.push(crate::root().join("apple/swift/NativeInput.swift"));
     }
 }

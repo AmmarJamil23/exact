@@ -27,10 +27,6 @@ use account_origin::{generate_account_origin, AccountOrigin};
 const SCHEMA_PATH: &str = "tables/format.json";
 const LENT_TABLES: &[&str] = &["bindings", "nodes"];
 
-fn is_lent_table(name: &str) -> bool {
-    !LENT_TABLES.contains(&name) && name != "timers"
-}
-
 #[derive(Deserialize)]
 struct Schema {
     #[serde(rename = "formatVersion")]
@@ -58,6 +54,8 @@ struct Table {
     component_frames_extension: bool,
     #[serde(default)]
     paginated_extension: bool,
+    #[serde(default)]
+    failure_extension: bool,
     fields: Vec<Field>,
 }
 
@@ -254,13 +252,16 @@ fn validate(schema: &Schema) {
     );
     let tables: BTreeSet<&str> = schema.tables.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(tables.len(), schema.tables.len(), "format: duplicate table");
-    for t in &schema.tables {
-        if LENT_TABLES.contains(&t.name.as_str()) || is_lent_table(&t.name) {
-            assert!(
-                row_width(t) > 0,
-                "format: lent rows must have a nonzero width"
-            );
-        }
+    for name in LENT_TABLES {
+        let table = schema
+            .tables
+            .iter()
+            .find(|t| &t.name == name)
+            .expect("format: lent table exists");
+        assert!(
+            row_width(table) > 0,
+            "format: lent rows must have a nonzero width"
+        );
     }
     for f in &schema.header {
         // @ref LLP 1038 D2 — optional table references in the header.
@@ -285,11 +286,12 @@ fn validate(schema: &Schema) {
         );
         // Optional tables append in wire order. Their admission groups can interleave.
         assert_eq!(
-            t.component_extension || t.paginated_extension,
-            i > base_len,
+            usize::from(t.component_extension)
+                + usize::from(t.paginated_extension)
+                + usize::from(t.failure_extension),
+            usize::from(i > base_len),
             "list_maxima is the only extension in the base decoder"
         );
-        assert!(!t.component_extension || !t.paginated_extension);
         assert!(!t.component_frames_extension || t.component_extension);
         assert!(
             !t.omit_empty_tail || i + 1 == base_len,
@@ -785,7 +787,7 @@ fn main() {
         let _ = writeln!(w, "    pub fn is_empty(self) -> bool {{ self.len == 0 }}");
         let _ = writeln!(w, "}}");
         let _ = writeln!(w, "/// One `{}` row.", t.name);
-        let copy = if LENT_TABLES.contains(&t.name.as_str()) || is_lent_table(&t.name) {
+        let copy = if LENT_TABLES.contains(&t.name.as_str()) {
             ", Copy"
         } else {
             ""
@@ -797,7 +799,7 @@ fn main() {
             let _ = writeln!(w, "    pub {}: {},", f.name, field_type(&t.name, f));
         }
         let _ = writeln!(w, "}}");
-        if LENT_TABLES.contains(&t.name.as_str()) || is_lent_table(&t.name) {
+        if LENT_TABLES.contains(&t.name.as_str()) {
             let width = row_width(t);
             let _ = writeln!(
                 w,
@@ -862,8 +864,6 @@ fn main() {
         let _ = writeln!(w, "    /// `{}` rows.", t.name);
         let container = if LENT_TABLES.contains(&t.name.as_str()) {
             "Rows"
-        } else if is_lent_table(&t.name) {
-            "Table"
         } else {
             "Vec"
         };
@@ -889,20 +889,8 @@ fn main() {
         } else {
             singular.to_string()
         };
-        const BY_REF_ACCESSORS: &[&str] = &[
-            "actions",
-            "component_uses",
-            "handlers",
-            "regions",
-            "resources",
-            "sources",
-            "surfaces",
-            "types",
-        ];
         if LENT_TABLES.contains(&t.name.as_str()) {
             let _ = writeln!(w, "    #[inline] pub fn {accessor}(&self, id: {p}Id) -> {p}Row {{ self.{}.get(id.0 as usize).expect(\"validated row id\") }}", t.name);
-        } else if is_lent_table(&t.name) && !BY_REF_ACCESSORS.contains(&t.name.as_str()) {
-            let _ = writeln!(w, "    #[inline] pub fn {accessor}(&self, id: {p}Id) -> {p}Row {{ self.{}.row(id.0 as usize).expect(\"validated row id\") }}", t.name);
         } else {
             let _ = writeln!(
                 w,
@@ -930,11 +918,6 @@ fn main() {
     let _ = writeln!(w, "    /// Call `f` with every code range a table row names, table by table: each one a validated body, so a walk of each is a walk of every instruction a run can reach.");
     let _ = write!(w, "    pub fn each_code(&self, f: &mut dyn FnMut(Code)) {{");
     for t in &schema.tables {
-        let iter = if is_lent_table(&t.name) {
-            "rows"
-        } else {
-            "iter"
-        };
         for fl in t
             .fields
             .iter()
@@ -942,7 +925,7 @@ fn main() {
         {
             let _ = write!(
                 w,
-                " for r in self.{}.{iter}() {{ f(r.{}); }}",
+                " for r in self.{}.iter() {{ f(r.{}); }}",
                 t.name, fl.name
             );
         }
@@ -954,16 +937,11 @@ fn main() {
         "    pub fn each_table_string(&self, f: &mut dyn FnMut(StrId)) {{"
     );
     for t in &schema.tables {
-        let iter = if is_lent_table(&t.name) {
-            "rows"
-        } else {
-            "iter"
-        };
         for fl in &t.fields {
             if matches!(parse_codec(&fl.codec), Codec::Str) {
                 let _ = write!(
                     w,
-                    " for r in self.{}.{iter}() {{ f(StrId(r.{}.0)); }}",
+                    " for r in self.{}.iter() {{ f(StrId(r.{}.0)); }}",
                     t.name, fl.name
                 );
             }
@@ -981,7 +959,7 @@ fn main() {
         );
         for t in &schema.tables {
             for fl in t.fields.iter().filter(|fl| fl.codec == method) {
-                let mutable = if LENT_TABLES.contains(&t.name.as_str()) || is_lent_table(&t.name) {
+                let mutable = if LENT_TABLES.contains(&t.name.as_str()) {
                     ".to_mut()"
                 } else {
                     ""

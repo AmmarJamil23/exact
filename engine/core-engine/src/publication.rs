@@ -15,7 +15,7 @@ mod structure;
 pub(super) struct Sites<const SELECT: u32> {
     authored: Vec<(Kind, Site)>,
     clips: Option<&'static exact_core_plan::ClipUnit>,
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, all(target_os = "linux", not(exact_core_no_std))))]
     pub(super) repeated:
         core::cell::RefCell<alloc::collections::BTreeMap<u32, Option<(Kind, Site)>>>,
     columns: Option<&'static exact_core_plan::ColumnLink>,
@@ -27,8 +27,7 @@ pub(super) struct Sites<const SELECT: u32> {
     root_font: bool,
     pub(super) hidden_text: bool,
     pub stacking: bool,
-    /// Development only: stacking inputs written into, or copied by a clone of, a
-    /// retained map.
+    /// Tracks writes and clone copies of retained stacking inputs during development.
     pub(super) stacking_written: crate::stacking::Written,
     pub(super) plan: exact_core_plan::PlanRef,
     pub(super) keyboard_policy: core::cell::OnceCell<Option<KeyboardPolicy>>,
@@ -73,8 +72,7 @@ pub(super) struct Sites<const SELECT: u32> {
     /// Seed: a structural revision rebuilds every child of each changed parent.
     #[cfg(test)]
     pub rebuild_siblings: bool,
-    /// Seed: a turn that checks the retained stacking inputs copies the whole map and
-    /// drops the copy, still publishing the map it held.
+    /// Seed a needless clone of the stacking map while publishing the original.
     #[cfg(test)]
     pub copy_stacking: bool,
     #[cfg(test)]
@@ -94,8 +92,7 @@ pub(super) struct Defects {
     pub stale_index: bool,
     /// It splices each changed parent's children as one run.
     pub one_splice: bool,
-    /// It numbers a parent's created children, and a created node's children, last to
-    /// first.
+    /// It numbers new siblings and all children of new nodes in reverse order.
     pub misnumbered: bool,
     /// It leaves the created nodes' side rows out of its revision and the kept tables.
     pub drop_fresh_side: bool,
@@ -150,7 +147,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         );
         Ok(Self {
             clips: links.clips,
-            #[cfg(exact_host_appkit)]
+            #[cfg(any(exact_host_appkit, all(target_os = "linux", not(exact_core_no_std))))]
             repeated: Default::default(),
             columns: links.columns,
             #[cfg(exact_native)]
@@ -942,6 +939,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             record.grouped_edges = presentation.grouped_edges;
             side(sides, record);
         }
+        #[cfg(exact_geometry_observers)]
+        input::observations::project(&self.plan, site.declaration, core, row, node, sides);
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
             core,
@@ -1002,9 +1001,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 );
             }
         }
-        // A text whose paragraph resolves to right-to-left under a direction its author
-        // wrote is flagged, as the current engine's walk flags it; a direction the compiler
-        // implied authors nothing.
+        // Only an authored direction sets the paragraph's right-to-left flag.
         let rtl = matches!(kind, Kind::Text | Kind::Field)
             && row.layout.is_some_and(|l| {
                 l.text.directed() && l.direction == exact_core_plan::Direction::Rtl
@@ -1021,6 +1018,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             _ => 0,
         };
         let mut listeners = 0;
+        let mut drag_start = false;
         if SELECT & exact_core_plan::SCROLL_ACTIONS != 0
             && kind == Kind::Scroll
             && site.declaration != exact_core_plan::lists::VIEW
@@ -1028,6 +1026,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
             for id in declaration.handlers.iter() {
                 match self.plan.handler(id).event {
+                    exact_plan::EventKind::Scrolldragstart => drag_start = true,
                     exact_plan::EventKind::Scroll => listeners |= exact_scene::flag::SCROLLCHANGES,
                     exact_plan::EventKind::Scrollend => {
                         listeners |= exact_scene::flag::SCROLLCOMPLETION
@@ -1087,9 +1086,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             _ => crate::carried::separator_role(kind, &row.properties),
         };
-        // A carried `focusable` or `disabled` is the node's flag, as the current engine's
-        // walk reads the property, and a carried accessibility state is a bit of its
-        // authored row; a product without carried columns reads none of them.
+        // Carried columns put focus and disabled flags on the node and accessibility state on its row.
         let (flags, mut state) = match (SELECT & exact_core_plan::CARRIED != 0, self.columns) {
             (true, Some(columns)) => {
                 let bits = [exact_scene::flag::FOCUSABLE, exact_scene::flag::DISABLED];
@@ -1143,6 +1140,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 sides,
                 &host,
                 site.clips,
+                drag_start,
                 extended,
                 &item,
                 computed_style.as_deref(),
@@ -1221,14 +1219,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if kind == Kind::Video {
-            if let Some(video) = crate::carried::video_props(&row.properties) {
-                let fit = paint.as_ref().map_or(0, |p| p.object_fit);
-                insert(
-                    sides,
-                    exact_scene::VideoMedia::new(node, video.flags, fit),
-                    video.src,
-                );
-            }
+            let fit = paint.as_ref().map_or(0, |p| p.object_fit);
+            crate::carried::publish_media(sides, node, &row.properties, fit).map_err(fault)?;
         }
         #[cfg(exact_native)]
         if let Some(payload) = crate::carried::native_view_payload(kind, &row.properties) {

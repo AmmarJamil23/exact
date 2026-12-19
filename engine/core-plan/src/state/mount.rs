@@ -45,7 +45,7 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
     );
     viewport_sample.preferences = inputs.viewport_preferences;
     let viewport_sample = viewport_sample.with_host_body(
-        crate::AdmissionHost::CURRENT.uikit_viewport(links.style_column),
+        links.admission_host().uikit_viewport(links.style_column),
         inputs.body.points(),
     );
     let mut session = Session {
@@ -162,7 +162,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let initial = admitted
             .reload_router
             .as_deref()
-            .map_or(initial, |r| routes.value(r));
+            .map_or(initial, |r| (link.operations.reload_value)(&routes, r));
         // The launch router is installed by the check every later router passes.
         if !link.admits(p, &routes, &initial) {
             return Err("the route link refuses the launch router".into());
@@ -201,10 +201,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     )?;
     // Owned slots live in their instances. A settled derive defines one cell
     // even when it aliases a slot, while an at-read body defines none.
-    let roots = p.slots.rows().filter(|s| s.owner.is_none()).count();
+    let roots = p.slots.iter().filter(|s| s.owner.is_none()).count();
     let (settled, settled_len) = p
         .derives
-        .rows()
+        .iter()
         .enumerate()
         .filter(|(_, d)| !d.unsettled)
         .fold((0, 0), |(n, _), (i, _)| (n + 1, i + 1));
@@ -292,7 +292,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         Some(link) => (link.operations.lower)(p, &mut state, lower)?,
         None => BTreeSet::new(),
     };
-    for (i, row) in p.slots.rows().enumerate() {
+    for (i, row) in p.slots.iter().enumerate() {
         if row.owner.is_some() || row.late {
             if let Some(seed) = carry.as_deref_mut().filter(|_| CARRY) {
                 seed.boot_inits.push(None);
@@ -362,7 +362,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                                 state: &mut State,
                                 questions: &BTreeMap<usize, exact_core_data::Question>|
      -> Result<(), String> {
-        let row = p.derives.at(index);
+        let row = &p.derives[index];
         if row.unsettled {
             return Ok(());
         }
@@ -495,7 +495,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 }
                 continue;
             }
-            let row = p.derives.at(index);
+            let row = &p.derives[index];
             let bytes = p.code_at(row.body);
             let mut reader = exact_plan::bytes::Reader::new(&bytes);
             let mut depends_post_guard = false;
@@ -554,7 +554,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             eval_root_derive(index, &mut state, &questions)?;
         }
     }
-    for (i, row) in p.slots.rows().enumerate() {
+    for (i, row) in p.slots.iter().enumerate() {
         if !row.late {
             continue;
         }
@@ -576,10 +576,11 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         timers::init::<DATA>(p, lower, &mut state, &questions)?;
     }
     let mut links = links;
+    let headers = crate::baked::sheet_headers::<SELECT>(session.styles.as_deref());
     let publish_row = crate::field::repeated::<SELECT>(
         p,
         links.selected_columns::<SELECT>(),
-        session.styles.as_ref().and_then(|s| s.paint()),
+        session.styles.as_deref(),
         links.regions.and_then(|r| r.descriptions),
     );
     let mut region = if let Some((parent, cut)) = marker {
@@ -767,6 +768,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 .then(|| crate::sites::literal_prop(p, &node, crate::vocab::PropId::Type))
                 .flatten();
             mounted.mount(p, site, id, control)?;
+            if let Some(style) = headers.and_then(|lookup| lookup(id.0)) {
+                turn.set_layout_style(site, style)?;
+            }
             for (field, value, patched_body, reads, forms, binding) in bindings.drain(..) {
                 let target = if let Some(forms) = forms {
                     let view = index as u32 + 1;
@@ -888,6 +892,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 kept_links: region_links.kept,
                 #[cfg(not(exact_core_product))]
                 hostless_lists: region_links.hostless_lists,
+                uikit: links.admission_host().uikit_viewport(links.style_column),
                 live,
                 program,
                 position: RegionPosition { parent, cut },
@@ -976,7 +981,7 @@ pub(super) fn windowed_parent<const SELECT: u32>(plan: &Plan, parent: exact_plan
 fn restored_setting(plan: &Plan, state: &State, index: usize) -> Option<Value> {
     #[cfg(not(exact_core_no_std))]
     if let Some(store) = &state.settings {
-        let row = plan.slots.at(index);
+        let row = &plan.slots[index];
         if row.persist && row.owner.is_none() {
             return store
                 .load(plan, SlotsId(index as u32))

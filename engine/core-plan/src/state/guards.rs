@@ -15,6 +15,8 @@ type Changes = BTreeMap<usize, Value>;
 
 /// The router link supplies these operations at boot and during settlement.
 pub struct RouteOps {
+    #[cfg(not(exact_core_product))]
+    pub(super) reload_value: fn(&Routes, &routes::Router) -> Value,
     pub(super) lower: fn(&Plan, &mut State, crate::BodyLink) -> Result<BTreeSet<usize>, String>,
     pub(super) guards: fn(&Plan, &State, &Changes, &BTreeSet<usize>, bool) -> Option<GuardWrites>,
     pub(super) reset: fn(&Routes, &Value, &Value) -> bool,
@@ -40,6 +42,8 @@ impl RouteOps {
     pub(crate) const fn selected<const DATA: bool>() -> &'static Self {
         const {
             &Self {
+                #[cfg(not(exact_core_product))]
+                reload_value: Routes::value,
                 lower: lower_guards,
                 guards: evaluate_active_and_tabs::<DATA>,
                 reset: committed_reset,
@@ -112,10 +116,10 @@ fn lower_guards(
     lower: crate::BodyLink,
 ) -> Result<BTreeSet<usize>, String> {
     let mut all = BTreeSet::new();
-    for g in p.route_guards.rows() {
+    for g in &p.route_guards {
         let steps = lower(&p.code_at(g.predicate))?;
         let resources: Vec<usize> = p
-            .route_guard_resources(&g)
+            .route_guard_resources(g)
             .into_iter()
             .map(|r| r as usize)
             .collect();
@@ -140,16 +144,16 @@ fn guard_redirect_url(
     orig_fragment: &str,
     target_idx: usize,
 ) -> String {
-    let target = plan.routes.at(target_idx);
+    let target = &plan.routes[target_idx];
     let target_name = plan.str(target.name);
     let mut url = plan.str(target.pattern).to_owned();
     if cur_route == target_name {
         return url;
     }
     let accepts_next =
-        plan.route_params.rows().any(|rp| {
+        plan.route_params.iter().any(|rp| {
             rp.route.0 as usize == target_idx && rp.is_query && plan.str(rp.name) == "next"
-        }) || plan.query_params.rows().any(|q| plan.str(q.name) == "next");
+        }) || plan.query_params.iter().any(|q| plan.str(q.name) == "next");
     if accepts_next && !url.contains("next=") {
         let mut full_orig = orig_url.to_owned();
         if !orig_fragment.is_empty() && !full_orig.contains('#') {
@@ -214,7 +218,7 @@ pub(super) fn check_all_tabs<const DATA: bool>(
     let Some(routes) = state.routes.as_ref() else {
         return TabGuardVerdict::Allow;
     };
-    let mut saw_hold = false;
+    let mut verdict = TabGuardVerdict::Allow;
     for tab in &router.tabs {
         for entry in &tab.stack {
             let Some(ridx) = route_index(routes, &entry.name) else {
@@ -222,16 +226,12 @@ pub(super) fn check_all_tabs<const DATA: bool>(
             };
             match eval_route_rules::<DATA>(plan, state, changes, settled, ridx) {
                 SingleVerdict::Allow => {}
-                SingleVerdict::Hold => saw_hold = true,
+                SingleVerdict::Hold => verdict = TabGuardVerdict::Hold,
                 SingleVerdict::Redirect(_) => return TabGuardVerdict::Redirect,
             }
         }
     }
-    if saw_hold {
-        TabGuardVerdict::Hold
-    } else {
-        TabGuardVerdict::Allow
-    }
+    verdict
 }
 
 fn tab_root_name(table: &routes::Table, mut idx: usize) -> Option<&str> {

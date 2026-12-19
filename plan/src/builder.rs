@@ -852,6 +852,13 @@ impl PlanBuilder {
         self.plan.mutations[mutation.0 as usize].then = Some(action);
     }
 
+    /// Bind the private action that receives this send's failure.
+    pub fn set_mutation_failure(&mut self, mutation: MutationsId, action: ActionsId) {
+        self.plan
+            .mutation_failures
+            .push(MutationFailuresRow { mutation, action });
+    }
+
     /// `mutation … queue` (LLP 1092 D1), whose sends wait their turn, or
     /// `mutation … parallel` (LLP 1161.000 D1), whose sends run together.
     pub fn set_mutation_mode(&mut self, mutation: MutationsId, mode: MutationMode) {
@@ -1022,7 +1029,7 @@ impl PlanBuilder {
     pub fn args(&mut self, exprs: &[Code]) -> ArgsRange {
         let run = exprs.iter().map(|&expr| ArgsRow { expr }).collect();
         let word = |r: &ArgsRow| u64::from(r.expr.offset) << 32 | u64::from(r.expr.len);
-        let start = self.args_by.share(self.plan.args.to_mut(), run, word);
+        let start = self.args_by.share(&mut self.plan.args, run, word);
         ArgsRange {
             start,
             len: exprs.len() as u32,
@@ -1044,7 +1051,7 @@ impl PlanBuilder {
             })
             .collect();
         let word = |r: &ParamsRow| u64::from(r.name.0) << 32 | u64::from(r.ty.0);
-        let pstart = self.params_by.share(self.plan.params.to_mut(), run, word);
+        let pstart = self.params_by.share(&mut self.plan.params, run, word);
         let wstart = self.plan.writes.len() as u32;
         for slot in writes {
             self.plan.writes.push(WritesRow { slot: *slot });

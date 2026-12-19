@@ -17,36 +17,15 @@ pub struct TypeSchema {
 }
 
 impl Plan {
-    pub(crate) fn validate_list_maxima(&self) -> Result<(), PlanError> {
-        let rows = &self.list_maxima;
-        let bad = |row, field| PlanError::BadReference {
-            table: "list_maxima",
-            row,
-            field,
-        };
-        if rows.is_empty() {
-            return Ok(());
-        }
-        if rows.len() != self.types.len() || rows.rows().all(|row| row.maximum == 0) {
-            return Err(bad(0, "count"));
-        }
-        for (i, (ty, maximum)) in self.types.rows().zip(rows.rows()).enumerate() {
-            if maximum.maximum != 0 && (ty.kind != crate::TypeKind::List || ty.elem.is_none()) {
-                return Err(bad(i as u32, "maximum"));
-            }
-        }
-        Ok(())
-    }
-
     /// No type reaches itself through an element or a field.
     pub(crate) fn validate_acyclic_types(&self) -> Result<(), PlanError> {
         // When every edge points backwards, wire order already proves acyclicity.
-        if self.types.rows().enumerate().all(|(i, row)| {
+        if self.types.iter().enumerate().all(|(i, row)| {
             row.elem.is_none_or(|ty| (ty.0 as usize) < i)
                 && row
                     .fields
                     .iter()
-                    .all(|id| (self.field(id).ty.0 as usize) < i)
+                    .all(|id| (self.fields[id.0 as usize].ty.0 as usize) < i)
         }) {
             return Ok(());
         }
@@ -60,7 +39,7 @@ impl Plan {
             stack.push((start, 0usize));
             state[start] = 1;
             while let Some((ty, edge)) = stack.last_mut() {
-                let row = self.types.row(*ty).expect("validated type");
+                let row = &self.types[*ty];
                 let edges = row.elem.map_or(0, |_| 1) + row.fields.len as usize;
                 if *edge == edges {
                     state[*ty] = 2;
@@ -71,7 +50,7 @@ impl Plan {
                     (Some(elem), 0) => elem.0 as usize,
                     (elem, e) => {
                         let field = row.fields.start as usize + e - usize::from(elem.is_some());
-                        self.fields.row(field).expect("validated field").ty.0 as usize
+                        self.fields[field].ty.0 as usize
                     }
                 };
                 *edge += 1;

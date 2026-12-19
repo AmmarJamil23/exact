@@ -91,7 +91,7 @@ pub(super) fn publish<const SELECT: u32>(
         ) if cfg!(exact_host_appkit) && (crate::IMAGE_NODES || SELECT & crate::IMAGES != 0) => src
             .strip_prefix("symbol:")
             .filter(|name| name.starts_with("icon."))
-            .and_then(|name| plan.icons.rows().find(|row| plan.str(row.name) == name))
+            .and_then(|name| plan.icons.iter().find(|row| plan.str(row.name) == name))
             .map(|row| plan.str(row.sf))
             .filter(|sf| !sf.is_empty())
             .map(|sf| format!("symbol:sf/{sf}")),
@@ -138,15 +138,23 @@ pub(super) fn valid_level(n: f64) -> bool {
 pub(super) fn repeated<'a, const SELECT: u32>(
     plan: &'a exact_plan::Plan,
     columns: Option<&'static crate::ColumnLink>,
-    paint: Option<&'a crate::paint::PaintRows>,
+    styles: Option<&'a dyn crate::baked::Operands>,
     descriptions: Option<&'static crate::regions::DescriptionMargins>,
 ) -> impl Fn(Field, &mut Turn<'_>, SlotId, Option<&Value>) -> Result<(), CoreFault> + Copy + 'a {
+    let paint = styles.and_then(|s| s.paint());
+    let sheet_headers = crate::baked::sheet_headers::<SELECT>(styles);
     let descriptions = descriptions.filter(|_| SELECT & crate::PROPERTY_WORDS != 0);
     move |field, turn, node, value| {
-        if let (Field::String(exact_core::scene_delta::StringProperty::SemanticTag), Some(link)) =
-            (field, descriptions)
-        {
-            (link.mount)(plan, turn, node, value)?;
+        if let Field::String(exact_core::scene_delta::StringProperty::SemanticTag) = field {
+            if let Some(link) = descriptions {
+                (link.mount)(plan, turn, node, value)?;
+            }
+            if let Some(headers) = sheet_headers {
+                let id = turn.declaration(node).ok_or(CoreFault::InvalidPlan)?;
+                if let Some(style) = headers(id) {
+                    turn.set_layout_style(node, style)?;
+                }
+            }
         }
         if let Field::HostStyle(style_id) = field {
             let none = Value::Option(None);
