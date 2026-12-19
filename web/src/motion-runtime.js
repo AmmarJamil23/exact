@@ -295,7 +295,8 @@ export async function engine({
       const id = handleBinding?.node ?? viewId(el);
       if (id == null) return () => {};
       const prevTouchAction = el.style?.touchAction ?? '';
-      if (!handleBinding && el.style) el.style.touchAction = gestureProgram.touchAction(id);
+      const touchAction = !handleBinding && el.style && gestureProgram.touchAction(id);
+      if (touchAction) el.style.touchAction = touchAction;
       const PHASE = { pointerdown: 0, pointermove: 1, pointerup: 2, pointercancel: 3, lostpointercapture: 4 };
       const hitChainOf = (start) => {
         const chain = [];
@@ -344,6 +345,8 @@ export async function engine({
               else if (ev.wireKind === 15) targetEl.$longpress?.();
               else if (ev.wireKind === 16 && Number.isFinite(v[0]) && Number.isFinite(v[1])) targetEl.$panrelease?.(v[0], v[1]);
               onCommit?.(ev);
+              // An action can replace the entire inline style on the same element.
+              if (!detached && touchAction) el.style.touchAction ||= touchAction;
             }
           }
         }
@@ -383,7 +386,7 @@ export async function engine({
         detached = true;
         if (deadlineTimer != null) { clearTimeout(deadlineTimer); deadlineTimer = null; }
         for (const t of types) el.removeEventListener?.(t, onPointer);
-        if (!handleBinding && el.style) el.style.touchAction = prevTouchAction;
+        if (touchAction) el.style.touchAction = prevTouchAction;
         if (cancelNodeOnDetach) gestureProgram.cancelNode(id);
         else if (programId) gestureProgram.remove(programId);
         const set = gpDetachers.get(id);
