@@ -212,8 +212,8 @@ test("the Mac connects to the phone's touch runner through the selected CoreDevi
     expect([cmd, ...args.slice(0, -1)]).toEqual(['xcrun', 'devicectl', 'device', 'info', 'details', '--device', target.udid, '--timeout', '10', '--json-output']);
     writeFileSync(args.at(-1), JSON.stringify({ result: { connectionProperties: { tunnelIPAddress: address } } }));
   };
-  for (const address of [undefined, '::', '::1', 'not-an-address', tunnel + '%utun2']) {
-    await expect(touchBridge(target, { run: details(address), openSocket: () => new EventEmitter() })).rejects.toThrow('CoreDevice');
+  for (const address of [undefined, '::', '::1', 'not-an-address']) {
+    await expect(touchBridge(target, { run: details(address) })).rejects.toThrow('CoreDevice');
   }
   const server = createServer();
   server.listen(0, '::1');
@@ -283,8 +283,8 @@ test('the simulator starts its touch runner on loopback even with a phone host o
   const before = process.env.EXACT_AGENT_HOST;
   process.env.EXACT_AGENT_HOST = 'localhost';
   try {
-    await expect(phoneBridge().then(phone => phone.close())).rejects.toThrow('IPv4');
-    await expect(phoneBridge('0.0.0.0').then(phone => phone.close())).rejects.toThrow('IPv4');
+    for (const host of [undefined, '::1', '0.0.0.0'])
+      await expect(phoneBridge(host).then(phone => phone.close())).rejects.toThrow('IPv4');
     const bridge = await touchBridge({ device: false, appId: 'test.app' });
     bridge.close();
     expect(bridge.env.EXACT_TOUCH_CONNECT).toMatch(/^127\.0\.0\.1:\d+$/);

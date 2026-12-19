@@ -612,7 +612,7 @@ function tunnelAddress(udid, run) {
     const out = resolve(dir, 'device.json');
     run('xcrun', ['devicectl', 'device', 'info', 'details', '--device', udid, '--timeout', '10', '--json-output', out]);
     const host = JSON.parse(readFileSync(out, 'utf8')).result?.connectionProperties?.tunnelIPAddress;
-    if (!isIPv6(host) || host.includes('%') || !/^f[cd][\da-f]{2}:/i.test(host)) {
+    if (!isIPv6(host) || !/^f[cd][\da-f]{2}:/i.test(host)) {
       throw new Error('no CoreDevice tunnel address for the touch runner. Unlock the paired phone and reconnect it to Xcode.');
     }
     return host;
