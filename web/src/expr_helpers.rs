@@ -75,8 +75,8 @@ helpers! {
     Parsed => include_str!("number-rows.js"),
     Fixed => "const $fixed=(n,d)=>isFinite(n)?n.toFixed(d):'';",
     Decimal => concat!(
-        "const $group=Intl.NumberFormat('en-US').format;",
-        "const $decimal=n=>Number.isFinite(n)?$group(n):'';",
+        "let $group;",
+        "const $decimal=n=>Number.isFinite(n)?($group??=Intl.NumberFormat('en-US').format)(n):'';",
     ),
     Range => range_source(false, false),
     RangeLimit => range_source(false, true),
