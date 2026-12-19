@@ -1164,8 +1164,7 @@ chromeTest('publication order, keystroke transition deferral, disable FIFO, and 
       rt.drive();
       const changeWakes = [...wakes.values()].map(task => task.at);
       held.shift()();
-      wake();
-      if (wakes.size) wake();
+      await Promise.resolve();
       rt.pauseTimers();
       return { ...completed, admission, changeWakes, afterChange: log };
     });
