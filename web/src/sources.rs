@@ -177,7 +177,10 @@ fn decode_reply(
                         let field = path.map(|path| format!("{path}.{}", plan.str(f.name)));
                         let name = quote(plan.str(f.name));
                         let default = plan
-                            .field_default(f)
+                            .default_for_field(id)
+                            .map(exact_plan::Value::from_bytes)
+                            .transpose()
+                            .map_err(|_| "invalid field default")?
                             .map(|v| self::value(&v).map(|d| format!(",()=>{d}")))
                             .transpose()?
                             .unwrap_or_default();

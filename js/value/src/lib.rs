@@ -306,14 +306,14 @@ impl<'a> PlanShapes<'a> {
                 rows.and_then(|rows| {
                     let mut fields = Vec::with_capacity(rows.len());
                     let mut max_child_depth = 0usize;
-                    for f in rows {
+                    for (id, f) in row.fields.iter().zip(rows) {
                         let (field_shape, child_depth) = self.build(f.ty, depth + 1)?;
                         max_child_depth = max_child_depth.max(child_depth + 1);
                         let name = self.plan.strings.get(f.name.0 as usize).ok_or_else(|| {
                             "a record's field name runs past the string table".to_string()
                         })?;
-                        let shape = if f.default.len > 0 {
-                            let default = DefaultValue::from_bytes(self.plan.bytes(f.default))
+                        let shape = if let Some(bytes) = self.plan.default_for_field(id) {
+                            let default = DefaultValue::from_bytes(bytes)
                                 .ok_or_else(|| "invalid field default".to_string())?;
                             Shape::Default(field_shape, default)
                         } else {

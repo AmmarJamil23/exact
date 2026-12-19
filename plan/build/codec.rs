@@ -7,12 +7,13 @@ use std::fmt::Write as _;
 
 pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[u64]) {
     assert!(
-        schema.tables.len() <= 128,
+        table_digests.len() <= 128,
         "format: at most 128 tables fit in the Format-7 7-bit table_id and u128 admitted mask"
     );
     let mut base_mask: u128 = 0;
     let mut comp_mask: u128 = 0;
     let mut frames_mask: u128 = 0;
+    let mut default_mask: u128 = 0;
     let mut timer_mask: u128 = 0;
     let mut failure_mask: u128 = 0;
     let mut paginated_mask: u128 = 0;
@@ -41,9 +42,10 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
     let _ = writeln!(
         w,
         "    /// Total number of declared plan tables.\n    pub const COUNT: usize = {};",
-        schema.tables.len()
+        table_digests.len()
     );
-    for (i, t) in schema.tables.iter().enumerate() {
+    for t in &schema.tables {
+        let i = t.id;
         let upper = t.name.to_ascii_uppercase();
         let _ = writeln!(
             w,
@@ -55,6 +57,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             frames_mask |= bit;
         } else if t.component_extension {
             comp_mask |= bit;
+        } else if t.default_extension {
+            default_mask |= bit;
         } else if t.timer_extension {
             timer_mask |= bit;
         } else if t.failure_extension {
@@ -70,7 +74,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             core_mask |= bit;
         }
     }
-    let all_mask = base_mask | comp_mask | frames_mask | paginated_mask | failure_mask | timer_mask;
+    let all_mask = core_mask | opt_mask;
+    let _ = writeln!(w, "    /// Mask admitting literal record defaults.\n    pub const DEFAULT_MASK: u128 = {default_mask:#034x};");
     let _ = writeln!(w, "    /// Mask admitting delays evaluated at arm time.\n    pub const TIMER_MASK: u128 = {timer_mask:#034x};");
     let _ = writeln!(w, "    /// Mask admitting mutation failure handlers.\n    pub const FAILURE_MASK: u128 = {failure_mask:#034x};");
     let _ = writeln!(
@@ -107,7 +112,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
     );
     let _ = writeln!(w, "    pub const fn name(id: u8) -> &'static str {{");
     let _ = writeln!(w, "        match id {{");
-    for (i, t) in schema.tables.iter().enumerate() {
+    for t in &schema.tables {
+        let i = t.id;
         let _ = writeln!(w, "            {i} => \"{}\",", t.name);
     }
     let _ = writeln!(w, "            _ => \"unknown\",");
@@ -119,7 +125,9 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
     );
     let _ = writeln!(w, "    pub const fn table_digest(id: u8) -> u64 {{");
     let _ = writeln!(w, "        match id {{");
-    for (i, &dig) in table_digests.iter().enumerate() {
+    for t in &schema.tables {
+        let i = t.id;
+        let dig = table_digests[i];
         let _ = writeln!(w, "            {i} => {dig:#018x},");
     }
     let _ = writeln!(w, "            _ => 0,");
@@ -142,7 +150,8 @@ pub(super) fn write_encode_and_structure(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(w, "    pub fn populated_tables_mask(&self) -> u128 {{");
     let _ = writeln!(w, "        let mut mask = 0u128;");
-    for (i, t) in schema.tables.iter().enumerate() {
+    for t in &schema.tables {
+        let i = t.id;
         let _ = writeln!(
             w,
             "        if !self.{}.is_empty() {{ mask |= 1u128 << {i}; }}",
@@ -275,7 +284,8 @@ pub(super) fn write_encode_and_structure(w: &mut String, schema: &Schema) {
         );
     }
     let _ = writeln!(w, "        w.u8(table_count);");
-    for (i, t) in schema.tables.iter().enumerate() {
+    for t in &schema.tables {
+        let i = t.id;
         let _ = writeln!(
             w,
             "        if !self.{}.is_empty() {{ let n = self.{}.len(); assert!(n <= MAX_TABLE_ROWS as usize, \"table `{}` exceeds Format-7 24-bit row limit\"); w.u32((({i}u32) << 24) | (n as u32)); }}",
@@ -515,7 +525,8 @@ pub(super) fn write_encode_and_structure(w: &mut String, schema: &Schema) {
         );
     }
     let _ = writeln!(w, "        w.u8(table_count);");
-    for (i, t) in schema.tables.iter().enumerate() {
+    for t in &schema.tables {
+        let i = t.id;
         let _ = writeln!(
             w,
             "        if !self.{}.is_empty() {{ w.u32((({i}u32) << 24) | (self.{}.len() as u32)); }}",
@@ -616,7 +627,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     }
 
     const SCHEMA_TABLES: u128 = (1 << table_id::TYPES) | (1 << table_id::FIELDS)
-        | (1 << table_id::SOURCES) | (1 << table_id::SOURCE_PARAMS);
+        | (1 << table_id::SOURCES) | (1 << table_id::SOURCE_PARAMS) | table_id::DEFAULT_MASK;
 
     /// Read a GUI plan's strings, type graph and source signatures for a store codec.
     /// Checks the format and optional table digests, framing, references and type cycles.
@@ -626,6 +637,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         plan.validate_header_refs::<{ Self::SCHEMA_TABLES }>()?;
         plan.validate_rows_in::<{ Self::SCHEMA_TABLES }>(&mut plan.code.reader())?;
         plan.validate_acyclic_types()?;
+        plan.validate_field_defaults()?;
         Ok(crate::TypeSchema {
             strings: plan.strings,
             types: plan.types,
@@ -767,7 +779,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             let at = r.position();
             let bytes = r.bytes(n)?;
             Ok(match pools {
-                _ if SCHEMA_ONLY => alloc::borrow::Cow::Borrowed(&[]),
+                _ if SCHEMA_ONLY && (bit == 2 || ext_opt_tables_declared & table_id::DEFAULT_MASK == 0) => alloc::borrow::Cow::Borrowed(&[]),
                 Some(lent) => alloc::borrow::Cow::Borrowed(&lent[at..at + n]),
                 None if bit == 2 && compact_code && n >= crate::code_pool::PAGED_CODE_THRESHOLD => {
                     deferred_code = Some(bytes);
@@ -829,7 +841,8 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     let _ = writeln!(w, "            if s.failed() {{ break; }}");
     let _ = writeln!(w, "            let n = count as usize;");
     let _ = writeln!(w, "            match id {{");
-    for (i, t) in schema.tables.iter().enumerate() {
+    for t in &schema.tables {
+        let i = t.id;
         let p = pascal(&t.name);
         let row = row_width(t);
         let lent = LENT_TABLES.contains(&t.name.as_str());
@@ -1032,6 +1045,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(w, "        self.validate_rows_in::<ADMITTED>(code)?;");
     let _ = writeln!(w, "        self.validate_base_semantics_in(code)?;");
+    let _ = writeln!(w, "        if (ADMITTED & table_id::DEFAULT_MASK) != 0 {{ self.validate_field_defaults()?; }}");
     let _ = writeln!(w, "        if (ADMITTED & table_id::FAILURE_MASK) != 0 {{ self.validate_mutation_failures()?; }}");
     let _ = writeln!(
         w,
@@ -1069,7 +1083,8 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     let _ = writeln!(w, "        let mut scratch = JumpChecks::default();");
     let _ = writeln!(w, "        let strings = self.strings.len() as u64; let code_len = code.len() as u64; let data_len = self.data.len() as u64;");
     let _ = writeln!(w, "        let _ = (strings, code_len, data_len);");
-    for (i, t) in schema.tables.iter().enumerate() {
+    for t in &schema.tables {
+        let i = t.id;
         let _ = writeln!(w, "        if (ADMITTED & (1u128 << {i})) != 0 {{");
         let rows = if t.name == "bindings" {
             "validation_rows()"

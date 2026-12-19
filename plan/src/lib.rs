@@ -451,14 +451,6 @@ impl Plan {
             .filter(|maximum| length > maximum.get() as usize)
     }
 
-    /// A record field's declared literal default value, if any.
-    pub fn field_default(&self, field: &FieldsRow) -> Option<Value> {
-        if field.default.len == 0 {
-            return None;
-        }
-        Value::from_bytes(self.bytes(field.default)).ok()
-    }
-
     fn validate_list_maxima(&self) -> Result<(), PlanError> {
         let rows = &self.list_maxima;
         let bad = |row, field| PlanError::BadReference {
@@ -551,20 +543,6 @@ impl Plan {
     ) -> Result<(), PlanError> {
         self.validate_unsettled_in(code)?;
         self.validate_list_maxima()?;
-        for (i, field) in self.fields.iter().enumerate() {
-            if field.default.len > 0 {
-                let valid = Value::from_bytes(self.bytes(field.default))
-                    .ok()
-                    .is_some_and(|v| v.conforms(self, field.ty));
-                if !valid {
-                    return Err(PlanError::BadReference {
-                        table: "fields",
-                        row: i as u32,
-                        field: "default",
-                    });
-                }
-            }
-        }
         for (i, request) in self.route_inspectors.iter().enumerate() {
             let slot = request.route.0;
             if !self
