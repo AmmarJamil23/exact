@@ -76,18 +76,13 @@ impl Libraries {
         if has_sdk {
             gradle::resolve(&sdk, &inputs, scratch.path()).map_err(|e| format!("{id}: {e}"))?;
         }
-        let output = std::process::Command::new("python3")
+        let mut stage = std::process::Command::new("python3");
+        stage
             .args(["-I", "-c", STAGE])
-            .arg(out)
-            .arg(scratch.path())
-            .args(artifacts)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!("{id}: {}", String::from_utf8_lossy(&output.stderr)));
-        }
-        let result: Contribution =
-            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+            .args([out, scratch.path()])
+            .args(artifacts);
+        let output = crate::sdk::run(&mut stage, id)?;
+        let result: Contribution = serde_json::from_str(&output).map_err(|e| e.to_string())?;
         self.refusals
             .extend(result.refusals.into_iter().map(|r| format!("{id} -> {r}")));
         for pin in result.pins {
@@ -109,15 +104,12 @@ import xml.etree.ElementTree as ET
 from contextlib import suppress
 
 out, scratch = map(Path, sys.argv[1:3])
-requests = []
-refusals = []
-pins = []
-archives = []
+result = dict(requests=[], refusals=[], pins=[], archives=[])
 android = '{http://schemas.android.com/apk/res/android}'
 
 def refuse(source, problem, remedy):
     line = f'{source}: {problem}. {remedy}.'
-    refusals.append(line if line.isprintable() else repr(line))
+    result['refusals'].append(line if line.isprintable() else repr(line))
 
 def manifest(data, source):
     try:
@@ -127,13 +119,24 @@ def manifest(data, source):
     except (ET.ParseError, ValueError, LookupError) as error:
         refuse(source, str(error), 'Supply a valid Android manifest')
         return ''
+
+    def reject(node, prefix=''):
+        path = prefix + node.tag
+        if len(node) and path in ('application', 'queries', 'queries/intent'):
+            for child in node:
+                reject(child, path + '/')
+            if not node.attrib:
+                return
+        label = (path + ' ' + node.get(android+'name', '')).strip()
+        refuse(source, 'unsupported Android contribution ' + label, 'Use a library without this manifest declaration')
+
     for attr in sorted(set(root.attrib) - {'package', android+'versionCode', android+'versionName'}):
         refuse(source, 'unsupported Android manifest attribute ' + attr, 'Remove the attribute')
     for node in root:
         name = node.get(android+'name', '')
         if not len(node) and node.tag == 'uses-permission' and set(node.attrib) == {android+'name'}:
             if re.fullmatch('[a-zA-Z_][a-zA-Z_0-9.]+', name):
-                requests.append((name, source if source.isprintable() else repr(source)))
+                result['requests'].append((name, source if source.isprintable() else repr(source)))
             else:
                 refuse(source, 'invalid uses-permission name', 'Use a literal permission name')
         elif not len(node) and node.tag == 'uses-sdk' and set(node.attrib) <= {android+'minSdkVersion'}:
@@ -143,8 +146,7 @@ def manifest(data, source):
                     continue
             refuse(source, 'unsupported Android contribution uses-sdk ' + minimum, 'Use a library targeting minimum API 29 or lower')
         elif len(node) or node.tag != 'application' or node.attrib:
-            label = (node.tag + ' ' + name).strip()
-            refuse(source, 'unsupported Android contribution ' + label, 'Use a library without this manifest declaration')
+            reject(node)
     return root.get('package','')
 
 def resources(z, source, data, namespace):
@@ -154,9 +156,9 @@ def resources(z, source, data, namespace):
     if not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]*(?:[.][a-zA-Z_][a-zA-Z0-9_]*)+',namespace):
         refuse(source + '!/AndroidManifest.xml', 'expected an Android library package', 'Set a qualified package name')
     digest = hashlib.sha256(data).hexdigest()
-    archives.append(dict(namespace=namespace,digest=digest,archive=source))
+    result['archives'].append(dict(namespace=namespace,digest=digest,archive=source))
     base = out / '.resources' / digest
-    extract = not base.exists() and not refusals
+    extract = not base.exists() and not result['refusals']
     for e in entries:
         name = e.filename
         if not re.fullmatch(r'res/(?:values|anim|animator|color|drawable|font|interpolator|layout|menu|mipmap|navigation|raw|transition|xml)(?:-[a-zA-Z0-9_+-]+)?/[a-zA-Z0-9_+-]+(?:[.]9)?[.](?:xml|png|jpg|jpeg|webp|gif|ttf|otf|json|txt|ogg|wav|mp3)', name):
@@ -232,7 +234,7 @@ def locked(graph):
         key = (dep['module'], dep['version'])
         if key not in manifests or hashes.get((key, path.name)) != digest:
             raise ValueError('expected locked SHA-256 for metadata and binary of ' + dep['via'])
-        pins.append(dict(dep, digest=digest))
+        result['pins'].append(dict(dep, digest=digest))
         if dep['module'] == 'org.jetbrains.kotlin:kotlin-stdlib':
             runtime = os.environ.get('KOTLIN_STDLIB')
             if not runtime or Path(runtime).read_bytes() != data:
@@ -246,7 +248,7 @@ for path in map(Path,sys.argv[3:]):
     stage(path.name, path.read_bytes())
 if (scratch/'graph.json').is_file():
     locked(json.loads((scratch/'graph.json').read_text()))
-print(json.dumps(dict(requests=requests, refusals=refusals, pins=pins, archives=archives)))
+print(json.dumps(result))
 "#;
 
 #[cfg(test)]
