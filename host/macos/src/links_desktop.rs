@@ -155,8 +155,7 @@ struct MacFades {
     } else {
         r#"
 extension Revision { var macTransformNodes: EmptyCollection<UInt32> { .init() } }
-@MainActor @inline(__always) func restoreMacScaleVisibility(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
-@inline(__always) func macRouteCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
+@inline(__always) func macScaleCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @MainActor @inline(__always) func placeMacView(_ view: NSView, _ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
   guard view.frame != frame else { return false }
   view.frame = frame
@@ -259,6 +258,18 @@ fn emit_window_page(selected: &SelectedPlan, header: &mut String, swift: &mut St
 }
 
 fn emit_video_and_world_links(selected: &SelectedPlan, swift: &mut String) {
+    if selected.video_controls {
+        swift.push_str("func presentMacVideoControls(_ view: SceneVideoView, _ shown: Bool) { view.presentPlaybackControls(shown) }\n");
+    } else {
+        swift.push_str(
+            r#"@inline(__always) func macVideoKeyView(_ view: NSView) -> NSView? { nil }
+@inline(__always) func macVideoBlocksFocus(_ responder: NSResponder?) -> Bool { false }
+"#,
+        );
+        if selected.video {
+            swift.push_str("@inline(__always) func presentMacVideoControls(_ view: SceneVideoView, _ shown: Bool) {}\n");
+        }
+    }
     swift.push_str(if selected.video {
         r#"@inline(__always) func isVideoSceneKind(_ kind: UInt32) -> Bool { kind == SceneKind.video.rawValue }
 func makeMacVideoView(_ id: UInt32) -> NSView { SceneVideoView(nodeId: id, frame: .zero) }
@@ -272,8 +283,14 @@ func closeMacVideos(_ host: SessionView) {
 func resetRecycledMacVideo(_ view: NSView, newId: UInt32) {
   (view as? SceneVideoView)?.resetForRecycle(newId: newId)
 }
-func configureMacVideoView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ testId: String?) -> Bool {
+func configureMacVideoView(_ view: NSView, _ host: SessionView, _ id: UInt32, _ snapshot: Snapshot, _ testId: String?, _ disabled: Bool, _ pointerNone: Bool) -> Bool {
   guard let vid = view as? SceneVideoView else { return false }
+  let previous = vid.controls
+  let focused = previous.map { (view.window?.firstResponder as? NSView)?.isDescendant(of: $0) == true } ?? false
+  let enabledChanged = vid.disabled != disabled
+  vid.disabled = disabled
+  if focused && disabled { view.window?.makeFirstResponder(nil) }
+  vid.pointerNone = pointerNone
   let row: ExactSceneVideoMedia? = snapshot.row(id, .videomedia)
   let src = row == nil ? "" : stringBytes {
     exact_snapshot_side_text(snapshot.raw, SceneTable.videomedia.rawValue, UInt64(id), $0)
@@ -282,6 +299,10 @@ func configureMacVideoView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _
   vid.axHidden = snapshot.isAccessibilityHidden(id)
   vid.configure(
     source: src, flags: row?.flags ?? 1, fit: row?.fit ?? 0, label: snapshot.name(id), paint: paint)
+  if enabledChanged || previous !== vid.controls {
+    host.keyViewLoopDirty = true
+    if focused { host.restoreRootResponder() }
+  }
   vid.setAccessibilityIdentifier(testId ?? "")
   return true
 }
@@ -296,7 +317,7 @@ func prepareMacVideoSnapshot(_ view: NSView) {
 @inline(__always) func retireMacVideo(_ view: NSView) {}
 @inline(__always) func closeMacVideos(_ host: SessionView) {}
 @inline(__always) func resetRecycledMacVideo(_ view: NSView, newId: UInt32) {}
-@inline(__always) func configureMacVideoView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ testId: String?) -> Bool { false }
+@inline(__always) func configureMacVideoView(_ view: NSView, _ host: SessionView, _ id: UInt32, _ snapshot: Snapshot, _ testId: String?, _ disabled: Bool, _ pointerNone: Bool) -> Bool { false }
 @inline(__always) func prepareMacVideoSnapshot(_ view: NSView) {}
 "#
     });
@@ -317,10 +338,8 @@ func prepareMacVideoSnapshot(_ view: NSView) {
     wv.surfaceName = surface
     wv.onRecord = { [weak host] json in
       guard let host, let s = host.session else { return }
-      let nb = Array(surface.utf8)
-      let jb = Array(json.utf8)
-      let ok = nb.withUnsafeBufferPointer { np in
-        jb.withUnsafeBufferPointer { jp in
+      let ok = Array(surface.utf8).withUnsafeBufferPointer { np in
+        Array(json.utf8).withUnsafeBufferPointer { jp in
           exact_session_set_surface_record(s, np.baseAddress, np.count, jp.baseAddress, jp.count)
         }
       }
@@ -680,17 +699,14 @@ func appLiveWindowCount(_ app: ExactMacAppDelegate?) -> Int {
   (app.windowRegistryStorage as? MacWindowRegistry)?.teardownAuxiliarySessions()
 }
 func createMacExactApp(_ planData: Data) -> UnsafeMutableRawPointer? {
-  planData.withUnsafeBytes { buf in
-    exact_app_create(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
-  }
+  withDecodedPlanBytes(planData) { exact_app_create($0.baseAddress, $0.count) }
 }
 func destroyMacExactApp(_ app: UnsafeMutableRawPointer) {
   exact_app_destroy(app)
 }
 func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) -> UInt64 {
   guard let app else { return 0 }
-  let bytes = Array(targetId.utf8)
-  return bytes.withUnsafeBufferPointer {
+  return Array(targetId.utf8).withUnsafeBufferPointer {
     exact_app_find_window_by_target(app, $0.baseAddress, $0.count)
   }
 }
@@ -1198,7 +1214,7 @@ struct MacPointerInput {
     if selected.worker_engine
         && (selected.host_commands || selected.dialogs || selected.ordered_keys)
     {
-        header.push_str("void exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, bool, uint64_t, uint32_t));\n");
+        header.push_str("void exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint64_t, uint32_t, uint32_t, uint32_t));\n");
         swift.push_str(include_str!("../swift/WorkerWindowUpdates.swift"));
         if !selected.dialogs {
             swift.push_str("@inline(__always) func applyWorkerDialog(_ host: SessionView, _ update: AppWindowUpdates.Update) {}\n");

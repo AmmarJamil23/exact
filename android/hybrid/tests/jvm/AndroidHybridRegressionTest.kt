@@ -68,6 +68,7 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(null, exactProtocolRoute(raw, template, true), "restoration cannot replay a launch")
         testNativeButtonCaption()
         testPickerButtons { emptyScene().bytes() }
+        testListReveals { emptyScene() }
         testRecycledNodeDropsText()
         testTruncatedEntriesTailThrowsFailClosed()
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()
@@ -86,6 +87,7 @@ object AndroidHybridRegressionTest {
         testShortLineHeightBaselineMetrics()
         testFontStackGenericBeforeBundledDoesNotInvert()
         testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake()
+        ImageEventsTest.run()
         testWorldHostDistinguishesUnattachedFromClosed()
         testFocusScopeAndCoverDetection()
         testScrollReportAxis()
@@ -99,6 +101,7 @@ object AndroidHybridRegressionTest {
         testKeptSnapshotReplacement()
         testRootSettingsEntry()
         testNativeViewAndVideoGeometryProjectionParity()
+        testDialogSheetDetentsAndGrabber()
         testGrowingFieldSizing()
         Wave3AccessibilityTest.runAll()
         println("AndroidHybridRegressionTest passed")

@@ -1378,6 +1378,7 @@ fn build_window_fixture(
         (selected.custom_fonts, "Fonts"),
         (selected.clock, "Wake"),
         (selected.transport, "TransportHost"),
+        (selected.video_controls, "VideoControls"),
     ] {
         if enabled {
             compile.arg(host.join(format!("{file}.swift")));
@@ -1448,6 +1449,9 @@ fn run_window(home: &tempfile::TempDir, name: &str, argument: Option<&str>) {
         panic!("{name} window {}: {stderr}\n{report}", result.status);
     }
 }
+
+#[path = "mail/field_input.rs"]
+mod field_input;
 
 mod mail;
 
