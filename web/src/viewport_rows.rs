@@ -606,66 +606,47 @@ fn platform_helpers(
     gated: bool,
     scalar_resize: bool,
 ) -> Checked<String> {
+    let (facts, read, dirty) = if projected && gated {
+        (
+            "platformTurnFacts=platformSampling?platformFacts:undefined;",
+            "const facts=platformTurnFacts??=platformMeasure(),value=row.platform.read(facts);",
+            "platformNeedsProjection||=!equal(facts,platformFacts);",
+        )
+    } else {
+        ("", "const value=platformRead(row);", "")
+    };
+    let (indices, invalid) = if scalar_resize {
+        ("", "v[0]!==platformRows[0]")
+    } else {
+        (
+            ",platformIndices=new Set(platformRows)",
+            "!platformIndices.has(v[0])",
+        )
+    };
+    let (replay, gate) = if gated {
+        (
+            "const latest=platformLatest.get(i);if(row.platform.gateFrom!==latest){row.platform.observed=latest;delete row.platform.gateFrom;delete row.platform.gateKey;}",
+            "row.platform.gateFrom=platformLatest.get(resources.indexOf(row));row.platform.gateKey=row.platform.key(value);",
+        )
+    } else {
+        (
+            "row.platform.observed=platformLatest.get(i);",
+            "platformLatest.set(resources.indexOf(row),value);",
+        )
+    };
+    let count = pick(development && !projected, PLATFORM_SAMPLE_COUNT);
+    let capability = pick(development, "capabilities.push(platformCapability);");
     let mut source = source.to_owned();
     for (anchor, hook) in [
-        (
-            "/*platform.sample*/",
-            pick(development && !projected, PLATFORM_SAMPLE_COUNT),
-        ),
-        (
-            "/*platform.turn-facts*/",
-            pick(
-                projected && gated,
-                "platformTurnFacts=platformSampling?platformFacts:undefined;",
-            ),
-        ),
-        (
-            "/*platform.gate-read*/",
-            if projected && gated {
-                "const facts=platformTurnFacts??=platformMeasure(),value=row.platform.read(facts);"
-            } else {
-                "const value=platformRead(row);"
-            },
-        ),
-        (
-            "/*platform.gate-dirty*/",
-            pick(
-                projected && gated,
-                "platformNeedsProjection||=!equal(facts,platformFacts);",
-            ),
-        ),
-        (
-            "/*platform.capability*/",
-            pick(development, "capabilities.push(platformCapability);"),
-        ),
-        (
-            "/*platform.indices*/",
-            pick(!scalar_resize, ",platformIndices=new Set(platformRows)"),
-        ),
-        (
-            "/*platform.index-invalid*/",
-            if scalar_resize {
-                "v[0]!==platformRows[0]"
-            } else {
-                "!platformIndices.has(v[0])"
-            },
-        ),
-        (
-            "/*platform.replay*/",
-            if gated {
-                "const latest=platformLatest.get(i);if(row.platform.gateFrom!==latest){row.platform.observed=latest;delete row.platform.gateFrom;delete row.platform.gateKey;}"
-            } else {
-                "row.platform.observed=platformLatest.get(i);"
-            },
-        ),
-        (
-            "/*platform.gate*/",
-            if gated {
-                "row.platform.gateFrom=platformLatest.get(resources.indexOf(row));row.platform.gateKey=row.platform.key(value);"
-            } else {
-                "platformLatest.set(resources.indexOf(row),value);"
-            },
-        ),
+        ("/*platform.sample*/", count),
+        ("/*platform.turn-facts*/", facts),
+        ("/*platform.gate-read*/", read),
+        ("/*platform.gate-dirty*/", dirty),
+        ("/*platform.capability*/", capability),
+        ("/*platform.indices*/", indices),
+        ("/*platform.index-invalid*/", invalid),
+        ("/*platform.replay*/", replay),
+        ("/*platform.gate*/", gate),
     ] {
         source = crate::active::events::replace_once(&source, anchor, hook)?;
     }

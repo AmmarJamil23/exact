@@ -77,44 +77,29 @@ pub struct SsrEvalOutcome {
 /// One lexical frame active while evaluating bindings/selections for a mounted node.
 #[derive(Debug)]
 pub(crate) struct DevFrame {
+    region: RegionsId,
     pub(super) kind: FrameKind,
     pub(super) slots: HashMap<u32, Value>,
 }
 
 #[derive(Debug)]
 pub(super) enum FrameKind {
-    When {
-        region: u32,
+    Arm {
         arm: usize,
+        bound: Option<Value>,
     },
     Row {
-        region: u32,
         item: Value,
         index: usize,
         key: String,
         key_value: Value,
         ordinal: usize,
     },
-    Bound {
-        region: u32,
-        arm: usize,
-        value: Value,
-    },
     ComponentUse {
         site: ComponentUsesId,
-        carrier_region: u32,
         args: HashMap<u32, Code>,
         values: HashMap<u32, Value>,
     },
-}
-
-impl DevFrame {
-    pub(super) fn new(kind: FrameKind) -> Self {
-        Self {
-            kind,
-            slots: HashMap::new(),
-        }
-    }
 }
 
 /// Snapshot of committed session values used by [`DevScope`] during projection and `eval_at`.
@@ -279,15 +264,6 @@ impl DevScope<'_> {
         self.frames.iter().rev().map(Rc::as_ref)
     }
 
-    fn row_or_bound_frames(&self) -> impl Iterator<Item = &FrameKind> {
-        self.frames().map(|f| &f.kind).filter(|k| {
-            matches!(
-                k,
-                FrameKind::Row { .. } | FrameKind::Bound { .. } | FrameKind::When { .. }
-            )
-        })
-    }
-
     fn component_arg(&self, derive_id: u32) -> Option<&exact_plan::Code> {
         self.frames().find_map(|frame| match &frame.kind {
             FrameKind::ComponentUse { args, .. } => args.get(&derive_id),
@@ -306,7 +282,9 @@ impl DevScope<'_> {
     }
 
     fn frame_at(&self, depth: u16, pc: usize) -> Result<&FrameKind, Trap> {
-        self.row_or_bound_frames()
+        self.frames()
+            .map(|f| &f.kind)
+            .filter(|kind| !matches!(kind, FrameKind::ComponentUse { .. }))
             .nth(depth as usize)
             .ok_or(Trap::BadScope { pc, depth })
     }
@@ -355,15 +333,7 @@ impl Scope for DevScope<'_> {
         let idx = index as usize;
         let same_plan = std::ptr::eq(self.plan, self.state.index.plan.as_ref());
         let d_row = self.plan.derives.get(idx).ok_or(Trap::Malformed { pc })?;
-        let cache = if same_plan
-            && self
-                .state
-                .index
-                .is_const_derive
-                .get(idx)
-                .copied()
-                .unwrap_or(false)
-        {
+        let cache = if same_plan && self.state.index.is_const_derive.get(idx) == Some(&true) {
             Some(&self.state.index.const_derives)
         } else if same_plan && d_row.owner.is_none() {
             Some(&self.state.cached_derives)
@@ -507,21 +477,12 @@ impl Scope for DevScope<'_> {
 
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         let mut depth = 0u16;
-        for f in self.frames() {
-            match &f.kind {
-                FrameKind::ComponentUse { carrier_region, .. } => {
-                    if region == Some(*carrier_region) {
-                        return Some(depth);
-                    }
-                }
-                FrameKind::When { region: r, .. }
-                | FrameKind::Row { region: r, .. }
-                | FrameKind::Bound { region: r, .. } => {
-                    if region == Some(*r) {
-                        return Some(depth);
-                    }
-                    depth = depth.checked_add(1)?;
-                }
+        for frame in self.frames() {
+            if region == Some(frame.region.0) {
+                return Some(depth);
+            }
+            if !matches!(frame.kind, FrameKind::ComponentUse { .. }) {
+                depth = depth.checked_add(1)?;
             }
         }
         region.is_none().then_some(depth)
@@ -543,7 +504,7 @@ impl Scope for DevScope<'_> {
 
     fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         match self.frame_at(depth, pc)? {
-            FrameKind::Bound { value, .. } => Ok(value.clone()),
+            FrameKind::Arm { bound: Some(v), .. } => Ok(v.clone()),
             _ => Err(Trap::BadScope { pc, depth }),
         }
     }
@@ -597,16 +558,12 @@ fn frames_to_steps(frames: &[Rc<DevFrame>]) -> Vec<SsrInstanceStep> {
     frames
         .iter()
         .filter_map(|f| match &f.kind {
-            FrameKind::When { region, arm } | FrameKind::Bound { region, arm, .. } => {
-                Some(SsrInstanceStep::Arm {
-                    region: RegionsId(*region),
-                    arm: Some(*arm),
-                })
-            }
-            FrameKind::Row {
-                region, key_value, ..
-            } => Some(SsrInstanceStep::Row {
-                region: RegionsId(*region),
+            FrameKind::Arm { arm, .. } => Some(SsrInstanceStep::Arm {
+                region: f.region,
+                arm: Some(*arm),
+            }),
+            FrameKind::Row { key_value, .. } => Some(SsrInstanceStep::Row {
+                region: f.region,
                 key: key_value.clone(),
             }),
             FrameKind::ComponentUse { .. } => None,
@@ -725,14 +682,11 @@ impl DevStyleSnapshot {
     pub fn keyed_sites(&self) -> impl Iterator<Item = (NodesId, impl Iterator<Item = SsrKey<'_>>)> {
         self.sites.iter().map(|(site, frames)| {
             let path = frames.iter().filter_map(|frame| match &frame.kind {
-                FrameKind::Row {
-                    region,
-                    key,
-                    ordinal,
-                    ..
-                } => Some(SsrKey::Row(RegionsId(*region), key, *ordinal)),
+                FrameKind::Row { key, ordinal, .. } => {
+                    Some(SsrKey::Row(frame.region, key, *ordinal))
+                }
                 FrameKind::ComponentUse { site, .. } => Some(SsrKey::Use(*site)),
-                FrameKind::When { .. } | FrameKind::Bound { .. } => None,
+                FrameKind::Arm { .. } => None,
             });
             (*site, path)
         })

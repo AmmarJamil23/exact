@@ -102,8 +102,12 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn push_frame(&mut self, kind: FrameKind) {
-        self.frames.push(Rc::new(DevFrame::new(kind)));
+    fn push_frame(&mut self, region: RegionsId, kind: FrameKind) {
+        self.frames.push(Rc::new(DevFrame {
+            region,
+            kind,
+            slots: HashMap::new(),
+        }));
         self.frames_cached = None;
     }
 
@@ -151,26 +155,26 @@ impl<'a> Builder<'a> {
                     let cid = ComponentUsesId(id);
                     let u = self.plan.component_use(cid);
                     let def = self.plan.component_def(u.def);
-                    let carrier_region = self.plan.arm(def.arm).region.0;
+                    let carrier = self.plan.arm(def.arm).region;
                     let mut args = HashMap::with_capacity(u.args.len as usize);
                     let mut values = HashMap::with_capacity(u.args.len as usize);
-                    for (arg_idx, arg_id) in u.args.iter().enumerate() {
-                        let arg = self.plan.arg(arg_id);
-                        if let Some(prop_id) = def.props.iter().nth(arg_idx) {
-                            args.insert(prop_id.0, arg.expr);
-                            if let Ok(val) = self.eval.eval_in(self.plan, arg.expr, &self.frames) {
-                                values.insert(prop_id.0, val);
-                            }
+                    for (prop, arg) in def.props.iter().zip(u.args.iter()) {
+                        let expr = self.plan.arg(arg).expr;
+                        args.insert(prop.0, expr);
+                        if let Ok(val) = self.eval.eval_in(self.plan, expr, &self.frames) {
+                            values.insert(prop.0, val);
                         }
                     }
                     let slot_arm = self.plan.use_frame(cid).and_then(|uf| uf.slot_arm);
                     let caller_frames = slot_arm.map(|_| self.frames.clone()).unwrap_or_default();
-                    self.push_frame(FrameKind::ComponentUse {
-                        site: cid,
-                        carrier_region,
-                        args,
-                        values,
-                    });
+                    self.push_frame(
+                        carrier,
+                        FrameKind::ComponentUse {
+                            site: cid,
+                            args,
+                            values,
+                        },
+                    );
                     self.init_arm_slots(def.arm);
                     self.slot_links
                         .push((u.def, slot_arm, caller_frames, use_id));
@@ -227,16 +231,18 @@ impl<'a> Builder<'a> {
         index: usize,
         occurrences: &mut HashMap<String, usize>,
     ) {
-        self.push_frame(FrameKind::Row {
-            region: region_id.0,
-            item: item.clone(),
-            index,
-            key: (key_code.len == 0)
-                .then(|| index.to_string())
-                .unwrap_or_default(),
-            key_value: Value::Number(index as f64),
-            ordinal: 0,
-        });
+        self.push_frame(
+            region_id,
+            FrameKind::Row {
+                item: item.clone(),
+                index,
+                key: (key_code.len == 0)
+                    .then(|| index.to_string())
+                    .unwrap_or_default(),
+                key_value: Value::Number(index as f64),
+                ordinal: 0,
+            },
+        );
         if key_code.len == 0 {
             return;
         }
@@ -291,15 +297,7 @@ impl<'a> Builder<'a> {
                 };
                 if let Some(arm) = r.arms.iter().nth(idx) {
                     self.active_regions.insert((region_id, idx, use_id));
-                    let region = region_id.0;
-                    self.push_frame(match bound {
-                        Some(value) => FrameKind::Bound {
-                            region,
-                            arm: idx,
-                            value,
-                        },
-                        None => FrameKind::When { region, arm: idx },
-                    });
+                    self.push_frame(region_id, FrameKind::Arm { arm: idx, bound });
                     self.init_arm_slots(arm);
                     self.collect_children_into(None, Some(arm), tuple, use_id, out);
                     self.pop_frame();

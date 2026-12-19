@@ -78,12 +78,13 @@ pub(crate) fn region(
         Ok(format!("viewportList({id},k,{inputs},()=>{{{compute}}})"))
     }
 }
+const CURSOR: &str = "let cursor=viewportCursor(parent,parent.firstChild);";
 pub(crate) const STABLE_CURSOR: &str = "let cursor=parent.firstElementChild,focus;";
 // A full patch installs the new slot map before removing anything
 // from the old one. The ordered path keeps its map and skips removal.
 const DOM_HOOKS:&[(&str,&str)]=&[
         ("const old=new Map();for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);", "const old=viewportOld(parent),next=new Map();parent._slots=next;"),
-        ("let cursor=parent.firstElementChild;", "let cursor=viewportCursor(parent,parent.firstChild);"),
+        ("let cursor=parent.firstElementChild;", CURSOR),
         ("for(const row of rows){", "for(const row of rows){if(row.group){let unit=old.get(row.key);const fresh=!unit;old.delete(row.key);if(!unit)unit=viewportRange(parent,row,old,cursor);next.set(row.key,unit);patch(unit,row.children);if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"),
         ("let node=old.get(row.key);", "let node=old.get(row.key);if(node)next.set(row.key,node);"),
         ("node.dataset.k=row.key;}", "node.dataset.k=row.key;}next.set(row.key,node);"),
@@ -233,7 +234,7 @@ pub(crate) fn preserve(plan: &Plan, source: String, retire: &str, window: bool) 
         return Ok(source);
     }
     let anchor = if enabled(plan) {
-        "let cursor=viewportCursor(parent,parent.firstChild);"
+        CURSOR
     } else if source.contains(STABLE_CURSOR) {
         // The patcher that leaves a focused row in place declares its focus
         // beside the cursor.
@@ -297,7 +298,7 @@ const ORDERED_HOOKS: &[(&str, &str)] = &[
         ),
     ),
     (
-        "let cursor=viewportCursor(parent,parent.firstChild);",
+        CURSOR,
         "let cursor=ordered?null:viewportCursor(parent,parent.firstChild);",
     ),
     (
@@ -626,6 +627,8 @@ function viewportStyleRows(rows,style){/*viewport.style*/return rows.map(row=>{i
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bindings::{EQUALITY, RUNTIME as CACHE};
+    use crate::control_emission::{parts, row_runtime, ROW_PLACEMENT};
     fn contained_plan() -> exact_plan::Plan {
         let source = crate::events::replace_once(
             include_str!("../tests/fixtures/viewport/paged.contract"),
@@ -635,62 +638,51 @@ mod tests {
         .unwrap();
         contract::compile(&source).unwrap()
     }
+    fn check_hooks<'a>(
+        source: &str,
+        anchors: impl IntoIterator<Item = &'a str>,
+        emit: impl Fn(String) -> Checked<String>,
+    ) -> String {
+        let generated = emit(source.to_owned()).unwrap();
+        for anchor in anchors {
+            for replacement in [String::new(), anchor.repeat(2)] {
+                let mutated = source.replace(anchor, &replacement);
+                assert!(emit(mutated).is_err(), "{anchor}");
+            }
+        }
+        generated
+    }
+
+    fn run(script: String, expected: &str) {
+        let output = std::process::Command::new("bun")
+            .args(["-e", &script])
+            .output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), expected.is_empty(), "{message}");
+        assert!(message.contains(expected), "{expected}: {message}");
+    }
+
     #[test]
     fn seeded_list_hooks_refuse_missing_or_duplicate_anchors() {
         let compiled = contained_plan();
         let plan = Plan::new(&compiled);
-        let runtime = crate::control_emission::row_runtime();
-        let source = crate::bindings::dom(
-            &runtime,
-            false,
-            "",
-            false,
-            crate::control_emission::ROW_PLACEMENT,
-        )
-        .unwrap();
-        assert!(dom(&plan, source.clone(), "").is_ok());
-        for &(anchor, _) in DOM_HOOKS {
-            for value in [String::new(), anchor.repeat(2)] {
-                assert!(dom(&plan, source.replace(anchor, &value), "").is_err());
-            }
-        }
-        let generated = dom(&plan, source.clone(), "").unwrap();
-        assert!(ordered(generated.clone()).is_ok());
-        for anchor in ORDERED_HOOKS.iter().map(|h| h.0).chain([PLACE]) {
-            for replacement in [String::new(), anchor.repeat(2)] {
-                assert!(
-                    ordered(generated.replace(anchor, &replacement)).is_err(),
-                    "{anchor}"
-                );
-            }
-        }
-        assert!(preserve(&plan, generated.clone(), "", false).is_ok());
-        for value in [
-            String::new(),
-            "let cursor=viewportCursor(parent,parent.firstChild);".repeat(2),
-        ] {
-            assert!(preserve(
-                &plan,
-                generated.replace(
-                    "let cursor=viewportCursor(parent,parent.firstChild);",
-                    &value
-                ),
-                "",
-                false,
-            )
-            .is_err());
-        }
-        let source = include_str!("mutation.js");
+        let source = crate::bindings::dom(&row_runtime(), false, "", false, ROW_PLACEMENT).unwrap();
+        let generated = check_hooks(&source, DOM_HOOKS.iter().map(|h| h.0), |s| {
+            dom(&plan, s, "")
+        });
+        check_hooks(
+            &generated,
+            ORDERED_HOOKS.iter().map(|h| h.0).chain([PLACE]),
+            ordered,
+        );
+        check_hooks(&generated, [CURSOR], |s| preserve(&plan, s, "", false));
         let walk = adopt_rows(&plan, false, false);
-        let hooks = &[("adopt-rows", walk.as_str())];
-        let marker = "/*control.adopt-rows*/";
-        assert!(crate::control_emission::parts(source, hooks).is_ok());
-        for replacement in [String::new(), marker.repeat(2)] {
-            assert!(
-                crate::control_emission::parts(&source.replace(marker, &replacement), hooks)
-                    .is_err()
-            );
-        }
+        check_hooks(
+            include_str!("mutation.js"),
+            ["/*control.adopt-rows*/"],
+            |s| parts(&s, &[("adopt-rows", &walk)]),
+        );
     }
     #[test]
     fn viewport_copies_only_own_attributes() {
@@ -719,24 +711,13 @@ if(JSON.stringify(writes)!=='[["data-k","now"],["changed","to"],["fresh","new"]]
                 FILL.replace("Object.hasOwn(prior,name)&&", ""),
             ),
         ] {
-            let output = std::process::Command::new("bun")
-                .args(["-e", &format!("{fill}{check}")])
-                .output()
-                .unwrap();
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(
-                output.status.success(),
-                error.is_empty(),
-                "{error}: {stderr}"
-            );
-            assert!(stderr.contains(error), "{error}: {stderr}");
+            run(format!("{fill}{check}"), error);
         }
     }
     #[test]
     fn viewport_retains_keys_without_staging_row_arrays() {
         let compiled = contained_plan();
-        let cursor = "let cursor=viewportCursor(parent,parent.firstChild);";
-        let prune = preserve(&Plan::new(&compiled), cursor.to_owned(), "", false).unwrap();
+        let prune = preserve(&Plan::new(&compiled), CURSOR.to_owned(), "", false).unwrap();
         let fixture = r#"
 const parent={firstChild:null},removed=[];
 const old=new Map(['kept','existing','nested','gone'].map(key=>[key,{remove(){removed.push(key)}}]));
@@ -765,17 +746,7 @@ class Set extends globalThis.Set {
         ] {
             let check = "if(removed.join()!=='gone'||old.size!==3)throw Error('wrong survivors');";
             let script = format!("{RUNTIME}{fixture}{code}{check}");
-            let output = std::process::Command::new("bun")
-                .args(["-e", &script])
-                .output()
-                .unwrap();
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(
-                output.status.success(),
-                error.is_empty(),
-                "{error}: {stderr}"
-            );
-            assert!(stderr.contains(error), "{error}: {stderr}");
+            run(script, error);
         }
     }
     #[test]
@@ -803,23 +774,8 @@ version=0;value=0;viewportBegin();version=1;value=3;assert.equal(read(0).value,3
 viewportBegin();viewportForget('viewport-list:0|k');viewportRollback();viewportEnd();assert(viewportRegions.has('viewport-list:0|k'));
 viewportForget('viewport-list:0|k');viewportForget('viewport-list:1|k');assert.equal(viewportRegions.size,0);
 "#;
-            let script = format!(
-                "{}{}{}{}",
-                crate::bindings::EQUALITY,
-                crate::bindings::RUNTIME,
-                runtime,
-                check
-            );
-            let output = std::process::Command::new("bun")
-                .args(["-e", &script])
-                .output()
-                .unwrap();
-            assert_eq!(
-                output.status.success(),
-                seed.is_empty(),
-                "{seed}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let script = format!("{EQUALITY}{CACHE}{runtime}{check}");
+            run(script, pick(!seed.is_empty(), "cache assertion"));
         }
     }
     #[test]
@@ -937,18 +893,8 @@ if(!Object.is(back.children[0].x,0)||back.children[3]!==mixed.children[5])throw 
             ),
             ("predecessor", ordinary.replace("&&unit._slots", "")),
         ] {
-            let script = format!(
-                "{}{}{RUNTIME}{src}{check}",
-                crate::bindings::EQUALITY,
-                crate::bindings::RUNTIME,
-            );
-            let output = std::process::Command::new("bun")
-                .args(["-e", &script])
-                .output()
-                .unwrap();
-            let error = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(output.status.success(), expected.is_empty(), "{error}");
-            assert!(error.contains(expected), "{error}");
+            let script = format!("{EQUALITY}{CACHE}{RUNTIME}{src}{check}");
+            run(script, expected);
         }
     }
     #[test]
@@ -1007,13 +953,7 @@ if(see(all,1).children[3]===start.children[3])throw Error('retired');
             ),
         ] {
             let script = format!("{RUNTIME}{source}{check}");
-            let output = std::process::Command::new("bun")
-                .args(["-e", &script])
-                .output()
-                .unwrap();
-            let message = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(output.status.success(), error.is_empty(), "{message}");
-            assert!(message.contains(error), "{error}: {message}");
+            run(script, error);
         }
     }
 
@@ -1027,12 +967,6 @@ if(see(all,1).children[3]===start.children[3])throw Error('retired');
             .map(|(from, _)| *from)
             .chain([TURN_END.0])
             .collect::<Vec<_>>();
-        let source = anchors.join(";");
-        assert!(finish(&plan, source.clone()).is_ok());
-        for anchor in anchors {
-            for replacement in [String::new(), anchor.repeat(2)] {
-                assert!(finish(&plan, source.replace(anchor, &replacement)).is_err());
-            }
-        }
+        check_hooks(&anchors.join(";"), anchors, |s| finish(&plan, s));
     }
 }
