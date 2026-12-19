@@ -70,7 +70,7 @@ const invoke = (name, ...args) => {
   if (failed || wasm.panicked(pointer)) throw poisoned();
   try { if (wasm[name](pointer, ...args) !== 0) throw refused(); }
   catch (error) { if (wasm.panicked(pointer)) throw poisoned(); throw error; }
-  if (MARKS && meter && ['load', 'restore', 'rewind'].includes(name)) meter.reset();
+  if (MARKS && meter && ['rebuild', 'load', 'restore', 'rewind'].includes(name)) meter.reset();
   if (BRIDGE && ['load', 'restore', 'rewind'].includes(name)) reconcile();
 };
 const read = name => { invoke(name); return JSON.parse(new TextDecoder().decode(output())); };

@@ -121,7 +121,7 @@ function resets(seed) {
   const body = seed ? invokeSource.replace(seed, 'void 0;') : invokeSource;
   const invoke = new Function('calls', `
     const current = () => {}, BRIDGE = true, MARKS = true, failed = false, pointer = 1;
-    const wasm = { panicked: () => false, load: () => 0, restore: () => 0, rewind: () => 0 };
+    const wasm = { panicked: () => false, load: () => 0, restore: () => 0, rewind: () => 0, rebuild: () => 0 };
     const meter = { reset: () => calls.push('meter') };
     const reconcile = () => calls.push('levels');
     return ${body};
@@ -130,8 +130,10 @@ function resets(seed) {
     invoke(name);
     assert.deepEqual(calls.splice(0), ['meter', 'levels'], `${name} resets the meter and reconciles page levels`);
   }
+  invoke('rebuild');
+  assert.deepEqual(calls, ['meter'], 'a device rebuild starts a new sample without changing page levels');
 }
-test('load, restore and rewind reset progress and reconcile before returning', () => resets());
+test('reset progress across both game restores and device rebuilds', () => resets());
 for (const seed of ['meter.reset();', 'reconcile();']) {
   test(`a reset missing ${seed} is refused`, () => {
     assert.throws(() => resets(seed), /resets the meter and reconciles page levels/);

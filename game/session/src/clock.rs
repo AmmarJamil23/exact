@@ -51,11 +51,8 @@ impl Clock {
         Clock::live(hz.max(1), crate::CAP)
     }
 
-    fn seeded(&self, _seed: Seed) -> bool {
-        #[cfg(debug_assertions)]
-        return self.seed == Some(_seed);
-        #[cfg(not(debug_assertions))]
-        false
+    fn seeded(&self, seed: Seed) -> bool {
+        cfg!(debug_assertions) && self.seed == Some(seed)
     }
 
     /// Time the next reading would discard, in billionths of a tick.
@@ -92,17 +89,12 @@ impl Clock {
             return (0, 0.0);
         }
         let last = self.last.unwrap_or(now);
-        self.last = Some(if self.seeded(Seed::ReadsGoBack) {
-            now
-        } else {
-            now.max(last)
-        });
-        self.owed = self.balance(now.saturating_sub(last));
-        let mut ticks = 0;
-        while ticks < self.cap && self.owed >= SECOND {
-            self.owed -= SECOND;
-            ticks += 1;
+        if now >= last || self.seeded(Seed::ReadsGoBack) {
+            self.last = Some(now);
         }
+        let balance = self.balance(now.saturating_sub(last));
+        let ticks = (balance / SECOND).min(self.cap);
+        self.owed = balance - ticks * SECOND;
         let phase = (self.owed as f64 * 1e-9) as f32;
         let sum = self.seeded(Seed::CapsTheSum);
         (ticks, [phase.min(BELOW_ONE), phase][usize::from(sum)])
