@@ -499,12 +499,14 @@ impl SizeIndex {
         let at = raw.min(max).max(-self.leading());
         let follows_end = follow_end && viewport > 0.0 && max - at < END_SLACK;
         // An end it follows wins: a short transcript is at both edges.
-        let row = if offset <= 0.0 && !follows_end {
-            None
+        let (row, prefix) = if offset <= 0.0 && !follows_end {
+            (None, 0.)
         } else {
-            self.tree.find(offset, false)
+            match self.tree.find_with_prefix(offset, false) {
+                Some((i, prefix)) => (Some(i), prefix),
+                None => (None, 0.),
+            }
         };
-        let prefix = row.map_or(0., |i| self.tree.prefix(i));
         Ok(Anchor {
             row,
             prefix,

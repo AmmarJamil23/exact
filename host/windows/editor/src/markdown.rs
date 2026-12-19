@@ -71,9 +71,9 @@ impl Index {
     fn retain(&mut self, text: &Rope, group: Range<usize>, marked: bool) -> bool {
         let end = text.len_lines() - (self.blocks.len_chars() - group.end);
         let size = end - group.start;
-        // A deletion from a marked section can run through the opening
-        // fence. Its old closer may now open a different code block.
-        if size > 2 * GROUP || self.blocks.slice(group.clone()).chars().any(|c| c == FENCE) {
+        // Deleting across a fence or table can change the following rows.
+        let old = self.blocks.slice(group.clone());
+        if size > 2 * GROUP || old.chars().any(|c| matches!(c, FENCE | RULE)) {
             return false;
         }
         let part = lines(text, group.start..end).to_string();
@@ -84,18 +84,13 @@ impl Index {
         }
         let spaces = || " ".repeat(size - 1);
         let marks = if marked {
-            let Some(marks) = marked_breaks(&part, spaces()) else {
-                return false;
-            };
-            marks
-        } else if independent(&part) {
-            if size == group.len() {
-                return true;
-            }
-            spaces()
+            marked_breaks(&part, spaces())
+        } else if size == group.len() {
+            return independent(&part);
         } else {
-            return false;
+            independent(&part).then(spaces)
         };
+        let Some(marks) = marks else { return false };
         // The last break belongs to the unchanged suffix.
         let before = group.start..group.end - 1;
         if self.blocks.slice(before.clone()) != marks {
@@ -229,16 +224,21 @@ fn groups(text: RopeSlice<'_>, source: &str, breaks: &str) -> (String, String) {
     let mut marks = breaks.to_owned();
     let slice = |lo, hi| &source[text.line_to_byte(lo)..text.line_to_byte(hi)];
     let mut next = 0;
-    for block in breaks.split_inclusive('\n') {
+    for block in breaks.split_inclusive(['\n', RULE, ROW]) {
         let start = next;
         next += block.len();
-        // The opener ends all inline spans, but must stay in the
-        // same block as the preceding text in case it is edited.
-        let block = block.split_once(FENCE).map_or(block, |(prose, _)| prose);
-        if block.len() <= 2 * GROUP || block.contains(RULE) {
+        // Prose ends before a fence or the two-line table header. Keep
+        // the header with the last group in case a new pipe moves it.
+        let table = block.ends_with(RULE);
+        let prose = if table {
+            &block[..block.len() - 2]
+        } else {
+            block.split_once(FENCE).map_or(block, |(before, _)| before)
+        };
+        if prose.len() <= 2 * GROUP {
             continue;
         }
-        let end = start + block.len();
+        let end = start + prose.len();
         let part = slice(start, end);
         // One marker per full chunk bounds a section to less than two
         // chunks. These breaks survive unfinished emphasis while typing.
@@ -246,17 +246,17 @@ fn groups(text: RopeSlice<'_>, source: &str, breaks: &str) -> (String, String) {
         let chunk = |i| slice(i, (i + GROUP).min(end));
         let dense = chunks
             .clone()
-            .take(block.len() / GROUP)
+            .take(prose.len() / GROUP)
             .all(|i| chunk(i).lines().any(md::starts_marked_block));
         if !dense && chunks.clone().all(|i| independent(chunk(i))) {
             for line in chunks.skip(1) {
                 marks.replace_range(line - 1..line, "\n");
             }
-        } else if let Some(cuts) = marked_breaks(part, block.to_owned()) {
+        } else if let Some(cuts) = marked_breaks(part, prose.to_owned()) {
             blocks.replace_range(start..end, &cuts);
             marks.replace_range(start..end, &cuts);
         }
-        if end < next {
+        if end < next && !table {
             marks.replace_range(end - 1..end, "\n");
         }
     }
@@ -305,6 +305,65 @@ pub struct Markdown {
 }
 
 impl Markdown {
+    /// Search the same UTF-16 runs that DirectWrite receives. A caret
+    /// uses the style to its right. Hard breaks have no ink.
+    pub fn find_italic(
+        &mut self,
+        mut at: Range<usize>,
+        italic: bool,
+        backward: bool,
+    ) -> Option<Range<usize>> {
+        fn step<I: DoubleEndedIterator>(iter: &mut I, backward: bool) -> Option<I::Item> {
+            if backward {
+                iter.next_back()
+            } else {
+                iter.next()
+            }
+        }
+
+        let row = |p| self.text.char_to_line(self.text.utf16_cu_to_char(p));
+        let mut rows = row(at.start)..=row(at.clone().last().unwrap_or(at.start));
+        while let Some(n) = step(&mut rows, backward) {
+            if self.lines.contains(&n) && self.styled.spans.is_empty() {
+                continue;
+            }
+            let base = self.text.char_to_utf16_cu(self.text.line_to_char(n));
+            let mut marks = self.line(n);
+            marks.retain(|d| d.italic);
+            if at.is_empty() {
+                let found = marks.iter().any(|d| d.range.contains(&(at.start - base)));
+                return (found == italic).then_some(at);
+            }
+            // A change of color or weight need not end the italic run.
+            let mut runs = marks.chunk_by(|a, b| a.range.end == b.range.start);
+            while let Some(run) = step(&mut runs, backward) {
+                let start = at.start.max(base + run[0].range.start);
+                let end = at.end.min(base + run.last().unwrap().range.end);
+                if start >= end {
+                    continue;
+                }
+                if italic {
+                    return Some(start..end);
+                }
+                if backward {
+                    if end < at.end {
+                        return Some(end..at.end);
+                    }
+                    at.end = start;
+                } else {
+                    if at.start < start {
+                        return Some(at.start..start);
+                    }
+                    at.start = end;
+                }
+                if at.is_empty() {
+                    return None;
+                }
+            }
+        }
+        (!italic).then_some(at)
+    }
+
     pub fn context(&self, line: usize) -> Range<usize> {
         around(&self.index.groups, line)
     }

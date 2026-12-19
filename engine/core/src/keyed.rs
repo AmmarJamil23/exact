@@ -13,7 +13,7 @@ use crate::{
     order_tree::{CountedOrderTree, OrderCursor, OrderPool},
     scene_delta::SpliceBatch,
     splices::{SceneBase, SpliceEdit},
-    style_ir::StyleSite,
+    style_ir::{InlineStyle, StyleSite},
     CoreFault, CoreSession, SlotId, Turn,
 };
 use alloc::{borrow::Cow, boxed::Box, rc::Rc, string::String, vec, vec::Vec};
@@ -703,6 +703,13 @@ pub(crate) enum InsertPoint {
     Next { at: u32, following: Option<SlotId> },
 }
 
+const GROUP: usize = 16;
+#[derive(Clone)]
+enum CollectionGroup {
+    One(KeyedCollection),
+    Many([Option<Rc<KeyedCollection>>; GROUP]),
+}
+
 #[derive(Clone)]
 pub(crate) struct Collections {
     session: u64,
@@ -710,7 +717,7 @@ pub(crate) struct Collections {
     pub(crate) windows: Directory<crate::window::Window>,
     orders: OrderPool,
     parents: Directory<CountedOrderTree>,
-    items: Directory<KeyedCollection>,
+    items: Directory<CollectionGroup>,
     /// The style program every row of a declared tree starts from, compiled once.
     row_site: Option<StyleSite>,
 }
@@ -719,7 +726,12 @@ impl Collections {
         self.parents
             .drop_with_async(async |tree| tree.drop_async().await)
             .await;
-        self.items.drop_async().await;
+        self.items
+            .drop_with_async(async |group| {
+                drop(group);
+                crate::stepped::yield_checkpoint().await;
+            })
+            .await;
         self.windows.drop_async().await;
         self.window_owners.drop_async().await;
     }
@@ -734,11 +746,79 @@ impl Collections {
             row_site: None,
         }
     }
+    fn address(parent: SlotId) -> (u64, usize) {
+        let slot = parent.slot as usize;
+        ((slot / GROUP) as u64, slot % GROUP)
+    }
     pub fn get(&self, parent: SlotId) -> Option<&KeyedCollection> {
-        self.items.get(parent.bits())
+        Self::lookup(&self.items, parent)
+    }
+    fn lookup(items: &Directory<CollectionGroup>, parent: SlotId) -> Option<&KeyedCollection> {
+        let (group, index) = Self::address(parent);
+        let item = match items.get(group)? {
+            CollectionGroup::One(item) => item,
+            CollectionGroup::Many(items) => items[index].as_deref()?,
+        };
+        (item.base.parent == parent).then_some(item)
     }
     fn edit(&mut self, parent: SlotId) -> &mut KeyedCollection {
-        self.items.get_mut(parent.bits()).expect("validated source")
+        let (group, index) = Self::address(parent);
+        match self.items.get_mut(group) {
+            Some(CollectionGroup::One(item)) if item.base.parent == parent => item,
+            Some(CollectionGroup::Many(items)) => Rc::make_mut(
+                items[index]
+                    .as_mut()
+                    .filter(|c| c.base.parent == parent)
+                    .expect("validated source"),
+            ),
+            _ => unreachable!("validated source"),
+        }
+    }
+    fn attach(&mut self, collection: KeyedCollection) -> Result<(), CoreFault> {
+        let (group, index) = Self::address(collection.base.parent);
+        let Some(page) = self.items.get_mut(group) else {
+            self.items.put(group, CollectionGroup::One(collection));
+            return Ok(());
+        };
+        if let CollectionGroup::One(old) = page {
+            let (_, other) = Self::address(old.base.parent);
+            if other == index {
+                return Err(CoreFault::StaleBase);
+            }
+            let mut items = core::array::from_fn(|_| None);
+            items[index] = Some(Rc::new(collection));
+            let CollectionGroup::One(first) =
+                core::mem::replace(page, CollectionGroup::Many(items))
+            else {
+                unreachable!()
+            };
+            let CollectionGroup::Many(items) = page else {
+                unreachable!()
+            };
+            items[other] = Some(Rc::new(first));
+        } else if let CollectionGroup::Many(items) = page {
+            if items[index].is_some() {
+                return Err(CoreFault::StaleBase);
+            }
+            items[index] = Some(Rc::new(collection));
+        }
+        Ok(())
+    }
+    fn detach(&mut self, parent: SlotId) {
+        if self.get(parent).is_none() {
+            return;
+        }
+        let (group, index) = Self::address(parent);
+        if matches!(self.items.get(group), Some(CollectionGroup::Many(_))) {
+            let Some(CollectionGroup::Many(items)) = self.items.get_mut(group) else {
+                unreachable!()
+            };
+            items[index] = None;
+            if items.iter().any(Option::is_some) {
+                return;
+            }
+        }
+        self.items.remove(group);
     }
 }
 impl CoreSession {
@@ -814,8 +894,7 @@ impl Turn<'_> {
                 let order = s.keyed.children(parent)?;
                 order.insert_in_turn(order.len(), parent, 0)?;
             }
-            s.keyed.items.put(parent.bits(), collection);
-            Ok(())
+            s.keyed.attach(collection)
         })
     }
     pub fn set_local_count(
@@ -856,7 +935,7 @@ impl Turn<'_> {
         self.apply_keyed(receipt)
     }
     pub fn apply_keyed(&mut self, mut receipt: KeyedReceipt) -> Result<(), CoreFault> {
-        self.apply_batch(receipt.base, &mut receipt.edits, None)
+        self.apply_batch(receipt.base, &mut receipt.edits, None, None)
     }
 
     fn apply_batch(
@@ -864,6 +943,7 @@ impl Turn<'_> {
         base: ReceiptBase,
         edits: &mut Vec<KeyedEdit>,
         inserted: Option<&mut Vec<SlotId>>,
+        initial: Option<InlineStyle>,
     ) -> Result<(), CoreFault> {
         let p = base.parent;
         self.stage(|s| {
@@ -883,7 +963,7 @@ impl Turn<'_> {
             }
             Ok(())
         })?;
-        let result = self.apply_edits(p, edits, inserted);
+        let result = self.apply_edits(p, edits, inserted, initial);
         if let Err(e) = result {
             self.fault = Some(e)
         }
@@ -918,6 +998,8 @@ impl Turn<'_> {
         text: &str,
         kind: LayoutKind,
         site: Option<StyleSite>,
+        inline: InlineStyle,
+        peer: Option<SlotId>,
     ) -> Result<SlotId, CoreFault> {
         let site = match site.or_else(|| self.session.keyed.row_site.clone()) {
             Some(site) => site,
@@ -934,6 +1016,8 @@ impl Turn<'_> {
             kind,
             Constraints::default(),
             site,
+            inline,
+            peer,
             Some(before),
         )
     }
@@ -977,6 +1061,7 @@ impl Turn<'_> {
         p: SlotId,
         edits: &mut Vec<KeyedEdit>,
         mut inserted: Option<&mut Vec<SlotId>>,
+        mut initial: Option<InlineStyle>,
     ) -> Result<(), CoreFault> {
         let positioned = self
             .session
@@ -987,6 +1072,7 @@ impl Turn<'_> {
             .render_with_position
             .is_some();
         let detached = self.session.detach_leading_rows(p, edits, positioned)?;
+        let mut peer = None;
         let mut next = None;
         for (i, edit) in edits.drain(..).enumerate() {
             let prior = next.take();
@@ -1011,7 +1097,12 @@ impl Turn<'_> {
                     } else {
                         (LayoutKind::Text, Some(StyleSite::default()))
                     };
-                    let id = self.mount_row(p, &mut point, &text, kind, site)?;
+                    let inline = match &initial {
+                        Some(shared @ InlineStyle::Shared(_)) => shared.clone(),
+                        _ => initial.take().unwrap_or_default(),
+                    };
+                    let id = self.mount_row(p, &mut point, &text, kind, site, inline, peer)?;
+                    peer = Some(id);
                     next = Some((at + 1, point));
                     if named {
                         self.stage_row_name::<true>(id, &fields)?;

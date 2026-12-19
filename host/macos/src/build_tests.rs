@@ -147,6 +147,53 @@ component App:
     assert_eq!(sites("host.macos.video-controls"), 2);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn image_events_links_typecheck_with_host_sources() {
+    let config = super::MacosAppConfig::defaults_for("Images");
+    let plan = contract::compile(
+        r#"component App:
+  state status = ""
+  action loaded:
+    status = "loaded"
+  action failed(message: string):
+    status = message
+  view:
+    column:
+      image "assets/sample.png" load=loaded error=failed
+      text status
+"#,
+    )
+    .unwrap();
+    let selected = super::select_for_plan(&plan, &config, true);
+    assert!(selected.image_events.load && selected.image_events.error);
+    let tmp = tempfile::tempdir().unwrap();
+    let work = compiler_work_dir(tmp.path()).unwrap();
+    super::write_host_headers(&work, &selected, super::emit_links(&selected), false).unwrap();
+    let mut compile = std::process::Command::new("xcrun");
+    compile
+        .args([
+            "--sdk",
+            "macosx",
+            "swiftc",
+            "-typecheck",
+            "-whole-module-optimization",
+            "-target",
+        ])
+        .arg(super::swift_target_triple(&config.minimum_os))
+        .args(super::swift_imports(&work))
+        .args(super::host_sources(&selected, &work, false));
+    if selected.captured.is_some_and(|c| c.shown) {
+        compile.args(["-D", "CAPTURED_SHOWN"]);
+    }
+    let output = compile.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn seeded_mac_swift_job_requires_all_cache_options() {
     let work = std::path::Path::new("/work/one");

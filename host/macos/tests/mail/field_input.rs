@@ -16,6 +16,7 @@ fn accessibility_value_reaches_the_field_once_with_or_without_an_editor() {
             "extension SceneTextAreaView: MacTextDraft",
         ),
         include_str!("../../swift/ActualSize.swift"),
+        include_str!("../FieldSelectionStub.swift"),
         include_str!("FieldInput.swift"),
     ]
     .join("\n");

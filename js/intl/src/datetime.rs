@@ -88,6 +88,17 @@ impl DateTimeOptions {
 }
 
 impl DateComponents {
+    #[inline]
+    pub(crate) fn pack(self) -> [u8; 4] {
+        let enc = |w: Option<Width>| w.map_or(0xff, |v| v as u8);
+        [
+            enc(self.weekday),
+            enc(self.year),
+            enc(self.month),
+            enc(self.day),
+        ]
+    }
+
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
         let field = match key {
             "weekday" => &mut self.weekday,

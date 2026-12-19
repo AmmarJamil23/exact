@@ -251,16 +251,19 @@ pub(super) fn native_view_payload(
         let Some(Value::Str(hatch)) = set.get(PropId::Hatch as u16) else {
             return None;
         };
-        if *hatch != "arranged-panes" {
-            return None;
-        }
         let Some(Value::Str(data)) = set.get(PropId::Dataset as u16) else {
             return None;
         };
-        return data.with_str(|dataset| {
-            exact_core_plan::presentation::pane_layout(dataset)?;
-            Some(format!("arranged-panes\0{dataset}"))
-        });
+        if *hatch == "navigation-bar" {
+            return data.with_str(|dataset| Some(format!("navigation-bar\0{dataset}")));
+        }
+        if *hatch == "arranged-panes" {
+            return data.with_str(|dataset| {
+                exact_core_plan::presentation::pane_layout(dataset)?;
+                Some(format!("arranged-panes\0{dataset}"))
+            });
+        }
+        return None;
     }
     let set = properties.carried()?;
     let tag = match set.get(PropId::NativeViewModuleName as u16) {

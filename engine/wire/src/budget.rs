@@ -44,6 +44,7 @@ impl Default for DecodeBudget {
 }
 
 impl DecodeBudget {
+    #[inline]
     pub fn check_bytes(&self, len: usize) -> Result<(), BudgetError> {
         if len > self.max_bytes {
             return Err(BudgetError {
@@ -55,6 +56,7 @@ impl DecodeBudget {
         Ok(())
     }
 
+    #[inline]
     pub fn check_text(&self, len: usize) -> Result<(), BudgetError> {
         if len > self.max_text {
             return Err(BudgetError {
@@ -68,6 +70,7 @@ impl DecodeBudget {
 
     /// Bounds an allocation against both `max_alloc_bytes` and `remaining_input * 64`
     /// with zero floor so tiny remainders cannot authorize oversized allocations.
+    #[inline]
     pub fn check_alloc(&self, bytes: usize, remaining_input: usize) -> Result<(), BudgetError> {
         let cap = self.max_alloc_bytes.min(remaining_input.saturating_mul(64));
         if bytes > cap {
@@ -170,6 +173,7 @@ impl CumulativeBudget {
         Ok(())
     }
 
+    #[inline]
     pub fn charge_alloc(
         &mut self,
         bytes: usize,
@@ -188,6 +192,7 @@ impl CumulativeBudget {
         Ok(())
     }
 
+    #[inline]
     pub fn charge_items(
         &mut self,
         count: usize,
@@ -206,6 +211,7 @@ impl CumulativeBudget {
         Ok(())
     }
 
+    #[inline]
     pub fn charge_string(&mut self, len: usize, remaining_input: usize) -> Result<(), BudgetError> {
         self.limits.check_text(len)?;
         let next_strings = self.strings_used.saturating_add(len);

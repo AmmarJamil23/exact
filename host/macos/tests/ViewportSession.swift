@@ -36,6 +36,7 @@ func exact_session_resize_with_insets(
 
 final class SceneLinkTextView: NSView { let textView = NSView() }
 @MainActor func zoomMacPresentations(_ view: SessionView) {}
+@MainActor func appOuterShadowCarriers(_ host: SessionView, _ id: UInt32) -> [NSView] { [] }
 
 final class SessionView: NSView {
   let viewport = AppViewport()
@@ -44,7 +45,7 @@ final class SessionView: NSView {
   var textScale: CGFloat = 1
   func updateWindowTextScale() { textScale = pageZoom.factor }
   func presentRefusal(_ reason: String) { fatalError(reason) }
-  var routeSheets: SessionView { self }
+  var routeOwners: SessionView { self }
   var fitChanges = 0
   func fitChanged() { fitChanges += 1 }
   var samples: [ExactSafeAreaInsets] = []

@@ -146,3 +146,112 @@ fn only_a_single_line_editor_requests_field_height() {
     assert_eq!(platform.measure_single_line_field(&request).height, 1.);
     assert_eq!(platform.measure_field(&request).height, 0.);
 }
+
+#[test]
+fn with_styled_measurement_matches_reference_across_inline_and_overflow_paths() {
+    use exact_apple_session::{styled_measurement, with_styled_measurement};
+    use exact_schema::text::{FontFeatures, FontVariations};
+
+    let base = TextStyle::initial();
+    let long_utf8 = "hello-é-🚀-".repeat(64);
+    assert!(long_utf8.len() > 512);
+
+    let mut styled_var = base;
+    styled_var.font_size = 21.;
+    styled_var.font_weight = 600;
+    styled_var.font_variations =
+        FontVariations::from_axes(&[(u32::from_be_bytes(*b"wght"), 625.0)]);
+    styled_var.font_features = FontFeatures::parse("\"tnum\" 1, \"ss01\" 1").unwrap();
+
+    let cases: Vec<(Vec<TextRun<'_>>, Paragraph, AxisOffer)> = vec![
+        // Empty runs (inline stack path)
+        (vec![], Paragraph::initial(base), AxisOffer::MinContent),
+        // Single short run (inline stack path)
+        (
+            vec![TextRun::new("short label", base)],
+            Paragraph::initial(base),
+            AxisOffer::Definite(120.),
+        ),
+        // 4 short runs (inline stack boundary)
+        (
+            vec![
+                TextRun::new("a", base),
+                TextRun::new("bb", base),
+                TextRun::new("ccc", base),
+                TextRun::new("dddd", base),
+            ],
+            Paragraph::initial(base),
+            AxisOffer::MaxContent,
+        ),
+        // >512 bytes UTF-8 run (heap fallback)
+        (
+            vec![TextRun::new(long_utf8.as_str(), base)],
+            Paragraph::initial(base),
+            AxisOffer::Definite(320.),
+        ),
+        // >4 runs (heap fallback)
+        (
+            (0..7)
+                .map(|i| {
+                    TextRun::new(
+                        Cow::Owned(format!("run-{i}")),
+                        TextStyle {
+                            font_size: 12. + i as f32,
+                            ..base
+                        },
+                    )
+                })
+                .collect(),
+            Paragraph::initial(base),
+            AxisOffer::Definite(240.),
+        ),
+        // Non-empty font_variations and font_features on run + strut (heap fallback)
+        (
+            vec![TextRun::new("123.45", styled_var)],
+            Paragraph::initial(styled_var),
+            AxisOffer::MinContent,
+        ),
+    ];
+
+    for (runs, paragraph, width) in &cases {
+        let req = Measurement {
+            runs,
+            paragraph: *paragraph,
+            width: *width,
+            height: AxisOffer::MaxContent,
+            exclusions: &[],
+            atoms: Default::default(),
+        };
+        for single_line in [false, true] {
+            let (exp_runs, exp_para, exp_arena, exp_width) = styled_measurement(&req, single_line);
+            with_styled_measurement(&req, single_line, |got_runs, got_para, got_arena, got_w| {
+                assert_eq!(got_runs, exp_runs.as_slice());
+                assert_eq!(*got_para, exp_para);
+                assert_eq!(got_arena, exp_arena.as_slice());
+                assert_eq!(got_w.to_bits(), exp_width.to_bits());
+            });
+        }
+    }
+}
+
+#[test]
+fn inline_limit_counts_utf8_bytes_and_both_styles() {
+    let base = TextStyle::initial();
+    for text in ["é".repeat(244), "é".repeat(244) + "a"] {
+        let runs = [TextRun::new(text.as_str(), base)];
+        let request = Measurement {
+            runs: &runs,
+            paragraph: Paragraph::initial(base),
+            width: AxisOffer::MaxContent,
+            height: AxisOffer::MaxContent,
+            exclusions: &[],
+            atoms: Default::default(),
+        };
+        exact_apple_session::with_styled_measurement(&request, false, |runs, para, bytes, _| {
+            assert_eq!(runs[0].text_count as usize, text.len());
+            assert_eq!(para.strut.variations_offset as usize, text.len() + 12);
+            assert_eq!(&bytes[..text.len()], text.as_bytes());
+            assert_eq!(&bytes[text.len()..], b"normalnormalnormalnormal");
+        });
+    }
+}

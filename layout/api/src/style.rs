@@ -321,6 +321,9 @@ pub struct GridContainerStyle {
     pub justify_items: GridAlignment,
     pub align_items: GridAlignment,
     pub flow_tolerance: GridFlowTolerance,
+    /// Both axes share parent tracks. The parent places the projected
+    /// children directly and takes its baselines from them.
+    pub projected_subgrid: bool,
     /// Optional per-container track limit override (e.g. HTML tables laid out as
     /// grids, which allow up to `i16::MAX` rows). `None` uses `MAX_GRID_TRACKS`.
     pub track_limit: Option<u32>,

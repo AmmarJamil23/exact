@@ -273,6 +273,32 @@ where
         Ok(())
     }
 
+    /// A check has no arguments. All requests in a turn join the same transfer.
+    pub fn take_delivery_check(&mut self) -> bool {
+        self.session.as_mut().is_some_and(|session| {
+            !session
+                .drain_command_overloads(|name, n| {
+                    name == exact_core_plan::DELIVERY_CHECK && n == 0
+                })
+                .is_empty()
+        })
+    }
+
+    pub fn delivery_checked(&mut self, status: u8, seq: u64, staged: bool) -> Verdict {
+        if !DATA {
+            return Verdict::Accepted;
+        }
+        match self.try_update_host_facts(|facts| {
+            facts.delivery.check_status = status;
+            facts.delivery.seq = seq;
+            facts.delivery.staged = staged;
+            Ok(())
+        }) {
+            Ok(()) => Verdict::Accepted,
+            Err(_) => Verdict::CommitRefused,
+        }
+    }
+
     /// Deliver each committed clipboard argument in action order.
     pub fn take_clipboard_writes(&mut self, mut write: impl FnMut(&str)) {
         if let Some(session) = self.session.as_mut() {
@@ -540,7 +566,7 @@ where
                 ))]
                 if let Some((old, handler)) = details {
                     engine.describe_last_turn(None, handler, old, false);
-                    refresh_frames = engine.inspect.dev.as_ref().is_some_and(|d| d.authored);
+                    refresh_frames = engine.authored_test();
                 }
                 if verdict != Verdict::Accepted && result == Verdict::Accepted {
                     result = verdict;
@@ -678,6 +704,17 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         } else {
             Err(verdict)
         }
+    }
+
+    /// Deliver a contiguous batch of ready replies in FIFO order before one projection pass.
+    pub fn deliver_batch(
+        &mut self,
+        deliveries: impl IntoIterator<Item = (Capability, Reply)>,
+    ) -> Vec<Verdict> {
+        deliveries
+            .into_iter()
+            .map(|(c, r)| self.deliver(&c, r))
+            .collect()
     }
 
     pub(super) fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {

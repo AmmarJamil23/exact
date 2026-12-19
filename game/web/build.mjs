@@ -1,7 +1,7 @@
 import { assertBunVersion } from './bun-pin.mjs';
 import assert from 'node:assert/strict';
 import { copyFile as copyDisk, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, statfs, writeFile as writeDisk } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import path, { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { inspectWasm } from '../../gpu/ring/tests/wasm-bytes.mjs';
@@ -11,15 +11,15 @@ import { placeStart } from './head.mjs';
 import { publication } from './plain.mjs';
 import { assertNoDevelopment } from './development-scan.mjs';
 import { checkContent, commandsFrom } from '../dev/content.mjs';
-import { pageHeaders, placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
+import { localName, pageHeaders, placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
 
 assertBunVersion();
 const { rolldown } = await import('./bundler-pin.mjs');
 const { parseAst } = await import('rolldown/parseAst');
-const { minifySync } = await import('rolldown/utils');
+const { minifySync, Visitor } = await import('rolldown/utils');
 export const { CEILING, TIERS, LINKED, games, selectGame, readPage, pageSeams, assertTierLinks, embedSource } = await import('./pages.mjs');
 export const NIGHTLY = 'nightly-2026-08-21';
-export const NIGHTLY_CARGO = ['-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
+export const NIGHTLY_CARGO = ['-Zchecksum-freshness', '-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
 export const NIGHTLY_RUSTC = ['-Zunstable-options', '-Cpanic=immediate-abort', '-Zlocation-detail=none'];
 export const sourcePathFlags = sysroot => [[homedir(), '/home'], [resolve('.'), '/src'], [sysroot, '/rust/sysroot']].map(([a, b]) => `--remap-path-prefix=${a}=${b}`);
 import { pageWasm } from '../scripts/artifact.mjs';
@@ -197,50 +197,37 @@ export function withoutAssets(source) {
   assert(!/(?<!`)\bASSETS\b(?!`)/.test(out), 'an engine ASSETS gate has no deletable form; fix: write it as a guarded statement, value or object');
   return out;
 }
-const disabledFlag = flag => function value(node) {
-  if (node?.type === 'Identifier' && node.name === flag) return false;
-  if (node?.type === 'UnaryExpression' && node.operator === '!' && value(node.argument) !== undefined) return !value(node.argument);
-  if (node?.type === 'LogicalExpression') {
+/** Fold engine flags before inserting authored text. A replacement covers its whole subtree. */
+export const withoutEmbed = source => withoutFlag(source, 'EMBED');
+function withoutFlag(source, flag, tag) {
+  if (tag) source = source.replace(new RegExp(`/\\* ${tag} \\*/[\\s\\S]*?/\\* ${tag}_END \\*/\\s*`, 'g'), '');
+  if (!flag) return source;
+  function value(node) {
+    if (node?.type === 'Identifier' && node.name === flag) return false;
+    if (node?.type === 'UnaryExpression' && node.operator === '!' && value(node.argument) !== undefined) return !value(node.argument);
+    if (node?.type !== 'LogicalExpression') return;
     const a = value(node.left), b = value(node.right);
     if (node.operator === '&&' && (a === false || b === false)) return false;
     if (node.operator === '||' && (a === true || b === true)) return true;
   }
-};
-/** Deletes engine-only embed branches before any authored text is inserted. */
-export function withoutEmbed(source) {
-  const edits = [];
-  const value = disabledFlag('EMBED');
-  const walk = node => {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'IfStatement' && value(node.test) === false) { edits.push([node.start, node.end, node.alternate ? source.slice(node.alternate.start, node.alternate.end) : '']); return; }
-    const folded = value(node);
-    if (folded !== undefined) { edits.push([node.start, node.end, String(folded)]); return; }
-    for (const child of Object.values(node)) if (Array.isArray(child)) child.forEach(walk); else if (child && typeof child === 'object') walk(child);
+  const text = node => node ? source.slice(node.start, node.end) : '';
+  const replace = node => {
+    const condition = value(node.test);
+    if (node.type === 'IfStatement' && condition === false) return text(node.alternate);
+    if (flag === 'EMBED') return value(node)?.toString();
+    if (node.type === 'ExportNamedDeclaration' && node.declaration?.declarations?.some(d => d.id.name === flag)) return `export const ${flag} = false;`;
+    if (condition !== undefined && (node.type === 'IfStatement' || node.type === 'ConditionalExpression')) return text(condition ? node.consequent : node.alternate);
+    if (node.type !== 'LogicalExpression') return;
+    const a = value(node.left), b = value(node.right);
+    if (node.operator === '&&' && (a === false || b === false)) return 'false';
+    if ((node.operator === '&&' && a === true) || (node.operator === '||' && a === false)) return text(node.right);
+    if (node.operator === '||' && b === false) return text(node.left);
   };
-  walk(parseAst(source));
-  for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) source = source.slice(0, start) + text + source.slice(end);
-  return source;
-}
-/** Deletes opt-in GPU feature branches and helpers guarded by `flag` and optional `/* TAG * /` blocks. */
-function withoutFlag(source, flag, tag) {
-  source = source.replace(new RegExp(`/\\* ${tag} \\*/[\\s\\S]*?/\\* ${tag}_END \\*/\\s*`, 'g'), '');
-  if (!flag) return source;
   const edits = [];
-  const value = disabledFlag(flag);
   const walk = node => {
     if (!node || typeof node !== 'object') return;
-    if (node.type === 'ExportNamedDeclaration' && node.declaration?.declarations?.some(d => d.id.name === flag)) { edits.push([node.start, node.end, `export const ${flag} = false;`]); return; }
-    if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
-      const v = value(node.test);
-      if (v === false) { edits.push([node.start, node.end, node.alternate ? source.slice(node.alternate.start, node.alternate.end) : '']); return; }
-      if (v === true) { edits.push([node.start, node.end, source.slice(node.consequent.start, node.consequent.end)]); return; }
-    }
-    if (node.type === 'LogicalExpression') {
-      const a = value(node.left), b = value(node.right);
-      if (node.operator === '&&' && (a === false || b === false)) { edits.push([node.start, node.end, 'false']); return; }
-      if ((node.operator === '&&' && a === true) || (node.operator === '||' && a === false)) { edits.push([node.start, node.end, source.slice(node.right.start, node.right.end)]); return; }
-      if (node.operator === '||' && b === false) { edits.push([node.start, node.end, source.slice(node.left.start, node.left.end)]); return; }
-    }
+    const replacement = replace(node);
+    if (replacement !== undefined) return edits.push([node.start, node.end, replacement]);
     for (const child of Object.values(node)) if (Array.isArray(child)) child.forEach(walk); else if (child && typeof child === 'object') walk(child);
   };
   walk(parseAst(source));
@@ -301,8 +288,9 @@ export function functionKind(name) {
   return 'other';
 }
 function normId(from, spec) {
-  const id = spec.startsWith('.') && posix.join(posix.dirname(from ?? './entry'), spec);
-  return id && !id.startsWith('..') ? './' + id : null;
+  const id = (spec.startsWith('./') || spec.startsWith('../')) && posix.join(posix.dirname(from), spec);
+  if (!id || id.startsWith('..')) return null;
+  return new URL(spec, new URL(from, import.meta.url)).href === new URL('./' + id, import.meta.url).href ? './' + id : null;
 }
 export async function bundleJs(entry, sources, { minify = true, marks = false } = {}) {
   const b = await rolldown({
@@ -334,11 +322,23 @@ export function assertWorkerWasmUrl(code, check = false) {
   assert(check ? urls[0].includes('../fixture.wasm') : /^['"`]\.\/fixture\.wasm['"`]$/.test(urls[0]), `wrong worker fixture.wasm URL: ${urls[0]}`);
 }
 export function assertMinifiedJs(file, code, emitted = [file]) {
-  const graph = new Set(emitted);
-  for (const m of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|(?:^|[;}\s])import\s*)(['"`])([^'"`]+)\1/g)) {
-    const spec = m[2], target = normId('./' + file, spec)?.slice(2);
-    assert(target && graph.has(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
-  }
+  const literal = node => node.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : node.value;
+  const checkImport = ({ source }) => {
+    if (!source) return;
+    const spec = literal(source);
+    assert(typeof spec === 'string', `${file} contains a computed import; fix: use a literal path to a bundled module`);
+    const target = normId('./' + file, spec)?.slice(2);
+    assert(target && emitted.includes(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
+  };
+  const loader = node => {
+    if (node.type === 'ChainExpression') return loader(node.expression);
+    if (node.type === 'SequenceExpression') return loader(node.expressions.at(-1));
+    if (['window', 'self', 'globalThis'].includes(node.object?.name)) return node.computed ? literal(node.property) : node.property.name;
+    return node.object ? loader(node.object) : node.name;
+  };
+  const browserCall = node => loader(node.callee) === 'require' && assert.fail(`${file} calls require in ${code.slice(node.start, node.end)}; fix: bundle the dependency as a browser module`);
+  const declarations = { ImportDeclaration: checkImport, ExportNamedDeclaration: checkImport, ExportAllDeclaration: checkImport };
+  new Visitor({ ...declarations, ImportExpression: checkImport, CallExpression: browserCall }).visit(parseAst(code));
   const shrunk = minifySync(file, code, { module: true }).code;
   assert(code.length <= shrunk.length + 16, `${file} is not minified (${code.length} bytes vs ${shrunk.length} minified); fix: minify delivery JavaScript through rolldown`);
 }
@@ -500,10 +500,13 @@ export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = f
   if (!heard && !WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(e => e.name === 'messages_attach')) assertNoDeliveryQueue(game.name, names);
   assertTierLinks(game, links.rows);
 }
-export function servedFile(root, pathname, path = { resolve, relative, isAbsolute, sep }) {
-  const file = path.resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
-  const within = path.relative(root, file);
-  return within && within !== '..' && !within.startsWith(`..${path.sep}`) && !path.isAbsolute(within) ? file : null;
+export function declaredAsset(root, name, paths = path) {
+  const file = typeof name === 'string' && localName(root, paths.join(root, name), paths);
+  return file && file.replaceAll(paths.sep, '/') === name ? file : null;
+}
+export function servedFile(root, pathname, paths = path) {
+  const file = paths.resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
+  return localName(root, file, paths) ? file : null;
 }
 export async function assertFreeSpace(destination, read = statfs, path = destination) {
   let disk;
@@ -531,8 +534,7 @@ export function serve(port, root, seen = () => {}) {
 }
 /** Refuses protected output directories; all paths must already be canonical, and any .git entry counts. */
 export function assertOutputDirectory(dist, tree, home, hasGit) {
-  const within = relative(dist, tree);
-  const containsTree = !within || (within !== '..' && !within.startsWith(`..${sep}`) && !isAbsolute(within));
+  const containsTree = localName(dist, tree) !== null;
   assert(!containsTree && dist !== home && dirname(dist) !== dist && !hasGit, `protected delivery directory ${dist}; fix: choose a dedicated page output directory outside these protected locations`);
 }
 
@@ -541,8 +543,9 @@ export const runtimeCeilings = {
   host: 488 + 2 + 5 + 17 + 2 + 2 + 1 + 2 + 3 + 19 + 8 + 12 + 7 + 14,
   shipped: 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 30 + 17 + 3 + 6 + 72 + 2 + 256 + 19 + 12 + 4 + 73 + 8 + 1 + 12 + 7 + 14,
 };
-export const countsTowardRuntimeBudget = file =>
-  !file.startsWith('examples/') && !/(^|\/)(dist(?:-kept)?|target|tests)\/|^check.mjs$|(^|\/)page\.mjs$/.test(file);
+export const readSource = async file => (await readFile(file, 'utf8')).replaceAll('\r\n', '\n');
+export const countsTowardRuntimeBudget = (file, paths = path) =>
+  !/^examples\/|(^|\/)(dist(?:-kept)?|target|tests)\/|^check\.mjs$|(^|\/)page\.mjs$/.test(file.replaceAll(paths.sep, '/'));
 
 export async function build(argv = process.argv) {
   const game = await selectGame(argv), place = placeOf(game, RECORD);
@@ -553,12 +556,8 @@ export async function build(argv = process.argv) {
 async function buildPage(argv, game, place) {
   let dist = resolve(process.env.GAME_WEB_DIST ?? game.dist);
   const written = new Set();
-  const output = path => {
-    const name = relative(dist, resolve(path));
-    return name && name !== '..' && !name.startsWith(`..${sep}`) && !isAbsolute(name) ? name : null;
-  };
-  const writeFile = async (path, bytes) => { await writeDisk(path, bytes); const name = output(path); if (name) written.add(name); };
-  const copyFile = async (from, to) => { await mkdir(dirname(to), { recursive: true }); await copyDisk(from, to); const name = output(to); if (name) written.add(name); };
+  const writeFile = async (path, bytes) => { await writeDisk(path, bytes); const name = localName(dist, path); if (name) written.add(name); };
+  const copyFile = async (from, to) => { await mkdir(dirname(to), { recursive: true }); await copyDisk(from, to); const name = localName(dist, to); if (name) written.add(name); };
   const development = argv.includes('--development'), seeded = argv.includes('--seed');
   const seed = seeded ? argv[argv.indexOf('--seed') + 1] : '';
   if (seeded) {
@@ -580,7 +579,7 @@ async function buildPage(argv, game, place) {
   let rustLines = 0, shippedJsLines = 0, buildJsLines = 0;
   for await (const file of new Bun.Glob('**/*.{rs,mjs}').scan('game/web')) {
     if (!countsTowardRuntimeBudget(file)) continue;
-    const lines = (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
+    const lines = (await readSource(`game/web/${file}`)).trimEnd().split('\n').length;
     if (file.endsWith('.rs')) rustLines += lines;
     else if (file === 'build-ledger.mjs') assert(lines <= 90, 'ledger source ceiling: 90 lines');
     else if (file === 'pages.mjs') assert(lines <= 118 + 4 + 1 + 7, `page description reader ceiling with the Bun pin and the refusal of two pages of one name, 4 lines for a page played by its bindings and 7 for command validation: ${lines}/${118 + 4 + 1 + 7} lines`);
@@ -591,15 +590,15 @@ async function buildPage(argv, game, place) {
     else if (file === 'build.mjs') buildJsLines += lines;
     else shippedJsLines += lines;
   }
-  const count = async file => (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
+  const count = async file => (await readSource(`game/web/${file}`)).trimEnd().split('\n').length;
   // README.md lists the contributions to the host, worker and build limits.
   assert(await count('embed.mjs') <= 150 && await count('host.mjs') + await count('worker.mjs') <= runtimeCeilings.host, 'embedding source ceiling');
-  const publicationRust = await Promise.all(['core/src/publish.rs', 'session/src/publications.rs', 'web/src/bridge.rs'].map(async path => (await readFile(`game/${path}`, 'utf8')).split(/\n#\[cfg\((?:test|all\(test, debug_assertions\))\)\]\nmod /)[0].split('\n').length));
+  const publicationRust = await Promise.all(['core/src/publish.rs', 'session/src/publications.rs', 'web/src/bridge.rs'].map(async path => (await readSource(`game/${path}`)).split(/\n#\[cfg\((?:test|all\(test, debug_assertions\))\)\]\nmod /)[0].split('\n').length));
   assert(publicationRust.reduce((a, b) => a + b, 0) <= 711, 'publication production Rust ceiling: 590 + 90 lines, and 31 for names in a sorted list so a page links no hash table');
   const ceilings = [946 + 685 + 120 + 120 + 14 + 118 + 13 + 76 + 20 + 122 + 272 + 9 + 31 + 10 + 30 + 37 + 13 + 17 + 3 - 5 + 15, runtimeCeilings.shipped, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4 + 16 + 3 + 1 + 6 + 14 + 3 + 2 + 1 + 3 + 1 + 1 + 1 + 3 + 1 + 3 + 2 + 2 + 1 + 2 + 39 + 28 + 7 + 7 + 2 + 1 + 6 + 5 + 3 + 14 + 5 + 10 + 10 + 2 + 3 + 2 + 5 - 36 + 4 + 6];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
-  const markers = [...deliveryRefusalMarkers, ...storeRefusalMarkers(await readFile('game/store/src/refusal.rs', 'utf8')), ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
+  const markers = [...deliveryRefusalMarkers, ...storeRefusalMarkers(await readSource('game/store/src/refusal.rs')), ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
   if (!development) await resolveOptimizer(); // Before anything is compiled: a delivery with no pinned optimizer is refused here.
   if (game.own) game = { ...game, dir: dirname(place.manifest) };
   const cwd = game.own ? game.dir : undefined, run = commandsFrom(cwd);
@@ -666,7 +665,7 @@ async function buildPage(argv, game, place) {
   const wasmNames = functionsOf(inspectWasm(compiler)).names;
   assertStoreLinks(game, exports, wasmNames);
   const heard = assertHeard(game.name, sidecar, exports), bridge = exports.includes('bridge_new');
-  const embed = game.embed && embedSource(await readFile('game/web/embed.mjs', 'utf8'), game.embed.command, schemaValues.messagesIn, bridge, development || game.frameRate);
+  const embed = game.embed && embedSource(await readSource('game/web/embed.mjs'), game.embed.command, schemaValues.messagesIn, bridge, development || game.frameRate);
   if (development) {
     assertOneCallDriver(wasmNames, game.check?.singleView);
     if (!heard && !exports.includes('messages_attach')) assertNoDeliveryQueue(game.name, wasmNames);
@@ -693,24 +692,24 @@ async function buildPage(argv, game, place) {
   await writeFile(`${dist}/refusals.json`, JSON.stringify(refusals));
   const baseSources = { './schema.mjs': shapes + (game.embed && !bridge ? '\nexport const publications = {};\n' : '\n'),
     './protocol.mjs': protocol(messages) };
-  for (const name of ['host', 'worker', 'refusal', 'wire', 'record']) baseSources[`./${name}.mjs`] = await readFile(`game/web/${name}.mjs`, 'utf8');
-  for (const name of ['ring', 'command-reader', 'reply-schema']) baseSources[`./ring/${name}.mjs`] = await readFile(`gpu/ring/${name}.mjs`, 'utf8');
-  baseSources['./ring/shared/replies.mjs'] = await readFile('gpu/web/shared/replies.mjs', 'utf8');
+  for (const name of ['host', 'worker', 'refusal', 'wire', 'record']) baseSources[`./${name}.mjs`] = await readSource(`game/web/${name}.mjs`);
+  for (const name of ['ring', 'command-reader', 'reply-schema']) baseSources[`./ring/${name}.mjs`] = await readSource(`gpu/ring/${name}.mjs`);
+  baseSources['./ring/shared/replies.mjs'] = await readSource('gpu/web/shared/replies.mjs');
   const omitted = Object.entries(schemaValues?.publications ?? {}).filter(([, shape]) => publication(shape).plain === null).map(([name]) => name);
   baseSources['./worker.mjs'] = baseSources['./worker.mjs'].replace('OMITTED_PUBLICATIONS', JSON.stringify(omitted));
-  if (frameRate) baseSources['./frames.mjs'] = marked(await readFile('game/dev/frames.mjs', 'utf8'), development);
+  if (frameRate) baseSources['./frames.mjs'] = marked(await readSource('game/dev/frames.mjs'), development);
   if (game.embed) baseSources['./embed.mjs'] = embed;
-  for (const [name, enabled] of Object.entries({ plain: game.embed, store: game.store, assets: game.assets, 'os-text': game.osText })) if (enabled) baseSources[`./${name}.mjs`] = await readFile(`game/web/${name}.mjs`, 'utf8');
+  for (const [name, enabled] of Object.entries({ plain: game.embed, store: game.store, assets: game.assets, 'os-text': game.osText })) if (enabled) baseSources[`./${name}.mjs`] = await readSource(`game/web/${name}.mjs`);
   // These entry points are kept out of line so the compiler's links name frames that can carry mips.
   const mips = development || frameMipCommands(wasmNames);
   const compute = development || !!game.compute || frameComputeCommands(wasmNames);
   const timestamps = resolveTimestamps(game, development, argv);
   baseSources['./ring/command-reader.mjs'] = baseSources['./ring/command-reader.mjs'].replaceAll('EXACT_GPU_MIPS', String(mips)).replaceAll('EXACT_GPU_COMPUTE', String(compute));
   const { soundSeed } = await import('./tests/inject.mjs'), soundFiles = ['sound.mjs', 'sound-worker.mjs', 'worklet.mjs'], gated = heard || seed === 'sound-eager';
-  if (gated) for (const name of soundFiles) baseSources[`./${name}`] = soundSeed(name, await readFile(`game/web/${name}`, 'utf8'), seed);
+  if (gated) for (const name of soundFiles) baseSources[`./${name}`] = soundSeed(name, await readSource(`game/web/${name}`), seed);
   const html = startEarly(await readFile(game.html ? join(game.dir, game.html) : 'game/web/index.html', 'utf8'));
   const checkModule = game.check?.module && `./${basename(game.check.module)}`;
-  if (checkModule) baseSources[checkModule] = await readFile(join(game.dir, game.check.module), 'utf8');
+  if (checkModule) baseSources[checkModule] = await readSource(join(game.dir, game.check.module));
   baseSources['./host.mjs'] = baseSources['./host.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? bridgeImports(shapes) : '');
   if (bridge) {
     baseSources['./worker-wire.mjs'] = wireMode(baseSources['./wire.mjs'], false);
@@ -737,8 +736,9 @@ async function buildPage(argv, game, place) {
   const bare = gateSeams(baseSources, { ...game, frameRate, looks: development && game.looks }, gated, !!game.assets, bridge, exports.includes('pipeline_hints'));
   const files = ['fixture.wasm', 'index.html', ...(development && game.looks ? ['looks'] : [])];
   for (const name of game.files ?? []) {
-    assert(typeof name === 'string' && output(join(dist, name)) === name, `${name} is not a relative asset path; fix: list a file inside the page directory`);
-    assert(!files.includes(name) && !written.has(name), `${name} replaces a build output; fix: choose another asset path`);
+    const file = declaredAsset(dist, name);
+    assert(file, `${name} is not a relative asset path; fix: list a file inside the page directory`);
+    assert(!files.includes(name) && !written.has(file), `${name} replaces a build output; fix: choose another asset path`);
     await copyFile(join(game.dir, name), join(dist, name)); files.push(name);
   }
   if (game.embed) { await writeFile(`${dist}/embed.html`, await readFile(join(game.dir, game.embed.html), 'utf8')); files.push('embed.html'); }

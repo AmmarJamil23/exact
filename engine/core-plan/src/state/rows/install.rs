@@ -21,7 +21,7 @@ pub(super) struct Staged {
 
 /// The order a turn leaves, with the positions it leaves.
 struct Order {
-    at: index::PositionMap,
+    at: PositionMap,
     duplicates: bool,
     moves: Moves,
 }
@@ -31,7 +31,7 @@ enum Moves {
     /// patch's entries for them, in order.
     Appended(Vec<usize>),
     /// The order cut to its first occurrences.
-    Truncated(usize),
+    Truncated(usize, Option<Vec<Kept>>),
     /// Each position filled from where its occurrence stands or from the patch's entry.
     Moved {
         sources: Vec<Source>,
@@ -49,6 +49,9 @@ enum Source {
 impl Patch {
     /// The instances after this patch and its nested patches, staged from `previous`.
     fn staged_live(&mut self, previous: &Instances<Value>) -> Instances<Value> {
+        if self.all_replaced && self.nested.is_empty() {
+            return core::mem::take(&mut self.live);
+        }
         fn apply(patch: &mut Patch, live: &mut Instances<Value>) {
             live.patch(
                 &patch.replaced,
@@ -87,50 +90,26 @@ impl Rows {
 
     /// Stage the readers and the order `patch` leaves, its nested patches' first.
     fn prepare(&self, patch: &mut Patch) {
-        let mut readers: Option<readers::Readers> = None;
-        let mut inner: Option<readers::Readers> = None;
-        let change = |slot: &mut Option<readers::Readers>,
-                      base: &readers::Readers,
-                      id: &str,
-                      before: &BTreeSet<usize>,
-                      after: &BTreeSet<usize>| {
-            if before == after {
-                return;
-            }
-            let index = slot.get_or_insert_with(|| base.clone());
-            for &cell in before.symmetric_difference(after) {
-                index.change(cell, id, after.contains(&cell));
-            }
-        };
-        let nested_cells = |kept: Option<&Kept>| {
-            let mut cells = BTreeSet::new();
-            for n in kept.into_iter().flat_map(|k| &k.nested) {
-                n.rows.cells(None, &mut cells);
-            }
-            cells
-        };
+        let mut readers = readers::Edits::default();
+        let mut inner = readers::Edits::default();
         let empty = BTreeSet::new();
         for (id, new) in &patch.kept {
-            let old = self.get(id);
-            let (before, after) = (old.map_or(&empty, |k| &k.reads), new.as_ref());
-            change(
-                &mut readers,
-                &self.readers,
+            let old = if patch.all_replaced {
+                None
+            } else {
+                self.get(id)
+            };
+            let new = new.as_ref();
+            readers.change(
                 id,
-                before,
-                after.map_or(&empty, |k| &k.reads),
+                old.map_or(&empty, |k| &k.reads),
+                new.map_or(&empty, |k| &k.reads),
             );
-            if old.is_some_and(|k| !k.nested.is_empty())
-                || after.is_some_and(|k| !k.nested.is_empty())
-            {
-                change(
-                    &mut inner,
-                    &self.inner,
-                    id,
-                    &nested_cells(old),
-                    &nested_cells(after),
-                );
-            }
+            inner.change(
+                id,
+                &nested_cells(old.map_or(&[], |k| &k.nested)),
+                &nested_cells(new.map_or(&[], |k| &k.nested)),
+            );
         }
         let mut nested_edits = BTreeMap::<_, BTreeMap<_, _>>::new();
         for (id, at, nested) in &mut patch.nested {
@@ -148,10 +127,10 @@ impl Rows {
                 n.rows.cells(None, &mut before);
                 n.rows.cells(edits.get(&at).map(|p| &**p), &mut after);
             }
-            change(&mut inner, &self.inner, id, &before, &after);
+            inner.change(&kept.identity, &before, &after);
         }
-        patch.staged.readers = readers;
-        patch.staged.inner = inner;
+        patch.staged.readers = readers.stage(&self.readers, patch.all_replaced);
+        patch.staged.inner = inner.stage(&self.inner, patch.all_replaced);
         patch.staged.order = self.stage_order(patch);
     }
 
@@ -162,26 +141,33 @@ impl Rows {
         }
         let entries: BTreeMap<&str, usize> = (patch.kept.iter().enumerate())
             .filter(|(_, (_, kept))| kept.is_some())
-            .map(|(j, (id, _))| (id.as_str(), j))
+            .map(|(j, (id, _))| (&**id, j))
             .collect();
-        let source = |position: usize| match entries.get(self.kept[position].identity.as_str()) {
+        let source = |position: usize| match entries.get(&*self.kept[position].identity) {
             Some(&j) => Source::Patch(j),
             None => Source::Kept(position),
         };
-        let moved = |sources: Vec<Source>, room: usize| Moves::Moved {
-            before: Vec::with_capacity(self.kept.len()),
-            after: Vec::with_capacity(room.max(sources.len())),
-            sources,
+        let moved = |sources: Vec<Source>, room: usize| {
+            let kept = sources
+                .iter()
+                .any(|s| matches!(s, Source::Kept(_)))
+                .then_some(self.kept.len())
+                .unwrap_or(0);
+            Moves::Moved {
+                before: Vec::with_capacity(kept),
+                after: Vec::with_capacity(room.max(sources.len())),
+                sources,
+            }
         };
         if let Some(order) = &patch.order {
-            let mut at = index::PositionMap::default();
+            let mut at = PositionMap::default();
             for (i, id) in order.iter().enumerate() {
-                at.insert(id.as_str(), i);
+                at.insert(id.clone(), i);
             }
             let sources = (order.iter())
-                .map(|id| match entries.get(id.as_str()) {
+                .map(|id| match entries.get(&**id) {
                     Some(&j) => Source::Patch(j),
-                    None => Source::Kept(self.at[id]),
+                    None => Source::Kept(self.position(id)),
                 })
                 .collect();
             return Some(Order {
@@ -198,16 +184,16 @@ impl Rows {
                 at.remove(id);
             }
         }
-        let inserted = |at: &mut index::PositionMap| {
+        let inserted = |at: &mut PositionMap| {
             for (position, id) in &runs.inserted {
-                at.insert(id.as_str(), *position);
+                at.insert(id.clone(), *position);
             }
         };
         let moves = if runs.runs == [(0, 0, old)] {
             inserted(&mut at);
             let mut fresh = runs.inserted.clone();
             fresh.sort_unstable_by_key(|&(position, _)| position);
-            let fresh = fresh.iter().map(|(_, id)| entries[id.as_str()]);
+            let fresh = fresh.iter().map(|(_, id)| entries[&**id]);
             if self.kept.capacity() >= new {
                 Moves::Appended(fresh.collect())
             } else {
@@ -216,23 +202,22 @@ impl Rows {
                 moved(sources.collect(), 2 * old)
             }
         } else if runs.inserted.is_empty() && runs.runs == [(0, 0, new)] && new <= old {
-            for kept in &self.kept[new..] {
-                at.remove(&kept.identity);
-            }
-            Moves::Truncated(new)
+            let compact =
+                compact_after_trim(self.kept.capacity(), new).then(|| Vec::with_capacity(new));
+            Moves::Truncated(new, compact)
         } else {
             let mut sources = vec![Source::Kept(0); new];
             for &(o, n, l) in &runs.runs {
                 for k in 0..l {
                     sources[n + k] = source(o + k);
                     if o != n {
-                        at.insert(self.kept[o + k].identity.as_str(), n + k);
+                        at.insert(self.kept[o + k].identity.clone(), n + k);
                     }
                 }
             }
             inserted(&mut at);
             for (position, id) in &runs.inserted {
-                sources[*position] = Source::Patch(entries[id.as_str()]);
+                sources[*position] = Source::Patch(entries[&**id]);
             }
             moved(sources, 0)
         };
@@ -293,16 +278,22 @@ impl Rows {
                             self.kept.push(kept);
                         }
                     }
-                    Moves::Truncated(len) => {
+                    Moves::Truncated(len, compact) => {
                         self.kept.truncate(len);
                         self.replace(&mut fresh, len);
+                        if let Some(mut rows) = compact {
+                            rows.append(&mut self.kept);
+                            self.kept = rows;
+                        }
                     }
                     Moves::Moved {
                         sources,
                         mut before,
                         mut after,
                     } => {
-                        before.extend(self.kept.drain(..).map(Some));
+                        if before.capacity() > 0 {
+                            before.extend(self.kept.drain(..).map(Some));
+                        }
                         for source in sources {
                             let kept = match source {
                                 Source::Kept(i) => before[i].take(),
@@ -328,7 +319,7 @@ impl Rows {
         }
         self.bytes = patch.bytes;
         for (identity, k, nested) in patch.nested {
-            let i = self.at[&identity];
+            let i = self.position(&identity);
             let kept = &mut self.kept[i];
             let before = kept.nested[k].rows.bytes;
             kept.nested[k].rows.install(nested, live);
@@ -337,7 +328,7 @@ impl Rows {
     }
 
     /// Put each rendered occurrence the patch holds where it stands, below `len`.
-    fn replace(&mut self, fresh: &mut [(String, Option<Kept>)], len: usize) {
+    fn replace(&mut self, fresh: &mut [(Rc<str>, Option<Kept>)], len: usize) {
         for (identity, kept) in fresh {
             if let Some(&i) = self.at.get(identity).filter(|&&i| i < len) {
                 if let Some(kept) = kept.take() {

@@ -7,6 +7,19 @@ import QuartzCore
 #else
   import UIKit
   public typealias ExactNativeView = UIView
+
+  /// Loaded modules can decorate any projected route in the session. A full projection,
+  /// subtitle refresh or Dynamic Type refresh of a styled title can repeat the callback.
+  /// Dismissing search can repeat the callback when it restores a styled page.
+  /// Changes to buttons or search text alone do not trigger it.
+  /// Inactive tabs wait for projection. Observer order is unspecified.
+  /// An animated push can begin before the first callback. Earlier projections are not replayed
+  /// when a module loads, including through a deferred view mount.
+  /// Filter controllers and apply changes idempotently. Do not retain a controller or replace its actions.
+  @MainActor
+  public protocol ExactNavigationItemObserver: AnyObject {
+    func updateNavigationItem(for controller: UIViewController)
+  }
 #endif
 
 public enum ExactNativeAction {

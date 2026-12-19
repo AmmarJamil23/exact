@@ -52,9 +52,9 @@ internal class ExactFieldHost(
     private val context: Context,
     private val packageName: String,
     private val rootLayout: FrameLayout,
-    private val scene: SceneState,
+    @JvmField internal val scene: SceneState,
     private val canvasView: ExactCanvasView?,
-    private val isSurfaceActive: () -> Boolean = { canvasView?.isAnnouncementSurfaceActive?.invoke() != false },
+    @JvmField internal val isSurfaceActive: () -> Boolean = { canvasView?.isAnnouncementSurfaceActive?.invoke() != false },
     private val fonts: ExactFontRegistry? = null,
     private val onDispatchText: FieldDispatch<String>,
     private val onDispatchSubmit: FieldDispatch<String?>,
@@ -65,7 +65,7 @@ internal class ExactFieldHost(
         hasFocus: Boolean,
     ) -> Unit,
     private val suppressFocusRestore: () -> Boolean = { false },
-) {
+) : FieldCommandHost() {
     internal data class SavedFieldFocus(
         val nodeId: Int,
         val generation: Int,
@@ -73,8 +73,8 @@ internal class ExactFieldHost(
         val selectionEnd: Int,
     )
 
-    private val bindings = HashMap<Int, FieldBinding>(4)
-    private val savedFocusByScope = HashMap<Long, SavedFieldFocus>(4)
+    @JvmField internal val bindings = HashMap<Int, FieldBinding>(4)
+    @JvmField internal val savedFocusByScope = HashMap<Long, SavedFieldFocus>(4)
     private var predictiveBackFrame: ExactPredictiveBack.StackFrame? = null
     private var predictiveBackOutgoingRootId: Int = 0
     private var predictiveBackOutAbsXPx: Float = 0f
@@ -85,7 +85,8 @@ internal class ExactFieldHost(
 
     internal open class ExactEditText(context: Context) : EditText(context) {
         var onCompositionChanged: (() -> Unit)? = null
-        var autofocusOnWindowFocus: Runnable? = null
+        // A later focus request replaces any earlier one for this editor.
+        var pendingWindowFocus: Runnable? = null
         var axHidden: Boolean = false
         private var imeBatchDepth: Int = 0
         internal val inImeBatchEdit: Boolean get() = imeBatchDepth > 0
@@ -102,11 +103,22 @@ internal class ExactFieldHost(
             return true
         }
 
+        fun restoreSelection(anchor: Int, edge: Int) {
+            val value = text ?: ""
+            val start = clampSelectionUtf16(value, anchor)
+            val end = clampSelectionUtf16(value, edge)
+            if (selectionStart != start || selectionEnd != end) setSelection(start, end)
+        }
+
+        fun postWithWindowFocus(task: Runnable) {
+            if (hasWindowFocus()) post(task) else pendingWindowFocus = task
+        }
+
         override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
             super.onWindowFocusChanged(hasWindowFocus)
             if (hasWindowFocus) {
-                autofocusOnWindowFocus?.let { post(it) }
-                autofocusOnWindowFocus = null
+                pendingWindowFocus?.let { post(it) }
+                pendingWindowFocus = null
             }
         }
 
@@ -164,7 +176,7 @@ internal class ExactFieldHost(
         }
     }
 
-    private inner class FieldBinding(val view: GrowingEditText, val defaultKeyListener: KeyListener?) : FieldSettlement {
+    internal inner class FieldBinding(val view: GrowingEditText, val defaultKeyListener: KeyListener?) : FieldSettlement {
         var generation: Int = Int.MIN_VALUE
         var leftPx: Int = Int.MIN_VALUE
         var topPx: Int = Int.MIN_VALUE
@@ -329,7 +341,7 @@ internal class ExactFieldHost(
             }
 
             if (binding.generation != node.generation) {
-                binding.view.autofocusOnWindowFocus = null
+                binding.view.pendingWindowFocus = null
                 binding.generation = node.generation
                 binding.isInvalid = node.isAxInvalid
                 binding.expandedState = CanvasAccessibility.expandedStateOf(node)
@@ -376,10 +388,12 @@ internal class ExactFieldHost(
     }
 
     private fun autofocus(id: Int) {
+        val command = focusCommand
         val binding = bindings.getValue(id)
         val generation = binding.generation
         val edit = binding.view
-        fun current() = bindings[id] === binding && binding.generation == generation &&
+        fun current() = (!FIELD_COMMANDS || command == focusCommand) &&
+            bindings[id] === binding && binding.generation == generation &&
             scene.nodes[id]?.generation == generation && !binding.isDisabled &&
             !binding.isReadonly && !binding.isAxHidden && edit.isShown && edit.hasWindowFocus() &&
             isSurfaceActive() && !suppressFocusRestore()
@@ -398,7 +412,7 @@ internal class ExactFieldHost(
                 }
             }
         }
-        if (edit.hasWindowFocus()) edit.post(focus) else edit.autofocusOnWindowFocus = focus
+        edit.postWithWindowFocus(focus)
     }
 
     /**
@@ -1084,13 +1098,7 @@ internal class ExactFieldHost(
             try {
                 edit.inputType = inputType
                 if (savedTypeface != null) edit.typeface = savedTypeface
-                val current = edit.text?.toString() ?: ""
-                if (selStart >= 0 && selEnd >= 0) {
-                    edit.setSelection(
-                        clampSelectionUtf16(current, selStart),
-                        clampSelectionUtf16(current, selEnd),
-                    )
-                }
+                if (selStart >= 0 && selEnd >= 0) edit.restoreSelection(selStart, selEnd)
             } finally {
                 binding.suppressWatch = false
             }
@@ -1217,17 +1225,12 @@ internal class ExactFieldHost(
     fun restoreDeferredFocus() {
         pruneStaleFocusScopes()
         if (suppressFocusRestore() || bindings.isEmpty() || savedFocusByScope.isEmpty()) return
-        for (binding in bindings.values) {
-            if (binding.view.isFocused) return
-        }
+        if (bindings.values.any { it.view.isFocused }) return
         restoreSavedFocusIfEligible(bindings.keys)
     }
 
     fun restoreFocusIfLive(saved: SavedFieldFocus): Boolean {
-        if (suppressFocusRestore()) return false
-        for (binding in bindings.values) {
-            if (binding.view.isFocused) return false
-        }
+        if (suppressFocusRestore() || bindings.values.any { it.view.isFocused }) return false
         val binding = bindings[saved.nodeId] ?: return false
         val node = scene.nodes[saved.nodeId] ?: return false
         if (binding.generation != saved.generation || node.generation != saved.generation ||
@@ -1268,14 +1271,8 @@ internal class ExactFieldHost(
     }
 
     private fun applyRestoredFocus(binding: FieldBinding, selStart: Int, selEnd: Int) {
-        val edit = binding.view
-        val len = edit.text?.length ?: 0
-        val start = selStart.coerceIn(0, len)
-        val end = selEnd.coerceIn(start, len)
-        if (edit.selectionStart != start || edit.selectionEnd != end) {
-            edit.setSelection(start, end)
-        }
-        edit.requestFocus()
+        binding.view.restoreSelection(selStart, selEnd)
+        binding.view.requestFocus()
     }
 
     fun destroy() {
@@ -1308,7 +1305,7 @@ internal class ExactFieldHost(
                 context.getSystemService(InputMethodManager::class.java)
                     ?.hideSoftInputFromWindow(edit.windowToken, 0)
             }
-            edit.autofocusOnWindowFocus = null
+            edit.pendingWindowFocus = null
             edit.onCompositionChanged = null
             if (binding.isSecure) {
                 if (edit.isFocused && binding.changeOnlyMode && binding.changeDraftDirty &&
@@ -1353,7 +1350,7 @@ internal class ExactFieldHost(
             else -> if (darkMode) 0xFF1E293B.toInt() else 0xFFF1F5F9.toInt()
         }
 
-        internal fun clampSelectionUtf16(text: String, offset: Int): Int {
+        internal fun clampSelectionUtf16(text: CharSequence, offset: Int): Int {
             val clamped = offset.coerceIn(0, text.length)
             if (clamped > 0 && clamped < text.length &&
                 Character.isHighSurrogate(text[clamped - 1]) &&

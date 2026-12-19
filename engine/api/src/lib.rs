@@ -1008,7 +1008,7 @@ pub use drawing::*;
 mod viewport;
 pub use viewport::{
     ContentOwnerId, EnvViewport, LayoutEnv, LayoutRegions, NavigationClearance, OwnerSample,
-    ScrollClearance, ScrollTerms, SegmentRect, ViewportFold, ViewportSample,
+    ScrollClearance, ScrollMeasurement, ScrollTerms, SegmentRect, ViewportFold, ViewportSample,
 };
 
 /// The host's safe area, in points. The default is zero on all four edges.
@@ -1033,7 +1033,7 @@ pub struct WindowFrames {
 }
 
 /// Raw AppKit sheet measurements. All frames are in the sheet window's
-/// coordinates. The allocation supplies the pane's own safe area.
+/// coordinates. A zoomed column's layout can use different insets from its native view.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SheetGeometry {
@@ -1041,6 +1041,7 @@ pub struct SheetGeometry {
     pub presenter: SegmentRect,
     pub session: SegmentRect,
     pub display: SegmentRect,
+    pub pane_safe: SafeAreaInsets,
     pub presenter_safe: SafeAreaInsets,
     pub session_safe: SafeAreaInsets,
     pub content: SafeAreaInsets,

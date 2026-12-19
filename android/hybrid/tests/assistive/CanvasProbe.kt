@@ -155,6 +155,7 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     scene.nodes[2] = SceneNode(2).apply {
         kind = KIND_FIELD
         parentId = 1
+        text = "Editor"
         y = if (sheet) 4f else 240f
         width = 280f
         height = 48f
@@ -206,8 +207,20 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
         root.layout(0, 0, px(420), px(420))
     }
     fields.sync(false)
+    val covered = content.getChildAt(1) as EditText
+    check(covered.requestFocus())
+    covered.setSelection(6, 3)
+    port.flags = FLAG_SCROLLS or FLAG_COVERED
+    fields.sync(false)
+    check(covered.parent == null)
+    port.flags = FLAG_SCROLLS
+    fields.sync(false)
     layout()
     val edit = content.getChildAt(1) as EditText
+    check(edit !== covered && edit.isFocused)
+    check(edit.selectionStart == 6 && edit.selectionEnd == 3) {
+        "Remount collapsed the backward selection"
+    }
     check(edit.requestFocus())
     fun drag(
         distance: Int,

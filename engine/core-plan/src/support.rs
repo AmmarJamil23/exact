@@ -86,7 +86,7 @@ const HOST_TOOL: bool = !cfg!(any(
     target_os = "ios",
     target_os = "android",
     target_family = "wasm",
-    exact_host_appkit
+    all(exact_host_appkit, exact_core_product)
 ));
 pub(crate) const URL_ROWS: bool = HOST_TOOL || crate::ANDROID_URL_BRIDGE;
 pub(crate) const WAKE_ROWS: bool = HOST_TOOL || cfg!(exact_wakelock);
@@ -122,8 +122,8 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
     SUPPORT.iter().find(own)?.0.strip_prefix("prop.")
 }
 
-/// Both Apple hosts read property transitions. Android canvas also presents
-/// layout transitions, planar rotations on painted leaves, and content-sized textareas.
+/// Android shares linear fills, layout motion, planar rotation and growing textareas
+/// with the Apple hosts. Only the Apple hosts read property transitions.
 pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
     let appkit = host == crate::AdmissionHost::AppKit;
     let apple = uikit || appkit;
@@ -131,13 +131,15 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
     let apple_canvas = apple || canvas;
     match key {
         "style.transition" if !apple => Some(Metadata),
-        "style.background_image" if !apple => None,
+        #[cfg(any(not(exact_core_product), exact_geometry_observers))]
+        "handlers.event.resize" | "handlers.event.intersect" if !appkit => None,
         "handlers.event.toggle" | "command.showPopover" | "command.hidePopover" if !appkit => None,
         "style.resize" if !appkit => None,
         #[cfg(any(not(exact_core_product), exact_vectors))]
         "style.transform" if !canvas => None,
-        "style.field_sizing" if !apple_canvas => None,
+        "style.background_image" | "style.field_sizing" if !apple_canvas => None,
         "style.layout_transition" | "style.rotate" | "style.rotate_axis" if !apple_canvas => None,
+        "style.scroll_snap_stop" if !uikit => None,
         "style.press_haptic" if host != crate::AdmissionHost::UIKit => Some(Metadata),
         #[cfg(any(not(exact_core_product), exact_button_metrics))]
         "style.control_size" if !uikit => None,
@@ -164,7 +166,10 @@ pub(crate) fn node(id: u8) -> Option<Lower> {
 pub(crate) fn lookup(key: &str) -> Option<Lower> {
     if let Some(name) = key.strip_prefix("stdlib.") {
         return exact_plan::Stdlib::from_name(name)
-            .filter(|f| exact_core_eval::calls::supports(*f))
+            // Only the AppKit selection presenter supplies measured ranges.
+            .filter(|f| {
+                *f != exact_plan::Stdlib::RangeFrame && exact_core_eval::calls::supports(*f)
+            })
             .map(|_| Literal);
     }
     if key == "slots.init"

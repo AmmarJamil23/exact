@@ -330,11 +330,9 @@ func prepareHeaderSearch(
   _ touched: inout Set<UInt32>, _ gates: inout Set<UInt32>, _ geometry: inout [UInt32]
 ) {
   guard
-    changed || revision.header.whole != 0 || !revision.chrome_items.isEmpty
-      || !revision.chrome.isEmpty || replacedSearchRoot(host, scene)
-      || revision.removals.contains(where: {
-        $0.table == SceneTable.chromeitem.rawValue || $0.table == SceneTable.chrome.rawValue
-      })
+    changed || revision.header.whole != 0 || !revision.chrome.isEmpty
+      || replacedSearchRoot(host, scene)
+      || revision.removals.contains(where: { $0.table == SceneTable.chrome.rawValue })
   else { return }
   defer { bindSearchPanes(host, scene, &geometry) }
   for entry in scene.entries {
