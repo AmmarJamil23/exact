@@ -1,21 +1,12 @@
 import CoreGraphics
 import Foundation
+import os
 
 /// Atomic cancellation token shared between main and one queued off-main raster job (`P12`).
 final class RasterCancelToken: @unchecked Sendable {
-  private let lock = NSLock()
-  private var _cancelled = false
-  func cancel() {
-    lock.lock()
-    _cancelled = true
-    lock.unlock()
-  }
-  var isCancelled: Bool {
-    lock.lock()
-    let v = _cancelled
-    lock.unlock()
-    return v
-  }
+  private let cancelled = OSAllocatedUnfairLock(initialState: false)
+  func cancel() { cancelled.withLock { $0 = true } }
+  var isCancelled: Bool { cancelled.withLock { $0 } }
 }
 
 /// Admitted static node kinds for off-main list-row rasterization (LLP 1238.000 D1).
@@ -130,10 +121,13 @@ public final class RowRasterShelf {
   public private(set) var residentBytes: Int = 0
   public var isScrolling: Bool = false
 
-  private struct ResidentEntry {
-    let image: CGImage
-    let bytes: Int
-    var lruTick: UInt64
+  private struct Slot {
+    var key: RowRasterKey
+    var image: CGImage?
+    var bytes: Int
+    var prev: Int
+    var next: Int
+    var pinCount: Int
   }
 
   private struct InFlightEntry {
@@ -143,8 +137,11 @@ public final class RowRasterShelf {
   }
 
   private var nextJobId: UInt64 = 0
-  private var lruClock: UInt64 = 0
-  private var resident: [RowRasterKey: ResidentEntry] = [:]
+  private var slots: [Slot] = []
+  private var freeSlots: [Int] = []
+  private var keyToSlot: [RowRasterKey: Int] = [:]
+  private var lruHead: Int = -1
+  private var lruTail: Int = -1
   private var inFlight: [UInt64: InFlightEntry] = [:]
   private var activeInFlightKeys: [RowRasterKey: UInt64] = [:]
   private var pinnedKeys: [RowRasterKey: Int] = [:]
@@ -155,26 +152,31 @@ public final class RowRasterShelf {
   }
 
   public var totalChargedBytes: Int { reservedBytes + residentBytes }
-  public var cachedCount: Int { resident.count }
+  public var cachedCount: Int { keyToSlot.count }
   public var inFlightCount: Int { inFlight.count }
 
   public func cachedImage(for key: RowRasterKey) -> CGImage? {
-    guard let idx = resident.index(forKey: key) else { return nil }
-    lruClock &+= 1
-    resident.values[idx].lruTick = lruClock
-    return resident.values[idx].image
+    guard let idx = keyToSlot[key], let image = slots[idx].image else { return nil }
+    moveToTail(idx)
+    return image
   }
 
-  public func pin(_ key: RowRasterKey) { pinnedKeys[key, default: 0] += 1 }
+  public func pin(_ key: RowRasterKey) {
+    let next = (pinnedKeys[key] ?? 0) + 1
+    pinnedKeys[key] = next
+    if let idx = keyToSlot[key] { slots[idx].pinCount = next }
+  }
+
   public func unpin(_ key: RowRasterKey) {
     guard let count = pinnedKeys[key] else { return }
-    if count <= 1 {
+    let next = count - 1
+    if next <= 0 {
       pinnedKeys.removeValue(forKey: key)
     } else {
-      pinnedKeys[key] = count - 1
+      pinnedKeys[key] = next
     }
+    if let idx = keyToSlot[key] { slots[idx].pinCount = max(0, next) }
   }
-  private func isPinned(_ key: RowRasterKey) -> Bool { (pinnedKeys[key] ?? 0) > 0 }
 
   public func advanceEnvironmentEpoch() {
     envEpoch &+= 1
@@ -201,13 +203,8 @@ public final class RowRasterShelf {
     }
     nextJobId &+= 1
     let stamp = RowRasterStamp(
-      sessionId: sessionId,
-      ownerEpoch: ownerEpoch,
-      jobId: nextJobId,
-      node: node,
-      nodeGeneration: nodeGeneration,
-      key: key
-    )
+      sessionId: sessionId, ownerEpoch: ownerEpoch, jobId: nextJobId,
+      node: node, nodeGeneration: nodeGeneration, key: key)
     inFlight[stamp.jobId] = InFlightEntry(stamp: stamp, bytes: bytes, cancelled: false)
     activeInFlightKeys[key] = stamp.jobId
     reservedBytes += bytes
@@ -217,11 +214,11 @@ public final class RowRasterShelf {
   /// Marks an in-flight job cancelled without releasing `reservedBytes` early; bytes stay
   /// charged until `finishWorker` confirms the worker dropped its backing store.
   public func markCancelled(jobId: UInt64) {
-    guard var entry = inFlight[jobId] else { return }
-    entry.cancelled = true
-    inFlight[jobId] = entry
-    if activeInFlightKeys[entry.stamp.key] == jobId {
-      activeInFlightKeys.removeValue(forKey: entry.stamp.key)
+    guard let idx = inFlight.index(forKey: jobId) else { return }
+    inFlight.values[idx].cancelled = true
+    let key = inFlight.values[idx].stamp.key
+    if activeInFlightKeys[key] == jobId {
+      activeInFlightKeys.removeValue(forKey: key)
     }
   }
 
@@ -249,27 +246,33 @@ public final class RowRasterShelf {
     else {
       return false
     }
-    if let existing = resident.removeValue(forKey: stamp.key) {
-      residentBytes -= existing.bytes
-    }
-    lruClock &+= 1
-    resident[stamp.key] = ResidentEntry(image: image, bytes: entry.bytes, lruTick: lruClock)
-    residentBytes += entry.bytes
+    insertResident(key: stamp.key, image: image, bytes: entry.bytes)
     return true
   }
 
-  /// Purges off-screen (unpinned) cached tiles on OS memory warning.
+  /// Purges off-screen (unpinned) cached tiles on OS memory warning and compacts backing storage.
   public func handleMemoryWarning() {
-    let capacity = min(resident.count, pinnedKeys.count)
-    var kept = [RowRasterKey: ResidentEntry](minimumCapacity: capacity)
-    var keptBytes = 0
-    for key in pinnedKeys.keys {
-      guard let entry = resident[key] else { continue }
-      kept[key] = entry
-      keptBytes += entry.bytes
+    evictUnpinned { false }
+    guard !keyToSlot.isEmpty, !freeSlots.isEmpty else { return }
+    var kept: [Slot] = []
+    kept.reserveCapacity(keyToSlot.count)
+    var keptMap = [RowRasterKey: Int](minimumCapacity: keyToSlot.count)
+    var idx = lruHead
+    while idx != -1 {
+      var s = slots[idx]
+      idx = s.next
+      let i = kept.count
+      s.prev = i - 1
+      s.next = -1
+      if i > 0 { kept[i - 1].next = i }
+      kept.append(s)
+      keptMap[s.key] = i
     }
-    resident = kept
-    residentBytes = keptBytes
+    slots = kept
+    freeSlots.removeAll(keepingCapacity: false)
+    keyToSlot = keptMap
+    lruHead = 0
+    lruTail = kept.count - 1
   }
 
   /// Explicitly reclaims unpinned LRU tiles so sustained high-velocity scrolling never stalls
@@ -281,13 +284,11 @@ public final class RowRasterShelf {
   /// Stores a synchronously rendered tile into the resident shelf under the byte budget so
   /// direction reversals (`+96k -> -96k`) hit cache instead of re-rasterizing on main.
   public func storeRendered(key: RowRasterKey, image: CGImage) {
-    guard resident[key] == nil, let bytes = key.alignedByteCount, bytes <= maxBytes else { return }
+    guard keyToSlot[key] == nil, let bytes = key.alignedByteCount, bytes <= maxBytes else { return }
     if bytes > maxBytes - totalChargedBytes {
       guard evictUnpinnedToFit(neededBytes: bytes) else { return }
     }
-    lruClock &+= 1
-    resident[key] = ResidentEntry(image: image, bytes: bytes, lruTick: lruClock)
-    residentBytes += bytes
+    insertResident(key: key, image: image, bytes: bytes)
   }
 
   /// Reclaims unpinned LRU tiles while resting (no-op while scrolling, LLP 1172.002 E10).
@@ -295,16 +296,15 @@ public final class RowRasterShelf {
     guard !isScrolling else { return }
     let goal = max(0, targetBytes)
     guard residentBytes > goal else { return }
-    evictSorted { residentBytes <= goal }
+    evictUnpinned { residentBytes <= goal }
   }
 
   /// Invalidates all jobs and clears resident tiles on session teardown.
   public func teardown() {
     ownerEpoch &+= 1
     cancelAllInFlight()
-    resident.removeAll()
-    residentBytes = 0
-    pinnedKeys.removeAll()
+    clearResident()
+    pinnedKeys.removeAll(keepingCapacity: false)
   }
 
   private func cancelAllInFlight() {
@@ -314,37 +314,81 @@ public final class RowRasterShelf {
     }
   }
 
-  private func evictSorted(until satisfied: () -> Bool) {
-    let candidates =
-      resident
-      .filter { !isPinned($0.key) }
-      .sorted { $0.value.lruTick < $1.value.lruTick }
-    for (key, entry) in candidates {
-      if satisfied() { return }
-      resident.removeValue(forKey: key)
-      residentBytes -= entry.bytes
+  private func clearResident() {
+    slots.removeAll(keepingCapacity: false)
+    freeSlots.removeAll(keepingCapacity: false)
+    keyToSlot.removeAll(keepingCapacity: false)
+    lruHead = -1
+    lruTail = -1
+    residentBytes = 0
+  }
+
+  private func unlink(_ idx: Int) {
+    let p = slots[idx].prev
+    let n = slots[idx].next
+    if p != -1 { slots[p].next = n } else { lruHead = n }
+    if n != -1 { slots[n].prev = p } else { lruTail = p }
+    slots[idx].prev = -1
+    slots[idx].next = -1
+  }
+
+  private func appendToTail(_ idx: Int) {
+    slots[idx].prev = lruTail
+    slots[idx].next = -1
+    if lruTail != -1 { slots[lruTail].next = idx } else { lruHead = idx }
+    lruTail = idx
+  }
+
+  private func moveToTail(_ idx: Int) {
+    guard idx != lruTail else { return }
+    unlink(idx)
+    appendToTail(idx)
+  }
+
+  private func insertResident(key: RowRasterKey, image: CGImage, bytes: Int) {
+    if let existing = keyToSlot[key] {
+      residentBytes -= slots[existing].bytes
+      slots[existing].image = image
+      slots[existing].bytes = bytes
+      residentBytes += bytes
+      moveToTail(existing)
+      return
     }
+    let pins = pinnedKeys[key] ?? 0
+    let entry = Slot(key: key, image: image, bytes: bytes, prev: -1, next: -1, pinCount: pins)
+    let idx: Int
+    if let reused = freeSlots.popLast() {
+      idx = reused
+      slots[idx] = entry
+    } else {
+      idx = slots.count
+      slots.append(entry)
+    }
+    keyToSlot[key] = idx
+    appendToTail(idx)
+    residentBytes += bytes
+  }
+
+  private func evictUnpinned(until satisfied: () -> Bool) {
+    var idx = lruHead
+    while idx != -1 && !satisfied() {
+      let next = slots[idx].next
+      if slots[idx].pinCount == 0 {
+        unlink(idx)
+        keyToSlot.removeValue(forKey: slots[idx].key)
+        residentBytes -= slots[idx].bytes
+        slots[idx].image = nil
+        slots[idx].bytes = 0
+        freeSlots.append(idx)
+      }
+      idx = next
+    }
+    if keyToSlot.isEmpty { clearResident() }
   }
 
   private func evictUnpinnedToFit(neededBytes: Int) -> Bool {
     let target = maxBytes - neededBytes
-    // A small refill needs no sorted copy. Bound the scans for larger trims.
-    for _ in 0..<4 {
-      if totalChargedBytes <= target { return true }
-      var oldestKey: RowRasterKey?
-      var oldestTick = UInt64.max
-      for (key, entry) in resident where entry.lruTick <= oldestTick && !isPinned(key) {
-        oldestTick = entry.lruTick
-        oldestKey = key
-      }
-      guard let victim = oldestKey, let removed = resident.removeValue(forKey: victim) else {
-        return false
-      }
-      residentBytes -= removed.bytes
-    }
-    if totalChargedBytes > target {
-      evictSorted { totalChargedBytes <= target }
-    }
+    evictUnpinned { totalChargedBytes <= target }
     return totalChargedBytes <= target
   }
 }

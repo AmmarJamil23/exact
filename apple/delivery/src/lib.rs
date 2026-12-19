@@ -14,7 +14,6 @@ pub use exact_delivery::host::{
 use exact_delivery::{decode_hex, PriorTermination, ReleaseId};
 use std::ffi::c_void;
 use std::fs::File;
-use std::io::BufReader;
 use std::path::PathBuf;
 use std::slice;
 
@@ -124,13 +123,19 @@ impl AppleDeliveryHost {
         true
     }
 
+    fn fail_existing(&mut self, out_ptr: *mut *const u8, out_len: *mut usize) -> bool {
+        clear_out(out_ptr, out_len);
+        false
+    }
+
     fn fail(
         &mut self,
-        msg: impl Into<String>,
+        msg: impl AsRef<str>,
         out_ptr: Option<*mut *const u8>,
         out_len: Option<*mut usize>,
     ) -> bool {
-        self.error = msg.into();
+        self.error.clear();
+        self.error.push_str(msg.as_ref());
         clear_out(
             out_ptr.unwrap_or(std::ptr::null_mut()),
             out_len.unwrap_or(std::ptr::null_mut()),
@@ -225,8 +230,7 @@ pub unsafe extern "C" fn exact_delivery_status(
         return false;
     };
     let Some(session) = holder.session.as_ref() else {
-        let msg = holder.error.clone();
-        return holder.fail(msg, Some(out_ptr), Some(out_len));
+        return holder.fail_existing(out_ptr, out_len);
     };
     let bytes = session.status_json().into_bytes();
     holder.set_reply(bytes, out_ptr, out_len)
@@ -251,8 +255,7 @@ pub unsafe extern "C" fn exact_delivery_open_asset(
         Err(msg) => return holder.fail(msg, Some(out_ptr), Some(out_len)),
     };
     let Some(session) = holder.session.as_ref() else {
-        let msg = holder.error.clone();
-        return holder.fail(msg, Some(out_ptr), Some(out_len));
+        return holder.fail_existing(out_ptr, out_len);
     };
     match session.open_asset(asset_name) {
         Ok(bytes) => holder.set_reply(bytes, out_ptr, out_len),
@@ -285,9 +288,7 @@ unsafe fn change_launch(
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_mark_first_pixel(raw: *mut c_void, now_ms: u64) -> bool {
-    // AppKit has copied the launch assets and keeps the embedded plan mapped.
-    // The last borrowed reply can otherwise hold the entire plan until an update.
-    #[cfg(target_os = "macos")]
+    // Hosts copy launch assets immediately; drop any large borrowed reply buffer once rendered.
     if let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() {
         holder.reply = Vec::new();
     }
@@ -362,6 +363,9 @@ pub unsafe extern "C" fn exact_delivery_crash_marker_release(marker: *mut c_void
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_suspend(raw: *mut c_void) -> bool {
+    if let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() {
+        holder.reply = Vec::new();
+    }
     change_launch(raw, HostSession::suspend)
 }
 
@@ -387,6 +391,7 @@ pub unsafe extern "C" fn exact_delivery_abandon(raw: *mut c_void) -> bool {
         return false;
     }
     let holder = &mut *raw.cast::<AppleDeliveryHost>();
+    holder.reply = Vec::new();
     let Some(session) = holder.session.as_mut() else {
         return false;
     };
@@ -455,8 +460,7 @@ pub unsafe extern "C" fn exact_delivery_report_unhealthy(
         Err(msg) => return holder.fail(msg, Some(out_ptr), Some(out_len)),
     };
     let Some(session) = holder.session.as_mut() else {
-        let msg = holder.error.clone();
-        return holder.fail(msg, Some(out_ptr), Some(out_len));
+        return holder.fail_existing(out_ptr, out_len);
     };
     match session.report_unhealthy(reason_str, now_ms) {
         Ok(next) => {
@@ -496,8 +500,7 @@ pub unsafe extern "C" fn exact_delivery_stage_metadata(
         Err(msg) => return holder.fail(msg, Some(out_ptr), Some(out_len)),
     };
     let Some(session) = holder.session.as_mut() else {
-        let msg = holder.error.clone();
-        return holder.fail(msg, Some(out_ptr), Some(out_len));
+        return holder.fail_existing(out_ptr, out_len);
     };
     match session.stage_metadata_reply_json(bytes, now_unix_secs) {
         Ok(reply) => holder.set_reply(reply.into_bytes(), out_ptr, out_len),
@@ -544,7 +547,7 @@ pub unsafe extern "C" fn exact_delivery_stage_blob_file(
             manifest_sha256,
         };
         session
-            .stage_blob_reader(id, digest, BufReader::new(file))
+            .stage_blob_reader(id, digest, file)
             .map_err(|e| e.to_string())
     })();
     match staged {
@@ -693,5 +696,5 @@ pub unsafe extern "C" fn exact_delivery_close(raw: *mut c_void) {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests;
