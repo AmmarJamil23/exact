@@ -2,18 +2,20 @@
 //! provider completions. The session owner only runs JavaScript while starting
 //! or completing a call. Dropping the call releases its realm and pending work.
 
-use super::{IbexAppCarrier, IbexEngine, Reply, RuntimeFault};
+use super::{IbexAppCarrier, IbexEngine, LocalAllowedMap, Reply, RuntimeFault};
 use crate::{
     decode_plan_bytes_args_to_vm, encode_js_reply_to_plan_bytes, exc_facts, exc_fault, is_callable,
-    turn_host, unwrap_promise, CallHostState, JsValue, PumpStop, ReplyDecodeErr, TurnHost,
+    release_externals_above, turn_host, unwrap_promise, CachedModule, JsValue, PumpStop,
+    ReplyDecodeErr, TurnHost,
 };
+use exact_js_api::JsEngine;
 use exact_js_value::{from_json_text, to_json, PlanShapes, Shape};
 use exact_plan::{Plan, Value};
 use ibex_vm::object::get_prop_result;
 use ibex_vm::{Vm, VmError};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// A call to one of this plan's declared operations. Arguments and successful
 /// replies use the same plan value wire format as a Contract send.
@@ -25,9 +27,8 @@ pub struct LocalRequest {
     pub args: Vec<u8>,
 }
 
-#[derive(Default)]
 struct Host {
-    allowed: BTreeMap<String, (Option<Shape>, Shape)>,
+    allowed: Rc<LocalAllowedMap>,
     pending: BTreeMap<u64, Shape>,
     requests: Vec<LocalRequest>,
     next: u64,
@@ -35,8 +36,8 @@ struct Host {
 }
 
 impl Host {
-    fn new(plan: &Plan) -> Result<Self, String> {
-        let mut host = Host::default();
+    fn build_allowed(plan: &Plan) -> Result<LocalAllowedMap, String> {
+        let mut allowed = BTreeMap::new();
         let mut shapes = PlanShapes::new(plan);
         for row in &plan.modules {
             let package = plan.str(row.package);
@@ -55,12 +56,22 @@ impl Host {
                     ))
                 }
             };
-            host.allowed.insert(
+            allowed.insert(
                 format!("{package}#{operation}"),
                 (options, shapes.shape(src.ty)?),
             );
         }
-        Ok(host)
+        Ok(allowed)
+    }
+
+    fn with_allowed(allowed: Rc<LocalAllowedMap>) -> Self {
+        Self {
+            allowed,
+            pending: BTreeMap::new(),
+            requests: Vec::new(),
+            next: 0,
+            response: None,
+        }
     }
 }
 
@@ -106,6 +117,34 @@ struct Invocation {
     result: Option<Shape>,
     exports: usize,
     promise: usize,
+    template_ext_len: Option<usize>,
+    shell_pool: Weak<RefCell<Option<Vm>>>,
+}
+
+impl Drop for Invocation {
+    fn drop(&mut self) {
+        if self.engine.is_retired() || !self.engine.last_used_template() {
+            return;
+        }
+        let Some(pool) = self.shell_pool.upgrade() else {
+            return;
+        };
+        let Ok(mut slot) = pool.try_borrow_mut() else {
+            return;
+        };
+        if slot.is_some() {
+            return;
+        }
+        if let Some(mut vm) = self.engine.pooled_vm.take() {
+            vm.set_deadline(None);
+            vm.host_env_mut().rng = None;
+            vm.pop_roots(0);
+            if let Some(keep) = self.template_ext_len {
+                release_externals_above(&mut vm, keep);
+            }
+            *slot = Some(vm);
+        }
+    }
 }
 
 impl IbexAppCarrier {
@@ -180,17 +219,36 @@ impl Invocation {
                 name: source.into(),
             })?;
         crate::wire::validate_plan_args_bytes(args, &carrier.plan, &spec.params)?;
+        let allowed = match carrier.local_allowed.get() {
+            Some(cached) => cached.clone(),
+            None => {
+                let built = Rc::new(
+                    Host::build_allowed(&carrier.plan)
+                        .map_err(|detail| RuntimeFault::BadArguments { detail })?,
+                );
+                let _ = carrier.local_allowed.set(built.clone());
+                built
+            }
+        };
         let mut engine = IbexEngine::new(carrier.engine.config.clone())?.with_turn_host();
-        let host = Rc::new(RefCell::new(
-            Host::new(&carrier.plan).map_err(|detail| RuntimeFault::BadArguments { detail })?,
-        ));
+        let host = Rc::new(RefCell::new(Host::with_allowed(allowed)));
         let _bound = engine.turn_host.as_ref().unwrap().bind(host.clone());
-        let prelude = Rc::new(RefCell::new(CallHostState::new(engine.crypto.clone())));
+        engine.counters.reset();
+        engine.host_state.borrow_mut().reset_for_turn();
+        let prelude = engine.host_state.clone();
         // Each call's engine is opened alike, so what one kept of the module serves the next.
         // The call borrows it only to prepare its realm, and returns it when preparing fails
         // too. The realm, its capabilities and its promise stay the call's own.
         engine.cached = carrier.local_cache.take();
-        let prepared = engine.prepare_turn_vm(&carrier.bytecode, prelude);
+        engine.pooled_vm = carrier.local_shell.borrow_mut().take();
+        engine.pooled_env_key = None;
+        let prepared = engine.prepare_turn_vm(&carrier.bytecode, prelude, false);
+        let template_ext_len = engine.cached.as_ref().and_then(|e| match e.module {
+            CachedModule::Template {
+                template_ext_len, ..
+            } => Some(template_ext_len),
+            CachedModule::FreshEval => None,
+        });
         if let Some(kept) = engine.cached.take() {
             carrier.local_cache.set(Some(kept));
         }
@@ -198,7 +256,10 @@ impl Invocation {
         let vm = engine.pooled_vm.as_mut().unwrap();
         let exports = vm.push_root(initial);
         let params = decode_plan_bytes_args_to_vm(vm, args, Some(&spec.signature.args))?;
-        let roots: Vec<_> = params.iter().map(|v| vm.push_root(*v)).collect();
+        let param_base = vm.roots.handles.len();
+        for v in &params {
+            vm.push_root(*v);
+        }
         let atom = vm.roots.atoms.intern(source);
         let live = vm.root_at(exports);
         let callee =
@@ -208,9 +269,19 @@ impl Invocation {
                 name: source.into(),
             });
         }
-        let args: Vec<_> = roots.into_iter().map(|r| vm.root_at(r)).collect();
+        let mut stack_args = [JsValue::UNDEFINED; 8];
+        let mut heap_args = Vec::new();
+        let call_args: &[JsValue] = if params.len() <= stack_args.len() {
+            for (i, slot) in stack_args.iter_mut().take(params.len()).enumerate() {
+                *slot = vm.root_at(param_base + i);
+            }
+            &stack_args[..params.len()]
+        } else {
+            heap_args.extend((0..params.len()).map(|i| vm.root_at(param_base + i)));
+            &heap_args
+        };
         let ret = vm
-            .call_value(callee, JsValue::UNDEFINED, &args)
+            .call_value(callee, JsValue::UNDEFINED, call_args)
             .map_err(|e| thrown(vm, e, &engine.config))?;
         let promise = vm.push_root(ret);
         Ok(Self {
@@ -220,6 +291,8 @@ impl Invocation {
             result: spec.signature.result.clone(),
             exports,
             promise,
+            template_ext_len,
+            shell_pool: Rc::downgrade(&carrier.local_shell),
         })
     }
 

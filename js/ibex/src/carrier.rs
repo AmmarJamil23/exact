@@ -8,10 +8,11 @@
 use crate::{verify_ibc_bytes, CachedEntry, IbexEngine};
 use exact_engine_api::{Call, CallFailure, CallFailureKind, Reply};
 use exact_js_api::{BytecodeFormat, CallSignature, CompiledModule, EngineConfig, RuntimeFault};
-use exact_js_value::PlanShapes;
+use exact_js_value::{PlanShapes, Shape};
 use exact_plan::{Plan, TypesId};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
@@ -23,6 +24,8 @@ struct SourceSpec {
     signature: CallSignature,
 }
 
+type LocalAllowedMap = BTreeMap<String, (Option<Shape>, Shape)>;
+
 /// Session-owned precompiled `.ibc` carrier answering typed [`Plan`] app calls.
 pub struct IbexAppCarrier {
     plan: Plan,
@@ -33,6 +36,8 @@ pub struct IbexAppCarrier {
     /// to evaluate it for each call. `engine` keeps its own, because a local call's realm has
     /// the turn host's capability slot and a synchronous call's has none.
     local_cache: Cell<Option<CachedEntry>>,
+    local_allowed: OnceCell<Rc<LocalAllowedMap>>,
+    local_shell: Rc<RefCell<Option<ibex_vm::Vm>>>,
     retire_replacements: usize,
 }
 
@@ -94,6 +99,8 @@ impl IbexAppCarrier {
             sources,
             engine,
             local_cache: Cell::new(None),
+            local_allowed: OnceCell::new(),
+            local_shell: Rc::new(RefCell::new(None)),
             retire_replacements: 0,
         })
     }
@@ -139,7 +146,15 @@ impl IbexAppCarrier {
     /// replace, so what they kept of the module is dropped.
     pub fn engine_mut(&mut self) -> &mut IbexEngine {
         self.local_cache.set(None);
+        *self.local_shell.borrow_mut() = None;
         &mut self.engine
+    }
+
+    /// Release idle VM shells held by this carrier while keeping cached `RealmTemplate`s warm.
+    pub fn release_idle_vm(&mut self) -> bool {
+        let released_main = self.engine.release_idle_vm();
+        let released_local = self.local_shell.borrow_mut().take().is_some();
+        released_main || released_local
     }
 
     /// Names of declared app sources served by this carrier.
