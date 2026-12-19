@@ -228,30 +228,32 @@ component App
 }
 
 #[test]
-fn seeded_keys_name_the_nearest_key_in_their_object() {
+fn seeded_keys_distinguish_spelling_repairs_from_retired_icons() {
     let app = App::new();
     let mut manifest = complete();
     manifest["config"]["@exact/sign-in"] = json!({"apple.clientID": "example.com"});
-    manifest["apple"]["permisions"] = manifest["apple"]["permissions"].take();
-    manifest["apple"]
-        .as_object_mut()
-        .unwrap()
-        .remove("permissions");
+    let apple = manifest["apple"].as_object_mut().unwrap();
+    let permissions = apple.remove("permissions").unwrap();
+    apple.insert("permisions".into(), permissions);
+    manifest["icons"] = json!([{"src": "icon.png"}]);
+    manifest["alternate_icons"] = json!([{"name": "Alt", "icons": [{"src": "alt.png"}]}]);
+    manifest["host"]["ios"]["alternate_icons"] = json!([]);
     app.manifest(&manifest);
     let actual = app.run(PREFLIGHT, 1);
-    assert_eq!(actual.len(), 4, "{actual:?}");
-    for (pointer, key) in [
-        ("/apple/permisions", "permissions"),
-        ("/config/@exact~1sign-in/apple.clientID", "apple.clientId"),
+    assert_eq!(actual.len(), 6, "{actual:?}");
+    for (pointer, hint) in [
+        ("/apple/permisions", "`permissions`"),
+        ("/config/@exact~1sign-in/apple.clientID", "`apple.clientId`"),
+        ("/alternate_icons", "Exact 2"),
+        ("/alternate_icons", "primary"),
+        ("/alternate_icons", "`icons`"),
+        ("/host/ios/alternate_icons", "Remove unknown key"),
     ] {
         let error = actual
             .iter()
             .find(|row| row["code"] == "manifest-unknown-key" && row["pointer"] == pointer)
             .unwrap();
-        assert!(error["remedy"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("`{key}`")));
+        assert!(error["remedy"].as_str().unwrap().contains(hint), "{error}");
     }
 }
 

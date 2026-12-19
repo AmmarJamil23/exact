@@ -28,15 +28,13 @@ This prints a migration checklist and leaves your app unchanged. Without a path,
 
 The first lines describe what each host supports and which migration tools are planned. They appear even for an empty project. A pass means the command finished inspecting the source. It leaves installed data, credentials and updates untouched.
 
-The remaining lines name files in your app, as in this output for an Exact 2 app.
+The remaining lines identify manifest fields by JSON pointer and Contract files by path. A file marked `ready for contract migrate` uses spellings that Exact 3 retired. A line and column indicate a manual edit.
 
-```text
-app.json#/rust: Use a value allowed by the manifest schema.
-app.contract: ready for `contract migrate`.
-```
+## Keep the primary iOS icon
 
-- **`app.json`.** Each line names a field by its JSON pointer and says what Exact 3 expects there.
-- **Contract files.** A file marked `ready for contract migrate` uses spellings that Exact 3 retired. A line that gives a line and column needs a manual edit.
+If the checklist reports `app.json#/alternate_icons`, keep the app on Exact 2 while it needs named alternate icons. Exact 3 has no equivalent. Adding the other PNGs to `icons` puts them under the primary icon in a stamped iOS bundle and loses their names.
+
+To preview with the primary icon alone, remove `alternate_icons` from the Exact 3 copy of `app.json`, leave `icons` unchanged and run `exact check ios` in the app directory.
 
 ## Check Siri and Shortcuts metadata on iOS
 

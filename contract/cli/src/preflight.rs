@@ -845,17 +845,15 @@ impl<'a> Issues<'a> {
         known: impl Iterator<Item = &'b str> + Clone,
         pointer: &str,
     ) {
-        let nearest = contract_syntax::suggestion(name, known);
-        let remedy = nearest.map_or_else(
-            || format!("Remove unknown key `{name}`."),
-            |nearest| format!("Replace unknown key `{name}` with `{nearest}` or remove it."),
-        );
-        self.named(
-            "manifest-unknown-key",
-            format!("{pointer}/{}", segment(name)),
-            name,
-            remedy,
-        );
+        let path = format!("{pointer}/{}", segment(name));
+        let remedy = match path.as_str() {
+            "/alternate_icons" => "Keep the app on Exact 2 for named iOS icons. For the primary icon alone, remove `alternate_icons` from the Exact 3 copy and keep `icons`.".into(),
+            _ => contract_syntax::suggestion(name, known).map_or_else(
+                || format!("Remove unknown key `{name}`."),
+                |key| format!("Replace unknown key `{name}` with `{key}` or remove it."),
+            ),
+        };
+        self.named("manifest-unknown-key", path, name, remedy);
     }
 }
 
