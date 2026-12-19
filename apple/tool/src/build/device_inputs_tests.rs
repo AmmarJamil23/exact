@@ -1164,3 +1164,129 @@ fn host_inputs_are_read_from_cargo_records() {
         "expected Cargo records of the three host recipes"
     );
 }
+
+#[test]
+fn only_macos_release_staticlibs_enable_machine_outliner_reruns() {
+    let probe = Probe::new("macos-outliner-selection");
+    let has_outliner = |args: &[String]| {
+        [
+            "-Cllvm-args=-enable-machine-outliner=always",
+            "-Cllvm-args=-machine-outliner-reruns=2",
+        ]
+        .into_iter()
+        .all(|flag| {
+            args.iter()
+                .any(|arg| arg.starts_with("build.rustflags=") && arg.contains(flag))
+        })
+    };
+
+    // macOS release staticlib with mergefunc receives both outliner flags before `--`,
+    // remains idempotent, and still allows later `--config build.rustflags=...` appends.
+    let mut release_mac = rust_archive_in("aarch64-apple-darwin", "out", "exact-apple-inputs");
+    push_rustflags(&mut release_mac, &catalogue::MACOS_RELEASE_MERGE_FLAGS);
+    release_mac.extend(strings(&["--", "-C", "extra-arg=noop"]));
+    catalogue::archive_command(&mut release_mac, &probe.wrapper, "mac").unwrap();
+    assert!(has_outliner(&release_mac), "{release_mac:?}");
+    let sep = release_mac.iter().position(|arg| arg == "--").unwrap();
+    assert!(
+        release_mac[..sep]
+            .iter()
+            .any(|arg| arg.contains("-enable-machine-outliner=always")),
+        "outliner config must precede `--`: {release_mac:?}"
+    );
+    let before_second = release_mac
+        .iter()
+        .filter(|arg| arg.contains("-enable-machine-outliner=always"))
+        .count();
+    catalogue::archive_command(&mut release_mac, &probe.wrapper, "mac").unwrap();
+    let after_second = release_mac
+        .iter()
+        .filter(|arg| arg.contains("-enable-machine-outliner=always"))
+        .count();
+    assert_eq!(before_second, 1);
+    assert_eq!(after_second, 1);
+
+    // Seed: development macOS staticlibs (no mergefunc), iOS staticlibs, and cargo `build`
+    // invocations (such as local Mac store rlibs) stay untouched.
+    let mut dev_mac = rust_archive_in("aarch64-apple-darwin", "out", "exact-apple-inputs");
+    catalogue::archive_command(&mut dev_mac, &probe.wrapper, "dev").unwrap();
+    assert!(!has_outliner(&dev_mac), "{dev_mac:?}");
+
+    let mut ios = rust_archive_in("aarch64-apple-ios", "out", "exact-apple-inputs");
+    push_rustflags(&mut ios, &catalogue::MACOS_RELEASE_MERGE_FLAGS);
+    catalogue::archive_command(&mut ios, &probe.wrapper, "ios").unwrap();
+    assert!(!has_outliner(&ios), "{ios:?}");
+
+    let mut store_build = strings(&[
+        "build",
+        "--release",
+        "--lib",
+        "--target",
+        "aarch64-apple-darwin",
+        "--target-dir",
+        "out",
+        "--config",
+        catalogue::RELEASE_CONFIG,
+    ]);
+    push_rustflags(&mut store_build, &catalogue::MACOS_RELEASE_MERGE_FLAGS);
+    catalogue::archive_command(&mut store_build, &probe.wrapper, "store").unwrap();
+    assert!(!has_outliner(&store_build), "{store_build:?}");
+}
+
+#[test]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn macos_release_outliner_emits_outlined_functions_in_staticlib() {
+    let probe = Probe::new("macos-outliner-codegen");
+    let mut source = String::new();
+    for i in 0..8 {
+        source.push_str(&format!(
+            "#[no_mangle]\n#[inline(never)]\npub extern \"C\" fn f{i}(a: u64, b: u64, c: u64, d: u64) -> u64 {{\n\
+             let x = a.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(13) ^ b.wrapping_add(0x517c_c1b7_2722_0a95);\n\
+             let y = x.wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_right(17) ^ c.wrapping_sub(0x94d0_49bb_1331_11eb);\n\
+             let z = y.wrapping_mul(0x2545_f491_4f6c_dd1d).rotate_left(29) ^ d.wrapping_add({i}u64.wrapping_mul(17));\n\
+             z ^ (z >> 31) ^ a.wrapping_add(b).wrapping_add(c)\n\
+             }}\n"
+        ));
+    }
+    fs::write(&probe.source, source).unwrap();
+
+    let compile = |with_merge: bool, suffix: &str| {
+        let dir = probe.target.join(suffix);
+        let mut args = rust_archive_in("aarch64-apple-darwin", dir.to_str().unwrap(), "probe");
+        args.extend(strings(&[
+            "--offline",
+            "--message-format=json",
+            "--config",
+            "profile.release.opt-level=3",
+        ]));
+        if with_merge {
+            push_rustflags(&mut args, &catalogue::MACOS_RELEASE_MERGE_FLAGS);
+        }
+        let cargo = catalogue::archive_command(&mut args, &probe.wrapper, suffix).unwrap();
+        let output = catalogue::run_recipe_command(&probe.root.0, cargo, "cargo", &args).unwrap();
+        let path = core_product::artifact_archive(&output, "probe").unwrap();
+        let text: usize = run("size", &["-m".into(), path.display().to_string()])
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("Section (__TEXT, __text):"))
+            .filter_map(|rest| rest.trim().parse::<usize>().ok())
+            .sum();
+        let outlined_syms = fs::read(&path)
+            .unwrap()
+            .windows(b"OUTLINED_FUNCTION_".len())
+            .filter(|w| *w == b"OUTLINED_FUNCTION_")
+            .count();
+        (text, outlined_syms)
+    };
+
+    let (outlined_text, outlined_syms) = compile(true, "outlined");
+    let (baseline_text, baseline_syms) = compile(false, "baseline");
+    assert!(
+        outlined_syms > baseline_syms,
+        "expected AArch64 machine outliner to emit outlined helpers (outlined={outlined_syms}, baseline={baseline_syms})"
+    );
+    assert!(
+        outlined_text < baseline_text,
+        "expected AArch64 machine outliner to shrink __text (outlined={outlined_text}, baseline={baseline_text})"
+    );
+}
