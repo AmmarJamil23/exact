@@ -1,13 +1,19 @@
 //! Weak indexes: only returned values own entries; their last drop removes both keys.
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, Weak};
+
+const SHRINK_MIN_CAP: usize = 64;
+const SCRATCH_KEEP_CAP: usize = 1024;
 
 #[doc(hidden)]
 pub struct Table<K: Clone + Eq + Hash + 'static, V: 'static> {
     keys: HashMap<K, Weak<Value<K, V>>>,
     ids: HashMap<usize, Weak<Value<K, V>>>,
     next: usize,
+    peak: usize,
+    scratch: crate::wire::codec::Writer,
 }
 
 impl<K: Clone + Eq + Hash, V> Table<K, V> {
@@ -17,6 +23,8 @@ impl<K: Clone + Eq + Hash, V> Table<K, V> {
             keys: HashMap::new(),
             ids: HashMap::new(),
             next: 0,
+            peak: 0,
+            scratch: crate::wire::codec::Writer::new(),
         }
     }
 
@@ -26,6 +34,15 @@ impl<K: Clone + Eq + Hash, V> Table<K, V> {
         if let Some(value) = t.keys.get(&key).and_then(Weak::upgrade) {
             return value;
         }
+        Self::insert_locked(&mut t, table, key, value)
+    }
+
+    fn insert_locked(
+        t: &mut Self,
+        table: &'static Mutex<Self>,
+        key: K,
+        value: V,
+    ) -> Arc<Value<K, V>> {
         // IDs are never reused: a released raw handle cannot alias a new value.
         t.next = t.next.checked_add(1).expect("calculation handle space");
         assert!(t.next <= usize::MAX >> 3, "calculation handle space");
@@ -37,6 +54,7 @@ impl<K: Clone + Eq + Hash, V> Table<K, V> {
         });
         t.keys.insert(key, Arc::downgrade(&value));
         t.ids.insert(value.id, Arc::downgrade(&value));
+        t.peak = t.peak.max(t.keys.len()).max(t.ids.len());
         value
     }
 
@@ -48,6 +66,39 @@ impl<K: Clone + Eq + Hash, V> Table<K, V> {
     #[cfg(test)]
     pub(super) fn contains(&self, key: &K) -> bool {
         self.keys.contains_key(key)
+    }
+}
+
+impl<V: 'static> Table<Arc<[u8]>, V> {
+    /// Intern by encoding the lookup key into the table's reusable scratch buffer.
+    #[doc(hidden)]
+    pub fn intern_encoded(
+        table: &'static Mutex<Self>,
+        value: V,
+        encode: impl FnOnce(&V, &mut crate::wire::codec::Writer),
+    ) -> Arc<Value<Arc<[u8]>, V>> {
+        let mut t = table.lock().unwrap_or_else(|e| e.into_inner());
+        t.scratch.clear();
+        encode(&value, &mut t.scratch);
+        let lookup: &[u8] = t.scratch.as_slice();
+        if let Some(found) = t.keys.get(lookup).and_then(Weak::upgrade) {
+            if t.scratch.len() > SCRATCH_KEEP_CAP {
+                t.scratch = crate::wire::codec::Writer::new();
+            }
+            return found;
+        }
+        let key: Arc<[u8]> = Arc::from(lookup);
+        if t.scratch.len() > SCRATCH_KEEP_CAP {
+            t.scratch = crate::wire::codec::Writer::new();
+        }
+        Self::insert_locked(&mut t, table, key, value)
+    }
+
+    #[allow(dead_code)]
+    fn _assert_borrow()
+    where
+        Arc<[u8]>: Borrow<[u8]>,
+    {
     }
 }
 
@@ -70,6 +121,20 @@ impl<K: Clone + Eq + Hash, V> Drop for Value<K, V> {
             t.keys.remove(&self.key);
         }
         t.ids.remove(&self.id);
+        if t.keys.is_empty() && t.ids.is_empty() {
+            t.keys.shrink_to_fit();
+            t.ids.shrink_to_fit();
+            t.peak = 0;
+            t.scratch = crate::wire::codec::Writer::new();
+        } else {
+            let live = t.keys.len().max(t.ids.len());
+            if t.peak > SHRINK_MIN_CAP && live.saturating_mul(4) <= t.peak {
+                let target = live.max(16);
+                t.keys.shrink_to(target);
+                t.ids.shrink_to(target);
+                t.peak = live;
+            }
+        }
     }
 }
 

@@ -154,44 +154,70 @@ const GENERICS: [&str; 8] = [
 /// only unquoted, as the compiler reads it (`-apple-system` is
 /// `system-ui`); a quoted one, or any other name, is a family.
 pub fn family_members(text: &str) -> Vec<(bool, String)> {
-    let (mut members, mut start, mut quote) = (Vec::new(), 0, None);
+    let mut out = Vec::new();
+    for_each_family_member(text, |family, name| {
+        out.push((family, name.to_owned()));
+    });
+    out
+}
+
+fn for_each_family_member(text: &str, mut visit: impl FnMut(bool, &str)) {
+    let mut emit = |segment: &str| {
+        let m = segment.trim();
+        let quoted = m.len() >= 2
+            && (m.starts_with('"') && m.ends_with('"') || m.starts_with('\'') && m.ends_with('\''));
+        if quoted {
+            visit(true, &m[1..m.len() - 1]);
+            return;
+        }
+        if m.eq_ignore_ascii_case("-apple-system") {
+            visit(false, "system-ui");
+            return;
+        }
+        if let Some(&generic) = GENERICS.iter().find(|g| g.eq_ignore_ascii_case(m)) {
+            visit(false, generic);
+        } else {
+            visit(true, m);
+        }
+    };
+    let (mut start, mut quote) = (0, None);
     for (i, c) in text.char_indices() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             (None, '"' | '\'') => quote = Some(c),
             (None, ',') => {
-                members.push(&text[start..i]);
+                emit(&text[start..i]);
                 start = i + 1;
             }
             _ => {}
         }
     }
-    members.push(&text[start..]);
-    members
-        .into_iter()
-        .map(|m| {
-            let m = m.trim();
-            let quoted = m.len() >= 2
-                && (m.starts_with('"') && m.ends_with('"')
-                    || m.starts_with('\'') && m.ends_with('\''));
-            if quoted {
-                return (true, m[1..m.len() - 1].to_string());
-            }
-            let lower = m.to_ascii_lowercase();
-            match lower.as_str() {
-                "-apple-system" => (false, "system-ui".into()),
-                g if GENERICS.contains(&g) => (false, lower),
-                _ => (true, m.to_string()),
-            }
-        })
-        .collect()
+    emit(&text[start..]);
 }
 
 /// A family stack's text as a key ([`family_key`]), by its members
 /// ([`family_members`]).
 pub fn family_key_of(text: &str) -> String {
-    let members = family_members(text);
-    family_key(members.iter().map(|(f, n)| (*f, n.as_str())))
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut first = true;
+    for_each_family_member(text, |family, m| {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        if family {
+            out.push('"');
+            for ch in m.chars() {
+                out.push(ch.to_ascii_lowercase());
+            }
+            out.push('"');
+        } else {
+            for ch in m.chars() {
+                out.push(ch.to_ascii_lowercase());
+            }
+        }
+    });
+    out
 }
 
 /// A family stack's members as a key, each a family (`true`) or a generic
@@ -199,18 +225,24 @@ pub fn family_key_of(text: &str) -> String {
 /// as written: `"A  B"` is not `"A B"`), joined by `,` (a plan's stacks are
 /// matched by it).
 pub fn family_key<'a>(members: impl IntoIterator<Item = (bool, &'a str)>) -> String {
-    members
-        .into_iter()
-        .map(|(family, m)| {
-            let name = m.to_ascii_lowercase();
-            if family {
-                format!("\"{name}\"")
-            } else {
-                name
+    let mut out = String::new();
+    for (i, (family, m)) in members.into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        if family {
+            out.push('"');
+            for ch in m.chars() {
+                out.push(ch.to_ascii_lowercase());
             }
-        })
-        .collect::<Vec<_>>()
-        .join(",")
+            out.push('"');
+        } else {
+            for ch in m.chars() {
+                out.push(ch.to_ascii_lowercase());
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

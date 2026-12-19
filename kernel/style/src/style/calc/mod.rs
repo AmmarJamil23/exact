@@ -469,14 +469,14 @@ impl Comparison {
     }
 
     fn intern_entry(entry: Entry) -> Comparison {
-        let mut w = crate::wire::codec::Writer::new();
-        wire::encode(&entry, &mut w);
-        if let Entry::Text { row, .. } = &entry {
-            // The row is no part of the wire form, which the decoder reads
-            // for its own row: it keys the entry here
-            w.u16(*row as u16);
-        }
-        Comparison(Table::intern(&TABLE, Arc::from(w.into_vec()), entry))
+        Comparison(Table::intern_encoded(&TABLE, entry, |entry, w| {
+            wire::encode(entry, w);
+            if let Entry::Text { row, .. } = entry {
+                // The row is no part of the wire form, which the decoder reads
+                // for its own row: it keys the entry here
+                w.u16(*row as u16);
+            }
+        }))
     }
 
     #[doc(hidden)]
@@ -557,14 +557,11 @@ impl Comparison {
     /// computed-value time. A tree is itself.
     #[doc(hidden)]
     pub fn substituted(&self, env: &Env) -> Option<Dimension> {
-        let text = self.with(|e| match e {
-            Entry::Tree(_) => None,
-            Entry::Text { text, row } => Some((text.clone(), *row)),
-        });
-        match text {
-            None => Some(Dimension::Compare(self.clone())),
-            Some((text, row)) => {
-                let text = substitute::substitute(&text, env)?;
+        match &self.0.value {
+            Entry::Tree(_) => Some(Dimension::Compare(self.clone())),
+            Entry::Text { text, row } => {
+                let row = *row;
+                let text = substitute::substitute(text, env)?;
                 if let Some(tree) = owner::expression(&text, false) {
                     return Some(dimension(tree));
                 }
@@ -572,9 +569,10 @@ impl Comparison {
                 // conversion `set_dynamic` makes (`ch`, `in`, `auto` and the
                 // rest); a fallback refuses `rem` and `em`
                 // (`refusal::RELATIVE_FALLBACK`)
-                let value = match parse::is_keyword(&text, "auto") {
-                    true => crate::StyleValue::Auto,
-                    false => crate::StyleValue::Text(text.into()),
+                let value = if parse::is_keyword(&text, "auto") {
+                    crate::StyleValue::Auto
+                } else {
+                    crate::StyleValue::Text(std::borrow::Cow::Borrowed(&text))
                 };
                 let mut props = crate::StyleProps::default();
                 props.set_dynamic(row, &value).ok()?;
@@ -682,13 +680,51 @@ impl Comparison {
     /// Whether it reads the local inset at `edge`.
     #[doc(hidden)]
     pub fn reads_local_edge(&self, edge: Edge) -> bool {
+        const LOCAL_EDGES: [&str; 4] = [
+            "--exact-safe-area-inset-top",
+            "--exact-safe-area-inset-right",
+            "--exact-safe-area-inset-bottom",
+            "--exact-safe-area-inset-left",
+        ];
+        const REGION_EDGES: [[&str; 5]; 4] = [
+            [
+                "--exact-safe-area-corners-inset-top",
+                "--exact-layout-margins-inset-top",
+                "--exact-layout-margins-corners-inset-top",
+                "--exact-readable-content-inset-top",
+                "--exact-readable-content-corners-inset-top",
+            ],
+            [
+                "--exact-safe-area-corners-inset-right",
+                "--exact-layout-margins-inset-right",
+                "--exact-layout-margins-corners-inset-right",
+                "--exact-readable-content-inset-right",
+                "--exact-readable-content-corners-inset-right",
+            ],
+            [
+                "--exact-safe-area-corners-inset-bottom",
+                "--exact-layout-margins-inset-bottom",
+                "--exact-layout-margins-corners-inset-bottom",
+                "--exact-readable-content-inset-bottom",
+                "--exact-readable-content-corners-inset-bottom",
+            ],
+            [
+                "--exact-safe-area-corners-inset-left",
+                "--exact-layout-margins-inset-left",
+                "--exact-layout-margins-corners-inset-left",
+                "--exact-readable-content-inset-left",
+                "--exact-readable-content-corners-inset-left",
+            ],
+        ];
         self.with(|e| match e {
             Entry::Tree(t) => t.any(&|n| matches!(n, Node::Env(EnvTerm::Local(e)) if *e == edge)),
             Entry::Text { text, .. } => {
-                text.contains(&format!("{}{}", env::LOCAL_PREFIX, edge.name()))
-                    || env::Region::ALL
-                        .iter()
-                        .any(|r| text.contains(&format!("-{}{}", r.prefix(), edge.name())))
+                if !text.contains("--exact-") {
+                    return false;
+                }
+                let idx = edge as usize;
+                text.contains(LOCAL_EDGES[idx])
+                    || REGION_EDGES[idx].iter().any(|needle| text.contains(needle))
             }
         })
     }
