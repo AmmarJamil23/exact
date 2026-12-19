@@ -833,7 +833,7 @@ impl<D: DataSource> Presenter<D> {
         let Some(id) = self.focus else {
             // With no focus the root's handlers hear the key; then, unless
             // one prevented it, Tab takes the first stop (LLP 1088 D7.3), and
-            // so does a remote's arrow (LLP 1115.001.003 D4).
+            // so does an Android arrow (LLP 1115.001.003 D4).
             let (error, prevented) = self.key_event(EventKind::Key, name, code, repeat, now_ms);
             if let Some(e) = error {
                 eprintln!("exact: {e}");
@@ -881,7 +881,7 @@ impl<D: DataSource> Presenter<D> {
             .node(id)
             .is_none_or(|n| crate::surfaces::controls::disabled_control(&n))
         {
-            self.remote_leaves_disabled(id, name, now_ms);
+            self.direction_key(name, now_ms);
             return;
         }
         // A grouped grip's keys move its row (LLP 1094 D9).
@@ -916,9 +916,7 @@ impl<D: DataSource> Presenter<D> {
             return;
         }
         let Some(id) = self.focus else {
-            if let Some(d) = remote::Direction::of(name).filter(|_| self.remote()) {
-                self.move_focus_toward(d, now_ms);
-            } else {
+            if !self.direction_key(name, now_ms) {
                 self.desktop_scroll_key(name);
             }
             return;
@@ -946,6 +944,7 @@ impl<D: DataSource> Presenter<D> {
         let Some(node) = self.host.kernel().node(id) else {
             return;
         };
+        let field = node.node_type == NodeType::TextInput;
         let role = node.props.str(PropId::AccessibilityRole);
         // An `href` with no role is a link: a run in a line of text lowers
         // with none.
@@ -955,7 +954,7 @@ impl<D: DataSource> Presenter<D> {
         // it is a link (chat F14).
         let native = exact_kernel::ControlKind::of(node.node_type, node.props)
             == Some(exact_kernel::ControlKind::Button);
-        let pressable = node.node_type != NodeType::TextInput
+        let pressable = !field
             && self
                 .host
                 .runner()
@@ -980,7 +979,7 @@ impl<D: DataSource> Presenter<D> {
         if self.tab_key(id, name, now_ms) || self.menu_button_key(id, name, repeat, now_ms) {
             return;
         }
-        if self.desktop_scroll_key(name) {
+        if (!field && self.direction_key(name, now_ms)) || self.desktop_scroll_key(name) {
             return;
         }
         // The field's own keys: the caret and selection, editing the text it

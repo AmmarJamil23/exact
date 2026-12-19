@@ -176,11 +176,7 @@ impl<D: DataSource> Presenter<D> {
             }
             return true;
         }
-        let Some(d) = Direction::of(name) else {
-            return false;
-        };
-        self.move_focus_toward(d, now_ms);
-        true
+        self.direction_key(name, now_ms)
     }
 
     /// Select at `id`: a bar's target is chosen, a radio is checked, a
@@ -242,19 +238,19 @@ impl<D: DataSource> Presenter<D> {
         true
     }
 
-    /// A remote's arrow at a focus that a commit disabled: the page's keys
-    /// refuse it, and the arrow moves the focus off it all the same (D4).
-    /// Whether it did.
-    pub(super) fn remote_leaves_disabled(&mut self, id: ViewId, name: &str, now_ms: f64) -> bool {
-        let Some(d) = Direction::of(name).filter(|_| self.remote()) else {
+    /// The Android reader supplies a Device even without a touchscreen.
+    pub(super) fn direction_key(&mut self, name: &str, now_ms: f64) -> bool {
+        let Some(d) = Direction::of(name) else {
             return false;
         };
-        let disabled = (self.host.kernel().node(id))
-            .is_none_or(|n| crate::surfaces::controls::disabled_control(&n));
-        if disabled {
-            self.move_focus_toward(d, now_ms);
+        if !self.remote() {
+            let held = self.modifiers();
+            if self.device().is_none() || held.ctrl || held.alt || held.meta {
+                return false;
+            }
         }
-        disabled
+        self.move_focus_toward(d, now_ms);
+        true
     }
 
     /// The page's remote stops in Tab order, with their boxes: its Tab
@@ -325,14 +321,11 @@ impl<D: DataSource> Presenter<D> {
             .contains(&EventKind::Press)
     }
 
-    /// The focus moves to the nearest stop in `d` (D4), and that stop is
-    /// scrolled into view. The stops are the page's ([`Self::page_stops`])
-    /// and the targets of the shell's bars. From no focus, or from one that
-    /// holds stops (a column the app focused), it moves to the first stop in
-    /// Tab order there, else to the bars' first. With none in `d`, the focus
-    /// stays.
-    pub(crate) fn move_focus_toward(&mut self, d: Direction, now_ms: f64) {
-        let bars = self.bar_stops();
+    /// The TV remote also reaches bar targets and enters focused containers.
+    /// On phones, an arrow leaving a container searches outside it.
+    fn move_focus_toward(&mut self, d: Direction, now_ms: f64) {
+        let tv = self.remote();
+        let bars = if tv { self.bar_stops() } else { Vec::new() };
         let page = self.page_stops(&bars);
         let focus = self.focus;
         let from = focus.and_then(|f| {
@@ -341,20 +334,52 @@ impl<D: DataSource> Presenter<D> {
         });
         let mut stops = page.iter().chain(&bars).copied();
         let next = match (focus, from) {
-            (Some(f), Some(from)) => match stops.clone().find(|(id, _)| self.is_inside(*id, f)) {
-                Some((inner, _)) if self.container(f) => Some(inner),
-                _ => nearest(d, from, stops.filter(|(id, _)| *id != f)),
-            },
+            (Some(f), Some(r)) if tv && self.container(f) => stops
+                .clone()
+                .find(|(id, _)| self.is_inside(*id, f))
+                .map(|o| o.0)
+                .or_else(|| nearest(d, r, stops.filter(|(id, _)| *id != f))),
+            (Some(f), Some(r)) => nearest(
+                d,
+                r,
+                stops.filter(|(id, _)| *id != f && (tv || !self.is_inside(*id, f))),
+            ),
             _ => stops.next().map(|(id, _)| id),
         };
-        let Some(next) = next else {
+        let Some(mut next) = next else {
+            if !tv {
+                use snap::WHEEL_NOTCH as STEP;
+                self.scroll_arrow(match d {
+                    Direction::Left => (-STEP, 0.),
+                    Direction::Right => (STEP, 0.),
+                    Direction::Up => (0., -STEP),
+                    Direction::Down => (0., STEP),
+                });
+            }
             return;
         };
         if let Some(e) = self.set_focus(Some(next), now_ms) {
             eprintln!("exact: {e}");
         }
-        // A bar's target is in view in its bar.
-        if !bars.iter().any(|(id, _)| *id == next) {
+        // A focus handler may have just populated the container. Enter
+        // from the same side, unless the handler chose a focus itself.
+        if !tv && self.focus == Some(next) && self.container(next) {
+            let mut children = self
+                .page_stops(&[])
+                .into_iter()
+                .filter(|(id, _)| self.is_inside(*id, next));
+            let child = match from {
+                Some(r) => nearest(d, r, children),
+                None => children.next().map(|o| o.0),
+            };
+            if let Some(inner) = child {
+                next = inner;
+                if let Some(e) = self.set_focus(Some(inner), now_ms) {
+                    eprintln!("exact: {e}");
+                }
+            }
+        }
+        if self.focus == Some(next) && !bars.iter().any(|(id, _)| *id == next) {
             self.keep_in_view(next, reveal::Cause::FocusMove);
         }
     }

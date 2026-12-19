@@ -181,7 +181,7 @@ pub(super) struct WheelSnap {
 /// A browser's wheel notch, in points (the Linux host's `input::LINE`): a tick
 /// this long on an idle scroller moves one snap position at once, unless the
 /// host names it a touchpad's.
-const WHEEL_NOTCH: f32 = 40.0;
+pub(super) const WHEEL_NOTCH: f32 = 40.0;
 
 /// How near a `proximity` snap's position must be to where the scroll would
 /// rest: a third of the snapport.

@@ -86,10 +86,6 @@ ruling, and then those that wait for a device or for a Windows or Android sessio
 
 
 
-- **Android: move focus by direction on an unhandled hardware-keyboard arrow off a TV** (2026-12-06, #3271, LLP 1115.001.003 D3; second half of decision 44). An arrow off a TV (without Ctrl, Alt or Meta) reaches `key=` and the focused control's or role group's default, and otherwise takes the Linux path. Still to build: falling back to directional focus search (`host/painted/src/presenter/remote.rs`) when no control or role group takes the arrow, then scrolling if no candidate lies in that direction. Bar from prior review (`n3271f`): preserve entry direction when a `focus` handler adds a child, exclude descendants when leaving a container, and honour scroll snapping and `overscroll-behavior` when falling back to a scroll.
-
-
-
 - **Android and Windows (`EXACT_INK_RICHEDIT=1`): report `scrollMetrics(id)` for platform-hosted single-line text inputs** (#2785 item 4 follow-up; `host/painted/src/presenter/range_frame.rs`, `host/android/canvas/src/main/java/dev/exact/canvas/Fields.kt`, `host/ink/src/device/d3d11/fields.rs`). These editors need to supply live horizontal scroll offsets and extents.
 - **Update `plan/tables/format.json`'s `_comment` on `scrollMetrics` with the next plan-format change** (#2785 item 4, 2026-12-05; `plan/tables/format.json`). The comment still names only a mounted textarea; defer the text edit to the next actual plan-format change so `FORMAT_DIGEST` does not rotate for a comment alone.
 - **Web `scrollMetrics(id)` excludes `<option>` styled as a scrolling block** (#2785 item 4 review, 2026-12-06; `host/web/geometry-glue.js:20`). `NON_SCROLLPORT` rejects `option` unconditionally, so an `option` inside a `select multiple=true` styled with `display="block"` and `overflow="auto"` scrolls and fires `scroll=` in Chromium while `scrollMetrics` answers `none`; decide per engine from the rendered box when revisiting web scrollport edge cases.

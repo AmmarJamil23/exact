@@ -348,7 +348,8 @@ first, which the system does itself for an `EditText`: the IME takes Back before
 hardware keyboard types into the `EditText`; its Enter is the action key (a textarea's own new line) and its
 Tab the page's. Off the fields, Tab, Shift+Tab and the four arrow keys (without Ctrl, Alt or Meta off a TV) go
 to exact2 by name (`Keys.named`, `Native.namedKey`): Tab moves exact2's focus, while arrows reach `key=`
-handlers and the focused control's or role group's default (directional focus search off a TV waits).
+handlers and the focused control's or role group's default. On phones and tablets an unhandled arrow moves
+focus to the nearest stop in that direction, then scrolls if there is no such stop.
 
 **A field that exact2 takes the focus from gives it up itself.** Two roads led the platform to move the focus
 on its own, both seen with Shelf on a Pixel and both closed in `Fields.kt`. A field that is covered while it

@@ -175,10 +175,9 @@ Not built of D10:
   `alertdialog` today, so the two cannot be told apart (LLP 1115.000 D13.4).
 - Hardware keys on the page forward printable characters, Enter and Backspace (keydown only, at the focused
   node or first root), plus Tab (without Ctrl, Alt or Meta), the four arrows (without Ctrl, Alt or Meta off a
-  TV) and a TV remote's Select (`Keys.named`, `Native.namedKey`, `key`, `keycapture` and `keyup`); moving
-  focus between unrelated controls by arrow off a TV, and other navigation or function keys such as Home, End,
-  PageUp, PageDown, Delete and Escape, are not built for the page (arrows, Tab, Enter, Space and Escape reach
-  a top-layer surface).
+  TV) and a TV remote's Select (`Keys.named`, `Native.namedKey`, `key`, `keycapture` and `keyup`). Home, End,
+  PageUp, PageDown, Delete, Escape and function keys are missing on the page. Arrows, Tab, Enter, Space
+  and Escape reach a top-layer surface.
 
 Not checked on a phone in this menu/dialog qualification: Shelf itself (its Android crate is
 `apps/shelf/android`; the fixture uses its shapes); an `alertdialog` written as a popover (also absent from

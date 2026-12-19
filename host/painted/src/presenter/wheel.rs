@@ -334,13 +334,30 @@ impl<D: DataSource> Presenter<D> {
                 self.host.log(error);
             }
         }
-        let mut at = if dispatched || cancelled {
+        let at = if dispatched || cancelled {
             collection_limits = None;
             cached_bounds.clear();
             self.hit(x, y)
         } else {
             hit
         };
+        self.scroll_chain(at, (dx, dy), touchpad, collection_limits, &cached_bounds);
+    }
+
+    pub(super) fn scroll_arrow(&mut self, delta: (f32, f32)) {
+        self.person_scrolls += 1;
+        self.restore_scroll_anchors();
+        self.scroll_chain(self.focus, delta, false, None, &[]);
+    }
+
+    fn scroll_chain(
+        &mut self,
+        mut at: Option<ViewId>,
+        (dx, dy): (f32, f32),
+        touchpad: bool,
+        mut collection_limits: Option<BTreeMap<ViewId, f32>>,
+        cached_bounds: &[(ViewId, crate::paint::ScrollBounds)],
+    ) {
         while let Some(id) = at {
             let kernel = self.host.kernel();
             let Some(node) = kernel.node(id) else { break };

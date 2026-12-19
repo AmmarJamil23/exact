@@ -1,6 +1,4 @@
-//! A TV remote's D-pad (LLP 1115.001.003 D3, D4): on a device with no
-//! pointer, the arrows move the focus by Android's `FocusFinder` rules and
-//! Select presses it; a phone's arrows do not.
+//! Android directional focus and TV remote actions (LLP 1115.001.003 D3, D4).
 use super::*;
 
 /// Buttons placed by hand: `x` is right of `a` in its row, `y` is nearer but
@@ -33,8 +31,12 @@ const PLACED: &str = r#"component App
 "#;
 
 fn boot(tv: bool) -> Presenter<()> {
+    boot_device(PLACED, tv)
+}
+
+fn desktop(source: &str) -> Presenter<()> {
     let (mut p, error) = Presenter::boot_with(
-        &crate::test_plan(PLACED),
+        &crate::test_plan(source),
         (),
         (600., 400.),
         1.,
@@ -43,6 +45,12 @@ fn boot(tv: bool) -> Presenter<()> {
     )
     .unwrap();
     assert!(error.is_none(), "{error:?}");
+    p.advance(16.);
+    p
+}
+
+fn boot_device(source: &str, tv: bool) -> Presenter<()> {
+    let mut p = desktop(source);
     let device = Device {
         touch: !tv,
         tv,
@@ -93,43 +101,21 @@ fn a_tv_reports_no_pointer_and_no_hover() {
 }
 
 #[test]
-fn from_no_focus_an_arrow_takes_the_first_stop() {
-    let mut p = boot(true);
-    assert_eq!(p.focus(), None);
-    assert_eq!(arrow(&mut p, "ArrowDown"), "a");
-}
-
-#[test]
-fn across_the_row_its_own_node_beats_a_nearer_one_below_it() {
-    let mut p = boot(true);
-    p.set_focus(Some(id(&p, "a")), 0.);
-    assert_eq!(arrow(&mut p, "ArrowRight"), "x", "the beam wins across");
-    assert_eq!(arrow(&mut p, "ArrowLeft"), "a");
-}
-
-#[test]
-fn down_skips_a_negative_tabindex_and_a_hidden_node() {
-    let mut p = boot(true);
-    p.set_focus(Some(id(&p, "a")), 0.);
-    // `minus` is straight below `a` and as near as `y`: as a stop it would
-    // win. Skipped, the near diagonal `y` beats `z`, straight down but far
-    // (up and down, FocusFinder weighs the distance).
-    assert_eq!(arrow(&mut p, "ArrowDown"), "y");
-}
-
-#[test]
-fn at_an_edge_the_focus_stays() {
-    let mut p = boot(true);
-    p.set_focus(Some(id(&p, "a")), 0.);
-    assert_eq!(arrow(&mut p, "ArrowLeft"), "a", "no wrap");
-}
-
-#[test]
-fn a_handler_that_prevents_an_arrow_keeps_the_focus() {
-    let mut p = boot(true);
-    p.set_focus(Some(id(&p, "z")), 0.);
-    assert_eq!(arrow(&mut p, "ArrowUp"), "z");
-    assert!(text(&p, "log").contains("ArrowUp;"), "{}", text(&p, "log"));
+fn arrows_follow_the_beam_and_respect_prevention_on_phone_and_tv() {
+    for tv in [false, true] {
+        let mut p = boot(tv);
+        assert_eq!(p.focus(), None);
+        assert_eq!(arrow(&mut p, "ArrowDown"), "a");
+        assert_eq!(arrow(&mut p, "ArrowLeft"), "a", "no wrap");
+        assert_eq!(arrow(&mut p, "ArrowRight"), "x", "the beam wins across");
+        assert_eq!(arrow(&mut p, "ArrowLeft"), "a");
+        // Down weighs distance. The diagonal beats Z after skipping the
+        // hidden and negative-tabindex stops.
+        assert_eq!(arrow(&mut p, "ArrowDown"), "y");
+        p.set_focus(Some(id(&p, "z")), 0.);
+        assert_eq!(arrow(&mut p, "ArrowUp"), "z", "prevented");
+        assert!(text(&p, "log").ends_with("ArrowUp;"));
+    }
 }
 
 #[test]
@@ -146,10 +132,13 @@ fn select_presses_the_focus_and_toggles_a_checkbox() {
 }
 
 #[test]
-fn a_phones_arrows_move_no_focus() {
-    let mut p = boot(false);
+fn desktop_arrows_leave_plain_buttons_alone() {
+    let mut p = desktop(PLACED);
     p.set_focus(Some(id(&p, "a")), 0.);
-    assert_eq!(arrow(&mut p, "ArrowRight"), "a");
+    for key in ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"] {
+        assert_eq!(arrow(&mut p, key), "a");
+        assert_eq!(p.page(), (0., 0.));
+    }
 }
 
 #[test]
@@ -186,20 +175,7 @@ const RADIOS: &str = r#"component App
 
 #[test]
 fn the_remote_reaches_every_radio_of_a_group_and_select_checks_one() {
-    let (mut p, error) = Presenter::boot_with(
-        &crate::test_plan(RADIOS),
-        (),
-        (600., 400.),
-        1.,
-        PathBuf::new(),
-        PainterChoice::Cpu,
-    )
-    .unwrap();
-    assert!(error.is_none(), "{error:?}");
-    let mut tv = boot(true).device().unwrap().clone();
-    tv.tv = true;
-    assert!(p.set_device(&tv).is_none());
-    p.advance(16.);
+    let mut p = boot_tv(RADIOS);
     p.set_focus(Some(id(&p, "ra")), 0.);
     press(&mut p, "Select", "Enter");
     assert_eq!(arrow(&mut p, "ArrowRight"), "rb", "the unchecked option");
@@ -268,20 +244,7 @@ fn with_nothing_focused_the_root_hears_the_arrow_and_may_keep_it() {
       button "A" testId="a" width=100 height=40
       text log testId="log"
 "#;
-    let (mut p, error) = Presenter::boot_with(
-        &crate::test_plan(ROOT),
-        (),
-        (600., 400.),
-        1.,
-        PathBuf::new(),
-        PainterChoice::Cpu,
-    )
-    .unwrap();
-    assert!(error.is_none(), "{error:?}");
-    let mut tv = boot(true).device().unwrap().clone();
-    tv.tv = true;
-    assert!(p.set_device(&tv).is_none());
-    p.advance(16.);
+    let mut p = boot_tv(ROOT);
     assert_eq!(arrow(&mut p, "ArrowUp"), "", "prevented: no stop taken");
     assert_eq!(arrow(&mut p, "ArrowDown"), "a");
     assert_eq!(text(&p, "log"), "ArrowUp;ArrowDown;");
@@ -289,20 +252,7 @@ fn with_nothing_focused_the_root_hears_the_arrow_and_may_keep_it() {
 
 /// Boot `source` on a TV.
 fn boot_tv(source: &str) -> Presenter<()> {
-    let (mut p, error) = Presenter::boot_with(
-        &crate::test_plan(source),
-        (),
-        (600., 400.),
-        1.,
-        PathBuf::new(),
-        PainterChoice::Cpu,
-    )
-    .unwrap();
-    assert!(error.is_none(), "{error:?}");
-    let tv = boot(true).device().unwrap().clone();
-    assert!(p.set_device(&tv).is_none());
-    p.advance(16.);
-    p
+    boot_device(source, true)
 }
 
 /// A column with a `key` handler is focusable, and none of its controls
@@ -401,20 +351,7 @@ fn a_pressable_row_holding_a_control_is_a_stop() {
 
 /// Boot `source` on a touch device (off a TV, as an Android phone or tablet).
 fn boot_touch(source: &str) -> Presenter<()> {
-    let (mut p, error) = Presenter::boot_with(
-        &crate::test_plan(source),
-        (),
-        (600., 400.),
-        1.,
-        PathBuf::new(),
-        PainterChoice::Cpu,
-    )
-    .unwrap();
-    assert!(error.is_none(), "{error:?}");
-    let phone = boot(false).device().unwrap().clone();
-    assert!(p.set_device(&phone).is_none());
-    p.advance(16.);
-    p
+    boot_device(source, false)
 }
 
 /// Off a TV (touch device), an arrow key reaches `key=` handlers, and
@@ -424,7 +361,7 @@ fn boot_touch(source: &str) -> Presenter<()> {
 fn on_a_touch_device_key_handlers_hear_arrows_and_prevent_stops_the_default() {
     let mut p = boot(false);
     p.set_focus(Some(id(&p, "a")), 0.);
-    assert_eq!(arrow(&mut p, "ArrowRight"), "a");
+    assert_eq!(arrow(&mut p, "ArrowRight"), "x");
     assert_eq!(text(&p, "log"), "ArrowRight;");
 
     let mut prevented = boot_touch(
@@ -528,52 +465,59 @@ fn on_a_touch_device_arrows_work_role_groups_ranges_and_text_fields() {
     assert_eq!(p.field_selection(field), end);
 }
 
-/// Off a TV, an arrow on plain buttons matches the Linux host's focus and
-/// scroll outcome identically (LLP 1115.001.003 D3, first slice).
 #[test]
-fn on_a_touch_device_plain_button_arrows_match_linux() {
-    const PAGE_SRC: &str = r#"component App
+fn phone_arrows_move_between_buttons_then_snap_without_chaining() {
+    let mut p = boot_touch(
+        r#"component App
   view
-    scroll testId="scroller" width=600 height=200
-      column width=600 height=800 gap=12
-        button "First" testId="first" width=120 height=40
-        button "Second" testId="second" width=120 height=40
-"#;
-    let plan = crate::test_plan(PAGE_SRC);
-    let (mut linux, error) = Presenter::boot_with(
-        &plan,
-        (),
-        (600., 400.),
-        1.,
-        PathBuf::new(),
-        PainterChoice::Cpu,
-    )
-    .unwrap();
-    assert!(error.is_none(), "{error:?}");
-    linux.advance(16.);
-    let mut touch = boot_touch(PAGE_SRC);
-
-    linux.set_focus(Some(id(&linux, "first")), 0.);
-    touch.set_focus(Some(id(&touch, "first")), 0.);
-    let scroller_linux = id(&linux, "scroller");
-    let scroller_touch = id(&touch, "scroller");
-    for key in ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"] {
-        assert_eq!(
-            arrow(&mut touch, key),
-            arrow(&mut linux, key),
-            "focus after {key}"
-        );
-        assert_eq!(
-            touch.scroll_of(scroller_touch),
-            linux.scroll_of(scroller_linux),
-            "scroller offset after {key}"
-        );
-        assert_eq!(
-            touch.scroll_of(PAGE),
-            linux.scroll_of(PAGE),
-            "page offset after {key}"
-        );
+    column width=600 height=800
+      scroll testId="list" width=600 height=200 scroll-snap-type="y mandatory" overscroll-behavior-y="contain"
+        column width=600
+          column height=200 scroll-snap-align="start"
+            button "First" testId="first" width=120 height=40
+            button "Second" testId="second" width=120 height=40
+          box height=200 scroll-snap-align="start"
+"#,
+    );
+    let list = id(&p, "list");
+    p.set_focus(Some(id(&p, "first")), 0.);
+    assert_eq!(arrow(&mut p, "ArrowDown"), "second");
+    assert_eq!(p.scroll_of(list), (0., 0.));
+    for _ in 0..2 {
+        assert_eq!(arrow(&mut p, "ArrowDown"), "second");
+        assert_eq!(p.scroll_of(list), (0., 200.));
+        assert_eq!(p.page(), (0., 0.));
     }
+}
+
+#[test]
+fn phone_enters_a_newly_populated_column_from_below() {
+    let mut p = boot_touch(
+        r#"component App
+  state shown = false
+  action show
+    shown = true
+  action hide
+    shown = false
+  view
+    column width=400 height=300
+      column tabindex=0 testId="holder" width=200 height=100 focus=show
+        if shown
+          button "First" width=100 height=40 testId="first"
+          button "Last" width=100 height=40 testId="last"
+      button "Below" width=100 height=40 testId="below" focus=hide
+"#,
+    );
+    let tablet = Device {
+        touch: false,
+        ..Device::phone()
+    };
+    assert!(p.set_device(&tablet).is_none());
+    assert_eq!(arrow(&mut p, "ArrowDown"), "first");
+    p.set_focus(Some(id(&p, "below")), 0.);
+    assert_eq!(arrow(&mut p, "ArrowUp"), "last");
+    p.set_focus(Some(id(&p, "holder")), 0.);
+    assert_eq!(arrow(&mut p, "ArrowDown"), "below");
 }
 
 #[test]
