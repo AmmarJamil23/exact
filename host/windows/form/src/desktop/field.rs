@@ -795,7 +795,7 @@ impl Control {
         self.flush(window)
     }
 
-    pub(super) unsafe fn prepare_back(&self, window: &Window) -> Result<bool> {
+    pub(super) unsafe fn prepare_command(&self, window: &Window) -> Result<bool> {
         self.finish_input(window)?;
         let store = self.store();
         if GetFocus() != self.hwnd || store.edit_target().is_none() {
@@ -842,6 +842,18 @@ impl Control {
             self.resume(window, true)?;
         }
         match key {
+            #[cfg(feature = "documents")]
+            VK_F | VK_F3
+                if self.multiline
+                    && self.private.is_none()
+                    && ((key == VK_F && ctrl && !shift)
+                        || (key == VK_F3 && !ctrl && GetKeyState(VK_MENU.0.into()) >= 0)) =>
+            {
+                if msg.lParam.0 & (1 << 30) == 0 && self.prepare_command(window)? {
+                    let find = window.find.get_or_init(Default::default);
+                    find.start(window, self, key == VK_F, shift)?;
+                }
+            }
             #[cfg(feature = "markdown")]
             VK_B | VK_I if ctrl && !shift && self.store().markdown()?.is_some() => {
                 if msg.lParam.0 & (1 << 30) == 0 {

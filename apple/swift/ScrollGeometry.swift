@@ -5,6 +5,7 @@ import UIKit
 class GeometryScroll: GeometryScrollBase {
   fileprivate weak var geometryHost: SessionView?
   fileprivate var geometryFields: UInt8 = 0
+  fileprivate var readerRevision: UInt64 = 0
   private var pendingSample = false
   private var lastGuides: (CGRect, CGRect)?
 
@@ -33,7 +34,7 @@ class GeometryScroll: GeometryScrollBase {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    if let lastGuides, !pendingSample, guides() != lastGuides { requestSample() }
+    if let lastGuides { requestSample(checking: lastGuides) }
   }
 
   override func adjustedContentInsetDidChange() {
@@ -46,15 +47,24 @@ class GeometryScroll: GeometryScrollBase {
     requestSample()
   }
 
-  private func requestSample() {
-    guard !pendingSample, let host = geometryHost, host.acknowledgement == nil,
-      let node = UInt32(exactly: tag), let generation = host.snapshot?.node(node)?.generation
+  // A reader can disappear while its scroll view stays mounted.
+  private var readerHost: SessionView? {
+    guard let host = geometryHost, host.acknowledgement == nil,
+      host.snapshot?.header.revision == readerRevision
+    else { return nil }
+    return host
+  }
+
+  private func requestSample(checking previous: (CGRect, CGRect)? = nil) {
+    guard !pendingSample, let host = readerHost else { return }
+    if let previous, guides() == previous { return }
+    guard let node = UInt32(exactly: tag), let generation = host.snapshot?.node(node)?.generation
     else { return }
     pendingSample = true
     DispatchQueue.main.async { [weak self, weak host] in
       guard let self else { return }
       self.pendingSample = false
-      guard let host, self.geometryHost === host, host.acknowledgement == nil,
+      guard let host, self.readerHost === host,
         host.views[node] === self, host.snapshot?.node(node)?.generation == generation
       else { return }
       if self.report(host, ExactContentOwnerId(node: node, generation: generation)) {
@@ -97,16 +107,17 @@ class GeometryScroll: GeometryScrollBase {
 // The acknowledgement already schedules a take. Sample once after layout,
 // including first mounts and readers that changed targets.
 @MainActor func sampleScrollGeometry(_ host: SessionView) {
-  guard let session = host.session else { return }
+  guard let session = host.session, let snapshot = host.snapshot else { return }
   var cursor = 0
   var id = ExactContentOwnerId()
   while true {
     let fields = exact_session_next_scroll_geometry(session, &cursor, &id)
     guard fields != 0 else { break }
     guard let port = host.views[id.node] as? GeometryScroll,
-      host.snapshot?.node(id.node)?.generation == id.generation
+      snapshot.node(id.node)?.generation == id.generation
     else { continue }
     port.geometryHost = host
+    port.readerRevision = snapshot.header.revision
     port.geometryFields = fields
     _ = port.report(host, id)
   }

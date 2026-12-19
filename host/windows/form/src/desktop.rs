@@ -1,6 +1,8 @@
 mod button;
 mod clipboard;
 mod field;
+#[cfg(feature = "documents")]
+mod find;
 mod paint;
 #[cfg(feature = "documents")]
 mod save;
@@ -299,6 +301,8 @@ enum Shutdown {
 
 struct Window {
     hwnd: HWND,
+    #[cfg(feature = "documents")]
+    find: std::cell::OnceCell<Box<find::Find>>,
     settings: Option<TextSettings>,
     shown: Cell<Option<Viewport>>,
     wheel: Cell<i32>,
@@ -329,6 +333,29 @@ unsafe fn place(hwnd: HWND, r: RECT) -> Result<()> {
 }
 
 impl Window {
+    unsafe fn new(hwnd: HWND, routed: bool, queue: Queue, received: Receiver<PaintReply>) -> Self {
+        Self {
+            hwnd,
+            routed,
+            #[cfg(feature = "documents")]
+            find: Default::default(),
+            settings: TextSettings::watch(hwnd).ok(),
+            shown: Cell::default(),
+            wheel: Cell::default(),
+            outbox: RefCell::new(queue),
+            received,
+            children: RefCell::default(),
+            installing: Cell::default(),
+            #[cfg(feature = "gpu-fields")]
+            device: Default::default(),
+            #[cfg(feature = "gpu-fields")]
+            session_events: watch_session(hwnd),
+            last: Cell::default(),
+            shutdown: Cell::new(Shutdown::Open),
+            redraw: Cell::new(Redraw::Idle),
+        }
+    }
+
     fn closing(&self) -> bool {
         self.shutdown.get() != Shutdown::Open
     }
@@ -367,7 +394,7 @@ impl Window {
         }
         if msg.hwnd == GetFocus() && msg.lParam.0 & (1 << 30) == 0 {
             if let Some(field) = self.field(msg.hwnd) {
-                if !field.prepare_back(self)? {
+                if !field.prepare_command(self)? {
                     return Ok(true);
                 }
             } else if msg.hwnd != self.hwnd && self.button(msg.hwnd).is_none() {
@@ -713,6 +740,11 @@ impl Window {
             // Let DefWindowProc deliver WM_MOVE and WM_SIZE below.
             self.device.hidden();
         }
+        #[cfg(feature = "documents")]
+        if let Some(find) = self.find.get().filter(|f| f.accepts(msg, l)) {
+            find.receive(self)?;
+            return Ok(LRESULT(0));
+        }
         match msg {
             READY => self.install()?,
             TEXT_SIZE => self.refresh_text_size()?,
@@ -951,6 +983,10 @@ unsafe fn pump<T>(window: &Window, worker: &thread::JoinHandle<T>) -> Result<()>
             }
             continue;
         }
+        #[cfg(feature = "documents")]
+        if window.find.get().is_some_and(|f| f.translate(&msg)) {
+            continue;
+        }
         if let Some(field) = window.field(msg.hwnd) {
             if field.key(window, &msg)? {
                 continue;
@@ -985,24 +1021,7 @@ pub(super) unsafe fn run(
     let handle = hwnd.0 as usize;
     let (queue, rx) = Queue::channel();
     let (publish, received) = sync_channel(1);
-    let window = Box::new(Window {
-        hwnd,
-        routed: plan.routed(),
-        settings: TextSettings::watch(hwnd).ok(),
-        shown: Cell::default(),
-        wheel: Cell::default(),
-        outbox: RefCell::new(queue),
-        received,
-        children: RefCell::default(),
-        installing: Cell::default(),
-        #[cfg(feature = "gpu-fields")]
-        device: Default::default(),
-        #[cfg(feature = "gpu-fields")]
-        session_events: watch_session(hwnd),
-        last: Cell::default(),
-        shutdown: Cell::new(Shutdown::Open),
-        redraw: Cell::new(Redraw::Idle),
-    });
+    let window = Box::new(Window::new(hwnd, plan.routed(), queue, received));
     mount(&window).map_err(|e| e.to_string())?;
     let worker = thread::Builder::new()
         .stack_size(8 << 20)

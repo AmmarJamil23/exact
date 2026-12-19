@@ -31,6 +31,10 @@ Select text and press Ctrl+B or Ctrl+I to toggle bold or italic.
 Right-click for inline code and strikethrough. Markdown markers stay
 visible. Ctrl+Z undoes the formatting in one step.
 
+Press Ctrl+F to find text in the active note. Select a short phrase
+first to put it in the Find box. F3 repeats the search and Shift+F3
+searches backward. Both wrap at the end of the note.
+
 If another program changes your file, copy the draft before closing.
 The editor retries on close and asks before discarding unsaved text.
 An interruption can lose changes since the last save. The document

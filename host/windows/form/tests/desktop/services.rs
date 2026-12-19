@@ -398,24 +398,7 @@ enum Trial<'a> {
 unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()> {
     let (queue, events) = Queue::channel();
     let (send, received) = sync_channel(1);
-    let window = Window {
-        hwnd,
-        routed: plan.routed(),
-        settings: TextSettings::watch(hwnd).ok(),
-        shown: Cell::default(),
-        wheel: Cell::default(),
-        outbox: RefCell::new(queue),
-        received,
-        children: RefCell::default(),
-        installing: Cell::default(),
-        #[cfg(feature = "gpu-fields")]
-        device: Default::default(),
-        #[cfg(feature = "gpu-fields")]
-        session_events: watch_session(hwnd),
-        last: Cell::default(),
-        shutdown: Cell::new(Shutdown::Open),
-        redraw: Cell::new(Redraw::Idle),
-    };
+    let window = Window::new(hwnd, plan.routed(), queue, received);
     mount(&window)?;
     match trial {
         Trial::Services(_) => {

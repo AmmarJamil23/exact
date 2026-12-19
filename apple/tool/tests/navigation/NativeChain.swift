@@ -591,6 +591,20 @@ extension FoldHostProbeMain {
     check(
       guide.layoutFrame.height == 620 && probe_scroll().content.height == 620,
       "missed native content guide change")
+    let active = probe_scroll_calls()
+    scroll.adjustedContentInsetDidChange()
+    host.snapshot?.header.revision += 1
+    probe_scroll_fields(0)
+    sampleScrollGeometry(host)
+    settle()
+    check(probe_scroll_calls() == active, "queued adjustment reached a retired reader")
+    scroll.contentOffset.y = 110
+    settle()
+    check(probe_scroll_calls() == active, "retired reader followed scrolling")
+    host.snapshot?.header.revision += 1
+    probe_scroll_fields(31)
+    sampleScrollGeometry(host)
+    check(probe_scroll().frame.y == 110, "returning reader missed current position")
     scroll.removeFromSuperview()
     settle()
     check(probe_scroll().frame.height == 0, "kept detached scroll measurement")

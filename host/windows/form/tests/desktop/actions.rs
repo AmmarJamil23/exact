@@ -3,6 +3,57 @@ use windows::Win32::UI::Accessibility::*;
 
 const CLIENT: &str = "EXACT_TEST_REVIEW_BUTTON";
 
+#[cfg(feature = "documents")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_find_wraps_in_both_directions_without_editing() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("textarea value", r#"textarea markup="markdown" value"#)
+        .replace("A walk by the river?", "☕ Tea 🍵 tea.");
+    reflow::run(&source, Trial::Markdown(check_find))
+}
+
+#[cfg(feature = "documents")]
+unsafe fn check_find(window: &Window) -> Result<()> {
+    use windows::Win32::UI::Controls::{chx2, edt1};
+    let note = &window.children().fields[1];
+    window.activate(1);
+    let store = note.store();
+    store.select_span(0..0)?;
+    reflow::press_key(window, note, VK_F, true, false, 1)?;
+    let dialog = GetLastActivePopup(window.hwnd);
+    assert_ne!(dialog, window.hwnd);
+    assert_eq!(GetWindow(dialog, GW_OWNER)?, window.hwnd);
+    SetDlgItemTextW(dialog, edt1 as i32, w!("tea"))?;
+    let button = GetDlgItem(Some(dialog), IDOK.0)?;
+    SendMessageW(button, BM_CLICK, None, None);
+    assert_eq!(store.selection(), 2..5);
+    SendMessageW(dialog, WM_CLOSE, None, None);
+    window.activate(1);
+    for (shift, at) in [(false, 9..12), (false, 2..5), (true, 9..12)] {
+        reflow::press_key(window, note, VK_F3, false, shift, 1)?;
+        assert_eq!(store.selection(), at);
+    }
+    store.select_span(3..3)?;
+    reflow::press_key(window, note, VK_F, true, false, 1)?;
+    let dialog = GetLastActivePopup(window.hwnd);
+    assert_eq!(GetWindow(dialog, GW_OWNER)?, window.hwnd);
+    SetDlgItemTextW(dialog, edt1 as i32, w!("Tea"))?;
+    let case = GetDlgItem(Some(dialog), chx2 as i32)?;
+    SendMessageW(case, BM_CLICK, None, None);
+    let button = GetDlgItem(Some(dialog), IDOK.0)?;
+    SendMessageW(button, BM_CLICK, None, None);
+    assert_eq!(
+        store.selection(),
+        2..5,
+        "wrapped through the starting caret"
+    );
+    SendMessageW(dialog, WM_CLOSE, None, None);
+    assert_eq!(store.value()?, "☕ Tea 🍵 tea.");
+    assert_eq!(store.history_steps(), (false, false));
+    Ok(())
+}
+
 #[cfg(feature = "markdown")]
 #[test]
 #[ignore = "run alone in a signed-in Windows session with TSF"]

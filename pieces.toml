@@ -3695,6 +3695,7 @@ grow = [
   [-2, "Let the Windows editor bound text search and return the matching range (LLP 1197 D2)."],
   [393, "Open and save a single Markdown document on the Windows form worker, preserving edits across file conflicts and close (LLP 1197 D6)."],
   [45, "Dispatch Windows Markdown shortcuts and context menu actions through the ordered field input queue (LLP 1197 D2)."],
+  [161, "Find text in a Windows document with the native dialog and repeat a search in either direction (LLP 1197 D2)."],
 ]
 
 [[piece]]
