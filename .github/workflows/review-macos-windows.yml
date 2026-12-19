@@ -39,7 +39,10 @@ jobs:
           df -h .
           xcodebuild -version
           xcrun swiftc --version
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --target wasm32-unknown-unknown --component rustfmt --component clippy
+          printf 'pub fn main() {}\n' | rustc +1.100.1 - --target wasm32-unknown-unknown \
+            -o "$RUNNER_TEMP/check.wasm"
           rustc +1.100.1 -Vv
           cargo +1.100.1 fetch --locked
       - name: Open Settings, check its bounds and reopen it
