@@ -10,7 +10,7 @@ before adding a package to `app.json`.
 
 On **iOS, Android, macOS and Linux**, call `writeText(text=value)` from
 `@exact/clipboard` as a statement. Ordinary iOS apps can also
-[record audio or take photos](#exactmedia), [pick media](#exactphotos)
+[read device information](#exactdevice), [record audio or take photos](#exactmedia), [pick media](#exactphotos)
 and [schedule reminders](#exactnotifications).
 For other device features, check the [built-ins](BUILTINS.md) or supply an
 [app-owned module](AUTHORING.md) for each target.
@@ -98,7 +98,7 @@ or permissions.
 
 ## Call an operation
 
-This example reads device information on the web. Import the operations
+This example reads device information on the web and in a standalone iOS app. Import the operations
 and result shapes you need with `use`. Send an operation that returns a
 value to a mutation. The mutation's `then`
 action runs after a successful reply. Call an operation that returns
@@ -189,7 +189,9 @@ button press. All five targets refuse the `writePng` import with
 
 ### `@exact/device`
 
-Web only. Reads details about the device and its network connection.
+The web supports both operations. A linked iOS app without collections can
+call `getInfo` without starting a network monitor. It returns `"ios"` for
+`os`, the CPU architecture and the active logical processor count.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|

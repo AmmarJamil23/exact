@@ -55,7 +55,7 @@ pub const SLICES: &[Slice] = &[
         dir: "device",
         slice: "core",
         schema: exact_pkg_device::schema,
-        swift: &["swift/ExactDevice.swift"],
+        swift: &["swift/DeviceInfo.swift", "swift/ExactDevice.swift"],
     },
     Slice {
         dir: "keyboard",

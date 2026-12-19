@@ -8,15 +8,25 @@ struct IosSlice {
     id: &'static str,
     package: &'static str,
     slice: &'static str,
+    operations: &'static [&'static str],
     declaration: &'static [u8],
     sources: [&'static str; 2],
 }
 
 const IOS: &[IosSlice] = &[
     IosSlice {
+        id: "local/@exact/device",
+        package: "@exact/device",
+        slice: "core",
+        operations: &["getInfo"],
+        declaration: include_bytes!("../../../registry/declarations/device.json"),
+        sources: ["DeviceInfo.swift", "DeviceProvider.swift"],
+    },
+    IosSlice {
         id: "local/@exact/media",
         package: media::PACKAGE_ID,
         slice: media::AUDIO,
+        operations: &[media::START, media::STOP],
         declaration: include_bytes!("../../../registry/declarations/media.json"),
         sources: ["ExactMedia.swift", "RecordingProvider.swift"],
     },
@@ -24,6 +34,7 @@ const IOS: &[IosSlice] = &[
         id: "local/@exact/media/camera",
         package: media::PACKAGE_ID,
         slice: "camera",
+        operations: &["takePhoto"],
         declaration: include_bytes!("../../../registry/declarations/media.json"),
         sources: ["ExactMediaCamera.swift", "CameraProvider.swift"],
     },
@@ -31,6 +42,7 @@ const IOS: &[IosSlice] = &[
         id: "local/@exact/photos",
         package: "@exact/photos",
         slice: "picker",
+        operations: &["pickMedia"],
         declaration: include_bytes!("../../../registry/declarations/photos.json"),
         sources: ["ExactPhotos.swift", "PhotosProvider.swift"],
     },
@@ -38,6 +50,7 @@ const IOS: &[IosSlice] = &[
         id: "local/@exact/notifications",
         package: "@exact/notifications",
         slice: "local",
+        operations: &["scheduleLocal"],
         declaration: include_bytes!("../../../registry/declarations/notifications.json"),
         sources: ["ExactNotifications.swift", "NotificationsProvider.swift"],
     },
@@ -59,10 +72,11 @@ pub fn bind_ios_calls(file: &mut contract_syntax::File) {
         else {
             continue;
         };
-        if let Some(provider) = IOS
-            .iter()
-            .find(|p| p.package == m.package && p.slice == slice)
-        {
+        if let Some(provider) = IOS.iter().find(|p| {
+            p.package == m.package
+                && p.slice == slice
+                && p.operations.contains(&m.declared.as_str())
+        }) {
             m.package = provider.id.into();
             m.extension = m.package.clone();
         }
@@ -228,7 +242,8 @@ pub fn apple_provider(
         (schema, folder, sources)
     };
     let access = apple_access(app, &schema.package_id, target, &schema.slices[0].grants)?;
-    let temporary_files = provider.is_some_and(|p| p.slice == media::AUDIO)
+    let temporary_files = provider
+        .is_some_and(|p| p.package == media::PACKAGE_ID && p.slice == media::AUDIO)
         || (target == Target::Ios
             && access
                 .names
@@ -252,7 +267,9 @@ fn linked_slice(
     use sha2::{Digest, Sha256};
     let request = format!("schema:{}:{:x}", p.slice, Sha256::digest(p.declaration));
     schema.slices.retain(|s| s.name == p.slice);
-    schema.operations.retain(|op| op.slice == p.slice);
+    schema
+        .operations
+        .retain(|op| op.slice == p.slice && p.operations.contains(&op.name.as_str()));
     schema.streams.clear();
     schema.views.clear();
     if schema.slices.len() != 1 || schema.package_id != p.package {

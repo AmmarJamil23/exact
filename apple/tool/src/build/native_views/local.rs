@@ -222,6 +222,7 @@ fn resolve_packages(
 ) -> Result<Packages, ViewRefusal> {
     use exact_pkg_notifications as notifications;
     const PACKAGES: &[(&str, fn() -> exact_module_schema::ModuleSchema)] = &[
+        (exact_pkg_device::PACKAGE_ID, exact_pkg_device::schema),
         (exact_pkg_media::PACKAGE_ID, exact_pkg_media::schema),
         (exact_pkg_photos::PACKAGE_ID, exact_pkg_photos::schema),
         (notifications::PACKAGE_ID, notifications::schema),

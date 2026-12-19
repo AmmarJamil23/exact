@@ -13,6 +13,7 @@ path = "src/main.rs"
 exact-static-web = { path = "../../web" }
 exact-js-ts-build = { path = "../../js/ts-build" }
 exact-js-ibex = { path = "../../js/ibex" }
+exact-pkg-device = { path = "../../modules/packages/device" }
 exact-pkg-media = { path = "../../modules/packages/media" }
 exact-pkg-photos = { path = "../../modules/packages/photos" }
 exact-pkg-notifications = { path = "../../modules/packages/notifications" }

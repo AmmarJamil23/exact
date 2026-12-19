@@ -1,6 +1,73 @@
 use super::*;
 use std::fs;
 
+#[test]
+fn notes_reads_only_static_device_information() {
+    let device = exact_pkg_device::PACKAGE_ID;
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    fs::write(
+        app.path().join("app.json"),
+        serde_json::json!({"app":{"id":"dev.exact.notes","name":"Notes"},"packages":[device]})
+            .to_string(),
+    )
+    .unwrap();
+    let plan = |source: &str| {
+        fs::write(&entry, source).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+        else {
+            panic!("expected an ordinary app")
+        };
+        plan
+    };
+    let notes = plan(&format!(
+        r#"use getInfo, DeviceInfo from "{device}"
+component App:
+  state system = "Read device"
+  mutation info as shape DeviceInfo then show
+  action read:
+    send info = getInfo()
+  action show:
+    match info:
+      some(value):
+        system = value.os + " on " + value.arch
+      none:
+        system = "No reply"
+  view:
+    button (system) press=read
+"#
+    ));
+    crate::admit_ios_plan(&notes, app.path(), false).unwrap();
+    let pkg = ios(&notes, app.path()).unwrap();
+    assert!(pkg.calls && !pkg.background_calls && !pkg.temporary_files);
+    assert_eq!(pkg.operations.len(), 1);
+    assert_eq!(pkg.operations[0].key, format!("local/{device}.getInfo"));
+    assert!(pkg.providers[0]
+        .bindings
+        .contains("extension DeviceInfo: Codable"));
+    assert!(!pkg.providers[0].bindings.contains("NetworkState"));
+    assert!(pkg.providers[0].sources.iter().all(|file| file.is_file()));
+    let network = plan(&format!(
+        r#"use getNetwork, NetworkState from "{device}"
+component App:
+  mutation status as shape NetworkState
+  action read:
+    send status = getNetwork()
+  view:
+    button "Read network" press=read
+"#
+    ));
+    assert!(crate::admit_ios_plan(&network, app.path(), false).is_err());
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"id":"dev.exact.hello","name":"Hello"}}"#,
+    )
+    .unwrap();
+    let hello = plan("component App:\n  view:\n    text \"Hello\"\n");
+    assert!(!ios(&hello, app.path()).unwrap().selected());
+}
+
 const READING_TYPES: &str = "type Reading = { value: number? }
 type Report = {
   id: string,
