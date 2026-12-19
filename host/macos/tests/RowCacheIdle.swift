@@ -53,14 +53,12 @@ struct MacInlineRuns: Hashable {
 struct MacInlineHits {
   func link(in view: SceneTextView, at point: NSPoint) -> SceneLinkTextView? { nil }
 }
-func deferMacScrollText(_ view: NSView, in scroll: NSScrollView) -> Bool { false }
+func deferMacScrollText(_ view: NSView) -> Bool { false }
 enum MacParagraph {
   static func reader(_ view: SceneTextView) -> NSTextView? { nil }
   static func display(_ reader: NSTextView, _ text: NSAttributedString) {}
 }
-class SceneControlView: NSView {
-  init(nodeId: UInt32, frame: NSRect = .zero) { super.init(frame: frame) }
-  required init?(coder: NSCoder) { fatalError() }
+class SceneControlView: SceneLayerNode {
   func resetForRecycle(newId: UInt32) {}
 }
 

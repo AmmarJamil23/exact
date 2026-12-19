@@ -14,9 +14,7 @@ func macStatusImage(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> 
     let source: ExactSceneImageSource? = snapshot.row(child, .imagesource)
     let image: NSImage?
     if source?.kind == 2 {
-      let name = stringBytes {
-        exact_snapshot_side_text(snapshot.raw, SceneTable.imagesource.rawValue, UInt64(child), $0)
-      }
+      let name = snapshot.sideText(child, .imagesource)
       image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.copy() as? NSImage
     } else if let view = host.views[child] as? SceneImageView, let bitmap = view.currentImage {
       let scale = 18 / CGFloat(max(bitmap.width, bitmap.height))

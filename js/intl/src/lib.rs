@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod blob;
+mod cache;
 pub mod catalogue;
 mod datetime;
 mod number_parts;

@@ -118,6 +118,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("../swift/ScrollClip.swift"),
         &scroll,
         include_str!("../swift/StripReader.swift"),
+        include_str!("../swift/DeferredDisplays.swift"),
         include_str!("../swift/NoInspectorReader.swift"),
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),
@@ -637,6 +638,7 @@ if crossText === textA1 {{
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_single_line_text_9slice_shadow_and_clock_cache_parity() {
+    let identified = include_str!("../swift/IdentifiedView.swift");
     let borders = include_str!("../swift/Borders.swift");
     let text = include_str!("../swift/Text.swift");
     let box_shadow = include_str!("../swift/BoxShadow.swift");
@@ -672,7 +674,7 @@ let macCoreOffMain = false
 let macosHasTypography = false
 protocol MacAccessibilityLeaf: AnyObject {{ var axHidden: Bool {{ get set }} }}
 func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat {{ backing }}
-@MainActor func deferMacScrollText(_ view: NSView, in scroll: NSScrollView) -> Bool {{ false }}
+@MainActor func deferMacScrollText(_ view: NSView) -> Bool {{ false }}
 func macWhitespaceIsPre(_ w: UInt32) -> Bool {{ w == 2 || w == 3 }}
 func macWhitespaceIsPreLine(_ w: UInt32) -> Bool {{ w == 4 }}
 func macWhitespaceIsNowrap(_ w: UInt32) -> Bool {{ w == 1 }}
@@ -695,17 +697,8 @@ enum MacParagraph {{
   @MainActor static func reader(_ view: NSView) -> NSTextView? {{ nil }}
   @MainActor static func display(_ reader: NSTextView, _ text: NSAttributedString) {{}}
 }}
-class SceneIdentifiedView: NSView {{
-  var axIdentifier = ""
-  override func setAccessibilityIdentifier(_ identifier: String?) {{
-    axIdentifier = identifier ?? ""
-    super.setAccessibilityIdentifier(identifier)
-  }}
-}}
-class SceneControlView: SceneIdentifiedView {{
-  var nodeId: UInt32 = 0
-  init(nodeId: UInt32, frame: NSRect = .zero) {{ self.nodeId = nodeId; super.init(frame: frame) }}
-  required init?(coder: NSCoder) {{ fatalError() }}
+{identified}
+class SceneControlView: SceneLayerNode {{
   func resetForRecycle(newId: UInt32) {{ nodeId = newId }}
 }}
 class SceneBoxView: SceneIdentifiedView {{}}

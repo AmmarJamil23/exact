@@ -572,15 +572,6 @@ final class SceneTextView: SceneTextLayerView, MacBorderSurface, MacAccessibilit
 
   var intrinsicLineHeight: CGFloat { lastFontHeight }
 
-  override init(frame: NSRect) {
-    super.init(frame: frame)
-    translatesAutoresizingMaskIntoConstraints = false
-  }
-
-  required init?(coder: NSCoder) {
-    preconditionFailure("create SceneTextView programmatically")
-  }
-
   /// Same-revision recycle immediately followed by `configure`: keep cached glyphs if unchanged.
   func resetForLiveRecycle() {
     MacParagraph.reader(self)?.removeFromSuperview()
@@ -710,9 +701,7 @@ final class SceneTextView: SceneTextLayerView, MacBorderSurface, MacAccessibilit
   }
 
   // Scrolling can move the cached image without drawing the glyphs again.
-  override func updateLayer() {
-    updateLayer(allowDefer: true)
-  }
+  override func updateLayer() { updateLayer(allowDefer: true) }
 
   func updateLayer(allowDefer: Bool) {
     guard let layer else { return }
@@ -736,7 +725,7 @@ final class SceneTextView: SceneTextLayerView, MacBorderSurface, MacAccessibilit
     let scale = rasterScale
     let space = macOutputColorSpace(window)
     if matchesBitmap(size: bounds.size, scale: scale, appearance: drawing, space: space) { return }
-    if allowDefer, let scroll = enclosingScrollView, deferMacScrollText(self, in: scroll) {
+    if allowDefer, deferMacScrollText(self) {
       clearBitmap()
       return
     }
@@ -956,10 +945,6 @@ final class SceneLinkTextView: SceneControlView {
     addSubview(textView)
   }
 
-  required init?(coder: NSCoder) {
-    preconditionFailure("create SceneLinkTextView programmatically")
-  }
-
   override func layout() {
     super.layout()
     if textView.frame != bounds { textView.frame = bounds }
@@ -1092,15 +1077,6 @@ func macTextBitmap(width: Int, height: Int, space: CGColorSpace) -> CGContext? {
       | CGBitmapInfo.byteOrder32Little.rawValue)
 }
 
-func macBitmapContext(
-  _ width: Int, _ height: Int, _ scale: CGFloat = 1,
-  _ space: CGColorSpace = macDeviceRGB
-) -> CGContext? {
-  guard let ctx = macTextBitmap(width: width, height: height, space: space) else { return nil }
-  if scale != 1 { ctx.scaleBy(x: scale, y: scale) }
-  return ctx
-}
-
 class SceneTextLayerView: SceneIdentifiedView {
   private(set) var cachedSize: CGSize = .zero
   private(set) var cachedAppearance: NSAppearance?
@@ -1114,23 +1090,10 @@ class SceneTextLayerView: SceneIdentifiedView {
     return (raw as! CGImage)
   }
 
-  override init(frame: NSRect) {
-    super.init(frame: frame)
-    translatesAutoresizingMaskIntoConstraints = false
-    wantsLayer = true
-    layerContentsRedrawPolicy = .onSetNeedsDisplay
-  }
-
-  required init?(coder: NSCoder) {
-    preconditionFailure("create text view programmatically")
-  }
-
   var rasterScale: CGFloat {
     macRasterScale(self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
   }
 
-  override var isFlipped: Bool { true }
-  override var isOpaque: Bool { false }
   override var wantsUpdateLayer: Bool { true }
 
   func invalidateBitmap() {

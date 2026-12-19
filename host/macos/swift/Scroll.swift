@@ -16,8 +16,17 @@ import QuartzCore
         $0.header.whole == 0 && $0.nodes.isEmpty && $0.removals.isEmpty
           && $0.scroll_extents.isEmpty && !appDialogRowsChanged($0)
       } ?? false)
+  if !reuse, scroll.deferredDisplays != nil { scroll.needsLayout = true }
   scroll.updateExtent(
     reuse ? scroll.flippedDoc.frame.size : extent(), paneSize: paneSize, place: place)
+}
+
+@MainActor func macScrollPath(_ view: NSView) -> some Sequence<NSView> {
+  sequence(first: view) { $0.enclosingScrollView }.dropFirst()
+}
+
+@MainActor func macScrollOwner(_ view: NSView) -> SceneScrollView? {
+  macScrollPath(view).first { $0 is SceneScrollView } as? SceneScrollView
 }
 
 struct MacWheelState {
@@ -111,7 +120,7 @@ final class FlippedDocumentView: NSView {
 /// Responsive `NSScrollView` for macOS with quiet-band caching, knob-drag mouse-up jump protection
 /// (`Exact2 Trap 6`), padding-edge rounded clip masking (`Exact2 Trap 20`), and coalesced
 /// run-loop scroll reporting (`LLP 1172.002` E1, `LLP 1252` Slice 1b).
-final class SceneScrollView: NSScrollView {
+final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   var nodeId: UInt32
   var incarnation: UInt64 = 1
   weak var host: SessionView?
@@ -124,8 +133,7 @@ final class SceneScrollView: NSScrollView {
   fileprivate var adjustingGeometry = false
   fileprivate var lastReportedOffset = 0.0
   var stripReader = MacStripReader()
-  var reportAxis: UInt32 = 0
-  var snapAxis: UInt32 = 0
+  var reportAxis: UInt32 = 0, snapAxis: UInt32 = 0
   var isLiveScrolling = false {
     didSet {
       rowImages?.active = isLiveScrolling
@@ -133,6 +141,8 @@ final class SceneScrollView: NSScrollView {
         inspectorReader = MacInspectorReader()
         stripReader.cancel()
       } else {
+        wheelLive = false
+        settleTimer?.invalidate()
         knob = nil
         discardDeferredPlacement(cancelWrite: false)
         flippedDoc.finishOrder()
@@ -192,8 +202,9 @@ final class SceneScrollView: NSScrollView {
   var wheelState = MacWheelState()
   private var revealing = false
   private var wheelLive = false
-  private var revealTimer: Timer?
+  private var settleTimer: Timer?
   var deferredDisplays: NSHashTable<NSView>?
+  var preparedBand = CGRect.null
   fileprivate var measuredPort: CGSize = .zero
   private struct ListPosition {
     let generation: UInt32
@@ -324,12 +335,9 @@ final class SceneScrollView: NSScrollView {
         target.scrollWheel(with: event)
         return
       }
-      if !isLiveScrolling {
-        handleWillStartLiveScroll()
-        if isLiveScrolling { wheelLive = true }
-      }
+      if !isLiveScrolling { handleWillStartLiveScroll(wheel: true) }
       super.scrollWheel(with: event)
-      if wheelLive { scheduleDeferredSettle(delay: 0.12) }
+      if wheelLive { scheduleDeferredSettle(0.12) }
       return
     }
     // After release only momentum can still use the saved parent.
@@ -380,13 +388,7 @@ final class SceneScrollView: NSScrollView {
   }
 
   private func wheelParent(dx: CGFloat, dy: CGFloat) -> SceneScrollView? {
-    guard !canConsumeWheel(dx: dx, dy: dy) else { return nil }
-    var ancestor = superview
-    while let view = ancestor {
-      if let outer = view as? SceneScrollView { return outer }
-      ancestor = view.superview
-    }
-    return nil
+    canConsumeWheel(dx: dx, dy: dy) ? nil : macScrollOwner(self)
   }
 
   // Keep the document's toolbar credit independent of authored indicator margins.
@@ -728,15 +730,15 @@ final class SceneScrollView: NSScrollView {
     ]
   }
 
-  private func handleWillStartLiveScroll() {
+  private func handleWillStartLiveScroll(wheel: Bool = false) {
     guard host?.views[nodeId] === self else { return }
-    movedGeneration = nil
+    if !wheelLive { movedGeneration = nil }
     if host?.scrollReports.pending[nodeId]?.completed == true {
       host?.flushMacScrollReports(finishedOnly: true)
       guard host?.views[nodeId] === self else { return }
     }
-    revealTimer?.invalidate()
-    wheelLive = false
+    settleTimer?.invalidate()
+    wheelLive = wheel
     isLiveScrolling = true
     let event = NSApp.currentEvent
     knob = event?.type == .leftMouseDown ? KnobPosition(self, event: event) : nil
@@ -748,52 +750,37 @@ final class SceneScrollView: NSScrollView {
     contentView.scrollToPosition(point)
     reflectScrolledClipView(contentView)
     revealing = false
-    scheduleDeferredSettle()
+    if !isLiveScrolling, host?.scrollReports.skipped.contains(nodeId) == true {
+      scheduleDeferredSettle(0.1)
+    }
   }
 
-  private func scheduleDeferredSettle(delay: TimeInterval = 0.1) {
-    guard wheelLive || (!isLiveScrolling && host?.scrollReports.skipped.contains(nodeId) == true)
-    else { return }
+  private func scheduleDeferredSettle(_ delay: TimeInterval) {
     let due = Date().addingTimeInterval(delay)
-    if let revealTimer, revealTimer.isValid {
-      revealTimer.fireDate = due
+    if let settleTimer, settleTimer.isValid {
+      settleTimer.fireDate = due
       return
     }
     let timer = Timer(fire: due, interval: 0, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated {
-        guard let self else { return }
+        guard let self, let host = self.host, host.views[self.nodeId] === self else { return }
         if self.wheelLive {
-          self.wheelLive = false
           self.handleDidEndLiveScroll()
-        } else if !self.isLiveScrolling, let host = self.host,
-          host.views[self.nodeId] === self, host.scrollReports.skipped.contains(self.nodeId)
-        {
+        } else if host.scrollReports.skipped.contains(self.nodeId) {
           host.flushMacScrollSettled(self)
         }
       }
     }
-    revealTimer = timer
+    settleTimer = timer
     RunLoop.main.add(timer, forMode: .common)
   }
 
-  var displayBand: NSRect {
-    contentView.bounds.insetBy(dx: -120, dy: -max(240, contentView.bounds.height * 0.5))
-  }
-
-  private func flushDeferredDisplays() {
-    guard let deferred = deferredDisplays, deferred.count > 0 else { return }
-    let band = displayBand
-    for view in deferred.allObjects
-    where view.enclosingScrollView !== self
-      || view.convert(view.bounds, to: contentView).intersects(band)
-    {
-      deferred.remove(view)
-      if view.enclosingScrollView === self { view.needsDisplay = true }
-    }
-  }
-
   private func handleBoundsDidChange() {
-    flushDeferredDisplays()
+    if deferredDisplays != nil,
+      !preparedBand.contains(contentView.bounds.insetBy(dx: -60, dy: -120))
+    {
+      flushDeferredDisplays()
+    }
     sectionHeaders.position(self)
     if let host { host.geometryObservers.moved(host, nodeId) }
     if let knob {
@@ -884,7 +871,7 @@ final class SceneScrollView: NSScrollView {
     guard isLiveScrolling else { return }
     if wheelLive {
       wheelLive = false
-      revealTimer?.invalidate()
+      settleTimer?.invalidate()
     }
     let ownsView = host?.views[nodeId] === self
     if !ownsView
@@ -1184,8 +1171,9 @@ final class SceneScrollView: NSScrollView {
   }
 
   func resetForRecycle(oldId: UInt32, newId: UInt32, host: SessionView?) {
-    revealTimer?.invalidate()
-    deferredDisplays?.removeAllObjects()
+    settleTimer?.invalidate()
+    deferredDisplays = nil
+    preparedBand = .null
     host?.clearMacScrollReports(for: oldId)
     host?.deferredWrites.remove(self)
     (rowImages, movedGeneration, reportedRange, listAnchor, appearance) = (nil, nil, nil, nil, nil)
@@ -1193,7 +1181,7 @@ final class SceneScrollView: NSScrollView {
       MacSectionHeaders(), MacInspectorReader(), MacStripReader(), MacWheelState()
     )
     (lastClipOffset, lastReportedOffset, measuredPort, listRowCount) = (.zero, 0, .zero, 0)
-    (nodeId, reportAxis, snapAxis, isLiveScrolling, wheelLive) = (newId, 0, 0, false, false)
+    (nodeId, reportAxis, snapAxis, isLiveScrolling) = (newId, 0, 0, false)
     incarnation &+= 1
     syncAccessibility(label: "", identifier: "", hidden: false)
     setScrollPolicy(nil)

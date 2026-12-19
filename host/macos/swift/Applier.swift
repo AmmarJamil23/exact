@@ -217,10 +217,9 @@ extension SessionView {
       box.syncAccessibilityState(enabled: !box.isDisabled, hidden: hidden)
       return true
     }
-    guard let artwork = view as? MacAccessibilityLeaf,
-      !(artwork is SceneTextView && !view.subviews.isEmpty)
-    else { return false }
-    artwork.axHidden = hidden
+    if let text = view as? SceneTextView, MacParagraph.reader(text) != nil { return false }
+    guard let leaf = view as? MacAccessibilityLeaf else { return false }
+    leaf.axHidden = hidden
     return true
   }
 
@@ -514,7 +513,7 @@ extension SessionView {
             direct
             ? (upInert || ((snapshot.node(id)?.flags ?? 0) & SceneFlag.authoredInert) != 0)
             : snapshot.inert(id)
-          let hidden = upHidden || (hasHidden && snapshot.hiddenByAuthor(id))
+          let hidden = upHidden || (hasHidden && snapshot.hiddenRoots.contains(id))
           if !set.contains(id)
             && (placementSet.contains(id)
               || !applyInheritedState(id, snapshot, inert: inert, hidden: inert || hidden))
@@ -523,7 +522,7 @@ extension SessionView {
           }
           for child in snapshot.children(id) { stack.append((child, inert, hidden)) }
         }
-        touched = set.union(inertRoots).union(accessibilityRoots)
+        touched = set.union(seen)
       }
       updates = Array(set)
       placementSet.formUnion(set)

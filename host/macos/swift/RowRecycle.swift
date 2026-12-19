@@ -22,19 +22,6 @@ private struct MacRowShape: Hashable {
   }
 }
 
-extension SceneScrollView: MacAccessibilityLeaf {}
-
-@MainActor func deferMacScrollText(_ view: NSView, in scroll: NSScrollView) -> Bool {
-  guard let s = scroll as? SceneScrollView,
-    s.contentView.bounds.width > 0, s.contentView.bounds.height > 0,
-    !view.convert(view.bounds, to: s.contentView).intersects(s.displayBand)
-  else { return false }
-  let table = s.deferredDisplays ?? NSHashTable<NSView>.weakObjects()
-  s.deferredDisplays = table
-  table.add(view)
-  return true
-}
-
 extension SessionView {
   func prepareMacRowRecycle(_ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32])
     -> MacRowRecyclePlan

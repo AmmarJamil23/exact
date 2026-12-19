@@ -58,9 +58,7 @@
         states.removeValue(forKey: id)?.clear()
         continue
       }
-      let wire = stringBytes {
-        exact_snapshot_side_text(snapshot.raw, SceneTable.keyframeanim.rawValue, UInt64(id), $0)
-      }
+      let wire = snapshot.sideText(id, .keyframeanim)
       let r: ExactSceneTransform = snapshot.row(id, .transform) ?? .init()
       let (w, h) = (Float(view.bounds.width) / 100, Float(view.bounds.height) / 100)
       let basis = Basis(
