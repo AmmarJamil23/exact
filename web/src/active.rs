@@ -3,6 +3,7 @@
 pub(crate) mod events;
 use crate::lowering::{lower, parameters, Expr, Stage};
 use crate::plan::Plan;
+use crate::projection::enclosing_arm;
 use crate::projection::props::{disposition, Disposition};
 use exact_kernel_style::{NodeType, PropId};
 use exact_plan::{
@@ -124,18 +125,6 @@ pub(crate) fn numeric(plan: &Plan, ty: TypesId) -> bool {
                 .is_some_and(|elem| plan.type_(elem).kind == TypeKind::Number)
 }
 
-pub(crate) fn in_region(plan: &Plan, mut node: exact_plan::NodesRow) -> bool {
-    loop {
-        if node.arm.is_some() {
-            return true;
-        }
-        let Some(parent) = node.parent else {
-            return false;
-        };
-        node = plan.node(parent);
-    }
-}
-
 fn handles_blur(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Blur)
 }
@@ -225,8 +214,9 @@ pub(crate) fn form(plan: &Plan) -> bool {
             {
                 return false;
             }
-            let marked = active.node(plan, NodesId(id as u32), false, false, true, &mut census);
-            if !census.refusals.is_empty() || marked && in_region(plan, node) {
+            let site = NodesId(id as u32);
+            let marked = active.node(plan, site, false, false, true, &mut census);
+            if !census.refusals.is_empty() || marked && enclosing_arm(plan, site).is_some() {
                 return false;
             }
         }

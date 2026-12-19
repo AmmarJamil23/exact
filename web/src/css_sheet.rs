@@ -45,8 +45,13 @@ pub(crate) fn fold_js_style_parts(parts: Vec<String>) -> Vec<String> {
 
 /// A split template can remount a row in a document without the original page's class rule.
 pub(crate) fn can_share_class(plan: &Plan, site: NodesId, census: &crate::census::Census) -> bool {
-    census.css_sheet.enabled
-        && !(census.split_regions && crate::active::in_region(plan, plan.node(site)))
+    let authored = |id| {
+        let b = plan.binding(id);
+        b.kind == BindingKind::Style && b.written
+    };
+    let split = census.split_regions
+        || census.data_regions && plan.node(site).bindings.iter().any(authored);
+    census.css_sheet.enabled && (!split || crate::projection::enclosing_arm(plan, site).is_none())
 }
 
 /// Whether all style bindings on `site` are compile-time static literals (safe for
