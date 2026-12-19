@@ -189,7 +189,7 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
         ("`line\nline` ", true),
         ("` unfinished", false),
         ("```rust\n", true),
-        ("~~~rust\r\n**raw**\r\n  ~~~\r\n", false),
+        ("~~~rust\r\n**raw**\r\n  ~~~\r\n", true),
         ("[unfinished", false),
         ("[one [two](b)](a)", true),
         ("[text](url", false),
@@ -277,7 +277,11 @@ fn check_styles(doc: &Document, source: &str, add: &str) {
     let mut view = doc.markdown().unwrap();
     let mut offset = 0;
     for (n, line) in source.split_inclusive('\n').enumerate() {
-        let units = line.trim_end_matches(['\r', '\n']).encode_utf16().count();
+        let content = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
+        let units = content.encode_utf16().count();
         let mut actual = vec![0; units];
         for run in view.line(n) {
             let flags = (u8::from(run.italic) * md::ITALIC)
@@ -286,7 +290,10 @@ fn check_styles(doc: &Document, source: &str, add: &str) {
                 | (u8::from(run.rgba == 0x596679ff) * md::MARKER)
                 | (u8::from(run.rgba == 0x126553ff) * md::CODE)
                 | (u8::from(run.rgba == 0x1558b2ff) * md::LINK);
-            actual[run.range].fill(flags);
+            // DirectWrite keeps the heading weight under inline colors.
+            for style in &mut actual[run.range] {
+                *style |= flags;
+            }
         }
         assert_eq!(
             actual,
@@ -401,4 +408,226 @@ fn seeded_starting_emphasis_stays_within_a_short_section() {
     let mut view = doc.markdown().unwrap();
     assert!(view.line(line + 1).iter().any(|s| s.italic));
     assert_eq!(view.context(line + 1), 96..99);
+}
+
+#[test]
+fn seeded_whitespace_ends_emphasis_only_outside_fences() {
+    for gap in ["  \n", "\t\r\n", " \u{a0}\u{2003}\n", ">\n", "  > > \t\r\n"] {
+        let mut source = format!("*first\n{gap}last*\n\n~~~\n{gap}*code*\n~~~\n");
+        let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+        let before = doc.markdown().unwrap();
+        let at = "*first\n".len();
+        let mut previous = gap;
+        for (add, end) in [
+            ("\u{200b}\n", 4),
+            (gap, 2),
+            ("🦊\r\n", 4),
+            (gap, 2),
+            ("", 3),
+            (gap, 2),
+        ] {
+            doc.replace(at..at + previous.encode_utf16().count(), add)
+                .unwrap();
+            source.replace_range(at..at + previous.len(), add);
+            previous = add;
+            let mut view = doc.markdown().unwrap();
+            assert_eq!(view.context(0), 0..end);
+            assert_eq!(view.line(0).iter().any(|s| s.italic), add != gap);
+            check_styles(&doc, &source, add);
+        }
+        assert_eq!(before.context(0), 0..2);
+        assert_eq!(before.context(2), 2..4);
+    }
+}
+
+#[test]
+fn seeded_empty_quotes_separate_replies_until_they_contain_text() {
+    let prefix = "> - *First\r\n";
+    let item = format!("{prefix}> note\r\n> reply*\r\n");
+    let mut source = item.repeat(80);
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let at = 40 * item.len() + prefix.len();
+    let mut previous = "> note";
+    // A break leaves the reply on its own. With content, keep the
+    // whole list item so the parser can pair the emphasis markers.
+    for (line, start) in [
+        (">", 122),
+        (">    > \u{2003}", 122),
+        (">     >", 120),
+        ("> \u{200b}", 120),
+        ("   > >", 122),
+        ("    >", 120),
+        (&">".repeat(255), 122),
+        (&">".repeat(256), 120),
+        ("> 🦊", 120),
+    ] {
+        doc.replace(at..at + previous.encode_utf16().count(), line)
+            .unwrap();
+        source.replace_range(at..at + previous.len(), line);
+        let view = doc.markdown().unwrap();
+        assert_eq!(view.context(122).start, start, "{line:?}");
+        check_styles(&doc, &source, line);
+        previous = line;
+    }
+}
+
+#[test]
+fn seeded_blank_line_inside_an_indexed_markdown_group_splits_the_parse() {
+    let row = "museum\n";
+    let mut source = row.repeat(128);
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let start = 71 * row.len();
+    doc.replace(start..start + 6, "   ").unwrap();
+    source.replace_range(start..start + 6, "   ");
+    assert_eq!(doc.markdown().unwrap().context(72).start, 72);
+    assert_eq!(doc.markdown().unwrap().context(71).end, 72);
+    check_styles(&doc, &source, "   ");
+}
+
+#[test]
+fn seeded_inline_delimiters_leave_the_next_markdown_section_independent() {
+    let section = "## Today\r\n*unfinished 🦊\r\n";
+    let mut source = section.repeat(80);
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let header = 40 * section.len();
+    let at = source[..header].encode_utf16().count();
+    let mut previous = "## Today";
+    for (text, local) in [
+        ("## Using ```ticks```", true),
+        ("## Use ~~~ here", true),
+        ("## ```", true),
+        ("   ```rust", false),
+        ("## Next", true),
+        ("   ~~~", false),
+        ("## Done", true),
+    ] {
+        doc.replace(at..at + previous.encode_utf16().count(), text)
+            .unwrap();
+        source.replace_range(header..header + previous.len(), text);
+        let view = doc.markdown().unwrap();
+        if local {
+            assert_eq!(view.context(81), 80..82, "{text}");
+            assert_eq!(view.context(83), 82..84);
+        }
+        check_styles(&doc, &source, text);
+        previous = text;
+    }
+}
+
+#[test]
+fn seeded_closing_fence_restores_independent_markdown_sections() {
+    let section = "## Today\r\n*unfinished 🦊\r\n";
+    for fence in ["~~~", "   ````"] {
+        let prefix = format!("{fence}rust\r\n*code*\r\n");
+        let start = prefix.len();
+        let mut source = format!("{prefix}{fence}\r\n{}", section.repeat(80));
+        let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+        let old = doc.markdown().unwrap();
+        let mut previous = fence;
+        for closer in [fence, "   ", fence, "~~", fence, "   ```", fence, "", fence] {
+            doc.replace(start..start + previous.len(), closer).unwrap();
+            source.replace_range(start..start + previous.len(), closer);
+            let mut view = doc.markdown().unwrap();
+            if closer == fence {
+                assert_eq!(view.context(84), 83..85);
+                assert!(view.line(83).iter().any(|s| s.bold));
+            } else {
+                assert_eq!(view.line(83)[0].rgba, 0x126553ff);
+            }
+            previous = closer;
+            check_styles(&doc, &source, closer);
+        }
+        assert_eq!(old.context(84), 83..85);
+    }
+}
+
+#[test]
+fn seeded_prose_before_a_fence_keeps_its_own_styles() {
+    let section = "## Report\r\n*unfinished 🦊\r\n";
+    let prefix = section.repeat(80);
+    let start = prefix.encode_utf16().count();
+    let mut source = format!("{prefix}~~~rust\r\n*code*\r\n~~~\r\n# After\r\n");
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let mut previous = "~~~rust";
+    for marker in ["~~~rust", "~~", "~~~\r", "~~~", "    ~~~", "```", "~~~rust"] {
+        doc.replace(start..start + previous.len(), marker).unwrap();
+        source.replace_range(prefix.len()..prefix.len() + previous.len(), marker);
+        let view = doc.markdown().unwrap();
+        assert_eq!(view.context(81), 80..82, "{marker}");
+        if marker.starts_with("~~~") {
+            assert_eq!(view.context(159), 158..160);
+        }
+        check_styles(&doc, &source, marker);
+        previous = marker;
+    }
+
+    // Deleting across the opener can make the closer open a new block.
+    let cut = 79 * section.len();
+    let at = source[..cut].encode_utf16().count();
+    let end = source.find("*code*").unwrap();
+    doc.replace(at..source[..end].encode_utf16().count(), "## Visit\n")
+        .unwrap();
+    source.replace_range(cut..end, "## Visit\n");
+    check_styles(&doc, &source, "remove opener");
+}
+
+#[test]
+fn seeded_table_rows_keep_cell_styles_until_the_table_ends() {
+    let row = "| *Report* | 🦊 [link](url) |\r\n";
+    let prefix = format!("Title | Notes\r\n:-- | --:\r\n{}", row.repeat(80));
+    let mut source = format!("{prefix}# Name | **bold**\r\n~~~ | *plain*\n{row}## End\n");
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let original = doc.markdown().unwrap();
+    let at = prefix.encode_utf16().count();
+    let mut prior = "# Name | **bold**";
+    for (text, table) in [
+        ("# Name | **bold**", true),
+        ("# *one | two*", true),
+        ("| *one\\|two* | [^a]", true),
+        ("- [x] 東京 | ~~past~~\n| next | `now`", true),
+        ("# Name", false),
+        ("# Name | **bold**", true),
+        ("", false),
+        ("- [ ] *a\\|b*", true),
+        ("| end |", true),
+    ] {
+        doc.replace(at..at + prior.encode_utf16().count(), text)
+            .unwrap();
+        source.replace_range(prefix.len()..prefix.len() + prior.len(), text);
+        prior = text;
+        check_styles(&doc, &source, text);
+        let mut view = doc.markdown().unwrap();
+        assert_eq!(view.context(81), 81..82);
+        if table {
+            assert_eq!(view.context(82), 82..83);
+        }
+        let following = 84 + text.matches('\n').count();
+        assert_eq!(view.line(following).iter().any(|s| s.italic), table);
+    }
+    let rule = "Title | Notes\r\n".len();
+    doc.replace(rule..rule + 1, "X").unwrap();
+    source.replace_range(rule..rule + 1, "X");
+    check_styles(&doc, &source, "break the table rule");
+    assert_eq!(original.context(82), 82..83);
+}
+
+#[test]
+fn seeded_literal_pipes_allow_local_edits_until_a_table_forms() {
+    let line = "*Report* | Visits\n";
+    let mut source = line.repeat(160);
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let at = 64 * line.len();
+    let rule = "|--|--|\n";
+    for add in [rule, ""] {
+        let end = if add.is_empty() { at + rule.len() } else { at };
+        doc.replace(at..end, add).unwrap();
+        source.replace_range(at..end, add);
+        check_styles(&doc, &source, add);
+        let view = doc.markdown().unwrap();
+        if add.is_empty() {
+            assert!(view.context(96).len() <= 64);
+        } else {
+            assert_eq!(view.context(96), 96..97);
+        }
+    }
 }

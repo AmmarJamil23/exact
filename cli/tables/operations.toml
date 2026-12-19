@@ -1909,19 +1909,20 @@ refused = '{"type":"object","required":["checkpoint"],"additionalProperties":fal
 [[operation]]
 verb = "test"
 summary = "Run authored Contract tests in fresh hostless sessions."
-description = "Run the selected test file, or app.test.contract, one fresh session per test. Reports failures, injected replies and the journal checkpoint."
+description = "Uses app.test.contract by default. Reports failures, injected replies, checkpoints and why a test could not run."
 handler = "crate::ops::verify::test"
 target = { name = "file", required = false, help = "Test file or standalone component file." }
 hosts = []
 side_effects = ["writes-files", "spawns"]
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "session.refused", "verify.false"]
+refusals = ["session.no-app", "session.refused", "verify.false", "verify.incomplete"]
 output = """
 {"type":"object","required":["tests"],"additionalProperties":false,"properties":{
   "tests":{"type":"array","items":{"type":"object","additionalProperties":false,
     "required":["name","failures","injected","carrier_asks","inputs","checkpoint"],
     "properties":{"name":{"type":"string"},"failures":{"type":"array","items":{"type":"string"}},
+      "unknown":{"type":"string","description":"Why the test could not run."},
       "injected":{"type":"array","items":{"type":"object"}},"carrier_asks":{"type":"integer"},
       "inputs":{"type":"array","items":{"type":"string"}},"checkpoint":{"type":["string","null"]}}
   }}
@@ -1931,10 +1932,11 @@ output = """
 verb = "verify"
 summary = "Check hostless app facts and print a receipt."
 description = """
-Bounded walk checks errors, controls, reachability, URLs, and reply order.
-Exhaustive walks merge and cut no paths. In app.test.contract use
-`expect request`, `expect no requests` or `expect fetch "prefix" [method METHOD] times == N`.
-Fresh sessions replay counterexamples. Long walks return a wait handle."""
+Walks check errors, controls, reachability, URLs and reply order.
+Exhaustive walks keep every path. In app.test.contract use
+`expect request`, `expect no requests` or `expect fetch "prefix" [method M]`
+with `times == N` or `has header "name"`. Failures replay in fresh sessions.
+Long walks return a handle."""
 handler = "crate::ops::verify::verify"
 flags = [
     { name = "handle", help = "Return the walk's handle immediately; take its receipt with exact wait." },
@@ -2370,6 +2372,7 @@ refusals = [
   "build.host-unavailable",
   "build.stamp-refused",
   "check.finding",
+  "check.warning",
 ]
 output = '''
 {

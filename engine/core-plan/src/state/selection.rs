@@ -4,6 +4,20 @@ use crate::vocab::no_std_prelude::*;
 use exact_core::layout_seam::LayoutDriver;
 use exact_plan::{Opcode, Plan};
 
+pub(super) fn event_args(
+    kind: exact_plan::EventKind,
+    args: &[exact_plan::Value],
+    remaining: usize,
+) -> &[exact_plan::Value] {
+    use exact_plan::EventKind::*;
+    match kind {
+        Pointerdown | Pointermove | Pointerup if remaining == 0 => &[],
+        #[cfg(exact_geometry_observers)]
+        Resize | Intersect => &args[..args.len().min(remaining)],
+        _ => args,
+    }
+}
+
 pub fn direct(body: &[u8], load: Opcode) -> Option<u32> {
     let [op, a, b, c, d, ret] = *body else {
         return None;
@@ -37,7 +51,7 @@ pub fn plain_text_root(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == exact_plan::BindingKind::Prop
                 && b.id == PropId::Text as u16
-                && direct(p.code(b.expr), Opcode::Str).is_some()
+                && direct(&p.code_at(b.expr), Opcode::Str).is_some()
         })
 }
 

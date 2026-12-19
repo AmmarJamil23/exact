@@ -4452,14 +4452,14 @@ exact test: Run authored Contract tests in fresh hostless sessions.
 
 Usage: exact test [file]
 
-Run the selected test file, or app.test.contract, one fresh session per test. Reports failures, injected replies and the journal checkpoint.
+Uses app.test.contract by default. Reports failures, injected replies, checkpoints and why a test could not run.
 
 Hosts: none; it takes no host.
 Target: <file>, optional. Test file or standalone component file.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, spawns.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.refused, verify.false, and the parser's.
+Refusals: session.no-app, session.refused, verify.false, verify.incomplete, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -4502,6 +4502,10 @@ Its result, when it passes:
           },
           "name": {
             "type": "string"
+          },
+          "unknown": {
+            "description": "Why the test could not run.",
+            "type": "string"
           }
         },
         "required": [
@@ -4531,10 +4535,11 @@ exact verify: Check hostless app facts and print a receipt.
 
 Usage: exact verify [--depth <integer>] [--states <integer>] [--merge <string>] [--handle]
 
-Bounded walk checks errors, controls, reachability, URLs, and reply order.
-Exhaustive walks merge and cut no paths. In app.test.contract use
-`expect request`, `expect no requests` or `expect fetch "prefix" [method METHOD] times == N`.
-Fresh sessions replay counterexamples. Long walks return a wait handle.
+Walks check errors, controls, reachability, URLs and reply order.
+Exhaustive walks keep every path. In app.test.contract use
+`expect request`, `expect no requests` or `expect fetch "prefix" [method M]`
+with `times == N` or `has header "name"`. Failures replay in fresh sessions.
+Long walks return a handle.
 
 Hosts: none; it takes no host.
 Target: none.
@@ -4817,7 +4822,7 @@ Flags:
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns.
 Progress: events. Cancellation: per-file.
-Refusals: build.release-requires-catalogue-link, build.producer-unavailable, build.signing-unavailable, build.host-unavailable, build.stamp-refused, check.finding, and the parser's.
+Refusals: build.release-requires-catalogue-link, build.producer-unavailable, build.signing-unavailable, build.host-unavailable, build.stamp-refused, check.finding, check.warning, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 

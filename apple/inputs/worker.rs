@@ -909,6 +909,10 @@ pub unsafe extern "C" fn exact_worker_create_styled_ctx_inputs(
     )
 }
 
+fn failed_worker(msg: &str) -> *mut c_void {
+    Box::into_raw(Box::new(WorkerSession::failed(msg.into()))).cast()
+}
+
 unsafe fn start_styled(
     bytes: *const u8,
     len: usize,
@@ -918,16 +922,9 @@ unsafe fn start_styled(
     platform: impl FnOnce() -> Box<dyn StyledPlatform> + Send + 'static,
 ) -> *mut c_void {
     if bytes.is_null() || len == 0 {
-        return Box::into_raw(Box::new(WorkerSession::failed(
-            "empty plan; embed a compiled plan".into(),
-        )))
-        .cast();
+        return failed_worker("empty plan; embed a compiled plan");
     }
-    let bytes = slice::from_raw_parts(bytes, len);
-    let plan_bytes = match exact_apple_session::bundled_plan(bytes) {
-        Some(bundle) => std::borrow::Cow::Borrowed(bundle),
-        None => std::borrow::Cow::Owned(bytes.to_vec()),
-    };
+    let plan_bytes = exact_apple_session::BootBytes::from(slice::from_raw_parts(bytes, len));
     let session = WorkerSession::start(
         move |_| core_styled_engine(&plan_bytes, id, platform(), viewport),
         links.is_null(),
@@ -942,7 +939,7 @@ struct SendMeasure(Measure);
 unsafe impl Send for SendMeasure {}
 
 /// # Safety
-/// Plan bytes are copied before spawning the worker thread. `measure` must be thread-safe.
+/// Transient plans are copied before the worker starts. `measure` must be thread-safe.
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_create_inputs(
     bytes: *const u8,
@@ -955,18 +952,12 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
     links: *mut c_void,
 ) -> *mut c_void {
     if bytes.is_null() || len == 0 {
-        return Box::into_raw(Box::new(WorkerSession::failed(
-            "empty plan; embed a compiled plan".into(),
-        )))
-        .cast();
+        return failed_worker("empty plan; embed a compiled plan");
     }
     let Some(measure) = measure else {
-        return Box::into_raw(Box::new(WorkerSession::failed(
-            "missing text measurer; supply the platform callback".into(),
-        )))
-        .cast();
+        return failed_worker("missing text measurer; supply the platform callback");
     };
-    let plan_bytes = slice::from_raw_parts(bytes, len).to_vec();
+    let plan_bytes = exact_apple_session::BootBytes::from(slice::from_raw_parts(bytes, len));
     let viewport = Viewport {
         width,
         height,
@@ -983,7 +974,7 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
 }
 
 /// # Safety
-/// Plan bytes are copied before spawning the worker thread. `measure` must be thread-safe.
+/// Transient plans are copied before the worker starts. `measure` must be thread-safe.
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_create_styled_inputs(
     bytes: *const u8,
@@ -1240,6 +1231,17 @@ pub unsafe extern "C" fn exact_worker_shown_identity(raw: *mut c_void) -> *mut S
         .map_or(ptr::null_mut(), |id| Box::into_raw(Box::new(id)))
 }
 
+#[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+fn geometry_observation(input: &Event) -> bool {
+    matches!(
+        input,
+        Event::Native {
+            kind: exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect,
+            ..
+        }
+    )
+}
+
 impl WorkerSession {
     fn shown(&self) -> Option<ShownIdentity> {
         let m = self.meta.0.lock().unwrap();
@@ -1268,13 +1270,24 @@ impl WorkerSession {
         };
         #[cfg(any(exact_host_appkit, test))]
         let editing = matches!(input, Event::Text { .. });
+        #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+        let geometry = geometry_observation(&input);
         let event = Event::Shown {
             revision: target.revision,
             generation: target.generation,
             input: Box::new(input),
         };
         let mut identities = self.pending_shown.lock().unwrap();
-        match worker.post_pointer_coalesced(event) {
+        let post = || {
+            #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+            if geometry {
+                return worker
+                    .post_before_revision(event)
+                    .map(|seq| (seq, Coalesced::Queued));
+            }
+            worker.post_pointer_coalesced(event)
+        };
+        match post() {
             Ok((_sequence, coalesced)) => {
                 let last = identities.len();
                 match coalesced {
@@ -1292,6 +1305,9 @@ impl WorkerSession {
                 }
                 true
             }
+            // The observer keeps the unposted reading and reports it on a later pass.
+            #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+            Err(Verdict::QueueFull | Verdict::Dropped) if geometry => false,
             Err(v) => {
                 self.error = format!("worker input {v:?}");
                 false

@@ -97,6 +97,8 @@ enum Admission {
     CoalesceScroll,
     ReserveOrWake,
     CoalescePointer,
+    #[cfg(any(test, exact_geometry_observers))]
+    BeforeRevision,
 }
 
 impl<C> Call<C> {
@@ -246,6 +248,8 @@ struct State<C> {
     next: Sequence,
     active: Vec<Sequence>,
     in_turn: bool,
+    #[cfg(any(test, exact_geometry_observers))]
+    taking: bool,
     stopping: bool,
     notified: bool,
     pending_revision: bool,
@@ -467,6 +471,8 @@ where
                 next: 0,
                 active: Vec::new(),
                 in_turn: true,
+                #[cfg(any(test, exact_geometry_observers))]
+                taking: false,
                 stopping: false,
                 notified: false,
                 pending_revision: false,
@@ -670,6 +676,12 @@ where
         if s.stopping {
             return Err(Verdict::Ended);
         }
+        #[cfg(any(test, exact_geometry_observers))]
+        if admission == Admission::BeforeRevision
+            && (s.taking || !matches!(s.published.revision, Ok(None)))
+        {
+            return Err(Verdict::Dropped);
+        }
         let matched = call.find_coalesce(&s.queue, admission);
         if !synchronous && matched.is_none() && s.full(reserve) {
             // A resting offset cannot be superseded. Keep its sequence here so
@@ -730,6 +742,12 @@ where
     /// Admit input while reserving one queue slot for settlement, counting active work too.
     pub fn post_reserving_slot(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::ReserveSettlement)
+    }
+    /// Reserve settlement and enqueue before the next take. A take in progress
+    /// or an unread revision returns Dropped so the host can sample again.
+    #[cfg(any(test, exact_geometry_observers))]
+    pub fn post_before_revision(&self, event: Event) -> Enqueued {
+        self.enqueue(Call::Post(event, None), Admission::BeforeRevision)
     }
     /// Like post_reserving_slot, but coalesces transient pointer moves and matching
     /// hover enter/leave transitions within the non-barrier motion tail.
@@ -927,7 +945,12 @@ fn publish<E: Engine>(
         if through.is_some() {
             s.pending_revision = !matches!(s.published.revision, Ok(None));
         }
-        through.filter(|_| !s.pending_revision)
+        let take = through.filter(|_| !s.pending_revision);
+        #[cfg(any(test, exact_geometry_observers))]
+        {
+            s.taking = take.is_some();
+        }
+        take
     };
     let revision = if take.is_some() {
         e.take_revision()
@@ -953,6 +976,10 @@ fn publish<E: Engine>(
             .any(|n| !tests::quiet_delay(s.seed, Some(n)));
     s.active.clear();
     s.in_turn = false;
+    #[cfg(any(test, exact_geometry_observers))]
+    {
+        s.taking = false;
+    }
     let retry = s.waiting_to_deliver && !s.full(true);
     if retry {
         s.waiting_to_deliver = false;

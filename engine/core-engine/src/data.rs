@@ -7,10 +7,7 @@ use crate::input::WindowCommit;
 use crate::no_std_prelude::*;
 use exact_core::door::DoorVerdict;
 use exact_core::CoreVerdict;
-use exact_core_plan::{
-    host_facts::{self, HostFacts},
-    kept, ActionError, Due, TicketState, WorkCapability,
-};
+use exact_core_plan::{host_facts::HostFacts, ActionError, Due, TicketState, WorkCapability};
 
 #[derive(Clone, Debug)]
 pub struct Capability {
@@ -35,18 +32,17 @@ pub trait DataPath {
     fn http_owner(&self, _: &Capability) -> Option<HttpOwner<'_>> {
         None
     }
-    fn deliver_reply(&mut self, _: &Capability, _: Reply) -> Verdict {
-        Verdict::UnknownCapability
-    }
+    fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict;
     #[cfg(feature = "ssr")]
-    fn deliver_reply_unlanded(&mut self, _: &Capability, _: Reply) -> Verdict {
-        Verdict::UnknownCapability
-    }
+    fn deliver_reply_unlanded(&mut self, cap: &Capability, reply: Reply) -> Verdict;
     fn check_reply_admitted(&self, cap: &Capability) -> Result<(), Verdict>;
     #[cfg(not(exact_core_no_std))]
-    fn replay_delivered(&mut self, _: &Capability, _: Reply, _: Option<Arrival>) -> Verdict {
-        Verdict::UnknownCapability
-    }
+    fn replay_delivered(
+        &mut self,
+        cap: &Capability,
+        reply: Reply,
+        arrival: Option<Arrival>,
+    ) -> Verdict;
     fn issued_deadline(&self) -> Option<Deadline>;
     fn clock_due(&mut self, by_ms: Option<f64>) -> Option<Verdict>;
     #[cfg(not(exact_core_no_std))]
@@ -57,34 +53,22 @@ pub trait DataPath {
         arrival: Option<Arrival>,
     ) -> (Verdict, bool);
     fn live_due(&mut self, arrival_ms: f64);
-    fn released_http(&mut self) -> Vec<Work<Capability>> {
-        Vec::new()
-    }
-    fn released_calls(&mut self) -> Vec<Call<Capability>> {
-        Vec::new()
-    }
-    fn cancelled_work(&mut self) -> Vec<Ticket> {
-        Vec::new()
-    }
-    fn work_events(&mut self) -> exact_core_plan::WorkEvents {
-        exact_core_plan::WorkEvents::default()
-    }
-}
-
-#[cfg(not(exact_core_no_std))]
-fn advance_to<const DATA: bool, const SELECT: u32>(
-    session: &mut exact_core_plan::Session<DATA, SELECT>,
-    target: f64,
-) {
-    let by = (target - session.now()).max(0.);
-    if by > 0. {
-        let _ = session.advance(by);
-    }
+    fn released_http(&mut self) -> Vec<Work<Capability>>;
+    fn released_calls(&mut self) -> Vec<Call<Capability>>;
+    fn cancelled_work(&mut self) -> Vec<Ticket>;
+    fn work_events(&mut self) -> exact_core_plan::WorkEvents;
 }
 
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
     for CoreEngine<false, EDITS, ROUTES, SELECT>
 {
+    fn deliver_reply(&mut self, _: &Capability, _: Reply) -> Verdict {
+        Verdict::UnknownCapability
+    }
+    #[cfg(feature = "ssr")]
+    fn deliver_reply_unlanded(&mut self, _: &Capability, _: Reply) -> Verdict {
+        Verdict::UnknownCapability
+    }
     fn check_reply_admitted(&self, cap: &Capability) -> Result<(), Verdict> {
         Err(if cap.info.session != self.view.scene.session() {
             Verdict::WrongSession
@@ -92,15 +76,23 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
             Verdict::UnknownCapability
         })
     }
+    #[cfg(not(exact_core_no_std))]
+    fn replay_delivered(&mut self, _: &Capability, _: Reply, _: Option<Arrival>) -> Verdict {
+        Verdict::UnknownCapability
+    }
     fn issued_deadline(&self) -> Option<Deadline> {
-        (SELECT & (exact_core_plan::TIMERS | exact_core_plan::CARRIED) != 0)
-            .then(|| self.session_deadline())
-            .flatten()
+        if const { SELECT & (exact_core_plan::TIMERS | exact_core_plan::CARRIED) != 0 } {
+            self.session_deadline()
+        } else {
+            None
+        }
     }
     fn clock_due(&mut self, by_ms: Option<f64>) -> Option<Verdict> {
-        (SELECT & (exact_core_plan::TIMERS | exact_core_plan::CARRIED) != 0)
-            .then(|| self.run_clock_due(by_ms))
-            .flatten()
+        if const { SELECT & (exact_core_plan::TIMERS | exact_core_plan::CARRIED) != 0 } {
+            self.run_clock_due(by_ms)
+        } else {
+            None
+        }
     }
     #[cfg(not(exact_core_no_std))]
     fn clock_due_armed(
@@ -119,6 +111,18 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
         if const { SELECT & (exact_core_plan::TIMERS | exact_core_plan::CARRIED) != 0 } {
             self.run_live_due(arrival_ms);
         }
+    }
+    fn released_http(&mut self) -> Vec<Work<Capability>> {
+        Vec::new()
+    }
+    fn released_calls(&mut self) -> Vec<Call<Capability>> {
+        Vec::new()
+    }
+    fn cancelled_work(&mut self) -> Vec<Ticket> {
+        Vec::new()
+    }
+    fn work_events(&mut self) -> exact_core_plan::WorkEvents {
+        exact_core_plan::WorkEvents::default()
     }
 }
 
@@ -291,14 +295,18 @@ where
 
     /// Deliver committed cues in action order as indices into [`exact_plan::HAPTIC_KINDS`].
     pub fn take_haptics(&mut self, mut emit: impl FnMut(u8)) {
-        if let Some(session) = self.session.as_mut() {
-            for args in session.drain_named_commands("haptic") {
-                if let Some(kind) = (args.len() == 1).then(|| args[0].as_str()).flatten() {
-                    // Computed strings can fall outside the vocabulary checked for literals.
-                    if let Some(code) = exact_plan::HAPTIC_KINDS.iter().position(|&n| n == kind) {
-                        emit(code as u8);
-                    }
-                }
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        for args in session.drain_named_commands("haptic") {
+            let [kind] = args.as_slice() else { continue };
+            let Some(kind) = kind.as_str() else { continue };
+            // Computed strings can fall outside the vocabulary checked for literals.
+            if let Some(code) = exact_plan::HAPTIC_KINDS
+                .iter()
+                .position(|&name| name == kind)
+            {
+                emit(code as u8);
             }
         }
     }
@@ -310,7 +318,11 @@ where
 
     /// Pops the oldest queued `postMessage(text, target)` command in FIFO order.
     pub fn pop_surface_message(&mut self) -> Option<crate::SurfaceMessage> {
-        (!self.window.surface_messages.is_empty()).then(|| self.window.surface_messages.remove(0))
+        if self.window.surface_messages.is_empty() {
+            None
+        } else {
+            Some(self.window.surface_messages.remove(0))
+        }
     }
 
     fn session_deadline(&self) -> Option<Deadline> {
@@ -331,10 +343,14 @@ where
         #[cfg_attr(exact_core_no_std, allow(unused_mut))]
         let mut end = self.timing.cutoff(first, by_ms)?;
         #[cfg(not(exact_core_no_std))]
-        let live_end = (by_ms.is_some() && self.timing.clock.is_some()).then(|| {
-            end = self.read_live_now().map_or(end, |live| end.max(live));
-            end
-        });
+        let live_end = if by_ms.is_some() && self.timing.clock.is_some() {
+            if let Some(live) = self.read_live_now() {
+                end = end.max(live);
+            }
+            Some(end)
+        } else {
+            None
+        };
         #[cfg(exact_core_no_std)]
         let live_end = None;
         if first.at_ms > end {
@@ -370,7 +386,7 @@ where
                 .session
                 .as_ref()
                 .and_then(|s| s.due_for_clock(true))
-                .is_some_and(|(_, due)| !matches!(due, Due::Then(_) | Due::Queue(_)));
+                .is_some_and(|(_, due)| !due.is_mutation());
             if is_timer {
                 return;
             }
@@ -381,20 +397,16 @@ where
         let Some(sample) = self.timing.clock.as_mut().map(|clock| clock()) else {
             return;
         };
-        let valid = (first.now_ms..=exact_core_plan::MAX_CLOCK).contains(&sample);
-        self.drive_due_with_live(
-            arrival_ms.min(if valid { sample } else { first.now_ms }),
-            None,
-            None,
-        );
+        let now = if (first.now_ms..=exact_core_plan::MAX_CLOCK).contains(&sample) {
+            sample
+        } else {
+            first.now_ms
+        };
+        self.drive_due_with_live(arrival_ms.min(now), None, None);
     }
 
     fn due_action(&self, due: Due) -> Option<exact_plan::ActionsId> {
-        match due {
-            Due::Then(i) => self.plan.mutations[i].then,
-            Due::Timer(i) => Some(self.plan.timers[i].action),
-            _ => None,
-        }
+        due.action(&self.plan)
     }
 
     pub(super) fn run_firing(
@@ -477,8 +489,17 @@ where
                     (old, handler)
                 });
                 let session = engine.session.as_mut().unwrap();
-                let by = (at - session.now()).max(0.);
-                let target_now = live_start.unwrap_or(at);
+                // On a seek, only the next app deadline or the destination can
+                // observe the presentation. Keep the nominal deadline for replay.
+                let sample_at = if !live && matches!(due, Due::LiveTime) {
+                    session
+                        .task_due(false)
+                        .map_or(*through, |(next, _)| next.min(*through))
+                } else {
+                    at
+                };
+                let by = (sample_at - session.now()).max(0.);
+                let target_now = live_start.unwrap_or(sample_at);
                 let advance_by = (target_now - session.now()).max(0.);
                 session
                     .advance(advance_by)
@@ -519,7 +540,7 @@ where
                 ))]
                 if let Some((old, handler)) = details {
                     engine.describe_last_turn(None, handler, old, false);
-                    refresh_frames = engine.inspect.dev.as_ref().is_some_and(|d| d.authored);
+                    refresh_frames = engine.authored_test();
                 }
                 if verdict != Verdict::Accepted && result == Verdict::Accepted {
                     result = verdict;
@@ -534,18 +555,21 @@ where
         );
         #[cfg(not(exact_core_no_std))]
         if live && !live_fired.is_empty() {
-            if let (Some(done), Some(session)) = (
-                pre_sampled_live.or_else(|| self.read_live_now()),
-                self.session.as_mut(),
-            ) {
-                advance_to(session, done);
-                for &(pos, due, at) in &live_fired {
-                    session.reschedule_live_due(due, at, done, cutoff);
-                    if let Some(Cause::ClockFired(f)) =
-                        self.log.turns.get_mut(pos).map(|t| &mut t.cause)
-                    {
-                        if let Some(info) = f.live.as_mut() {
-                            info.samples.push(done);
+            let done = pre_sampled_live.or_else(|| self.read_live_now());
+            if let Some(done) = done {
+                if let Some(session) = self.session.as_mut() {
+                    let rem = (done - session.now()).max(0.);
+                    if rem > 0. {
+                        let _ = session.advance(rem);
+                    }
+                    for &(pos, due, at) in &live_fired {
+                        session.reschedule_live_due(due, at, done, cutoff);
+                        if let Some(turn) = self.log.turns.get_mut(pos) {
+                            if let Cause::ClockFired(firing) = &mut turn.cause {
+                                if let Some(live_info) = firing.live.as_mut() {
+                                    live_info.samples.push(done);
+                                }
+                            }
                         }
                     }
                 }
@@ -580,7 +604,10 @@ where
         if scheduled.map(|(at, _)| at) != step.scheduled_ms {
             return Verdict::StaleGeneration;
         }
-        advance_to(session, start_now);
+        let advance_by = (start_now - session.now()).max(0.);
+        if advance_by > 0. {
+            let _ = session.advance(advance_by);
+        }
         let mut windows = WindowCommit::default();
         let (verdict, writes) = match scheduled {
             Some((_, due)) => self.run_firing(due, live, cutoff, &mut windows),
@@ -588,7 +615,10 @@ where
         };
         if live && verdict == Verdict::Accepted {
             let session = self.session.as_mut().unwrap();
-            advance_to(session, end_now);
+            let rem = (end_now - session.now()).max(0.);
+            if rem > 0. {
+                let _ = session.advance(rem);
+            }
             if let Some((at, due)) = scheduled {
                 session.reschedule_live_due(due, at, end_now, cutoff);
             }
@@ -661,51 +691,95 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .collect()
     }
 
-    #[cfg(not(exact_core_no_std))]
-    fn drive_live_due(&mut self, now: f64, arrival: Option<Arrival>) {
-        let due = self
-            .session
-            .as_ref()
-            .and_then(|s| s.due_for_clock(true))
-            .is_some_and(|(at, d)| at <= now && !matches!(d, Due::Then(_) | Due::Queue(_)));
-        if due {
-            if let Some(arm) = self.internal_arm() {
-                let _ = self.drive_due_with_live(now, Some((&arm, arrival)), Some(now));
-                self.timing.arm.retire();
-            }
-        }
-    }
-
-    #[cfg(exact_core_no_std)]
     pub(super) fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
-        let (verdict, writes) = self.land_reply_mode(cap, reply, None, true);
-        self.record(Cause::Deliver(cap.record.ticket()), verdict, writes)
-    }
-
-    #[cfg(not(exact_core_no_std))]
-    pub(super) fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
-        let live_now = (cap.info.session == self.view.scene.session()
+        let ticket = cap.record.ticket();
+        #[cfg(not(exact_core_no_std))]
+        let live_reply = cap.info.session == self.view.scene.session()
             && self
                 .session
                 .as_ref()
-                .is_some_and(|s| matches!(s.work_state(cap.record), TicketState::Live)))
-        .then(|| self.read_live_now())
-        .flatten();
+                .is_some_and(|session| matches!(session.work_state(cap.record), TicketState::Live));
+        #[cfg(not(exact_core_no_std))]
+        let live_now = if live_reply {
+            self.read_live_now()
+        } else {
+            None
+        };
+        #[cfg(exact_core_no_std)]
+        let live_now = None;
+        #[cfg(not(exact_core_no_std))]
         let arrival = live_now.and_then(|t| {
             Arrival::try_from(t)
                 .ok()
                 .and_then(|a| a.with_observation(t).ok())
         });
+        #[cfg(not(exact_core_no_std))]
+        let has_timer_or_poll_due = |engine: &Self, cutoff: f64| {
+            engine
+                .session
+                .as_ref()
+                .and_then(|s| s.due_for_clock(true))
+                .is_some_and(|(at, due)| at <= cutoff && !due.is_mutation())
+        };
+        #[cfg(not(exact_core_no_std))]
         if let Some(now) = live_now {
-            self.drive_live_due(now, arrival);
-        }
-        let verdict = self.commit_reply(cap, reply, live_now, live_now, arrival, true);
-        if verdict == Verdict::Accepted {
-            if let Some(now) = live_now {
-                self.drive_live_due(now, arrival);
+            if has_timer_or_poll_due(self, now) {
+                if let Some(arm) = self.internal_arm() {
+                    let _ = self.drive_due_with_live(now, Some((&arm, arrival)), Some(now));
+                    self.timing.arm.retire();
+                }
+            }
+            if let Some(session) = self.session.as_mut() {
+                let by = (now - session.now()).max(0.);
+                if by > 0. {
+                    let _ = session.advance(by);
+                }
+                session.set_change_key(Some(now));
             }
         }
-        verdict
+        #[cfg(all(feature = "development", not(exact_core_product)))]
+        let old_slots = self.dev_snapshot_slots();
+        let (verdict, writes) = self.land_reply(cap, reply, live_now);
+        #[cfg(not(exact_core_no_std))]
+        if let Some(session) = self.session.as_mut() {
+            session.set_change_key(None);
+        }
+        #[cfg(test)]
+        if verdict == Verdict::CommitRefused
+            && self.tests.seed == crate::Seed::RefusalDropsProjection
+        {
+            self.view.last = None;
+        }
+        #[cfg(all(test, not(exact_native)))]
+        match (self.tests.seed, verdict, &mut self.view.last) {
+            (crate::Seed::RefusalForgetsRoot, Verdict::CommitRefused, Some(last)) => {
+                last.rows.remove(self.view.sites.roots[0]);
+            }
+            (crate::Seed::SpentDropsProjection, Verdict::Consumed, last) => *last = None,
+            _ => {}
+        }
+        #[cfg(not(exact_core_no_std))]
+        {
+            let verdict =
+                self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
+            #[cfg(all(feature = "development", not(exact_core_product)))]
+            if let Some(old_slots) = old_slots {
+                self.describe_last_turn(None, None, old_slots, false);
+            }
+            if verdict == Verdict::Accepted {
+                if let Some(now) = live_now {
+                    if has_timer_or_poll_due(self, now) {
+                        if let Some(arm) = self.internal_arm() {
+                            let _ = self.drive_due_with_live(now, Some((&arm, arrival)), Some(now));
+                            self.timing.arm.retire();
+                        }
+                    }
+                }
+            }
+            verdict
+        }
+        #[cfg(exact_core_no_std)]
+        self.record(Cause::Deliver(ticket), verdict, writes)
     }
 
     #[cfg(not(exact_core_no_std))]
@@ -715,57 +789,24 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         reply: Reply,
         arrival: Option<Arrival>,
     ) -> Verdict {
+        let ticket = cap.record.ticket();
         let target = arrival.map(|a| a.observed_ms().unwrap_or(a.ms()));
-        self.commit_reply(cap, reply, target, arrival.map(|a| a.ms()), arrival, false)
-    }
-
-    #[cfg(not(exact_core_no_std))]
-    fn commit_reply(
-        &mut self,
-        cap: &Capability,
-        reply: Reply,
-        target: Option<f64>,
-        change_key: Option<f64>,
-        arrival: Option<Arrival>,
-        apply_seeds: bool,
-    ) -> Verdict {
         if let Some(session) = self.session.as_mut() {
             if let Some(now) = target {
-                advance_to(session, now);
+                let by = (now - session.now()).max(0.);
+                if by > 0. {
+                    let _ = session.advance(by);
+                }
             }
-            session.set_change_key(change_key);
+            session.set_change_key(arrival.map(|a| a.ms()));
         }
         #[cfg(all(feature = "development", not(exact_core_product)))]
         let old_slots = self.dev_snapshot_slots();
-        let (verdict, writes) = self.land_reply_mode(cap, reply, target, true);
+        let (verdict, writes) = self.land_reply(cap, reply, target);
         if let Some(session) = self.session.as_mut() {
             session.set_change_key(None);
         }
-        #[cfg(test)]
-        if apply_seeds
-            && verdict == Verdict::CommitRefused
-            && self.tests.seed == crate::Seed::RefusalDropsProjection
-        {
-            self.view.last = None;
-        }
-        #[cfg(all(test, not(exact_native)))]
-        if apply_seeds {
-            match (self.tests.seed, verdict, &mut self.view.last) {
-                (crate::Seed::RefusalForgetsRoot, Verdict::CommitRefused, Some(last)) => {
-                    last.rows.remove(self.view.sites.roots[0]);
-                }
-                (crate::Seed::SpentDropsProjection, Verdict::Consumed, last) => *last = None,
-                _ => {}
-            }
-        }
-        #[cfg(not(test))]
-        let _ = apply_seeds;
-        let verdict = self.record_with_arrival(
-            Cause::Deliver(cap.record.ticket()),
-            verdict,
-            writes,
-            arrival,
-        );
+        let verdict = self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
         #[cfg(all(feature = "development", not(exact_core_product)))]
         if let Some(old_slots) = old_slots {
             self.describe_last_turn(None, None, old_slots, false);
@@ -785,38 +826,6 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.record(Cause::Deliver(ticket), verdict, writes)
     }
 
-    fn attach_conditional_headers(
-        &mut self,
-        ticket: Ticket,
-        cap: WorkCapability,
-        headers: &mut Vec<(String, String)>,
-    ) -> Option<()> {
-        let (session, store) = (self.session.as_ref()?, self.kept.as_deref_mut()?);
-        let exact_core_plan::WorkTarget::Resource(res) = session.work_target(cap)? else {
-            return None;
-        };
-        let has_cond = headers.iter().any(|(k, _)| {
-            k.eq_ignore_ascii_case("if-none-match") || k.eq_ignore_ascii_case("if-modified-since")
-        });
-        if session.is_resource_current(res) || !kept::kept_declared(&self.plan, res) || has_cond {
-            return None;
-        }
-        let account = store.image.account_key.as_deref();
-        let key = kept::request_key_scoped(&self.plan, res, session.resource_asked(res)?, account)?;
-        let entry = store.image.entry_by_key(&self.plan, res, key)?;
-        let before = headers.len();
-        if let Some(etag) = &entry.etag {
-            headers.push(("If-None-Match".into(), etag.clone()));
-        }
-        if let Some(lm) = &entry.last_modified {
-            headers.push(("If-Modified-Since".into(), lm.clone()));
-        }
-        if headers.len() > before {
-            store.conditional.insert(ticket, (res, key));
-        }
-        Some(())
-    }
-
     pub(super) fn released_http(&mut self) -> Vec<Work<Capability>> {
         let work = self
             .session
@@ -826,22 +835,81 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         for mut issued in work {
             let cap = self.capability(issued.capability);
             if !issued.work.forced {
-                let headers = &mut issued.work.request.headers;
-                self.attach_conditional_headers(cap.info.ticket, issued.capability, headers);
+                if let (Some(session), Some(store)) =
+                    (self.session.as_ref(), self.kept.as_deref_mut())
+                {
+                    if let Some(exact_core_plan::WorkTarget::Resource(res_idx)) =
+                        session.work_target(issued.capability)
+                    {
+                        if !session.is_resource_current(res_idx)
+                            && exact_core_plan::kept::kept_declared(&self.plan, res_idx)
+                        {
+                            let has_cond = issued.work.request.headers.iter().any(|(k, _)| {
+                                k.eq_ignore_ascii_case("if-none-match")
+                                    || k.eq_ignore_ascii_case("if-modified-since")
+                            });
+                            if !has_cond {
+                                if let Some(args) = session.resource_asked(res_idx) {
+                                    if let Some(key) = exact_core_plan::kept::request_key_scoped(
+                                        &self.plan,
+                                        res_idx,
+                                        args,
+                                        store.image.account_key.as_deref(),
+                                    ) {
+                                        if let Some(entry) =
+                                            store.image.entry_by_key(&self.plan, res_idx, key)
+                                        {
+                                            let mut attached = false;
+                                            if let Some(etag) = &entry.etag {
+                                                issued
+                                                    .work
+                                                    .request
+                                                    .headers
+                                                    .push(("If-None-Match".into(), etag.clone()));
+                                                attached = true;
+                                            }
+                                            if let Some(lm) = &entry.last_modified {
+                                                issued
+                                                    .work
+                                                    .request
+                                                    .headers
+                                                    .push(("If-Modified-Since".into(), lm.clone()));
+                                                attached = true;
+                                            }
+                                            if attached {
+                                                store
+                                                    .conditional
+                                                    .insert(cap.info.ticket, (res_idx, key));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            let req = issued.work.request;
             out.push(Work {
                 capability: cap,
                 target: issued.work.target,
-                method: req.method,
-                url: req.url,
-                headers: req.headers,
-                body: req.body,
+                method: issued.work.request.method,
+                url: issued.work.request.url,
+                headers: issued.work.request.headers,
+                body: issued.work.request.body,
                 forced: issued.work.forced,
                 cacheable: issued.work.cacheable,
             });
         }
         out
+    }
+
+    fn land_reply(
+        &mut self,
+        cap: &Capability,
+        reply: Reply,
+        sampled_now: Option<f64>,
+    ) -> (Verdict, Vec<Write>) {
+        self.land_reply_mode(cap, reply, sampled_now, true)
     }
 
     fn land_reply_mode(
@@ -862,7 +930,11 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let http = session.is_http(cap.record);
         #[cfg(not(exact_core_no_std))]
         if !http {
-            let extra = usize::from(self.calls.keep_finished.get()) * self.calls.settled.get();
+            let extra = if self.calls.keep_finished.get() {
+                self.calls.settled.get()
+            } else {
+                0
+            };
             self.calls
                 .ticket_visits
                 .set(self.calls.ticket_visits.get() + 1 + extra);
@@ -873,57 +945,73 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         session.clear_last_write_pcs();
         let target = session.work_target(cap.record).expect("admitted ticket");
         let (source, resource) = session.work_source(target);
+        let mut invalid = false;
         let mut invalid_cause: Option<String> = None;
         let resp_headers: Vec<(String, String)> = match &reply {
             Reply::Response { headers, .. } if http => headers.clone(),
             _ => Vec::new(),
         };
-        let forbids_keep = http && kept::forbids_keep(&resp_headers);
-        let cond_kept = http
-            .then(|| {
-                self.kept
-                    .as_deref_mut()?
-                    .conditional
-                    .remove(&cap.info.ticket)
-            })
-            .flatten();
-        let asked_for_kept = http
-            .then(|| {
-                let res = resource.filter(|&i| kept::kept_declared(&self.plan, i))?;
-                Some((res, session.resource_asked(res)?.to_vec()))
-            })
-            .flatten();
-        let http_err = |status: u16| {
-            let row = self.plan.fetch_named(source).expect("declared HTTP source");
-            let msg = format!("{source}: HTTP {status} from {}", self.plan.str(row.origin));
-            Err(WorkFailure::new("error", &msg, ""))
+        let forbids_keep = http && exact_core_plan::kept::forbids_keep(&resp_headers);
+        let cond_kept = if http {
+            self.kept
+                .as_deref_mut()
+                .and_then(|s| s.conditional.remove(&cap.info.ticket))
+        } else {
+            None
+        };
+        let asked_for_kept = if http {
+            resource
+                .filter(|&i| exact_core_plan::kept::kept_declared(&self.plan, i))
+                .and_then(|i| session.resource_asked(i).map(|a| (i, a.to_vec())))
+        } else {
+            None
         };
         let mut resolved_from_304: Option<(usize, [u8; 32])> = None;
         let answer = match (http, reply) {
             (true, Reply::Response { status: 304, .. }) => {
-                let matched = (|| {
-                    let (res, key) = cond_kept?;
-                    let (_, args) = asked_for_kept
-                        .as_ref()
-                        .filter(|(i, _)| resource == Some(res) && *i == res)?;
+                let matched = cond_kept.and_then(|(cond_res, expected_key)| {
+                    if resource != Some(cond_res) {
+                        return None;
+                    }
+                    let (_, args) = asked_for_kept.as_ref().filter(|(i, _)| *i == cond_res)?;
                     let store = self.kept.as_deref()?;
-                    let acct = store.image.account_key.as_deref();
-                    let cur = kept::request_key_scoped(&self.plan, res, args, acct)?;
-                    let entry =
-                        (cur == key).then(|| store.image.entry_by_key(&self.plan, res, key))??;
-                    Some((res, key, entry.value.clone()))
-                })();
-                if let Some((res, key, val)) = matched {
-                    resolved_from_304 = Some((res, key));
+                    let current_key = exact_core_plan::kept::request_key_scoped(
+                        &self.plan,
+                        cond_res,
+                        args,
+                        store.image.account_key.as_deref(),
+                    )?;
+                    if current_key != expected_key {
+                        return None;
+                    }
+                    let entry = store
+                        .image
+                        .entry_by_key(&self.plan, cond_res, expected_key)?;
+                    Some((cond_res, expected_key, entry.value.clone()))
+                });
+                if let Some((cond_res, expected_key, val)) = matched {
+                    resolved_from_304 = Some((cond_res, expected_key));
                     Ok(val)
                 } else {
-                    http_err(304)
+                    let row = self.plan.fetch_named(source).expect("declared HTTP source");
+                    Err(WorkFailure::new(
+                        "error",
+                        &format!("{source}: HTTP 304 from {}", self.plan.str(row.origin)),
+                        "",
+                    ))
                 }
             }
             (true, Reply::Response { status, body, .. }) if (200..300).contains(&status) => {
                 session.http_answer(cap.record, &body)
             }
-            (true, Reply::Response { status, .. }) => http_err(status),
+            (true, Reply::Response { status, .. }) => {
+                let row = self.plan.fetch_named(source).expect("declared HTTP source");
+                Err(WorkFailure::new(
+                    "error",
+                    &format!("{source}: HTTP {status} from {}", self.plan.str(row.origin)),
+                    "",
+                ))
+            }
             (true, Reply::Failed { kind, message }) => {
                 let code = match kind {
                     FailureKind::Network => "offline",
@@ -948,6 +1036,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     None => Err(WorkFailure::page_limit()),
                     Some(Ok(value)) if value.conforms(&self.plan, ty) => Ok(value),
                     Some(other) => {
+                        invalid = true;
                         let seen = other.map_or_else(
                             |e| e.to_string(),
                             |v| {
@@ -965,6 +1054,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
             }
             (_, other) => {
+                invalid = true;
                 let why: String = if !http {
                     format!("{source} is an app call; {other:?} is not its answer")
                 } else {
@@ -997,21 +1087,78 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 });
             }
             Err(error) => {
-                let (reason, verdict) = match invalid_cause {
-                    Some(why) => {
+                let reason = if invalid {
+                    if let Some(why) = invalid_cause {
                         #[cfg(not(exact_core_no_std))]
                         self.calls.refusals.insert(cap.info.ticket, why.clone());
-                        (refusal::Reason::Message(why), Verdict::ReplyRefused)
+                        refusal::Reason::Message(why)
+                    } else {
+                        refusal::Reason::delivery(None, error).0
                     }
-                    None => (
-                        refusal::Reason::delivery(None, error).0,
-                        Verdict::CommitRefused,
-                    ),
+                } else {
+                    refusal::Reason::delivery(None, error).0
                 };
                 self.log.refused.push((self.recorded(), reason));
-                return empty(verdict);
+                return empty(if invalid {
+                    Verdict::ReplyRefused
+                } else {
+                    Verdict::CommitRefused
+                });
             }
         };
+        if let Some(answer) = value.as_ref().filter(|_| http && receipt.answer_committed) {
+            if let Some((res_idx, args)) = asked_for_kept {
+                if forbids_keep {
+                    // `Cache-Control: no-store` or `Vary: *` forbids storage AND scrubs any stale
+                    // on-disk entry for this resource (`LLP 1240.004` D2).
+                    if let Some(store) = self.kept.as_deref_mut() {
+                        if store.image.remove_resource(&self.plan, res_idx) {
+                            store.dirty = true;
+                        }
+                    }
+                } else if let Some((cond_res, expected_key)) = resolved_from_304 {
+                    if cond_res == res_idx {
+                        if let Some(store) = self.kept.as_deref_mut() {
+                            if store.image.update_validators(
+                                &self.plan,
+                                res_idx,
+                                expected_key,
+                                &resp_headers,
+                            ) {
+                                store.dirty = true;
+                            }
+                        }
+                    }
+                } else {
+                    let account_key = self
+                        .kept
+                        .as_deref()
+                        .and_then(|s| s.image.account_key.as_deref());
+                    if let Some(key) = exact_core_plan::kept::request_key_scoped(
+                        &self.plan,
+                        res_idx,
+                        &args,
+                        account_key,
+                    ) {
+                        let (etag, last_modified) =
+                            exact_core_plan::kept::extract_validators(&resp_headers);
+                        let store = self
+                            .kept
+                            .get_or_insert_with(|| Box::new(KeptStore::default()));
+                        if store.image.record_with_validators(
+                            &self.plan,
+                            res_idx,
+                            key,
+                            answer.clone(),
+                            etag,
+                            last_modified,
+                        ) {
+                            store.dirty = true;
+                        }
+                    }
+                }
+            }
+        }
         let mut resource_write = None;
         if let Some(answer) = value.as_ref().filter(|_| !http && receipt.answer_committed) {
             let landed = match target {
@@ -1040,29 +1187,18 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 });
             }
         }
-        if let (Some(answer), Some((res, args))) = (
-            value.as_ref().filter(|_| http && receipt.answer_committed),
-            asked_for_kept,
-        ) {
-            self.record_kept_reply(
-                res,
-                &args,
-                answer,
-                &resp_headers,
-                forbids_keep,
-                resolved_from_304,
-            );
-        }
         self.append_writes(&receipt.writes, &mut writes);
         writes.extend(resource_write);
         let windows = self.project_changes(&receipt.writes, false);
         self.apply_changes(windows);
-        let verdict = if let Some(why) = invalid_cause {
-            #[cfg(not(exact_core_no_std))]
-            self.calls.refusals.insert(cap.info.ticket, why.clone());
-            self.log
-                .refused
-                .push((self.recorded(), refusal::Reason::Message(why)));
+        let verdict = if invalid {
+            if let Some(why) = invalid_cause {
+                #[cfg(not(exact_core_no_std))]
+                self.calls.refusals.insert(cap.info.ticket, why.clone());
+                self.log
+                    .refused
+                    .push((self.recorded(), refusal::Reason::Message(why)));
+            }
             Verdict::ReplyRefused
         } else {
             receipt
@@ -1074,47 +1210,6 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 })
         };
         (verdict, writes)
-    }
-
-    fn record_kept_reply(
-        &mut self,
-        res: usize,
-        args: &[exact_plan::Value],
-        answer: &exact_plan::Value,
-        headers: &[(String, String)],
-        forbids_keep: bool,
-        resolved_from_304: Option<(usize, [u8; 32])>,
-    ) {
-        if forbids_keep {
-            // `Cache-Control: no-store` or `Vary: *` forbids storage AND scrubs any stale
-            // on-disk entry for this resource (`LLP 1240.004` D2).
-            if let Some(store) = self.kept.as_deref_mut() {
-                store.dirty |= store.image.remove_resource(&self.plan, res);
-            }
-        } else if let Some((cond_res, key)) = resolved_from_304 {
-            if let Some(store) = self.kept.as_deref_mut().filter(|_| cond_res == res) {
-                store.dirty |= store.image.update_validators(&self.plan, res, key, headers);
-            }
-        } else {
-            let acct = self
-                .kept
-                .as_deref()
-                .and_then(|s| s.image.account_key.as_deref());
-            if let Some(key) = kept::request_key_scoped(&self.plan, res, args, acct) {
-                let (etag, lm) = kept::extract_validators(headers);
-                let store = self
-                    .kept
-                    .get_or_insert_with(|| Box::new(KeptStore::default()));
-                store.dirty |= store.image.record_with_validators(
-                    &self.plan,
-                    res,
-                    key,
-                    answer.clone(),
-                    etag,
-                    lm,
-                );
-            }
-        }
     }
 
     pub(super) fn window_page(&self) -> exact_plan::page::Page {
@@ -1167,13 +1262,12 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// `exactActivities`, `exactSurface`, and `<time datetime=...>` context) and
     /// re-settle any observing resources or live time elements.
     pub fn update_host_facts(&mut self, update: impl FnOnce(&mut HostFacts)) -> Verdict {
-        let ok = self
-            .try_update_host_facts(|facts| Ok(update(facts)))
-            .is_ok();
-        if ok {
-            Verdict::Accepted
-        } else {
-            Verdict::CommitRefused
+        match self.try_update_host_facts(|facts| {
+            update(facts);
+            Ok(())
+        }) {
+            Ok(()) => Verdict::Accepted,
+            Err(_) => Verdict::CommitRefused,
         }
     }
 
@@ -1186,18 +1280,27 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// - Validates JSON syntax, duplicate-key refusal, and schema conformance before storing,
     ///   preserving the previously committed record on refusal.
     pub fn set_surface_record(&mut self, name: &str, json: Option<&str>) -> Verdict {
-        if json.is_some_and(|t| t.len() > host_facts::MAX_SURFACE_BYTES) {
-            return Verdict::AppRefused;
+        if let Some(text) = json {
+            if text.len() > exact_core_plan::host_facts::MAX_SURFACE_BYTES {
+                return Verdict::AppRefused;
+            }
         }
-        if !host_facts::plan_reads_surface(self.plan.as_ref(), name) {
+        if !exact_core_plan::host_facts::plan_reads_surface(self.plan.as_ref(), name) {
             return Verdict::Accepted;
         }
-        if json.is_some_and(|t| !host_facts::validate_surface_record(self.plan.as_ref(), name, t)) {
-            return Verdict::AppRefused;
+        if let Some(text) = json {
+            if !exact_core_plan::host_facts::validate_surface_record(self.plan.as_ref(), name, text)
+            {
+                return Verdict::AppRefused;
+            }
         }
         self.update_host_facts(|facts| match json {
-            Some(text) => _ = facts.surfaces.insert(name.into(), text.into()),
-            None => _ = facts.surfaces.remove(name),
+            Some(text) => {
+                facts.surfaces.insert(name.into(), text.into());
+            }
+            None => {
+                facts.surfaces.remove(name);
+            }
         })
     }
 
