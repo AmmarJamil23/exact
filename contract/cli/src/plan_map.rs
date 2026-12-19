@@ -1,5 +1,5 @@
 use super::SourceMap;
-use exact_kernel_style::{PropId, StyleId};
+use exact_kernel_style::{NodeType, PropId, StyleId};
 use exact_plan::{ArmsId, BindingKind, NodesId, Plan, Value as Literal};
 use serde_json::{json, Value};
 
@@ -36,6 +36,7 @@ impl SourceMap {
         for (i, node) in plan.nodes.iter().enumerate() {
             let entry = &mut doc["nodes"][i];
             place(entry, node.parent, node.arm, node.order);
+            entry["node_type"] = json!(NodeType::from_wire(node.node_type).unwrap().name());
             let span = self.sites.nodes[i].span;
             entry["tag"] = json!(tag(span));
             entry["props"] = json!({});

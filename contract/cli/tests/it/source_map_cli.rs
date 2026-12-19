@@ -40,7 +40,7 @@ component Card:
 
 component Label:
   view:
-    text "Label"
+    button "Label"
 "#,
     );
     let build = |flag| {
@@ -54,6 +54,7 @@ component Label:
     let (map, detailed) = build("--map-detail");
     assert_eq!(outputs, detailed);
     assert!(plain["nodes"][0].get("tag").is_none());
+    assert!(plain["nodes"][0].get("node_type").is_none());
     assert_eq!(plain["walk_steps"], map["walk_steps"]);
     assert!(plain.get("regions").is_none());
     let regions = map["regions"].as_array().unwrap();
@@ -73,6 +74,11 @@ component Label:
     assert_eq!(nodes[2]["styles"]["font_size"], json!({"computed": true}));
     assert!(nodes[3]["styles"].get("font_size").is_none());
     assert_eq!(nodes[5]["parent"], 4);
+    assert_eq!(nodes[6]["tag"], "button");
+    assert_eq!(nodes[7]["tag"], "button");
+    assert_eq!(nodes[7]["parent"], 6);
+    assert_eq!(nodes[6]["node_type"], "Control");
+    assert_eq!(nodes[7]["node_type"], "Text");
     let slot = &map["component_slots"][0];
     assert_eq!(slot["parent"], 4);
     let calls = map["component_uses"].as_array().unwrap();
