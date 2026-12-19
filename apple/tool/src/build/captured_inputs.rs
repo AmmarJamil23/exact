@@ -15,6 +15,7 @@ pub struct LinkSelection {
     pub companion: bool,
     pub accessible: bool,
     pub navigation: bool,
+    pub dialog_sheet: bool,
     pub core_in_app: bool,
     pub styled: bool,
     pub worker: bool,
@@ -48,6 +49,7 @@ impl CapturedInputs {
                             | EventKind::Key
                             | EventKind::Keycapture
                             | EventKind::Hover
+                            | EventKind::Scrolldragstart
                             | EventKind::Load
                             | EventKind::Error
                             | EventKind::Message
@@ -94,6 +96,7 @@ impl CapturedInputs {
             companion,
             accessible,
             navigation,
+            dialog_sheet,
             core_in_app,
             styled,
             worker,
@@ -115,16 +118,12 @@ impl CapturedInputs {
                         | "shown_identity"
                         | "wake"
                 );
-                let mut symbol = format!(
-                    "{}{name}",
-                    if worker {
-                        "exact_worker_"
-                    } else if companion && override_ {
-                        self.image_prefix()
-                    } else {
-                        self.prefix()
-                    }
-                );
+                let prefix = if worker {
+                    "exact_worker_"
+                } else {
+                    Self::publisher(companion && override_)
+                };
+                let mut symbol = format!("{prefix}{name}");
                 if companion && !worker && name == "take" {
                     if accessible {
                         symbol += "_accessible";
@@ -161,13 +160,13 @@ impl CapturedInputs {
             ("update_controller", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *"),
             ("set_modal_bounds", "void *, uint32_t, float, float"),
         ] {
-            emit(navigation, name, "int32_t", args);
+            emit(navigation || (dialog_sheet && matches!(name, "update_owner" | "update_controller")), name, "int32_t", args);
         }
         for (name, args) in [
             ("update_controller_chain", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t"),
             ("update_controller_regions", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *"),
         ] {
-            emit(navigation && native, name, "int32_t", args);
+            emit((navigation || dialog_sheet) && native, name, "int32_t", args);
         }
         emit(
             navigation,
@@ -284,7 +283,7 @@ impl CapturedInputs {
             ),
             (
                 "update_scroll_geometry",
-                "void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *",
+                "void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *",
             ),
             (
                 "resize_placed",
@@ -312,7 +311,7 @@ impl CapturedInputs {
         emit(
             native,
             "next_scroll_geometry",
-            "bool",
+            "uint8_t",
             "void *, size_t *, ExactContentOwnerId *",
         );
         for (name, output) in [
@@ -364,7 +363,7 @@ impl CapturedInputs {
             );
         }
         if companion {
-            let prefix = self.image_prefix();
+            let prefix = Self::publisher(true);
             if reports {
                 *header += &format!(
                     "bool {prefix}scrolled(void *, uint64_t, const ExactSceneTarget *, double, double, bool);\n"
@@ -402,11 +401,7 @@ impl DialogEntries {
         let commands = resident || exact_core_plan::dialog_commands_required(plan);
         let guards = resident || exact_core_plan::back_guards_required(plan);
         (commands || guards).then_some(Self {
-            prefix: if companion {
-                "exact_images_clock_shown_"
-            } else {
-                "exact_clock_shown_"
-            },
+            prefix: CapturedInputs::publisher(companion),
             commands,
             guards,
             resident,
@@ -542,23 +537,36 @@ pub(super) fn add_event_sources(
     if observe {
         sources.push(crate::root().join("apple/swift/FieldEvents.swift"));
     }
-    if observe || other_native {
+    if observe || other_native || crate::selection::scroll_drag_start(plan) {
         sources.push(crate::root().join("apple/swift/NativeInput.swift"));
     }
 }
 
 impl super::swift_hooks::SwiftHooks {
-    pub(crate) fn select_header_search(&mut self, search: bool, sources: &mut Vec<PathBuf>) {
-        if self.owner.inspector && self.window_host {
-            sources.push(crate::root().join("apple/swift/Inspector.swift"));
-        }
+    pub(crate) fn select_editors(
+        &mut self,
+        header: bool,
+        keyboard: bool,
+        sources: &mut Vec<PathBuf>,
+    ) {
         self.header_search =
-            search && self.field && self.window_host && !self.worker_engine && !self.canvas;
-        if self.header_search {
-            sources.push(crate::root().join("apple/swift/HeaderSearch.swift"));
-            sources.push(crate::root().join("apple/swift/SearchFont.swift"));
-            if self.owner.search_detail {
-                sources.push(crate::root().join("apple/swift/SearchResults.swift"));
+            header && self.field && self.window_host && !self.worker_engine && !self.canvas;
+        let detail = self.header_search && self.owner.search_detail;
+        let search_insets = self.search_field && self.padded_fields;
+        for (selected, name) in [
+            (self.owner.inspector && self.window_host, "Inspector"),
+            (self.header_search, "HeaderSearch"),
+            (self.header_search, "SearchFont"),
+            (detail, "SearchResults"),
+            (keyboard, "KeyboardHost"),
+            (self.textarea, "TextArea"),
+            (self.growing_textarea, "GrowingTextArea"),
+            (self.padded_fields, "InsetTextField"),
+            (self.search_field, "SearchField"),
+            (search_insets, "InsetSearchTextField"),
+        ] {
+            if selected {
+                sources.push(crate::root().join(format!("apple/swift/{name}.swift")));
             }
         }
     }
@@ -573,23 +581,6 @@ pub(super) fn no_header_search(swift: &mut String) {
              @MainActor @inline(__always) func searchKeyboardDefaults(_ field: UITextField, _ keyboard: inout UIKeyboardType, _ correction: inout UITextAutocorrectionType) {}\n\
              @MainActor @inline(__always) func searchFieldOwner(_ field: UITextField) -> SessionView? { nil }\n"
         );
-}
-
-pub(super) fn add_editor_sources(
-    sources: &mut Vec<PathBuf>,
-    keyboard: bool,
-    insets: bool,
-    textarea: bool,
-) {
-    for (selected, name) in [
-        (keyboard, "KeyboardHost"),
-        (insets, "InsetTextField"),
-        (textarea, "TextArea"),
-    ] {
-        if selected {
-            sources.push(crate::root().join(format!("apple/swift/{name}.swift")));
-        }
-    }
 }
 
 pub(super) fn emit_field_entries(
@@ -628,13 +619,9 @@ pub(super) fn emit_field_entries(
             sources.push(root.join("apple/swift/FieldAutofocus.swift"));
         }
         if commands {
-            super::sharing::emit_drain(Some(inputs), sources, header, swift);
+            super::sharing::emit_drain(Some(inputs), companion, sources, header, swift);
         }
-        if companion {
-            inputs.image_prefix()
-        } else {
-            inputs.prefix()
-        }
+        CapturedInputs::publisher(companion)
     };
     *header += &format!("bool {prefix}field_edit_queued(void *, uint32_t, uint32_t);\n");
     if image_queue_probe {

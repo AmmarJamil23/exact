@@ -42,6 +42,14 @@ use scene_delta::{
 };
 use shared::Pool;
 pub use slot::SlotId;
+
+/// The role a live element must have when a dialog command settles.
+#[derive(Clone, Copy)]
+pub enum DialogTarget {
+    Modal,
+    Popover,
+    Anchor,
+}
 use slot::{PagedColumn, SlotAllocator};
 use vm::{MiniPlan, OpcodeTable, PlanLoader, VmBudget};
 
@@ -514,120 +522,29 @@ impl CoreSession {
         reader: &mut ReaderProjection,
         pending: &mut Pending,
     ) -> Result<bool, CoreFault> {
-        for batch in &self.scratch.splices {
-            if batch.base != self.scene.splice_base() {
-                return Err(CoreFault::StaleBase);
-            }
-            pending.splice(
-                batch,
-                reader,
-                epoch,
-                #[cfg(debug_assertions)]
-                &mut self.counters,
-            )?;
+        self.apply_splices(epoch, reader, pending)?;
+        let mut changed = false;
+        let mut recent_props = scene_delta::RecentProperties::default();
+        self.prepare_writes(
+            mark.writes..self.scratch.writes.len(),
+            epoch,
+            Some(&mut recent_props),
+        )?;
+        drop(recent_props);
+        for i in mark.touched..self.scratch.touched.len() {
+            let id = self.scratch.touched[i];
+            changed |= self.settle_prepared_node(id, reader, pending)?;
         }
-        let mut changed = self.orders_changed(epoch)?;
-        for write in &self.scratch.writes[mark.writes..] {
-            let id = match write {
-                Write::Create(id, _)
-                | Write::Set(id, _)
-                | Write::Property(id, _)
-                | Write::Remove(id) => *id,
-            };
-            #[cfg(debug_assertions)]
-            {
-                self.counters.arena_row_visits += 1;
-            }
-            if !self.arena.contains(id) {
-                return Err(CoreFault::StaleSlot);
-            }
-            if self.scratch.journal.before_node(id.slot, &mut self.nodes)? {
-                self.scratch.touched.try_reserve(1)?;
-                self.scratch.touched.push(id);
-            }
-            match write {
-                Write::Create(_, text) => {
-                    self.nodes.insert(id, (text.clone(), Default::default()))?
-                }
-                Write::Set(_, text) => {
-                    let (_, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
-                    self.nodes.insert(id, (text.clone(), fields.clone()))?;
-                }
-                Write::Property(_, write) => {
-                    let (text, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
-                    let next = self.properties.update(fields, write)?;
-                    self.nodes.insert(id, (text.clone(), next))?;
-                }
-                Write::Remove(_) => {
-                    self.nodes.remove(id).ok_or(CoreFault::StaleSlot)?;
-                    if self.scene.visible(id) {
-                        self.arena
-                            .quarantine_slot(id, epoch, &mut self.scratch.journal)?;
-                    } else {
-                        self.arena.recycle(id, &mut self.scratch.journal)?;
-                    }
-                }
+        for i in mark.layout_rows..self.scratch.journal.layout_rows_len() {
+            let id = self.scratch.journal.layout_row_id(i);
+            if !self.scratch.journal.node_touched(id.slot) {
+                changed |= self.settle_prepared_node(id, reader, pending)?;
             }
         }
-        let geometry = self
-            .scratch
-            .journal
-            .layout_touched(mark)
-            .filter(|id| !self.scratch.journal.node_touched(id.slot));
-        for &id in self.scratch.touched[mark.touched..].iter().chain(geometry) {
-            #[cfg(debug_assertions)]
-            {
-                self.counters.settlement_row_visits += 1;
-            }
-            let layout = self.layout.output(id);
-            let extended = layout.and(self.layout.extended_with(id, self.layout_links.borders));
-            #[cfg(test)]
-            let extended = extended.and_then(|mut e| {
-                let seeds = &self.seeds;
-                if seeds.paint_blind {
-                    e.border = Default::default();
-                }
-                if seeds.clip_blind {
-                    e.clear_scroll();
-                }
-                (e.bits() != 0 || e.has_extra()).then_some(e)
-            });
-            let new = self.nodes.get(id).map(|(text, properties)| TextNode {
-                properties: properties.clone(),
-                mount_generation: self.arena.mount(id),
-                number: self.arena.number(id),
-                id,
-                text: text.clone(),
-                layout,
-            });
-            let extended = new.as_ref().and(extended);
-            if new == self.scene.reader.get(id) && extended == self.scene.reader.extended(id) {
-                continue;
-            }
-            changed = true;
-            let directed = new.as_ref().and_then(|n| n.layout?.parent).is_some();
-            reader.set_directed(
-                id,
-                directed,
-                #[cfg(debug_assertions)]
-                &mut self.counters,
-            )?;
-            let new = reader.set(
-                id.slot,
-                new,
-                #[cfg(debug_assertions)]
-                &mut self.counters,
-            )?;
-            reader.set_extended(id, extended);
-            pending.compose(
-                &self.scene.reader,
-                id,
-                new,
-                extended,
-                directed,
-                #[cfg(debug_assertions)]
-                &mut self.counters,
-            )?;
+        // Every splice has already been validated and staged. Comparing
+        // orders again matters only if no node advanced the head.
+        if !changed {
+            changed = self.orders_changed(epoch)?;
         }
         self.timers.try_reserve(self.scratch.timers.len())?;
         let additional = self.scratch.effects.len() - mark.effects;
@@ -872,195 +789,9 @@ impl Turn<'_> {
             _ => false,
         })
     }
-    /// Collect mounted and in-turn staged split-pane sites (`NavigationKey` panes,
-    /// `navigationSplit="placeholder"` boxes, and `NavigationBack` outlets) before
-    /// `flush_layout()` so per-column width constraints apply in one layout turn
-    /// (`LLP 1212.003` D1, `P1`).
-    pub fn split_sites(&self, split_prop: u16, presentation: u16) -> SplitSites {
-        use alloc::collections::{BTreeMap, BTreeSet};
-        use scene_delta::{columns::Value as ColValue, PropertyWrite, StringProperty};
-        let mut keyed = BTreeMap::<SlotId, u64>::new();
-        let mut presentations = BTreeMap::new();
-        let mut placeholders = BTreeSet::<SlotId>::new();
-        let mut outlets = BTreeSet::<SlotId>::new();
-        let reader = &self.session.scene.reader;
-        for index in 0..reader.len() {
-            let Some(node) = reader.node_at(index) else {
-                continue;
-            };
-            if let Ok(Some(raw)) = node.properties.owned(StringProperty::NavigationKey) {
-                if let Ok(visit) = raw.parse::<u64>() {
-                    keyed.insert(node.id, visit);
-                }
-            }
-            if node
-                .properties
-                .string(StringProperty::NavigationBack)
-                .is_some()
-            {
-                outlets.insert(node.id);
-            }
-            if let Some(set) = node.properties.carried() {
-                if matches!(set.get(split_prop), Some(ColValue::Str(t)) if *t == "placeholder") {
-                    placeholders.insert(node.id);
-                }
-                if let Some(ColValue::Str(text)) = set.get(presentation) {
-                    presentations.insert(node.id, text.clone());
-                }
-            }
-        }
-        for write in &self.session.scratch.writes {
-            match write {
-                Write::Remove(id) => {
-                    keyed.remove(id);
-                    presentations.remove(id);
-                    placeholders.remove(id);
-                    outlets.remove(id);
-                }
-                Write::Property(id, PropertyWrite::String(StringProperty::NavigationKey, text)) => {
-                    match text
-                        .as_ref()
-                        .and_then(|t| t.try_string().ok())
-                        .and_then(|s| s.parse::<u64>().ok())
-                    {
-                        Some(visit) => {
-                            keyed.insert(*id, visit);
-                        }
-                        None => {
-                            keyed.remove(id);
-                        }
-                    }
-                }
-                Write::Property(
-                    id,
-                    PropertyWrite::String(StringProperty::NavigationBack, text),
-                ) => {
-                    if text.is_some() {
-                        outlets.insert(*id);
-                    } else {
-                        outlets.remove(id);
-                    }
-                }
-                Write::Property(id, PropertyWrite::Section(change)) => {
-                    if let Some((col, value)) = change.column() {
-                        if col == presentation {
-                            if let Some(ColValue::Str(text)) = value {
-                                presentations.insert(*id, text.clone());
-                            } else {
-                                presentations.remove(id);
-                            }
-                        } else if col == split_prop {
-                            if matches!(value, Some(ColValue::Str(t)) if *t == "placeholder") {
-                                placeholders.insert(*id);
-                            } else {
-                                placeholders.remove(id);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        SplitSites {
-            keyed: keyed.into_iter().collect(),
-            presentations,
-            placeholders: placeholders.into_iter().collect(),
-            outlets: outlets.into_iter().collect(),
-        }
-    }
     /// Whether `id` is live and has not been removed in this open turn.
     pub fn is_live(&self, id: SlotId) -> bool {
         self.session.arena.contains(id) && self.session.staged_text.get(id) != Some(&REMOVED_TEXT)
-    }
-    /// Whether any live, staged node carries `id` and is a `<dialog>` or alertdialog popover.
-    pub fn has_dialog_target(&self, target_id: &str, popover_prop: u16) -> bool {
-        use alloc::collections::{BTreeMap, BTreeSet};
-        use scene_delta::{PropertyWrite, StringProperty};
-        let mut ids = BTreeMap::<SlotId, alloc::string::String>::new();
-        let mut dialog_tags = BTreeSet::<SlotId>::new();
-        let mut popovers = BTreeSet::<SlotId>::new();
-        let mut alerts = BTreeSet::<SlotId>::new();
-        let reader = &self.session.scene.reader;
-        for index in 0..reader.len() {
-            let Some(node) = reader.node_at(index) else {
-                continue;
-            };
-            if let Ok(Some(id)) = node.properties.owned(StringProperty::Id) {
-                ids.insert(node.id, id);
-            }
-            if node
-                .properties
-                .string(StringProperty::SemanticTag)
-                .is_some_and(|s| s == "dialog")
-            {
-                dialog_tags.insert(node.id);
-            }
-            if node
-                .properties
-                .string(StringProperty::RoleTokens)
-                .is_some_and(|s| s == "alertdialog")
-            {
-                alerts.insert(node.id);
-            }
-            if node
-                .properties
-                .carried()
-                .is_some_and(|set| set.get(popover_prop).is_some())
-            {
-                popovers.insert(node.id);
-            }
-        }
-        for write in &self.session.scratch.writes {
-            match write {
-                Write::Remove(slot) => {
-                    ids.remove(slot);
-                    dialog_tags.remove(slot);
-                    popovers.remove(slot);
-                    alerts.remove(slot);
-                }
-                Write::Property(slot, PropertyWrite::String(StringProperty::Id, text)) => {
-                    match text.as_ref().and_then(|t| t.try_string().ok()) {
-                        Some(id) => {
-                            ids.insert(*slot, id);
-                        }
-                        None => {
-                            ids.remove(slot);
-                        }
-                    }
-                }
-                Write::Property(slot, PropertyWrite::String(StringProperty::SemanticTag, text)) => {
-                    if text.as_ref().is_some_and(|t| *t == "dialog") {
-                        dialog_tags.insert(*slot);
-                    } else {
-                        dialog_tags.remove(slot);
-                    }
-                }
-                Write::Property(slot, PropertyWrite::String(StringProperty::RoleTokens, text)) => {
-                    if text.as_ref().is_some_and(|t| *t == "alertdialog") {
-                        alerts.insert(*slot);
-                    } else {
-                        alerts.remove(slot);
-                    }
-                }
-                Write::Property(slot, PropertyWrite::Section(change)) => {
-                    if let Some((col, value)) = change.column() {
-                        if col == popover_prop {
-                            if value.is_some() {
-                                popovers.insert(*slot);
-                            } else {
-                                popovers.remove(slot);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        ids.iter().any(|(slot, name)| {
-            name == target_id
-                && (dialog_tags.contains(slot)
-                    || (popovers.contains(slot) && alerts.contains(slot)))
-        })
     }
     /// Inspect staged time and interval bindings before publishing the turn.
     pub fn for_each_time_write(
@@ -1340,13 +1071,16 @@ impl CoreSession {
 
     fn text(&mut self, s: &str) -> Result<Text, CoreFault> {
         u32::try_from(s.len()).map_err(|_| CoreFault::OutOfBounds)?;
-        if let Some(text) = self.scratch.text_memos.last().filter(|text| **text == s) {
-            return Ok(text.clone());
+        if let Some(handle) =
+            self.texts
+                .find_recent(&self.scratch.text_memos, 24, s.is_empty(), |v| v == s)
+        {
+            return Ok(Text(handle));
         }
         self.scratch.text_memos.try_reserve(1)?;
-        let text = Text(self.texts.put(owned_text(s)?)?);
-        self.scratch.text_memos.push(text.clone());
-        Ok(text)
+        let handle = self.texts.put(owned_text(s)?)?;
+        self.scratch.text_memos.push(handle.clone());
+        Ok(Text(handle))
     }
     fn unmount_node(
         &mut self,
@@ -1405,83 +1139,4 @@ mod release_observation;
 mod turn_laws;
 
 #[cfg(test)]
-mod text_write_tests {
-    extern crate std;
-
-    use super::*;
-
-    fn distinct_writes(count: usize, scan: bool) -> (usize, usize) {
-        let mut session = CoreSession::new(1);
-        let slots = session
-            .turn(|turn| {
-                (0..count)
-                    .map(|_| turn.create_text("a"))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .unwrap();
-        session.seeds.scan_text_writes = scan;
-        session.seeds.text_write_probes.set(0);
-        let start = std::time::Instant::now();
-        session
-            .turn(|turn| {
-                for &id in &slots {
-                    turn.set_text(id, "b")?;
-                    let before = turn.session.scratch.writes.len();
-                    turn.set_text(id, "b")?;
-                    assert_eq!(
-                        turn.session.scratch.writes.len(),
-                        before,
-                        "equal draft writes must be quiet"
-                    );
-                }
-                Ok(())
-            })
-            .unwrap();
-        assert!(slots
-            .iter()
-            .all(|id| session.nodes.get(*id).unwrap().0 == "b"));
-        let probes = session.seeds.text_write_probes.get();
-        std::println!(
-            "{count} slots, {probes} text write probes, {} ns",
-            start.elapsed().as_nanos()
-        );
-        (probes, 4 * count)
-    }
-
-    #[test]
-    fn public_text_writes_lookup_only_the_target_slot() {
-        for count in [128, 1024, 8192] {
-            let (probes, bound) = distinct_writes(count, false);
-            assert!(
-                probes <= bound,
-                "{probes} text write probes exceeds {bound}"
-            );
-        }
-        let (probes, bound) = distinct_writes(128, true);
-        assert!(
-            probes > bound,
-            "the bound accepted the scan of earlier writes"
-        );
-    }
-    #[test]
-    fn text_write_index_clears_after_a_refusal() {
-        let mut session = CoreSession::new(1);
-        let id = session.turn(|turn| turn.create_text("first")).unwrap();
-        let refused = session.turn(|turn| {
-            turn.set_text(id, "second")?;
-            assert!(turn.session.current_text(id).unwrap() == &"second");
-            turn.remove(id)?;
-            assert!(turn.session.current_text(id).is_none());
-            Err::<(), _>(CoreFault::InvalidPlan)
-        });
-        assert_eq!(
-            refused,
-            Err(CoreVerdict::Refused(RefusalCause::Fault(
-                CoreFault::InvalidPlan
-            )))
-        );
-        assert!(session.current_text(id).unwrap() == &"first");
-        session.turn(|turn| turn.set_text(id, "second")).unwrap();
-        assert!(session.current_text(id).unwrap() == &"second");
-    }
-}
+mod text_write_tests;

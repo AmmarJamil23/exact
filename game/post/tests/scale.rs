@@ -25,8 +25,8 @@ fn ink(image: &[u8]) -> Vec<u8> {
 #[test]
 fn scaling_filters_only_the_world_and_preserves_the_hud() {
     for samples in [SampleCount::One, SampleCount::Four] {
-        let full = pixels(&lit_scene::scaled::frame::<100>(samples));
-        let small = pixels(&lit_scene::scaled::frame::<50>(samples));
+        let full = pixels(&lit_scene::scaled::frame::<100, false>(samples));
+        let small = pixels(&lit_scene::scaled::frame::<50, false>(samples));
         assert_eq!(edge(&full), [0, 255, 0, 255]);
         assert!(filtered(&small));
         // The safe-area marker starts on an odd pixel. It and the text stay sharp.
@@ -67,8 +67,8 @@ fn only_the_world_has_depth_and_msaa_and_only_scaling_needs_a_colour_target() {
     use exact_gpu_device::SampleCount::{Four, One};
     for samples in [One, Four] {
         for (frame, scaled) in [
-            (lit_scene::scaled::frame::<50>(samples), true),
-            (lit_scene::scaled::frame::<100>(samples), false),
+            (lit_scene::scaled::frame::<50, false>(samples), true),
+            (lit_scene::scaled::frame::<100, false>(samples), false),
         ] {
             let passes: Vec<_> = frame
                 .commands
@@ -317,21 +317,45 @@ fn oversized_scale_is_refused() {
 }
 
 #[test]
+fn only_the_filter_changes_the_lit_shader_selection() {
+    use exact_game_post::{post, Bloom};
+    use exact_game_render_core::{text_key, Renderer};
+
+    let shader = |percent: Option<u8>| {
+        let mut renderer = Renderer::for_post(Default::default(), 1, 1);
+        renderer.record_selections().unwrap();
+        let chain = post!(lit; builtins, Bloom);
+        match percent {
+            Some(p) => renderer.add(chain.scaled(p)),
+            None => renderer.add(chain),
+        }
+        (renderer.selections(), text_key(&renderer.shaders()[0].text))
+    };
+    let full = shader(None);
+    let scaled = shader(Some(80));
+    assert_eq!(full, shader(Some(100)));
+    assert_eq!(scaled, shader(Some(50)));
+    assert_ne!(full.0, scaled.0);
+    assert_ne!(full.1, scaled.1);
+}
+
+#[test]
 fn lit_resolution_filters_the_world_after_bloom_and_before_the_hud() {
-    fn render<const PERCENT: u8>(samples: SampleCount) -> Frame {
-        let (sim, view, mut renderer) = lit_scene::scaled::prepare_world::<PERCENT, true>(samples);
-        lit_scene::draw(&sim, &view, &mut renderer, true)
-    }
     for samples in [SampleCount::One, SampleCount::Four] {
-        let full = render::<100>(samples);
-        let small = render::<50>(samples);
+        let full = lit_scene::scaled::frame::<100, true>(samples);
+        let small = lit_scene::scaled::frame::<50, true>(samples);
         let original = pixels(&full);
         let scaled = pixels(&small);
         assert_eq!(edge(&original), [0, 255, 0, 255]);
         assert!(filtered(&scaled), "{:?}", edge(&scaled));
         assert_eq!(ink(&original), ink(&scaled));
-        assert!(attachments(&small).contains(&([16, 16], samples)));
-        assert!(attachments(&small).contains(&([8, 8], SampleCount::One)));
+        let targets = attachments(&small);
+        assert!(targets.contains(&([16, 16], samples)));
+        assert!(targets.contains(&([8, 8], SampleCount::One)));
+        assert!(
+            targets.contains(&([24, 24], SampleCount::One)),
+            "shadow atlas"
+        );
         let passes = |frame: &Frame| {
             frame
                 .commands

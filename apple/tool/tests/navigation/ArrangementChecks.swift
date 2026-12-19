@@ -44,6 +44,27 @@ struct ArrangementChecks {
     bar.release(page)
     precondition(item.largeTitleDisplayMode == .never && item.navigationBarMinimization == initial)
     precondition(page.contentScrollView(for: .top) !== secondary)
+    change("large", "on-scroll-down", "disabled", "secondary")
+    precondition(item.largeTitleDisplayMode == .always)
+    precondition(item.navigationBarMinimization.safeAreaAdjustment == .disabled)
+    bar.release(page)
+
+    var custom = initial
+    custom.restorationBehavior = .atScrollEdge
+    item.navigationBarMinimization = custom
+    page.setContentScrollView(primary, for: .top)
+    for (mode, adjusts) in [("disabled", false), ("enabled", true)] {
+      let data = Data(
+        #"{"bar-minimization":"on-scroll-down","safe-area-adjustment":"\#(mode)"}"#.utf8)
+      let options = try! JSONDecoder().decode(NavigationBarSettings.self, from: data)
+      options.apply(to: item)
+      let native = item.navigationBarMinimization
+      precondition(native.minimizationBehavior == .onScrollDown)
+      precondition(native.safeAreaAdjustment == (adjusts ? .enabled : .disabled))
+      precondition(native.restorationBehavior == .atScrollEdge)
+      precondition(page.contentScrollView(for: .top) === primary)
+      precondition(item.largeTitleDisplayMode == .never)
+    }
     print("Arrangement settings passed")
   }
 }

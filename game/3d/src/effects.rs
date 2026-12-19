@@ -118,6 +118,9 @@ components! {
 }
 pub use self::list as effects_list;
 
+#[cfg(not(exact_baked_shaders))]
+const WGSL: &str = crate::text::shader!("effects.wgsl");
+
 #[derive(Default)]
 pub(crate) struct Effects {
     atmo: Option<PayloadId>,
@@ -165,7 +168,7 @@ pub(crate) fn hooks<const PATTERNS: bool>() -> &'static Hooks {
 
 #[cfg(not(exact_baked_shaders))]
 fn apply_translucency(text: &mut String) {
-    text.push_str(include_str!("translucency.wgsl"));
+    text.push_str(crate::text::shader!("translucency.wgsl"));
     *text = text
         .replaced("rim: f32,\n}", "rim: f32,\ntranslucency: f32,\n}")
         .replaced(
@@ -246,7 +249,7 @@ impl Effects {
                 branches.push_str(&format!("if (pat == {id}u) {{\n{body}}}\n"));
             }
         }
-        let mut apply = String::from(shader!("patterns/prepare.wgsl"));
+        let mut apply = String::new();
         if has(Water) {
             apply.push_str(shader!("patterns/water.wgsl"));
         }
@@ -263,15 +266,18 @@ impl Effects {
             );
             apply.push_str("if (pat >= 9u) {\ns = fx_timber(s, world * inv_s, footprint * inv_s, pat, pat_strength);\n}\n");
         }
-        apply.push_str("}\nvar strength = 1.0;");
-        *text = text.replaced("var strength = 1.0;", &apply);
+        let at = find(text, "var strength = 1.0;").expect("surface effect strength");
+        text.insert_str(
+            at,
+            &shader!("patterns/apply.wgsl").replaced("FX_PATTERNS", &apply),
+        );
     }
 
     #[cfg(not(exact_baked_shaders))]
     fn text<const PATTERNS: bool>(&self, has_models: bool, text: &mut String) {
         let index = self.atmo.expect("effects registered").index();
         text.push_str(&format!("\nconst LIT_ATMO: u32 = {index}u;\n"));
-        text.push_str(crate::text::shader!("effects.wgsl"));
+        text.push_str(WGSL);
         if PATTERNS && self.patterns != 0 {
             self.write_patterns(text);
         }
@@ -293,16 +299,6 @@ impl Effects {
         // Hook lit_shade: dithered opacity, procedural PBR patterns, bump normals,
         // grid, animated surface FX, clearcoat, rim, clouds in reflections, and linear fog.
         let over_expr = if has_models { "in.over" } else { "0u" };
-        let base_anchor = if has_models {
-            "let base = m[0].rgb * in.colour.rgb * model_picture(in).rgb;"
-        } else {
-            "let base = m[0].rgb * in.colour.rgb;"
-        };
-        let base_var = if has_models {
-            "var base = m[0].rgb * in.colour.rgb * model_picture(in).rgb;"
-        } else {
-            "var base = m[0].rgb * in.colour.rgb;"
-        };
         let normal_anchor = if has_models {
             "let n = model_normal(in, front, m[5].x, m[6].x);"
         } else {
@@ -314,7 +310,7 @@ impl Effects {
             "let fx_n_geom = lit_normal(in, front);"
         };
         *text = text
-            .replaced(base_anchor, base_var)
+            .replaced("let base = m[0].rgb", "var base = m[0].rgb")
             .replaced("let metallic = m[1].w;", "var metallic = m[1].w;")
             .replaced(
                 "let rough = clamp(m[2].x, 0.045, 1.0);",
@@ -360,12 +356,17 @@ impl Effects {
         if out.view().is_none() {
             let mut changed = false;
             for (owner, value) in changes.of::<Atmosphere>() {
-                self.held = match value {
-                    Some(atmo) => Some((owner.clone(), *atmo)),
-                    None if self.held.as_ref().is_some_and(|(o, _)| o == owner) => None,
-                    None => continue,
-                };
-                changed = true;
+                match value {
+                    Some(atmo) => {
+                        self.held = Some((owner.clone(), *atmo));
+                        changed = true;
+                    }
+                    None if self.held.as_ref().is_some_and(|(o, _)| o == owner) => {
+                        self.held = None;
+                        changed = true;
+                    }
+                    None => {}
+                }
             }
             if changed {
                 if let Some(id) = self.atmo {

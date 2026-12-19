@@ -399,7 +399,7 @@ async fn project_break_input(
             }
         }
     }
-    input.visible.finish_indices();
+    input.visible.finish_indices(work).await;
     input.original.push(flow.text.len());
     input
 }
@@ -420,7 +420,7 @@ async fn breaks_in_flow(
     let mut recorded = vec![];
     let mut words = vec![];
     let mut start = 0;
-    if !flow.text.is_ascii() {
+    if !flow.is_ascii() {
         while start < flow.cells.len() {
             charge!(work);
             let lang = styles[flow.style(start)].lang;
@@ -561,13 +561,6 @@ async fn tailored_from(
         } else {
             let after = text[byte..].chars().next().unwrap();
             let b = raw_class(after);
-            let uax = right.is_some_and(|t| {
-                state.allows(
-                    t,
-                    tokens.get(i + 1).map(|p| p.1),
-                    tokens.get(i + 2).map(|p| p.1),
-                )
-            });
             let word = |c| matches!(c, AL | AI | HL | NU | ID | CJ | JL | JV | JT | H2 | H3 | SA);
             let soft = if mandatory(b) {
                 false
@@ -595,6 +588,7 @@ async fn tailored_from(
                 allow
             } else if before == '/' && after.is_ascii_alphanumeric()
                 || before.is_ascii_punctuation() && after == '>'
+                || before.is_ascii_alphanumeric() && after.is_ascii_alphanumeric()
             {
                 false
             } else if before == '-' && after.is_ascii_digit() {
@@ -603,7 +597,13 @@ async fn tailored_from(
                     .next_back()
                     .is_some_and(|c| c.is_ascii_alphanumeric())
             } else {
-                uax
+                right.is_some_and(|t| {
+                    state.allows(
+                        t,
+                        tokens.get(i + 1).map(|p| p.1),
+                        tokens.get(i + 2).map(|p| p.1),
+                    )
+                })
             };
             if soft {
                 BreakKind::Soft

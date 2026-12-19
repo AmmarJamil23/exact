@@ -27,8 +27,6 @@ mod presets;
 mod scale;
 mod schedule;
 mod steps;
-#[path = "../../3d/src/text.rs"]
-mod text;
 pub use aerial::{aerial_list, AerialPerspective};
 pub use agx::{agx_list, AgX};
 pub use ao::{ao_list, AmbientOcclusion};
@@ -662,7 +660,7 @@ impl Post {
         r: &mut Registrar<'_>,
     ) {
         r.name("post");
-        if MULTI || SCALE {
+        if MULTI {
             r.passes(&["post"]);
             r.post_steps::<LIT>();
         } else if LIT {
@@ -677,7 +675,36 @@ impl Post {
         r.payload(PAYLOAD_BYTES);
         self.geometry = Some(r.geometry(&[VertexFormat::Float32], vec![0; 12], None));
         #[cfg(not(exact_baked_shaders))]
-        let mut source = String::from(crate::text::shader!("post.wgsl"));
+        let mut source = String::from(
+            r#"struct PostPayload { before: array<vec4f, 8>, now: array<vec4f, 8>, stepped: vec4u }
+@group(1) @binding(0) var<storage, read> post_payloads: array<PostPayload>;
+@group(2) @binding(0) var post_colour: texture_2d<f32>;
+@group(2) @binding(1) var post_depth: texture_depth_2d;
+struct PostVertex {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(flat) payload: u32,
+}
+@vertex fn post_vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) instance: u32) -> PostVertex {
+    let p = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+    var out: PostVertex;
+    out.position = vec4f(p[i], 1.0, 1.0);
+    out.payload = exact_record(instance).payload;
+    return out;
+}
+// A parameter slot at the frame's phase, read from the payload in place.
+fn post_value(id: u32, stepped: u32, slot: u32) -> vec4f {
+    let before = post_payloads[id].before[slot];
+    let step = (stepped & (1u << slot)) != 0u;
+    return select(mix(before, post_payloads[id].now[slot], exact_globals.phase), before, step && exact_globals.phase < 1.0);
+}
+fn post_srgb_to_linear(x: vec3f) -> vec3f {
+    return select(x / 12.92, pow((x + vec3f(0.055)) / 1.055, vec3f(2.4)), x > vec3f(0.04045));
+}
+fn post_linear_to_srgb(x: vec3f) -> vec3f {
+    return select(x * 12.92, 1.055 * pow(max(x, vec3f(0.0)), vec3f(1.0 / 2.4)) - vec3f(0.055), x > vec3f(0.0031308));
+}
+"#,
+        );
         #[cfg(not(exact_baked_shaders))]
         if MULTI {
             source.push_str("@group(2) @binding(2) var post_extra_0: texture_2d<f32>;\n");
@@ -687,8 +714,7 @@ impl Post {
         // The shader's selection: whether it is lit and which seeds it holds, then
         // each effect by its snippet's digest, in order; an effect a game writes is
         // selected as a built-in is.
-        // Bit 2 identified the layout with a producer-wide resize sampler.
-        let seeds = u32::from(seed) | u32::from(copied) << 1 | u32::from(SCALE) << 3;
+        let seeds = u32::from(seed) | u32::from(copied) << 1 | u32::from(SCALE) << 2;
         r.shader_part(1, &[u32::from(self.lit.is_some()), seeds]);
         for (number, entry) in self.entries.iter_mut().enumerate() {
             entry.register::<MULTI>(
@@ -732,7 +758,6 @@ impl Post {
         #[cfg(not(exact_baked_shaders))]
         {
             if SCALE {
-                source.push_str("@group(2) @binding(5) var scene_filter: sampler;\n");
                 source.push_str(include_str!("scale.wgsl"));
             }
             #[cfg(test)]

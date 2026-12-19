@@ -157,15 +157,6 @@ pub fn add_unchecked(
     added(renderer, shelf, catalogue, false)
 }
 
-pub(crate) fn garden_solids() -> exact_game_3d::Solids {
-    let mut solids = crate::look::solids();
-    solids.cull();
-    solids.lamps();
-    solids.effects_without_patterns();
-    solids.shadows(Shadows::new().cascades(2).size(2048).distance(40.0));
-    solids
-}
-
 fn added(
     renderer: &mut Adding<'_>,
     shelf: &Shelf,
@@ -183,8 +174,12 @@ fn added(
     }
     let assets = ModelAssets::with_capabilities(shelf.clone(), catalogue, renderer.capabilities())
         .map_err(refused)?;
-    let mut solids = garden_solids();
+    let mut solids = crate::look::solids();
+    solids.cull();
+    solids.lamps();
+    solids.effects_without_patterns();
     solids.models(assets.clone());
+    solids.shadows(Shadows::new().cascades(2).size(2048).distance(40.0));
     renderer.add(solids);
     renderer.add(exact_game_3d::Particles3D::new());
     // A picture two models name is one record: kept once, without a sort a page would link.

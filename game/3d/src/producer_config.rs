@@ -79,17 +79,20 @@ impl $($generic)* Solids<$mode> {
     }
 
     /// Like [`Self::effects`], but leaves procedural pattern code out of the page.
-    /// Registration refuses a material with any [`SurfacePattern`] other than `None`.
+    /// Registration refuses a material with any [`crate::SurfacePattern`] other than `None`.
+    #[inline]
     pub fn effects_without_patterns(&mut self) {
         self.unregistered("effects_without_patterns", 0);
         self.select_effects(crate::effects::hooks::<false>());
     }
 
+    #[inline(always)]
     fn select_effects(&mut self, hooks: &'static crate::effects::Hooks) {
         let (_, current) = self.effects.get_or_insert_with(|| (crate::effects::Effects::new(), hooks));
         *current = hooks;
     }
 
+    #[inline(always)]
     fn surface_effects(&mut self) -> &mut crate::effects::Effects {
         &mut self.effects
             .get_or_insert_with(|| (crate::effects::Effects::new(), crate::effects::hooks::<true>()))

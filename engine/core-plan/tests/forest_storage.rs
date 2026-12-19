@@ -13,37 +13,10 @@ use exact_plan::{
     asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow, Opcode, Plan, RegionKind, SlotsId,
     TypeKind, Value,
 };
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-    rc::Rc,
-};
+use std::rc::Rc;
 
-struct Counter;
-thread_local! {
-    static LIVE: Cell<(isize, isize)> = const {Cell::new((0, 0))};
-}
-fn count(blocks: isize, bytes: isize) {
-    let _ = LIVE.try_with(|live| {
-        let (n, size) = live.get();
-        live.set((n + blocks, size + bytes));
-    });
-}
-unsafe impl GlobalAlloc for Counter {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() {
-            count(1, layout.size() as isize);
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        count(-1, -(layout.size() as isize));
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-#[global_allocator]
-static COUNTER: Counter = Counter;
+#[path = "storage/allocations.rs"]
+mod allocations;
 
 struct Toggle(bool);
 impl Scope for Toggle {
@@ -127,9 +100,9 @@ fn plan() -> Plan {
 #[test]
 fn arm_programs_share_storage_and_preserve_initializer_order() {
     let p = plan();
-    let (n, size) = LIVE.get();
+    let (n, size) = allocations::live();
     let program = (TAB_REGIONS.lower)(&p, lower, None, None, None).unwrap();
-    let (now, bytes) = LIVE.get();
+    let (now, bytes) = allocations::live();
     let forest = program.downcast_ref::<Forest>().unwrap();
     let mut live = Default::default();
     let writes = LocalWrites::default();
@@ -185,9 +158,9 @@ fn invalid_initializer_on_a_closed_arm_is_refused_at_lowering() {
 #[test]
 fn closed_fields_and_arguments_are_validated_before_mount() {
     let p = components();
-    let (n, _) = LIVE.get();
+    let (n, _) = allocations::live();
     let program = (TAB_REGIONS.lower)(&p, lower, None, None, None).unwrap();
-    let blocks = LIVE.get().0 - n;
+    let blocks = allocations::live().0 - n;
     drop(program);
     assert!(blocks <= 10, "five calls retained {blocks} allocations");
     let hidden = p
@@ -283,9 +256,11 @@ fn check_remounts(p: &Plan) {
         "shared", "shared", "shared", "other", "other", "shared", "shared",
     ][..];
     let hidden = &["closed"][..];
+    // Only the two distinct conditional strings need steps. The visibility
+    // slot and both forwarded props load directly, including on remount.
     for (open, expected, count) in [
-        (false, hidden, 1),
-        (true, shown, 4),
+        (false, hidden, 0),
+        (true, shown, 2),
         (false, hidden, 0),
         (true, shown, 0),
     ] {
@@ -302,6 +277,7 @@ fn check_remounts(p: &Plan) {
         let calls = CALLS.take();
         assert_eq!(calls.len(), count, "{calls:?}");
         for body in calls {
+            assert!(body.len() > 6, "lowered a direct load {body:?}");
             assert!(checked.contains(&body) && used.insert(body));
         }
         live = next;
@@ -476,7 +452,7 @@ fn cold_tabs_keep_a_compact_forest_and_initialize_local_slots_on_entry() {
     let admitted = Admitted::<true, { u32::MAX }>::new(input, links).unwrap();
 
     let rlink = links.regions.unwrap();
-    let (blocks, bytes) = LIVE.get();
+    let (blocks, bytes) = allocations::live();
     let lowered = (rlink.lower)(
         admitted.plan(),
         links.body.lower,
@@ -485,7 +461,7 @@ fn cold_tabs_keep_a_compact_forest_and_initialize_local_slots_on_entry() {
         None,
     )
     .unwrap();
-    let (n, size) = LIVE.get();
+    let (n, size) = allocations::live();
     let (blocks, held) = (n - blocks, size - bytes);
     drop(lowered);
     println!("12 tabs retain {held} bytes in {blocks} allocations");

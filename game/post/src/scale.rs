@@ -35,14 +35,7 @@ impl Producer for ScaledScene {
         r.post();
         r.named_look::<SceneScale>("scene_scale");
         r.shader_part(1, &[1]);
-        r.sampler(1, exact_game_render_core::Filter::Linear);
-        exact_game_render_core::shader_baked_or!(
-            r,
-            concat!(
-                "@group(1) @binding(1) var scene_filter: sampler;\n",
-                include_str!("scale.wgsl")
-            )
-        );
+        exact_game_render_core::shader_baked_or!(r, include_str!("scale.wgsl"));
         let triangle = r.geometry(&[VertexFormat::Float32], vec![0; 12], None);
         self.batch = Some(filter(r, triangle, "scene"));
     }
@@ -113,6 +106,7 @@ pub(super) fn extent(pixels: [u32; 2], percent: u8) -> [u32; 2] {
 }
 
 pub(super) fn filter(r: &mut Registrar<'_>, triangle: GeometryId, source: &'static str) -> Batch {
+    r.sampler(1, exact_game_render_core::Filter::Linear);
     let pipeline = Pipeline::new(Role::Color, "vertex", &[VertexFormat::Float32])
         .fragment("upscale")
         .samples(0, source, Sampled::Color)

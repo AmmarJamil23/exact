@@ -898,7 +898,17 @@ fn plant_life_absence(away_ns: u64) -> Inbound {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn contract_producers(renderer: &mut exact_game_render_core::Renderer) {
     crate::host::producers(renderer);
-    renderer.add(crate::art::garden_solids());
+    let mut solids = crate::look::solids();
+    solids.cull();
+    solids.lamps();
+    solids.effects_without_patterns();
+    solids.shadows(
+        exact_game_3d::Shadows::new()
+            .cascades(2)
+            .size(2048)
+            .distance(40.0),
+    );
+    renderer.add(solids);
     renderer.add(exact_game_3d::Particles3D::new());
 }
 

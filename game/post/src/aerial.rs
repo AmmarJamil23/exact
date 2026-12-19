@@ -45,7 +45,7 @@ impl Effect for AerialPerspective {
     const NAME: &'static str = "aerial-perspective";
     const DEPTH: bool = true;
     const GLOBALS: bool = true;
-    const WGSL: &'static str = crate::text::shader!("aerial.wgsl");
+    const WGSL: &'static str = include_str!("aerial.wgsl");
     const FIELDS: &'static [SnippetField] = &[
         SnippetField {
             name: "sun_dir_mie_g",

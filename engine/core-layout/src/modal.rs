@@ -74,14 +74,11 @@ impl CoreLayoutDriver {
         kind: LayoutKind,
         style: &ComputedStyle,
     ) -> Result<(Rc<ComputedStyle>, Rc<BoxStyle>), CoreFault> {
-        let space = if kind.is_top_layer() {
-            self.nodes
-                .find(&slot_key(id))
-                .and_then(|m| m.root_space())
-                .unwrap_or_default()
-        } else {
-            Constraints::default()
-        };
+        let space = kind
+            .is_top_layer()
+            .then(|| self.nodes.find(&slot_key(id)).and_then(|m| m.root_space()))
+            .flatten()
+            .unwrap_or_default();
         self.styled(id, kind, style, space)
     }
 
@@ -98,14 +95,7 @@ impl CoreLayoutDriver {
         } else {
             self.covered.remove(&id);
         }
-        let Some(meta) = self.nodes.find(&slot_key(id)) else {
-            return Ok(());
-        };
-        let (Some(key), kind, style) = (meta.key, meta.kind, meta.style.clone()) else {
-            return Ok(());
-        };
-        let (_, box_style) = self.styled_for(id, kind, &style)?;
-        self.job.txn_set_shared_style(key, box_style);
+        self.restyle_slot(id)?;
         Ok(())
     }
 
@@ -127,6 +117,19 @@ impl CoreLayoutDriver {
         }
     }
 
+    // The document size stays available for a fit-content height and for withdrawal.
+    pub(super) fn dialog_viewport(&mut self, id: SlotId, space: Constraints) -> Rc<BoxStyle> {
+        let inner = self
+            .observations
+            .as_ref()
+            .and_then(|s| s.containers.get(&id));
+        let size = inner.map_or(space, |&(width, height)| Constraints {
+            width,
+            height: height.unwrap_or(space.height),
+        });
+        self.viewport_box_style(size)
+    }
+
     /// The document and its top-layer boxes each have a solver viewport.
     pub(crate) fn resize_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {
         self.save_meta(id);
@@ -135,15 +138,17 @@ impl CoreLayoutDriver {
             .find_mut(&slot_key(id))
             .ok_or(CoreFault::StaleSlot)?;
         meta.root_mut().space = Some(space);
+        let is_top = meta.kind.is_top_layer();
         if let Some(viewport) = meta.viewport() {
-            self.job.txn_set_style(viewport, viewport_style(space));
+            let vp = if meta.kind == LayoutKind::Dialog {
+                self.dialog_viewport(id, space)
+            } else {
+                self.viewport_box_style(space)
+            };
+            self.job.txn_set_shared_style(viewport, vp);
         }
-        if meta.kind.is_top_layer() {
-            if let Some(key) = meta.key {
-                let (kind, style) = (meta.kind, meta.style.clone());
-                let (_, solved) = self.styled(id, kind, &style, space)?;
-                self.job.txn_set_shared_style(key, solved);
-            }
+        if is_top {
+            self.restyle_slot(id)?;
         }
         Ok(())
     }
@@ -164,7 +169,8 @@ impl CoreLayoutDriver {
         };
         if !old_kind.is_top_layer() && new_kind.is_top_layer() {
             let space = self.document(parent).ok_or(CoreFault::StaleSlot)?.1;
-            let viewport = self.job.txn_insert(None, viewport_style(space));
+            let vp = self.viewport_box_style(space);
+            let viewport = self.job.txn_insert_shared(None, vp);
             self.job.txn_reparent(key, viewport, 0);
             let meta = self.nodes.find_mut(&slot_key(id)).unwrap();
             meta.root = NodeMeta::root(Some(space), Some(viewport));
@@ -195,18 +201,25 @@ impl CoreLayoutDriver {
         Ok(())
     }
 
-    pub(super) fn dom_offset(&self, meta: &NodeMeta) -> LayoutPoint {
+    pub(super) fn dom_offset(&self, slot: SlotId, meta: &NodeMeta) -> LayoutPoint {
         let Some(parent) = meta.parent else {
             return meta.placed_offset;
         };
         if meta.viewport().is_some() {
+            if let Some(owner) = self.observations.as_ref().and_then(|s| s.owners.get(&slot)) {
+                let [top, _, _, left] = owner.clearance();
+                return LayoutPoint {
+                    x: meta.placed_offset.x + LayoutUnit::from_raw(left),
+                    y: meta.placed_offset.y + LayoutUnit::from_raw(top),
+                };
+            }
             let mut origin = LayoutPoint::default();
             let mut cur = Some(parent);
             while let Some(p) = cur {
                 let Some(pm) = self.nodes.find(&slot_key(p)) else {
                     break;
                 };
-                let step = self.dom_offset(pm);
+                let step = self.dom_offset(p, pm);
                 origin = LayoutPoint {
                     x: origin.x + step.x,
                     y: origin.y + step.y,
@@ -222,7 +235,14 @@ impl CoreLayoutDriver {
             };
         }
         let dom_parent_key = self.key_of(parent);
-        if meta.placed_parent == dom_parent_key {
+        // A mounted controller already places the pane. Subtracting intervening
+        // static boxes again moves its content outside the controller.
+        if meta.placed_parent == dom_parent_key
+            || self
+                .observations
+                .as_ref()
+                .is_some_and(|s| s.owners.contains_key(&slot))
+        {
             return meta.placed_offset;
         }
         if let Some(anon) = self.table_anon_offset(meta.placed_parent, parent) {
@@ -242,7 +262,7 @@ impl CoreLayoutDriver {
                 break;
             }
             let at = if p_meta.parent.is_none() || p_meta.viewport().is_some() {
-                self.dom_offset(p_meta)
+                self.dom_offset(p_slot, p_meta)
             } else {
                 p_meta.placed_offset
             };
@@ -298,11 +318,17 @@ impl CoreLayoutDriver {
                 meta.participates = true;
                 meta.size = geometry.size;
                 meta.baseline = geometry.baselines.first.unwrap_or(geometry.size.height);
-                meta.interior = box_interior(geometry, meta.kind).map(Rc::new);
-                meta.first_baseline = meta
-                    .key
-                    .and_then(|key| self.job.tree().measured_leaf(key))
-                    .map_or(0, |leaf| leaf.first_line());
+                let next_interior = box_interior(geometry, meta.kind);
+                if meta.interior.as_deref().copied() != next_interior {
+                    meta.interior = next_interior.map(Rc::new);
+                }
+                meta.first_baseline = if Self::is_measured_leaf(meta.kind) {
+                    meta.key
+                        .and_then(|key| self.job.tree().measured_leaf(key))
+                        .map_or(0, |leaf| leaf.first_line())
+                } else {
+                    0
+                };
             }
             if let Some((parent, offset)) = placement {
                 let placed = parent.map(|(key, _)| key);

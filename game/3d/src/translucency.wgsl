@@ -1,4 +1,3 @@
-
 fn fx_translucency(
     n: vec3f,
     v: vec3f,

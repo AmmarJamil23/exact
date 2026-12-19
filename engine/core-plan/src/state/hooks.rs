@@ -7,12 +7,9 @@ use alloc::rc::Rc;
 use core::cell::RefCell;
 use exact_core_eval::ResourcePart;
 
-/// Only boxes whose visible bounds differ from layout need a second entry.
-#[derive(Default)]
-pub(super) struct ActionFrames {
-    layout: BTreeMap<String, [f64; 4]>,
-    transformed: BTreeMap<String, [f64; 4]>,
-}
+mod geometry;
+pub use geometry::geometry_record;
+pub(super) use geometry::Geometry;
 
 /// A session's host preferences for declared root `state ... persist` values.
 /// Return `None` for absent or unreadable settings. Saves follow accepted turns.
@@ -96,10 +93,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         transformed: BTreeMap<String, [f64; 4]>,
     ) {
         if let Some(state) = self.state.as_mut() {
-            state.geometry_frames = ActionFrames {
-                layout,
-                transformed,
-            };
+            state.geometry_frames.frames = layout;
+            state.geometry_frames.transformed = transformed;
         }
     }
 
@@ -664,7 +659,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         for (slot, id, _) in &mounted_slots {
                             turn.set_body_paint(
                                 *slot,
-                                next_paint.is_some_and(|p| p.reads_body(id.0)),
+                                next_paint.is_some_and(|paint| paint.reads_body(p, id.0)),
                             )?;
                         }
                     }
@@ -704,7 +699,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .map_err(|verdict| format!("replace_design_plan refused: {verdict:?}"))?;
         self.journal.append(&mut journal);
         if let Some((paint, link)) = paint_link {
-            link(paint, &mut self.core, &order);
+            link(paint, p, &mut self.core, &order);
         } else if next_styles.is_some() {
             self.core.clear_body_paint();
         }
@@ -1023,51 +1018,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         (visit_map, ticket_map)
     }
-}
-
-pub(super) fn eval_geometry(
-    frames: &ActionFrames,
-    op: exact_plan::Stdlib,
-    args: &[Value],
-    pc: usize,
-) -> Result<Value, Trap> {
-    if matches!(op, exact_plan::Stdlib::Frame | exact_plan::Stdlib::Measure) {
-        let Some(id) = args.first().and_then(Value::as_str) else {
-            return Err(Trap::TypeMismatch {
-                pc,
-                op: Opcode::Call,
-            });
-        };
-        let bounds = match op {
-            exact_plan::Stdlib::Frame => {
-                frames.transformed.get(id).or_else(|| frames.layout.get(id))
-            }
-            _ => frames.layout.get(id),
-        };
-        let answer = match bounds {
-            Some(&[x, y, w, h]) => alloc::vec![
-                Value::Number(x),
-                Value::Number(y),
-                Value::Number(w),
-                Value::Number(h),
-                Value::Bool(false),
-                Value::Bool(false),
-            ],
-            None => alloc::vec![
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Bool(false),
-                Value::Bool(true),
-            ],
-        };
-        return Ok(Value::record(answer));
-    }
-    Err(Trap::MissingCapability {
-        pc,
-        capability: "geometry",
-    })
 }
 
 /// Seed options passed through [`Session::canonical_encode`].

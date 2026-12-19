@@ -88,17 +88,7 @@ pub use shadow_quality::{
     HIGH_CASCADE_BLEND_FRAC, MAX_FILTER_RADIUS, MIN_FILTER_RADIUS, SHADOW_HIGH_CORE_WGSL,
 };
 mod shapes;
-#[cfg(not(exact_baked_shaders))]
 mod text;
-#[cfg(exact_baked_shaders)]
-mod text {
-    macro_rules! shader {
-        ($path:literal) => {
-            ""
-        };
-    }
-    pub(crate) use shader;
-}
 
 use exact_game_core::components;
 use exact_game_core::math::Vec3;

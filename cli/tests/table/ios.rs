@@ -1,6 +1,54 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn intersect_refusal_points_to_an_admitted_list_edge() {
+    let source = r#"component App:
+  state count = 10
+  action loadMore:
+    count = min(count + 10, 50)
+  view:
+    list virtualized=true height=200 estimated-item-height=44:
+      for i in range(min(count, 50)) key=i:
+        text `Row ${i}` height=44 intersect=loadMore
+"#;
+    let (web, _) = run(
+        "exact check web",
+        &[
+            (
+                "app.json",
+                br#"{"app":{"id":"com.example.feed","name":"Feed"}}"#,
+            ),
+            ("app.contract", source.as_bytes()),
+        ],
+    );
+    assert_eq!(web.exit_code, 0, "{:?}", web.findings);
+    let (ios, _) = run("exact check ios", &[("app.contract", source.as_bytes())]);
+    let key = "handlers.event.intersect";
+    assert_eq!(ios.exit_code, 1);
+    assert_eq!(finding_sites(&ios, key), [("app.contract", 8)]);
+    let error = finding(&ios, key).unwrap();
+    let hint = error.expected.as_deref().expect("intersect repair");
+    for term in ["`reachend=`", "`list virtualized=true`", "`scroll=`"] {
+        assert!(hint.contains(term), "{error:?}");
+    }
+    let fixed = source
+        .replace(" intersect=loadMore", "")
+        .replace("list virtualized", "list reachend=loadMore virtualized");
+    let offsets = r#"component App:
+  state top = 0
+  action moved(x: number, y: number):
+    top = y
+  view:
+    scroll height=200 scroll=moved:
+      text `Offset ${top}` height=600
+"#;
+    for repair in [fixed.as_str(), offsets] {
+        let (ios, _) = run("exact check ios", &[("app.contract", repair.as_bytes())]);
+        assert_eq!(ios.exit_code, 0, "{:?}", ios.findings);
+    }
+}
+
+#[test]
 fn module_refusal_names_only_unlinked_calls_and_explains_the_repair() {
     let entry = br#"use PhotoAsset, pickMedia as attach from "@exact/photos"
 use scheduleLocal from "@exact/notifications"
@@ -147,4 +195,95 @@ fn distinguishes_computed_touch_action_from_other_computed_styles() {
     let (single, _) = run("exact check ios", &[("app.contract", source.as_bytes())]);
     assert_eq!(single.result["errors"], 1);
     assert!(finding(&single, key).is_some());
+}
+
+#[test]
+fn ios_warns_only_for_purposes_missing_from_the_selected_providers() {
+    let source = br#"use allowed from "local/where"
+use scan from "local/camera"
+component App:
+  mutation answer as shape bool
+  action locate:
+    send answer = allowed()
+  action capture:
+    send answer = scan()
+  view:
+    column:
+      button "Locate" press=locate
+      button "Scan" press=capture
+"#;
+    let manifest = br#"{
+      "app": {"id": "com.example.map", "name": "Map"},
+      "packages": ["local/where", "local/camera"],
+      "grants": ["geolocation", "media.camera"],
+      "apple": {"permissions": {
+        "NSCameraUsageDescription": "Scan an item.",
+        "NSLocationWhenInUseUsageDescription": "Show nearby items."
+      }}
+    }"#;
+    let files: super::Files = &[
+        ("app.contract", source),
+        ("app.json", manifest),
+        (
+            "modules/where/module.contract",
+            b"module:\n  requires geolocation\n  async allowed() -> bool\n",
+        ),
+        ("modules/where/ios/Where.swift", b""),
+        (
+            "modules/camera/module.contract",
+            b"module:\n  requires media.camera\n  present scan() -> bool\n",
+        ),
+        ("modules/camera/ios/Camera.swift", b""),
+    ];
+    let location = "apple.permissions.NSLocationWhenInUseUsageDescription";
+    for cmd in ["exact check ios", "exact build ios --release --plan"] {
+        let (out, _) = run(cmd, files);
+        assert_eq!(out.exit_code, 0, "{cmd}: {:?}", out.findings);
+        let [warning] = out.findings.as_slice() else {
+            panic!("{cmd} expected one omitted purpose, got {:?}", out.findings);
+        };
+        assert_eq!(warning.id, "check.warning");
+        assert_eq!(warning.actual.as_deref(), Some(location));
+        assert!(warning.message.contains(location));
+        assert!(warning.message.contains("Info.plist"));
+    }
+    assert_eq!(run("exact check ios --strict", files).0.exit_code, 1);
+    assert!(run("exact check", files).0.findings.is_empty());
+
+    let mut unused = files.to_vec();
+    unused[0].1 = b"component App:\n  view:\n    text \"Items\"\n";
+    let (out, _) = run("exact check ios", &unused);
+    assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
+    assert!(finding(&out, "apple.permissions.NSCameraUsageDescription").is_some());
+    assert!(finding(&out, location).is_some());
+}
+
+#[test]
+fn stateless_fetch_grant_is_one_warning_for_checks_and_mobile_builds() {
+    let contract = b"component App:\n  resource answer = probe() as shape string else empty()\n  view:\n    text answer\n";
+    let entry = br#"export function probe() { return typeof fetch; }
+export const grants = "net.fetch https://api.example.test";"#;
+    let files: super::Files = &[("app.contract", contract), ("app.ts", entry)];
+    for cmd in [
+        "exact check",
+        "exact check ios",
+        "exact check android",
+        "exact build ios --plan",
+        "exact build android --plan",
+    ] {
+        let (out, _) = run(cmd, files);
+        assert_eq!(out.exit_code, 0, "{cmd}: {:?}", out.findings);
+        assert_eq!(out.findings.len(), 1, "{cmd}: {:?}", out.findings);
+        assert_eq!(out.findings[0].id, "check.warning");
+        assert_eq!(
+            finding_sites(&out, "[grant-stateless-fetch]"),
+            [("app.ts", 2)]
+        );
+    }
+    let (strict, _) = run("exact build ios --plan --strict", files);
+    assert_eq!(strict.exit_code, 1);
+    assert_eq!(strict.findings[0].id, "check.warning");
+    let plain = b"component App:\n  view:\n    text \"Ready\"\n";
+    let (out, _) = run("exact check ios", &[("app.contract", plain), files[1]]);
+    assert!(out.findings.is_empty(), "{:?}", out.findings);
 }

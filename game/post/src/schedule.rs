@@ -41,14 +41,6 @@ impl<const MULTI: bool, const LIT: bool, const N: usize> Producer
             self.0.register_with::<MULTI, LIT, true>(r);
             let triangle = self.0.geometry.expect("registered post geometry");
             let batch = scale::filter(r, triangle, scale::RESOLVED);
-            // Depth passes must not inherit a linear sampler from the final resize.
-            self.0.multi.get_or_insert_with(Default::default).insert(
-                batch.pipeline,
-                exact_game_render_core::StepPipeline {
-                    color_only: true,
-                    filter_binding: Some(5),
-                },
-            );
             stretch.batch = Some(batch.range(0, 3).keys(0..1));
         } else {
             self.0.register_with::<MULTI, LIT, false>(r);

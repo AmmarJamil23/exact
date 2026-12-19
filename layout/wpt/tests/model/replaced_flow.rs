@@ -1,6 +1,6 @@
 use super::{
-    css_whitespace, parity, Build, Child, Display, Document, FloatSide, LengthValue, Position,
-    WhiteSpace, Writing,
+    css_whitespace, parity, BoxStyle, Build, Child, Display, Document, FloatSide, LengthValue,
+    Position, WhiteSpace, Writing,
 };
 
 pub(super) fn single_replaced_atom(
@@ -8,6 +8,15 @@ pub(super) fn single_replaced_atom(
     computed: &[parity::Computed],
     i: usize,
 ) -> bool {
+    replaced_child(doc, computed, i)
+        .is_some_and(|child| child.size.into_iter().all(LengthValue::is_nonneg_finite_px))
+}
+
+fn replaced_child<'a>(
+    doc: &Document<'_>,
+    computed: &'a [parity::Computed],
+    i: usize,
+) -> Option<&'a BoxStyle> {
     let container = &computed[i].style;
     if !matches!(
         container.display,
@@ -17,23 +26,86 @@ pub(super) fn single_replaced_atom(
         || container.aspect_ratio.is_some()
         || computed[i].text.white_space != WhiteSpace::Normal
     {
-        return false;
+        return None;
     }
+    let item = &computed[only_child(doc, i)?].style;
+    (item.leaf_sizing.is_replaced()
+        && item.position == Position::Static
+        && item.float == FloatSide::None)
+        .then_some(item)
+}
+
+fn only_child(doc: &Document<'_>, i: usize) -> Option<usize> {
     let mut contents = doc.elements[i]
         .children
         .iter()
         .filter(|c| !matches!(c, Child::Text(t) if css_whitespace(t)));
     let (Some(Child::Element(id)), None) = (contents.next(), contents.next()) else {
-        return false;
+        return None;
     };
-    let item = &computed[*id].style;
-    item.leaf_sizing.is_replaced()
-        && item.position == Position::Static
-        && item.float == FloatSide::None
-        && item.size.into_iter().all(LengthValue::is_nonneg_finite_px)
+    Some(*id)
+}
+
+// A preceding paragraph can move the float but cannot change the height
+// that supplies its sole replaced child's intrinsic width (CSS Sizing 3 §5.2).
+pub(super) fn height_sized_float(
+    doc: &Document<'_>,
+    computed: &[parity::Computed],
+    mut i: usize,
+) -> bool {
+    let block = |i: usize| {
+        let s = &computed[i].style;
+        s.display == Display::Block
+            && s.position == Position::Static
+            && s.writing == Writing::default()
+            && s.size[0] == LengthValue::Auto
+            && (s.size[1].is_nonneg_finite_px() || s.size[1].is_percentage())
+            && s.margin.iter().all(|m| m.is_zero_px())
+            && computed[i].text.white_space == WhiteSpace::Normal
+    };
+    if !computed[i].style.size[1].is_nonneg_finite_px() {
+        return false;
+    }
+    while block(i) {
+        let Some(child) = only_child(doc, i) else {
+            return false;
+        };
+        if computed[i].style.float != FloatSide::None {
+            let leaf = &computed[child].style;
+            return block(child) && leaf.float == FloatSide::None && leaf.leaf_sizing.is_replaced();
+        }
+        i = child;
+    }
+    false
 }
 
 impl Build<'_, '_, '_> {
+    // If each inline block's margins alone exceed the line width,
+    // the spaces between boxes collapse at line edges.
+    pub(super) fn separate_replaced_lines(&self, index: usize, children: &[Child]) -> bool {
+        let LengthValue::Px(width) = self.computed[index].style.size[0] else {
+            return false;
+        };
+        let width = parity::unit(width);
+        self.styles[index].normal_flow_path
+            && children.iter().any(|c| matches!(c, Child::Text(_)))
+            && children.iter().all(|child| match *child {
+                Child::Text(ref text) => css_whitespace(text),
+                Child::Element(i) => {
+                    let item = &self.computed[i].style;
+                    let [_, LengthValue::Px(right), _, LengthValue::Px(left)] = item.margin else {
+                        return false;
+                    };
+                    item.display == Display::InlineBlock
+                        && [left, right].iter().all(|&m| m >= 0. && m.fract() == 0.)
+                        && parity::unit(left) + parity::unit(right) > width
+                        && replaced_child(self.doc, self.computed, i).is_some()
+                }
+            })
+            && crate::compare::only_item_widths(self.doc, index)
+            && self.before_boxes.iter().all(Option::is_none)
+    }
+
     /// Anonymous lines in normal flow translate the blocks between them
     /// without sizing their replaced content (CSS 2 §§9.2.1.1 and 9.4.1).
     /// The browser still lays out the text and checks both viewport axes.
@@ -78,6 +150,6 @@ impl Build<'_, '_, '_> {
                 }
             }
         }
-        replaced && crate::compare::only_local_client_sizes(self.doc, body)
+        replaced && crate::compare::only_replaced_sizes(self.doc, body)
     }
 }

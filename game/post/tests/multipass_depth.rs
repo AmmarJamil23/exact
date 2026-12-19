@@ -374,6 +374,11 @@ fn full_post() -> Post {
         .lit()
 }
 
+pub(super) const GENERAL_CAMERA: (&str, &str) = (
+    "let fwd = normalize(ao_project(mid, m[3]) - ao_project(near, m[3]));",
+    "let fwd = normalize(ao_world(m, vec2f(0.5), 0.5) - ao_world(m, vec2f(0.5), 1.0));",
+);
+
 /// Reusable live GPU harness sharing one `WgpuDevice` and one `Renderer` across renders.
 struct Harness {
     dev: WgpuDevice,
@@ -399,6 +404,23 @@ impl Harness {
             renderer,
             mutate: mutate.to_vec(),
         }
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_camera(&mut self, size: [u32; 2], args: Args, actual: &[[u8; 4]]) {
+        let reference = self.render(size, args).unwrap();
+        assert_eq!(actual.len(), reference.len());
+        let difference = actual
+            .iter()
+            .flatten()
+            .zip(reference.iter().flatten())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(
+            difference <= 1,
+            "{args:?} maximum channel difference from general unprojection was {difference}"
+        );
     }
 
     fn make_target(&mut self, size: [u32; 2]) -> Result<Handle<Texture>, String> {
@@ -482,10 +504,17 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
     #[cfg(debug_assertions)]
     let mut general = Harness::new(
         full_post(),
-        &[(
-            "let fwd = normalize(ao_project(mid, m[3]) - ao_project(near, m[3]));",
-            "let fwd = normalize(ao_world(m, vec2f(0.5), 0.5) - ao_world(m, vec2f(0.5), 1.0));",
-        )],
+        &[
+            GENERAL_CAMERA,
+            (
+                "cs_project(cs_cross4(m[0], m[1], m[2] - m[3]), m[3])",
+                "cs_world(m, vec2f(0.5), 1.0)",
+            ),
+            (
+                "cs_project(cs_cross4(m[0], m[1], m[2] - 0.5 * m[3]), m[3])",
+                "cs_world(m, vec2f(0.5), 0.5)",
+            ),
+        ],
     );
     #[cfg(debug_assertions)]
     let mut seeded_const_weight = Harness::new(
@@ -533,15 +562,7 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
 
         #[cfg(debug_assertions)]
         {
-            let reference = general.render(size, args).unwrap();
-            assert!(
-                ao_on
-                    .iter()
-                    .flatten()
-                    .zip(reference.iter().flatten())
-                    .all(|(a, b)| a.abs_diff(*b) <= 1),
-                "{scene:?} AO: camera direction differs from general unprojection"
-            );
+            general.check_camera(size, args, &ao_on);
             let ao_seeded = seeded_const_weight.render(size, args).unwrap();
             let fg_seeded = rect_mean(&ao_seeded, 64, p_lo..p_hi, 26..38);
             assert!(
@@ -559,15 +580,11 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
                 },
             )
             .unwrap();
-        let cs_on = gpu
-            .render(
-                size,
-                Args {
-                    scene,
-                    mode: EffectMode::CsOn,
-                },
-            )
-            .unwrap();
+        let args = Args {
+            scene,
+            mode: EffectMode::CsOn,
+        };
+        let cs_on = gpu.render(size, args).unwrap();
         let bg_cs_off = rect_mean(&cs_off, 64, p_hi + 1..p_hi + 5, 26..38);
         let bg_cs_on = rect_mean(&cs_on, 64, p_hi + 1..p_hi + 5, 26..38);
         let fg_cs_off = rect_mean(&cs_off, 64, p_hi - 2..p_hi, 26..38);
@@ -583,15 +600,8 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
 
         #[cfg(debug_assertions)]
         {
-            let cs_seeded = seeded_const_weight
-                .render(
-                    size,
-                    Args {
-                        scene,
-                        mode: EffectMode::CsOn,
-                    },
-                )
-                .unwrap();
+            general.check_camera(size, args, &cs_on);
+            let cs_seeded = seeded_const_weight.render(size, args).unwrap();
             let fg_cs_seeded = rect_mean(&cs_seeded, 64, p_hi - 2..p_hi, 26..38);
             assert!(
                 fg_cs_off - fg_cs_seeded > 8.0,
@@ -740,58 +750,4 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
         selection_key(true),
         "depth-reading multi-pass effect must produce a distinct shader selection key"
     );
-}
-
-#[test]
-fn scaled_depth_passes_do_not_inherit_the_resize_sampler() {
-    use exact_gpu_device::BindingKind;
-
-    let args = Args {
-        mode: EffectMode::Combined,
-        ..Args::default()
-    };
-    let mut sim = Sim::new::<MultiPassGame>(args, 1, Identity::default()).unwrap();
-    let mut view = View::new(
-        ViewId(0),
-        Size {
-            width: 64.,
-            height: 64.,
-        },
-        1.,
-    )
-    .lit();
-    let mut meshes = Meshes::new().linear();
-    meshes.model(box_model([255; 4]));
-    let mut renderer = Renderer::for_post(Capabilities::default(), 1, 24);
-    renderer.add(meshes);
-    renderer.add(
-        exact_game_post::post!(lit; builtins, AmbientOcclusion, ContactShadows, Bloom).scaled(50),
-    );
-    renderer.light(ViewId(0));
-    renderer.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
-    let frame = crate::lit_scene::draw(&sim, &view, &mut renderer, true);
-    let mut layouts = Vec::new();
-    let mut depth = false;
-    for command in &frame.commands {
-        match command {
-            Command::CreateBindGroupLayout(handle, entries) => layouts.push((handle, entries)),
-            Command::CreatePipelineLayout(_, groups) => {
-                let binds = |kind| {
-                    groups.iter().any(|group| {
-                        let (_, bindings) = layouts.iter().find(|(id, _)| *id == group).unwrap();
-                        bindings.iter().any(|binding| binding.kind == kind)
-                    })
-                };
-                if binds(BindingKind::DepthTexture) {
-                    depth = true;
-                    assert!(
-                        !binds(BindingKind::Sampler),
-                        "depth loads must work without depth filtering"
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-    assert!(depth, "exercise a depth-reading layout");
 }

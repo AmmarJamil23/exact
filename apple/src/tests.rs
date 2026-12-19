@@ -1203,12 +1203,9 @@ fn the_wake_record_follows_the_committed_result() {
         "component App\n  state on = false\n  action toggle\n    on = !on\n  view\n    button press=toggle wakelock=(on ? \"screen\" : \"none\")\n      text \"Play\"\n",
     )
     .unwrap();
-    let boot = Session::boot::<true>(&plan.encode(), 3, 390., 700., 17., Box::new(Measured));
-    if cfg!(all(exact_host_appkit, not(exact_wakelock))) {
-        assert!(matches!(boot, Err(message) if message.contains("prop.wakelock")));
-        return;
-    }
-    let mut s = boot.unwrap();
+    // These non-product test sessions link the wake reader on AppKit too.
+    let mut s =
+        Session::boot::<true>(&plan.encode(), 3, 390., 700., 17., Box::new(Measured)).unwrap();
     let read = |session: &Session| {
         let mut record = WakeRecord::default();
         assert!(unsafe { exact_session_wakelock(session, &mut record) });
@@ -1371,4 +1368,10 @@ fn only_the_complete_bundle_can_outlive_a_constructor() {
     assert!(core::ptr::eq(bytes, BUNDLE));
     assert!(bundled_plan(&BUNDLE[..BUNDLE.len() - 1]).is_none());
     assert!(bundled_plan(&BUNDLE.to_vec()).is_none());
+    assert!(core::ptr::eq(&*BootBytes::from(BUNDLE), BUNDLE));
+    for input in [&BUNDLE[..BUNDLE.len() - 1], &BUNDLE.to_vec()] {
+        let plan = BootBytes::from(input);
+        assert_eq!(&*plan, input);
+        assert_ne!(plan.as_ptr(), input.as_ptr());
+    }
 }

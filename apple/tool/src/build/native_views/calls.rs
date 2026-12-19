@@ -261,6 +261,9 @@ import Foundation
 pub const VIEW_ONLY_ACK:&str = "@MainActor func completeModuleCommands(_ view: SessionView, _ accepted: Bool) { AppModuleHost.attached(to: view)?.applied(accepted) }\n";
 
 pub(crate) fn pump(modules: bool, js: bool, views: bool, out: &mut String) {
+    if modules || views {
+        out.push_str(super::NAVIGATION_ITEM_HOOK);
+    }
     if views {
         out.push_str(super::NATIVE_VIEW_HOOKS);
         if !modules {

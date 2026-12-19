@@ -67,6 +67,7 @@ pub(crate) struct Item<'a> {
     context: exact_core::keyed::instances::Context<Value>,
     initializing: BTreeMap<u32, Value>,
     track_owned: bool,
+    forward_siblings: bool,
     track: Option<&'a dyn Fn(template::WindowRead)>,
 }
 impl<'a> Item<'a> {
@@ -83,6 +84,7 @@ impl<'a> Item<'a> {
             context: context.clone(),
             initializing: Default::default(),
             track_owned: true,
+            forward_siblings: false,
             track,
         }
     }
@@ -103,6 +105,7 @@ impl<'a> Item<'a> {
             context: Default::default(),
             initializing: BTreeMap::new(),
             track_owned: false,
+            forward_siblings: false,
             track: None,
         }
     }
@@ -120,8 +123,9 @@ impl<'a> Item<'a> {
 // Lexical frames resolve props, slots and payloads locally. All other
 // dependencies belong to the same outer graph and read set.
 macro_rules! forward_reads {
-    ($outer:ident) => {
+    ($outer:ident $(, $before:ident)?) => {
         fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
+            $(self.$before();)?
             self.$outer.derive(id, pc)
         }
         fn resource(
@@ -130,30 +134,38 @@ macro_rules! forward_reads {
             part: exact_core_eval::ResourcePart,
             pc: usize,
         ) -> Result<Value, Trap> {
+            $(self.$before();)?
             self.$outer.resource(index, part, pc)
         }
         fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
+            $(self.$before();)?
             self.$outer.mutation(index, failed, pc)
         }
         fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
+            $(self.$before();)?
             self.$outer.resource_failure(index, pc)
         }
         fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
+            $(self.$before();)?
             self.$outer.mutation_failure(index, pc)
         }
         fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
             self.$outer.executable(id)
         }
         fn clock(&mut self) -> Option<f64> {
+            $(self.$before();)?
             self.$outer.clock()
         }
         fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
+            $(self.$before();)?
             self.$outer.routes()
         }
         fn refuse(&mut self, intent: &str, message: &str) {
+            $(self.$before();)?
             self.$outer.refuse(intent, message)
         }
         fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
+            $(self.$before();)?
             self.$outer.reads()
         }
     };
@@ -184,6 +196,16 @@ impl Scope for Item<'_> {
         read_slot(&self.context, self.outer, self.track_owned, id, pc)
     }
     crate::forward_reads!(outer);
+    fn siblings(
+        &mut self,
+    ) -> Option<(
+        &mut exact_core::keyed::tree::Siblings<Value>,
+        &mut BTreeSet<usize>,
+    )> {
+        self.forward_siblings
+            .then(|| self.outer.siblings())
+            .flatten()
+    }
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         if self.region.is_none() {
             return self.outer.cut(region);
@@ -243,11 +265,13 @@ fn finish_reads(scope: &mut dyn Scope, prior: Option<BTreeSet<usize>>) -> BTreeS
     reads
 }
 
+type PropCache = Vec<Option<(Value, BTreeSet<usize>)>>;
+
 pub(crate) enum Props {
     Captured(alloc::rc::Rc<[Value]>),
     Lazy {
         args: alloc::rc::Rc<[template::ExecBody]>,
-        cache: Vec<Option<(Value, BTreeSet<usize>)>>,
+        cache: PropCache,
     },
 }
 
@@ -263,6 +287,7 @@ pub(crate) struct ComponentFrame<'a> {
     pub(crate) initializing: BTreeMap<u32, Value>,
     pub(crate) outer: &'a mut dyn Scope,
     pub(crate) track_owned: bool,
+    pub(crate) forward_siblings: bool,
 }
 
 impl Scope for ComponentFrame<'_> {
@@ -280,6 +305,9 @@ impl Scope for ComponentFrame<'_> {
         match &mut self.props {
             Props::Captured(values) if index < values.len() => Ok(Some(values[index].clone())),
             Props::Lazy { args, cache } if index < args.len() => {
+                if cache.len() <= index {
+                    cache.resize_with(index + 1, || None);
+                }
                 // A header, key and row can share the value but subscribe separately.
                 if let Some((value, reads)) = &cache[index] {
                     if let Some(cells) = self.outer.reads() {
@@ -293,6 +321,11 @@ impl Scope for ComponentFrame<'_> {
                 let prior = self.outer.reads().map(core::mem::take);
                 let value = match &args[index] {
                     template::ExecBody::Literal(code) => template::eval_literal(plan, *code),
+                    template::ExecBody::Direct(op) => op.run(
+                        plan,
+                        &mut Item::inputs(&self.context, self.outer, None),
+                        depth + 1,
+                    ),
                     template::ExecBody::Steps(steps) => exact_core_eval::run_at_depth(
                         steps,
                         plan,
@@ -315,6 +348,16 @@ impl Scope for ComponentFrame<'_> {
         read_slot(&self.context, self.outer, self.track_owned, id, pc)
     }
     crate::forward_reads!(outer);
+    fn siblings(
+        &mut self,
+    ) -> Option<(
+        &mut exact_core::keyed::tree::Siblings<Value>,
+        &mut BTreeSet<usize>,
+    )> {
+        self.forward_siblings
+            .then(|| self.outer.siblings())
+            .flatten()
+    }
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         if region == Some(self.carrier_region) {
             Some(0)
@@ -348,16 +391,91 @@ impl Scope for ComponentFrame<'_> {
 /// The bytes every row of one candidate materializes, together.
 struct Budget(usize);
 impl Budget {
-    fn usage(
-        &self,
-        rows: usize,
-        hook: &Option<&mut (dyn template::Sole + '_)>,
-    ) -> (usize, usize, usize) {
+    fn charge_pc(&mut self, bytes: usize, pc: usize) -> Result<(), Trap> {
+        self.0 = self.0.saturating_add(bytes);
+        if self.0 > exact_plan::strings::MAX_STRING {
+            return Err(Trap::ValueTooLarge { pc });
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct Run<'a, 'h> {
+    scratch: exact_core_eval::Scratch,
+    props: PropCache,
+    args: Vec<Value>,
+    budget: Budget,
+    hook: &'a mut template::Hook<'h>,
+}
+
+impl<'a, 'h> Run<'a, 'h> {
+    fn new(hook: &'a mut template::Hook<'h>) -> Self {
+        Self {
+            scratch: Default::default(),
+            props: Vec::new(),
+            args: Vec::new(),
+            budget: Budget(0),
+            hook,
+        }
+    }
+
+    fn usage(&self, rows: usize) -> (usize, usize, usize) {
         (
             rows,
-            self.0,
-            hook.as_deref().map_or(0, template::Sole::outer_bytes),
+            self.budget.0,
+            self.hook.as_deref().map_or(0, template::Sole::outer_bytes),
         )
+    }
+
+    fn charge(&mut self, p: &Plan, bytes: usize, pc: usize) -> Result<(), Trap> {
+        self.budget.charge_pc(bytes, pc)?;
+        if let Some(keep) = self.hook.as_deref_mut() {
+            keep.charge_outer(p, bytes)?;
+        }
+        Ok(())
+    }
+
+    fn caller<'s>(
+        &self,
+        context: &'s exact_core::keyed::instances::Context<Value>,
+        base: &'s mut dyn Scope,
+    ) -> template::CallerScope<'s> {
+        template::CallerScope {
+            context,
+            base,
+            track_owned: self
+                .hook
+                .as_deref()
+                .is_some_and(template::Sole::tracks_owned),
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        body: &template::ExecBody,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        row: Option<u32>,
+    ) -> Result<Value, Trap> {
+        let capture = row.and_then(|r| self.hook.as_deref_mut()?.row_style(r));
+        let Some(slot) = capture.filter(|s| s.as_ref().is_none_or(|s| s.checks.len() < 16)) else {
+            return body.run_with(&mut self.scratch, p, scope);
+        };
+        let Some(mut prior) = scope.reads().map(core::mem::take) else {
+            return body.run_with(&mut self.scratch, p, scope);
+        };
+        let result = body.run_with(&mut self.scratch, p, scope);
+        let reads = scope.reads().unwrap();
+        if let Ok(value) = &result {
+            if !reads.is_empty() {
+                let style = slot.get_or_insert_with(Default::default);
+                style.checks.push((body.clone(), value.clone()));
+                style.reads.append(reads);
+            }
+        }
+        prior.append(reads);
+        *reads = prior;
+        result
     }
 
     fn reuse(
@@ -366,7 +484,6 @@ impl Budget {
         position: usize,
         path: &str,
         rows: usize,
-        hook: &mut Option<&mut (dyn template::Sole + '_)>,
         guard_unchanged: bool,
     ) -> bool {
         let (parts, reads) = scope.siblings().unwrap();
@@ -374,45 +491,35 @@ impl Budget {
             position,
             path,
             reads,
-            self.usage(rows, hook),
-            exact_plan::strings::MAX_STRING - self.0,
+            self.usage(rows),
+            exact_plan::strings::MAX_STRING - self.budget.0,
             guard_unchanged,
-            |outer| hook.as_deref_mut().is_none_or(|h| h.retain(path, outer)),
+            |outer| {
+                self.hook
+                    .as_deref_mut()
+                    .is_none_or(|h| h.retain(path, outer))
+            },
         );
         if let Some(bytes) = bytes {
-            self.0 += bytes;
+            self.budget.0 += bytes;
         }
         bytes.is_some()
     }
 
-    fn finish(
-        &self,
-        scope: &mut dyn Scope,
-        position: usize,
-        rows: usize,
-        hook: &Option<&mut (dyn template::Sole + '_)>,
-        first_else: bool,
-    ) {
+    fn finish(&self, scope: &mut dyn Scope, position: usize, rows: usize, first_else: bool) {
         let (parts, reads) = scope.siblings().unwrap();
-        parts.finish(position, reads, self.usage(rows, hook), first_else);
-    }
-
-    fn charge_pc(&mut self, bytes: usize, pc: usize) -> Result<(), Trap> {
-        self.0 = self.0.saturating_add(bytes);
-        if self.0 > exact_plan::strings::MAX_STRING {
-            return Err(Trap::ValueTooLarge { pc });
-        }
-        Ok(())
-    }
-
-    fn charge(&mut self, bytes: usize, body: &[Step]) -> Result<(), Trap> {
-        self.charge_pc(bytes, body.last().map_or(0, |s| s.pc))
+        parts.finish(position, reads, self.usage(rows), first_else);
     }
 }
 impl Region {
     /// The subject as its items and payload are retained (LLP 1190 C10).
-    fn subject(&self, p: &Plan, scope: &mut dyn Scope) -> Result<Value, Trap> {
-        let subject = self.subject.run(p, scope)?;
+    fn subject(
+        &self,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        scratch: &mut exact_core_eval::Scratch,
+    ) -> Result<Value, Trap> {
+        let subject = self.subject.run_with(scratch, p, scope)?;
         Ok(if self.computed {
             exact_core_eval::one_nan(subject)
         } else {
@@ -423,18 +530,14 @@ impl Region {
         &self,
         p: &Plan,
         scope: &mut dyn Scope,
-        (region, path): (u32, &str),
-        budget: &mut Budget,
-        hook: &mut template::Hook<'_>,
-        mut emit: impl FnMut(
-            usize,
-            String,
-            &mut Item<'_>,
-            &mut Budget,
-            &mut template::Hook<'_>,
-        ) -> Result<(), Trap>,
+        (region, path, watch_row): (u32, &str, Option<u32>),
+        run: &mut Run<'_, '_>,
+        mut emit: impl FnMut(usize, String, &mut Item<'_>, &mut Run<'_, '_>) -> Result<(), Trap>,
     ) -> Result<(), Trap> {
-        let subject = self.subject(p, scope)?;
+        let subject = match (&self.subject, watch_row) {
+            (body, Some(_)) => run.evaluate(body, p, scope, watch_row)?,
+            _ => self.subject(p, scope, &mut run.scratch)?,
+        };
         let mismatch = Trap::TypeMismatch {
             pc: self.subject.return_pc(),
             op: Opcode::Return,
@@ -445,14 +548,17 @@ impl Region {
                     Value::Option(some) => (usize::from(some.is_none()), some.as_deref()),
                     _ => return Err(mismatch),
                 },
-                _ => (usize::from(!subject.as_bool().ok_or(mismatch)?), None),
+                _ => {
+                    let cond = subject.as_bool().ok_or(mismatch)?;
+                    (usize::from(!cond), None)
+                }
             };
+            let prefix = template::address(path, if branch == 0 { "0" } else { "1" });
             return emit(
                 branch,
-                template::address(path, &branch.to_string()),
+                prefix,
                 &mut Item::branch(scope, Some(region), value),
-                budget,
-                hook,
+                run,
             );
         };
         let Value::List(items) = subject else {
@@ -460,48 +566,32 @@ impl Region {
         };
         // Every key is validated before any row is initialized, as the kept rows and the
         // current engine validate them: a later row's refused key is the turn's refusal.
-        let mut repeats = BTreeMap::new();
-        let mut identities = Vec::with_capacity(items.len());
-        let split = hook.is_none() && scope.siblings().is_some();
+        let mut keys = Keys {
+            text: String::new(),
+            ends: Vec::with_capacity(items.len()),
+        };
         for (index, value) in items.iter().enumerate() {
             let mut frame = Item::row(scope, Some(region), value, index);
-            let (identity, bytes) = self.identity(key, p, &mut frame, &mut repeats, budget)?;
-            if let Some(keep) = hook.as_deref_mut() {
+            let (raw, bytes) = self.raw(key, p, &mut frame, &mut run.scratch, &mut run.budget)?;
+            keys.push(key.return_pc(), &raw)?;
+            if let Some(keep) = run.hook.as_deref_mut() {
                 keep.charge_outer(p, bytes)?;
             }
-            identities.push(if split {
-                template::address(path, &identity)
-            } else {
-                identity
-            });
         }
-        if split {
-            let (parts, _) = scope.siblings().unwrap();
-            parts.occurrences(&identities, &items, exact_core_eval::equivalent);
+        let mut addresses = keys
+            .numbered(&template::Fresh, 0)
+            .map(|id| template::address(path, &id));
+        let mut buffered = Vec::new();
+        if let Some((parts, _)) = scope.siblings() {
+            buffered.extend(addresses.by_ref());
+            parts.occurrences(&buffered, &items, exact_core_eval::equivalent);
         }
-        for ((index, value), identity) in items.iter().enumerate().zip(identities) {
+        let prefixes = buffered.into_iter().chain(addresses);
+        for ((index, value), prefix) in items.iter().enumerate().zip(prefixes) {
             let mut frame = Item::row(scope, Some(region), value, index);
-            let prefix = if split {
-                identity
-            } else {
-                template::address(path, &identity)
-            };
-            emit(0, prefix, &mut frame, budget, hook)?;
+            emit(0, prefix, &mut frame, run)?;
         }
         Ok(())
-    }
-    /// An item's identity among the region's keys: its typed key, numbered from its second
-    /// occurrence on, with the bytes the key charges.
-    fn identity(
-        &self,
-        key: &template::ExecBody,
-        p: &Plan,
-        frame: &mut Item<'_>,
-        repeats: &mut BTreeMap<String, usize>,
-        budget: &mut Budget,
-    ) -> Result<(String, usize), Trap> {
-        let (raw, bytes) = self.raw(key, p, frame, budget)?;
-        Ok((numbered(typed(key.return_pc(), raw)?, repeats), bytes))
     }
     /// An item's key, with the bytes it charges.
     fn raw(
@@ -509,9 +599,10 @@ impl Region {
         key: &template::ExecBody,
         p: &Plan,
         frame: &mut dyn Scope,
+        scratch: &mut exact_core_eval::Scratch,
         budget: &mut Budget,
     ) -> Result<(Value, usize), Trap> {
-        let raw = key.run(p, frame)?;
+        let raw = key.run_with(scratch, p, frame)?;
         let bytes = raw.text_len().saturating_add(24);
         budget.charge_pc(bytes, key.return_pc())?;
         Ok((raw, bytes))
@@ -526,7 +617,8 @@ impl Region {
         region: u32,
         kept: &dyn template::Kept,
     ) -> Result<template::Occurrences, Trap> {
-        let subject = self.subject(p, scope)?;
+        let mut scratch = Default::default();
+        let subject = self.subject(p, scope, &mut scratch)?;
         let mismatch = Trap::TypeMismatch {
             pc: self.subject.return_pc(),
             op: Opcode::Return,
@@ -547,27 +639,54 @@ impl Region {
             }
         }
         let mut keyed = Vec::new();
-        self.keys_from_items(
-            &items,
-            key,
-            p,
-            scope,
-            Some(region),
-            kept,
-            |index, identity, raw, value, bytes, own| {
-                keyed.push((
-                    index,
-                    template::Keyed {
-                        identity,
-                        key: raw,
-                        item: value.clone(),
-                        bytes,
-                        own,
-                    },
-                ));
-                Ok(())
-            },
-        )?;
+        let mut keys = Keys::default();
+        let mut budget = Budget(0);
+        let key_pc = key.return_pc();
+        for (index, value) in items.iter().enumerate() {
+            if keys.ends.is_empty() {
+                if let Some(bytes) = kept.stands(index, value) {
+                    budget.charge_pc(bytes, key_pc)?;
+                    continue;
+                }
+            }
+            let mut frame = Own {
+                frame: Item::row(scope, Some(region), value, index),
+                beyond: core::cell::Cell::new(false),
+            };
+            // A key is charged as it is read, before its type is checked, as a whole
+            // render charges it: a key that crosses the budget and is not a key at all
+            // refuses for its size.
+            let (raw, bytes) = self.raw(key, p, &mut frame, &mut scratch, &mut budget)?;
+            let own = !frame.beyond.get();
+            let standing = keys
+                .ends
+                .is_empty()
+                .then(|| kept.identity(index, &raw))
+                .flatten();
+            let identity = if let Some(id) = standing {
+                id
+            } else {
+                keys.push(key_pc, &raw)?;
+                String::new()
+            };
+            keyed.push((
+                index,
+                template::Keyed {
+                    identity,
+                    key: raw,
+                    item: value.clone(),
+                    bytes,
+                    own,
+                },
+            ));
+        }
+        let from = keyed.len() - keys.ends.len();
+        let prefix = items.len() - keys.ends.len();
+        if prefix < items.len() {
+            for ((_, row), id) in keyed[from..].iter_mut().zip(keys.numbered(kept, prefix)) {
+                row.identity = id.into_owned();
+            }
+        }
         Ok(template::Occurrences {
             len: items.len(),
             keyed,
@@ -576,31 +695,30 @@ impl Region {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn append_keys(
+    fn end_keys(
         &self,
-        suffix: &[Value],
+        slice: &[Value],
         key: &template::ExecBody,
         p: &Plan,
         scope: &mut dyn Scope,
         region: u32,
         kept: &dyn template::Kept,
-        old_len: usize,
-        mut budget: Budget,
-    ) -> Result<Option<template::Occurrences>, Trap> {
-        let delta = suffix.len();
-        let mut keyed = Vec::with_capacity(delta);
+        start_index: usize,
+        budget: &mut Budget,
+    ) -> Result<Option<Vec<(usize, template::Keyed)>>, Trap> {
+        let mut keyed = Vec::with_capacity(slice.len());
         let mut seen: Option<alloc::collections::BTreeSet<String>> =
-            (delta > 8).then(Default::default);
-
-        for (offset, value) in suffix.iter().enumerate() {
-            let index = old_len + offset;
+            (slice.len() > 8).then(Default::default);
+        let mut scratch = Default::default();
+        for (offset, value) in slice.iter().enumerate() {
+            let index = start_index + offset;
             let mut frame = Own {
                 frame: Item::row(scope, Some(region), value, index),
                 beyond: core::cell::Cell::new(false),
             };
-            let (raw, bytes) = self.raw(key, p, &mut frame, &mut budget)?;
+            let (raw, bytes) = self.raw(key, p, &mut frame, &mut scratch, budget)?;
             let own = !frame.beyond.get();
-            let identity = typed(key.return_pc(), raw.clone())?;
+            let identity = typed(key.return_pc(), &raw)?;
             let dup = kept.identity_index(&identity).is_some()
                 || match &mut seen {
                     Some(set) => !set.insert(identity.clone()),
@@ -622,12 +740,7 @@ impl Region {
                 },
             ));
         }
-
-        Ok(Some(template::Occurrences {
-            len: old_len + delta,
-            keyed,
-            runs: (delta > 0).then(|| vec![(0, 0, old_len)]),
-        }))
+        Ok(Some(keyed))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -645,182 +758,44 @@ impl Region {
         if new_len == 0 {
             return Ok(None);
         }
-        let key_pc = key.return_pc();
-        if new_len > old_len {
-            let delta = new_len - old_len;
-            // Pure append: `0..old_len` stand unchanged, `old_len..new_len` are fresh.
-            if let Some(first) = kept.stands(0, &items[0]) {
-                let mut budget = Budget(0);
-                budget.charge_pc(first, key_pc)?;
-                let mut all_stand = true;
-                for (i, item) in items[1..old_len].iter().enumerate() {
-                    let Some(bytes) = kept.stands(i + 1, item) else {
-                        all_stand = false;
-                        break;
-                    };
-                    budget.charge_pc(bytes, key_pc)?;
-                }
-                if all_stand {
-                    return self.append_keys(
-                        &items[old_len..],
-                        key,
-                        p,
-                        scope,
-                        region,
-                        kept,
-                        old_len,
-                        budget,
-                    );
-                }
+        let count = old_len.min(new_len);
+        // Try a change at the back, then one at the front. Charge keys in document order.
+        for (old, new) in [(0, 0), (old_len - count, new_len - count)] {
+            let mut standing = items[new..new + count].iter().enumerate();
+            let Some(bytes) = standing.try_fold(0usize, |sum, (i, item)| {
+                Some(sum.saturating_add(kept.stands(old + i, item)?))
+            }) else {
+                continue;
+            };
+            let mut budget = Budget(0);
+            if new == 0 {
+                budget.charge_pc(bytes, key.return_pc())?;
             }
-            // Pure prepend: `delta..new_len` stand unchanged, `0..delta` are fresh.
-            if let Some(first) = kept.stands(0, &items[delta]) {
-                let mut kept_bytes = first;
-                let mut all_stand = true;
-                for (i, item) in items[delta + 1..].iter().enumerate() {
-                    let Some(bytes) = kept.stands(i + 1, item) else {
-                        all_stand = false;
-                        break;
-                    };
-                    kept_bytes = kept_bytes.saturating_add(bytes);
-                }
-                if all_stand {
-                    let mut budget = Budget(0);
-                    let mut keyed = Vec::with_capacity(delta);
-                    let mut seen: Option<alloc::collections::BTreeSet<String>> =
-                        (delta > 8).then(Default::default);
-                    let mut collision = false;
-                    for (index, value) in items[..delta].iter().enumerate() {
-                        let mut frame = Own {
-                            frame: Item::row(scope, Some(region), value, index),
-                            beyond: core::cell::Cell::new(false),
-                        };
-                        let (raw, bytes) = self.raw(key, p, &mut frame, &mut budget)?;
-                        let own = !frame.beyond.get();
-                        let identity = typed(key_pc, raw.clone())?;
-                        let dup = kept.identity_index(&identity).is_some()
-                            || match &mut seen {
-                                Some(set) => !set.insert(identity.clone()),
-                                None => keyed.iter().any(|(_, k): &(usize, template::Keyed)| {
-                                    k.identity == identity
-                                }),
-                            };
-                        if dup {
-                            collision = true;
-                            break;
-                        }
-                        keyed.push((
-                            index,
-                            template::Keyed {
-                                identity,
-                                key: raw,
-                                item: value.clone(),
-                                bytes,
-                                own,
-                            },
-                        ));
-                    }
-                    if !collision {
-                        budget.charge_pc(kept_bytes, key_pc)?;
-                        return Ok(Some(template::Occurrences {
-                            len: new_len,
-                            keyed,
-                            runs: Some(vec![(0, delta, old_len)]),
-                        }));
-                    }
-                }
+            let keyed = if new_len > count {
+                let (start, fresh) = if new == 0 {
+                    (count, &items[count..])
+                } else {
+                    (0, &items[..new])
+                };
+                let Some(rows) =
+                    self.end_keys(fresh, key, p, scope, region, kept, start, &mut budget)?
+                else {
+                    return Ok(None);
+                };
+                rows
+            } else {
+                Vec::new()
+            };
+            if new != 0 {
+                budget.charge_pc(bytes, key.return_pc())?;
             }
-        } else {
-            // Pure pop_back: `0..new_len` stand unchanged.
-            if let Some(first) = kept.stands(0, &items[0]) {
-                let mut budget = Budget(0);
-                budget.charge_pc(first, key_pc)?;
-                let mut all_stand = true;
-                for (i, item) in items[1..].iter().enumerate() {
-                    let Some(bytes) = kept.stands(i + 1, item) else {
-                        all_stand = false;
-                        break;
-                    };
-                    budget.charge_pc(bytes, key_pc)?;
-                }
-                if all_stand {
-                    return Ok(Some(template::Occurrences {
-                        len: new_len,
-                        keyed: Vec::new(),
-                        runs: Some(vec![(0, 0, new_len)]),
-                    }));
-                }
-            }
-            // Pure pop_front: `delta..old_len` stand unchanged at `0..new_len`.
-            let delta = old_len - new_len;
-            if let Some(first) = kept.stands(delta, &items[0]) {
-                let mut budget = Budget(0);
-                budget.charge_pc(first, key_pc)?;
-                let mut all_stand = true;
-                for (i, item) in items[1..].iter().enumerate() {
-                    let Some(bytes) = kept.stands(delta + i + 1, item) else {
-                        all_stand = false;
-                        break;
-                    };
-                    budget.charge_pc(bytes, key_pc)?;
-                }
-                if all_stand {
-                    return Ok(Some(template::Occurrences {
-                        len: new_len,
-                        keyed: Vec::new(),
-                        runs: Some(vec![(delta, 0, new_len)]),
-                    }));
-                }
-            }
+            return Ok(Some(template::Occurrences {
+                len: new_len,
+                keyed,
+                runs: Some(vec![(old, new, count)]),
+            }));
         }
         Ok(None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn keys_from_items(
-        &self,
-        items: &[Value],
-        key: &template::ExecBody,
-        p: &Plan,
-        scope: &mut dyn Scope,
-        region: Option<u32>,
-        kept: &dyn template::Kept,
-        mut each: impl FnMut(usize, String, Value, &Value, usize, bool) -> Result<(), Trap>,
-    ) -> Result<(), Trap> {
-        // The typed keys of the items before the first that differs from the kept order,
-        // each the identity kept at its index.
-        let mut repeats: Option<BTreeMap<String, usize>> = None;
-        let mut budget = Budget(0);
-        let key_pc = key.return_pc();
-        for (index, value) in items.iter().enumerate() {
-            if repeats.is_none() {
-                if let Some(bytes) = kept.stands(index, value) {
-                    budget.charge_pc(bytes, key_pc)?;
-                    continue;
-                }
-            }
-            let mut frame = Own {
-                frame: Item::row(scope, region, value, index),
-                beyond: core::cell::Cell::new(false),
-            };
-            // A key is charged as it is read, before its type is checked, as a whole
-            // render charges it: a key that crosses the budget and is not a key at all
-            // refuses for its size.
-            let (raw, bytes) = self.raw(key, p, &mut frame, &mut budget)?;
-            let own = !frame.beyond.get();
-            let identity = match &mut repeats {
-                None => match kept.identity(index, &raw) {
-                    Some(identity) => identity,
-                    None => {
-                        let counts = counted((0..index).map(|before| kept.at(before)));
-                        numbered(typed(key_pc, raw.clone())?, repeats.insert(counts))
-                    }
-                },
-                Some(repeats) => numbered(typed(key_pc, raw.clone())?, repeats),
-            };
-            each(index, identity, raw, value, bytes, own)?;
-        }
-        Ok(())
     }
 }
 
@@ -835,51 +810,36 @@ impl Own<'_> {
         self.beyond.set(true);
     }
 }
+macro_rules! forward_outside {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {
+        $(
+            fn $name(&mut self, $($arg: $ty),*) -> $ret {
+                self.outside();
+                self.frame.$name($($arg),*)
+            }
+        )*
+    };
+}
+
 impl Scope for Own<'_> {
-    fn component_prop(
-        &mut self,
-        plan: &Plan,
-        derive: u32,
-        pc: usize,
-        depth: usize,
-    ) -> Result<Option<Value>, Trap> {
-        self.outside();
-        self.frame.component_prop(plan, derive, pc, depth)
-    }
-    fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-        self.outside();
-        self.frame.routes()
-    }
-    fn clock(&mut self) -> Option<f64> {
-        self.outside();
-        self.frame.clock()
-    }
-    fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
-        self.outside();
-        self.frame.slot(id, pc)
-    }
-    fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
-        self.outside();
-        self.frame.derive(id, pc)
-    }
-    fn resource(
-        &mut self,
-        index: u32,
-        part: exact_core_eval::ResourcePart,
-        pc: usize,
-    ) -> Result<Value, Trap> {
-        self.outside();
-        self.frame.resource(index, part, pc)
-    }
-    fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.frame.executable(id)
-    }
-    fn cut(&self, region: Option<u32>) -> Option<u16> {
-        self.frame.cut(region)
+    crate::forward_reads!(frame, outside);
+    forward_outside! {
+        component_prop(plan: &Plan, derive: u32, pc: usize, depth: usize) -> Result<Option<Value>, Trap>;
+        slot(id: SlotsId, pc: usize) -> Result<Value, Trap>;
+        store(slot: SlotsId, value: Value, pc: usize) -> Result<(), Trap>;
+        demand(resource: usize, demand: exact_core_eval::Demand, pc: usize) -> Result<(), Trap>;
+        send(index: usize, source: exact_plan::StrId, args: Vec<Value>, pc: usize) -> Result<(), Trap>;
     }
     fn param(&self, index: u16, pc: usize) -> Result<Value, Trap> {
         self.outside();
         self.frame.param(index, pc)
+    }
+    fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        self.outside();
+        self.frame.bound(depth, pc)
+    }
+    fn cut(&self, region: Option<u32>) -> Option<u16> {
+        self.frame.cut(region)
     }
     fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         if depth != 0 {
@@ -887,119 +847,97 @@ impl Scope for Own<'_> {
         }
         self.frame.index(depth, pc)
     }
-    fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.outside();
-        self.frame.bound(depth, pc)
-    }
     fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         if depth != 0 {
             self.outside();
         }
         self.frame.item(depth, pc)
     }
-    fn store(&mut self, slot: SlotsId, value: Value, pc: usize) -> Result<(), Trap> {
-        self.outside();
-        self.frame.store(slot, value, pc)
-    }
-    fn demand(
-        &mut self,
-        resource: usize,
-        demand: exact_core_eval::Demand,
-        pc: usize,
-    ) -> Result<(), Trap> {
-        self.outside();
-        self.frame.demand(resource, demand, pc)
-    }
-    fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
-        self.outside();
-        self.frame.mutation(index, failed, pc)
-    }
-    fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.outside();
-        self.frame.resource_failure(index, pc)
-    }
-    fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.outside();
-        self.frame.mutation_failure(index, pc)
-    }
-    fn send(
-        &mut self,
-        index: usize,
-        source: exact_plan::StrId,
-        args: Vec<Value>,
-        pc: usize,
-    ) -> Result<(), Trap> {
-        self.outside();
-        self.frame.send(index, source, args, pc)
-    }
-    fn refuse(&mut self, intent: &str, message: &str) {
-        self.outside();
-        self.frame.refuse(intent, message)
-    }
-    fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
-        self.outside();
-        self.frame.reads()
-    }
 }
 
 /// The same typed identity indexes a row at render time and locates it on reveal.
 pub fn key_identity(raw: &Value) -> Option<String> {
-    Some(match raw {
-        Value::Number(n) if n.is_finite() => {
-            format!("n:{}", exact_num::Shortest(if *n == 0. { 0. } else { *n }))
-        }
-        Value::Bool(b) => format!("b:{b}"),
-        v if v.is_str() => format!("s:{}", v.text()),
-        _ => return None,
-    })
+    typed(0, raw).ok()
 }
 
-fn typed(pc: usize, raw: Value) -> Result<String, Trap> {
-    key_identity(&raw).ok_or_else(|| match raw {
-        Value::Number(_) => Trap::NonFiniteKey { pc },
-        _ => Trap::TypeMismatch {
-            pc,
-            op: Opcode::Return,
-        },
-    })
+fn typed(pc: usize, raw: &Value) -> Result<String, Trap> {
+    let mut out = String::with_capacity((raw.text_len() + 2).max(8));
+    write_key(&mut out, pc, raw)?;
+    Ok(out)
 }
 
-/// The occurrences of each typed key among `identities`, which are a render's in order.
-/// A key's first occurrence is its typed text and its later ones are that text numbered
-/// from one, so a text's count is one more than its largest number. A typed key begins
-/// with its kind, which is never `d`. Identities that number nothing, as nearly all do, are
-/// one sorted build.
-fn counted<'a>(identities: impl Iterator<Item = &'a str>) -> BTreeMap<String, usize> {
-    let mut repeated = Vec::new();
-    let first = |identity: &'a str| {
-        let numbered = identity
-            .strip_prefix('d')
-            .and_then(|rest| rest.split_once(':'));
-        match numbered.and_then(|(number, text)| Some((number.parse::<usize>().ok()?, text))) {
-            Some(later) => {
-                repeated.push(later);
-                None
+fn write_key(out: &mut String, pc: usize, raw: &Value) -> Result<(), Trap> {
+    match raw {
+        Value::Number(n) if !n.is_finite() => return Err(Trap::NonFiniteKey { pc }),
+        Value::Number(n) => {
+            out.push_str("n:");
+            if (0.0..1e15).contains(n) && (*n as u64) as f64 == *n {
+                template::push_u64(out, *n as u64);
+            } else {
+                use core::fmt::Write;
+                write!(out, "{}", exact_num::Shortest(*n)).unwrap();
             }
-            None => Some((identity.to_owned(), 1)),
         }
-    };
-    let mut counts: BTreeMap<String, usize> = identities.filter_map(first).collect();
-    for (number, text) in repeated {
-        let count = counts.entry(text.to_owned()).or_insert(0);
-        *count = (*count).max(number + 1);
+        Value::Bool(b) => out.push_str(if *b { "b:true" } else { "b:false" }),
+        v if v.is_str() => {
+            out.push_str("s:");
+            out.push_str(v.text());
+        }
+        _ => {
+            return Err(Trap::TypeMismatch {
+                pc,
+                op: Opcode::Return,
+            })
+        }
     }
-    counts
+    Ok(())
 }
 
-/// A typed key's identity: itself at its first occurrence, numbered after.
-fn numbered(text: String, repeats: &mut BTreeMap<String, usize>) -> String {
-    let occurrence = repeats.entry(text.clone()).or_insert(0);
-    let identity = if *occurrence == 0 {
-        text
-    } else {
-        format!("d{occurrence}:{text}")
-    };
-    *occurrence += 1;
-    identity
+/// Keep the changed keys together so duplicate counts can borrow their text.
+/// A kept prefix already contains the occurrence numbers for its repeated keys.
+#[derive(Default)]
+struct Keys {
+    text: String,
+    ends: Vec<usize>,
+}
+
+impl Keys {
+    fn push(&mut self, pc: usize, value: &Value) -> Result<(), Trap> {
+        write_key(&mut self.text, pc, value)?;
+        self.ends.push(self.text.len());
+        Ok(())
+    }
+
+    fn numbered<'a>(
+        &'a self,
+        kept: &'a dyn template::Kept,
+        prefix: usize,
+    ) -> impl Iterator<Item = alloc::borrow::Cow<'a, str>> {
+        use alloc::borrow::Cow;
+        let mut counts = BTreeMap::new();
+        for i in 0..prefix {
+            let id = kept.at(i);
+            let (key, next) = id
+                .strip_prefix('d')
+                .and_then(|s| s.split_once(':'))
+                .and_then(|(n, key)| Some((key, n.parse::<usize>().ok()? + 1)))
+                .unwrap_or((id, 1));
+            let count = counts.entry(key).or_insert(0usize);
+            *count = (*count).max(next);
+        }
+        let mut start = 0;
+        self.ends.iter().map(move |&end| {
+            let key = &self.text[start..end];
+            start = end;
+            let n = counts.entry(key).or_default();
+            let id = if *n == 0 {
+                Cow::Borrowed(key)
+            } else {
+                Cow::Owned(format!("d{n}:{key}"))
+            };
+            *n += 1;
+            id
+        })
+    }
 }
 pub mod mounted;

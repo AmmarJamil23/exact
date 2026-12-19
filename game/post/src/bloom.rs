@@ -92,7 +92,7 @@ impl Effect for Bloom {
         single: "bloom_single",
         steps: &pyramid(),
     });
-    const WGSL: &'static str = crate::text::shader!("bloom.wgsl");
+    const WGSL: &'static str = include_str!("bloom.wgsl");
     const FIELDS: &'static [SnippetField] = &[
         SnippetField {
             name: "threshold",

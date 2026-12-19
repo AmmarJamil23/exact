@@ -986,16 +986,7 @@ pub trait Durable: Engine {
     fn take_durable(&mut self) -> Vec<DurableWork<Self::Capability>>;
 }
 
-pub use exact_scene::DialogAction;
-
-/// A dialog action for the node in the revision the host just applied (LLP 1172.023.000 §9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DialogCommand {
-    /// The dialog's node, with the same identity as a scene invocation target.
-    pub target: Node,
-    /// The invocation action, either `ShowModal` or `Close`.
-    pub action: DialogAction,
-}
+pub use exact_scene::{DialogAction, DialogCommand, PopoverTarget};
 
 /// The native dialog carrier, selected by the plan's dialog command calls.
 pub trait DialogCommands: Engine {
@@ -1017,7 +1008,7 @@ pub use drawing::*;
 mod viewport;
 pub use viewport::{
     ContentOwnerId, EnvViewport, LayoutEnv, LayoutRegions, NavigationClearance, OwnerSample,
-    ScrollClearance, ScrollTerms, SegmentRect, ViewportFold, ViewportSample,
+    ScrollClearance, ScrollMeasurement, ScrollTerms, SegmentRect, ViewportFold, ViewportSample,
 };
 
 /// The host's safe area, in points. The default is zero on all four edges.
@@ -1042,7 +1033,7 @@ pub struct WindowFrames {
 }
 
 /// Raw AppKit sheet measurements. All frames are in the sheet window's
-/// coordinates. The allocation supplies the pane's own safe area.
+/// coordinates. A zoomed column's layout can use different insets from its native view.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SheetGeometry {
@@ -1050,6 +1041,7 @@ pub struct SheetGeometry {
     pub presenter: SegmentRect,
     pub session: SegmentRect,
     pub display: SegmentRect,
+    pub pane_safe: SafeAreaInsets,
     pub presenter_safe: SafeAreaInsets,
     pub session_safe: SafeAreaInsets,
     pub content: SafeAreaInsets,

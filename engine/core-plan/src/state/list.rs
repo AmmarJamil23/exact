@@ -3,9 +3,6 @@
 use super::*;
 use crate::lists::index::{IndexError, SizeIndex};
 use crate::lists::Options;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use alloc::rc::Rc;
 use core::{
     any::Any,
@@ -113,8 +110,8 @@ pub(crate) struct List {
     /// driven by recent scroll delta so steady high-speed flings (48k–96k pt/s) stay ahead
     /// of the leading edge without enlarging trailing overscan (`LLP 1250.001`).
     lead_mult: [f64; 2],
-    /// A dense AppKit turn may keep the previous rows through bottom padding.
-    retain_at_bottom: bool,
+    /// A clipped buffer or a jump may keep adjacent mounted rows.
+    retain_rows: bool,
     #[cfg(test)]
     whole_invalidations: u64,
 }
@@ -131,13 +128,6 @@ struct MeasuredReads {
 }
 
 impl MeasuredReads {
-    fn cleared() -> Self {
-        Self {
-            reset: true,
-            ..Self::default()
-        }
-    }
-
     fn settle(&mut self) {
         self.toggled.clear();
         self.reset = false;
@@ -151,7 +141,12 @@ impl MeasuredReads {
         if reads.is_empty() {
             return;
         }
-        self.rows.put(row as u64, Rc::new(reads.clone()));
+        // A report visits the window in order. Neighbors often read the same cells.
+        let shared = match self.rows.get(row.saturating_sub(1) as u64) {
+            Some(old) if **old == *reads => old.clone(),
+            _ => Rc::new(reads.clone()),
+        };
+        self.rows.put(row as u64, shared);
         for &cell in reads {
             let count = self.cells.get(cell as u64).copied().unwrap_or(0);
             self.cells.put(cell as u64, count + 1);
@@ -382,9 +377,7 @@ const FNS: rows::Fns = rows::Fns {
         let (nodes, list) = List::new(site, program, p, scope, previous, writes, live, MAX_STRING)?;
         Ok((nodes, Box::new(list)))
     },
-    placed: |stored, turn, parent| {
-        list_mut(stored).prime(turn, parent);
-    },
+    placed: |stored, turn, parent| list_mut(stored).prime(turn, parent),
     turn: |stored, program, p, turn, parent, scope, changed, previous, writes| {
         let patch = list(stored).stage(
             None, program, p, turn, parent, scope, changed, previous, writes,
@@ -392,13 +385,9 @@ const FNS: rows::Fns = rows::Fns {
         Ok(Some(Box::new(patch)))
     },
     install: |stored, patch, live| {
-        let patch = *patch.downcast::<Patch>().expect("window patch");
-        patch.install(list_mut(stored), live);
+        (*patch.downcast::<Patch>().expect("window patch")).install(list_mut(stored), live);
     },
-    reads_any: |stored, cells| {
-        let list = list(stored);
-        list.reads_any(cells)
-    },
+    reads_any: |stored, cells| list(stored).reads_any(cells),
     reads_index: rows::reads_index,
     #[cfg(test)]
     rendered: |patch| {
@@ -540,7 +529,7 @@ impl List {
             opening_reserve: None,
             jump_buffer: None,
             lead_mult: [1.0, 1.0],
-            retain_at_bottom: false,
+            retain_rows: false,
             #[cfg(test)]
             whole_invalidations: 0,
         };
@@ -561,7 +550,7 @@ impl List {
                 live,
                 limit.saturating_sub(list.bytes),
             )?;
-            list.body_reads.extend(&rendered.facts.reads);
+            list.body_reads.extend(rendered.facts.reads());
             list.bytes = list.charge_row(list.bytes, rendered.facts.bytes, limit)?;
             nodes.push(rendered.node);
             mounted.push(Mounted {
@@ -645,7 +634,7 @@ impl List {
         // A scroll report reads the installed list after the slot exchange.
         // Until then the mounted positions belong to the previous rows.
         if subject_changed || body_changed {
-            next.retain_at_bottom = false;
+            next.retain_rows = false;
         }
         let index_turn = (subject_changed || body_changed).then(|| IndexTurn::arm(self));
         let work = if subject_changed {
@@ -752,24 +741,23 @@ impl List {
     /// Take the rows whose keys ran or were pushed/popped into the membership, in place
     /// once this list alone holds it.
     fn fold(&mut self) {
-        if self.staged_pop_front > 0 {
-            let prefix = Rc::make_mut(&mut self.prefix);
-            let keep = prefix.len() - self.staged_pop_front;
-            prefix.truncate(keep);
-            self.staged_pop_front = 0;
+        fn fold_end(end: &mut Rc<Vec<Keyed>>, removed: &mut usize, added: &mut Vec<Keyed>) {
+            if *removed > 0 || !added.is_empty() {
+                let rows = Rc::make_mut(end);
+                rows.truncate(rows.len() - core::mem::take(removed));
+                rows.append(added);
+            }
         }
-        if !self.staged_prefix.is_empty() {
-            Rc::make_mut(&mut self.prefix).extend(self.staged_prefix.drain(..));
-        }
-        if self.staged_pop_back > 0 {
-            let suffix = Rc::make_mut(&mut self.suffix);
-            let keep = suffix.len() - self.staged_pop_back;
-            suffix.truncate(keep);
-            self.staged_pop_back = 0;
-        }
-        if !self.staged_suffix.is_empty() {
-            Rc::make_mut(&mut self.suffix).extend(self.staged_suffix.drain(..));
-        }
+        fold_end(
+            &mut self.prefix,
+            &mut self.staged_pop_front,
+            &mut self.staged_prefix,
+        );
+        fold_end(
+            &mut self.suffix,
+            &mut self.staged_pop_back,
+            &mut self.staged_suffix,
+        );
         if self.fresh.is_empty() {
             return;
         }
@@ -831,48 +819,47 @@ impl List {
             .transpose()
             .map_err(corrupt)?;
         let old_len = self.len();
-        // Fast path: pure end append, prepend, or end trim with unique, item-only keys.
-        if let Some(runs) = found.runs.as_deref() {
-            if let &[(old_start, new_start, count)] = runs {
-                let mut run_anchor = anchor.clone();
-                if let Some(anchor) = &mut run_anchor {
+        // A single surviving run can grow or shrink at one end without a rebuild.
+        if let Some(&[(old_start, new_start, count)]) = found.runs.as_deref() {
+            let added = found.len.saturating_sub(old_len);
+            let removed = old_len.saturating_sub(found.len);
+            let grows = added > 0
+                && count == old_len
+                && old_start == 0
+                && (new_start == 0 || new_start == added);
+            let trims = removed > 0
+                && count == found.len
+                && new_start == 0
+                && ((old_start == 0 && removed <= self.suffix.len() - self.staged_pop_back)
+                    || (old_start == removed
+                        && removed <= self.prefix.len() - self.staged_pop_front));
+            if grows || trims {
+                if let Some(anchor) = &mut anchor {
                     index.retarget_anchor(anchor, |old| {
                         (count > 0).then(|| old.clamp(old_start, old_start + count - 1))
                     });
                 }
-                let finish = |list: &mut Self, index: &SizeIndex, ran| -> Result<_, Trap> {
-                    if let (Some(anchor), Some((port, ..))) = (&run_anchor, list.port) {
-                        let resolve = |i: usize| (count > 0).then(|| new_start + (i - old_start));
-                        list.apply_anchor(
-                            index
-                                .restore_anchor(anchor, port, resolve)
-                                .map_err(corrupt)?,
-                        );
+                let front = old_start != 0 || new_start != 0;
+                let ran = if grows { found.keyed.len() as u64 } else { 0 };
+                if trims {
+                    for row in found.len..old_len {
+                        index.pop(front);
+                        if !front {
+                            self.measured_reads.forget(row);
+                        }
                     }
-                    Ok((ran, visits))
-                };
-                // Pure append: `old_start == 0, new_start == 0, count == old_len < found.len`.
-                if old_start == 0 && new_start == 0 && count == old_len && found.len > old_len {
-                    let ran = found.keyed.len() as u64;
-                    for (_, row) in found.keyed {
-                        index
-                            .push_back(Rc::from(row.identity.as_str()))
-                            .map_err(corrupt)?;
-                        self.staged_suffix.push(row);
+                    let (buf, popped) = if front {
+                        (&mut self.prefix, &mut self.staged_pop_front)
+                    } else {
+                        (&mut self.suffix, &mut self.staged_pop_back)
+                    };
+                    *popped += removed;
+                    let rem = buf.len() - *popped;
+                    if compact_after_trim(buf.capacity(), rem) {
+                        *buf = Rc::new(buf[..rem].to_vec());
+                        *popped = 0;
                     }
-                    self.edge_armed = true;
-                    if body_changed {
-                        self.invalidate(&mut index).map_err(corrupt)?;
-                    }
-                    return finish(self, &index, ran);
-                }
-                // Pure prepend: `old_start == 0, new_start == delta, count == old_len`.
-                if old_start == 0
-                    && count == old_len
-                    && new_start > 0
-                    && old_len + new_start == found.len
-                {
-                    let ran = found.keyed.len() as u64;
+                } else if front {
                     for (_, row) in found.keyed.into_iter().rev() {
                         index
                             .push_front(Rc::from(row.identity.as_str()))
@@ -880,47 +867,30 @@ impl List {
                         self.staged_prefix.push(row);
                     }
                     self.start_armed = true;
-                    // Measured reads are held by index, which a prepend shifts.
-                    if body_changed || program.positions || !self.measured_reads.rows.is_empty() {
-                        self.invalidate(&mut index).map_err(corrupt)?;
+                } else {
+                    for (_, row) in found.keyed {
+                        index
+                            .push_back(Rc::from(row.identity.as_str()))
+                            .map_err(corrupt)?;
+                        self.staged_suffix.push(row);
                     }
-                    return finish(self, &index, ran);
+                    self.edge_armed = true;
                 }
-                // Pure pop_back from suffix buffer.
-                if old_start == 0
-                    && new_start == 0
-                    && count == found.len
-                    && found.len < old_len
-                    && old_len - found.len <= self.suffix.len() - self.staged_pop_back
+                // Front edits shift every surviving position and its measured reads.
+                if body_changed
+                    || front && (program.positions || !self.measured_reads.rows.is_empty())
                 {
-                    let pop = old_len - found.len;
-                    for row in found.len..old_len {
-                        index.pop_back().map_err(corrupt)?;
-                        self.measured_reads.forget(row);
-                    }
-                    self.staged_pop_back += pop;
-                    if body_changed {
-                        self.invalidate(&mut index).map_err(corrupt)?;
-                    }
-                    return finish(self, &index, 0);
+                    self.invalidate(&mut index).map_err(corrupt)?;
                 }
-                // Pure pop_front from prefix buffer.
-                if new_start == 0
-                    && count == found.len
-                    && old_start > 0
-                    && found.len + old_start == old_len
-                    && old_start <= self.prefix.len() - self.staged_pop_front
-                {
-                    for _ in 0..old_start {
-                        index.pop_front().map_err(corrupt)?;
-                    }
-                    self.staged_pop_front += old_start;
-                    // Measured reads are held by index, which a removal at the front shifts.
-                    if body_changed || program.positions || !self.measured_reads.rows.is_empty() {
-                        self.invalidate(&mut index).map_err(corrupt)?;
-                    }
-                    return finish(self, &index, 0);
+                if let (Some(anchor), Some((port, ..))) = (anchor, self.port) {
+                    let resolve = |i: usize| (count > 0).then(|| new_start + (i - old_start));
+                    self.apply_anchor(
+                        index
+                            .restore_anchor(&anchor, port, resolve)
+                            .map_err(corrupt)?,
+                    );
                 }
+                return Ok((ran, visits));
             }
         }
         // The keys and their order stand: the index holds them already, and only a row
@@ -1010,18 +980,14 @@ impl List {
                         .map_err(corrupt)?;
                 }
             }
-        } else {
-            let previous: BTreeMap<_, _> = (0..old_len)
-                .map(|i| self.row(i))
-                .map(|r| (&r.identity, &r.item))
-                .collect();
-            for row in &items {
-                if previous
-                    .get(&row.identity)
-                    .is_some_and(|old| !exact_core_eval::equivalent(old, &row.item))
-                {
-                    self.invalidate_row(&mut index, &row.identity)
-                        .map_err(corrupt)?;
+        } else if !items.is_empty() {
+            for i in 0..old_len {
+                let old = self.row(i);
+                if let Some(new_idx) = index.position(&old.identity) {
+                    if !exact_core_eval::equivalent(&old.item, &items[new_idx].item) {
+                        self.invalidate_row(&mut index, &old.identity)
+                            .map_err(corrupt)?;
+                    }
                 }
             }
         }
@@ -1060,7 +1026,10 @@ impl List {
         Ok(())
     }
     fn invalidate(&mut self, index: &mut SizeIndex) -> Result<(), IndexError> {
-        self.measured_reads = MeasuredReads::cleared();
+        self.measured_reads = MeasuredReads {
+            reset: true,
+            ..MeasuredReads::default()
+        };
         #[cfg(test)]
         {
             self.whole_invalidations += 1;
@@ -1206,6 +1175,7 @@ impl List {
         #[cfg(debug_assertions)]
         let mut item_comparisons = 0;
         let mut children = Vec::with_capacity(window.len());
+        let mut scratch = exact_core_eval::Scratch::default();
         for child in window {
             let prior = prior_mount(child);
             let held = prior.map(|at| &old.mounted[at]);
@@ -1233,8 +1203,9 @@ impl List {
                         })
                         || enclosing_changed
                         || self.row_written(b, writes)
-                        || held
-                            .is_some_and(|m| m.facts.changed(self, b, program, p, scope, changed))
+                        || held.is_some_and(|m| {
+                            m.facts.changed(self, b, p, scope, &mut scratch, changed)
+                        })
                 }
                 (a, b) => a != Some(b),
             };
@@ -1308,8 +1279,7 @@ impl List {
             edits.push(Placed::Delete(id));
             dropped.extend(walk.subtree(turn, id));
             if let Child::Row(i) = m.child {
-                let key = &old.row(i).identity;
-                removed.push(address(&self.site.path, key));
+                removed.push(address(&self.site.path, &old.row(i).identity));
             }
         }
         let mut mounted = Vec::with_capacity(children.len());
@@ -1350,7 +1320,7 @@ impl List {
                         tree::publish_fields(
                             turn,
                             slot.unwrap(),
-                            nodes::view(&self, child, Vec::new()).fields,
+                            nodes::fields(&self, child),
                             previous,
                             &mut live,
                             crate::held,
@@ -1360,10 +1330,10 @@ impl List {
                 }
                 held.unwrap().facts.clone()
             };
-            self.body_reads.extend(&facts.reads);
+            self.body_reads.extend(facts.reads());
             mounted.push(Mounted { child, slot, facts });
         }
-        tree::place(
+        let inserted = tree::place_prepared(
             turn,
             parent,
             edits,
@@ -1372,10 +1342,10 @@ impl List {
             Value::text,
             crate::held,
             program.publish,
+            None::<fn(&str, SlotId) -> bool>,
+            Some(crate::baked::scalar),
         )?;
-        self.mounted = Rc::new(mounted);
-        self.placed(turn, parent);
-        if rank != self.mounted.len() || !dropped.is_empty() || !updated.is_empty() {
+        if !inserted.is_empty() || !dropped.is_empty() || !updated.is_empty() {
             let mounts = Rc::make_mut(&mut self.mounts);
             for (root, before) in updated {
                 let mut after = BTreeSet::new();
@@ -1385,8 +1355,9 @@ impl List {
                 }
                 dropped.extend(before.into_iter().filter(|id| !after.contains(id)));
             }
-            mounts.exchange(&self.mounted, &dropped, &mut walk, turn);
+            mounts.exchange(&mut mounted, inserted, &dropped, &mut walk, turn);
         }
+        self.mounted = Rc::new(mounted);
         Ok(Patch {
             index_turn: None,
             #[cfg(test)]

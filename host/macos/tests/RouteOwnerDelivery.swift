@@ -25,9 +25,9 @@ final class DeliverySheet: NSWindow {
   override var sheetParent: NSWindow? { presenter }
 }
 
-final class SessionView {
+final class SessionView: NSView {
+  let pageZoom = MacPageZoom()
   let retired = false
-  var window: NSWindow?
   let snapshot: Snapshot? = Snapshot()
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
   var full = false
@@ -56,7 +56,9 @@ func exact_session_update_owner(
       contentRect: NSMakeRect(0, 0, 400, 300), styleMask: .borderless, backing: .buffered,
       defer: false)
   }
-  host.window = window()
+  let document = window()
+  document.contentView = host
+  defer { document.contentView = nil }
   let outer = window()
   let sheet = window()
   outer.presenter = host.window

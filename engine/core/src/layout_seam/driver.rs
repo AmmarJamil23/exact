@@ -35,6 +35,8 @@ pub struct OwnerBlock {
     pub cover: bool,
     /// Owner-local docked overlap, or None to inherit the document measurement.
     pub keyboard: Option<i32>,
+    /// Physical navigation widths beside this controller, independent of clearance.
+    pub bar: [i32; 2],
     /// Container edges and keyboard actually reserved during route placement.
     pub reserved: u8,
     /// Physical left and right system minimums, independent of the safe band.
@@ -44,6 +46,24 @@ pub struct OwnerBlock {
 }
 
 impl OwnerBlock {
+    /// Safe edges and a docked keyboard can cover the same bottom band.
+    pub fn clearance(&self) -> [i32; 4] {
+        let mut edges = self.band;
+        for (i, edge) in edges.iter_mut().enumerate() {
+            if self.reserved & (1 << i) == 0 {
+                *edge = 0;
+            }
+        }
+        if self.reserved & 16 != 0 {
+            let keys = self
+                .keyboard
+                .unwrap_or_default()
+                .min(self.size.height - edges[0]);
+            edges[2] = edges[2].max(keys);
+        }
+        edges
+    }
+
     /// A box reaching beyond the allocation observes at most the full band.
     pub fn overlap(&self, x: i64, y: i64, width: i64, height: i64) -> [i32; 4] {
         self.overlap_with(self.band, x, y, width, height)
@@ -86,6 +106,7 @@ impl OwnerBlock {
             band,
             cover,
             keyboard: None,
+            bar: [0; 2],
             reserved: 0,
             minimum_margins: None,
             regions: None,

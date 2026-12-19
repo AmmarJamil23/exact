@@ -485,6 +485,7 @@ fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
     #[derive(Clone, Copy, Default, PartialEq, Data)]
     struct PArgs {
         cloud_coverage: f32,
+        override_strength: Option<f32>,
     }
     exact_game_core::components! { resources: [PArgs], }
     struct PScene;
@@ -506,19 +507,18 @@ fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
         fn tick(_: &mut World, _: &Input, _: &PArgs) {}
         fn present(read: &Read, out: &mut Present, _: &Settings) {
             out.global(|out| {
-                let cov = out.resource::<PArgs>(read).cloud_coverage;
+                let args = *out.resource::<PArgs>(read);
                 let mut lighting = exact_game_3d::Lighting::day().shadows(false);
-                lighting.atmosphere.clouds[0] = cov;
+                lighting.atmosphere.clouds[0] = args.cloud_coverage;
                 lighting.present_with_atmosphere(out);
+                let mut solid = Solid::new(exact_game_3d::ShapeId(0), exact_game_3d::MaterialId(0));
+                solid.over.pattern_strength = args.override_strength;
                 out.instance("block")
                     .look(Place(Pose {
                         translation: Vec3::new(0.0, 0.0, 0.0),
                         ..Pose::IDENTITY
                     }))
-                    .look(Solid::new(
-                        exact_game_3d::ShapeId(0),
-                        exact_game_3d::MaterialId(0),
-                    ));
+                    .look(solid);
             });
         }
         fn view(_: &Read, view: &mut ViewTick) {
@@ -540,13 +540,20 @@ fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
     }
 
     use exact_game_3d::SurfacePattern::{
-        self, Brick, Cobble, Grass, Planks, Shingles, Stone, Stucco, Water,
+        self, Brick, Cobble, Grass, Planks, Shingles, Stone, Stucco, TimberY, Water,
     };
     let render_case =
-        |patterns: &[SurfacePattern], pat_strength: f32, cloud_coverage: f32| -> Vec<u8> {
+        |patterns: &[SurfacePattern], pat_strength, cloud_coverage, override_strength| {
             let mut gpu = device::device().expect("GPU adapter");
-            let mut sim =
-                Sim::new::<PScene>(PArgs { cloud_coverage }, 1, Identity::default()).unwrap();
+            let mut sim = Sim::new::<PScene>(
+                PArgs {
+                    cloud_coverage,
+                    override_strength,
+                },
+                1,
+                Identity::default(),
+            )
+            .unwrap();
             let mut view = View::new(
                 ViewId(0),
                 Size {
@@ -610,18 +617,27 @@ fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
             .count()
     };
 
-    let flat_clear = render_case(&[SurfacePattern::None], 0.0, 0.0);
-    let stone_clear = render_case(&[Stone], 0.9, 0.0);
-    let all_planes = render_case(
-        &[Stone, Brick, Planks, Shingles, Stucco, Cobble, Grass],
+    let flat_clear = render_case(&[SurfacePattern::None], 0.0, 0.0, None);
+    let stone_clear = render_case(&[Stone], 0.9, 0.0, None);
+    let all_patterns = render_case(
+        &[
+            Stone, Brick, Planks, Shingles, Stucco, Cobble, Grass, Water, TimberY,
+        ],
         0.9,
         0.0,
+        None,
     );
-    let water_clouds = render_case(&[Water], 0.9, 0.6);
-    let seeded_zero_strength = render_case(&[Stone], 0.0, 0.0);
+    let water_clouds = render_case(&[Water], 0.9, 0.6, None);
+    let seeded_zero_strength = render_case(&[Stone], 0.0, 0.0, None);
 
+    let overridden = render_case(&[Stone], 0.0, 0.0, Some(0.9));
     assert_eq!(
-        diff_count(&stone_clear, &all_planes),
+        diff_count(&stone_clear, &overridden),
+        0,
+        "a solid can enable a zero-strength pattern"
+    );
+    assert_eq!(
+        diff_count(&stone_clear, &all_patterns),
         0,
         "registering unused patterns must preserve the stone image"
     );
@@ -683,8 +699,8 @@ fn shader_keeps_only_registered_pattern_families() {
             }
         }
         let (text, key) = shader(&materials);
-        assert_eq!(text.contains("let pat_strength ="), mask != 0);
         for (bit, body) in [
+            (7, "let pat_strength ="),
             (1, "water_tint"),
             (2, "fn fx_pattern_2d("),
             (4, "fn fx_timber("),
@@ -699,7 +715,6 @@ fn shader_keeps_only_registered_pattern_families() {
     let planes = [Stone, Brick, Planks, Shingles, Stucco, Cobble, Grass];
     for plane in planes {
         let (text, key) = shader(&[Water, plane]);
-        assert_eq!(text.contains("41.3, 289.1"), plane == Cobble);
         for other in planes {
             let branch = format!("if (pat == {}u)", other as u32);
             assert_eq!(
@@ -708,6 +723,7 @@ fn shader_keeps_only_registered_pattern_families() {
                 "{plane:?} selects {other:?}"
             );
         }
+        assert_eq!(text.contains("let jitter ="), plane == Cobble);
         if plane != Stone {
             assert!(!seen.contains(&key), "baked selection reused for {plane:?}");
             seen.push(key);
@@ -726,6 +742,8 @@ fn shader_keeps_only_registered_pattern_families() {
 fn seeded_pattern_in_an_unpatterned_renderer_is_refused() {
     let mut solids = Solids::new();
     solids.effects_without_patterns();
+    solids.dither_discard(false);
+    solids.translucency();
     solids.shape(Shape::cuboid(Vec3::splat(1.0)));
     solids.material(Material::new([1.0; 3]).pattern(exact_game_3d::SurfacePattern::Water, 1., 1.));
     Renderer::new(Capabilities::default(), 1, 1).add(solids);

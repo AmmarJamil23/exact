@@ -1,9 +1,9 @@
 //! A float scene, its colour transfer, and depth-tested encoded sprites.
 #![cfg(not(target_arch = "wasm32"))]
 use crate::lit_scene;
-#[cfg(debug_assertions)]
-use exact_gpu_device::Command;
-use exact_gpu_device::{Capabilities, Device, Frame, ReplyBody, SubmissionId};
+use exact_gpu_device::{
+    Capabilities, Command, Device, Format, Frame, ReplyBody, SampleCount, SubmissionId,
+};
 use exact_gpu_wgpu::WgpuDevice;
 use lit_scene::frame;
 pub(super) fn pixels(frame: &Frame) -> Vec<u8> {
@@ -44,7 +44,6 @@ fn linear_scene_encodes_mesh_and_keeps_sprite_colour_and_depth() {
     );
 }
 
-#[cfg(debug_assertions)]
 fn accepts(frame: &Frame) -> bool {
     let p = pixels(frame);
     [
@@ -377,12 +376,26 @@ fn a_lit_view_refuses_a_missing_or_incapable_post_provider() {
     }
 }
 
-#[cfg(debug_assertions)]
 #[test]
 fn scaling_keeps_encoded_geometry_on_the_world_depth() {
-    for percent in [50, 100] {
-        let (sim, view, mut renderer) = lit_scene::prepare_at::<true>(true, Some(percent));
-        assert!(accepts(&lit_scene::draw(&sim, &view, &mut renderer, true)));
+    for samples in [SampleCount::One, SampleCount::Four] {
+        for (percent, side) in [(50, 16), (100, 32)] {
+            let (sim, view, mut renderer) = lit_scene::prepare_at::<true>(true, Some(percent));
+            renderer.msaa(samples);
+            let frame = lit_scene::draw(&sim, &view, &mut renderer, true);
+            let depth = frame
+                .commands
+                .iter()
+                .find_map(|command| match command {
+                    Command::CreateTexture(_, d) if d.format == Format::Depth32Float => {
+                        Some(d.size)
+                    }
+                    _ => None,
+                })
+                .expect("scene depth");
+            assert_eq!([depth.width, depth.height], [side; 2]);
+            assert!(accepts(&frame));
+        }
     }
 }
 

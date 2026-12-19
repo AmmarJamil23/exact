@@ -82,6 +82,8 @@ impl Producer for Layers {
         let quad = r.geometry(layout, vec![0; 24], None);
         let pipeline = Pipeline::new(Role::Color, "world", layout).fragment("ground");
         let world = if self.lit {
+            // An empty shadow atlas still clears at its declared size.
+            r.depth_targets(&["local.atlas"], &[([24, 24], true)]);
             r.scene_pipeline(pipeline)
         } else {
             r.pipeline(pipeline)
@@ -117,7 +119,7 @@ pub fn prepare<const PERCENT: u8>(samples: SampleCount) -> (Sim, View, Renderer)
     prepare_world::<PERCENT, false>(samples)
 }
 
-pub fn prepare_world<const PERCENT: u8, const LIT: bool>(
+fn prepare_world<const PERCENT: u8, const LIT: bool>(
     samples: SampleCount,
 ) -> (Sim, View, Renderer) {
     let mut sim = Sim::new::<Scene<PERCENT, LIT>>((), 1, Identity::default()).unwrap();
@@ -151,16 +153,18 @@ pub fn prepare_world<const PERCENT: u8, const LIT: bool>(
     (sim, view, renderer)
 }
 
-pub fn frame<const PERCENT: u8>(samples: SampleCount) -> Frame {
-    let (sim, view, mut renderer) = prepare::<PERCENT>(samples);
+pub fn frame<const PERCENT: u8, const LIT: bool>(samples: SampleCount) -> Frame {
+    let (sim, view, mut renderer) = prepare_world::<PERCENT, LIT>(samples);
     super::draw(&sim, &view, &mut renderer, true)
 }
 
-pub fn comparison() -> [Frame; 4] {
+pub fn comparison() -> [Frame; 6] {
     [
-        frame::<100>(SampleCount::One),
-        frame::<50>(SampleCount::One),
-        frame::<100>(SampleCount::Four),
-        frame::<50>(SampleCount::Four),
+        frame::<100, false>(SampleCount::One),
+        frame::<50, false>(SampleCount::One),
+        frame::<100, false>(SampleCount::Four),
+        frame::<50, false>(SampleCount::Four),
+        frame::<50, true>(SampleCount::One),
+        frame::<50, true>(SampleCount::Four),
     ]
 }
