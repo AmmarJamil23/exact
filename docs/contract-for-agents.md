@@ -2938,14 +2938,13 @@ if (!res.ok) throw new Error((await res.json()).message);
 
 ### Supabase limits
 
-- **`@supabase/auth-js`, and so `@supabase/supabase-js`.** The build refuses
-  both for their uses of the DOM's and Node's globals: the Auth client reads
-  `window`, `location`, `localStorage` and `navigator.locks` on browser-only
-  paths, and Realtime's socket factory reads `process`. The umbrella client
-  with `accessToken` would serve tables, Storage and Functions, at 403 KB of
-  web JavaScript to these three packages' 92 KB.
-- **Realtime.** Its socket outlives an answer; `QUEUE.md`, "A stream that can
-  send: Supabase Realtime without polling".
+- **`@supabase/supabase-js` 2.119.2** builds with warnings. On the web,
+  `createClient` sets up Realtime even with `autoRefreshToken: false`. It
+  looks for a `WebSocket` constructor the data module lacks and fails before
+  `getSession()`. Use the three clients in the recipe.
+- **`@supabase/auth-js` 2.119.2** can refresh a kept session on the web.
+  Give each answer a new `AuthClient` with a Store adapter and `autoRefreshToken: false`.
+  Hold `store.exclusive` across `getSession()` so only one answer rotates the token.
 
 ### Child processes (`@exact/child-process`)
 

@@ -56,5 +56,5 @@ const sources: Sources = {
 - Project setup, sign-out, Apple, the web's tokens and files over 4 MiB:
   `docs supabase accounts` and the section after it.
 
-`supabase-js`, `auth-js` and Realtime do not run here: `docs supabase limits`.
+For `createClient`, Realtime and standalone Auth, see `docs supabase limits`.
 Tested against a loopback stand-in on the web and Hermes, not a live project.
