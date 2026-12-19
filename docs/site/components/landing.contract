@@ -33,7 +33,7 @@ component Landing:
               button testId="agent-prompt-copy" title="Copy trial prompt" data-markdown-ignore="true":
                 text "Copy trial prompt"
                 image "/assets/landing/copy.svg" aria-hidden=true width=16 height=16
-              text prompt.text testId="agent-prompt-text" display="none"
+              text prompt.text testId="agent-prompt-text"
       view id="landing-icon-stage" data-markdown-ignore="true":
         image "/assets/landing/icon-grid.svg" id="landing-grid" aria-hidden=true
         view id="landing-art" tabindex=0 role="img" aria-label="Flower. Drag or use arrow keys to rotate."

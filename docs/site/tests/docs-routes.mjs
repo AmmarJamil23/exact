@@ -209,6 +209,31 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     });
   }));
 
+  test('without JavaScript the landing page shows the prompt and skips the artwork', () => withPage({ javaScriptEnabled: false }, async page => {
+    await visit(page, '/', false);
+    expect(await page.getByTestId('agent-prompt-text').isVisible()).toBe(true);
+    expect(await page.getByRole('button', { name: 'Copy trial prompt' }).count()).toBe(0);
+    await page.getByRole('link', { name: 'Get started' }).press('Tab');
+    expect(await page.getByRole('link', { name: 'File an issue' }).evaluate(link => link.matches(':focus'))).toBe(true);
+  }));
+
+  test('the landing artwork offers rotation only while WebGL is available', () => withPage({ reducedMotion: 'reduce' }, async page => {
+    await visit(page, '/');
+    const canvas = page.locator('#landing-art canvas');
+    await canvas.waitFor({ state: 'visible' });
+    const artwork = page.getByRole('img', { name: /arrow keys to rotate/ });
+    expect(await artwork.count()).toBe(1);
+    const loss = await canvas.evaluateHandle(el => el.getContext('webgl2').getExtension('WEBGL_lose_context'));
+    await loss.evaluate(ext => ext.loseContext());
+    await canvas.waitFor({ state: 'hidden' });
+    expect(await artwork.count()).toBe(0);
+    await page.getByTestId('agent-prompt-copy').press('Tab');
+    expect(await page.getByRole('link', { name: 'File an issue' }).evaluate(link => link.matches(':focus'))).toBe(true);
+    await loss.evaluate(ext => ext.restoreContext());
+    await canvas.waitFor({ state: 'visible' });
+    expect(await artwork.count()).toBe(1);
+  }));
+
   test('the landing prompt stays available for manual copying when clipboard access fails', () => withPage({}, async page => {
     await visit(page, '/');
     const source = page.getByTestId('agent-prompt-text');

@@ -355,6 +355,12 @@ test("content-named scripts and fonts are cached for a year, and unhashed files 
   expect(await cacheControlOf('assets/analytics.js')).toBeNull();
 });
 
+test('the published landing icons are exactly the files the page references', async () => {
+  const html = await Bun.file(resolve(site, 'dist.pages/index.html')).text();
+  const icons = [...html.matchAll(/src="\/assets\/landing\/([^"]+\.svg)"/g)].map(match => match[1]);
+  expect(readdirSync(resolve(site, 'dist.pages/assets/landing')).sort()).toEqual([...new Set(icons)].sort());
+});
+
 test('prose mentioning exactStream does not bundle ts-stream or iframe CSS into the docs build', async () => {
   const routes = await Bun.file(resolve(site, 'dist.pages/routes.json')).json();
   const files: string[] = Object.values(routes.files);

@@ -9,8 +9,6 @@ class LandingArt {
     this.listeners = new AbortController();
     this.canvas = this.document.createElement('canvas');
     this.canvas.setAttribute('aria-hidden', 'true');
-    this.canvas.style.cssText = 'display:none;width:100%;height:100%;pointer-events:none';
-    this.canvas.hidden = true;
     element.append(this.canvas);
     this.seed = 27;
     this.motion = this.window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -101,6 +99,7 @@ class LandingArt {
     if (this.interactive === enabled) return;
     this.interactive = enabled;
     if (!enabled) this.endDrag();
+    this.element.style.visibility = enabled ? 'visible' : '';
     this.element.style.touchAction = enabled ? 'pinch-zoom' : 'auto';
     this.element.style.cursor = enabled ? 'grab' : 'default';
   }
@@ -173,8 +172,6 @@ class LandingArt {
     group.rotation.z = still ? 0 : Math.sin(this.elapsed * 0.12) * 0.015;
     group.scale.setScalar(still ? 1 : 1 + Math.sin(this.elapsed * 0.5) * 0.008);
     this.renderer.render(this.scene, this.camera);
-    this.canvas.hidden = false;
-    this.canvas.style.display = 'block';
     this.setInteractive(true);
   }
 
@@ -200,8 +197,6 @@ class LandingArt {
   release() {
     this.stop();
     this.setInteractive(false);
-    this.canvas.hidden = true;
-    this.canvas.style.display = 'none';
     this.flowers?.dispose();
     this.renderer?.dispose();
     this.flowers = this.renderer = this.scene = null;

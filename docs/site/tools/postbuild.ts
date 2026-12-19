@@ -44,7 +44,7 @@ if (existsSync(rawRoutesPath)) {
 }
 if (!existsSync(join(DIST, 'index.html'))) throw new Error(`${DIST} has no index.html: run build-web first`);
 
-for (const dir of ['assets/fonts', 'assets/favicons', 'assets/markdown', 'assets/content', 'assets/images', 'assets/landing']) {
+for (const dir of ['assets/fonts', 'assets/favicons', 'assets/markdown', 'assets/content', 'assets/images']) {
   const src = join(SITE, dir);
   if (existsSync(src)) cpSync(src, join(DIST, dir), { recursive: true });
 }
