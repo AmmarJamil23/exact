@@ -33,6 +33,10 @@ fn s(v: &Value) -> &str {
     v.as_str().or(v["name"].as_str()).unwrap()
 }
 
+fn table_bit(index: usize) -> u64 {
+    1u64 << index.min(63)
+}
+
 /// `f(item)` for each item, each followed by a newline.
 fn lines<T>(items: impl IntoIterator<Item = T>, f: impl Fn(T) -> String) -> String {
     items.into_iter().map(|i| f(i) + "\n").collect()
@@ -257,7 +261,7 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
     let floor = low(&table["hosts"][0]["focusable"]);
     w!(
         swift,
-        "extension SceneKind {{\n    func tier(_ flags: UInt32) -> SceneTier {{\n        let t: SceneTier\n        \
+        "extension SceneKind {{\n    @inline(__always)\n    func tier(_ flags: UInt32) -> SceneTier {{\n        let t: SceneTier\n        \
          switch self {{\n{uikit}        }}\n        \
          return flags & SceneFlag.focusable != 0 && t.rawValue < SceneTier.{floor}.rawValue ? .{floor} : t\n    }}\n}}\n"
     );
@@ -266,19 +270,36 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
 /// A row raises its node unless all fields in `raises_unless` match. Even a
 /// non-raising upsert can replace a raising row, so every change names its node.
 fn raises(table: &Value, rust: &mut String, swift: &mut String) {
-    let (mut held, mut named, mut uikit, mut scope_rows, mut scope_rem) =
-        <[String; 5]>::default().into();
-    let mut conditions = String::new();
+    let (mut held, mut named, mut uikit, mut scope_rem) = <[String; 4]>::default().into();
+    let (mut conditions, mut direct_checks, mut mask_cases, mut mask_overflow) =
+        <[String; 4]>::default().into();
+    let (mut count_cases, mut count_overflow, mut append_cases, mut append_overflow) =
+        <[String; 4]>::default().into();
+    let mut single_raising_cases = String::new();
+    let mut raising_mask = 0u64;
+    let mut has_non_view = false;
     let hosts = list(&table["hosts"]);
-    for t in list(&table["tables"]).iter().filter(|t| {
+    let all_tables = list(&table["tables"]);
+    let named_bit =
+        |target: &str| all_tables.iter().position(|row| s(row) == target).map_or(0u64, table_bit);
+    let (authored_bit, title_bit, menu_bit, pointer_bit) = (
+        named_bit("Authored"),
+        named_bit("AdvisoryTitle"),
+        named_bit("ContextMenu"),
+        named_bit("PointerTarget"),
+    );
+    for (idx, t) in all_tables.iter().enumerate().filter(|(_, t)| {
         t["raises"].as_object().is_some_and(|raises| raises.keys().any(|host| host != "android"))
     }) {
         let (name, rows, r) = (s(t), s(&t["rows"]), &t["raises"]);
-        let (low, up) = (name.to_lowercase(), s(&r["uikit"]).to_lowercase());
+        let (low, up, arr_case) =
+            (name.to_lowercase(), s(&r["uikit"]).to_lowercase(), rows.replace('_', ""));
+        raising_mask |= table_bit(idx);
         let tier = lines(hosts, |h| {
             let resolved = resolve_host_tier(r, h, &format!("table `{name}` raises"));
             format!("Host::{} => Tier::{resolved},", camel(s(h)))
         });
+        let conditional = t.get("raises_unless").is_some();
         let raises = if let Some(exception) = t.get("raises_unless") {
             let predicate = exception
                 .as_object()
@@ -303,27 +324,110 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
             w!(conditions, "        case .{low}: return true\n");
             format!("self.{rows}.contains_key(&u64::from(node))")
         };
+        let row_check = if conditional {
+            format!("SceneTable.{low}.raisesTier(row(.{low}))")
+        } else {
+            format!("row(.{low}) != nil")
+        };
+        let (action_stmt, direct_line) = if up == "view" {
+            ("return .view".to_string(), format!("if {row_check} {{ return .view }}"))
+        } else {
+            has_non_view = true;
+            (
+                format!("t = .{up}"),
+                format!("if t.rawValue < SceneTier.{up}.rawValue && {row_check} {{ t = .{up} }}"),
+            )
+        };
         w!(held, "if {raises} {{ let r = match host {{ {tier} }}; if r as u32 > t as u32 {{ t = r; }} }}\n");
         w!(named, "n.extend(self.{rows}.iter().map(|r| r.node));\nn.extend(self.removals.iter().filter(|x| x.table == Table::{name} as u32).map(|x| x.key as u32));\n");
-        w!(uikit, "if t.rawValue < SceneTier.{up}.rawValue && has(.{low}) {{ t = .{up} }}\n");
-        w!(scope_rows, "        for r in {rows} {{ out.append(r.node) }}\n");
+        w!(
+            uikit,
+            "        if t.rawValue < SceneTier.{up}.rawValue && has(.{low}) {{ {action_stmt} }}\n"
+        );
+        w!(direct_checks, "            {direct_line}\n");
+        if idx < 63 {
+            let f0 = &list(&t["fields"])[0];
+            assert!(
+                s(&f0[0]) == "node" && s(&f0[1]) == "u32",
+                "{name}: raising table must store `node: u32` at field 0"
+            );
+            w!(mask_cases, "            case {idx}: {direct_line}\n");
+            w!(
+                single_raising_cases,
+                "            case {idx}: ptr = rows(.{arr_case}, &n); stride = MemoryLayout<ExactScene{name}>.stride\n"
+            );
+            w!(
+                count_cases,
+                "            case {idx}: var n = 0; _ = rows(.{arr_case}, &n); total &+= n\n"
+            );
+            w!(append_cases, "            case {idx}: for r in {rows} {{ out.append(r.node) }}\n");
+        } else {
+            w!(mask_overflow, "                {direct_line}\n");
+            w!(
+                count_overflow,
+                "                do {{ var n = 0; _ = rows(.{arr_case}, &n); total &+= n }}\n"
+            );
+            w!(append_overflow, "                for r in {rows} {{ out.append(r.node) }}\n");
+        }
         if !scope_rem.is_empty() {
             scope_rem.push_str(", ");
         }
         w!(scope_rem, "SceneTable.{low}.rawValue");
     }
-    let rem_loop = if scope_rem.is_empty() {
-        String::new()
+    if !mask_overflow.is_empty() {
+        w!(mask_cases, "            case 63:\n{mask_overflow}");
+        w!(count_cases, "            case 63:\n{count_overflow}");
+        w!(append_cases, "            case 63:\n{append_overflow}");
+    }
+    let tier_bind = if has_non_view { "var t = tier" } else { "let t = tier" };
+    let active_tier_body = if raising_mask == 0 {
+        "        return tier\n".to_string()
     } else {
         format!(
-            "        for r in removals {{\n            switch r.table {{\n            case {scope_rem}: out.append(UInt32(truncatingIfNeeded: r.key))\n            default: break\n            }}\n        }}\n"
+            "        {tier_bind}\n        if t == .view {{ return .view }}\n        \
+             let active = activeTables & 0x{raising_mask:x}\n        if active == 0 {{ return t }}\n        \
+             if activeTables == ~0 {{\n{direct_checks}            return t\n        }}\n        \
+             var rem = active\n        while rem != 0 {{\n            let bit = rem.trailingZeroBitCount\n            \
+             rem &= rem - 1\n            switch bit {{\n{mask_cases}            default: break\n            }}\n        }}\n        \
+             return t\n"
+        )
+    };
+    let raising_body = if raising_mask == 0 {
+        "        let out: [UInt32] = []\n        return out\n".to_string()
+    } else {
+        format!(
+            "        let active = tableMask & 0x{raising_mask:x}\n        if active == 0 {{ return [] }}\n        \
+             let rems = removals\n        \
+             if rems.isEmpty && active & (active - 1) == 0 && active != (1 << 63) {{\n            \
+             var n = 0\n            let ptr: UnsafeRawPointer?\n            let stride: Int\n            \
+             switch active.trailingZeroBitCount {{\n{single_raising_cases}            default: return []\n            }}\n            \
+             guard let ptr, n > 0 else {{ return [] }}\n            \
+             return Array(unsafeUninitializedCapacity: n) {{ buf, initCount in\n                \
+             if let dst = buf.baseAddress {{ copySceneNodes(ptr, n, stride, into: dst) }}\n                \
+             initCount = n\n            }}\n        }}\n        \
+             var remCount = 0\n        for r in rems {{\n            switch r.table {{\n            \
+             case {scope_rem}: remCount &+= 1\n            default: break\n            }}\n        }}\n        \
+             var total = remCount\n        var bits = active\n        while bits != 0 {{\n            \
+             let bit = bits.trailingZeroBitCount\n            bits &= bits - 1\n            switch bit {{\n\
+             {count_cases}            default: break\n            }}\n        }}\n        \
+             if total == 0 {{ return [] }}\n        var out: [UInt32] = []\n        out.reserveCapacity(total)\n        \
+             bits = active\n        while bits != 0 {{\n            let bit = bits.trailingZeroBitCount\n            \
+             bits &= bits - 1\n            switch bit {{\n{append_cases}            default: break\n            }}\n        }}\n        \
+             if remCount > 0 {{\n            for r in rems {{\n                switch r.table {{\n                \
+             case {scope_rem}: out.append(UInt32(truncatingIfNeeded: r.key))\n                default: break\n                }}\n            }}\n        }}\n        \
+             return out\n"
         )
     };
     w!(rust, "impl Sides {{\n/// The node's tier on `host`: `own`, raised by the node's rows.\npub fn tier(&self, node: u32, host: Host, own: Tier) -> Tier {{\nlet mut t = own;\n{held}t\n}}\n}}\n\
         impl Revision {{\n/// The nodes whose rows this revision upserts or removes in a table that raises a tier.\npub fn raising(&self) -> Vec<u32> {{\nlet mut n = vec![];\n{named}n\n}}\n}}\n");
-    w!(swift, "extension SceneTable {{\n    func raisesTier(_ raw: UnsafeRawPointer?) -> Bool {{\n        guard let raw else {{ return false }}\n        switch self {{\n{conditions}        default: return false\n        }}\n    }}\n}}\n\
-        extension ExactSceneNode {{\n    /// The node's UIKit tier, raised by its active rows.\n    func tier(_ has: (SceneTable) -> Bool) -> SceneTier {{\n        var t = tier\n{uikit}        return t\n    }}\n}}\n\
-        extension SceneRevision {{\n    /// The nodes whose tier this revision can change without their records.\n    var raising: [UInt32] {{\n        var out: [UInt32] = []\n{scope_rows}{rem_loop}        return out\n    }}\n}}\n");
+    w!(swift, "extension SceneTable {{\n    static let authoredBit: UInt64 = 0x{authored_bit:x}\n    \
+        static let advisoryTitleBit: UInt64 = 0x{title_bit:x}\n    \
+        static let contextMenuBit: UInt64 = 0x{menu_bit:x}\n    \
+        static let pointerTargetBit: UInt64 = 0x{pointer_bit:x}\n    \
+        @inline(__always)\n    func raisesTier(_ raw: UnsafeRawPointer?) -> Bool {{\n        guard let raw else {{ return false }}\n        switch self {{\n{conditions}        default: return false\n        }}\n    }}\n}}\n\
+        extension ExactSceneNode {{\n    /// The node's UIKit tier, raised by its active rows.\n    @inline(__always)\n    func tier(_ has: (SceneTable) -> Bool) -> SceneTier {{\n        {tier_bind}\n        if t == .view {{ return .view }}\n{uikit}        return t\n    }}\n    \
+        /// The node's UIKit tier, probing only tables present in `activeTables`.\n    @inline(__always)\n    func tier(activeTables: UInt64, row: (SceneTable) -> UnsafeRawPointer?) -> SceneTier {{\n{active_tier_body}    }}\n}}\n\
+        extension SceneRevision {{\n    /// The nodes whose tier this revision can change without their records.\n    var raising: [UInt32] {{\n{raising_body}    }}\n}}\n");
 }
 
 /// The side tables' generic access.
@@ -478,18 +582,75 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
          /// Visit every side table.\npub fn each_side<V: Visit>(v: &mut V) {{\n{each}}}\n{}",
         lines(&sides, |t| side(t))
     );
-    let presented = sides
-        .iter()
-        .filter(|t| t["presented"] == true)
-        .map(|t| format!("        for r in {} {{ out.append(r.node) }}\n", s(&t["rows"])))
-        .collect::<String>();
+    let (mut single_cases, mut multi_cases, mut multi_overflow) = <[String; 3]>::default().into();
+    let mut presented_mask = 0u64;
+    for (idx, t) in list(&table["tables"]).iter().enumerate() {
+        if s(t) == "Node" || t["presented"] != true {
+            continue;
+        }
+        let f0 = &list(&t["fields"])[0];
+        assert!(
+            s(&f0[0]) == "node" && s(&f0[1]) == "u32",
+            "{}: presented table must store `node: u32` at field 0",
+            s(t)
+        );
+        let arr_case = s(&t["rows"]).replace('_', "");
+        let swift_ty = format!("ExactScene{}", s(t));
+        presented_mask |= table_bit(idx);
+        if idx < 63 {
+            w!(
+                single_cases,
+                "            case {idx}: ptr = rows(.{arr_case}, &n); stride = MemoryLayout<{swift_ty}>.stride\n"
+            );
+            w!(
+                multi_cases,
+                "            case {idx}: collect(.{arr_case}, MemoryLayout<{swift_ty}>.stride)\n"
+            );
+        } else {
+            w!(
+                multi_overflow,
+                "                collect(.{arr_case}, MemoryLayout<{swift_ty}>.stride)\n"
+            );
+        }
+    }
+    if !multi_overflow.is_empty() {
+        w!(multi_cases, "            case 63:\n{multi_overflow}");
+    }
+    let presented_body = if presented_mask == 0 {
+        "        return []\n".to_string()
+    } else {
+        format!(
+            "        var rem = tableMask & 0x{presented_mask:x}\n        if rem == 0 {{ return [] }}\n        \
+             if rem & (rem - 1) == 0 && rem != (1 << 63) {{\n            var n = 0\n            \
+             let ptr: UnsafeRawPointer?\n            let stride: Int\n            switch rem.trailingZeroBitCount {{\n\
+             {single_cases}            default: return []\n            }}\n            \
+             guard let ptr, n > 0 else {{ return [] }}\n            \
+             return Array(unsafeUninitializedCapacity: n) {{ buf, initCount in\n                \
+             if let dst = buf.baseAddress {{ copySceneNodes(ptr, n, stride, into: dst) }}\n                \
+             initCount = n\n            }}\n        }}\n        \
+             var total = 0\n        var slices: [(UnsafeRawPointer, Int, Int)] = []\n        \
+             slices.reserveCapacity(rem.nonzeroBitCount)\n        \
+             @inline(__always) func collect(_ array: SceneArray, _ stride: Int) {{\n            \
+             var n = 0\n            if let p = rows(array, &n), n > 0 {{\n                \
+             slices.append((p, n, stride))\n                total &+= n\n            }}\n        }}\n        \
+             while rem != 0 {{\n            let bit = rem.trailingZeroBitCount\n            \
+             rem &= rem - 1\n            switch bit {{\n{multi_cases}            default: break\n            }}\n        }}\n        \
+             if total == 0 {{ return [] }}\n        \
+             return Array(unsafeUninitializedCapacity: total) {{ buf, initCount in\n            \
+             if var dst = buf.baseAddress {{\n                for (ptr, n, stride) in slices {{\n                    \
+             copySceneNodes(ptr, n, stride, into: dst)\n                    dst = dst.advanced(by: n)\n                }}\n            }}\n            \
+             initCount = total\n        }}\n"
+        )
+    };
     w!(
         swift,
-        "extension SceneRevision {{\n    var presented: [UInt32] {{\n        var out: [UInt32] = []\n{presented}        return out\n    }}\n}}\n"
+        "@inline(__always)\nprivate func copySceneNodes(_ ptr: UnsafeRawPointer, _ count: Int, _ stride: Int, into dst: UnsafeMutablePointer<UInt32>) {{\n    \
+         var src = ptr\n    for i in 0..<count {{\n        dst[i] = src.load(as: UInt32.self)\n        src = src.advanced(by: stride)\n    }}\n}}\n\
+         extension SceneRevision {{\n    var presented: [UInt32] {{\n{presented_body}    }}\n}}\n"
     );
     let typed = lines(&arrays, |a| {
         format!(
-            "var {}: UnsafeBufferPointer<{}> {{ rows(.{}) }}",
+            "@inline(__always) var {}: UnsafeBufferPointer<{}> {{ rows(.{}) }}",
             a.field,
             a.swift,
             a.field.replace('_', "")
@@ -497,8 +658,9 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     });
     w!(
         swift,
-        "protocol SceneRevision {{\n    func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer?\n}}\n\
-         extension SceneRevision {{\n    private func rows<T>(_ array: SceneArray) -> UnsafeBufferPointer<T> {{\n        var n = 0\n        \
+        "protocol SceneRevision {{\n    var tableMask: UInt64 {{ get }}\n    func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer?\n}}\n\
+         extension SceneRevision {{\n    @inline(__always) var tableMask: UInt64 {{ ~0 }}\n    \
+         @inline(__always) private func rows<T>(_ array: SceneArray) -> UnsafeBufferPointer<T> {{\n        var n = 0\n        \
          return UnsafeBufferPointer(start: rows(array, &n)?.assumingMemoryBound(to: T.self), count: n)\n    }}\n{typed}}}\n"
     );
 }
@@ -523,81 +685,12 @@ fn colour_roles(table: &Value, kernel: &Value, rust: &mut String) {
         Some(format!(\"{{reader}} does not present platform colour role `{{prefix}}{{name}}` for {{property}} (node {{}}); select a reader for that role\", self.node))\n}}\n}}\n");
 }
 
-fn swift_traits(v: &Value) -> String {
-    let names = v.as_array().into_iter().flatten().map(|t| format!(".{}", s(t)));
-    format!("[{}]", names.collect::<Vec<_>>().join(", "))
-}
-
-/// The accessibility state an `Authored` row carries, and the UIKit presentation of the roles
-/// and states the accessibility source presents, compiled only into an app that uses one.
-fn access(table: &Value, rust: &mut String) -> String {
-    let states = list(&table["states"]);
-    let bits = lines(states.iter().enumerate(), |(i, st)| {
-        format!("pub const {}: u32 = 1 << {i};", s(st).to_uppercase())
-    });
-    w!(rust, "/// Accessibility state an `Authored` row carries, one bit each.\npub mod state {{\n{bits}}}\n");
-    let mut swift = String::from("// Generated from scene/tables/scene.json.\nimport UIKit\n");
-    let bits = lines(states.iter().enumerate(), |(i, st)| {
-        format!("    static let {}: UInt32 = 1 << {i}", s(st))
-    });
-    w!(swift, "enum SceneState {{\n{bits}}}\n");
-    let roles = list(&table["roles"]);
-    let mapped = roles.iter().filter(|r| r["uikit"]["feature"] == "accessibility");
-    let access = lines(mapped, |r| {
-        let u = &r["uikit"];
-        let flag = |k: &str| u[k].as_bool().unwrap_or(false);
-        let base_traits = swift_traits(&u["traits"]);
-        let (prep, traits_expr) = match u["ios17_traits"].as_array().filter(|t| !t.is_empty()) {
-            Some(_) => {
-                let extra = swift_traits(&u["ios17_traits"]);
-                (
-                    format!(
-                        "\n            var t: UIAccessibilityTraits = {base_traits}\n            if #available(iOS 17.0, *) {{ t.formUnion({extra}) }}\n           "
-                    ),
-                    "t".to_owned(),
-                )
-            }
-            None => (String::new(), base_traits),
-        };
-        let mapping = format!(
-            "        case .{}:{prep} return SceneAccess(element: {}, traits: {traits_expr}, container: .{}, named: {}, modal: {}, percent: {})",
-            swift_case(s(r)),
-            flag("element"),
-            u["container"].as_str().unwrap_or("none"),
-            flag("named"),
-            flag("modal"),
-            u["value"] == "percent"
-        );
-        if let Some(flag) = u["swift_flag"].as_str() {
-            format!("#if {flag}\n{mapping}\n#endif")
-        } else {
-            mapping
-        }
-    });
-    let control =
-        roles.iter().filter(|r| r["control"] == true).map(|r| format!(".{}", swift_case(s(r))));
-    let control = control.collect::<Vec<_>>().join(", ");
-    let selected = states
-        .iter()
-        .filter(|st| st["uikit"] == "selected")
-        .map(|st| format!("SceneState.{}", s(st)));
-    let selected = selected.collect::<Vec<_>>().join(" | ");
-    w!(
-        swift,
-        "/// A role's UIKit presentation: an element with traits, or a container that is no element.\n\
-         struct SceneAccess {{ let element: Bool; let traits: UIAccessibilityTraits; let container: UIAccessibilityContainerType; let named: Bool; let modal: Bool; let percent: Bool }}\n\
-         extension SceneRole {{\n    /// The accessibility source's presentation, or nil for a role the core applier presents.\n    var access: SceneAccess? {{\n        switch self {{\n{access}        default: return nil\n        }}\n    }}\n    \
-         /// A role a person operates: its content names it and is not read apart.\n    var control: Bool {{ [{control}].contains(self) }}\n}}\n\
-         /// The traits a node's state adds to its role's.\nfunc stateTraits(_ state: UInt32) -> UIAccessibilityTraits {{ state & ({selected}) != 0 ? .selected : [] }}\n"
-    );
-    swift
-}
-
 mod codegen_exgl;
 mod codegen_kotlin;
 mod codegen_layout;
 mod codegen_motion;
 mod codegen_shadow;
+mod codegen_swift;
 mod native_build;
 mod vector_build;
 fn main() {
@@ -642,6 +735,7 @@ fn main() {
         "codegen_layout.rs",
         "codegen_motion.rs",
         "codegen_shadow.rs",
+        "codegen_swift.rs",
         "native_build.rs",
         "vector_build.rs",
         "src/revision.rs",
@@ -1175,7 +1269,7 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let trait_of = |r: &Value| {
         // An implicit role must work even when no authored role selects the presenter.
         if r["uikit"]["implicit"] == true && implicit(r) {
-            return swift_traits(&r["uikit"]["traits"]);
+            return codegen_swift::swift_traits(&r["uikit"]["traits"]);
         }
         let Some(base) = r["uikit"].as_str().filter(|t| !t.is_empty()) else {
             return "[]".into();
@@ -1249,19 +1343,10 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
             );
         }
     }
-    let access = access(table, &mut rust);
+    let access = codegen_swift::access(table, &mut rust);
     revision(table, &mut rust, &mut swift);
     raises(table, &mut rust, &mut swift);
-    swift.push_str(
-        r#"func sceneString(_ arena: UnsafeBufferPointer<UInt8>, _ offset: UInt32, _ count: UInt32) -> String {
-    String(decoding: UnsafeBufferPointer(rebasing: arena[Int(offset)..<Int(offset + count)]), as: UTF8.self)
-}
-extension ExactSceneNode {
-    var tier: SceneTier { SceneKind(rawValue: kind)!.tier(flags) }
-    var frame: CGRect { CGRect(x: Double(x), y: Double(y), width: Double(width), height: Double(height)) }
-}
-"#,
-    );
+    swift.push_str(codegen_swift::RUNTIME_HELPERS);
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let drawers = list(&table["kinds"])
         .iter()
