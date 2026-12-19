@@ -12,7 +12,38 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::c_void;
 use std::ptr;
 use std::slice;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Condvar, Mutex,
+};
+
+type FixturesRx = Arc<(AtomicBool, Mutex<Option<Vec<u8>>>)>;
+
+fn take_faults(rx: &FixturesRx) -> Option<Faults> {
+    if !rx.0.load(Ordering::Acquire) {
+        return None;
+    }
+    let bytes = {
+        let mut g = rx.1.lock().unwrap();
+        rx.0.store(false, Ordering::Release);
+        g.take()?
+    };
+    let text = core::str::from_utf8(&bytes).ok()?;
+    Faults::new(exact_apple_session::parse_fixture_rows(text).ok()?).ok()
+}
+
+fn trim_deque<T>(q: &mut VecDeque<T>) {
+    if q.is_empty() && q.capacity() > 32 {
+        q.shrink_to(8);
+    }
+}
+
+fn pop_trimmed<T>(q: &Mutex<VecDeque<T>>) -> Option<T> {
+    let mut g = q.lock().unwrap();
+    let item = g.pop_front();
+    trim_deque(&mut g);
+    item
+}
 
 const WORKER_QUEUE_CAPACITY: usize = 64;
 
@@ -150,7 +181,7 @@ fn admit_signal<T>(
 struct WorkerCore {
     loaded: SessionLoader<CoreEngine>,
     meta: Arc<(Mutex<PublishedMeta>, Condvar)>,
-    fixtures_rx: Arc<Mutex<Option<Vec<u8>>>>,
+    fixtures_rx: FixturesRx,
     clock: Arc<Mutex<SharedClock>>,
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
     pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>>,
@@ -173,6 +204,26 @@ impl WorkerCore {
         self.recovery.resume();
     }
 
+    #[cfg(not(exact_host_appkit))]
+    fn refresh_quiet(&self, quiet: &mut BTreeMap<u32, (f64, f64)>) {
+        if self.live_scroll_nodes.is_empty() {
+            quiet.clear();
+            return;
+        }
+        quiet.retain(|node, _| self.live_scroll_nodes.contains(node));
+        for &node in &self.live_scroll_nodes {
+            match self.loaded.engine.scroll_quiet_interval(node) {
+                Some(iv) => {
+                    quiet.insert(node, iv);
+                }
+                None => {
+                    quiet.remove(&node);
+                }
+            }
+        }
+    }
+
+    #[cfg(any(exact_host_appkit, test))]
     fn quiet_intervals(&self) -> BTreeMap<u32, (f64, f64)> {
         let mut quiet = BTreeMap::new();
         for &node in &self.live_scroll_nodes {
@@ -183,9 +234,9 @@ impl WorkerCore {
         quiet
     }
 
-    fn refresh_meta(&mut self) {
+    pub(super) fn refresh_meta(&mut self) {
         #[cfg(not(exact_host_appkit))]
-        let (shown, quiet) = (self.loaded.engine.shown_identity(), self.quiet_intervals());
+        let shown = self.loaded.engine.shown_identity();
         let armed = self.loaded.engine.armed_deadline();
         let kept = self.loaded.take_kept();
         let url = self.loaded.url();
@@ -199,7 +250,7 @@ impl WorkerCore {
         #[cfg(not(exact_host_appkit))]
         {
             m.shown_identity = Some(shown);
-            m.quiet = quiet;
+            self.refresh_quiet(&mut m.quiet);
         }
         #[cfg(any(exact_host_appkit, test))]
         {
@@ -230,16 +281,10 @@ impl WorkerCore {
     }
 
     fn apply_pending_fixtures(&mut self) {
-        let maybe_bytes = self.fixtures_rx.lock().unwrap().take();
-        let Some(bytes) = maybe_bytes else { return };
-        if let Ok(text) = core::str::from_utf8(&bytes) {
-            if let Ok(rows) = parse_fixture_rows(text) {
-                if let Ok(faults) = Faults::new(rows) {
-                    self.loaded.faults = faults;
-                    let now = self.loaded.now();
-                    self.loaded.settle(now);
-                }
-            }
+        if let Some(faults) = take_faults(&self.fixtures_rx) {
+            self.loaded.faults = faults;
+            let now = self.loaded.now();
+            self.loaded.settle(now);
         }
     }
 
@@ -248,46 +293,39 @@ impl WorkerCore {
         self.apply_pending_fixtures();
         self.advance_loader_clock();
         match event {
-            Event::Clock { by_ms: None } => {
-                let signal = self.pending_signals.lock().unwrap().pop_front();
-                match signal {
-                    #[cfg(all(exact_host_appkit, exact_native))]
-                    Some(WorkerSignal::Shortcut(target, shown, request)) => {
-                        self.requests.shortcut = Some(request);
-                        self.loaded.engine.post_shown(
-                            shown,
-                            target.revision,
-                            target.generation,
-                            Event::Press { node: target.node },
-                        )
-                    }
-                    #[cfg(exact_button_metrics)]
-                    Some(WorkerSignal::Buttons(snapshot)) => {
-                        snapshot.install(&mut self.loaded.engine)
-                    }
-                    #[cfg(exact_wall_clock)]
-                    Some(WorkerSignal::WallClock) => {
-                        match self.loaded.engine.refresh_wall_clock() {
-                            Ok(()) => Verdict::Accepted,
-                            Err(_) => Verdict::CommitRefused,
-                        }
-                    }
-                    Some(WorkerSignal::Deadline(arm, now_ms)) => {
-                        self.loaded.engine.post_deadline(arm, now_ms)
-                    }
-                    #[cfg(exact_canvas_images)]
-                    Some(WorkerSignal::ImageSizes(sizes)) => self.loaded.engine.image_sizes(&sizes),
-                    #[cfg(exact_mac_reader)]
-                    Some(WorkerSignal::ReaderSize(size)) => size.apply(&mut self.loaded.engine),
-                    None => Verdict::Dropped,
+            Event::Clock { by_ms: None } => match pop_trimmed(&self.pending_signals) {
+                #[cfg(all(exact_host_appkit, exact_native))]
+                Some(WorkerSignal::Shortcut(target, shown, request)) => {
+                    self.requests.shortcut = Some(request);
+                    self.loaded.engine.post_shown(
+                        shown,
+                        target.revision,
+                        target.generation,
+                        Event::Press { node: target.node },
+                    )
                 }
-            }
+                #[cfg(exact_button_metrics)]
+                Some(WorkerSignal::Buttons(snapshot)) => snapshot.install(&mut self.loaded.engine),
+                #[cfg(exact_wall_clock)]
+                Some(WorkerSignal::WallClock) => match self.loaded.engine.refresh_wall_clock() {
+                    Ok(()) => Verdict::Accepted,
+                    Err(_) => Verdict::CommitRefused,
+                },
+                Some(WorkerSignal::Deadline(arm, now_ms)) => {
+                    self.loaded.engine.post_deadline(arm, now_ms)
+                }
+                #[cfg(exact_canvas_images)]
+                Some(WorkerSignal::ImageSizes(sizes)) => self.loaded.engine.image_sizes(&sizes),
+                #[cfg(exact_mac_reader)]
+                Some(WorkerSignal::ReaderSize(size)) => size.apply(&mut self.loaded.engine),
+                None => Verdict::Dropped,
+            },
             Event::Shown {
                 revision,
                 generation,
                 input,
             } => {
-                let Some(identity) = self.pending_shown.lock().unwrap().pop_front() else {
+                let Some(identity) = pop_trimmed(&self.pending_shown) else {
                     return Verdict::WrongSession;
                 };
                 #[cfg(exact_mac_reader)]
@@ -338,11 +376,6 @@ impl Engine for WorkerCore {
         let v = self.post_event(event);
         #[cfg(exact_mac_modules)]
         self.modules.posted(gesture, v);
-        // The worker immediately runs a queued input. Only that run can
-        // publish its next arm without reoffering the one just dequeued.
-        if v != Verdict::Queued {
-            self.refresh_meta();
-        }
         v
     }
 
@@ -364,7 +397,6 @@ impl Engine for WorkerCore {
         let now = self.loaded.now();
         self.loaded.settle(now);
         self.loaded.forget_turns(self.loaded.next_turn_index());
-        self.refresh_meta();
         v
     }
 
@@ -386,7 +418,6 @@ impl Engine for WorkerCore {
             let now = self.loaded.now();
             self.loaded.settle(now);
             self.loaded.forget_turns(self.loaded.next_turn_index());
-            self.refresh_meta();
             return verdict;
         }
         let Some(exchange) = self.live_exchanges.remove(&capability.ticket) else {
@@ -394,7 +425,6 @@ impl Engine for WorkerCore {
         };
         let v = self.loaded.deliver(&exchange, reply);
         self.loaded.settle(self.loaded.now());
-        self.refresh_meta();
         v
     }
 
@@ -406,7 +436,6 @@ impl Engine for WorkerCore {
         #[cfg(all(exact_host_appkit, exact_native))]
         self.requests.geometry(v);
         self.loaded.settle(self.loaded.now());
-        self.refresh_meta();
         v
     }
 
@@ -415,7 +444,6 @@ impl Engine for WorkerCore {
         let v = self.acknowledge_window(a);
         #[cfg(not(all(exact_host_appkit, exact_native)))]
         let v = self.loaded.acknowledge(a);
-        self.refresh_meta();
         v
     }
 
@@ -423,7 +451,6 @@ impl Engine for WorkerCore {
         let v = self.loaded.refuse(a);
         #[cfg(any(exact_host_appkit, test))]
         self.recovery.refused(v);
-        self.refresh_meta();
         v
     }
 
@@ -441,7 +468,6 @@ impl Engine for WorkerCore {
             self.loaded.settle(now);
             self.loaded.forget_turns(self.loaded.next_turn_index());
         }
-        self.refresh_meta();
         res
     }
 
@@ -465,17 +491,20 @@ impl Engine for WorkerCore {
         }
         #[cfg(all(exact_host_appkit, exact_native))]
         self.finish_window_projection(rev.is_some());
-        self.refresh_meta();
         Ok(rev)
     }
 
     fn take_work(&mut self) -> Vec<Work<Self::Capability>> {
         self.apply_pending_fixtures();
         self.advance_loader_clock();
-        let mut out = Vec::new();
         #[cfg(all(exact_mac_calls, not(exact_mac_modules)))]
         self.publish_calls();
-        for work in self.loaded.take_work() {
+        let pending = self.loaded.take_work();
+        if pending.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(pending.len());
+        for work in pending {
             let info = work.capability.info();
             let ticket = info.ticket;
             self.live_exchanges.insert(ticket, work.capability);
@@ -501,7 +530,6 @@ impl Engine for WorkerCore {
     }
 
     fn take_cancelled(&mut self) -> Vec<Ticket> {
-        self.advance_loader_clock();
         let cancelled = self.loaded.take_cancelled();
         for t in &cancelled {
             self.live_exchanges.remove(t);
@@ -530,11 +558,12 @@ impl Engine for WorkerCore {
 pub struct WorkerSession {
     worker: Option<Worker<WorkerCore>>,
     meta: Arc<(Mutex<PublishedMeta>, Condvar)>,
-    fixtures_rx: Arc<Mutex<Option<Vec<u8>>>>,
+    fixtures_rx: FixturesRx,
     clock: Arc<Mutex<SharedClock>>,
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
     pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>>,
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
+    drained: exact_engine_worker::Published<WorkerCapability>,
     output: String,
     error: String,
     work_queue: VecDeque<Work<WorkerCapability>>,
@@ -556,15 +585,16 @@ impl WorkerSession {
         })
     }
 
-    fn failed(error: String) -> Self {
+    fn empty(error: String, viewport_height: f64) -> Self {
         Self {
             worker: None,
             meta: Arc::new((Mutex::new(PublishedMeta::default()), Condvar::new())),
-            fixtures_rx: Arc::new(Mutex::new(None)),
+            fixtures_rx: Arc::new((AtomicBool::new(false), Mutex::new(None))),
             clock: Arc::new(Mutex::new(SharedClock::new())),
             pending_signals: Arc::new(Mutex::new(VecDeque::new())),
             pending_shown: Arc::new(Mutex::new(VecDeque::new())),
             pending_kept_seed: Arc::new(Mutex::new(None)),
+            drained: Default::default(),
             output: String::new(),
             error,
             work_queue: VecDeque::new(),
@@ -574,8 +604,12 @@ impl WorkerSession {
             #[cfg(any(exact_host_appkit, test))]
             edits: BTreeMap::new(),
             last_scroll_offset: BTreeMap::new(),
-            viewport_height: 844.0,
+            viewport_height,
         }
+    }
+
+    fn failed(error: String) -> Self {
+        Self::empty(error, 844.0)
     }
 
     fn start(
@@ -583,22 +617,15 @@ impl WorkerSession {
         open_at_creation: bool,
         viewport_height: f64,
     ) -> Self {
-        let meta = Arc::new((Mutex::new(PublishedMeta::default()), Condvar::new()));
-        let fixtures_rx: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
-        let clock = Arc::new(Mutex::new(SharedClock::new()));
-        let pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
-        let pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
-        let pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
-        let meta_construct = meta.clone();
-        let fixtures_construct = fixtures_rx.clone();
-        let clock_construct = clock.clone();
-        let clock_core = clock.clone();
-        let signals_construct = pending_signals.clone();
-        let shown_construct = pending_shown.clone();
-        let kept_construct = pending_kept_seed.clone();
-        let meta_wake = meta.clone();
+        let mut session = Self::empty(String::new(), viewport_height);
+        let meta_construct = session.meta.clone();
+        let fixtures_construct = session.fixtures_rx.clone();
+        let clock_construct = session.clock.clone();
+        let clock_core = session.clock.clone();
+        let signals_construct = session.pending_signals.clone();
+        let shown_construct = session.pending_shown.clone();
+        let kept_construct = session.pending_kept_seed.clone();
+        let meta_wake = session.meta.clone();
 
         let started = Worker::start_with_host(
             WORKER_QUEUE_CAPACITY,
@@ -633,14 +660,8 @@ impl WorkerSession {
                     Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |e| {
                         e.next_turn_index() as usize
                     });
-                if let Some(bytes) = fixtures_construct.lock().unwrap().take() {
-                    if let Ok(text) = core::str::from_utf8(&bytes) {
-                        if let Ok(rows) = parse_fixture_rows(text) {
-                            if let Ok(faults) = Faults::new(rows) {
-                                loaded.faults = faults;
-                            }
-                        }
-                    }
+                if let Some(faults) = take_faults(&fixtures_construct) {
+                    loaded.faults = faults;
                 }
                 if open_at_creation {
                     let _ = loaded.open("/");
@@ -697,25 +718,10 @@ impl WorkerSession {
         );
 
         match started {
-            Ok(worker) => Self {
-                worker: Some(worker),
-                meta,
-                fixtures_rx,
-                clock,
-                pending_signals,
-                pending_shown,
-                pending_kept_seed,
-                output: String::new(),
-                error: String::new(),
-                work_queue: VecDeque::new(),
-                cancelled_queue: VecDeque::new(),
-                pending_replies: VecDeque::new(),
-                wait_next_take_ms: 0,
-                #[cfg(any(exact_host_appkit, test))]
-                edits: BTreeMap::new(),
-                last_scroll_offset: BTreeMap::new(),
-                viewport_height,
-            },
+            Ok(worker) => {
+                session.worker = Some(worker);
+                session
+            }
             Err(e) => Self::failed(format!("start Apple worker thread: {e}")),
         }
     }
@@ -783,21 +789,23 @@ impl WorkerSession {
             return None;
         };
         #[cfg(all(exact_host_appkit, exact_native))]
-        let published = {
+        {
             // A command may arrive after AppKit drained its updates. Its wake
             // must deliver it before a later frame can replace the target.
             let meta = self.meta.0.lock().unwrap();
             if !meta.appkit.updates.is_empty() {
                 return None;
             }
-            worker.drain()
-        };
+            worker.drain_into(&mut self.drained);
+        }
         #[cfg(not(all(exact_host_appkit, exact_native)))]
-        let published = worker.drain();
-        self.receive_requests(published.work, published.cancelled);
+        worker.drain_into(&mut self.drained);
+        let work = std::mem::take(&mut self.drained.work);
+        let cancelled = std::mem::take(&mut self.drained.cancelled);
+        self.receive_requests(work, cancelled);
         // Retry after rearming the mailbox so a concurrent drain cannot lose the wake.
         self.retry_replies();
-        for n in published.notifications {
+        for n in self.drained.notifications.drain(..) {
             match n {
                 Notification::Verdict { verdict, .. } => match verdict {
                     Verdict::Accepted
@@ -824,14 +832,32 @@ impl WorkerSession {
                 _ => {}
             }
         }
-        match published.revision {
+        let through = self.drained.revision_through;
+        match std::mem::replace(&mut self.drained.revision, Ok(None)) {
             Ok(rev) => {
-                #[cfg(any(exact_host_appkit, test))]
-                if rev.is_some() {
-                    self.edits
-                        .retain(|_, (_, sequence)| *sequence > published.revision_through);
-                    self.meta.0.lock().unwrap().appkit.take();
+                if let Some(ref r) = rev {
+                    if !self.last_scroll_offset.is_empty() {
+                        if r.header.whole != 0 {
+                            self.last_scroll_offset.retain(|&n, _| {
+                                r.nodes.iter().any(|row| {
+                                    row.node == n && row.flags & exact_scene::flag::SCROLLS != 0
+                                })
+                            });
+                        } else {
+                            for rem in &r.removals {
+                                if rem.table == exact_scene::Table::Node as u32 {
+                                    self.last_scroll_offset.remove(&(rem.key as u32));
+                                }
+                            }
+                        }
+                    }
+                    #[cfg(any(exact_host_appkit, test))]
+                    {
+                        self.edits.retain(|_, (_, sequence)| *sequence > through);
+                        self.meta.0.lock().unwrap().appkit.take();
+                    }
                 }
+                let _ = through;
                 rev
             }
             Err(err) => {
@@ -885,11 +911,7 @@ pub unsafe extern "C" fn exact_worker_create_styled_ctx_inputs(
         bytes,
         len,
         id,
-        Viewport {
-            width,
-            height,
-            font,
-        },
+        exact_apple_session::host_viewport(width, height, font),
         links,
         move || {
             Box::new(ContextStyledMeasure {
@@ -950,16 +972,11 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
         return failed_worker("missing text measurer; supply the platform callback");
     };
     let plan_bytes = exact_apple_session::BootBytes::from(slice::from_raw_parts(bytes, len));
-    let viewport = Viewport {
-        width,
-        height,
-        font,
-    };
-    let open = links.is_null();
+    let viewport = exact_apple_session::host_viewport(width, height, font);
     let m = SendMeasure(measure);
     let session = WorkerSession::start(
         move |_| core_engine(&plan_bytes, id, Box::new(PlatformMeasure(m.0)), viewport),
-        open,
+        links.is_null(),
         f64::from(height).max(200.0),
     );
     Box::into_raw(Box::new(session)).cast()
@@ -982,11 +999,7 @@ pub unsafe extern "C" fn exact_worker_create_styled_inputs(
         bytes,
         len,
         id,
-        Viewport {
-            width,
-            height,
-            font,
-        },
+        exact_apple_session::host_viewport(width, height, font),
         links,
         move || Box::new(PlatformStyledMeasure(measure)),
     )
@@ -1019,22 +1032,31 @@ pub unsafe extern "C" fn exact_worker_take(raw: *mut c_void) -> *mut c_void {
     rev.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast())
 }
 
+fn settle_receipt(
+    s: &mut WorkerSession,
+    label: &str,
+    send: impl FnOnce(&Worker<WorkerCore>) -> Result<u64, Verdict>,
+) -> bool {
+    let Some(ref worker) = s.worker else {
+        return false;
+    };
+    match send(worker) {
+        Ok(_) => true,
+        Err(v) => {
+            s.error = format!("worker {label} {v:?}");
+            false
+        }
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_acknowledge(
     raw: *mut c_void,
     ack: *const Acknowledgement,
 ) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    let Some(ref worker) = s.worker else {
-        return false;
-    };
-    match worker.acknowledge(*ack) {
-        Ok(_) => true,
-        Err(v) => {
-            s.error = format!("worker acknowledge {v:?}");
-            false
-        }
-    }
+    settle_receipt(&mut *raw.cast::<WorkerSession>(), "acknowledge", |w| {
+        w.acknowledge(*ack)
+    })
 }
 
 #[no_mangle]
@@ -1042,17 +1064,9 @@ pub unsafe extern "C" fn exact_worker_refuse(
     raw: *mut c_void,
     ack: *const Acknowledgement,
 ) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    let Some(ref worker) = s.worker else {
-        return false;
-    };
-    match worker.refuse(*ack) {
-        Ok(_) => true,
-        Err(v) => {
-            s.error = format!("worker refuse {v:?}");
-            false
-        }
-    }
+    settle_receipt(&mut *raw.cast::<WorkerSession>(), "refuse", |w| {
+        w.refuse(*ack)
+    })
 }
 
 #[no_mangle]
@@ -1091,6 +1105,9 @@ pub unsafe extern "C" fn exact_worker_scrolled(
     match result {
         Ok(_) if cfg!(exact_host_appkit) => true,
         Ok(_) => {
+            if !s.last_scroll_offset.contains_key(&t.node) && s.last_scroll_offset.len() >= 32 {
+                s.last_scroll_offset.pop_first();
+            }
             let prev = s.last_scroll_offset.insert(t.node, offset);
             if prev.is_some_and(|p| (offset - p).abs() > s.viewport_height * 3.0) {
                 // Allow the next take to wait for rows at a distant destination.
@@ -1155,7 +1172,8 @@ pub unsafe extern "C" fn exact_worker_fixtures(
         return false;
     }
     let data = slice::from_raw_parts(bytes, len).to_vec();
-    *s.fixtures_rx.lock().unwrap() = Some(data);
+    *s.fixtures_rx.1.lock().unwrap() = Some(data);
+    s.fixtures_rx.0.store(true, Ordering::Release);
     // Queue a non-blocking open("/") so the worker applies fixtures and settles all
     // resource fetches on the worker thread, then wakes main once the populated scene lands.
     if let Some(ref worker) = s.worker {
@@ -1195,11 +1213,7 @@ pub unsafe extern "C" fn exact_worker_resize(
         return false;
     };
     worker
-        .resize(Viewport {
-            width,
-            height,
-            font,
-        })
+        .resize(exact_apple_session::host_viewport(width, height, font))
         .is_ok()
 }
 
@@ -1336,15 +1350,7 @@ pub unsafe extern "C" fn exact_worker_text(
     if !queued.is_null() {
         *queued = false;
     }
-    if bytes.is_null() && len > 0 {
-        return false;
-    }
-    let slice = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(bytes, len)
-    };
-    let Ok(text) = core::str::from_utf8(slice) else {
+    let Ok(text) = exact_apple_session::captured_session::read(bytes, len) else {
         return false;
     };
     s.post_input(
@@ -1390,7 +1396,11 @@ pub unsafe extern "C" fn exact_worker_error(raw: *mut c_void, len: *mut usize) -
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_url(raw: *mut c_void, len: *mut usize) -> *const u8 {
     let s = &mut *raw.cast::<WorkerSession>();
-    s.output = s.meta.0.lock().unwrap().url.clone();
+    s.output.clear();
+    s.output.push_str(&s.meta.0.lock().unwrap().url);
+    if s.output.capacity() > 512 && s.output.len() < 128 {
+        s.output.shrink_to(128);
+    }
     *len = s.output.len();
     s.output.as_ptr()
 }

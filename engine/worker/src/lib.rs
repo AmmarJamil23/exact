@@ -178,6 +178,19 @@ impl<C> Call<C> {
     }
 }
 
+const QUEUE_TRIM_HIGH_WATER: usize = 32;
+const QUEUE_TRIM_KEEP: usize = 16;
+const QUEUE_TRIM_IDLE_TURNS: u16 = 16;
+const PUBLISHED_TRIM_HIGH_WATER: usize = 64;
+const PUBLISHED_TRIM_KEEP: usize = 16;
+
+fn trim_published_vec<T>(v: &mut Vec<T>) {
+    v.clear();
+    if v.capacity() > PUBLISHED_TRIM_HIGH_WATER {
+        v.shrink_to(PUBLISHED_TRIM_KEEP);
+    }
+}
+
 struct State<C> {
     queue: VecDeque<(Sequence, Call<C>)>,
     capacity: usize,
@@ -185,6 +198,9 @@ struct State<C> {
     next: Sequence,
     active: Option<Sequence>,
     in_turn: bool,
+    worker_sleeping: bool,
+    sync_waiters: usize,
+    empty_pops: u16,
     stopping: bool,
     notified: bool,
     pending_revision: bool,
@@ -236,9 +252,15 @@ impl<C> Mailbox<C> {
     /// A sibling window changed shared app state. Schedule a take on the owner
     /// even when there are no input slots left. An unread frame keeps its turn.
     pub fn request_revision(&self) {
-        let mut state = self.shared.state.lock().unwrap();
-        if !state.stopping {
+        let wake = {
+            let mut state = self.shared.state.lock().unwrap();
+            if state.stopping {
+                return;
+            }
             state.pending_revision = true;
+            state.worker_sleeping
+        };
+        if wake {
             self.shared.ready.notify_one();
         }
     }
@@ -259,16 +281,45 @@ impl<C> Mailbox<C> {
 
     /// Drain all availability and rearm the coalesced wake atomically.
     pub fn drain(&self) -> Published<C> {
-        let mut s = self.shared.state.lock().unwrap();
-        s.notified = false;
-        #[cfg(test)]
-        tests::after_drain(&mut s);
-        let occupied = !matches!(s.published.revision, Ok(None));
-        let published = std::mem::take(&mut s.published);
-        if occupied && s.pending_revision && s.queue.is_empty() {
+        let (published, wake) = {
+            let mut s = self.shared.state.lock().unwrap();
+            s.notified = false;
+            #[cfg(test)]
+            tests::after_drain(&mut s);
+            let occupied = !matches!(s.published.revision, Ok(None));
+            let published = std::mem::take(&mut s.published);
+            let wake = occupied && s.pending_revision && s.queue.is_empty() && s.worker_sleeping;
+            (published, wake)
+        };
+        if wake {
             self.shared.ready.notify_one();
         }
         published
+    }
+
+    /// Drain all availability into reusable buffers and rearm the coalesced wake atomically.
+    pub fn drain_into(&self, target: &mut Published<C>) {
+        target.revision = Ok(None);
+        target.revision_through = 0;
+        trim_published_vec(&mut target.work);
+        trim_published_vec(&mut target.cancelled);
+        trim_published_vec(&mut target.notifications);
+        let wake = {
+            let mut s = self.shared.state.lock().unwrap();
+            s.notified = false;
+            #[cfg(test)]
+            tests::after_drain(&mut s);
+            let occupied = !matches!(s.published.revision, Ok(None));
+            target.revision = std::mem::replace(&mut s.published.revision, Ok(None));
+            target.revision_through = std::mem::take(&mut s.published.revision_through);
+            std::mem::swap(&mut target.work, &mut s.published.work);
+            std::mem::swap(&mut target.cancelled, &mut s.published.cancelled);
+            std::mem::swap(&mut target.notifications, &mut s.published.notifications);
+            occupied && s.pending_revision && s.queue.is_empty() && s.worker_sleeping
+        };
+        if wake {
+            self.shared.ready.notify_one();
+        }
     }
     /// Last canonical URL; `None` means construction has not published yet.
     pub fn url(&self) -> Option<String> {
@@ -276,9 +327,16 @@ impl<C> Mailbox<C> {
     }
     /// Taking individual fields does not rearm the wake: finish each host turn with `drain`.
     pub fn take_revision(&self) -> Result<Option<Revision>, String> {
-        let mut s = self.shared.state.lock().unwrap();
-        let revision = std::mem::replace(&mut s.published.revision, Ok(None));
-        if !matches!(revision, Ok(None)) && s.pending_revision && s.queue.is_empty() {
+        let (revision, wake) = {
+            let mut s = self.shared.state.lock().unwrap();
+            let revision = std::mem::replace(&mut s.published.revision, Ok(None));
+            let wake = !matches!(revision, Ok(None))
+                && s.pending_revision
+                && s.queue.is_empty()
+                && s.worker_sleeping;
+            (revision, wake)
+        };
+        if wake {
             self.shared.ready.notify_one();
         }
         revision
@@ -393,6 +451,9 @@ where
                 next: 0,
                 active: None,
                 in_turn: true,
+                worker_sleeping: false,
+                sync_waiters: 0,
+                empty_pops: 0,
                 stopping: false,
                 notified: false,
                 pending_revision: false,
@@ -412,20 +473,19 @@ where
                     let mut e = construct(Mailbox {
                         shared: thread.clone(),
                     });
-                    let publish = |e: &mut E, notification, motion: Option<&Observation>| {
-                        publish(&thread, e, notification, motion, &wake, &output)
-                    };
-                    publish(&mut e, None, None);
+                    let mut held = publish(&thread, &mut e, None, None, true, &wake, &output);
                     #[cfg(exact_host_appkit)]
                     let mut active_scroll: Option<Observation> = None;
                     loop {
-                        let next = {
-                            let mut s = thread.state.lock().unwrap();
+                        let (next, wake_sync) = {
+                            let mut s = held.take().unwrap_or_else(|| thread.state.lock().unwrap());
                             while s.queue.is_empty()
                                 && !(s.pending_revision && matches!(s.published.revision, Ok(None)))
                                 && !s.stopping
                             {
+                                s.worker_sleeping = true;
                                 s = thread.ready.wait(s).unwrap();
+                                s.worker_sleeping = false;
                             }
                             if s.stopping {
                                 break;
@@ -435,16 +495,33 @@ where
                                 if matches!(item.1, Call::ReservedScrollEnd(..)) {
                                     s.reserved_ends -= 1;
                                 }
+                                let cap = s.queue.capacity();
+                                if cap > QUEUE_TRIM_HIGH_WATER {
+                                    if s.queue.is_empty() {
+                                        if cap > QUEUE_TRIM_HIGH_WATER * 2
+                                            || s.empty_pops >= QUEUE_TRIM_IDLE_TURNS
+                                        {
+                                            s.queue.shrink_to(QUEUE_TRIM_KEEP);
+                                            s.empty_pops = 0;
+                                        } else {
+                                            s.empty_pops = s.empty_pops.saturating_add(1);
+                                        }
+                                    } else if s.queue.len() > QUEUE_TRIM_KEEP {
+                                        s.empty_pops = 0;
+                                    }
+                                }
                                 s.active = (item.0 != 0).then_some(item.0);
-                                thread.ready.notify_all();
-                                Some(item)
+                                (Some(item), s.sync_waiters > 0)
                             } else {
                                 s.pending_revision = false;
-                                None
+                                (None, false)
                             }
                         };
+                        if wake_sync {
+                            thread.ready.notify_all();
+                        }
                         let Some((sequence, call)) = next else {
-                            publish(&mut e, None, None);
+                            held = publish(&thread, &mut e, None, None, true, &wake, &output);
                             continue;
                         };
                         #[cfg(exact_host_appkit)]
@@ -464,6 +541,10 @@ where
                         };
                         #[cfg(not(exact_host_appkit))]
                         let motion: Option<Observation> = None;
+                        let refresh_url = !matches!(
+                            call,
+                            Call::Acknowledge(_) | Call::Refuse(_) | Call::Resize(_)
+                        );
                         let verdict = match call {
                             Call::Post(event, arrival)
                             | Call::ReservedScrollEnd(event, arrival) => {
@@ -493,26 +574,38 @@ where
                             Call::Open(url) => {
                                 let result = e.open(&url);
                                 let opened = Notification::Opened { sequence, result };
-                                publish(&mut e, Some(opened), None);
+                                held = publish(
+                                    &thread,
+                                    &mut e,
+                                    Some(opened),
+                                    None,
+                                    true,
+                                    &wake,
+                                    &output,
+                                );
                                 continue;
                             }
                             Call::Sync(q, answer) => {
                                 let result = e.sync(q);
-                                publish(&mut e, None, None);
+                                drop(publish(&thread, &mut e, None, None, true, &wake, &output));
                                 let _ = answer.send(result);
                                 continue;
                             }
                             Call::Turns(from, answer) => {
                                 let result = e.turns(from);
-                                publish(&mut e, None, None);
+                                drop(publish(&thread, &mut e, None, None, false, &wake, &output));
                                 let _ = answer.send(result);
                                 continue;
                             }
                         };
-                        publish(
+                        held = publish(
+                            &thread,
                             &mut e,
                             Some(Notification::Verdict { sequence, verdict }),
                             motion.as_ref(),
+                            refresh_url,
+                            &wake,
+                            &output,
                         );
                     }
                     while !e.retire_step() {
@@ -561,7 +654,9 @@ where
         let reserve = !matches!(admission, Admission::Synchronous | Admission::Ordinary);
         let mut s = self.mailbox.shared.state.lock().unwrap();
         while synchronous && s.queue.len() >= s.capacity && !s.stopping {
+            s.sync_waiters += 1;
             s = self.mailbox.shared.ready.wait(s).unwrap();
+            s.sync_waiters -= 1;
         }
         if s.stopping {
             return Err(Verdict::Ended);
@@ -619,8 +714,11 @@ where
             s.reserved_ends += 1;
         }
         let sequence = s.push(call, synchronous);
-        self.mailbox.shared.ready.notify_one();
+        let wake = s.worker_sleeping;
         drop(s);
+        if wake {
+            self.mailbox.shared.ready.notify_one();
+        }
         #[cfg(test)]
         if seed == tests::Seed::Wait && !synchronous {
             self.turns(0)?;
@@ -673,7 +771,45 @@ where
             s.push(Call::Deliver(capability, reply), false);
         }
         s.waiting_to_deliver |= !pending.is_empty();
-        if pending.len() < before {
+        let wake = pending.len() < before && s.worker_sleeping;
+        drop(s);
+        if wake {
+            self.mailbox.shared.ready.notify_one();
+        }
+        Ok(())
+    }
+
+    /// Deliver one reply without pushing to `pending` on the fast path, preserving
+    /// `deliver_pending`'s settlement-slot reservation and ordering semantics.
+    pub fn deliver_or_push(
+        &self,
+        pending: &mut VecDeque<(E::Capability, Reply)>,
+        capability: E::Capability,
+        reply: Reply,
+    ) -> Result<(), Verdict> {
+        let wake = {
+            let mut s = self.mailbox.shared.state.lock().unwrap();
+            if s.stopping {
+                return Err(Verdict::Ended);
+            }
+            if s.capacity < 2 {
+                return Err(Verdict::QueueFull);
+            }
+            if pending.is_empty() && !s.full(true) {
+                s.push(Call::Deliver(capability, reply), false);
+                s.worker_sleeping
+            } else {
+                pending.push_back((capability, reply));
+                let before = pending.len();
+                while !pending.is_empty() && !s.full(true) {
+                    let (cap, rep) = pending.pop_front().unwrap();
+                    s.push(Call::Deliver(cap, rep), false);
+                }
+                s.waiting_to_deliver |= !pending.is_empty();
+                pending.len() < before && s.worker_sleeping
+            }
+        };
+        if wake {
             self.mailbox.shared.ready.notify_one();
         }
         Ok(())
@@ -803,14 +939,15 @@ impl<E: Engine> Drop for Worker<E> {
         self.mailbox.shared.ready.notify_all();
     }
 }
-fn publish<E: Engine>(
-    shared: &Shared<E::Capability>,
+fn publish<'a, E: Engine>(
+    shared: &'a Shared<E::Capability>,
     e: &mut E,
     notification: Option<Notification>,
     motion: Option<&Observation>,
+    refresh_url: bool,
     wake: &impl Fn(),
     output: &impl Fn(&mut E) -> bool,
-) {
+) -> Option<std::sync::MutexGuard<'a, State<E::Capability>>> {
     // Queued calls coalesce before a take; an unread handover keeps its slot and
     // marks pending_revision so draining the occupied slot wakes a deferred take.
     let take = {
@@ -844,7 +981,7 @@ fn publish<E: Engine>(
     let work = e.take_work();
     let cancelled = e.take_cancelled();
     let host_output = output(e);
-    let url = e.url();
+    let url = refresh_url.then(|| e.url());
     let actionable = match notification.as_ref() {
         Some(Notification::Verdict { verdict, .. }) => !matches!(
             verdict,
@@ -870,21 +1007,40 @@ fn publish<E: Engine>(
         || host_output;
     #[cfg(test)]
     let available = available || tests::wake_on_acceptance(s.seed, notification.as_ref());
-    s.url = Some(url);
+    if let Some(url) = url {
+        s.url = Some(url);
+    }
     if !matches!(revision, Ok(None)) {
         s.published.revision = revision;
         s.published.revision_through = take.expect("only a take publishes a revision");
     }
-    s.published.work.extend(work);
-    s.published.cancelled.extend(cancelled);
-    s.published.notifications.extend(notification);
+    if !work.is_empty() {
+        if s.published.work.is_empty() {
+            s.published.work = work;
+        } else {
+            s.published.work.extend(work);
+        }
+    }
+    if !cancelled.is_empty() {
+        if s.published.cancelled.is_empty() {
+            s.published.cancelled = cancelled;
+        } else {
+            s.published.cancelled.extend(cancelled);
+        }
+    }
+    if let Some(n) = notification {
+        s.published.notifications.push(n);
+    }
     let notify = available && !s.notified;
     #[cfg(test)]
     let notify = notify || (available && s.seed == tests::Seed::PerItem);
     s.notified |= available;
-    drop(s);
     if notify {
+        drop(s);
         wake();
+        None
+    } else {
+        Some(s)
     }
 }
 #[cfg(test)]
