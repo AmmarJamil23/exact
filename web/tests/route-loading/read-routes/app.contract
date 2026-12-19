@@ -18,6 +18,7 @@ source read(id: string) -> Item:
 
 component Routes:
   derive entry = top(nav)
+  derive screen = entry.name
   derive query = searchParam(entry, "q")
   derive order = searchParam(entry, "sort")
   derive identity = entry.name == "item" ? entry.params.id : ""
@@ -98,7 +99,7 @@ component Routes:
           text "No route module holds it" testId="query-about-4"
           text "The comparison names a route only by its text" testId="query-about-5"
           text "So it selects nothing" testId="query-about-6"
-      if "item" == entry.name:
+      if "item" == screen:
         column testId="item-second-view":
           text "Second item view" testId="item-second"
           text `Second view of ${entry.params.id}` testId="item-second-id"

@@ -19,7 +19,7 @@
 //! A document loads its own routes before activation.
 use super::data_library::{read, splice, through};
 use crate::plan::Plan;
-use exact_plan::{ArmsId, NodesId, Opcode as O, RegionKind, Stdlib};
+use exact_plan::{Opcode as O, RegionKind, RegionsId, Stdlib};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A route module's handle on the library.
@@ -43,9 +43,8 @@ const NAMES: [&str; 9] = [
 ];
 
 /// The route a `when` region's test selects by name: it compares a route entry's name with a
-/// route's, `entry.name == "note"`, where the entry is the router's top, read directly or
-/// through a derive, or the item of the `each` over the router's stack the region stands in,
-/// at the depth the test reads it.
+/// route's, `entry.name == "note"`, where the entry is the router's top or the item of the
+/// enclosing `each` over its stack. A root derive can name the top entry or its name.
 /// A comparison of any other value, a query among them, selects nothing.
 pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     let router = u64::from(plan.router?.0);
@@ -60,56 +59,41 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     if plan.facts.publication_work.any_route_test {
         return Some(name);
     }
+    let derive = |id: u64| {
+        let d = &plan.derives[id as usize];
+        d.owner.is_none().then(|| super::ops(plan, d.body))
+    };
+    let projected;
+    let entry = if let [(O::LoadDerive, d)] = entry {
+        projected = derive(*d)?;
+        projected.strip_suffix(&[(O::Return, 0)])?
+    } else {
+        entry
+    };
     let read = |f: Stdlib| [(O::LoadSlot, router), (O::Call, f as u64), (O::Return, 0)];
     let selects = match entry {
         [(O::LoadSlot, slot), (O::Call, f), (O::Field, 1)] => {
             *slot == router && *f == Stdlib::Top as u64
         }
-        [(O::LoadDerive, d), (O::Field, 1)] => {
-            let d = &plan.derives[*d as usize];
-            d.owner.is_none() && super::ops(plan, d.body) == read(Stdlib::Top)
-        }
+        [(O::LoadDerive, d), (O::Field, 1)] => derive(*d)? == read(Stdlib::Top),
         [(O::LoadItem, depth), (O::Field, 1)] => {
             #[cfg(test)]
             if plan.facts.publication_work.item_frame_zero && *depth != 0 {
                 return None;
             }
-            frame(plan, row.parent, row.arm, *depth).is_some_and(|arm| {
-                let region_id = plan.arm(arm).region;
-                let each = &plan.regions[region_id.0 as usize];
-                each.kind == RegionKind::Each
-                    && (super::ops(plan, each.subject) == read(Stdlib::Stack)
-                        || crate::route_scroll::entry_tabs(plan, region_id).is_some())
-            })
+            let mut id = RegionsId(region as u32);
+            for _ in 0..=*depth {
+                let arm = crate::projection::enclosing_region_arm(plan, plan.region(id))?;
+                id = plan.arm(arm).region;
+            }
+            let each = plan.region(id);
+            each.kind == RegionKind::Each
+                && (super::ops(plan, each.subject) == read(Stdlib::Stack)
+                    || crate::route_scroll::entry_tabs(plan, id).is_some())
         }
         _ => false,
     };
     selects.then_some(name)
-}
-
-/// The arm `depth` frames out from what stands at `(parent, arm)`: each arm it stands in, by
-/// way of the nodes between, is a frame. The `notfound` screen the compiler writes puts an
-/// author's route branches in an arm of its own, one frame inside the `each` (LLP 1116.009 D2).
-fn frame(
-    plan: &Plan,
-    mut parent: Option<NodesId>,
-    mut arm: Option<ArmsId>,
-    mut depth: u64,
-) -> Option<ArmsId> {
-    loop {
-        match arm {
-            Some(id) if depth == 0 => return Some(id),
-            Some(id) => {
-                depth -= 1;
-                let region = &plan.regions[plan.arm(id).region.0 as usize];
-                (parent, arm) = (region.parent, region.arm);
-            }
-            None => {
-                let node = plan.node(parent?);
-                (parent, arm) = (node.parent, node.arm);
-            }
-        }
-    }
 }
 
 /// The statements reachable from `from`, entering no statement `stop` refuses after the first.
