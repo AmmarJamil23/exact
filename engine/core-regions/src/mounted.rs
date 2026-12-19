@@ -1,13 +1,15 @@
 //! Mounted static sites and their event targets.
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::BTreeMap as FastMap;
+use alloc::collections::VecDeque;
 use alloc::rc::Rc;
+use alloc::{string::String, vec::Vec};
 use core::cell::RefCell;
 use exact_core::{slot::PagedColumn, SlotId};
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{ActionsId, ArgsRange, Code, EventKind, NodesId, Plan, StrId, Value};
+#[cfg(not(exact_core_no_std))]
+use std::collections::HashMap as FastMap;
 
 const BODY_CACHE_LIMIT: usize = 1024;
 type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
@@ -16,8 +18,8 @@ type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
 pub struct Bodies {
     lower: Option<Lower>,
     cache: RefCell<(
-        BTreeMap<(u32, u32), Rc<[Step]>>,
-        BTreeMap<u64, (u32, u32)>,
+        FastMap<(u32, u32), Rc<[Step]>>,
+        FastMap<u64, (u32, u32)>,
         VecDeque<(u32, u32, u64)>,
     )>,
 }

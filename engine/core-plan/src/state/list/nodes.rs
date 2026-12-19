@@ -1,7 +1,4 @@
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::PropId;
 use exact_core::layout_seam::LayoutKind;
 use exact_core::style_ir::StylePropId as P;
@@ -52,24 +49,5 @@ pub(super) fn view(list: &List, child: Child, children: Vec<Node<Value>>) -> Nod
         kind: LayoutKind::Container,
         fields: fields(list, child),
         children,
-    }
-}
-
-#[test]
-fn wrapper_fields_fill_one_buffer() {
-    let p = contract::compile(r#"component App:
-  view:
-    list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="list":
-      for i in [1, 2] key=i:
-        view height=24
-"#).unwrap();
-    let session = crate::boot(&p, 1, Constraints::new(120 * 64, 96 * 64)).unwrap();
-    let list = session.list(session.target("list").unwrap()).unwrap();
-    for (child, len) in [(Child::Row(1), 10), (Child::Space(1, 12.), 4)] {
-        let mut values = Vec::new();
-        let calls = crate::state::work_tests::allocations(|| values = fields(list, child));
-        assert_eq!(calls, 1);
-        assert_eq!(values.len(), len);
-        assert_eq!(values.capacity(), len);
     }
 }

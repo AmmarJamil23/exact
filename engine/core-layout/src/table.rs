@@ -1,8 +1,5 @@
 //! HTML table layout as one CSS Grid (LLP 1153 D7.3), mirroring `kernel/src/style/table.rs`
 //! and `kernel/src/layout/table.rs` inside `CoreLayoutDriver`.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use crate::{slot_key, CoreLayoutDriver};
 use alloc::{
     boxed::Box,

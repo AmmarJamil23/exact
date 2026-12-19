@@ -28,13 +28,20 @@ pub(crate) struct Timers<'p> {
 }
 
 impl<'p> Timers<'p> {
+    fn original(&self, index: usize) -> usize {
+        self.selected.map_or(index, |ids| ids[index])
+    }
+
+    pub(crate) fn indices(&self) -> std::ops::Range<usize> {
+        0..self.selected.map_or(self.rows.len(), <[usize]>::len)
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = &'p TimersRow> + '_ {
-        self.into_iter()
+        self.indices().map(|i| &self.rows[self.original(i)])
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.selected
-            .map_or(self.rows.is_empty(), <[usize]>::is_empty)
+        self.indices().is_empty()
     }
 }
 
@@ -42,35 +49,7 @@ impl std::ops::Index<usize> for Timers<'_> {
     type Output = TimersRow;
 
     fn index(&self, index: usize) -> &TimersRow {
-        &self.rows[self.selected.map_or(index, |ids| ids[index])]
-    }
-}
-
-pub(crate) enum TimerIter<'p> {
-    All(std::slice::Iter<'p, TimersRow>),
-    Selected(&'p [TimersRow], std::slice::Iter<'p, usize>),
-}
-
-impl<'p> Iterator for TimerIter<'p> {
-    type Item = &'p TimersRow;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::All(rows) => rows.next(),
-            Self::Selected(rows, ids) => ids.next().map(|&id| &rows[id]),
-        }
-    }
-}
-
-impl<'p> IntoIterator for &Timers<'p> {
-    type Item = &'p TimersRow;
-    type IntoIter = TimerIter<'p>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        match self.selected {
-            Some(ids) => TimerIter::Selected(self.rows, ids.iter()),
-            None => TimerIter::All(self.rows.iter()),
-        }
+        &self.rows[self.original(index)]
     }
 }
 
@@ -395,6 +374,25 @@ impl<'p> Plan<'p> {
             .clone_from(&source.facts.tx_constant_derives);
         out.locations = source.locations;
         out
+    }
+
+    pub(crate) fn delay_code(&self, index: usize) -> Option<exact_plan::Code> {
+        self.plan
+            .delay_for_timer(exact_plan::TimersId(self.timers.original(index) as u32))
+    }
+
+    pub(crate) fn timer_inputs(&self, index: usize) -> impl Iterator<Item = exact_plan::Code> {
+        let t = &self.timers[index];
+        [t.gate, t.key].into_iter().chain(self.delay_code(index))
+    }
+
+    pub(crate) fn timer_codes(&self, index: usize) -> impl Iterator<Item = exact_plan::Code> {
+        self.timer_inputs(index)
+            .chain([self.action(self.timers[index].action).body])
+    }
+
+    pub(crate) fn all_timer_codes(&self) -> impl Iterator<Item = exact_plan::Code> + '_ {
+        self.timers.indices().flat_map(|i| self.timer_codes(i))
     }
 
     pub(crate) fn select_timers<'a>(&'a self, ids: &'a [usize]) -> Plan<'a> {

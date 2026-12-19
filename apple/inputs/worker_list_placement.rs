@@ -11,7 +11,7 @@ pub unsafe extern "C" fn exact_worker_list_rows(
     end_slack: *mut f64,
 ) -> usize {
     let s = &*raw.cast::<WorkerSession>();
-    let rows = s.frame_value(|frame| frame.list_rows.get(&node).copied().unwrap_or_default());
+    let rows = s.frame_value(|frame| lookup(&frame.list_rows, node).copied().unwrap_or_default());
     if !end_slack.is_null() {
         *end_slack = rows.end_slack;
     }

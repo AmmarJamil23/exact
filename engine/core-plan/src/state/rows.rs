@@ -10,9 +10,6 @@ use super::*;
 use alloc::rc::Rc;
 
 pub(in crate::state) mod readers;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 #[cfg(test)]
 use exact_core::keyed::tree::place;
 use exact_core::keyed::tree::{Node, Placed};

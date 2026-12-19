@@ -2,10 +2,8 @@
 //! a row of its own in the admission table is carried as a column of the schema's kind.
 //! A product names [`COLUMNS`] only when its plan sets such a property, so the table of
 //! kinds, the store, the value rules and admission's part are in no other product.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{catalog, panels, support, support::Lower, Admission};
+use alloc::{format, string::String, vec::Vec};
 use exact_core::scene_delta::columns::{link, Kind, Link, Value};
 use exact_plan::{BindingKind, BindingsRow, Plan};
 
@@ -43,7 +41,10 @@ pub const COLUMNS: ColumnLink = ColumnLink {
         line: unset_line,
         ..link(exact_num::push_js)
     },
-    kind: if support::WAKE_ROWS || support::ORIENTATION_ROWS {
+    kind: if support::WAKE_ROWS
+        || support::ORIENTATION_ROWS
+        || (support::WHEEL_ROWS && cfg!(exact_host_appkit))
+    {
         support::held_kind
     } else {
         support::carried

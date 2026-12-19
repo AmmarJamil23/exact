@@ -338,6 +338,11 @@ class ScreenController: LaunchScreen {
     }
   }
   #if VIEWPORT
+    // Document regions read this controller's layout margins.
+    override func viewLayoutMarginsDidChange() {
+      super.viewLayoutMarginsDidChange()
+      view.setNeedsLayout()
+    }
     override func viewWillTransition(
       to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator
     ) {

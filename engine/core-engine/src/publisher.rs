@@ -3,10 +3,8 @@
 //! acknowledged; a whole revision carries the projection. Nothing is compared or copied
 //! beyond what the delta names. A bulk removal settles the shown snapshot immediately.
 //! Small changes can wait for input acceptance to read it.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::collections::BTreeMap;
+use alloc::{format, string::String, vec::Vec};
 use core::cell::{Ref, RefCell};
 use exact_scene::{each_side, Header, Item, Removal, Revision, Side, Sides, Snapshot, Table};
 use exact_scene::{encode_iter, Entry, Node, Tables, Visit};
@@ -201,7 +199,7 @@ pub(super) struct Publisher {
     shown: RefCell<(Snapshot, Behind)>,
     /// How the deltas behind the shown snapshot are applied to it.
     settle: fn(&mut Behind, &mut Snapshot) -> Result<(), String>,
-    #[cfg(all(feature = "development", exact_dynamic_host))]
+    #[cfg(exact_engine_development)]
     input_stamp: core::cell::Cell<bool>,
     /// Seed: the next change is refused as an encoding failure.
     #[cfg(test)]
@@ -229,7 +227,7 @@ impl Publisher {
             flight: None,
             shown: RefCell::new((Snapshot::default(), Behind::default())),
             settle: Behind::each,
-            #[cfg(all(feature = "development", exact_dynamic_host))]
+            #[cfg(exact_engine_development)]
             input_stamp: core::cell::Cell::new(false),
             #[cfg(test)]
             refuse: false,
@@ -334,18 +332,18 @@ impl Publisher {
         self.publish(r)
     }
 
-    #[cfg(all(feature = "development", exact_dynamic_host))]
+    #[cfg(exact_engine_development)]
     pub(super) fn mark_input_stamp(&self) {
         self.input_stamp.set(true);
     }
 
-    #[cfg(all(feature = "development", exact_dynamic_host))]
+    #[cfg(exact_engine_development)]
     pub(super) fn forget_input_stamp(&mut self) {
         self.acknowledged = 0;
         self.input_stamp.set(false);
     }
 
-    #[cfg(all(feature = "development", exact_dynamic_host))]
+    #[cfg(exact_engine_development)]
     pub(super) fn canonical_stamp(&self) -> (bool, bool, bool) {
         (
             self.acknowledged != 0 && self.acknowledged == self.revision,
@@ -370,7 +368,7 @@ impl Publisher {
             .revision
             .checked_add(1)
             .ok_or("revision sequence exhausted; restart the session")?;
-        #[cfg(all(feature = "development", exact_dynamic_host))]
+        #[cfg(exact_engine_development)]
         self.input_stamp.set(true);
         let (snapshot, behind) = self.shown.get_mut();
         let part = shown_part(&r);

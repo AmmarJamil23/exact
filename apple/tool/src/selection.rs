@@ -1181,9 +1181,13 @@ pub(crate) fn reads_local_safe_area(text: &str) -> bool {
 }
 
 pub(crate) fn reads_window_safe_area(text: &str) -> bool {
-    text.split("env(")
-        .skip(1)
-        .any(|body| body.trim_start().starts_with("safe-area-inset-"))
+    text.split("env(").skip(1).any(|body| {
+        let name = body.trim_start();
+        name.starts_with("safe-area-inset-")
+            || exact_kernel_style::style::env::Region::ALL
+                .iter()
+                .any(|region| name.starts_with(region.prefix()))
+    })
 }
 
 // A local region adds one leading dash to the document name.

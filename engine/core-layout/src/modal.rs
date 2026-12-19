@@ -1,8 +1,5 @@
 //! Out-of-flow native modal dialog containing blocks (`HostBlock { width: Is(W), height: Fit(H) }`).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 
 /// The box a root is laid out in: its viewport, positioned so that it is the containing
 /// block of a box with no positioned box above it.
@@ -83,17 +80,11 @@ impl CoreLayoutDriver {
     }
 
     pub(crate) fn apply_covered(&mut self, id: SlotId, covered: bool) -> Result<(), CoreFault> {
-        let present = self.covered.contains(&id);
-        if present == covered {
+        if !set_member(&mut self.covered, id, covered) {
             return Ok(());
         }
-        if self.txn_active && self.covered_before.is_none() {
-            self.covered_before = Some(self.covered.clone());
-        }
-        if covered {
-            self.covered.insert(id);
-        } else {
-            self.covered.remove(&id);
+        if self.txn_active {
+            self.undo.push(DriverUndo::Covered(id, !covered));
         }
         self.restyle_slot(id)?;
         Ok(())
@@ -345,13 +336,11 @@ impl CoreLayoutDriver {
     }
 }
 
-fn box_interior(geometry: &Geometry, _kind: LayoutKind) -> Option<LayoutInterior> {
+fn box_interior(geometry: &Geometry, kind: LayoutKind) -> Option<LayoutInterior> {
     let p = geometry.padding;
-    #[cfg(exact_native)]
-    if matches!(
-        _kind,
-        LayoutKind::Text | LayoutKind::AbsentText | LayoutKind::Field | LayoutKind::TextArea
-    ) || (cfg!(exact_select_control) && _kind == LayoutKind::Select)
+    if matches!(kind, LayoutKind::Text | LayoutKind::AbsentText)
+        || cfg!(exact_native) && matches!(kind, LayoutKind::Field | LayoutKind::TextArea)
+        || cfg!(all(exact_native, exact_select_control)) && kind == LayoutKind::Select
     {
         let b = geometry.border;
         let edges = [

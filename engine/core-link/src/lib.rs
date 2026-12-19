@@ -130,9 +130,10 @@ const DYNAMIC_STYLES: StyleUnit = StyleUnit {
 /// no metric column and refuses a value one decides; [`dynamic`] is these links for a
 /// session in a column.
 pub const DYNAMIC: Links = Links {
-    decoder: exact_core_plan::Decoder::with_failures(
+    decoder: exact_core_plan::Decoder::with_timer_delays(
         u32::MAX,
         exact_plan::code_pool::PAGING_AVAILABLE,
+        true,
     ),
     product: None,
     clipboard: Some(exact_core_plan::admit_clipboard::<true>),
@@ -620,11 +621,6 @@ fn emit_for_with_sites(
     if host == AdmissionHost::UIKit && !paint_gaps.is_empty() {
         return Err(native::paint_refusal(p, paint_gaps));
     }
-    let decoder = if p.mutation_failures.is_empty() {
-        "new"
-    } else {
-        "with_failures"
-    };
     let mut data = "None".to_owned();
     if uses_data {
         let local = p
@@ -774,9 +770,16 @@ fn emit_for_with_sites(
                 && (plan_uses_element_scroll(p) || has("command.share") || has("command.openURL")),
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
+    let failures = !p.mutation_failures.is_empty();
+    let decoder = if !p.has_timer_delays() {
+        let name = if failures { "with_failures" } else { "new" };
+        format!("{name}({property_mask}, PAGED_CODE)")
+    } else {
+        format!("with_timer_delays({property_mask}, PAGED_CODE, {failures})")
+    };
     writeln!(
         out,
-        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder}({property_mask}, PAGED_CODE),\n    style_column: {style_column},\n    uikit_row_inset: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
+        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder},\n    style_column: {style_column},\n    uikit_row_inset: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
     )
     .unwrap();
     Ok((out, uses_data))

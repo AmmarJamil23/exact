@@ -1,9 +1,7 @@
 //! The driver's tables and its job written out whole, for a check that compares them
 //! before and after a turn that is rolled back (LLP 1190 C5).
 use super::CoreLayoutDriver;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
 
 impl CoreLayoutDriver {
@@ -40,9 +38,7 @@ impl CoreLayoutDriver {
             styled_before,
             default_viewport: _,
             intrinsic,
-            intrinsic_before,
             reservations,
-            reservations_before,
             viewport_space,
             viewport_space_before,
             safe_area: _,
@@ -50,7 +46,6 @@ impl CoreLayoutDriver {
             env: _,
             env_before: _,
             covered: _,
-            covered_before: _,
             math,
             math_slot: _,
             observations: _,
@@ -60,13 +55,11 @@ impl CoreLayoutDriver {
             terminal_tables: _,
             native_button_sizing: _,
             dirty_buttons: _,
-            dirty_buttons_before: _,
             unmounting: _, // Complete before any other call.
             columns: _,
             typography: _,
             text_edit: _,
             text_runs,
-            text_runs_before,
             late_shaper: _,
             inline,
         } = self;
@@ -136,13 +129,10 @@ impl CoreLayoutDriver {
         );
         let _ = writeln!(
             out,
-            "intrinsic {intrinsic:?} kept {} reservations {reservations:?} kept {} viewport {viewport_space:?} kept {} tables {tables:?} kept {} text_runs {} kept {} styles kept {}",
-            intrinsic_before.is_some(),
-            reservations_before.is_some(),
+            "intrinsic {intrinsic:?} reservations {reservations:?} viewport {viewport_space:?} kept {} tables {tables:?} kept {} text_runs {} styles kept {}",
             viewport_space_before.is_some(),
             tables_before.is_some(),
             text_runs.len(),
-            text_runs_before.is_some(),
             styled_before.is_some()
         );
         if let Some(math) = math {

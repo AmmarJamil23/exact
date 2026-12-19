@@ -244,17 +244,21 @@ Web only. Records audio from the microphone and takes photos with the camera.
 | `takePhoto` | none | `string` | `media.camera` |
 
 `RecordingOutput` is `{ durationMs: number, fragmentedMp4: bool, path: string? }`.
-On the web, match `result.path` and pass the string in `some(path)` to a
+On iOS and the web, match `result.path` and pass the string in `some(path)` to a
 `local/` provider. Each finished clip has its own `app:/tmp/` file.
 Cancelling before the microphone opens yields no file.
 
 Declare `requires fs.read` in the provider's `module.contract` and add
-`"fs.read app:/tmp"` to the app's `grants`. In `implementation({storage})`,
-`await storage.fs.readFile(path)` returns a fresh `ArrayBuffer` on each
-attempt. To discard the clip, declare `requires fs.write`, grant
-`"fs.write app:/tmp"` and call `await storage.fs.rm(path)`. The session
-drops any remaining clips when it ends. A path cannot reopen a clip after
-a reload.
+`"fs.read app:/tmp"` to the app's `grants`. To discard a clip, declare `requires fs.write` and
+grant `"fs.write app:/tmp"`. Each read returns a fresh copy. The session
+deletes any remaining clips when it ends.
+
+- On iOS, start recording from a foreground user action. In the Swift
+  provider, use `try await self.context.readFile(path, for: call)` for
+  the bytes and `try await self.context.removeFile(path, for: call)` to
+  discard them. Pass the operation's `CallContext` as `call`.
+- On the web, use `await storage.fs.readFile(path)` and
+  `await storage.fs.rm(path)` in `implementation({storage})`.
 
 `takePhoto` returns a `blob:` URL for the photo.
 

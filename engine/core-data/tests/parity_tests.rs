@@ -847,3 +847,39 @@ fn stand_in_fits_handles_shared_dags_and_bounds() {
     assert!(!stand_in_fits(&plan, over_2));
     assert!(!stand_in_fits(&plan, TypesId(9999)));
 }
+
+#[test]
+fn surface_rows_keep_wide_fields_and_round_short_decimals_once() {
+    use exact_core_data::host_facts::{project, HostFacts};
+    let mut builder = PlanBuilder::new(0, 0);
+    let number = builder.primitive(TypeKind::Number);
+    let names: Vec<_> = (0..66).map(|i| format!("n{i}")).collect();
+    let fields: Vec<_> = names.iter().map(|name| (name.as_str(), number)).collect();
+    let row = builder.record("Row", &fields);
+    let list = builder.list(row);
+    let ty = builder.record("Sample", &[("rows", list)]);
+    let name = builder.constant(&Value::str("world"));
+    builder.resource("sample", "exactSurface", &[name], ty, None);
+    let plan = builder.plan();
+    let mut facts = HostFacts::default();
+    facts.surfaces.insert(
+        "world".into(),
+        r#"{"rows":[{"n65":0.0000000000000000000001,"n0":-0.0},{"n64":12345678901234.5}]}"#.into(),
+    );
+    let Some(Value::Record(surface)) = project(plan, &plan.resources[0], &facts) else {
+        panic!()
+    };
+    let Value::List(rows) = &surface[0] else {
+        panic!()
+    };
+    let (Value::Record(first), Value::Record(second)) = (&rows[0], &rows[1]) else {
+        panic!()
+    };
+    let Value::Number(zero) = first[0] else {
+        panic!()
+    };
+    assert_eq!(zero.to_bits(), (-0.0f64).to_bits());
+    assert_eq!(first[65], Value::Number(1e-22));
+    assert_eq!(second[64], Value::Number(12345678901234.5));
+    assert_eq!(second[65], Value::Number(0.0));
+}

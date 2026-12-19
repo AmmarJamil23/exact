@@ -729,6 +729,87 @@ Put `-exact-safe-area-ignore="container top"` on the results column. Two alterna
 
 With the wrapper, appending `zxzz` to `a` in one operation and one letter at a time both produced the full query. In both runs the message started at 82 and result 1011 after the drag was 414⅓ points below the list top, matching R39. The held drag missed the original 340-point travel bound in the reference as well. Keep that gesture check separate. The port’s list ended at the keyboard and its cell started at x = 320. The reference list continued behind the keyboard and its cell started at x = 340. These are settled simulator observations (LLP 1263.002 D2).
 
+### R98. Why does an inset-grouped result touch the sidebar?
+
+In R97 the page was 951 points wide. Its safe area excluded 320 points on the left and 84 on the right. The controller’s minimum layout margins were 20 leading and zero trailing. Place a UIKit inset-grouped collection in the same controller and vary its frame. Measure the cell separately from its label.
+
+| List x | List width | Cell x | Cell width | Label inset within cell |
+|---:|---:|---:|---:|---:|
+| 320 | 547 | 320 | 547 | 20 |
+| 0 | 951 | 340 | 527 | 20 |
+| 0 | 867 | 340 | 527 | 20 |
+| 326 | 525 | 326 | 525 | 20 |
+
+The narrower list already clears the controller margin (R87). Let the results column extend under the sides as well as the top with `-exact-safe-area-ignore="container top left right"`. Give the border-box list and the stationary empty column left and right padding from their local `--exact-safe-area-inset-left` and `--exact-safe-area-inset-right`. Keep the empty column’s top padding. This leaves the card and section label on automatic margins (LLP 1263.004 D6).
+
+In the R97 sequence, the port and reference both placed the first result at x = 340 with width 527 before and after Clear. Result 1004 travelled 230 points. With no matches the message started at (320, 82) and spanned 547 points. On an SE simulator running iOS 26.5 both first results started at (16, 60½) and spanned 343 points. The empty message containers differed in height by 1½ points there and 1⅔ on the open Duo.
+
+### R99. Does the list stop at the keyboard?
+
+Measure the scroll view separately from its accessibility frame (LLP 1263.002 D2). With the R97 declarations the native list’s bottom moved from 405 to 635 as the keyboard went away. Set `-exact-safe-area-ignore="keyboard"` on the results root identified by the search field’s `aria-controls`. It owns the controller allocation. Leave keyboard clearance on the scroll view.
+
+In the open Duo simulator the list now occupied (0, 0, 951, 635) throughout the drag and second search. Content and indicator bottom insets went from 230 to zero and back to 230. The accessible rectangle ended at 405 with the keyboard up and 635 with it down. The reference exposed 635 in both states. Requiring identical accessibility rectangles would reject the matching bottom edge and hide whether the content and indicator cleared the keys.
+
+Repeat R36 on iOS 27.2 with a four-second pause after each hinge change. On reopening, removing the primary from its parent could reenter placement of the same columns. The split still named the primary, but the primary had no split parent. The field retained `eu` and could not accept the next letter.
+
+Record sidebar ownership before the first removal callback (LLP 1263.001 D1). The port and reference both accepted `eur` without another tap. The first result started 40⅓ points below the list top at all three stops. Its left edge moved from 340 to 20 and back to 340. Repeat with a drag that dismisses the keyboard and require it to stay down (LLP 1263.002 D1).
+
+### R100. Can the split change without moving the inspector?
+
+In `zoomed_inspector` on macOS 27.0.1, add 19 points on the left of the split at 125% zoom. Only the detail touches that edge. Read the split through the inspector’s `exactNativeChain`. Expect 19 on the split and 3 on the list. A stale parent reading fails even if the first row stays put.
+
+Add 7 points above the split’s children, 20 above the inspector’s content and 15 to the window’s 52. The session and window report 67 window points. The split reports 60.6 page points and the inspector 80.6. At 50% they report 141 and 161 page points. Check the local variable, automatic clip insets and displayed row, then remove the additions separately (LLP 1252).
+
+The right edge also depends on the frame. A pane ending at 1151.6 in a 1152-point page cleared 0.4 points before the list began. With 5 points on the split and 8 on the pane, AppKit supplied 12.6 on the right. Adding both insets in full overcounts that edge.
+
+### R101. Which row stays visible when the results title returns?
+
+On the iOS 27.2 Duo simulator, start at `/`, search for `e` and drag up as in R97. Leave the keyboard dismissed. Fold and reopen twice, waiting four seconds after each hinge change. Read the top of result 1004 in window coordinates and subtract the top of the list’s accessible rectangle. Check the preceding row visually as well.
+
+The list began at 24 points after the drag. Reopening placed the large title above it and moved the visible edge to 82. Holding result 1004 at 126⅓ window points reduced its distance from the visible edge from 102⅓ to 44⅓. The preceding row disappeared behind the title. In two reference runs the top of result 1004 on the first reopening differed by 52 points. Use the visible edge as the guide.
+
+The results controller keeps the same route through the move. UIKit can briefly supply 58 points of top inset and adjust the offset from 148 to 90. When UIKit withdraws the inset the controller can still report the full 82. During a fold a report with zero clearance can precede the final 24. Use the final adjusted inset of each update for the result list (LLP 1245.000 S3). No separate position or delayed correction is needed.
+
+On two Duo simulators result 1004 stayed 102⅓ points below the visible edge at all five stops. The preceding row remained visible. The keyboard stayed down. Tap the field and add `u`. The first result started 40⅓ points below the visible edge in both runs.
+
+### R102. Which inset scales in a sheet presented by another sheet?
+
+On macOS 27.0.1, open two sheets in succession. Leave both open while changing page zoom from the second sheet. At 125% the document’s 32 window points occupy 25.6 page points. Read the latter through `env(safe-area-inset-top)`. The hierarchy still reports 32 for the session, 23 for the presenter and 31 for the child. Reading the session view’s scaled inset in the hierarchy gave 26 after rounding and failed the check.
+
+Change the child’s top inset to 43, the presenter’s to 42 and add 53 to the document. At 50% the document now reports 170 page points. The child’s local variable still gives 43. Restore the child while zoomed out, then restore the other insets and return to 100%. Check all three readings and both ancestor frames at each stop on both delivery paths (LLP 1263.000 D6).
+
+### R103. Does a slow search keystroke mean the editor lost focus?
+
+On the iOS 27.2 Duo simulator, begin a search with no selected detail. Enter `e`, then type one letter after each fold and reopening until the query reads `europ`. Type the final `e` without changing displays. Record when XCTest sends each event, the field value and the position of the first result.
+
+One run took 520 seconds and passed. Starting on the first reopening, XCTest waited 60 seconds for an animation notification before each event and another 60 afterward. In all 103 samples during the first wait the main thread was idle. Screenshots showed `eu` before delivery and `eur` during the second wait. In another stalled run, only the blinking caret was animating on the layers we could observe after the fold. Passing runs also had a blinking caret. These observations leave the missing notification unexplained.
+
+Check selection separately. Double-tap `europe` to select it, fold and type `e`. Restore the word, select it, reopen and repeat. Both edits replaced the word. A retained string alone would miss a lost selection (LLP 1263.002 D1).
+
+### R104. What survives repeated changes of sidebar ownership?
+
+Keep the query at `e` for six round trips. At each stop check the keyboard, field, list and first result. Every third of a second, walk the layer tree of each window in the scene. Keep weak references so the measurement itself releases the layers between samples. Count a detached button only when its layer survives outside those trees. Compare the same posture after each transition.
+
+In Landmarks the list ended at 374 points folded and 405 open. The first result stayed 40⅓ points below the visible top. The open scene settled at 458 attached layers. The number of detached search Close buttons rose from two after the first reopening to seven after the sixth. The number of detached Clear buttons stayed at two. Suppressing animation around the two primary column assignments did not stop the growth. This measures retention during the run. It does not establish a permanent leak or explain the wait in R103.
+
+A separate two-column UIKit split with a search controller lost keyboard focus on collapse. Restoring focus after collapse and expansion kept the field editable. In that trial the total number of observed live layers on reopening stayed between 224 and 225.
+
+A Landmarks trial kept the split mounted with no selected detail and asked UIKit to show the primary on collapse. Asking the active field to resume after each change left only one detached Close button. All six folds lost the keyboard, yet the list still stopped at 374. On reopening the field measured 220 points wide instead of 587. Check the keyboard, the native editor frame and the list clearance together (LLP 1263.001 D1).
+
+With UI automation disconnected, activate search and insert `e` through the field. Across six round trips the detached Close count again reached seven. The focused field measured 362 points folded and 587 open. Resigning before both transfers held the count at one but left the reopened field at 216 points and the results heading out of view. Resigning only on the way out of the split still left seven buttons. Resigning only on the way in lost focus during the run. These observations do not establish a cause for the animation wait.
+
+### R105. Who settles a marked range when the toolbar changes?
+
+On the Duo simulator with iOS 27.2, start once open and once folded. In the active search field insert `e`, then call `setMarkedText` with `u` and the caret after it. Check the first responder, field identity, text, marked substring and caret offset before and after changing posture. Repeat in a two-column UIKit split with the search controller on the primary navigation item. Let that split collapse to the primary and resume editing after collapse or expansion if necessary.
+
+In both directions, both applications started with `eu` and a marked `u`. Each settled with a different focused field, `eu`, no marked range and the caret at offset two. Landmarks showed the three Europe results. The replacement field measured 362 points folded and 587 open in both applications. The native input owns this transition. Recreating the old mark would start a composition in a different input. This probe exercises a programmatic mark. Check candidate selection with a live input method separately.
+
+### R106. Can the same split own search through a fold?
+
+On Duo with iOS 27.2, use the primary for collapse while search has no selected detail. Keep the split attached even during the interval when UIKit has expanded and the projection still has no columns. Repeat R104. All twelve stops had one keyboard and a reachable first result. The field measured 362 points folded and 587 open. The visible list ended at 374 and 405 respectively. The count of detached Close buttons stayed at one across six round trips. With the sidebar detached on each fold it reached seven.
+
+Check the selection separately. By the expansion delegate callback the old field had left its window. UIKit focused its replacement with the caret at the end and typing `e` changed a selected `europe` to `europee`. Capturing before the size transition and restoring the selection into a replacement at the end caret gave `e` after both moves. In separate trials, opening Alps while folded and returning kept the query and results. Closing search while folded and reopening left the keyboard and results dismissed.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

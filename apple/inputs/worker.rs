@@ -5,7 +5,7 @@ use exact_apple_session::{
     PlatformStyledMeasure, SessionLoader, StyledMeasure, BODY_CEILING,
 };
 use exact_engine_api::*;
-use exact_engine_worker::{Mailbox, Notification, Worker};
+use exact_engine_worker::{Mailbox, Notification, Sequence, Worker};
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Revision, Target};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -44,16 +44,10 @@ struct WorkerCapability {
 
 use exact_apple_session::WakeBox;
 
-struct ShownInput {
-    identity: ShownIdentity,
-    #[cfg(any(exact_mac_selection, exact_mac_replacements))]
-    sequence: u64,
-}
-
 /// Metadata published atomically alongside each revision so main never blocks on the worker.
 #[derive(Default)]
 struct PublishedMeta {
-    pending_shown: VecDeque<ShownInput>,
+    pending_shown: VecDeque<(Sequence, ShownIdentity)>,
     #[cfg(target_os = "macos")]
     idle_relief: boot::IdleRelief,
     #[cfg(exact_wakelock)]
@@ -188,6 +182,8 @@ struct WorkerCore {
     #[cfg(any(exact_host_appkit, test))]
     recovery: mac::Recovery,
     #[cfg(any(exact_host_appkit, test))]
+    last_frame: Option<Arc<mac::Frame>>,
+    #[cfg(any(exact_host_appkit, test))]
     deadline_changed: bool,
     #[cfg(exact_mac_modules)]
     modules: modules::Publisher,
@@ -201,6 +197,16 @@ struct WorkerCore {
 }
 
 impl WorkerCore {
+    fn finish_resize(&mut self, verdict: Verdict) -> Verdict {
+        #[cfg(all(exact_host_appkit, exact_native))]
+        {
+            self.requests.resized |= verdict == Verdict::Accepted;
+        }
+        self.loaded.settle(self.loaded.now());
+        self.note_burst(matches!(verdict, Verdict::Accepted | Verdict::Queued));
+        verdict
+    }
+
     fn settle_and_forget(&mut self) {
         self.loaded.settle(self.loaded.now());
         self.loaded.forget_turns(self.loaded.next_turn_index());
@@ -239,31 +245,19 @@ impl WorkerCore {
         self.recovery.resume();
     }
 
-    fn update_quiet(&self, quiet: &mut BTreeMap<u32, (f64, f64)>) {
-        quiet.retain(|node, _| self.live_scroll_nodes.contains(node));
-        for &node in &self.live_scroll_nodes {
-            if let Some(interval) = self.loaded.engine.scroll_quiet_interval(node) {
-                quiet.insert(node, interval);
-            } else {
-                quiet.remove(&node);
-            }
-        }
-    }
-
-    #[cfg(any(exact_host_appkit, test))]
-    fn quiet_intervals(&self) -> BTreeMap<u32, (f64, f64)> {
-        let mut quiet = BTreeMap::new();
-        self.update_quiet(&mut quiet);
-        quiet
-    }
-
     fn refresh_meta(&mut self) {
         #[cfg(not(exact_host_appkit))]
         let shown = {
             // Query the engine before taking the lock shared with main.
-            let mut quiet = std::mem::take(&mut self.quiet);
-            self.update_quiet(&mut quiet);
-            self.quiet = quiet;
+            self.quiet
+                .retain(|node, _| self.live_scroll_nodes.contains(node));
+            for &node in &self.live_scroll_nodes {
+                if let Some(interval) = self.loaded.engine.scroll_quiet_interval(node) {
+                    self.quiet.insert(node, interval);
+                } else {
+                    self.quiet.remove(&node);
+                }
+            }
             self.loaded.engine.shown_identity()
         };
         let armed = self.loaded.engine.armed_deadline();
@@ -363,13 +357,14 @@ impl WorkerCore {
                 generation,
                 input,
             } => {
-                let Some(shown) = pop_trimmed(&mut self.meta.0.lock().unwrap().pending_shown)
+                let Some((_sequence, identity)) =
+                    pop_trimmed(&mut self.meta.0.lock().unwrap().pending_shown)
                 else {
                     return Verdict::WrongSession;
                 };
                 #[cfg(any(exact_mac_selection, exact_mac_replacements))]
                 {
-                    self.requests.input_through = Some(shown.sequence);
+                    self.requests.input_through = Some(_sequence);
                 }
                 #[cfg(exact_mac_reader)]
                 if !self.reader_event_current(&input) {
@@ -378,7 +373,7 @@ impl WorkerCore {
                 return self
                     .loaded
                     .engine
-                    .post_shown(shown.identity, revision, generation, *input);
+                    .post_shown(identity, revision, generation, *input);
             }
             other => self.loaded.post(other),
         }
@@ -460,12 +455,8 @@ impl Engine for WorkerCore {
         self.new_input();
         self.apply_pending_fixtures();
         self.advance_loader_clock();
-        let v = self.loaded.resize(viewport);
-        #[cfg(all(exact_host_appkit, exact_native))]
-        self.requests.geometry(v);
-        self.loaded.settle(self.loaded.now());
-        self.note_burst(matches!(v, Verdict::Accepted | Verdict::Queued));
-        v
+        let verdict = self.loaded.resize(viewport);
+        self.finish_resize(verdict)
     }
 
     fn acknowledge(&mut self, a: Acknowledgement) -> Verdict {
@@ -697,6 +688,8 @@ impl WorkerSession {
                     #[cfg(any(exact_host_appkit, test))]
                     recovery: mac::Recovery::Ready,
                     #[cfg(any(exact_host_appkit, test))]
+                    last_frame: None,
+                    #[cfg(any(exact_host_appkit, test))]
                     deadline_changed: false,
                     #[cfg(exact_mac_modules)]
                     modules: modules::Publisher::default(),
@@ -870,7 +863,8 @@ impl WorkerSession {
                     {
                         let mut meta = self.meta.0.lock().unwrap();
                         meta.appkit.settle_edits(self.drained.revision_through);
-                        meta.appkit.take();
+                        let _previous = meta.appkit.take();
+                        drop(meta);
                     }
                 }
                 rev
@@ -1142,7 +1136,7 @@ pub unsafe extern "C" fn exact_worker_scroll_quiet(
         .appkit
         .visible
         .as_ref()
-        .and_then(|frame| frame.quiet().get(&node));
+        .and_then(|frame| mac::lookup(&frame.quiet, node));
     #[cfg(not(exact_host_appkit))]
     let interval = m.quiet.get(&node);
     let Some(&(lo, hi)) = interval else {
@@ -1302,20 +1296,24 @@ impl WorkerSession {
             worker.post_pointer_coalesced(event)
         };
         match post() {
-            Ok((_sequence, replaced)) => {
+            Ok((sequence, replaced)) => {
+                let pending = &mut meta.pending_shown;
                 if replaced {
-                    meta.pending_shown.pop_back();
+                    // Interleaved wheel listeners can replace an earlier slot.
+                    let slot = pending
+                        .iter_mut()
+                        .rev()
+                        .find(|(seq, _)| *seq == sequence)
+                        .expect("a replaced shown input is still queued");
+                    slot.1 = identity;
+                } else {
+                    pending.push_back((sequence, identity));
                 }
-                meta.pending_shown.push_back(ShownInput {
-                    identity,
-                    #[cfg(any(exact_mac_selection, exact_mac_replacements))]
-                    sequence: _sequence,
-                });
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
                     meta.appkit
                         .edits
-                        .insert(target.node, (target.generation, _sequence));
+                        .insert(target.node, (target.generation, sequence));
                 }
                 if let Some(q) = queued.as_mut() {
                     *q = true

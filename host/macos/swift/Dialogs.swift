@@ -84,9 +84,7 @@ extension Snapshot {
   }
 
   func dialogAttributes(_ row: ExactSceneDialog) -> (title: String, detents: String) {
-    let text = stringBytes {
-      exact_snapshot_side_text(raw, SceneTable.dialog.rawValue, UInt64(row.node), $0)
-    }
+    let text = sideText(row.node, .dialog)
     if row.has_detents != 0 { return (name(row.node), text) }
     return (text.isEmpty ? name(row.node) : text, "")
   }

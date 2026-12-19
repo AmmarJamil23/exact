@@ -262,11 +262,7 @@ fn a_holder_no_longer_mounted_holds_nothing() {
 }
 
 /// The engine's holders, read through the question a hostless test asks.
-#[cfg(all(
-    feature = "development",
-    not(exact_core_no_std),
-    not(exact_core_product)
-))]
+#[cfg(exact_engine_development)]
 mod engine {
     use crate::screen_tests::App;
     use exact_engine_api::{Answered, Engine, Event, Question, Verdict, Wakelock};

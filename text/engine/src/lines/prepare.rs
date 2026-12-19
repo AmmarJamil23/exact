@@ -395,13 +395,15 @@ impl Prepared {
                 }
             }
         }
+        let run_count = itemization.runs.len();
         let mut runs = CachedRuns {
-            values: Vec::with_capacity(itemization.runs.len()),
+            values: Vec::with_capacity(run_count),
             releases: work.releases.clone(),
         };
         let mut run_payload_bytes: usize = 0;
         let mut prefix = crate::work::filled(work, 0., cells + 1).await;
-        let mut metrics = Vec::with_capacity(itemization.runs.len());
+        let strut = shaper.metrics(styles[0].font.font);
+        let mut metrics = Vec::new();
         let mut tabs = vec![];
         let mut spaced_hyphens = Vec::new();
         let mut shape_failure = None;
@@ -412,7 +414,7 @@ impl Prepared {
             })
         };
         let mut has_joining_runs = false;
-        for run in &mut itemization.runs {
+        for (run_idx, run) in itemization.runs.iter_mut().enumerate() {
             charge!(work);
             has_joining_runs |= shaping::joining_run(run);
             let style = &styles[run.style];
@@ -487,7 +489,13 @@ impl Prepared {
             }
             run.font = shaped.font;
             let m = shaper.metrics(shaped.font);
-            metrics.push(m);
+            if !metrics.is_empty() || m != strut {
+                if metrics.is_empty() {
+                    metrics.reserve(run_count);
+                    crate::work::grow(work, &mut metrics, strut, run_idx).await;
+                }
+                metrics.push(m);
+            }
             let cached = CachedRun::build(run.clone(), shaped, work).await;
             run_payload_bytes = run_payload_bytes
                 .saturating_add(cached.glyphs.len() * core::mem::size_of::<Glyph>())
@@ -497,10 +505,6 @@ impl Prepared {
                     _ => 0,
                 });
             runs.push(cached);
-        }
-        let strut = shaper.metrics(styles[0].font.font);
-        if metrics.iter().all(|&m| m == strut) {
-            metrics = Vec::new();
         }
         let box_fonts = crate::work::collect(
             work,

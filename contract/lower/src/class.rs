@@ -412,8 +412,6 @@ impl Lowerer<'_> {
                 children,
                 ..
             } => {
-                let class = self.class_rows(attrs).ok().flatten().map(|(_, rows)| rows);
-                let rows = attrs.iter().chain(class.iter().flatten());
                 let positioned = |a: &Attr| {
                     a.name == "position"
                         && !matches!(&a.value, Expr::Str(v, _) if v == "static" || v == "relative" || v == "sticky")
@@ -424,7 +422,17 @@ impl Lowerer<'_> {
                         "-exact-exit-animation" | "-exact-layout-transition"
                     )
                 };
-                rows.clone().any(|a| positioned(a) || moves(a))
+                let relevant = |a: &Attr| positioned(a) || moves(a);
+                let class_holds = || match attrs.iter().find(|a| a.name == "class").map(|a| &a.value) {
+                    None => false,
+                    Some(Expr::Ident(name, _)) => self.styles.get(name).is_some_and(|rows| {
+                        rows.iter().any(|row| relevant(row) && !attrs.iter().any(|a| a.name == row.name))
+                    }),
+                    Some(_) => self.class_rows(attrs).ok().flatten()
+                        .is_some_and(|(_, rows)| rows.iter().any(relevant)),
+                };
+                attrs.iter().any(relevant)
+                    || class_holds()
                     || crate::tags::tag(tag).is_none()
                     || tag == "canvas"
                     || self.may_hold_absolute(children)
@@ -448,4 +456,50 @@ impl Lowerer<'_> {
                 .any(|list| self.may_hold_absolute(list)),
         })
     }
+}
+
+/// Deduplicate per-element bindings keeping the last write per `(kind, id)` in
+/// first-seen order. Avoids allocating a `BTreeMap` on small elements (<= 24 rows).
+pub(crate) fn dedup_bindings<O>(
+    bindings: &mut Vec<exact_plan::BindingsRow>,
+    origins: &mut Option<Vec<O>>,
+    track_competing: bool,
+) -> std::collections::BTreeSet<u16> {
+    let mut competing = std::collections::BTreeSet::new();
+    if bindings.len() <= 1 {
+        return competing;
+    }
+    let mut unique = 0;
+    let mut seen = std::collections::BTreeMap::new();
+    for index in 0..bindings.len() {
+        let (kind, id) = (bindings[index].kind, bindings[index].id);
+        let previous = if bindings.len() <= 24 {
+            bindings[..unique]
+                .iter()
+                .position(|b| b.kind == kind && b.id == id)
+        } else {
+            let position = *seen.entry((kind as u8, id)).or_insert(unique);
+            (position < unique).then_some(position)
+        };
+        let target = if let Some(i) = previous {
+            if track_competing && kind == exact_plan::BindingKind::Style {
+                competing.insert(id);
+            }
+            i
+        } else {
+            unique += 1;
+            unique - 1
+        };
+        if target != index {
+            bindings.swap(target, index);
+            if let Some(origins) = origins.as_mut() {
+                origins.swap(target, index);
+            }
+        }
+    }
+    bindings.truncate(unique);
+    if let Some(origins) = origins.as_mut() {
+        origins.truncate(unique);
+    }
+    competing
 }

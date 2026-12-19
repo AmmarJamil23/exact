@@ -68,6 +68,7 @@ pub(crate) struct ColdControls {
     pub reader: bool,
     pub submit: bool,
     pub mounted_reader: bool,
+    pub persisted_text: bool,
     /// The cold document mounts a managed control, which the reference writer's activation adopts.
     pub mounted: bool,
     pub discrete: bool,
@@ -214,6 +215,9 @@ pub(crate) fn cold_doors(
     retain_focus: bool,
 ) {
     let focus = include_str!("control/retain-focus.js");
+    if active && cold.persisted_text {
+        html.insert_str(0, ordinary::RELOAD_EDITS);
+    }
     if active && (cold.actions() || cold.reader) {
         admission::writer();
         let mut script = String::from("<script>{const s=document.currentScript,r=s.parentNode;");
@@ -407,6 +411,7 @@ pub(crate) struct Hooks {
     fresh_only: bool,
     pub(crate) adopt_discrete: bool,
     pub(crate) startup_restore: bool,
+    pub(crate) persisted_text: bool,
     pub(crate) cold_ime: bool,
     pub(crate) continuation: bool,
     pub(crate) presses: bool,
@@ -667,11 +672,14 @@ impl Hooks {
     pub(crate) fn finish_adoption(&self, js: &mut String, presses: bool, refused: &str) {
         if self.ordinary {
             if self.activates_early() {
-                js.push_str(if refused == "true" {
-                    COLD_MODELS
+                if refused == "true" {
+                    if self.persisted_text {
+                        js.push_str("r._draftEdits?.();");
+                    }
+                    js.push_str(COLD_MODELS);
                 } else {
-                    "controlActivate();"
-                });
+                    js.push_str("controlActivate();");
+                }
             }
             return;
         }

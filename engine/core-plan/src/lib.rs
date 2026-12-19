@@ -9,9 +9,7 @@ extern crate alloc;
 extern crate self as exact_core_plan;
 #[doc(hidden)]
 pub mod vocab;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use vocab::no_std_prelude::*;
+use alloc::{format, string::String, vec, vec::Vec};
 mod catalog;
 /// Identifiers belong to the package. The plan reader must also build without std.
 #[path = "../../../modules/packages/clipboard/src/identity.rs"]
@@ -28,7 +26,7 @@ pub mod baked;
 pub use code::{
     admit_clipboard, clipboard_command, clipboard_module, clipboard_writer_required,
     deferred_evaluation_order, derive_evaluation_order, native_action_entries,
-    resource_evaluation_order, ClipboardSite,
+    resource_evaluation_order, wheel_consumption, ClipboardSite,
 };
 mod code;
 #[cfg(any(exact_host_appkit, exact_key_routes))]
@@ -115,6 +113,8 @@ pub use exact_scroll_placement::{
 };
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{geometry_record, ActionHook, CanonicalPlanOptions, RootSettings};
+#[cfg(exact_host_appkit)]
+pub use state::HistoryStep;
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_bar, geometry_chrome,
     geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
@@ -218,65 +218,55 @@ pub struct Bodies {
 /// validation entry private so only a PlanView can supply a validated plan.
 #[derive(Clone, Copy)]
 pub struct Decoder {
-    validate: for<'a> fn(
-        exact_plan::input::PlanView<'a>,
-        bool,
-    ) -> Result<&'a Plan, exact_plan::PlanError>,
+    validate: exact_plan::input::Validator,
     paged: bool,
+    #[cfg(not(exact_literal_timers))]
+    timer_delays: bool,
 }
 
 impl Decoder {
-    const fn tables(properties: u32) -> u128 {
-        let mut mask = exact_plan::table_id::BASE_MASK;
-        if properties & DECODE_COMPONENTS != 0 {
-            mask |= exact_plan::table_id::COMPONENT_MASK | exact_plan::table_id::FRAMES_MASK;
+    const fn tables(
+        properties: u32,
+        failures: bool,
+        timer_delays: bool,
+    ) -> exact_plan::input::Tables {
+        exact_plan::input::Tables {
+            components: properties & DECODE_COMPONENTS != 0,
+            paginated: properties & PAGINATED != 0,
+            failures,
+            timer_delays,
         }
-        if properties & PAGINATED != 0 {
-            mask |= exact_plan::table_id::PAGINATED_MASK;
-        }
-        mask
     }
 
     pub const fn new(properties: u32, paged: bool) -> Self {
-        Self::select(properties, paged, 0)
+        Self::select(properties, paged, false, false)
     }
 
     pub const fn with_failures(properties: u32, paged: bool) -> Self {
-        Self::select(properties, paged, exact_plan::table_id::FAILURE_MASK)
+        Self::select(properties, paged, true, false)
     }
 
-    const fn select(properties: u32, paged: bool, extra: u128) -> Self {
-        const BASE: u128 = Decoder::tables(0);
-        const COMPONENT: u128 = Decoder::tables(DECODE_COMPONENTS);
-        const RESOURCES: u128 = Decoder::tables(PAGINATED);
-        const ALL: u128 = Decoder::tables(DECODE_COMPONENTS | PAGINATED);
-        const FAILURE: u128 = exact_plan::table_id::FAILURE_MASK;
-        let validate = match Self::tables(properties) | extra {
-            BASE => Self::check::<BASE, BASE>,
-            COMPONENT => Self::check::<COMPONENT, COMPONENT>,
-            RESOURCES => Self::check::<BASE, RESOURCES>,
-            ALL => Self::check::<COMPONENT, ALL>,
-            m if m == BASE | FAILURE => Self::check::<{ BASE | FAILURE }, { BASE | FAILURE }>,
-            m if m == COMPONENT | FAILURE => {
-                Self::check::<{ COMPONENT | FAILURE }, { COMPONENT | FAILURE }>
-            }
-            m if m == RESOURCES | FAILURE => {
-                Self::check::<{ BASE | FAILURE }, { RESOURCES | FAILURE }>
-            }
-            m if m == ALL | FAILURE => Self::check::<{ COMPONENT | FAILURE }, { ALL | FAILURE }>,
-            _ => unreachable!(),
-        };
-        Self { validate, paged }
+    pub const fn with_timer_delays(properties: u32, paged: bool, failures: bool) -> Self {
+        Self::select(properties, paged, failures, true)
     }
 
-    fn check<const ORDINARY: u128, const RESOURCES: u128>(
-        input: exact_plan::input::PlanView<'_>,
-        pages: bool,
-    ) -> Result<&Plan, exact_plan::PlanError> {
-        if pages {
-            input.validated::<RESOURCES>()
-        } else {
-            input.validated::<ORDINARY>()
+    const fn select(properties: u32, paged: bool, failures: bool, timer_delays: bool) -> Self {
+        Self {
+            validate: Self::tables(properties, failures, timer_delays).validator(),
+            paged,
+            #[cfg(not(exact_literal_timers))]
+            timer_delays,
+        }
+    }
+
+    const fn reads_timer_delays(&self) -> bool {
+        #[cfg(exact_literal_timers)]
+        {
+            false
+        }
+        #[cfg(not(exact_literal_timers))]
+        {
+            self.timer_delays
         }
     }
 }
@@ -397,12 +387,12 @@ impl Links {
     /// whenever `DECODE_COMPONENTS` is set on `property_mask` (typed routes OR
     /// compiled components), independently of `COMPONENTS` execution linking.
     pub const fn admitted_tables_mask(&self) -> u128 {
-        let tables = Decoder::tables(self.property_mask);
-        if matches!(self.data, Some(d) if d.failures) {
-            tables | exact_plan::table_id::FAILURE_MASK
-        } else {
-            tables
-        }
+        Decoder::tables(
+            self.property_mask,
+            matches!(self.data, Some(d) if d.failures),
+            self.property_mask & TIMERS != 0 && self.decoder.reads_timer_delays(),
+        )
+        .mask()
     }
 
     pub const fn selection(&self) -> u32 {
@@ -551,9 +541,10 @@ impl Links {
                 .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {
-                    (appkit && matches!(key,
+                    (appkit && (matches!(key,
                         "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup"
-                        | "timers.wait.2"))
+                        | "timers.wait.2")
+                        || (support::WHEEL_ROWS && support::APPKIT_WHEEL_EVENTS.contains(&key))))
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| {
@@ -565,6 +556,7 @@ impl Links {
                     .then_some(Lower::Metadata)
                 })
                 .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
+                .or_else(|| metadata(self.decoder.reads_timer_delays() && selected & TIMERS != 0 && key == "table.timer_delays"))
                 .or_else(|| metadata(key == "table.mutation_failures" && self.data.is_some_and(|d| d.failures)))
                 .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))
                 .or_else(|| terminal.then(|| terminal::lookup(key)).flatten())

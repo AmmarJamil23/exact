@@ -320,7 +320,7 @@ fn post_boot_written_slots(
                 }
             }
         }
-        for t in &plan.timers {
+        for t in plan.timers.iter() {
             if t.gate.len == 0
                 || expr_may_change_post_boot(plan, t.gate, persisted, &written)
                 || (t.change && expr_may_change_post_boot(plan, t.key, persisted, &written))
@@ -426,7 +426,7 @@ fn check_expr_reason_inner(
 
 fn active_timer_task(plan: &Plan, snap: &DevStyleSnapshot) -> Option<Option<String>> {
     let mut best: Option<(f64, String)> = None;
-    for timer in &plan.timers {
+    for timer in plan.timers.iter() {
         if timer.change {
             continue;
         }
@@ -543,31 +543,20 @@ pub(crate) fn prove(
         }
     }
     if !persisted.is_empty() {
-        for r in &plan.resources {
-            for code in crate::active::resource_inputs(plan, r) {
-                if let Some(slot) = crate::active::access(plan, code, Opcode::LoadSlot)
-                    .into_iter()
-                    .find(|id| persisted.contains(id))
-                {
-                    return Proof::Refused(Reason::Slot {
-                        slot: authored_name(plan.str(plan.slots[slot as usize].name)),
-                        why: SlotReason::Persist,
-                    });
-                }
-            }
-        }
-        for t in &plan.timers {
-            for code in [t.gate, t.key] {
-                if let Some(slot) = crate::active::access(plan, code, Opcode::LoadSlot)
-                    .into_iter()
-                    .find(|id| persisted.contains(id))
-                {
-                    return Proof::Refused(Reason::Slot {
-                        slot: authored_name(plan.str(plan.slots[slot as usize].name)),
-                        why: SlotReason::Persist,
-                    });
-                }
-            }
+        let resources = plan
+            .resources
+            .iter()
+            .flat_map(|row| crate::active::resource_inputs(plan, row));
+        let timers = plan.timers.indices().flat_map(|i| plan.timer_inputs(i));
+        if let Some(slot) = resources
+            .chain(timers)
+            .flat_map(|code| crate::active::access(plan, code, Opcode::LoadSlot))
+            .find(|id| persisted.contains(id))
+        {
+            return Proof::Refused(Reason::Slot {
+                slot: authored_name(plan.str(plan.slots[slot as usize].name)),
+                why: SlotReason::Persist,
+            });
         }
     }
     let owned_runner;

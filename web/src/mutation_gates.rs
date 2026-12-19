@@ -21,9 +21,7 @@ fn arithmetic(plan: &Plan) -> bool {
         for a in plan.mutations.iter().filter_map(|m| m.then) {
             roots.push(plan.action(a).body);
         }
-        for t in plan.timers.iter() {
-            roots.extend([t.gate, t.key, plan.action(t.action).body]);
-        }
+        roots.extend(plan.all_timer_codes());
         for r in &plan.resources {
             roots.extend(crate::active::resource_inputs(plan, r));
         }

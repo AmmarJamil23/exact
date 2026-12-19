@@ -8,9 +8,11 @@
 //! fragment is never normalized on its own: an empty `find` splits `"😀"`
 //! into its halves, and `replaceAll("😀", "", "")` joins them again.
 
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{
+    borrow::ToOwned,
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::cmp::Ordering;
 
 /// JavaScript's `IsLessThan` for two Strings: UTF-16 code units in order,

@@ -1,13 +1,8 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use super::*;
 use exact_core::{scene_delta::Properties, SlotId};
 #[cfg(not(exact_core_product))]
 pub(crate) use exact_core_plan::input_record;
 use exact_core_plan::vocab::PropId;
-use exact_engine_api::{Verdict, Write};
-use exact_plan::{EventKind, Value};
-use exact_scene::Kind;
 
 #[cfg(any(exact_native, all(feature = "form-controls", not(exact_core_no_std))))]
 pub(crate) fn payload(
@@ -364,7 +359,7 @@ where
         Accepted
     }
 
-    #[cfg(all(feature = "development", exact_dynamic_host))]
+    #[cfg(exact_engine_development)]
     pub(super) fn authored_pick(
         &mut self,
         node: u32,

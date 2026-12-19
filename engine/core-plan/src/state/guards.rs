@@ -1,9 +1,7 @@
 //! Compiled route guard admission, settled-resource latching, and whole-tab validation
 //! (`LLP 1212` D1/D2, `LLP 1212.001` D1/D2).
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
 use exact_core::{CoreFault, Turn};
 use exact_core_eval::routes::{self, Entry, Routes, ViewportGeometry};
 use exact_core_eval::Step;

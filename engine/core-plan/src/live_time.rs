@@ -1,9 +1,7 @@
 //! Live time and interval progress share a session's presentation clock (LLP 1190 C4).
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::{f64_ceil, f64_round, PropId};
 use alloc::{borrow::Cow, collections::BTreeMap, rc::Rc};
+use alloc::{borrow::ToOwned, format, string::String};
 use exact_core::scene_delta::StringProperty;
 use exact_core::{CoreFault, SlotId, TimeWrite, Turn};
 use exact_num::date::{civil, MONTHS, WEEKDAYS};

@@ -189,3 +189,20 @@ component App:
     assert!(invalid.validate().is_err());
     assert_failure_reader(&arm);
 }
+
+#[test]
+fn literal_timers_do_not_admit_the_computed_delay_table() {
+    let source = include_str!("../../../../semantics/corpus/timers/reconnect.contract");
+    for (app, computed) in [
+        (source.to_owned(), true),
+        (source.replace("delayMs / divisor", "250"), false),
+    ] {
+        let plan = contract::compile(&app).unwrap();
+        let product = exact_core_link::emit(&plan).unwrap();
+        assert_eq!(product.contains("Decoder::with_timer_delays"), computed);
+        assert_eq!(
+            plan.populated_tables_mask() & exact_plan::table_id::TIMER_MASK != 0,
+            computed
+        );
+    }
+}

@@ -1,8 +1,5 @@
 use super::*;
 use crate::carried::remove_rows;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_core::scene_delta::{StringProperty, TextNode};
 use exact_core::scene_names::{HostRow, NodeNumbers};
 use exact_core::{style_ir::Display, SlotId};
@@ -40,6 +37,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pub portable_symbols: bool,
     #[cfg(exact_native)]
     pub navigation: bool,
+    #[cfg(all(exact_native, exact_host_appkit))]
+    pub history_policy: bool,
     #[cfg(exact_native)]
     pub dialogs: bool,
     #[cfg(exact_native)]
@@ -176,6 +175,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             portable_symbols: false,
             #[cfg(exact_native)]
             navigation,
+            #[cfg(all(exact_native, exact_host_appkit))]
+            history_policy: has("prop.navigationHistory"),
             #[cfg(exact_native)]
             dialogs: SELECT & exact_core_plan::PROPERTY_WORDS != 0
                 && crate::native::needs_dialogs(plan),
@@ -806,21 +807,23 @@ impl<const SELECT: u32> Sites<SELECT> {
         };
         #[cfg(exact_native)]
         {
-            let mut site = site;
-            site.placeholder_colour = paint.as_ref().and_then(|p| p.placeholder);
             let linked = self.native.copied();
-            let dynamic_type = row.properties.carried().and_then(|set| {
-                match set.get(exact_core_plan::vocab::PropId::Type as u16) {
-                    Some(exact_core::scene_delta::columns::Value::Str(text)) => {
-                        text.try_string().ok()
+            if kind == Kind::Field {
+                let mut site = site;
+                site.placeholder_colour = paint.as_ref().and_then(|p| p.placeholder);
+                let dynamic_type = row.properties.carried().and_then(|set| {
+                    match set.get(exact_core_plan::vocab::PropId::Type as u16) {
+                        Some(exact_core::scene_delta::columns::Value::Str(text)) => {
+                            text.try_string().ok()
+                        }
+                        _ => None,
                     }
-                    _ => None,
-                }
-            });
-            let control = dynamic_type.as_deref().or_else(|| site.control(&self.plan));
-            crate::native::field(sides, node, kind, site, control, row, linked)?;
-            if let Some(edges) = extended.map(|e| e.field_insets).filter(|e| *e != [0; 4]) {
-                let [top, right, bottom, left] = edges.map(|v| v as f32 / 64.0);
+                });
+                let control = dynamic_type.as_deref().or_else(|| site.control(&self.plan));
+                let margins = extended.map(|e| e.field_margins()).unwrap_or_default();
+                crate::native::field(sides, node, margins, site, control, row, linked)?;
+            }
+            if let Some([top, right, bottom, left]) = extended.and_then(|e| e.content_insets()) {
                 side(
                     sides,
                     exact_scene::FieldInsets::new(node, top, right, bottom, left),
@@ -1406,3 +1409,7 @@ impl AsRef<Tables> for Projection {
 mod helpers;
 use helpers::fault;
 pub(super) use helpers::{extent, is_split_placeholder, navigates, Keyed, Staged};
+
+#[cfg(test)]
+#[path = "publication_tests.rs"]
+mod tests;

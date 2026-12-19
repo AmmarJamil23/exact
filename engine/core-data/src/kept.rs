@@ -4,11 +4,9 @@
 //! Pure `#![no_std]` with zero extra crate dependencies so `exact-core-data`, `exact-core-plan`,
 //! and `exact-core-engine` keep their strict dependency gate intact.
 
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
-use exact_plan::{Plan, ResourcesRow, Value};
+use super::*;
+use alloc::borrow::ToOwned;
+use exact_plan::ResourcesRow;
 
 /// Magic header for `CoreEngine` kept-answer images (`LLP 1240.002` D4).
 const MAGIC: &[u8; 4] = b"EXKP";
@@ -65,13 +63,11 @@ pub fn request_key(plan: &Plan, i: usize, args: &[Value]) -> Option<[u8; 32]> {
     request_key_scoped(plan, i, args, None)
 }
 
-#[inline]
 fn write_str(w: &mut exact_plan::bytes::Writer, s: &str) {
     w.u8(2);
     w.string(s);
 }
 
-#[inline]
 fn write_num(w: &mut exact_plan::bytes::Writer, n: f64) {
     w.u8(0);
     w.f64(n);
@@ -92,18 +88,6 @@ pub fn request_key_scoped(
     if fetch_row_uses_secret(plan, fetch) && account.is_none() {
         return None;
     }
-    let mut places = vec![0u32; plan.types.len()];
-    let (mut tw, mut type_count) = (exact_plan::bytes::Writer::default(), 0u32);
-    for p in plan.sources[fetch.source.0 as usize].params.iter() {
-        type_print(
-            plan,
-            plan.source_params[p.0 as usize].ty,
-            &mut places,
-            &mut tw,
-            &mut type_count,
-        )?;
-    }
-    type_print(plan, row.ty, &mut places, &mut tw, &mut type_count)?;
     let mut w = exact_plan::bytes::Writer::default();
     w.u8(6);
     w.u32(if account.is_some() { 12 } else { 11 });
@@ -122,8 +106,22 @@ pub fn request_key_scoped(
         write_str(&mut w, plan.str(s));
     }
     w.u8(6);
-    w.u32(type_count);
-    w.bytes(&tw.into_vec());
+    let type_count_pos = w.len();
+    w.u32(0);
+    let mut stack_places = [0u32; 64];
+    let mut heap_places = Vec::new();
+    let places: &mut [u32] = if plan.types.len() <= stack_places.len() {
+        &mut stack_places[..plan.types.len()]
+    } else {
+        heap_places.resize(plan.types.len(), 0);
+        &mut heap_places
+    };
+    let mut type_count = 0u32;
+    for p in plan.sources[fetch.source.0 as usize].params.iter() {
+        let ty = plan.source_params[p.0 as usize].ty;
+        type_print(plan, ty, places, &mut w, &mut type_count)?;
+    }
+    type_print(plan, row.ty, places, &mut w, &mut type_count)?;
     w.u8(6);
     w.u32(args.len() as u32);
     for a in args {
@@ -132,7 +130,9 @@ pub fn request_key_scoped(
     if let Some(account) = account {
         write_str(&mut w, account);
     }
-    Some(exact_core::sha256(&w.into_vec()))
+    let mut bytes = w.into_vec();
+    bytes[type_count_pos..type_count_pos + 4].copy_from_slice(&type_count.to_le_bytes());
+    Some(exact_core::sha256(&bytes))
 }
 
 fn type_print(
@@ -351,23 +351,23 @@ impl KeptImage {
     /// `KEPT_IMAGE_BYTES`. Entries whose encoded value exceeds `KEPT_ENTRY_BYTES` or
     /// would overflow `KEPT_IMAGE_BYTES` are skipped cleanly.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(MAGIC);
-        let push_u16 = |out: &mut Vec<u8>, s: &str| {
-            out.extend_from_slice(&(s.len() as u16).to_le_bytes());
-            out.extend_from_slice(s.as_bytes());
+        let mut w = exact_plan::bytes::Writer::default();
+        w.bytes(MAGIC);
+        let push_u16 = |w: &mut exact_plan::bytes::Writer, s: &str| {
+            w.u16(s.len() as u16);
+            w.bytes(s.as_bytes());
         };
         if let Some(account) = self.account_key.as_deref().filter(|k| !k.is_empty()) {
             if u16::try_from(account.len()).is_err() {
                 return Vec::new();
             }
-            out.extend_from_slice(&VERSION_SCOPED_VALIDATORS.to_le_bytes());
-            push_u16(&mut out, account);
+            w.u16(VERSION_SCOPED_VALIDATORS);
+            push_u16(&mut w, account);
         } else {
-            out.extend_from_slice(&VERSION_VALIDATORS.to_le_bytes());
+            w.u16(VERSION_VALIDATORS);
         }
-        let count_pos = out.len();
-        out.extend_from_slice(&0u16.to_le_bytes());
+        let count_pos = w.len();
+        w.u16(0);
         let mut written = 0u16;
         for (name, entry) in &self.entries {
             let etag = entry.etag.as_deref().unwrap_or("");
@@ -381,17 +381,18 @@ impl KeptImage {
                 continue;
             }
             let entry_size = 2 + name.len() + 32 + 2 + etag.len() + 2 + lm.len() + 4 + val_len;
-            if out.len().saturating_add(entry_size) > KEPT_IMAGE_BYTES {
+            if w.len().saturating_add(entry_size) > KEPT_IMAGE_BYTES {
                 continue;
             }
-            push_u16(&mut out, name);
-            out.extend_from_slice(&entry.key);
-            push_u16(&mut out, etag);
-            push_u16(&mut out, lm);
-            out.extend_from_slice(&(val_len as u32).to_le_bytes());
-            out.extend_from_slice(&entry.value.to_bytes());
+            push_u16(&mut w, name);
+            w.bytes(&entry.key);
+            push_u16(&mut w, etag);
+            push_u16(&mut w, lm);
+            w.u32(val_len as u32);
+            entry.value.encode(&mut w);
             written = written.saturating_add(1);
         }
+        let mut out = w.into_vec();
         out[count_pos..count_pos + 2].copy_from_slice(&written.to_le_bytes());
         out
     }
@@ -438,6 +439,12 @@ impl KeptImage {
         };
         let count = u16::from_le_bytes(bytes.get(pos..pos + 2)?.try_into().ok()?) as usize;
         pos += 2;
+        if count == 0 {
+            return (pos == bytes.len()).then_some(Self {
+                account_key,
+                entries: BTreeMap::new(),
+            });
+        }
         let fetches_by_source: crate::FastMap<&str, _> = plan
             .fetches
             .iter()

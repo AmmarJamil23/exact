@@ -358,3 +358,43 @@ fn handler_ancestors_cross_a_local_owner_but_skip_the_other_arm() {
     assert!(forest.scoped(outer[0].0 as usize));
     assert!(!forest.scoped(outer[1].0 as usize));
 }
+
+#[test]
+fn step_arena_hash_deduplicates_identical_spans_and_separates_distinct_programs() {
+    let (mut b, _) = conditional();
+    let ty = b.primitive(exact_plan::TypeKind::Number);
+    let zero = b.constant(&Value::Number(0.0));
+    let slot = b.slot("s", ty, zero);
+    let mut item_asm = exact_plan::asm::Asm::new();
+    item_asm.load_item(0);
+    let item_a = b.code(item_asm);
+    let mut slot_asm = exact_plan::asm::Asm::new();
+    slot_asm.load_slot(slot);
+    let slot_code = b.code(slot_asm);
+    let mut add_asm = exact_plan::asm::Asm::new();
+    add_asm.number(1.0).number(2.0).simple(Opcode::Add);
+    let add_code = b.code(add_asm);
+
+    // The builder interns equal bodies. Append a second copy at a distinct offset.
+    let mut p = b.finish().unwrap();
+    let item_b = Code {
+        offset: p.code_len() as u32,
+        len: item_a.len,
+    };
+    let start = item_a.offset as usize;
+    p.code_mut()
+        .extend_from_within(start..start + item_a.len as usize);
+    let mut arena = StepArena::new(exact_core_eval::lower);
+    let id_a = arena.intern(&p, item_a).unwrap();
+    let id_b = arena.intern(&p, item_b).unwrap();
+    let id_slot = arena.intern(&p, slot_code).unwrap();
+    let id_add = arena.intern(&p, add_code).unwrap();
+    assert_eq!(
+        id_a, id_b,
+        "identical bytecode spans deduplicate by content hash"
+    );
+    assert_ne!(id_a, id_slot);
+    assert_ne!(id_a, id_add);
+    assert_eq!(arena.intern(&p, item_a).unwrap(), id_a);
+    assert_eq!(arena.intern(&p, zero).unwrap(), LITERAL_BODY);
+}

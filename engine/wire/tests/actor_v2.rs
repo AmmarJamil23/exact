@@ -205,7 +205,9 @@ if (reMsg.length !== expectedMsg.length || reMsg.some((b, i) => b !== expectedMs
 }}
 const reply = new Uint8Array({reply:?});
 const {{ kind, body }} = decodeMessage(reply);
-const encoded = encodeMessage(kind, body);
+let reads = 0;
+const encoded = encodeMessage(kind, {{ ...body, get error_text() {{ reads++; return body.error_text; }} }});
+if (reads !== 1) throw new Error("read the reply text " + reads + " times");
 if (body.error_text !== "échec" || encoded.length !== reply.length || encoded.some((b, i) => b !== reply[i])) {{
   throw new Error("reply payload or text changed");
 }}
@@ -375,4 +377,68 @@ fn encode_into_reuses_buffers_handles_empty_fields_and_keeps_buf_clean_on_budget
     let mut tracker = CumulativeBudget::sandboxed_widget();
     tracker.charge_bytes(131_072).unwrap();
     assert_eq!(tracker.charge_bytes(1).unwrap_err().field, "max_bytes");
+}
+
+#[test]
+fn zero_copy_frame_encode_and_decode_match_owned_codecs() {
+    let budget = DecodeBudget::default();
+    let mut buf = Vec::new();
+    StatelessCall::encode_frame_into(&mut buf, 7, 13, "fetchFeed", b"[1,2,3]").unwrap();
+    let owned = Message::StatelessCall(StatelessCall {
+        correlation: 7,
+        grant_id: 13,
+        export_name: "fetchFeed".into(),
+        args_bytes: b"[1,2,3]".to_vec(),
+    })
+    .encode()
+    .unwrap();
+    assert_eq!(buf, owned);
+    let call = StatelessCall::decode_frame_ref(&buf, &budget).unwrap();
+    assert_eq!(call, (7, 13, "fetchFeed", &b"[1,2,3]"[..]));
+    assert!(buf.as_ptr_range().contains(&call.2.as_ptr()));
+    assert!(buf.as_ptr_range().contains(&call.3.as_ptr()));
+    for limit in [
+        DecodeBudget {
+            max_text: 8,
+            ..budget
+        },
+        DecodeBudget {
+            max_bytes: 6,
+            ..budget
+        },
+        DecodeBudget {
+            max_alloc_bytes: 8,
+            ..budget
+        },
+    ] {
+        assert!(matches!(
+            StatelessCall::decode_frame_ref(&buf, &limit),
+            Err(WireError::Budget(_))
+        ));
+    }
+    assert!(matches!(
+        StatelessReply::decode_frame_ref(&buf, &budget),
+        Err(WireError::UnknownMessage(_))
+    ));
+
+    buf.push(0);
+    assert_eq!(
+        StatelessCall::decode_frame_ref(&buf, &budget),
+        Err(WireError::TrailingBytes { remaining: 1 })
+    );
+    buf.clear();
+    StatelessReply::encode_frame_into(&mut buf, 7, false, &[], "boom").unwrap();
+    let owned_reply = Message::StatelessReply(StatelessReply {
+        correlation: 7,
+        ok: false,
+        value_bytes: Vec::new(),
+        error_text: "boom".into(),
+    })
+    .encode()
+    .unwrap();
+    assert_eq!(buf, owned_reply);
+    assert_eq!(
+        StatelessReply::decode_frame_ref(&buf, &budget).unwrap(),
+        (7, false, &[][..], "boom")
+    );
 }

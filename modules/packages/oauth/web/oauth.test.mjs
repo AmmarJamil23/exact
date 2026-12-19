@@ -69,6 +69,25 @@ describe("@exact/oauth web adapter", () => {
     await expect(session.refresh()).rejects.toMatchObject({ code: "SESSION_DESTROYED" });
   });
 
+  test.each([undefined, null, ""])("signOut revokes the access token once when refreshToken is %p", async (refreshToken) => {
+    const revoked = [];
+    const session = createOAuthSession({
+      transport: {
+        async signIn({ state }) {
+          return { accessToken: "at-1", refreshToken, returnedState: state };
+        },
+        async revoke({ token }) {
+          revoked.push(token);
+        },
+      },
+    });
+    await session.signIn({ issuer: "https://idp.exact.example" });
+    await session.signOut();
+    await session.signOut();
+    expect(revoked).toEqual(["at-1"]);
+    session.destroy();
+  });
+
   test("seeded: in-flight refresh completing after signOut CANNOT resurrect credentials (authEpoch fence)", async () => {
     let releaseSlowRefresh;
     const session = createOAuthSession({
@@ -250,7 +269,7 @@ describe("@exact/oauth web adapter", () => {
 // A fake browser for the default transport: records every fetch and popup, and lets a test
 // deliver the shipped callback page's `{ type: "exact-auth", url }` message from the popup, or
 // on the same-origin channel. `fetchMode: "stall"` holds every fetch until its signal aborts.
-function fakeBrowser({ reply = "callback", fetchMode = "ok" } = {}) {
+function fakeBrowser({ reply = "callback", fetchMode = "ok", tokens } = {}) {
   const calls = [];
   const opened = [];
   const popups = [];
@@ -312,7 +331,7 @@ function fakeBrowser({ reply = "callback", fetchMode = "ok" } = {}) {
       ok: true,
       status: 200,
       async json() {
-        return { access_token: "acc", refresh_token: "rt-1", expires_in: 60 };
+        return tokens ?? { access_token: "acc", refresh_token: "rt-1", expires_in: 60 };
       },
     });
   };
@@ -373,6 +392,47 @@ describe("@exact/oauth default browser transport", () => {
       "https://idp.test/revoke",
     ]);
     expect(b.calls.every((c) => c.init.redirect === "error")).toBe(true);
+    s.destroy();
+  });
+
+  test("seeded: a refused refresh preserves the credentials and the last valid logout hint", async () => {
+    const claims = { iss: "https://idp.test", aud: "client", exp: Math.floor(Date.now() / 1000) + 3600 };
+    const idToken = (changed) => {
+      const payload = JSON.stringify({ ...claims, ...changed });
+      return `hdr.${Buffer.from(payload).toString("base64url")}.sig`;
+    };
+    const tokens = { access_token: "first", refresh_token: "rt-1", id_token: idToken() };
+    const b = fakeBrowser({ tokens });
+    const s = defaultSession(b, { endSessionEndpoint: "https://idp.test/logout" });
+    await s.signIn({ issuer: claims.iss });
+
+    const renewed = idToken({ exp: claims.exp + 60 });
+    tokens.id_token = renewed;
+    tokens.access_token = "second";
+    expect((await s.refresh()).accessToken).toBe("second");
+    delete tokens.id_token;
+    tokens.access_token = "third";
+    tokens.refresh_token = "rt-3";
+    expect((await s.refresh()).accessToken).toBe("third");
+
+    const epoch = s.getRotationEpoch();
+    tokens.access_token = "refused";
+    tokens.refresh_token = "rt-refused";
+    for (const [returned, code] of [
+      [idToken({ iss: "https://other.test" }), "IssuerMismatch"],
+      [idToken({ aud: "other" }), "InvalidIdToken"],
+      [idToken({ exp: 10 }), "TokenExpired"],
+      ["", "InvalidIdToken"],
+    ]) {
+      tokens.id_token = returned;
+      await expect(s.refresh()).rejects.toMatchObject({ code });
+    }
+    expect(s.getRotationEpoch()).toBe(epoch);
+    await s.authorizedFetch("https://idp.test/api");
+    expect(b.calls.at(-1).init.headers.Authorization).toBe("Bearer third");
+    await s.signOut({ endSession: true, postLogoutRedirectUri: "" });
+    expect(new URLSearchParams(b.calls.at(-1).init.body).get("token")).toBe("rt-3");
+    expect(new URL(b.opened.at(-1)).searchParams.get("id_token_hint")).toBe(renewed);
     s.destroy();
   });
 

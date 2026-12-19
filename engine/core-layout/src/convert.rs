@@ -1,8 +1,5 @@
 //! A computed style as the solvers' box style.
 use super::CoreLayoutDriver;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::rc::Rc;
 use exact_core::{
     layout_seam::LayoutKind,

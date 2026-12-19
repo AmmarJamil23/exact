@@ -2,9 +2,6 @@
 //! (`LLP 1186.003` D4). Default Tier-1 drivers leave `CoreLayoutDriver::inline` as `None`
 //! so Tier-1 plans link zero inline shaping or wire-encoding overhead (`P9`).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use core::ops::Range;
 
 /// Session-local shared shaper forwarding `exact_layout::Shaper` to one `Rc<RefCell<_>>`.

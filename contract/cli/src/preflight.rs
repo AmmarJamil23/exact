@@ -655,7 +655,7 @@ impl ModuleRequirements {
                         match grant {
                             GrantSpec::Capability { name: access }
                                 if name.starts_with("local/")
-                                    && targets == ["web"]
+                                    && matches!(targets, ["web"] | ["ios"])
                                     && matches!(access.as_str(), "fs.read" | "fs.write") =>
                             {
                                 check_temporary_files(issues, manifest, access);
@@ -742,20 +742,7 @@ impl ModuleRequirements {
 }
 
 fn check_temporary_files(issues: &mut Issues<'_>, manifest: &Value, name: &str) {
-    use exact_grants::{GrantSet, Operation};
-    let path = "app:/tmp".to_owned();
-    let access = match name {
-        "fs.read" => Operation::FsRead { path },
-        _ => Operation::FsWrite { path },
-    };
-    let mut lines = manifest["grants"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str);
-    if !lines
-        .any(|line| !line.contains('\n') && GrantSet::parse(line).is_ok_and(|g| g.permits(&access)))
-    {
+    if !exact_module_schema::local::permits_temporary_files(manifest, name) {
         issues.named(
             "manifest-grant-missing",
             "/grants/-",

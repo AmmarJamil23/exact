@@ -324,9 +324,10 @@ pub struct Extended {
     /// The border a host paints, resolved to the widths and colours a paint is built
     /// from, which can differ where the layout units do not.
     pub border: BorderPaint,
-    scroll_bounds: ScrollBounds,
-    #[cfg(exact_native)]
-    pub field_insets: [i32; 4],
+    // Scrollports and text interiors are mutually exclusive. Both keep four
+    // edges in `padding`. A field uses the two vertical edges for its
+    // reveal margins. Only a scrollport sets the scroll presence bit.
+    bounds: ScrollBounds,
     pub typography: crate::style_ir::TypographyRows,
     pub interactive: Option<bool>,
     /// Native decoration propagated through ancestors, kept beside the authored wire row.
@@ -349,11 +350,10 @@ impl Extended {
         if self.decoration != 0 {
             return true;
         }
-        #[cfg(exact_native)]
-        if self.field_insets != [0; 4] {
-            return true;
-        }
-        self.snap != 0 || self.horizontal_scroll()
+        self.snap != 0
+            || self.horizontal_scroll()
+            || self.bounds.padding != [0; 4]
+            || self.field_margin_units() != [0; 2]
     }
     /// The nonempty sections, in wire order: border, scroll bounds, typography,
     /// pointer events and root paint. Indicator width occupies bits 4–5 with no payload.
@@ -512,9 +512,8 @@ pub(crate) struct LayoutRow {
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     let layout = if cfg!(exact_typography) { 216 } else { 208 };
-    let extension = if cfg!(exact_native) { 136 } else { 120 };
     assert!(core::mem::size_of::<LayoutRow>() <= layout);
-    assert!(core::mem::size_of::<Extended>() <= extension);
+    assert!(core::mem::size_of::<Extended>() <= 120);
 };
 /// A box before its first style: what a mount is given.
 pub(crate) struct Unstyled {

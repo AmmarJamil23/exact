@@ -1,10 +1,8 @@
 //! Row mounts reuse the plan's parsed constants. The table only contains wire values
 //! that the scalar parser cannot represent on its own.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{translate, Declaration, Links, PlanRef};
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{boxed::Box, string::String};
 use exact_core::style_ir::{
     literal::{Baked, Literal},
     StylePropId, StyleValue,

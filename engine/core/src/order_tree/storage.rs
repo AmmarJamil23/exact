@@ -443,6 +443,9 @@ pub(super) struct Storage {
 pub(crate) struct OrderPool(Pool<Arena>);
 
 impl OrderPool {
+    pub(crate) fn give_back(&self) {
+        self.0.give_back();
+    }
     pub(super) fn allocate(&self) -> Result<Storage, CoreFault> {
         let root = Slot {
             owners: Cell::new(1),

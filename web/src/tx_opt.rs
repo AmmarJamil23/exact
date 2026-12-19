@@ -1029,9 +1029,7 @@ pub(crate) fn prune_constant_record_fields(
     for r in &plan.resources {
         queue.extend(active::resource_inputs(plan, r));
     }
-    for t in &plan.timers {
-        queue.extend([t.gate, t.key, plan.action(t.action).body]);
-    }
+    queue.extend(plan.all_timer_codes());
     for d in &plan.derives {
         if d.owner.is_none() && crate::derive::validation_candidate(plan, d.body) {
             queue.push(d.body);

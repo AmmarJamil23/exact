@@ -406,9 +406,9 @@ where
             self.drain();
         }
         let mut published = false;
-        #[cfg(all(feature = "development", exact_dynamic_host))]
+        #[cfg(exact_engine_development)]
         let prev_dev_viewport = self.inspect.dev.as_ref().map(|d| d.viewport);
-        #[cfg(all(feature = "development", exact_dynamic_host))]
+        #[cfg(exact_engine_development)]
         if let Some(dev) = &mut self.inspect.dev {
             dev.viewport = viewport;
         }
@@ -454,7 +454,7 @@ where
             #[cfg(not(exact_core_no_std))]
             session.set_change_key(None);
             if let Err(error) = resized {
-                #[cfg(all(feature = "development", exact_dynamic_host))]
+                #[cfg(exact_engine_development)]
                 if let (Some(dev), Some(prev)) = (&mut self.inspect.dev, prev_dev_viewport) {
                     dev.viewport = prev;
                 }
@@ -509,7 +509,7 @@ where
             None
         };
         if viewport_changed || published || self.session.is_none() || recorded.is_some() {
-            #[cfg(all(feature = "development", exact_dynamic_host))]
+            #[cfg(exact_engine_development)]
             if DRAIN && !WITH_INSETS {
                 // The viewport sample itself is replayed between recorded turns.
                 let verdict = self.present_authored(Verdict::Accepted, &mut Vec::new());
@@ -682,9 +682,9 @@ where
             .styles
             .is_some_and(|style| style.insets.is_some());
         let mut published = false;
-        #[cfg(all(feature = "development", exact_dynamic_host))]
+        #[cfg(exact_engine_development)]
         let prev_dev_viewport = self.inspect.dev.as_ref().map(|d| d.viewport);
-        #[cfg(all(feature = "development", exact_dynamic_host))]
+        #[cfg(exact_engine_development)]
         if let Some(dev) = &mut self.inspect.dev {
             dev.viewport = viewport;
         }
@@ -715,7 +715,7 @@ where
             #[cfg(not(exact_core_no_std))]
             session.set_change_key(None);
             if let Err(error) = resized {
-                #[cfg(all(feature = "development", exact_dynamic_host))]
+                #[cfg(exact_engine_development)]
                 if let (Some(dev), Some(prev)) = (&mut self.inspect.dev, prev_dev_viewport) {
                     dev.viewport = prev;
                 }

@@ -41,7 +41,7 @@ impl History {
         plan_digest: Option<[u8; 32]>,
     ) {
         let prior = self.0.last().map_or(0, |edit| edit.digest);
-        let digest = crate::digest(prior, format!("{after:?} {mount:?}").as_bytes());
+        let digest = crate::digest_fmt(prior, format_args!("{after:?} {mount:?}"));
         let digest = outer.iter().fold(digest, |digest, id| {
             crate::digest(digest, &id.to_le_bytes())
         });
@@ -68,11 +68,14 @@ impl History {
     }
 
     pub(super) fn checkpoint(&self, (turns, digest): (u64, u64), count: usize) -> String {
-        let digest = match count.checked_sub(1) {
+        crate::api::checkpoint(turns + count as u64, self.digest(digest, count))
+    }
+
+    pub(super) fn digest(&self, digest: u64, count: usize) -> u64 {
+        match count.checked_sub(1) {
             Some(index) => crate::digest(digest, &self.0[index].digest.to_le_bytes()),
             None => digest,
-        };
-        crate::api::checkpoint(turns + count as u64, digest)
+        }
     }
 }
 

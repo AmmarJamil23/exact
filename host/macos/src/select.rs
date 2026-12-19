@@ -140,6 +140,7 @@ selection_flags! {
         wall_clock: true,
         button_metrics: false,
         root_settings: false,
+        timer_delays: true,
     }
     swift {
         worker_engine: false,
@@ -238,6 +239,8 @@ selection_flags! {
         layout_transitions: true,
         hover: true,
         pointer: true,
+        wheel: true,
+        history_swipe: true,
         mouse_press: true,
         field_keys: true,
         editor_keys: true,
@@ -263,6 +266,10 @@ impl SelectedPlan {
         } else {
             self.captured.map_or("exact_session_", |c| c.prefix())
         }
+    }
+
+    pub(crate) fn has_menu_host(&self) -> bool {
+        self.dialogs || self.menus || self.shortcuts || self.context_menus
     }
 
     pub(crate) fn collects_menu_rows(&self) -> bool {
@@ -387,7 +394,12 @@ pub(crate) fn select_with_modules(
             .iter()
             .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == id as u16)
     };
-    s.pointer = handles(&[Pan, Pointerdown, Pointermove, Pointerup]) || has_style(StyleId::Cursor);
+    s.wheel = handles(&[Wheel]);
+    s.history_swipe = handles(&[Historyswipe]);
+    s.pointer = s.wheel
+        || s.history_swipe
+        || handles(&[Pan, Pointerdown, Pointermove, Pointerup])
+        || has_style(StyleId::Cursor);
     s.hover = handles(&[Hover]);
     s.key_capture = handles(&[Keycapture]);
     s.field_keys = s.key_capture || handles(&[Key, Focus, Blur, Focusin, Focusout]);
@@ -426,6 +438,7 @@ pub(crate) fn select_with_modules(
         || native_input
         || s.hrefs;
     s.native_hints = shown
+        || has_prop(PropId::NavigationHistory)
         || !plan.route_inspectors.is_empty()
         || s.scroll_geometry
         || s.scroll_policy
@@ -508,13 +521,12 @@ pub(crate) fn select_with_modules(
         app_modules,
         app_module_views: local_views,
         wakelock: exact_core_plan::wakelock_required(plan),
-        orientationlock: false,
-        audio: false,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bound_path,
         date_picker: selection::date_picker(plan, false, false),
         wall_clock: selection::reads_wall_clock(plan),
         root_settings: plan.root_settings_required(),
+        timer_delays: plan.has_timer_delays(),
         mac_store: config.store.then(|| "store.rs".into()),
         mac_store_sources: if config.store && config.store_sources.is_empty() {
             exact_core_plan::app_sources(plan)

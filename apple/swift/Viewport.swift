@@ -17,6 +17,13 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?
 
+    override func adjustedContentInsetDidChange() {
+      super.adjustedContentInsetDidChange()
+      if let host = insetOwner, let id = UInt32(exactly: tag), host.views[id] === self {
+        refitScrollWidth(host, self, id, shrinkOnly: true)
+      }
+    }
+
     // During a fold UITextField can still request its old width. UIKit
     // will animate past the document edge even after the new frame fits.
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
@@ -448,25 +455,30 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
     #if NAV_CHROME
       private func scrollRoute(_ parent: UIView?, detached: UInt32? = nil) -> UInt32? {
+        scrollOwner(parent, detached: detached).route
+      }
+      private func scrollOwner(_ parent: UIView?, detached: UInt32?) -> (
+        route: UInt32?, results: Bool
+      ) {
         var ancestor = parent
         while let view = ancestor, view !== self {
           // A result controller keeps its source route when it moves over another page.
-          if let route = searchScrollRoute(view) { return route }
+          if let route = searchScrollRoute(view) { return (route, true) }
           if let content = view as? SceneContent {
-            return UInt32(exactly: content.tag)
+            return (UInt32(exactly: content.tag), false)
           }
           ancestor = view.superview
         }
         // A detached group has no new owner. Only reaching the session
         // establishes a move into the document.
-        return ancestor === self ? nil : detached
+        return (ancestor === self ? nil : detached, false)
       }
       private func reconcileScrollRoute(_ id: UInt32, _ scroll: UIScrollView, _ registered: UInt32?)
-        -> UInt32?
+        -> (route: UInt32?, results: Bool)
       {
-        let route = scrollRoute(scroll.superview, detached: registered)
-        if route != registered { locateScrollInset(id, scroll, route) }
-        return route
+        let owner = scrollOwner(scroll.superview, detached: registered)
+        if owner.route != registered { locateScrollInset(id, scroll, owner.route) }
+        return owner
       }
       private func hasScrollInsetBar(_ route: UInt32?) -> Bool {
         if let route, let bar = chrome(route) { return bar.bar != 2 }
@@ -608,11 +620,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         _ measured: ExactScrollClearance?, lists: [UInt32: ExactSafeAreaInsets] = [:]
       ) {
         #if NAV_CHROME
-          let route = reconcileScrollRoute(id, scroll, registered)
+          let (route, results) = reconcileScrollRoute(id, scroll, registered)
           let updatePolicy =
             route != registered || scrollInsets.mounted[id] == false || policies.contains(id)
         #else
           let route = registered
+          let results = false
           let updatePolicy = policies.contains(id)
         #endif
         let reported = scrollTermsHook(self, revision, id)
@@ -776,12 +789,19 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         // Padding can trade places with native clearance without changing
         // the applied contribution. The pin still needs the credited amount.
         defer { setHeaderCredit(scroll, deducted.top) }
-        guard old != next else { return }
+        guard old != next else {
+          if returning != nil { refitScrollWidth(self, scroll, id, shrinkOnly: false) }
+          return
+        }
         var position =
           scrollInsets.beforeWindowChange.removeValue(forKey: id) ?? returning ?? positions[id]
           ?? .init(scroll)
         scrollInsets.applied[id] = next == .init() ? nil : next
         next.replace(old, on: scroll)
+        let after = scroll.adjustedContentInset
+        if after.left != before.left || after.right != before.right || marginChanged {
+          refitScrollWidth(self, scroll, id, shrinkOnly: false)
+        }
         // The docked keyboard can settle before this port receives its new inset.
         defer {
           if next.keyboard {
@@ -822,7 +842,15 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           // off. Account for that move as padding enters or leaves the document.
           let followTop = shift.y != 0 || followsNative(old.content.top, content.top, padding.top)
           if followTop {
-            shift.y += position.leading.y - before.top
+            // The result controller moves between stacks without changing
+            // routes. Its title can disappear for one report during the move.
+            if results, old.content.top != content.top, !marginChanged,
+              old.padding.top == 0, padding.top == 0
+            {
+              shift.y = position.leading.y - after.top
+            } else {
+              shift.y += position.leading.y - before.top
+            }
           }
         }
         restoreScrollOrigin(
@@ -863,7 +891,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         if checkRoutes {
           for (id, registered) in scrollInsets.routes {
             guard let scroll = views[id] as? UIScrollView, !(scroll is UITextView) else { continue }
-            if reconcileScrollRoute(id, scroll, registered) != registered { affected.insert(id) }
+            if reconcileScrollRoute(id, scroll, registered).route != registered {
+              affected.insert(id)
+            }
           }
         }
       #endif
@@ -1075,6 +1105,7 @@ private func scrollPaddingHook(_: some UIView, _: UInt64, _: UInt32) -> ExactScr
 private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
 
 private func sampleViewGeometry(_: some UIView) -> Bool { false }
+private func refitScrollWidth(_: some UIView, _: UIScrollView, _: UInt32, shrinkOnly: Bool) {}
 
 @MainActor
 func isFixedCoverViewport(_ session: SessionView) -> Bool {

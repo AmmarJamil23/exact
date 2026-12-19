@@ -28,6 +28,21 @@ class Products(unittest.TestCase):
         (self.app / "app.json").write_text('{"app":{"id":"dev.exact.shop","name":"Shop"}}')
         self.source = release.source_id(self.app)
 
+    def test_store_ids_are_independent_of_the_plan_identity(self):
+        config = {"app": {"id": "dev.exact.my-shop", "name": "Shop"}, "id": "dev.exact.my-shop"}
+        self.assertEqual(release.manifest_identity(config, "ios"), ("dev.exact.my-shop", "Shop"))
+        self.assertEqual(release.manifest_identity(config, "android"), ("dev.exact.my_shop", "Shop"))
+        config["host"] = {"ios": {"bundleId": "org.example.2048-ios"},
+                          "android": {"applicationId": "org.example.play_app"}}
+        (self.app / "app.json").write_bytes(release.encode(config))
+        self.assertEqual(release.identity(self.app, "ios"), ("org.example.2048-ios", "Shop"))
+        self.assertEqual(release.identity(self.app, "android"), ("org.example.play_app", "Shop"))
+        for platform, key, invalid in (("ios", "bundleId", "org.bad_id"),
+                                       ("android", "applicationId", "org.bad-id")):
+            for host in ({"id": "org.wrong"}, {key: invalid}, {key: None}):
+                with self.assertRaisesRegex(ValueError, f"host.{platform}.{key}"):
+                    release.manifest_identity(dict(config, host={platform: host}), platform)
+
     def test_input_must_bind_approved_source_and_every_byte(self):
         prepared = self.root / "worker"
         prepared.mkdir()

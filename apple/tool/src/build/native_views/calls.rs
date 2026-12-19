@@ -84,7 +84,7 @@ fn codable_record(name: &str, fields: &[FieldDecl], out: &mut String) {
 }
 
 pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut String) {
-    let types = codegen::reachable_types(schema, &["core"]);
+    let types = codegen::reachable_types(schema, &[&schema.slices[0].name]);
     for shape in types.shapes {
         codable_record(&shape.name, &shape.fields, out);
     }

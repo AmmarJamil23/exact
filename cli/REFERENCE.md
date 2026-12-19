@@ -4794,8 +4794,8 @@ Usage: exact build [host] [--store-input <string>] [--expect <string>] [--profil
 
 Use --release with play or app-store, --store-input, --expect and a fresh
 --out. --plan checks inputs offline without signing. A blocked plan exits zero.
-Linux stamps a movable GTK 4 application. With --release it also builds
-an unsigned Debian package for x86-64. Set its version with --version.
+Linux stamps a portable GTK 4 app. --release adds an unsigned x86-64
+Debian package. Set its version with --version.
 Xcode links Swift modules. Use --profile app-drop for an IPA or APK.
 
 Hosts: web, ios, android, macos, windows, linux; optional (with none, builds for the web).
@@ -4814,7 +4814,7 @@ Arguments:
   --sign-identity <string>  optional. Codesign identity for macOS --release hardened-runtime signing.
 Flags:
   --release                   Request release packaging.
-  --plan                      Show the host and blockers without building or downloading.
+  --plan                      Show the host and blockers without a build or download.
   --unsigned                  Emit an unsigned .app and entitlements.plist.
   --allow-unpinned-host-pack  Allow an iOS --host-pack whose commit differs from core.commit (ABI and digest checks still apply).
   --export-host-pack          Save this macOS Core archive and manifest in MacHostPack.
@@ -4822,7 +4822,7 @@ Flags:
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns.
 Progress: events. Cancellation: per-file.
-Refusals: build.release-requires-catalogue-link, build.producer-unavailable, build.signing-unavailable, build.host-unavailable, build.stamp-refused, check.finding, check.warning, and the parser's.
+Refusals: build.release-requires-catalogue-link, build.android-refused, build.producer-unavailable, build.signing-unavailable, build.host-unavailable, build.stamp-refused, check.finding, check.warning, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 

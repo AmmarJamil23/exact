@@ -320,11 +320,19 @@ fn try_answer_cold_grid_inner(
     let [col_gap, row_gap] = geom.simple_gaps(s, calc)?;
 
     let cols = &mut col_tracks[..ncols];
-
     let solvers = ItemSolvers::new(cold);
 
     // 2. Scan and place items in sparse row order (validating eligibility in one pass).
-    let mut items: Vec<PlacedGridItem> = Vec::with_capacity(kids.len());
+    let mut items_stack = [PlacedGridItem::default(); 16];
+    let mut items_heap;
+    let items_buf: &mut [PlacedGridItem] = if kids.len() <= items_stack.len() {
+        &mut items_stack[..kids.len()]
+    } else {
+        items_heap = vec![PlacedGridItem::default(); kids.len()];
+        &mut items_heap
+    };
+    let mut item_len = 0usize;
+    let mut has_containers = false;
     let mut cur_row = 0usize;
     let mut cur_col = 0usize;
     let mut max_row = 0usize;
@@ -448,7 +456,8 @@ fn try_answer_cold_grid_inner(
                 }
             }
         }
-        items.push(PlacedGridItem {
+        has_containers |= has_kids;
+        items_buf[item_len] = PlacedGridItem {
             node: ch,
             row,
             col_start,
@@ -456,29 +465,19 @@ fn try_answer_cold_grid_inner(
             has_kids,
             is_leaf,
             natural_reusable: has_kids && natural_grid_item(tree, ch, cs),
-            display: cs.display,
-            nat_size: [LayoutUnit::ZERO; 2],
-            nat_padding: LayoutSides::default(),
-            nat_baseline: None,
-            nat_overflow: LayoutRect::default(),
-            nat_baselines: Baselines::default(),
-            nat_proof: HeightProof::Measured,
-            probe_avail_x: Available::MaxContent,
-            probe_fixed_x: None,
-            probe_percent_x: None,
-            probe_fit_inline: false,
-            obs_serial: 0,
-            obs_reused_prev: false,
-        });
+            ..PlacedGridItem::default()
+        };
+        item_len += 1;
     }
-    if items.is_empty() {
+    if item_len == 0 {
         return None;
     }
+    let items = &mut items_buf[..item_len];
 
     let inner_x = finalize_simple_tracks(cols, col_gap, &geom, 0);
 
     if any_auto_min_col {
-        for it in &items {
+        for it in items.iter() {
             if any_auto_col && it.col_end - it.col_start == 1 {
                 continue;
             }
@@ -509,14 +508,31 @@ fn try_answer_cold_grid_inner(
 
     // 3. Initialize and verify row tracks.
     let nrows = s.grid.rows.len().max(max_row + 1);
-    let mut rows: Vec<Track> = Vec::with_capacity(nrows);
-    for r in 0..nrows {
-        rows.push(geom.simple_row(s, r, calc)?);
+    let mut row_stack: [Track; 16] = core::array::from_fn(|_| Track::collapsed());
+    let mut row_heap = Vec::new();
+    let rows: &mut [Track] = if nrows <= row_stack.len() {
+        &mut row_stack[..nrows]
+    } else {
+        row_heap.resize_with(nrows, Track::collapsed);
+        &mut row_heap
+    };
+    for (r, slot) in rows.iter_mut().enumerate() {
+        *slot = geom.simple_row(s, r, calc)?;
     }
 
     // 4. Pass 2: Measure natural block height for every item & accumulate row bases.
     let prev = cold.prev;
-    let mut guard = PrebuiltGuard::new(ctx.arena, items.len());
+    let mut ids_stack = [None; 16];
+    let mut ids_heap;
+    let ids_slice: &mut [Option<FragmentId>] = if !has_containers {
+        &mut []
+    } else if items.len() <= ids_stack.len() {
+        &mut ids_stack[..items.len()]
+    } else {
+        ids_heap = vec![None; items.len()];
+        &mut ids_heap
+    };
+    let mut guard = PrebuiltGuard::new(ctx.arena, ids_slice);
     for (idx, it) in items.iter_mut().enumerate() {
         let cinfo = tree.node_info(it.node);
         let cs = cinfo.style;
@@ -575,7 +591,6 @@ fn try_answer_cold_grid_inner(
                 it.probe_avail_x = mgeo.space.available[0];
                 it.probe_fixed_x = mgeo.space.fixed[0];
                 it.probe_percent_x = mgeo.space.percent_basis[0];
-                it.probe_fit_inline = mgeo.fit_inline;
             }
         } else {
             let (w, h, pad, bl, pr) =
@@ -600,7 +615,7 @@ fn try_answer_cold_grid_inner(
     }
 
     // 5. Finalize row heights and positions (matching `AxisSizing`).
-    let inner_y = finalize_simple_tracks(&mut rows, row_gap, &geom, 1);
+    let inner_y = finalize_simple_tracks(rows, row_gap, &geom, 1);
     let total_size = LayoutSize {
         width: inner_x + geom.edges[0],
         height: inner_y + geom.edges[1],
@@ -655,7 +670,6 @@ fn try_answer_cold_grid_inner(
             }
             let can_reuse_prebuilt = guard.ids[idx].is_some()
                 && row_basis_independent(cinfo.deps)
-                && !it.probe_fit_inline
                 && it.probe_percent_x == fgeo.space.percent_basis[0]
                 && it.probe_avail_x == fgeo.space.available[0]
                 && it.probe_fixed_x == fgeo.space.fixed[0]
@@ -758,7 +772,7 @@ fn try_answer_cold_grid_inner(
                     pad,
                     cs.border,
                     bls,
-                    (!it.is_leaf && it.display == Display::Block).then_some(LayoutUnit::ZERO),
+                    (!it.is_leaf && cs.display == Display::Block).then_some(LayoutUnit::ZERO),
                     pr,
                 )
             };
@@ -833,7 +847,7 @@ fn try_answer_cold_grid_inner(
                 parent_solver: Solver::Grid,
                 parent_run: my_serial,
                 child: it.node,
-                child_solver: it.display.child_solver(),
+                child_solver: cs.display.child_solver(),
                 child_run: (it.obs_serial != 0).then_some(it.obs_serial),
                 fragment: cid,
                 space: sp_id,

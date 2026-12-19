@@ -789,15 +789,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             children[parent.0 as usize] += 1;
         }
     }
-    // Region arms, component bodies and slot fills mount children outside the direct node table.
-    let mount_parents = core::cell::LazyCell::new(|| {
-        p.regions
-            .iter()
-            .filter_map(|r| r.parent)
-            .chain(p.component_uses.iter().filter_map(|u| u.parent))
-            .chain(p.component_slots.iter().filter_map(|s| s.parent))
-            .collect::<BTreeSet<_>>()
-    });
+    let mount_parents =
+        core::cell::LazyCell::new(|| crate::sites::mount_parents(p).collect::<BTreeSet<_>>());
     let fixed_children =
         |i: usize, count| children[i] == count && !mount_parents.contains(&NodesId(i as u32));
     let is_leaf = |i| fixed_children(i, 0);
@@ -1335,6 +1328,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
             || (apple && key == "command.stopPropagation" && code::non_key_stop(p))
+            || code::conditional_wheel_veto(p, host, key)
             || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), control_host)
         {
             a.missing.insert(key.clone(), n);

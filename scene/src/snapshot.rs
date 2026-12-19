@@ -6,17 +6,16 @@ use crate::no_std_prelude::*;
 #[cfg(test)]
 use crate::sides::decode;
 use crate::sides::{decode_nodes, validate_sides, GoneSet, Pass};
+#[path = "compact_map.rs"]
+mod compact_map;
+use compact_map::CompactMap;
 #[path = "snapshot_fast.rs"]
 mod fast;
 #[path = "pixel_grid.rs"]
 pub mod pixel_grid;
 use crate::*;
 #[cfg(exact_core_no_std)]
-use alloc::collections::btree_map::Entry as MapEntry;
-#[cfg(exact_core_no_std)]
 pub(super) type IdMap<K, V> = alloc::collections::BTreeMap<K, V>;
-#[cfg(not(exact_core_no_std))]
-use std::collections::hash_map::Entry as MapEntry;
 #[cfg(not(exact_core_no_std))]
 pub(super) type IdMap<K, V> =
     std::collections::HashMap<K, V, std::hash::BuildHasherDefault<exact_schema::IdHasher>>;
@@ -65,7 +64,7 @@ pub(crate) struct NavigationChanges {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ItemStore {
     dense: Vec<Item>,
-    index: IdMap<u32, u32>,
+    index: CompactMap,
 }
 
 impl ItemStore {
@@ -96,22 +95,17 @@ impl ItemStore {
     }
 
     pub(crate) fn insert(&mut self, id: u32, item: Item) -> Option<Item> {
-        match self.index.entry(id) {
-            MapEntry::Occupied(e) => {
-                Some(core::mem::replace(&mut self.dense[*e.get() as usize], item))
-            }
-            MapEntry::Vacant(e) => {
-                let idx = self.dense.len() as u32;
-                self.dense.push(item);
-                e.insert(idx);
-                None
-            }
+        if let Some(&idx) = self.index.get(&id) {
+            return Some(core::mem::replace(&mut self.dense[idx as usize], item));
         }
+        let idx = self.dense.len() as u32;
+        self.dense.push(item);
+        self.index.insert(id, idx);
+        None
     }
 
     pub(crate) fn reserve(&mut self, additional: usize) {
         self.dense.reserve(additional);
-        #[cfg(not(exact_core_no_std))]
         self.index.reserve(additional);
     }
 
@@ -119,7 +113,7 @@ impl ItemStore {
         let idx = self.index.remove(id)? as usize;
         let removed = self.dense.swap_remove(idx);
         if let Some(moved) = self.dense.get(idx) {
-            *self.index.get_mut(&moved.node.node).unwrap() = idx as u32;
+            self.index.insert(moved.node.node, idx as u32);
         }
         Some(removed)
     }
@@ -150,9 +144,7 @@ impl ItemStore {
     }
 
     pub(crate) fn replace_whole(&mut self, items: Vec<Item>) {
-        self.index.clear();
-        #[cfg(not(exact_core_no_std))]
-        self.index.reserve(items.len());
+        self.index.reset_for_whole(items.len(), items.iter().map(|i| i.node.node));
         for (idx, item) in items.iter().enumerate() {
             self.index.insert(item.node.node, idx as u32);
         }
@@ -169,12 +161,12 @@ impl ItemStore {
         {
             self.dense.shrink_to(self.dense.len().saturating_add(self.dense.len() >> 2).max(16));
         }
-        shrink_id_map(&mut self.index);
+        self.index.maybe_shrink();
     }
 
     #[cfg(test)]
     pub(crate) fn keys(&self) -> impl Iterator<Item = &u32> + '_ {
-        self.index.keys()
+        self.dense.iter().map(|item| &item.node.node)
     }
 }
 
@@ -217,7 +209,7 @@ pub struct Snapshot {
     pub(crate) roots: Vec<u32>,
     pub(crate) items: ItemStore,
     /// Each non-root node's parent.
-    pub(crate) parents: IdMap<u32, u32>,
+    pub(crate) parents: CompactMap,
     pub(crate) sides: Sides,
     /// The content nodes of entries covered by a later entry in their outlet: inert.
     pub(crate) covered: Ids,
@@ -459,7 +451,7 @@ impl Snapshot {
         if !gone.is_empty() {
             self.authored_inert -= self.items.remove_many(gone);
             if gone.len().saturating_mul(2) >= self.parents.len() && self.parents.len() > 32 {
-                self.parents.retain(|k, _| !gone.contains(*k) || upserts.contains_key(k));
+                self.parents.retain(|k| !gone.contains(*k) || upserts.contains_key(k));
             } else {
                 for &g in gone.iter() {
                     if !upserts.contains_key(&g) {
@@ -473,7 +465,7 @@ impl Snapshot {
                 items.iter().filter(|item| item.node.flags & flag::AUTHOREDINERT != 0).count()
                     as u32;
             if let Some((index, parent_indices)) = whole_tree {
-                self.install_parents(&items, &parent_indices, h.roots as usize);
+                self.install_parents(&items, &parent_indices, h.roots as usize, &index);
                 self.items = ItemStore { dense: items, index };
             } else {
                 self.items.replace_whole(items);
@@ -501,7 +493,7 @@ impl Snapshot {
         }
         if !gone.is_empty() {
             self.items.maybe_shrink();
-            shrink_id_map(&mut self.parents);
+            self.parents.maybe_shrink();
         }
         if let Some(roots) = new_roots {
             self.roots = roots;

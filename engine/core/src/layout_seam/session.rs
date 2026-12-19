@@ -177,14 +177,19 @@ impl LayoutRow {
                 0
             },
             border: borders.map_or_else(Default::default, |read| read(style)),
-            #[cfg(exact_native)]
-            field_insets: match self.interior.as_deref() {
-                Some([LayoutInterior::FieldInsets(edges)]) => *edges,
-                _ => [0; 4],
-            },
-            scroll_bounds: match self.interior.as_deref() {
+            bounds: match self.interior.as_deref() {
                 Some([LayoutInterior::Scroll(bounds)]) => *bounds,
-                _ => ScrollBounds::default(),
+                interior => {
+                    let mut bounds = ScrollBounds::default();
+                    if let Some([LayoutInterior::FieldInsets(edges)]) = interior {
+                        bounds.padding = *edges;
+                    }
+                    #[cfg(all(exact_native, exact_android_canvas))]
+                    if matches!(self.kind, LayoutKind::Field | LayoutKind::TextArea) {
+                        [bounds.top, _, bounds.overflow_bottom, _] = style.scroll_margins();
+                    }
+                    bounds
+                }
             },
             typography: style.typography(),
             interactive: style.interactive(),
@@ -313,7 +318,7 @@ impl LayoutSeam {
         let other = self.rows.get(peer)?;
         if kind != other.kind
             || site.ptr_key() != other.site.ptr_key()
-            || *state != other.state
+            || (*state != other.state && site.reads_state())
             || *inline != other.inline
         {
             return None;

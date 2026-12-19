@@ -1,8 +1,5 @@
 //! Member identities belong to the resource, independent of list order or request lifetime.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::rc::Rc;
 use core::cell::{OnceCell, RefCell};
 mod sweeps;

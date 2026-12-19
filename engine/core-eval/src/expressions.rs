@@ -1,7 +1,4 @@
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_plan::strings::MAX_STRING;
 
 pub fn unit(f: &mut Frame<'_>, _: &Step) -> Result<(), Trap> {

@@ -4,7 +4,7 @@
 #[cfg(test)]
 extern crate self as exact_delivery;
 
-use exact_trust::{sha256_bytes, TargetsMetadata, TrustError};
+use exact_trust::{sha256_bytes, TrustError};
 pub use exact_trust::{verify_release, verify_root_chain, VerifiedOutcome, VerifiedRoot};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -128,50 +128,59 @@ pub struct ReleaseId {
     pub manifest_sha256: BlobDigest,
 }
 
-pub fn encode_hex(digest: BlobDigest) -> String {
-    digest_hex::encode(digest)
-}
-
-pub fn decode_hex(text: &str) -> Option<BlobDigest> {
-    digest_hex::decode(text)
-}
+pub use digest_hex::{decode as decode_hex, encode as encode_hex};
 
 mod digest_hex {
     use super::BlobDigest;
-    use serde::{de::Error, Deserialize, Deserializer, Serializer};
-    use std::fmt::Write as _;
+    use serde::{de, Deserializer, Serializer};
 
-    pub fn encode(digest: BlobDigest) -> String {
-        let mut name = String::with_capacity(64);
-        for byte in digest {
-            write!(name, "{byte:02x}").expect("writing to a string");
+    pub(crate) fn with_hex<R>(digest: BlobDigest, f: impl FnOnce(&str) -> R) -> R {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut buf = [0u8; 64];
+        for (i, &b) in digest.iter().enumerate() {
+            buf[i * 2] = HEX[(b >> 4) as usize];
+            buf[i * 2 + 1] = HEX[(b & 0xf) as usize];
         }
-        name
+        f(std::str::from_utf8(&buf).expect("ascii hex"))
     }
 
-    pub fn serialize<S: Serializer>(
-        digest: &BlobDigest,
-        out: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        out.serialize_str(&encode(*digest))
+    pub fn encode(digest: BlobDigest) -> String {
+        with_hex(digest, str::to_owned)
+    }
+
+    pub fn serialize<S: Serializer>(digest: &BlobDigest, out: S) -> Result<S::Ok, S::Error> {
+        with_hex(*digest, |s| out.serialize_str(s))
     }
 
     pub fn decode(text: &str) -> Option<BlobDigest> {
-        if text.len() != 64 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        let bytes = text.as_bytes();
+        if bytes.len() != 64 {
             return None;
         }
-        let mut digest = [0; 32];
-        for (index, byte) in digest.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
+        let nib = |b: u8| match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            _ => None,
+        };
+        let mut digest = [0u8; 32];
+        for (slot, p) in digest.iter_mut().zip(bytes.chunks_exact(2)) {
+            *slot = (nib(p[0])? << 4) | nib(p[1])?;
         }
         Some(digest)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        input: D,
-    ) -> std::result::Result<BlobDigest, D::Error> {
-        decode(&String::deserialize(input)?)
-            .ok_or_else(|| D::Error::custom("expected a hexadecimal SHA-256 digest"))
+    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<BlobDigest, D::Error> {
+        struct Visitor;
+        impl de::Visitor<'_> for Visitor {
+            type Value = BlobDigest;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a 64-character lowercase hexadecimal SHA-256 digest")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<BlobDigest, E> {
+                decode(v).ok_or_else(|| E::custom("expected a hexadecimal SHA-256 digest"))
+            }
+        }
+        input.deserialize_str(Visitor)
     }
 }
 
@@ -407,21 +416,17 @@ impl DeliveryBootstrap {
 /// Verifies content after the caller has persisted the root and release results.
 pub fn verify_head(
     verified: &VerifiedOutcome,
-    manifest: &[u8],
-    envelope: &BinaryEnvelope,
-) -> Result<(ReleaseId, BundleManifest)> {
-    verify_manifest(&verified.targets, manifest, envelope)
-}
-
-fn verify_manifest(
-    targets: &TargetsMetadata,
     bytes: &[u8],
     envelope: &BinaryEnvelope,
 ) -> Result<(ReleaseId, BundleManifest)> {
+    let targets = &verified.targets;
     if u64::try_from(bytes.len()) != Ok(targets.manifest_bytes) {
         return Err(Error::ManifestLength);
     }
-    let manifest = read_manifest(bytes, targets.manifest_sha256)?;
+    if sha256_bytes(bytes) != targets.manifest_sha256 {
+        return Err(Error::ManifestDigest);
+    }
+    let manifest: BundleManifest = serde_json::from_slice(bytes)?;
     if targets.target != envelope.target {
         return Err(Error::Envelope(format!(
             "signed target {:?}",
@@ -437,13 +442,6 @@ fn verify_manifest(
         },
         manifest,
     ))
-}
-
-fn read_manifest(bytes: &[u8], digest: BlobDigest) -> Result<BundleManifest> {
-    if sha256_bytes(bytes) != digest {
-        return Err(Error::ManifestDigest);
-    }
-    Ok(serde_json::from_slice(bytes)?)
 }
 
 fn check_envelope(manifest: &BundleManifest, envelope: &BinaryEnvelope) -> Result<()> {

@@ -445,7 +445,7 @@ pub(super) type WallClock =
 /// Live clock source, boot timestamp, and armed timer deadline state.
 #[derive(Default)]
 pub(super) struct ClockState {
-    #[cfg(all(feature = "development", exact_dynamic_host))]
+    #[cfg(exact_engine_development)]
     pub(super) seek: Option<(f64, usize)>,
     pub(super) clock: Option<Box<dyn FnMut() -> f64>>,
     pub(super) boot_clock: f64,
@@ -468,9 +468,9 @@ impl ClockState {
     }
 
     pub(super) fn authored_seek(&self) -> Option<(f64, usize)> {
-        #[cfg(all(feature = "development", exact_dynamic_host))]
+        #[cfg(exact_engine_development)]
         return self.seek;
-        #[cfg(not(all(feature = "development", exact_dynamic_host)))]
+        #[cfg(not(exact_engine_development))]
         None
     }
 }
@@ -732,7 +732,7 @@ impl CallMetrics {
 #[derive(Default)]
 pub(super) struct InspectionState {
     pub(super) sites: Option<sites::DevelopmentSites>,
-    #[cfg(all(feature = "development", not(exact_core_product)))]
+    #[cfg(exact_engine_development)]
     pub(super) dev: Option<Box<development::DevState>>,
 }
 

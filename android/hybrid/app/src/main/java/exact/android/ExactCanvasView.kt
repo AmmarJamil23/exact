@@ -1002,19 +1002,19 @@ class ExactCanvasView(
         }
         if (node.kind == KIND_TEXT && wPx > 0f) {
             // Shape at the committed width once. Only the visible bounds change on a frame.
-            val textWidth = node.width * density
+            val edges = node.fieldHints
+            val textWidth = (node.width - (edges?.left ?: 0f) - (edges?.right ?: 0f)).coerceAtLeast(0f) * density
             val clipped = node.animatingLayout || (node.singleLine && !node.ellipsize)
-            if (clipped) {
-                canvas.save()
-                canvas.clipRect(0f, 0f, wPx, hPx)
-            }
+            if (clipped || edges != null) canvas.save()
+            if (clipped) canvas.clipRect(0f, 0f, wPx, hPx)
+            if (edges != null) canvas.translate(edges.left * density, edges.top * density)
             if (!scene.tier2.draw(canvas, node, density, isDarkMode)) {
                 when {
                     INLINE_PARAGRAPHS && node.children.isNotEmpty() -> primitives.drawParagraph(canvas, scene, node, textWidth, ink())
                     node.text.isNotEmpty() -> primitives.drawTextFast(canvas, node, textWidth, ink())
                 }
             }
-            if (clipped) canvas.restore()
+            if (clipped || edges != null) canvas.restore()
         }
 
         if (node.isScrollable) {

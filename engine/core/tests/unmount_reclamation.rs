@@ -228,3 +228,69 @@ fn held_reader_projection_stays_intact_across_unmount_reclamation() {
         "expected reader pool pages to reclaim after dropping held projection: while_held={bytes_while_held}, after_drop={bytes_after_drop}"
     );
 }
+
+#[test]
+fn small_post_burst_scroll_reuses_low_slots_and_bounds_retention() {
+    let (mut session, root, _chrome) = new_session();
+    let burst = mount_burst(&mut session, root, 1_000, 0);
+    unmount_burst(&mut session, burst);
+
+    // Each window fits below the 16 KiB threshold for bulk edits.
+    let mut active = Vec::new();
+    let mut max_slot = 0u32;
+    let mut after_warmup = 0isize;
+    for step in 0..30usize {
+        let added = session
+            .turn(|turn| {
+                for id in active.drain(..) {
+                    turn.remove(id)?;
+                }
+                let mut next = Vec::with_capacity(12);
+                for i in 0..12 {
+                    let id = turn.layout_node(
+                        &format!("window-row-{step}-{i}-sliding-payload"),
+                        Some(root),
+                        LayoutKind::Text,
+                        Constraints::default(),
+                        Default::default(),
+                    )?;
+                    turn.set_string_property(
+                        id,
+                        StringProperty::Label,
+                        &format!("lbl-{step}-{i}"),
+                    )?;
+                    next.push(id);
+                }
+                Ok(next)
+            })
+            .unwrap();
+        publish_and_release(&mut session);
+        for &id in &added {
+            max_slot = max_slot.max(id.slot);
+        }
+        active = added;
+        if step == 4 {
+            after_warmup = live_stats().0;
+        }
+    }
+    let (end_bytes, _) = live_stats();
+    eprintln!(
+        "Window max slot {max_slot}, live byte change after warmup {}",
+        end_bytes - after_warmup
+    );
+    assert!(
+        max_slot < 64,
+        "sliding window swept high slots after burst unmount: max_slot={max_slot}"
+    );
+    assert!(
+        end_bytes - after_warmup <= 32_768,
+        "sliding window heap drifted across steps: warmup={after_warmup}, end={end_bytes}"
+    );
+    let reader = session.reader();
+    for (i, &id) in active.iter().enumerate() {
+        assert_eq!(
+            reader.get(id).unwrap().text.try_string().unwrap(),
+            format!("window-row-29-{i}-sliding-payload")
+        );
+    }
+}

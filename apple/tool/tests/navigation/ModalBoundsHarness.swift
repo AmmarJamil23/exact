@@ -351,7 +351,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         check(
           panel?.view.backgroundColor == .secondarySystemGroupedBackground
             && panel?.view.isOpaque == false, "second handoff lost sheet appearance")
-        let sidebar = UINavigationController(rootViewController: UIViewController())
+        let sidebar = ReenteringSidebar(rootViewController: UIViewController())
         parent.addChild(sidebar)
         host.addSubview(sidebar.view)
         sidebar.didMove(toParent: parent)
@@ -360,9 +360,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         func pair(_ frames: [CGRect]) -> Bool {
           shareSplitColumns(sidebar, nav, frames)
         }
+        var keptParent = false
+        sidebar.onRemoval = {
+          keptParent = pair([leading, trailing]) && sidebar.parent === parent
+        }
         check(
           pair([leading, trailing]) && split.viewController(for: .primary) === sidebar,
           "sidebar outside inspector split")
+        check(
+          keptParent && sidebar.onRemoval == nil && sidebar.parent === split,
+          "sidebar lost its parent during nested layout")
         check(
           !pair([leading, trailing.offsetBy(dx: 1, dy: 0)]) && sidebar.parent === parent
             && sidebar.view.superview === host, "split crossed hinge")

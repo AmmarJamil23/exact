@@ -428,7 +428,7 @@ impl<T: LayoutTree> LayoutJob<T> {
 }
 
 impl JobState {
-    pub(crate) fn trim_post_burst(&mut self) {
+    pub(crate) fn trim_post_burst(&mut self) -> bool {
         let live = self.caches.len();
         self.caches_peak = self.caches_peak.max(live);
         if self.caches_peak >= 128 && live.saturating_mul(2) < self.caches_peak {
@@ -438,10 +438,13 @@ impl JobState {
                 work.stack.shrink_to(16);
                 work.cold_obs.records.shrink_to(64);
                 work.cold_obs.bookmarks.shrink_to(32);
+                work.frame_pool = Default::default();
             }
             core::mem::take(&mut self.leaf_memos).retire(&self.arena);
             self.trim_idle_shaping();
+            return true;
         }
+        false
     }
 
     // Prepared paragraphs are evicted with their nodes. The shaping cache

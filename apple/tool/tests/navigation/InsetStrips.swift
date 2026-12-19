@@ -539,6 +539,8 @@ extension FoldHostProbeMain {
 }
 
 private final class MovingList: UIScrollView {
+  var simulateDrag = false
+  override var isDragging: Bool { simulateDrag || super.isDragging }
   var policyWrites = 0
   var originChanges = 0
   override var contentInsetAdjustmentBehavior: UIScrollView.ContentInsetAdjustmentBehavior {

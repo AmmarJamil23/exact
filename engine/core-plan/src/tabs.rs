@@ -20,11 +20,9 @@
 //! entries ([`rows::FNS`]) and the region's forest through its public entries, so a product
 //! without the link holds none of its code and compiles the rest as without it.
 use crate::state::rows::{self, Failure, Patch, Program, Rows};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::PropId;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{borrow::ToOwned, boxed::Box, string::String, vec, vec::Vec};
 use core::any::Any;
 use core::cell::RefCell;
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
@@ -105,7 +103,7 @@ const FNS: rows::Fns = rows::Fns {
             (rows::FNS.describe)(t.rows.as_ref(), out);
             let waiting: Vec<&String> = t.facts.values().flat_map(|f| &f.waiting).collect();
             let passes = t.passes;
-            out.push_str(&format!(
+            out.push_str(&alloc::format!(
                 "panels waiting {waiting:?} whole in {passes} passes\n"
             ));
         }

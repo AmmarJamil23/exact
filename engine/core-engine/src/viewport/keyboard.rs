@@ -10,7 +10,7 @@ where
         _points: Option<f32>,
         _writes: &mut Vec<Write>,
     ) -> Verdict {
-        #[cfg(all(feature = "development", exact_dynamic_host))]
+        #[cfg(exact_engine_development)]
         if self.authored_test() {
             // The authored surface has no system keyboard to restore on clear.
             let height = _points.unwrap_or(0.);
