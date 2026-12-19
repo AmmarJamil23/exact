@@ -22,6 +22,23 @@ test('Cargo artifact selection accepts exactly one target of the named kind', ()
   }), /found 2/);
 });
 
+test('only the native page examples admit the error API detected by the pinned dependency', async () => {
+  const { pageLimit } = await import('../build.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'page-probe-'));
+  try {
+    const source = join(dir, 'probe.rs');
+    await writeFile(source, '#![feature(error_generic_member_access)]\npub fn check(e: &dyn std::error::Error) { let _ = std::error::request_ref::<u8>(e); }');
+    const compile = target => Bun.spawnSync(['rustc', pageLimit(target), '--crate-type=lib', '--emit=metadata', '--out-dir', dir, source], {
+      env: { ...process.env, RUSTC_BOOTSTRAP: '1' },
+    });
+    const native = compile('native');
+    assert.equal(native.exitCode, 0, native.stderr.toString());
+    const wasm = compile('wasm');
+    assert.notEqual(wasm.exitCode, 0);
+    assert.match(wasm.stderr.toString(), /error_generic_member_access.*not in the list of allowed features/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('page Cargo sees only the selected toolchain, even under an ambient nightly', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'page-cargo-'));
   try {
