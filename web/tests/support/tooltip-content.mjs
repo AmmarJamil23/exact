@@ -6,8 +6,8 @@ export function tooltipFixture() {
 }
 
 export async function tooltipContent(page, url) {
-  await page.goto(url.href);
   await page.clock.install();
+  await page.goto(url.href);
   const open = page.locator('[role=tooltip]:popover-open');
   for (const modal of [false, true]) {
     if (modal) await page.getByRole('button', { name: 'Open' }).click();
@@ -39,6 +39,22 @@ export async function tooltipContent(page, url) {
     expect(await open.getByRole('img', {name:'Pattern preview'}).count()).toBe(1);
     await open.locator('img').evaluate(node => node.remove());
     expect(await open.count()).toBe(0);
+  }
+  const list = page.getByTestId('scroll');
+  await list.evaluate(node => node.style.height = '40px');
+  for (const away of [false, true]) {
+    await list.getByRole('button', {name:'One'}).focus();
+    await list.evaluate(node => {
+      window.scrolled = new Promise(resolve => node.addEventListener('scroll', () => resolve(), {once:true}));
+    });
+    await page.keyboard.press('Tab');
+    await page.evaluate(() => window.scrolled);
+    if (away) await list.evaluate(node => new Promise(resolve => {
+      node.addEventListener('scroll', () => resolve(), {once:true});
+      node.scrollTop = 0;
+    }));
+    await page.clock.runFor(180);
+    expect(await open.allTextContents()).toEqual(away ? [] : ['Two']);
   }
 }
 

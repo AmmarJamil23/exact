@@ -24,27 +24,34 @@
     if (plus) parts.push('Plus');
     return parts.map(key => names.get(key) ?? (key === 'Plus' ? '+' : key)).join(apple ? '' : '+');
   }/*}else{*//*}chord*/
-  function hasContent(tip) {
-    return tip.textContent.trim() || tip.querySelector('img,svg,math,canvas,video,audio[controls],[role=img]');
-  }
   function valid({anchor, tip, dialog}) {
     return root.contains(anchor) && tooltipFor(anchor) === tip && anchor.getClientRects().length &&
-      anchor.closest('dialog') === dialog && (!dialog || dialog.open && dialog.contains(tip)) && hasContent(tip);
+      anchor.closest('dialog') === dialog && (!dialog || dialog.open && dialog.contains(tip)) &&
+      (tip.textContent.trim() || tip.querySelector('img,svg,math,canvas,video,audio[controls],[role=img]'));
   }
   function restoreLimits(entry) {
-    for (const [property, previous, limit] of entry?.limits ?? []) {
+    for (const [property, previous, limit] of entry.limits ?? []) {
       if (entry.tip.style[property] === limit) entry.tip.style[property] = previous;
     }
-    if (entry) entry.limits = undefined;
+    entry.limits = undefined;
   }
-  function dismiss() {
+  function dismiss(event) {
+    if (!current) return;
+    const {anchor, tip, keyboard} = current;
+    const open = tip.matches(':popover-open');
+    // Tab can scroll a row into view before or after focusin.
+    if (!open && keyboard && event?.type === 'scroll' && event.target.contains?.(anchor)) {
+      const port = event.target === document ? new DOMRect(0, 0, innerWidth, innerHeight) : event.target.getBoundingClientRect();
+      const {top, bottom, left, right} = anchor.getBoundingClientRect();
+      if (bottom > port.top && top < port.bottom && right > port.left && left < port.right) return;
+    }
     clearTimeout(timer);
     observer.disconnect();
-    if (current?.tip.matches(':popover-open')) current.tip.hidePopover();
-    /*chord{*/current?.tip.removeAttribute('data-tooltip-shortcut');/*}else{*//*}chord*/
+    /*chord{*/tip.removeAttribute('data-tooltip-shortcut');/*}else{*//*}chord*/
     restoreLimits(current);
     /*follow{*/resizeObserver?.disconnect(); cancelAnimationFrame(tracking);/*}else{*//*}follow*/
     current = undefined;
+    if (open) tip.hidePopover();
   }
   function position(entry) {
     const {anchor, tip} = entry;
@@ -130,11 +137,9 @@
     /*drag{*/if (event.buttons) return;/*}else{*//*}drag*/
     if (current?.keyboard ? moved && !event.buttons : event.type === 'pointerover') arm(event, false);
   }
-  /*background{*/// Below a short body, the browser targets the document element.
-  const pointerRoot = root === document.body ? document.documentElement : root;
-  pointerRoot.addEventListener('pointerover', hover);
-  pointerRoot.addEventListener('pointermove', hover);/*}else{*/root.addEventListener('pointerover', hover);
-  root.addEventListener('pointermove', hover);/*}background*/
+  // Below a short body, the browser targets the document element.
+  const pointerRoot = /*background{*/root === document.body ? document.documentElement : /*}else{*//*}background*/root;
+  for (const type of ['pointerover', 'pointermove']) pointerRoot.addEventListener(type, hover);
   root.addEventListener('pointerout', event => leave(event, false));
   root.addEventListener('focusin', event => arm(event, true));
   root.addEventListener('focusout', event => leave(event, true));
