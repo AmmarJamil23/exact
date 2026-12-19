@@ -114,6 +114,12 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-18)
 
+- **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
+  Granted on 2026-12-18 under the owner's delegation for this backlog run,
+  pending the owner's ratification. Refuse `persist` on routed web pages
+  with an account operation until restoration can prove that the draft
+  belongs to the confirmed login. A draft can contain a private reply.
+
 - **Mutation failure handlers** (LLP 1217.000 D4, LLP 1172.013 E11), granted 2026-12-18 under the owner's delegation, pending ratification.
   The waiver covers only `on failed(e)` on mutations. Answers keep `then`.
   Cancellation arms and sending the same mutation from its handler remain deferred.
@@ -123,6 +129,11 @@ Without one of the two, a reviewer refuses the change.
   the owner's ratification. A changing value may use `formatNumber(n, "decimal")`
   in the default `en-US` locale. Explicit fraction digits, other styles and
   other format locales remain deferred for live calls.
+
+- **Manual iOS update checks** (LLP 1207 D8, LLP 1172.014 E8), granted 2026-12-18 under the owner's delegation, pending ratification.
+  The food log settings screen can call `deliveryCheck()` when the app
+  links signed delivery. It reads the result through `exactDelivery()`.
+  The host keeps the installed origin and the next-launch policy.
 
 - **Request counts and header presence in authored tests** (LLP 1172.025.000 §1.1). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the

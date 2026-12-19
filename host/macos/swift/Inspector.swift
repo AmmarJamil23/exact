@@ -37,7 +37,12 @@ private final class MacInspector {
   }
 
   func resized(_ host: SessionView) -> Bool {
-    size.map { $0 != host.bounds.size } ?? false
+    if let size, size != host.bounds.size { return true }
+    // Page zoom can change the bounds one acknowledgement before the column.
+    guard let split, let session = host.session else { return false }
+    let row = macInspectorColumn(session)
+    return !row.visible || split.view.frame.minX != CGFloat(row.x_px)
+      || split.view.frame.width != CGFloat(row.width_px)
   }
 
   // The document keeps its viewport. Only the detail column is divided.

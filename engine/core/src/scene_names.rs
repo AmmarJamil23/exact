@@ -54,20 +54,23 @@ impl Names {
         }
         if let Some(name) = name {
             let key = fingerprint(&name);
-            if self.buckets.get(key).is_none() {
-                self.buckets.put(key, Vec::new());
+            let mut bucket = self.buckets.get_mut(key);
+            if let Some(bucket) = &mut bucket {
+                if let Some((existing, ids)) = bucket.iter_mut().find(|(n, _)| n.as_ref() == name) {
+                    ids.put(id.slot.into(), id);
+                    *old = Some(existing.clone());
+                    return Ok(());
+                }
             }
-            let bucket = self.buckets.get_mut(key).unwrap();
-            let name: Rc<str> = Rc::from(name);
-            let at = bucket
-                .iter()
-                .position(|(n, _)| *n == name)
-                .unwrap_or_else(|| {
-                    bucket.push((name.clone(), Directory::default()));
-                    bucket.len() - 1
-                });
-            bucket[at].1.put(id.slot.into(), id);
-            *old = Some(name);
+            let shared: Rc<str> = Rc::from(name);
+            let mut ids = Directory::default();
+            ids.put(id.slot.into(), id);
+            let entry = (shared.clone(), ids);
+            match bucket {
+                Some(bucket) => bucket.push(entry),
+                None => self.buckets.put(key, alloc::vec![entry]),
+            }
+            *old = Some(shared);
         }
         Ok(())
     }
@@ -453,7 +456,12 @@ impl NodeNumbers {
         reader: &crate::scene_delta::ReaderProjection,
         ids: impl IntoIterator<Item = SlotId>,
     ) -> Result<Vec<u32>, crate::CoreFault> {
-        ids.into_iter().map(|id| self.number(reader, id)).collect()
+        let iter = ids.into_iter();
+        let mut out = Vec::with_capacity(iter.size_hint().0);
+        for id in iter {
+            out.push(self.number(reader, id)?);
+        }
+        Ok(out)
     }
     pub fn walk<'a>(
         &'a mut self,
@@ -463,28 +471,37 @@ impl NodeNumbers {
     ) -> impl Iterator<Item = Result<HostRow, crate::CoreFault>> + 'a {
         use crate::scene_delta::StringProperty;
         let mut outlets = BTreeMap::new();
+        let mut last_parent: Option<(SlotId, u32)> = None;
         reader.preorder(roots).map(move |mounted| {
             let (row, children) = mounted?;
             let node = self.record(row.id, row.number)?;
             let mut outlet = None;
             let mut key = None;
             if navigation {
-                outlet = row
-                    .layout
-                    .and_then(|l| l.parent)
-                    .and_then(|p| outlets.get(&p))
-                    .copied();
+                outlet = row.layout.and_then(|l| l.parent).and_then(|p| {
+                    if let Some((cached, out)) = last_parent {
+                        if cached == p {
+                            return Some(out);
+                        }
+                    }
+                    let out = outlets.get(&p).copied()?;
+                    last_parent = Some((p, out));
+                    Some(out)
+                });
                 key = row
                     .properties
-                    .owned(StringProperty::NavigationKey)?
-                    .and_then(|s| s.parse().ok());
-                if let Some(below) = row
-                    .properties
-                    .string(StringProperty::NavigationBack)
-                    .map(|_| node)
-                    .or(outlet)
-                {
-                    outlets.insert(row.id, below);
+                    .with_string(StringProperty::NavigationKey, |s| s.parse().ok())
+                    .flatten();
+                if !children.is_empty() {
+                    if let Some(below) = row
+                        .properties
+                        .string(StringProperty::NavigationBack)
+                        .map(|_| node)
+                        .or(outlet)
+                    {
+                        last_parent = Some((row.id, below));
+                        outlets.insert(row.id, below);
+                    }
                 }
             }
             Ok(HostRow {

@@ -558,8 +558,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .as_mut()
             .and_then(|s| s.live_times.as_mut())
             .map(|lt| {
-                lt.context_changed = lt.context != next_ctx;
-                core::mem::replace(&mut lt.context, next_ctx)
+                lt.context_changed = *lt.context != next_ctx;
+                core::mem::replace(&mut lt.context, next_ctx.into())
             });
         let result = self.settle(
             &Default::default(),
@@ -594,7 +594,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let Some(lt) = state.live_times.as_deref() else {
             return Ok(false);
         };
-        if lt.context == next_ctx {
+        if *lt.context == next_ctx {
             return Ok(false);
         }
         let mut names = self.mounted.names.clone();

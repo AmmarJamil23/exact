@@ -95,28 +95,49 @@ pub fn schedule<I: Copy + Ord>(
     nodes: impl Iterator<Item = (I, Option<I>, u32)>,
     span: Option<Interval<I>>,
 ) -> (Vec<I>, Option<(I, usize)>) {
-    let mut children = BTreeMap::<Option<I>, Vec<(u32, Option<I>)>>::new();
+    let mut entries = Vec::with_capacity(nodes.size_hint().0 + usize::from(span.is_some()));
     for (id, parent, order) in nodes {
         if !span.is_some_and(|s| s.contains(parent, order)) {
-            children.entry(parent).or_default().push((order, Some(id)));
+            entries.push((parent, order, Some(id)));
         }
     }
     if let Some(s) = span {
-        children
-            .entry(Some(s.parent))
-            .or_default()
-            .push((s.first, None));
+        entries.push((Some(s.parent), s.first, None));
     }
-    for siblings in children.values_mut() {
-        siblings.sort_by(|a, b| b.cmp(a));
-    }
-    let mut pending = children.remove(&None).unwrap_or_default();
-    let mut order = Vec::new();
+    // Keep declaration order when the input is already sorted. Push each
+    // group in reverse so its first child is the next site popped.
+    entries.sort_unstable();
+    let last_parent = entries.last().and_then(|entry| entry.0);
+    let mut cursor = 0;
+    let mut range_of = |parent: Option<I>| {
+        if parent > last_parent {
+            return 0..0;
+        }
+        // In preorder the cursor already bounds the next group. Seek when
+        // declaration IDs and traversal order disagree.
+        if (cursor > 0 && entries[cursor - 1].0 >= parent)
+            || entries.get(cursor).is_some_and(|entry| entry.0 < parent)
+        {
+            cursor = entries.partition_point(|entry| entry.0 < parent);
+        }
+        let start = cursor;
+        while entries.get(cursor).is_some_and(|entry| entry.0 == parent) {
+            cursor += 1;
+        }
+        start..cursor
+    };
+    let root_range = range_of(None);
+    let mut pending = Vec::with_capacity(root_range.len());
+    pending.extend(entries[root_range].iter().rev().map(|e| e.2));
+    let mut order = Vec::with_capacity(entries.len());
     let mut marker = None;
-    while let Some((_, site)) = pending.pop() {
+    while let Some(site) = pending.pop() {
         if let Some(id) = site {
             order.push(id);
-            pending.extend(children.remove(&Some(id)).into_iter().flatten());
+            let children = range_of(Some(id));
+            if !children.is_empty() {
+                pending.extend(entries[children].iter().rev().map(|e| e.2));
+            }
         } else {
             marker = span.map(|s| (s.parent, order.len()));
         }

@@ -1,0 +1,260 @@
+@MainActor
+private func checkLiveRecycleAndRetiredSubtreeLeaves() {
+  let win = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  win.appearance = NSAppearance(named: .aqua)
+  let host = SessionView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+  host.wantsLayer = true
+  win.contentView = host
+  win.orderBack(nil)
+  host.session = Unmanaged.passUnretained(host).toOpaque()
+
+  let rowPaint = ExactScenePaint(
+    background_light: 0xFFFF_FFFF, background_dark: 0x1E29_3BFF,
+    bottom: 1, bottom_light: 0xE2E8_F0FF, bottom_dark: 0x3341_55FF)
+  let cardPaint = ExactScenePaint(
+    background_light: 0xE0F2_FEFF, background_dark: 0x0C4A_6EFF,
+    top: 1, right: 1, bottom: 1, left: 1,
+    top_light: 0x7DD3_FCFF, right_light: 0x7DD3_FCFF, bottom_light: 0x7DD3_FCFF,
+    left_light: 0x7DD3_FCFF,
+    top_dark: 0x0284_C7FF, right_dark: 0x0284_C7FF, bottom_dark: 0x0284_C7FF,
+    left_dark: 0x0284_C7FF,
+    top_left_x: 6, top_left_y: 6, top_right_x: 6, top_right_y: 6,
+    bottom_right_x: 6, bottom_right_y: 6, bottom_left_x: 6, bottom_left_y: 6)
+
+  let box = SceneBoxView(nodeId: 10, frame: NSRect(x: 0, y: 0, width: 120, height: 40))
+  box.paint = rowPaint
+  box.needsDisplay = true
+  host.addSubview(box)
+  let beforeSame = captureRGBA(box)
+  let borderLayerBefore = box.layer?.sublayers?.first
+  precondition(borderLayerBefore != nil)
+  box.setAccessibilityIdentifier("old-row")
+  box.isDisabled = true
+  box.listensHover = true
+  box.resetForRecycle(newId: 11)
+  precondition(box.nodeId == 11 && !box.isDisabled && !box.listensHover && box.axIdentifier.isEmpty)
+  box.paint = rowPaint
+  box.needsDisplay = true
+  let afterSame = captureRGBA(box)
+  precondition(beforeSame == afterSame, "live recycle changed pixels for identical paint")
+  precondition(
+    box.layer?.sublayers?.first === borderLayerBefore, "live recycle rebuilt unchanged border")
+  box.resetForRecycle(newId: 12)
+  box.paint = cardPaint
+  box.needsDisplay = true
+  let afterChanged = captureRGBA(box)
+  precondition(afterChanged != beforeSame, "live recycle failed to repaint changed paint")
+  let snap = Snapshot()
+  snap.shadows.insert(12)
+  snap.wire = layeredWire
+  let face = box.fillLayer!
+  let child = CALayer()
+  box.layer!.addSublayer(child)
+  host.shadows.sync(box, 12, snap, host)
+  let layers = box.layer!.sublayers!
+  precondition(layers.count == 4 && layers.first === face && layers.last === child)
+  precondition(layers[1].shadowOffset.width == -3 && layers[2].shadowOffset.width == 1)
+  let carrier = host.shadows.outerCarriers(for: 12)[0]
+  carrier.removeFromSuperview()
+  host.shadows.sync(box, 12, snap, host)
+  precondition(carrier.superview === host, "a detached sibling must be reattached")
+  snap.wire = shadowWire
+  host.shadows.sync(box, 12, snap, host)
+  precondition(box.layer!.sublayers!.elementsEqual([face, child], by: ===))
+  host.shadows.retire(12)
+  precondition(carrier.superview == nil)
+  box.removeFromSuperview()
+
+  let ctrl = SceneControlView(nodeId: 20, frame: NSRect(x: 0, y: 0, width: 80, height: 30))
+  ctrl.paint = cardPaint
+  host.addSubview(ctrl)
+  _ = captureRGBA(ctrl)
+  ctrl.setPressed(true)
+  ctrl.onPress = { _ in }
+  ctrl.setAccessibilitySelected(true)
+  ctrl.resetForRecycle(newId: 21)
+  precondition(
+    ctrl.nodeId == 21 && ctrl.onPress == nil && !ctrl.choiceSelected && ctrl.isPressable
+      && ctrl.isFocusableNode)
+  precondition(!ctrl.isAccessibilitySelected())
+  ctrl.removeFromSuperview()
+
+  var revNum: UInt64 = 0
+  func mountDrawer(open: Bool, gen: UInt32, whole: Bool) {
+    let base: UInt32 = 500 + gen * 20
+    try! host.apply(
+      makeRevision(&revNum, whole: whole, roots: [1]) { rev, add in
+        add(1, .box, 0, 0, 0, 320, 240, open ? [2] : [])
+        if open {
+          add(2, .box, 0, 10, 12, 300, 200, [3])
+          add(3, .box, 0, 8, 6, 280, 180, [4])
+          add(4, .box, 0, 4, 2, 260, 160, [base, base + 1, base + 2])
+          rev.paints[4] = cardPaint
+          add(base, .box, 0, 0, 0, 100, 24, [])
+          rev.paints[base] = rowPaint
+          add(base + 1, .text, 0, 0, 30, 100, 20, [])
+          add(base + 2, .box, SceneFlag.focusable, 0, 60, 100, 24, [])
+          rev.paints[base + 2] = rowPaint
+        } else {
+          let prevBase: UInt32 = 500 + (gen - 1) * 20
+          for id in [2, 3, 4, prevBase, prevBase + 1, prevBase + 2] {
+            rev.removals.append(ExactSceneRemoval(table: SceneTable.node.rawValue, key: UInt64(id)))
+          }
+        }
+      })
+  }
+  mountDrawer(open: true, gen: 1, whole: true)
+  // The two layout-only ancestors contribute (10, 12) and (8, 6).
+  let drawerView = host.views[4]!
+  precondition(drawerView.frame.origin == CGPoint(x: 22, y: 20), "recursive cachedPlacement drift")
+  let leafBox = host.views[520]!
+  let leafText = host.views[521]!
+  let focusableLeaf = host.views[522]!
+  mountDrawer(open: false, gen: 2, whole: false)
+  precondition(!host.retiredViews.isEmpty, "clean nested drawer leaves must enter retiredViews")
+  mountDrawer(open: true, gen: 2, whole: false)
+  let reopenedBoxes = [host.views[4], host.views[540], host.views[542]]
+  precondition(
+    reopenedBoxes.contains { $0 === leafBox },
+    "clean retired leaf box must be reused on drawer reopen")
+  precondition(
+    host.views[541] === leafText, "clean retired leaf text must be reused on drawer reopen")
+  precondition(
+    !reopenedBoxes.contains { $0 === focusableLeaf }, "focusable leaf must never be pooled")
+}
+
+final class ScaledWindow: NSWindow {
+  var forcedScale: CGFloat = 2.0
+  override var backingScaleFactor: CGFloat { forcedScale }
+}
+
+final class ReferenceDrawShadowView: NSView {
+  var color: CGColor
+  var opacity: CGFloat
+  var offset: CGSize
+  var radius: CGFloat
+  var rect: CGRect
+  var corner: CGFloat
+  init(
+    frame: NSRect, color: CGColor, opacity: CGFloat, offset: CGSize, radius: CGFloat, rect: CGRect,
+    corner: CGFloat
+  ) {
+    self.color = color
+    self.opacity = opacity
+    self.offset = offset
+    self.radius = radius
+    self.rect = rect
+    self.corner = corner
+    super.init(frame: frame)
+    wantsLayer = true
+    layer?.masksToBounds = false
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override var isFlipped: Bool { true }
+  override func draw(_ dirtyRect: NSRect) {
+    guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    ctx.saveGState()
+    ctx.setShadow(
+      offset: CGSize(width: offset.width, height: -offset.height), blur: radius * 2.0,
+      color: color.copy(alpha: opacity) ?? color)
+    let path = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+    let clip = CGMutablePath()
+    clip.addRect(bounds)
+    clip.addPath(path)
+    ctx.addPath(clip)
+    ctx.clip(using: .evenOdd)
+    ctx.addPath(path)
+    ctx.setFillColor(color)
+    ctx.fillPath()
+    ctx.restoreGState()
+  }
+}
+
+@MainActor private func checkOuterShadows() {
+  let parsed = ShadowWire.decode(shadowWire)!
+  let outerSpec = parsed.first(where: { !$0.inset })!
+  let sizes: [(String, CGSize, CGFloat, Bool)] = [
+    ("row", CGSize(width: 480, height: 68), 0, false),
+    ("drawer", CGSize(width: 240, height: 340), 8, true),
+    ("small", CGSize(width: 60, height: 40), 6, false),
+  ]
+  let shadowHost = MacBoxShadowHost()
+  for scale: CGFloat in [1, 2] {
+    for flip in [true, false] {
+      for (name, sz, cr, dark) in sizes {
+        let pad = ceil(
+          CGFloat(outerSpec.blur) * 2 + max(0, CGFloat(outerSpec.spread))
+            + max(abs(CGFloat(outerSpec.offsetX)), abs(CGFloat(outerSpec.offsetY))) + 4)
+        let win = ScaledWindow(
+          contentRect: NSRect(
+            x: 0, y: 0, width: sz.width + 2 * pad + 40, height: sz.height + 2 * pad + 40),
+          styleMask: [.titled], backing: .buffered, defer: false)
+        win.forcedScale = scale
+        let host = SessionView(frame: win.contentView!.bounds)
+        host.wantsLayer = true
+        host.isDarkAppearance = dark
+        host.flip = flip
+        win.contentView = host
+        let snap = Snapshot()
+        let paint = ExactScenePaint(
+          top_left_x: Float(cr), top_left_y: Float(cr), top_right_x: Float(cr),
+          top_right_y: Float(cr), bottom_right_x: Float(cr), bottom_right_y: Float(cr),
+          bottom_left_x: Float(cr), bottom_left_y: Float(cr))
+        snap.paints[1] = paint
+        snap.shadows.insert(1)
+        let target = NSView(
+          frame: NSRect(x: pad + 10, y: pad + 10, width: sz.width, height: sz.height))
+        target.wantsLayer = true
+        host.addSubview(target)
+        shadowHost.sync(target, 1, snap, host)
+        let carrier = shadowHost.outerCarriers(for: 1)[0]
+        let got = captureRGBA(host)
+
+        guard let imgBefore = carrier.layer?.contents else {
+          preconditionFailure("outer shadow needs a bitmap")
+        }
+        let bitmap = imgBefore as! CGImage
+        if name != "small" {
+          precondition(bitmap.width < Int(carrier.bounds.width * scale), "full-width shadow image")
+        }
+        target.setFrameOrigin(NSPoint(x: target.frame.minX + 6, y: target.frame.minY + 4))
+        shadowHost.sync(target, 1, snap, host)
+        precondition(
+          carrier.frame.origin == NSPoint(x: 16, y: 14), "origin-only shadow shift mismatch")
+        precondition(
+          (carrier.layer?.contents as AnyObject?) === bitmap, "origin-only shift redrew shadow")
+        target.isHidden = true
+        shadowHost.sync(target, 1, snap, host)
+        precondition(shadowHost.outerCarriers(for: 1).isEmpty && carrier.superview == nil)
+        target.isHidden = false
+        shadowHost.sync(target, 1, snap, host)
+        let restored = shadowHost.outerCarriers(for: 1)[0]
+        restored.updateLayer()
+        precondition(restored.layer?.contents as AnyObject? === bitmap, "lost cached shadow")
+        shadowHost.retire(1)
+        target.removeFromSuperview()
+
+        let rgba = dark ? outerSpec.darkRgba : outerSpec.lightRgba
+        let col = CGColor(
+          srgbRed: CGFloat((rgba >> 24) & 0xff) / 255, green: CGFloat((rgba >> 16) & 0xff) / 255,
+          blue: CGFloat((rgba >> 8) & 0xff) / 255, alpha: 1)
+        let sRect = CGRect(x: pad, y: pad, width: sz.width, height: sz.height).insetBy(
+          dx: -CGFloat(outerSpec.spread), dy: -CGFloat(outerSpec.spread))
+        let clampedCr =
+          cr <= 0
+          ? 0 : min(max(0, cr + CGFloat(outerSpec.spread)), min(sRect.width, sRect.height) * 0.5)
+        let refView = ReferenceDrawShadowView(
+          frame: NSRect(x: 10, y: 10, width: sz.width + 2 * pad, height: sz.height + 2 * pad),
+          color: col, opacity: CGFloat(rgba & 0xff) / 255,
+          offset: CGSize(width: CGFloat(outerSpec.offsetX), height: CGFloat(outerSpec.offsetY)),
+          radius: CGFloat(outerSpec.blur) * 0.5, rect: sRect, corner: clampedCr)
+        host.addSubview(refView)
+        let ref = captureRGBA(host)
+        precondition(
+          ref.contains { $0 != 0 } && got == ref, "shadow \(name), \(scale)x, flipped \(flip)")
+      }
+    }
+  }
+}

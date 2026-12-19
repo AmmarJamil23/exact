@@ -194,7 +194,13 @@ impl Listener {
             Record::Build => {
                 return Err("the development host has no build record; ask its carrier".into())
             }
-            Record::Open(url) => Answered::Opened(s.engine()?.open(&url).map_err(Into::into)),
+            Record::Open(url) => {
+                let loaded = s.engine()?;
+                // Socket drives start at the Unix epoch in UTC, independent of device settings.
+                #[cfg(not(exact_apple_canvas))]
+                loaded.engine.set_wall_clock(|_| Ok((0., 0.)));
+                Answered::Opened(loaded.open(&url).map_err(Into::into))
+            }
             Record::Press(_) | Record::Type { .. } | Record::Back => {
                 let verdict = match self.alert_verdict.take() {
                     Some(verdict) => verdict,

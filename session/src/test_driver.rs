@@ -393,7 +393,15 @@ pub(crate) fn run_case<T>(
     let Some(handle) = handle else {
         return Err(steps.expect_err("only a failed reload leaves no live session"));
     };
-    let result = read(&mut client, report(faults, result, steps.err()));
+    {
+        let mut table = faults.lock();
+        result.failures = table.unmet();
+        result.failures.append(&mut table.errors);
+        result.failures.extend(steps.err());
+        result.hits = std::mem::take(&mut table.hits);
+        result.carrier_asks = table.carrier_asks;
+    }
+    let result = read(&mut client, result);
     let closed = close(handle);
     let value = result?;
     closed?;
@@ -438,27 +446,12 @@ fn did_you_mean(target: &str, known: &[String]) -> String {
         .unwrap_or_default()
 }
 
-fn report(faults: &Faults, result: TestResult, refused: Option<String>) -> TestResult {
-    let mut table = faults.lock();
-    let mut failures = table.unmet();
-    failures.append(&mut table.errors);
-    failures.extend(refused);
-    TestResult {
-        failures,
-        hits: std::mem::take(&mut table.hits),
-        carrier_asks: table.carrier_asks,
-        ..result
-    }
-}
-
 fn take_requests(client: &Client) -> Result<Vec<Request>, String> {
     let Answer::Work(work) = call(client, Op::TakeWork)? else {
         return Err("the session did not return its released work".into());
     };
-    Ok(work
-        .into_iter()
-        .map(|w| (w.method, w.url, w.body))
-        .collect())
+    let issued = work.into_iter().map(|w| (w.method, w.url, w.body));
+    Ok(issued.collect())
 }
 
 fn format_requests(issued: &[Request]) -> String {

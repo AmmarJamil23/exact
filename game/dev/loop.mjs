@@ -718,10 +718,11 @@ function publish({ bridgeWire, publications, messagesOut }, options, data, repor
         if (await body.exists()) return new Response(body, { headers: pageHeaders(body) });
       }
       if (pathname === '/' || pathname === '/index.html') {
-        const rawHtml = page?.get(shell.htmlFile ?? 'web/index.html')?.toString('utf8') ??
+        const entry = page?.get(shell.htmlFile ?? 'web/index.html')?.toString('utf8');
+        const rawHtml = entry?.trim() ? entry :
           '<!doctype html><meta charset="utf-8"><canvas id="game" width="640" height="360"></canvas>';
         const html = rawHtml + `
-${pageDigest ? `<meta name="exact-page" content="${pageDigest}">` : ''}
+<meta name="exact-page" content="${pageDigest ?? ''}">
 <script type="module">
 window.addEventListener('load', async () => {
   const canvas = document.querySelector('canvas');

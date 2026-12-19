@@ -10,6 +10,8 @@ private final class DrawingWindow: NSWindow {
 }
 
 final class SessionView: NSView {
+  var scrollReports: SessionView { self }
+  var textImages: MacRowImages?
   let font = NSFont.systemFont(ofSize: 14)
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(font).toOpaque() }
 }
@@ -165,4 +167,101 @@ private func checkDrawing() {
   a.resetForRecycle(newId: 4)
   precondition(a.layer!.contents == nil)
 }
-checkDrawing()
+
+@MainActor func referenceTextPixels(
+  _ view: SceneTextView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat
+) -> Data {
+  let style = NSMutableParagraphStyle()
+  style.alignment = label.alignment
+  if label.clips { style.lineBreakMode = .byClipping }
+  var attrs: [NSAttributedString.Key: Any] = [
+    .font: label.font, .foregroundColor: ink, .paragraphStyle: style,
+  ]
+  if label.spacing != 0 { attrs[.kern] = CGFloat(label.spacing) }
+  let attr = NSAttributedString(string: label.text, attributes: attrs)
+  let (lines, origins) = view.textLines(label, attr)
+  let pw = max(1, Int(ceil(view.bounds.width * scale)))
+  let ph = max(1, Int(ceil(view.bounds.height * scale)))
+  let ctx = macBitmapContext(pw, ph, scale)!
+  ctx.textMatrix = .identity
+  for (line, origin) in zip(lines, origins) {
+    ctx.textPosition = CGPoint(x: origin.x, y: view.bounds.height - origin.y)
+    CTLineDraw(line, ctx)
+  }
+  return imageBytes(ctx.makeImage()!)
+}
+
+extension SceneTextView {
+  fileprivate func usesSingleLine(_ ink: CGColor) -> Bool { singleLineFit(label!, ink) != nil }
+}
+
+@MainActor private func checkTextRasters() {
+  var badgePaint = ExactScenePaint()
+  badgePaint.background_light = 0xE0F2_FEFF
+  badgePaint.background_dark = 0x0C4A_6EFF
+  for scale in [CGFloat(1.0), CGFloat(2.0)] {
+    let win = DrawingWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 320, height: 80), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    win.scale = scale
+    let host = SessionView(frame: NSRect(x: 0, y: 0, width: 320, height: 80))
+    win.contentView = host
+    let cases: [(String, NSFont, NSTextAlignment, Float, ExactScenePaint?, Bool)] = [
+      (
+        "Row #42: AppKit 120Hz", resolveMacFont(size: 13, weight: 600, slant: 0, numeric: 0), .left,
+        0, nil, false
+      ),
+      (
+        "Merged", resolveMacFont(size: 11, weight: 500, slant: 0, numeric: 0), .center, 0,
+        badgePaint, false
+      ),
+      (
+        "14:22", resolveMacFont(size: 11, weight: 400, slant: 0, numeric: 1), .right, 0.4, nil,
+        false
+      ),
+      (
+        "let x = snap(y)", resolveMacFont(size: 11.5, weight: 400, slant: 0, numeric: 0, family: 5),
+        .natural, 0, nil, true
+      ),
+      (
+        "مرحبا بالعالم", resolveMacFont(size: 13, weight: 400, slant: 0, numeric: 0), .natural, 0,
+        nil, false
+      ),
+    ]
+    for (str, font, align, spacing, paint, dark) in cases {
+      win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+      func mount() -> SceneTextView {
+        let width: CGFloat = paint == nil ? 220 : 144
+        let tv = SceneTextView(frame: NSRect(x: 0, y: 0, width: width, height: 24))
+        host.addSubview(tv)
+        tv.configure(
+          text: str, font: font, lightInk: 0x0F17_2AFF, darkInk: 0xF8FA_FCFF, hasInk: true,
+          alignment: align, decoration: 0, spacing: spacing, lineHeight: nil, clamp: 1,
+          ellipsis: false,
+          whitespace: 0, paint: paint)
+        tv.updateLayer()
+        return tv
+      }
+      let tv = mount()
+      let image = tv.layer!.contents as! CGImage
+      let ink = packedNSColor(dark ? 0xF8FA_FCFF : 0x0F17_2AFF).cgColor
+      let rtl = str == "مرحبا بالعالم"
+      precondition(tv.usesSingleLine(ink) == !rtl, "unexpected line path for \(str)")
+      let ref = referenceTextPixels(tv, tv.label!, ink, scale)
+      precondition(
+        ref.contains { $0 != 0 } && imageBytes(image) == ref, "text pixels for \(str) at \(scale)x")
+      let admitted = mount()
+      let shared = admitted.layer!.contents as AnyObject? === image
+      precondition(
+        shared == (image.bytesPerRow * image.height <= 32 << 10),
+        "only images that fit an average window slot should enter on their first draw")
+      let second = mount()
+      precondition(
+        second.layer!.contents as AnyObject? === admitted.layer!.contents as AnyObject?,
+        "repeated label drew twice")
+      tv.removeFromSuperview()
+      second.removeFromSuperview()
+      admitted.removeFromSuperview()
+    }
+  }
+}

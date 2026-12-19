@@ -4,6 +4,7 @@ import UIKit
 enum SceneTable: UInt32 {
   case chrome = 1
   case chromeitem = 2
+  case node = 6
   case covered = 3
   case tabbar = 4
   case tabbaritem = 5
@@ -39,6 +40,8 @@ struct ExactSceneChrome {
   var title_weight: UInt32 = 0
   var subtitle: UInt32 = 0
 }
+
+struct ExactSceneRemoval { let table: UInt32, key: UInt64 }
 
 struct ExactSceneChromeItem {
   var node: UInt32
@@ -120,6 +123,7 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
 }
 
 final class Snapshot {
+  var entries: [ExactSceneEntry] = []
   func text(_ id: UInt32) -> String { "" }
   let store = TextStore()
   var raw: UnsafeMutableRawPointer { Unmanaged.passUnretained(store).toOpaque() }
@@ -136,6 +140,7 @@ final class Snapshot {
     switch table {
     case .chrome: return chromes[id] as? T
     case .chromeitem: return chromeItems[id] as? T
+    case .node: return node(id) as? T
     case .covered: return covered[id] as? T
     case .tabbar: return tabBars[id] as? T
     case .tabbaritem: return tabBarItems[id] as? T
@@ -210,6 +215,7 @@ final class SessionView: UIView {
 // The identifier fixture has no painted boxes. Match the generated fallback.
 @MainActor
 func projectChromeBadge(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) {}
+func refreshChromeBadges(_ host: SessionView, _ touched: Set<UInt32>?, _ ancestors: Set<UInt32>?) {}
 
 @MainActor
 func updateTabBarTestIdentifierHook(_ view: SessionView, _ id: UInt32, _ identifier: String?) {
@@ -447,6 +453,7 @@ enum Main {
       ExactSceneEntry(visit: 200, node: 20, outlet: 1, column: 0),
     ]
 
+    snap.entries = session.groups[1]!
     let backBtn = UIButton(type: .system)
     backBtn.accessibilityIdentifier = "authored-back"
     session.views[30] = backBtn
@@ -852,6 +859,31 @@ enum Main {
     snap.chromes[20]?.bar = 0
     session.applyNavigationChrome(changed: true, coverage: [])
     check(session.chromeOwnsBackTestIdentifier(30), "restored bar must own the identifier")
+    session.groups[1]![1].node = 50
+    snap.entries =
+      session.groups[1]! + [ExactSceneEntry(visit: 300, node: 20, outlet: 1, column: 0)]
+    session.controllers[300] = UIViewController()
+    session.applyNavigationChrome(changed: true, coverage: [])
+    snap.nodes[30]?.flags = SceneFlag.disabled
+    session.applyNavigationChrome(changed: false, coverage: [], gates: [30])
+    check(
+      !session.chromeOwnsBackTestIdentifier(30), "inactive Back retained the retagged controller")
+    check(detailVC.navigationItem.leftBarButtonItem == nil, "inactive Back replaced the new route")
+
+    let retagged = session.groups[1]!
+    session.groups[1] = [snap.entries.last!]
+    session.navigation[1] = UINavigationController(rootViewController: session.controllers[300]!)
+    session.applyNavigationChrome(changed: true, coverage: [])
+    check(
+      backBtn.accessibilityIdentifier == "authored-back", "root lost its former Back identifier")
+    session.navigation[1] = nav
+    session.groups[1] = retagged
+    snap.nodes[30]?.flags = 0
+    session.groups[1]![1].node = 20
+    snap.entries = session.groups[1]!
+    session.applyNavigationChrome(changed: true, coverage: [])
+    check(session.chromeOwnsBackTestIdentifier(30), "returning visit lost its Back binding")
+    check(backBtn.accessibilityIdentifier == nil, "returning Back duplicated the body identifier")
     snap.nodes[30] = nil
     session.applyNavigationChrome(changed: false, coverage: [], nodesRemoved: true)
     check(

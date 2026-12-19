@@ -57,31 +57,24 @@ extension MotionEasingSpec {
     }
   }
 
-  private static func bezierAxis(_ c1: Double, _ c2: Double, _ t: Double) -> Double {
-    let inv = 1.0 - t
-    return 3.0 * inv * inv * t * c1 + 3.0 * inv * t * t * c2 + t * t * t
-  }
-
-  private static func bezierDerivative(_ c1: Double, _ c2: Double, _ t: Double) -> Double {
-    let inv = 1.0 - t
-    return 3.0 * inv * inv * c1 + 6.0 * inv * t * (c2 - c1) + 3.0 * t * t * (1.0 - c2)
-  }
-
   private static func solveBezier(
     x1: Double, y1: Double, x2: Double, y2: Double, x: Double
   ) -> Double {
     if x <= 0.0 { return 0.0 }
     if x >= 1.0 { return 1.0 }
+    let (cx, cy) = (3.0 * x1, 3.0 * y1)
+    let (bx, by) = (3.0 * (x2 - x1) - cx, 3.0 * (y2 - y1) - cy)
+    let (ax, ay) = (1.0 - cx - bx, 1.0 - cy - by)
     let eps = 1e-7
     var t = x
     var solved = false
     for _ in 0..<8 {
-      let err = bezierAxis(x1, x2, t) - x
+      let err = ((ax * t + bx) * t + cx) * t - x
       if abs(err) < eps {
         solved = true
         break
       }
-      let slope = bezierDerivative(x1, x2, t)
+      let slope = (3.0 * ax * t + 2.0 * bx) * t + cx
       if abs(slope) < 1e-6 { break }
       t -= err / slope
     }
@@ -91,7 +84,7 @@ extension MotionEasingSpec {
       t = x
       for _ in 0..<64 {
         if high - low <= eps { break }
-        if bezierAxis(x1, x2, t) < x {
+        if ((ax * t + bx) * t + cx) * t < x {
           low = t
         } else {
           high = t
@@ -99,7 +92,7 @@ extension MotionEasingSpec {
         t = (low + high) * 0.5
       }
     }
-    return bezierAxis(y1, y2, t)
+    return ((ay * t + by) * t + cy) * t
   }
 }
 
@@ -236,41 +229,27 @@ extension AppleKeyframeTracks {
     extract: (MotionStopSpec) -> T?,
     lerp: (T, T, Double) -> T
   ) -> T? {
-    var track: [(Double, MotionEasingSpec, T)] = []
+    typealias Stop = (offset: Double, easing: MotionEasingSpec, value: T)
+    var lower: Stop?
+    var upper: Stop?
     for stop in spec.stops {
-      if let v = extract(stop) {
-        track.append((Double(stop.offset), stop.easing ?? spec.easing, v))
-      }
+      guard let value = extract(stop) else { continue }
+      let offset = Double(stop.offset)
+      lower = upper
+      if lower == nil && offset > 0 { lower = (0, spec.easing, resting) }
+      upper = (offset, stop.easing ?? spec.easing, value)
+      // Offsets are ordered. At an exact match the last stop at this offset wins.
+      if lower != nil && offset > p { break }
     }
-    if track.isEmpty { return nil }
-    if track.first!.0 > 0.0 {
-      track.insert((0.0, spec.easing, resting), at: 0)
+    guard var hi = upper else { return nil }
+    if hi.offset < 1 && (lower == nil || hi.offset <= p) {
+      lower = hi
+      hi = (1, spec.easing, resting)
     }
-    if track.last!.0 < 1.0 {
-      track.append((1.0, spec.easing, resting))
-    }
-    var start = 0
-    for i in 0..<track.count {
-      if track[i].0 <= p && i + 1 < track.count {
-        start = i
-      }
-    }
-    if p >= 1.0 {
-      let n = track.count
-      if n >= 2 && track[n - 2].0 >= 1.0 {
-        return track[n - 1].2
-      }
-      start = max(n - 2, 0)
-    }
-    let a = track[start]
-    let b = track[min(start + 1, track.count - 1)]
-    let span = b.0 - a.0
-    if span <= 0.0 {
-      return p >= b.0 ? b.2 : a.2
-    }
-    let local = (p - a.0) / span
-    let eased = a.1.evaluate(at: local)
-    return lerp(a.2, b.2, eased)
+    guard let lo = lower else { return hi.value }
+    let span = hi.offset - lo.offset
+    if span <= 0 { return p >= hi.offset ? hi.value : lo.value }
+    return lerp(lo.value, hi.value, lo.easing.evaluate(at: (p - lo.offset) / span))
   }
 
   func buildTrack<T>(

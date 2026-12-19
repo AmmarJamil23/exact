@@ -131,7 +131,7 @@ fn ibex_features_reach_the_session_through_each_package() {
 }
 
 #[test]
-fn resident_control_sizing_tracks_the_uikit_host() {
+fn resident_rust_flags_match_the_uikit_host() {
     use crate::build::prebuilt::{Recipe, ResidentKind};
     for kind in [
         ResidentKind::Core,
@@ -143,6 +143,11 @@ fn resident_control_sizing_tracks_the_uikit_host() {
         for measure in [false, true] {
             let flags = recipe.rust_flags(measure);
             assert_eq!(flags.contains("'exact_app_calls'"), kind.calls());
+            assert_eq!(
+                flags.contains("'exact_wall_clock'"),
+                !kind.draws(),
+                "{flags}"
+            );
             assert_eq!(
                 flags.contains("'exact_canvas_measure'"),
                 measure && kind.draws()

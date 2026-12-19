@@ -318,6 +318,7 @@ final class FoldHost {
       lastDocument = document
       if kb != (last?.sample.keyboard_height ?? 0) || gap != (last?.keyboardGap ?? 0) {
         refreshOwnerKeyboards(view)
+        refreshDialogKeyboards(view)
       }
       last = (sample, gap)
       if result > 0 {
@@ -818,3 +819,11 @@ private func animateFoldLayout(
     animations: layout)
   paint()
 }
+
+@inline(__always) private func usesOwnerRegions<T: UIView>(_: T) -> Bool { false }
+
+@MainActor func ownerRegions(_ host: SessionView, _ content: UIView) -> ExactLayoutRegions? {
+  usesOwnerRegions(host) ? FoldHost.sampleRegions(of: content) : nil
+}
+
+@inline(__always) private func refreshDialogKeyboards(_: some UIView) {}

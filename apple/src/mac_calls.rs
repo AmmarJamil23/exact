@@ -191,7 +191,11 @@ impl Worker {
             match self.replies.try_recv() {
                 Ok(replies) => {
                     self.waiting -= replies.len();
-                    answers.extend(replies);
+                    if answers.is_empty() {
+                        answers = replies;
+                    } else {
+                        answers.extend(replies);
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {

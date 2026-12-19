@@ -567,6 +567,7 @@ pub(crate) struct JobState {
     pub(crate) shaping: Option<Box<dyn ShapeStore>>,
     pub(crate) shaper: Option<Box<dyn Shaper>>,
     pub(crate) inline_cache: InlineCacheSlot,
+    pub(crate) caches_peak: usize,
 }
 
 impl<T: LayoutTree> LayoutJob<T> {
@@ -1088,9 +1089,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             let removed = edits.removed_nodes();
             let from = removed.len().saturating_sub(WRITES_A_CALL);
             for node in removed.drain(from..) {
-                self.state.caches.remove(&node);
-                self.state.leaf_memos.remove(&node);
-                self.state.arena.clear_natural(&node);
+                self.state.discard_node_caches(node);
             }
             left |= from != 0;
         }
@@ -1394,6 +1393,18 @@ impl JobState {
         work.dirty_prev.clear();
         work.cold_declined.reclaim(&self.arena);
         work.cold_obs.clear();
+        if !self.txn.active {
+            let live = self.caches.len();
+            self.caches_peak = self.caches_peak.max(live);
+            if self.caches_peak >= 128 && live.saturating_mul(2) < self.caches_peak {
+                self.caches_peak = live;
+                work.dirty_prev.shrink_to(32);
+                work.stack.shrink_to(16);
+                work.cold_obs.records.shrink_to(64);
+                work.cold_obs.bookmarks.shrink_to(32);
+                self.trim_idle_shaping();
+            }
+        }
         work.next_run = 0;
         work.requested = 0;
         work.received = 0;

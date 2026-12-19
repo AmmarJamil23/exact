@@ -589,6 +589,25 @@ impl Calc {
                 },
                 _ => return why(p, refusal::VAR),
             }
+        } else if let Some((source, end)) =
+            name.strip_prefix("--").and_then(env::InlineInset::parse)
+        {
+            self.owner_read = true;
+            match self.mode {
+                Mode::Owner => Node::Env(EnvTerm::Inline(source, end, fallback.map(f32::to_bits))),
+                Mode::WithoutKeyboard => match fallback {
+                    Some(v) => Node::Value(f64::from(v), Unit::Px),
+                    None => return why(p, refusal::VAR),
+                },
+                _ => return why(p, refusal::VAR),
+            }
+        } else if env::BAR_INSETS.contains(&name.as_ref()) {
+            self.owner_read = true;
+            match self.mode {
+                Mode::Owner => Node::Env(EnvTerm::Bar(name.as_ref() == env::BAR_INSETS[1])),
+                Mode::WithoutKeyboard => Node::Value(0., Unit::Px),
+                _ => return why(p, refusal::VAR),
+            }
         } else if name.as_ref() == env::KEYBOARD_BOTTOM {
             self.owner_read = true;
             match self.mode {

@@ -96,6 +96,37 @@ fn canvas_clock_links_do_not_emit_a_turn_record_reader() {
 }
 
 #[test]
+fn captured_dialog_links_only_sheet_measurement_without_navigation() {
+    let plan = |role: &str| {
+        contract::compile(&format!(
+            r#"component App:
+  view:
+    dialog id="sample" {role}:
+      text "Content"
+      button "Close" commandfor="sample" command="close"
+"#
+        ))
+        .unwrap()
+    };
+    let links = |role: &str| {
+        emit(
+            true,
+            LinkSelection {
+                native: true,
+                dialog_sheet: crate::selection::dialog_sheet(&plan(role)),
+                ..Default::default()
+            },
+        )
+        .1
+    };
+    let sheet = links("");
+    assert!(sheet.contains("exact_session_update_controller ="));
+    assert!(sheet.contains("exact_session_update_owner ="));
+    assert!(!sheet.contains("exact_session_set_modal_bounds"));
+    assert!(!links("role=\"alertdialog\"").contains("exact_session_update_owner"));
+}
+
+#[test]
 fn captured_navigation_products_link_window_and_in_app_abi_only_when_selected() {
     let links = |navigation, styled| {
         emit(

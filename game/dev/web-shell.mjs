@@ -103,13 +103,11 @@ export function createReloadQueue() {
 export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs }, bind, publish) {
   // The shared focus-out check requires a DOM container.
   if (options.keyTarget === window) options = { ...options, keyTarget: document };
-  const workerUrl = '/dev/web-worker.mjs';
   const ready = Promise.withResolvers();
-  const parent = authorCanvas.parentElement;
   const wrapper = document.createElement('div');
   wrapper.dataset.exactReloadWrapper = 'true';
   wrapper.style.position = 'relative';
-  wrapper.style.display = 'inline-block';
+  wrapper.style.display = 'inline-grid';
   // A 100% canvas and an intrinsic canvas can start at the same size.
   // Measure once in a different box before transferring any surface.
   const width = authorCanvas.clientWidth + 1;
@@ -117,11 +115,12 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   wrapper.style.width = `${width}px`;
   wrapper.style.height = `${height}px`;
   const focused = document.activeElement === authorCanvas;
-  parent.insertBefore(wrapper, authorCanvas);
+  authorCanvas.before(wrapper);
   wrapper.appendChild(authorCanvas);
-  const fills = authorCanvas.clientWidth === width && authorCanvas.clientHeight === height;
-  wrapper.style.width = fills ? '100%' : '';
-  wrapper.style.height = fills ? '100%' : '';
+  const fillsWidth = authorCanvas.clientWidth === width;
+  const fillsHeight = authorCanvas.clientHeight === height;
+  wrapper.style.width = fillsWidth ? '100%' : '';
+  wrapper.style.height = fillsHeight ? '100%' : '';
   if (focused) authorCanvas.focus({ preventScroll: true });
 
   const statusBar = document.createElement('div');
@@ -152,19 +151,6 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   const record = ev => {
     events.push(ev);
     return ev;
-  };
-
-  const makePresentationCanvas = gen => {
-    const c = document.createElement('canvas');
-    c.dataset.exactReloadGen = String(gen);
-    c.style.position = 'absolute';
-    c.style.inset = '0';
-    c.style.width = '100%';
-    c.style.height = '100%';
-    c.style.pointerEvents = 'none';
-    c.style.visibility = 'hidden';
-    wrapper.appendChild(c);
-    return c;
   };
 
   const stillHeldActions = () => {
@@ -312,10 +298,18 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   authorCanvas.tabIndex = authorCanvas.tabIndex < 0 ? 0 : authorCanvas.tabIndex;
 
   async function warmCandidate(genInfo) {
-    const canvas = makePresentationCanvas(genInfo.gen);
-    const offscreen = canvas.transferControlToOffscreen();
-    const client = createWorkerClient(workerUrl);
     const { gen, wasmUrl, schemaUrl } = genInfo;
+    const canvas = document.createElement('canvas');
+    canvas.dataset.exactReloadGen = String(gen);
+    canvas.style.position = 'absolute';
+    canvas.style.inset = '0';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.style.pointerEvents = 'none';
+    canvas.style.visibility = 'hidden';
+    wrapper.appendChild(canvas);
+    const offscreen = canvas.transferControlToOffscreen();
+    const client = createWorkerClient('/dev/web-worker.mjs');
     const rect = authorCanvas.getBoundingClientRect();
     const config = {
       gen, wasmUrl, schemaUrl, canvas: offscreen, observe: !!options.onPublish,
@@ -353,8 +347,9 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
       return record({ ok: false, outcome: 'refused', error });
     }
     const old = active;
-    const page = documentPage ?? old?.genInfo.pageDigest;
-    const refresh = (old || documentPage) && genInfo.pageDigest !== page;
+    // An empty marker is a preview awaiting its first snapshot. A custom host can omit the marker.
+    const page = documentPage || old?.genInfo.pageDigest;
+    const refresh = (old || documentPage !== undefined) && genInfo.pageDigest !== page;
     if (refresh && !fromServer) {
       return record({ ok: false, outcome: 'refused', error: 'different page files' });
     }

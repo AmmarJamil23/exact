@@ -30,7 +30,7 @@ fn record_fields(row: &Value, native: bool) -> Vec<(String, &str, usize)> {
         .collect()
 }
 
-fn name(parts: &[&str]) -> String {
+fn name(parts: &[String]) -> String {
     let mut words = parts.iter().flat_map(|p| p.split('_'));
     let mut name = words.next().unwrap().to_owned();
     for word in words {
@@ -63,24 +63,27 @@ fn leaves(
         }
         end = layout.offset + layout.width;
         path.push(field);
-        let offset = base + layout.offset;
-        if let Some(child) = rust.get(ty) {
-            assert_eq!(child.stride * count, layout.width);
-            for i in 0..count {
-                if count > 1 {
-                    path.push(i.to_string());
-                }
-                leaves(rust, declared, native, child, offset + i * child.stride, path, getters);
-                if count > 1 {
-                    path.pop();
-                }
+        let child = rust.get(ty);
+        let stride = match (child, ty) {
+            (Some(r), _) => r.stride,
+            (_, "u64" | "i64") => 8,
+            (_, "u32" | "f32" | "ColourRole") => 4,
+            _ => panic!("unknown scalar {ty}"),
+        };
+        assert_eq!(stride * count, layout.width);
+        for i in 0..count {
+            let offset = base + layout.offset + i * stride;
+            if count > 1 {
+                path.push(i.to_string());
             }
-        } else {
-            getters.push(Getter {
-                name: name(&path.iter().map(String::as_str).collect::<Vec<_>>()),
-                offset,
-                ty: ty.to_owned(),
-            });
+            if let Some(child) = child {
+                leaves(rust, declared, native, child, offset, path, getters);
+            } else {
+                getters.push(Getter { name: name(path), offset, ty: ty.to_owned() });
+            }
+            if count > 1 {
+                path.pop();
+            }
         }
         path.pop();
     }
@@ -285,6 +288,8 @@ fn kotlin_layout_matches_rust_and_refuses_omitted_getter_offset_and_stride() {
     let mutant = seed(&mutant, order, &order.replace("24", "20"));
     let getter = "rowOffset(index, STRIDE, ScenePaintOrder.OFFSET_RANK)";
     let mutant = seed(&mutant, getter, "rowOffset(index, STRIDE, ScenePaintOrder.OFFSET_NODE)");
+    #[cfg(all(exact_native, exact_geometry_observers))]
+    let mutant = seed(&mutant, "SceneSite.OFFSET_MARGIN + 4)", "SceneSite.OFFSET_MARGIN + 8)");
     let children = getters(&source)["Array"].1["CHILDREN"].parse::<u32>().unwrap();
     let array = format!("const val CHILDREN: Int = {children}");
     let mutant = seed(&mutant, &array, &format!("const val CHILDREN: Int = {}", children + 1));
@@ -292,6 +297,8 @@ fn kotlin_layout_matches_rust_and_refuses_omitted_getter_offset_and_stride() {
     assert!(errors.contains("SceneNode.generation getter is missing"), "{errors}");
     assert!(errors.contains("ScenePaintOrder.STRIDE does not equal Rust 24"), "{errors}");
     assert!(errors.contains("ScenePaintOrder.rank: Kotlin Long at 0; Rust Long at 8"), "{errors}");
+    #[cfg(all(exact_native, exact_geometry_observers))]
+    assert!(errors.contains("SceneSite.margin1: Kotlin Float at "), "{errors}");
     assert!(
         errors.contains(&format!("SceneArray.CHILDREN should be {children} on Android")),
         "{errors}"

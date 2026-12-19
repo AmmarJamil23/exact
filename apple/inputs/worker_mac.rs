@@ -10,6 +10,12 @@ use names::IdentifierRows;
 #[path = "worker_inspector.rs"]
 mod inspector;
 
+#[cfg(exact_host_appkit)]
+#[path = "worker_list_placement.rs"]
+mod list_placement;
+#[cfg(exact_host_appkit)]
+pub use list_placement::*;
+
 // The caller transfers an unmeasured context with immutable font descriptors.
 // Only the engine thread may create or access the lazy measurement caches.
 struct MacFontSeed(ContextStyledMeasure);
@@ -218,6 +224,11 @@ pub(super) fn apply_window(
             .loaded
             .engine
             .update_column(id, sample, geometry.0, geometry.1),
+        #[cfg(exact_native)]
+        WindowEvent::PlaceLists(pixel) => {
+            core.loaded.engine.set_list_placement(true, pixel);
+            return Verdict::Accepted;
+        }
         WindowEvent::TextScale(scale) => core.loaded.engine.set_text_scale(scale),
         WindowEvent::Page {
             focused,
@@ -240,7 +251,7 @@ pub(super) fn apply_window(
     core.requests.geometry(result);
     let now = core.loaded.now();
     core.loaded.settle(now);
-    core.refresh_meta();
+    core.note_burst(matches!(result, Verdict::Accepted | Verdict::Queued));
     result
 }
 
@@ -324,11 +335,21 @@ pub(super) struct WindowRequests {
     pub(super) shortcut: Option<u64>,
     projected_shortcut: Option<u64>,
     in_flight: bool,
+    #[cfg(any(exact_mac_selection, exact_mac_replacements))]
+    pub(super) input_through: Option<u64>,
 }
 
 #[cfg(all(exact_native, exact_host_appkit))]
 impl WorkerCore {
     pub(super) fn post_window_input(&mut self, event: Event) -> Verdict {
+        // Each report sets the gesture it belongs to, as main does before a direct post.
+        if let Event::Observed { record, .. } = &event {
+            if record.kind == exact_scene::Observed::Scroll as u32 {
+                self.loaded
+                    .engine
+                    .set_scroll_interactive(record.interaction != 0);
+            }
+        }
         let request = match &event {
             Event::Shown { input, .. } => match **input {
                 Event::Native {
@@ -399,6 +420,12 @@ impl WorkerCore {
         }
         if self.requests.in_flight {
             return;
+        }
+        // Command-only turns can wake AppKit before the mailbox is drained.
+        // Cover only inputs consumed by this projection, never newer queued edits.
+        #[cfg(any(exact_mac_selection, exact_mac_replacements))]
+        if let Some(through) = self.requests.input_through.take() {
+            self.meta.0.lock().unwrap().appkit.settle_edits(through);
         }
         // No older frame is holding up publication. A resize without
         // a visual delta must not suppress the next authored transition.
@@ -518,13 +545,33 @@ pub unsafe extern "C" fn exact_worker_shortcut(
     }
 }
 
+#[cfg(exact_mac_replacements)]
+pub struct WindowBatch {
+    _hold: exact_engine_worker::RevisionHold<WorkerCapability>,
+}
+
+/// # Safety
+/// Main owns the live session. Release the batch even if a command closes its window.
+#[cfg(exact_mac_replacements)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_hold_revisions(raw: *mut c_void) -> Option<Box<WindowBatch>> {
+    let worker = (&*raw.cast::<WorkerSession>()).worker.as_ref()?;
+    Some(Box::new(WindowBatch {
+        _hold: worker.hold_revisions(),
+    }))
+}
+
+#[cfg(exact_mac_replacements)]
+#[no_mangle]
+pub extern "C" fn exact_worker_finish_window_updates(_batch: Box<WindowBatch>) {}
+
 /// # Safety
 /// Main owns the worker session. The receiver only copies updates during the call.
 /// A non-null, readable receipt selects just the instant reveals for that scene.
 /// Kind zero carries a dialog command (request zero) or a close decision.
-/// Kinds 1 to 3 and 5 to 8 are host commands. Kind 4 releases a context menu request.
+/// Kind 4 releases a context menu request. Host commands include text commands 61 to 73.
 /// Kind 9 releases input following a keyboard shortcut.
-#[cfg(exact_native)]
+#[cfg(all(exact_native, exact_host_appkit))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_take_window_updates(
     raw: *mut c_void,
@@ -827,6 +874,7 @@ type FrameReveals = (Acknowledgement, Vec<(u32, u32)>);
 
 #[derive(Default)]
 pub(super) struct Projection {
+    pub(super) edits: BTreeMap<u32, (u32, u64)>,
     #[cfg(all(exact_host_appkit, exact_native))]
     clears_sent: u64,
     #[cfg(all(exact_host_appkit, exact_core_product))]
@@ -858,9 +906,9 @@ pub(super) struct Frame {
     #[cfg(all(exact_host_appkit, exact_native))]
     column: exact_apple_session::ColumnRectC,
     #[cfg(all(exact_host_appkit, exact_native))]
-    scroll_targets: Vec<(ContentOwnerId, Option<SafeAreaInsets>)>,
+    scroll_targets: Vec<(ContentOwnerId, u8, Option<ScrollMeasurement>)>,
     #[cfg(exact_host_appkit)]
-    list_placements: BTreeMap<u32, exact_apple_session::ListPlacement>,
+    list_rows: BTreeMap<u32, exact_apple_session::ListRows>,
     #[cfg(all(exact_core_product, exact_tier2_text))]
     fonts: exact_apple_session::tier2_text::appkit::DrawFonts,
     quiet: Quiet,
@@ -924,35 +972,11 @@ pub unsafe extern "C" fn exact_worker_font_ref(
     s.frame_value(|frame| frame.fonts.get(face, size_bits))
 }
 
-/// # Safety
-/// Supply the live worker session for the presenting window and a null
-/// or writable pointer for each placement output.
-#[cfg(exact_host_appkit)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_list_placement_v2(
-    raw: *mut c_void,
-    node: u32,
-    shift: *mut f64,
-    end_slack: *mut f64,
-) -> usize {
-    let s = &*raw.cast::<WorkerSession>();
-    let placement = s.frame_value(|frame| {
-        frame
-            .list_placements
-            .get(&node)
-            .copied()
-            .unwrap_or_default()
-    });
-    if !shift.is_null() {
-        *shift = placement.shift;
-    }
-    if !end_slack.is_null() {
-        *end_slack = placement.end_slack;
-    }
-    placement.count
-}
-
 impl Projection {
+    pub(super) fn settle_edits(&mut self, through: u64) {
+        self.edits.retain(|_, (_, sequence)| *sequence > through);
+    }
+
     pub(super) fn take(&mut self) {
         self.visible = self.pending.take();
         #[cfg(any(exact_native, test))]
@@ -1022,12 +1046,12 @@ impl WorkerCore {
             shown,
             quiet,
             #[cfg(exact_host_appkit)]
-            list_placements: self
+            list_rows: self
                 .live_scroll_nodes
                 .iter()
                 .take_while(|_| has_lists)
                 .copied()
-                .filter_map(|node| Some((node, self.loaded.engine.list_placement(node)?)))
+                .filter_map(|node| Some((node, self.loaded.engine.list_rows(node)?)))
                 .collect(),
             #[cfg(exact_native)]
             revision: revision.header.revision,
@@ -1098,7 +1122,8 @@ pub unsafe extern "C" fn exact_worker_field_settled(
     generation: u32,
 ) -> bool {
     let s = &*raw.cast::<WorkerSession>();
-    !matches!(s.edits.get(&node), Some(&(g, _)) if g == generation)
+    let meta = s.meta.0.lock().unwrap();
+    !matches!(meta.appkit.edits.get(&node), Some(&(g, _)) if g == generation)
 }
 
 /// The store can be idle while an edit is still turning into a checkpoint.
@@ -1210,7 +1235,15 @@ pub unsafe extern "C" fn exact_worker_native(
     match exact_apple_session::captured_session::native_input(
         *target, kind, request, value, len, bound,
     ) {
-        Ok(input) => s.queue_input(*target, *identity, input, queued),
+        #[cfg(exact_mac_selection)]
+        // A shared field editor can detach while a newer scene is being applied.
+        Ok(Event::Native {
+            target,
+            kind:
+                exact_scene::NativeEvent::SelectionChange | exact_scene::NativeEvent::RangeReplacement,
+            ..
+        }) if !s.frame_value(|frame| frame.revision == target.revision) => false,
+        Ok(input) => s.queue_input(*target, identity, input, queued),
         Err(error) => {
             s.error = error;
             false
@@ -1229,12 +1262,8 @@ pub unsafe extern "C" fn exact_worker_submit(
     queued: *mut bool,
 ) -> bool {
     let s = &mut *raw.cast::<WorkerSession>();
-    s.queue_input(
-        *target,
-        *identity,
-        Event::Submit { target: *target },
-        queued,
-    )
+    let target = *target;
+    s.queue_input(target, identity, Event::Submit { target }, queued)
 }
 
 /// # Safety
@@ -1367,16 +1396,19 @@ pub unsafe extern "C" fn exact_worker_next_scroll_geometry(
     raw: *mut c_void,
     cursor: *mut usize,
     out: *mut ContentOwnerId,
-    prior: *mut SafeAreaInsets,
+    fields: *mut u8,
+    prior: *mut ScrollMeasurement,
 ) -> i32 {
     let session = &*raw.cast::<WorkerSession>();
-    let Some((id, edges)) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied()) else {
+    let Some((id, mask, sample)) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied())
+    else {
         return 0;
     };
     *cursor += 1;
     out.write(id);
-    if let Some(insets) = edges {
-        prior.write(insets);
+    fields.write(mask);
+    if let Some(value) = sample {
+        prior.write(value);
         2
     } else {
         1
@@ -1391,10 +1423,10 @@ pub unsafe extern "C" fn exact_worker_update_scroll_geometry(
     raw: *mut c_void,
     revision: u64,
     id: ContentOwnerId,
-    adjusted: *const SafeAreaInsets,
+    sample: *const ScrollMeasurement,
 ) -> i32 {
     let session = &mut *raw.cast::<WorkerSession>();
     session.post_window("scroll geometry", (-1, -2), |worker| {
-        worker.update_scroll_geometry(revision, id, adjusted.as_ref().copied())
+        worker.update_scroll_geometry(revision, id, sample.as_ref().copied())
     })
 }

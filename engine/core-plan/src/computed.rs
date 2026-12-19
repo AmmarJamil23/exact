@@ -280,6 +280,7 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::POINTER_EVENTS
                 | P::SCROLLBAR_WIDTH
                 | P::SCROLL_SNAP_TYPE
+                | P::SCROLL_SNAP_STOP
                 | P::SCROLL_SNAP_ALIGN
                 | P::ASPECT_RATIO
                 | P::LINE_CLAMP
@@ -838,7 +839,7 @@ impl BoundStyle for DynamicStyle {
                             .map(Declaration::Set)
                     })
                 })
-                .ok_or(CoreFault::InvalidPlan)?
+                .ok_or(CoreFault::MalformedStyle)?
         };
         if let Some((id, height)) = self.tracked {
             let scalar = choice_scalar(&d, height)?;
