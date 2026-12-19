@@ -49,7 +49,6 @@ import android.view.accessibility.AccessibilityNodeProvider
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
-import android.widget.EditText
 
 class BidiProbeInstrumentation : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
@@ -141,27 +140,32 @@ class BidiProbeInstrumentation : Instrumentation() {
             }
             expectComposition(expectedMixed, expectedMixed.length, false, "mixed-direction commit wrong")
 
+            fun expectSelection(start: Int, end: Int, reason: String) = runOnMainSync {
+                if (edit.selectionStart != start || edit.selectionEnd != end) {
+                    errors.add("$reason: expected ($start,$end) got (${edit.selectionStart},${edit.selectionEnd})")
+                }
+            }
+
             // Journey 3: Mid-string selection across RTL/LTR boundary stays preserved across
             // authoritative engine update (draft = "مرحبا Exact 99 שלום").
             val expectedUpdated = "\u0645\u0631\u062d\u0628\u0627 Exact 99 \u05e9\u05dc\u05d5\u05dd"
-            fun expectSelection(reason: String) = runOnMainSync {
-                if (edit.selectionStart != 6 || edit.selectionEnd != 11) {
-                    errors.add("$reason: expected (6,11) got (${edit.selectionStart},${edit.selectionEnd})")
-                }
-            }
             runOnMainSync {
                 keyboard().setSelection(6, 11)
             }
-            expectSelection("pre-update BiDi selection failed")
+            expectSelection(6, 11, "pre-update BiDi selection failed")
             val clicked = clickVirtualButton(canvas, "${targetContext.packageName}:id/btn-update")
             if (!clicked) {
                 errors.add("failed to click btn-update via CanvasAccessibility")
             }
-            val updatedLive = waitForEditTextValue(edit, 5_000L, expectedUpdated)
-            if (updatedLive != expectedUpdated) {
-                errors.add("authoritative BiDi update did not sync to EditText: $updatedLive")
+            var updatedLive = ""
+            val updated = waitForStateText(canvas, 10_000L) {
+                runOnMainSync { updatedLive = edit.text.toString() }
+                updatedLive == expectedUpdated && it.startsWith("State | v=$expectedUpdated | n=")
             }
-            expectSelection("authoritative BiDi update clobbered mid-string selection")
+            if (updatedLive != expectedUpdated || updated != "State | v=$expectedUpdated | n=1") {
+                errors.add("authoritative BiDi update did not sync: field=$updatedLive state=$updated")
+            }
+            expectSelection(6, 11, "authoritative BiDi update clobbered mid-string selection")
             check(errors.isEmpty()) { errors.joinToString(" ; ") }
 
             // Journey 4: Replace mid-string selection via composing span + finishComposingText.
@@ -240,16 +244,16 @@ class BidiProbeInstrumentation : Instrumentation() {
     }
 
     private fun waitForSync(activity: Activity) {
-        val deadline = System.currentTimeMillis() + 5_000L
-        while (System.currentTimeMillis() < deadline) {
+        val deadline = android.os.SystemClock.uptimeMillis() + 5_000L
+        while (android.os.SystemClock.uptimeMillis() < deadline) {
             if (findCanvasView(activity.window.decorView) != null) return
             Thread.sleep(50L)
         }
     }
 
     private fun waitForEditText(activity: Activity, timeoutMs: Long): ExactFieldHost.ExactEditText? {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadline = android.os.SystemClock.uptimeMillis() + timeoutMs
+        while (android.os.SystemClock.uptimeMillis() < deadline) {
             var found: ExactFieldHost.ExactEditText? = null
             runOnMainSync { found = findEditText(activity.window.decorView) }
             if (found != null) return found
@@ -302,22 +306,11 @@ class BidiProbeInstrumentation : Instrumentation() {
         timeoutMs: Long,
         pred: (String) -> Boolean,
     ): String {
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val deadline = android.os.SystemClock.uptimeMillis() + timeoutMs
         var last = ""
-        while (System.currentTimeMillis() < deadline) {
+        while (android.os.SystemClock.uptimeMillis() < deadline) {
             last = readStateText(canvas)
             if (pred(last)) return last
-            Thread.sleep(100L)
-        }
-        return last
-    }
-
-    private fun waitForEditTextValue(edit: EditText, timeoutMs: Long, expected: String): String {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        var last = ""
-        while (System.currentTimeMillis() < deadline) {
-            runOnMainSync { last = edit.text?.toString() ?: "" }
-            if (last == expected) return last
             Thread.sleep(100L)
         }
         return last
