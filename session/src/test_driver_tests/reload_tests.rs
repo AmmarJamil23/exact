@@ -8,10 +8,30 @@ fn run_inline(source: &str) -> exact_op::Outcome {
 
 #[test]
 fn seeded_stored_settings_precede_initializers_and_reload_keeps_edits() {
-    let out = run_inline(
+    let limit = exact_plan_observe::PERSIST_LIMIT;
+    let full = format!("{}\\n", "ø".repeat((limit - 4) / 2));
+    let numbers = vec!["1e100"; 170].join(",");
+    let lines = "\\n".repeat(3000);
+    let bound = format!("{limit} bytes");
+    let cases = [
+        (r#"typo "hello""#, "persist"),
+        ("edits 1", "persist"),
+        ("draft false", "string"),
+        ("tags [true]", "list of string"),
+        (r#"values ["Tea"]"#, "list of number"),
+        ("owner false", "string or null"),
+        (r#"tags ["a","b"]"#, "maximum 1"),
+        (&format!(r#"draft ["{lines}"]"#), "string"),
+        (&format!(r#"tags ["{lines}","b"]"#), "maximum 1"),
+        (&format!(r#"draft "{full}x""#), &bound),
+        (&format!("values [{numbers}]"), &bound),
+    ];
+    let mut source = format!(
         r#"component App:
   state draft = "" persist
   state tags: string[1] = [] persist
+  state values: number[] = [] persist
+  state owner: string? = none persist
   state initial = draft
   state edits = 0
   action edit(value: string):
@@ -44,37 +64,6 @@ test "fresh install":
   expect state draft == ""
   reload
   expect state draft == ""
-"#,
-    );
-    assert_eq!(out.text, "3 tests, 0 failed", "{:?}", out.findings);
-}
-
-#[test]
-fn seeded_invalid_settings_leave_the_case_unknown_before_open() {
-    let limit = exact_plan_observe::PERSIST_LIMIT;
-    let full = format!("{}\\n", "ø".repeat((limit - 4) / 2));
-    let numbers = vec!["1e100"; 170].join(",");
-    let lines = "\\n".repeat(3000);
-    let bound = format!("{limit} bytes");
-    let cases = [
-        (r#"typo "hello""#, "persist"),
-        ("edits 1", "persist"),
-        ("draft false", "string"),
-        (r#"tags ["a","b"]"#, "maximum 1"),
-        (&format!(r#"draft ["{lines}"]"#), "string"),
-        (&format!(r#"tags ["{lines}","b"]"#), "maximum 1"),
-        (&format!(r#"draft "{full}x""#), &bound),
-        (&format!("values [{numbers}]"), &bound),
-    ];
-    let mut source = format!(
-        r#"component App:
-  state draft = "" persist
-  state tags: string[1] = [] persist
-  state values: number[] = [] persist
-  state edits = 0
-  view:
-    text draft
-
 test "at the limit":
   stored draft "{full}"
   expect state draft == "{full}"
@@ -84,12 +73,11 @@ test "at the limit":
         source.push_str(&format!("test \"case {i}\":\n  stored {fixture}\n"));
     }
     let out = run_inline(&source);
-    assert_eq!(out.text, "9 tests, 0 failed, 8 unknown", "{:?}", out.findings);
+    assert_eq!(out.text, "15 tests, 0 failed, 11 unknown");
     for (i, (_, reason)) in cases.iter().enumerate() {
-        let row = &out.result["tests"][i + 1];
-        let error = row["unknown"].as_str().unwrap();
-        assert!(error.contains("stored"), "{error}");
-        assert!(error.contains(reason), "{error}");
+        let row = &out.result["tests"][i + 4];
+        let why = row["unknown"].as_str().unwrap();
+        assert!(why.contains("stored") && why.contains(reason), "{why}");
         assert_eq!(out.findings[i].id, "verify.incomplete");
         assert!(row["checkpoint"].is_null());
     }

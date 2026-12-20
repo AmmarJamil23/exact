@@ -7,7 +7,7 @@ use crate::{Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
 use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, Viewport, DEFAULT_VIEWPORT};
 use exact_origin_state::time::WallTime;
-use exact_plan::{Plan, SlotsId, Value};
+use exact_plan::{Plan, SlotsId, TypeKind, Value};
 use exact_plan_observe::{decode, encode, PERSIST_LIMIT};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -282,9 +282,15 @@ impl Case {
             } else {
                 exact_plan_observe::decode_observed(plan, row.ty, value, |_| {})
             }
-            .ok_or_else(|| match plan.list_maximum(row.ty) {
-                Some(n) => format!("{at} needs a list (maximum {n})"),
-                None => format!("{at} needs type {}", plan.str(plan.type_(row.ty).name)),
+            .ok_or_else(|| {
+                let ty = plan.type_(row.ty);
+                let name = plan.str(plan.type_(ty.elem.unwrap_or(row.ty)).name);
+                match (ty.kind, plan.list_maximum(row.ty)) {
+                    (_, Some(n)) => format!("{at} needs a list of {name} values (maximum {n})"),
+                    (TypeKind::List, _) => format!("{at} needs a list of {name} values"),
+                    (TypeKind::Option, _) => format!("{at} needs {name} or null"),
+                    _ => format!("{at} needs type {name}"),
+                }
             })?;
             if !decoded.conforms(plan, row.ty) {
                 let why = exact_plan::mismatch(plan, &decoded, row.ty);
