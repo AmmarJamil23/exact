@@ -208,19 +208,59 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    fn stmt(
+        &mut self,
+        action: ActionsId,
+        asm: &mut Asm,
+        (stmt, rest): (&Stmt, &[Stmt]),
+        scope: &mut Scope,
+        locals: &mut u16,
+        parameter: bool,
+    ) -> Result<(), Box<LowerError>> {
+        if let Stmt::Match {
+            subject,
+            some,
+            none,
+            ..
+        } = stmt
+        {
+            let (inner, is_none, end) =
+                expr::bind_some(self, asm, subject, &some.0, scope, locals)?;
+            self.block(action, asm, &some.1, &inner, locals, 0)?;
+            *locals -= 1;
+            asm.drop_local().jump(end);
+            asm.place(is_none).simple(Opcode::Pop);
+            self.block(action, asm, none, scope, locals, 0)?;
+            asm.place(end);
+        } else {
+            self.effect(action, asm, (stmt, rest), scope, locals, parameter)?;
+        }
+        Ok(())
+    }
+
     // Keep the temporary values for commands and writes off the stack
     // while descending through conditional blocks.
     fn effect(
         &mut self,
         action: ActionsId,
         asm: &mut Asm,
-        stmt: &Stmt,
-        scope: &Scope,
+        (stmt, rest): (&Stmt, &[Stmt]),
+        scope: &mut Scope,
         locals: &mut u16,
+        parameter: bool,
     ) -> Result<(), LowerError> {
+        if let Stmt::Command { args, span, .. } = stmt {
+            let shapes = &self.types.shapes;
+            if shapes.named_origin_add(*span) && uses_write_id(rest, *span, shapes) {
+                self.origin_write(asm, args, *span, scope, *locals, true)?;
+                let at = crate::next_local(locals, *span)?;
+                scope.push_write_id(*span, u32::from(at));
+                return Ok(());
+            }
+        }
         let root = self.root;
         match stmt {
-            Stmt::Call { .. } | Stmt::If { .. } | Stmt::MatchArms { .. } => {
+            Stmt::Call { .. } | Stmt::If { .. } | Stmt::Match { .. } | Stmt::MatchArms { .. } => {
                 unreachable!("handled by the block")
             }
             Stmt::Assign { target, expr, span } => {
@@ -396,32 +436,6 @@ impl Lowerer<'_> {
                 }
                 self.emit_command(asm, action, name, args.len() + usize::from(iframe), *span)?;
             }
-            Stmt::Let { .. } | Stmt::Match { .. } => {
-                unreachable!("handled by stmt")
-            }
-        }
-        Ok(())
-    }
-
-    fn stmt(
-        &mut self,
-        action: ActionsId,
-        asm: &mut Asm,
-        (stmt, rest): (&Stmt, &[Stmt]),
-        scope: &mut Scope,
-        locals: &mut u16,
-        parameter: bool,
-    ) -> Result<(), Box<LowerError>> {
-        if let Stmt::Command { args, span, .. } = stmt {
-            let shapes = &self.types.shapes;
-            if shapes.named_origin_add(*span) && uses_write_id(rest, *span, shapes) {
-                self.origin_write(asm, args, *span, scope, *locals, true)?;
-                let at = crate::next_local(locals, *span)?;
-                scope.push_write_id(*span, u32::from(at));
-                return Ok(());
-            }
-        }
-        match stmt {
             Stmt::Let { name, expr, .. } => {
                 // Expanded calls start with a let for each capture and argument.
                 // Collection write sites address those locals outside the plan.
@@ -437,35 +451,6 @@ impl Lowerer<'_> {
                 let at = crate::next_local(locals, expr.span())?;
                 scope.push_let(name, u32::from(at), ty);
             }
-            Stmt::Match {
-                subject,
-                some,
-                none,
-                ..
-            } => {
-                let bound_ty = match expr::compile(self, asm, subject, scope, locals)? {
-                    Ty::Option(t) => *t,
-                    _ => Ty::Unknown,
-                };
-                let is_none = asm.label();
-                let end = asm.label();
-                asm.jump_if_none(is_none);
-                asm.simple(Opcode::Unwrap);
-                asm.bind_local();
-                let index = crate::next_local(locals, subject.span())?;
-                let mut inner = scope.clone();
-                inner.push_let(&some.0, u32::from(index), bound_ty);
-                self.block(action, asm, &some.1, &inner, locals, 0)?;
-                *locals -= 1;
-                asm.drop_local();
-                asm.jump(end);
-                asm.place(is_none);
-                asm.simple(Opcode::Pop);
-                self.block(action, asm, none, scope, locals, 0)?;
-                asm.place(end);
-            }
-            Stmt::MatchArms { .. } => unreachable!("handled by the block"),
-            _ => self.effect(action, asm, stmt, scope, locals)?,
         }
         Ok(())
     }

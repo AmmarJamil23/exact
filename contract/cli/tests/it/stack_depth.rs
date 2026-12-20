@@ -131,6 +131,9 @@ fn expanded_action_calls_fit_a_small_stack() {
         source.push_str(&format!("  view\n    button \"Go\" press=a{last}\n"));
         (source, None)
     };
+    // Reserve room for the CLI. Run first to avoid reusing a larger worker stack.
+    let option = "match some(n)\n      case none\n        n = 0\n      case some(x)\n        ";
+    check_stack_pass(chain(340, option).0, "lower".into(), 1536);
     for guard in ["if n < 1\n      ", "match \"go\"\n      case _\n        "] {
         check_stack_pass(chain(510, guard).0, "lower".into(), 2048);
     }
