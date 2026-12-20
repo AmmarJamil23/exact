@@ -1,5 +1,4 @@
-//! The private host set has no socket or engine. Dropping it closes the browser
-//! before its temporary directory goes away, even if the first Open failed.
+//! A case owns its publication and browser. No socket or engine is attached.
 use super::*;
 use crate::{hosts::Running, test_driver::TestResult, Hosts};
 use contract_syntax::{Span, Step, TapForm, TestDecl};
@@ -66,23 +65,46 @@ pub(super) fn run(
         steps.push((step.span(), action));
     }
     let dir = tempfile::tempdir().map_err(|e| setup(e.to_string()))?;
-    let component = dir.path().join("component");
-    let app = if app.is_file() {
-        standalone(app, source, &component).map_err(setup)?;
-        &component
-    } else {
-        app
-    };
-    let mut browser = Running::new(hosts.clone(), dir.path(), Some(app), None);
-    browser.get("web").map_err(|e| setup(e.message))?;
     let mut result = TestResult::default();
-    for (span, step) in steps {
-        if let Err(why) = step.execute(&mut browser, inputs) {
-            result.failures.push(format!("{span}: {why}"));
-            break;
+    let run = || -> Result<(), String> {
+        let component = dir.path().join("component");
+        let app = if app.is_file() {
+            standalone(app, source, &component)?;
+            &component
+        } else {
+            app
+        };
+        let mut browser = Running::new(hosts.clone(), dir.path(), Some(app), None);
+        let launch = browser.get("web").map(|_| ()).map_err(|e| e.message);
+        if launch.is_ok() {
+            for (span, step) in steps {
+                if let Err(why) = step.execute(&mut browser, inputs) {
+                    result.failures.push(format!("{span}: {why}"));
+                    break;
+                }
+            }
+            result.checkpoint = Some(browser.checkpoint("web"));
         }
+        match browser.end_host("web").map(|answer| answer.result) {
+            Some(Ok(Hosted::Closed)) => {}
+            Some(Err(e)) => result
+                .failures
+                .push(format!("Browser cleanup: {}", e.message)),
+            None if launch.is_err() => {}
+            _ => result.failures.push("Missing browser close receipt".into()),
+        }
+        launch
+    };
+    let launch = run();
+    if let Err(e) = dir.close() {
+        result.failures.push(format!("Remove test directory: {e}"));
     }
-    result.checkpoint = Some(browser.checkpoint("web"));
+    if let Err(e) = launch {
+        if result.failures.is_empty() {
+            return Err(setup(e));
+        }
+        result.failures.insert(0, e);
+    }
     Ok(result)
 }
 
@@ -99,7 +121,7 @@ impl Action<'_> {
         };
         match self {
             Self::Open(url) => match send(Record::Open(url.into()))? {
-                Hosted::Opened(Ok(_)) => inputs.push(format!("open {url}")),
+                Hosted::Opened(Ok(actual)) if actual == url => inputs.push(format!("open {url}")),
                 Hosted::Opened(Err(e)) => {
                     return Err(format!("open {url}: {}. {}", e.detail, e.fix))
                 }
@@ -117,16 +139,6 @@ impl Action<'_> {
                 _ => return Err(format!("the browser did not accept {name}")),
             },
             Self::Text(id, expected) => {
-                if id.is_empty()
-                    || !matches!(
-                        send(Record::Inspect(id.into())),
-                        Ok(Hosted::Inspected { .. })
-                    )
-                {
-                    return Err(format!(
-                        "could not inspect a mounted node with testId {id:?}"
-                    ));
-                }
                 let Hosted::Texts(parts) = send(Record::Texts(id.into()))? else {
                     return Err(format!("could not read text for {id:?}"));
                 };

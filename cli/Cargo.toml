@@ -58,6 +58,7 @@ exact-session-host-engine = { path = "../session/host/engine" }
 exact-session-verify = { path = "../session/verify" }
 exact-session-ios = { path = "../session/ios" }
 exact-session-web = { path = "../session/web" }
+signal-hook = "0.4"
 
 # toml and serde_json: the operation table is TOML, with each output schema
 # as JSON, read once at build.

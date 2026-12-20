@@ -265,17 +265,21 @@ test "Add one in the browser" on web
   expect text "count" == "2"
 ```
 
-The browser opens `/` by default and supports the following steps.
+The browser opens `/` by default. If several mounted elements share a test ID, Exact uses the first in tree order.
 
-| Step | What the browser does |
+| Step | What must happen for the step to pass |
 | --- | --- |
-| `at "/notes/1"` | Opens this URL at launch. Put it first. |
-| `tap "id"` | Presses the center of a control by test ID. |
-| `type "id" "text"` | Replaces the field’s whole value. |
-| `back` | Traverses browser history. The step fails if there is no previous page from this app. |
-| `expect text "id" == "…"` | Joins the mounted target’s text in order and compares it exactly. A missing target fails even for `""`. |
+| `at "/notes/1"` | Put this first to choose the launch URL. The app must accept the URL, present a frame and agree with the browser’s address. The same checks apply to `/`. |
+| `tap "id"` | The center of the control must be in the viewport and hit the control or a descendant. The browser must deliver a trusted press and click there. A covered, disabled, inert or hidden control fails. Exact does not scroll it into view. |
+| `type "id" "text"` | The field must receive the press, take focus and receive a trusted edit. Both the delivered value and the value read back from that field must match the entire string. Failures show the expected and actual values except for password fields. |
+| `back` | The browser must reach the previous history entry from this publication and present its URL. An empty history fails. |
+| `expect text "id" == "…"` | Exact checks that the target is mounted and joins its text in tree order in one reading of the presented page. The result must match exactly. A missing target fails even for `""`. |
 
-Every other step makes the case `unknown`, including point or modified taps, drags, keys, appends, clock and data steps, fixture replies, reloads and other assertions. A test limited to other hosts is also `unknown`. Exact checks the whole case before opening a browser for it. The first unsupported step appears with its file, line and column in `verify.incomplete`. Failed and unknown cases both give exit status 1.
+After input and before reading text, Exact waits two animation frames for a stable, presented revision. It repeats that wait up to eight times if the revision changes or presentation is pending. It never retries a comparison until the expected text appears. Timers and network requests can still be outstanding.
+
+Every other step makes the whole case `unknown`. This includes modified and point taps, other gestures, drag and drop, keys, clipboard operations, appends, pickers, authorization, refusal checks, launch settings other than `at`, device and keyboard changes, data and clock controls, requests and fixture replies, reload, close, screenshots, MIDI, performance measurements and all other assertions. A test limited to other hosts is also `unknown`. Exact checks the whole case before opening a browser for it. The first unsupported step appears with its file, line and column in `verify.incomplete`. Failed and unknown cases both give exit status 1.
+
+Each case rebuilds the site and starts a browser. On a shared Mac, two runs that read the last row of a 79,472-node example took 30 and 34 seconds per case. Exact closes the browser and server and removes the private directory even when a step fails. A browser operation that takes over 30 seconds fails. Ctrl-C during publication takes effect when publication finishes.
 
 ## Walk the app with exact verify
 

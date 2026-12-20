@@ -8,6 +8,11 @@ pub fn test(request: &Request) -> Outcome {
         return exact_session::cli::test_with_builder(request, crate::APP_BUILDER);
     }
     // A refused case must not need a browser or fetch its tools.
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook = match signal_hook::flag::register(signal_hook::consts::SIGINT, cancelled.clone()) {
+        Ok(hook) => hook,
+        Err(e) => return Outcome::refused(vec![crate::internal(&e.to_string(), None)]),
+    };
     let parts = std::sync::OnceLock::new();
     let launch = std::sync::Arc::new(move |app: &std::path::Path, dir: &std::path::Path| {
         if let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT") {
@@ -18,10 +23,16 @@ pub fn test(request: &Request) -> Outcome {
                 .as_ref()
                 .map_err(ToString::to_string)?;
         }
-        Ok(Box::new(exact_session_web::Web::launch_at(app, dir)?) as _)
+        Ok(Box::new(exact_session_web::Web::launch_test(
+            app,
+            dir,
+            cancelled.clone(),
+        )?) as _)
     });
     let hosts = exact_session::Hosts::default().carrier("web", launch);
-    exact_session::cli::web_test(request, hosts)
+    let result = exact_session::cli::web_test(request, hosts);
+    signal_hook::low_level::unregister(hook);
+    result
 }
 
 pub fn verify(request: &Request) -> Outcome {

@@ -118,3 +118,108 @@ test "no previous entry"
         .unwrap()
         .contains("browser history"));
 }
+
+#[test]
+fn web_tests_refuse_every_other_step_before_launch() {
+    use contract_syntax::Step;
+    use std::collections::BTreeSet;
+
+    // ExpectPerf must follow Perf. A refusal names the enclosing block.
+    let refused = r#"tap "id" expect refusal
+tap "id" drag 10 0
+size 500x700
+stored draft "old"
+epoch 1
+time-zone "UTC"
+locale "fr-FR"
+prefer prefers-color-scheme light
+before data
+answer fetch "/a" with 200 {}
+fail fetch "/a"
+answer call "op" with 1
+fail call "op" as unavailable times 1
+pass fetch "/a"
+request POST "/a" {}
+fresh
+seed 1
+type "id" "x" expect refusal
+type "id" key "Escape"
+pick "id" cancel
+authorize cancel
+type "id" copy
+clock settle
+rotate portrait
+fold 130
+keyboard height 100
+await keyboard overlap
+resize 500x700
+screenshot "file.png"
+expect refusal "edit"
+expect tree has "id"
+expect disabled "id"
+expect focused "id"
+expect layout "id" left == 0
+expect name "id" == "A"
+expect drag "id" has "text/plain" == "A"
+reload
+close
+expect state x == 0
+expect mediasession title == "Song"
+expect mediasession has "play"
+expect sound has "note"
+expect wakelock held
+tap midi "keys" 90 00 08
+perf
+    tap "id"
+  expect perf built "id" <= 1
+expect fetch "/a" method POST times == 1
+expect request GET "/a"
+expect no requests
+expect no failures
+type "id" "x" append
+tap "id" modifiers "Shift"
+tap "id" at 3 5
+tap "id" dragenter text "A"
+tap "id" drop text "A"
+tap "id" hover
+tap "id" dblclick
+tap "id" contextmenu
+tap "id" into "key"
+tap "id" history -1
+tap "id" pinch 2
+tap "id" wheel 1 2
+tap "id" mediasession "play"
+"#;
+    let mut suite = String::new();
+    for (n, line) in refused.lines().enumerate() {
+        if !line.starts_with(' ') {
+            suite.push_str(&format!("test \"case {n}\"\n  "));
+        }
+        suite.push_str(line);
+        suite.push('\n');
+    }
+    let tests = contract::tests(&suite).unwrap();
+    let mut kinds = BTreeSet::from(["At", "Back", "ExpectText", "Tap", "Type"]);
+    kinds.extend(tests.iter().flat_map(|t| t.steps.iter().map(Step::kind)));
+    assert_eq!(kinds, Step::KINDS.iter().copied().collect());
+    let (out, _) = run(
+        "exact test web",
+        &[
+            ("app.contract", b"broken"),
+            ("app.test.contract", suite.as_bytes()),
+        ],
+    );
+    assert_eq!(out.findings.len(), tests.len());
+    for (case, finding) in tests.iter().zip(out.findings) {
+        assert_eq!(finding.id, "verify.incomplete");
+        assert_eq!(
+            finding.range.unwrap().line,
+            case.steps[0].span().line as usize
+        );
+        assert!(
+            finding.message.contains("web tests do not support"),
+            "{}",
+            finding.message
+        );
+    }
+}
