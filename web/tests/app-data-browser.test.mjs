@@ -799,12 +799,12 @@ test.each(['chromium', 'webkit'])('a hidden file picker sends typed metadata and
     await toggle.click();
     await page.locator('input[type=file]').waitFor({ state: 'detached' });
     await toggle.click();
-    await pick('memo.txt');
+    for (const name of ['first.txt', 'memo.txt']) await pick(name);
     await page.waitForFunction(() => typeof window.enablePicker === 'function');
     await page.evaluate(() => window.enablePicker());
     await page.getByText('memo.txt text/plain').waitFor();
-    await page.waitForFunction(() => window.saved);
-    expect(await page.evaluate(() => window.saved)).toEqual([['picked', 'memo.txt']]);
+    await page.waitForFunction(() => window.saved?.at(-1)?.[1] === 'memo.txt');
+    expect(await page.evaluate(() => window.saved)).toEqual([['picked', 'first.txt'], ['picked', 'memo.txt']]);
   } finally {
     await browser?.close();
     rmSync(app, { recursive: true, force: true });

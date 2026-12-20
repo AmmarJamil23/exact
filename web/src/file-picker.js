@@ -1,6 +1,6 @@
 function openFilePicker(input) {
   if (input.matches(':disabled')) return;
-  input.value = '';
+  if (input.files.length) input.files = new DataTransfer().files;
   input.addEventListener('click', e => e.stopImmediatePropagation(), {capture:true, once:true});
   input.click();
 }
