@@ -89,8 +89,17 @@ export function probe() { return typeof fetch; }"#,
         );
         assert_eq!(fetch_warnings(), warnings, "{name}");
     }
-    app.write("client.ts", r#"export {fetch} from "exact:http";"#);
-    for module in ["exact:http", "./client"] {
+    app.write("data.mjs/index.ts", "export const fetch = 0;");
+    for file in ["client.ts", "data.mts", "query.cts"] {
+        app.write(file, r#"export {fetch} from "exact:http";"#);
+    }
+    for module in [
+        "exact:http",
+        "./client",
+        "./data.mjs",
+        "./query.cjs",
+        "./client.jsx",
+    ] {
         let source = format!(
             r#"export const grants = "net.fetch https://api.example.test";
 import {{ fetch }} from "{module}";

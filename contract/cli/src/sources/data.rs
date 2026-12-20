@@ -1,8 +1,6 @@
 //! The declarations needed by TypeScript imports and package views. Data
 //! imports retain their module rows for admission (LLP 1133 D6 rule 1);
 //! a view's rows are retained only if the expanded root places that view.
-//! The TypeScript walk matches the bake's `usedPackages`
-//! (`js/bake/src/typescript.mjs`).
 
 use super::{Loader, Package};
 #[cfg(feature = "ts-imports")]
@@ -453,35 +451,24 @@ fn imported(
     }
 }
 
-/// The file an import of `base` names, as the bake finds it: as written,
-/// with a TypeScript or JavaScript extension, as a directory's index, or a
-/// `.js` or `.mjs` name for the `.ts` or `.tsx` file it is emitted from.
+/// Follow emitted names to the sources staged by `js/ts-build/src/snapshot.rs`.
 fn ts_file(base: &Path) -> Option<PathBuf> {
-    let text = base.to_string_lossy();
-    let mut candidates: Vec<String> = [
-        "",
-        ".ts",
-        ".tsx",
-        ".mts",
-        ".js",
-        ".mjs",
-        "/index.ts",
-        "/index.js",
-    ]
-    .iter()
-    .map(|e| format!("{text}{e}"))
-    .collect();
-    let stem = text
-        .strip_suffix(".mjs")
-        .or_else(|| text.strip_suffix(".js"));
-    candidates.extend(
-        stem.into_iter()
-            .flat_map(|s| [format!("{s}.ts"), format!("{s}.tsx")]),
-    );
-    candidates
+    let sources: &[&str] = match base.extension().and_then(|ext| ext.to_str()) {
+        Some("js" | "jsx") => &["ts", "tsx"],
+        Some("mjs") => &["mts"],
+        Some("cjs") => &["cts"],
+        _ => &[],
+    };
+    ["", "ts", "tsx", "mts", "js", "mjs"]
         .into_iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
+        .map(|ext| base.with_added_extension(ext))
+        .chain(sources.iter().map(|ext| base.with_extension(ext)))
+        .chain(
+            ["index.ts", "index.js"]
+                .into_iter()
+                .map(|name| base.join(name)),
+        )
+        .find(|path| path.is_file())
 }
 
 /// Runtime imports are expression and module nodes. TypeScript import types
