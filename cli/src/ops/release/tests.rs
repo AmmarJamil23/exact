@@ -35,13 +35,14 @@ component Clock
   action tick
     running = false
   view
-    text "Clock"
+    text "Clock" --edge="var(--exact-safe-area-inset-left)"
 "#;
     std::fs::write(root.join("app.contract"), app).unwrap();
     std::fs::write(root.join("clock.contract"), clock).unwrap();
     std::fs::write(root.join("unrelated.contract"), app).unwrap();
     let mut steps = Vec::new();
     migration_checklist(root, &mut steps).unwrap();
+    assert!(steps.iter().any(|s| s.contains("padding-left")));
     let warnings: Vec<_> = steps
         .iter()
         .filter(|s| s.contains("type-child-resource"))

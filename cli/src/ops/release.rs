@@ -1413,6 +1413,7 @@ pub fn symbolicate(request: &Request) -> Outcome {
 /// migration checklist or the P15 1.0 GA stability inventory (`LLP 1209.008` D1, D3, D4).
 pub fn migrate(request: &Request) -> Outcome {
     if request.flag("stability-inventory") {
+        let count = STABILITY_INVENTORY.len();
         return Outcome::new(
             json!({
                 "from_exact2": false,
@@ -1420,10 +1421,7 @@ pub fn migrate(request: &Request) -> Outcome {
                 "os_support_policy": BETA_OS_SUPPORT_POLICY,
                 "checklist": [],
             }),
-            format!(
-                "1.0 stability inventory: {} surface families",
-                STABILITY_INVENTORY.len()
-            ),
+            format!("1.0 stability inventory: {count} surface families"),
         );
     }
     let from_exact2 = request.flag("from-exact2");
@@ -1478,12 +1476,14 @@ fn migration_checklist(project: &Path, checklist: &mut Vec<String>) -> std::io::
                 checklist.push(format!("{file}: ready for `contract migrate`."));
                 edits.push((path, source, after));
             }
-            Err(errors) => checklist.extend(errors.into_iter().map(|error| {
-                format!(
-                    "{file}:{}:{}: {}",
-                    error.span.line, error.span.col, error.message
-                )
-            })),
+            Err(errors) => {
+                for e in errors {
+                    checklist.push(format!("{file}:{}: {}", e.span, e.message));
+                }
+                if let Ok(after) = contract_syntax::migrate::migrate(&source) {
+                    edits.push((path, source, after));
+                }
+            }
             Ok(_) => {}
         }
     }
