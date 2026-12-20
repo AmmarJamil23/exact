@@ -88,7 +88,9 @@ describe('shop publication', () => {
         port: 0,
         fetch(request) {
           const path = new URL(request.url).pathname;
-          if (/^\/regions\/[\w-]+\.js$/.test(path)) return new Response(Bun.file(join(site, path)));
+          if (/^\/(?:regions\/[\w-]+|assets\/session\.[a-f0-9]{12})\.js$/.test(path)) {
+            return new Response(Bun.file(join(site, path)));
+          }
           if (path === '/exact-modules.mjs' || /^\/exact-pkg\/local\/[a-z-]+\/[a-f0-9]{64}\.mjs$/.test(path)) {
             return new Response(Bun.file(join(site, path)));
           }
