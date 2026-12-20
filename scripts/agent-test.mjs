@@ -771,7 +771,7 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
     const armed = new Map(), armedSources = new Map(); // outstanding counted faults
     // Advice beside the verdict, never a failure: a `fail fetch` armed before the app's data first loaded (app farm
     // round 2: six builds read the failed first load as a broken app; a client that must sync once cannot open offline).
-    const notes = [], shots = []; // `shots`: the paths of the test's own `screenshot` steps (verify --shots copies them)
+    const notes = [], shots = [], replayed = new Map(); // Keep every shot for --shots and the latest replay of each path for matches.
     for (const st of granted.length ? t.steps : []) if (['fail-fetch', 'pass-fetch', 'hold-fetch', 'release-fetch', 'answer-stream', 'pass-stream'].includes(st.op) && !prefixMatchesGrants(st.prefix, granted)) notes.push(`line ${st.line}: \`${st.op.replace('-', ' ')} ${JSON.stringify(st.prefix)}\` names no origin app.ts fetches (its net.fetch grants: ${granted.join(', ')}), so it changes nothing`);
     const early = earlyNoteFor(t.steps, notes);
     for (const st of t.steps) {
@@ -1188,7 +1188,9 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
           case 'screenshot': {
             const path = replayShots ? resolve(replayShots, `t${n}-s${t.steps.indexOf(st)}-${basename(st.path)}`) : resolve(st.path);
             if (replayShots) mkdirSync(replayShots, { recursive: true });
-            await s.screenshot(path); shots.push(path); break;
+            await s.screenshot(path);
+            if (replayShots) replayed.set(resolve(st.path), path);
+            shots.push(path); break;
           }
           case 'expect-tree': {
             const tree = await s.tree();
@@ -1223,7 +1225,8 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
           }
           case 'expect-sample':
           case 'expect-screenshot': {
-            const message = await paintExpectation(s, st, file);
+            const reference = st.reference && replayed.get(resolve(dirname(file), st.reference));
+            const message = await paintExpectation(s, reference ? { ...st, reference } : st, file);
             if (message) await fail(`${at}: ${message}`);
             break;
           }

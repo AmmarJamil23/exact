@@ -574,70 +574,65 @@ export function element(e) {
   }
 }, 180_000);
 
-test('ordinary expect layout stops before following tap on stale-node refusal but continues on numerical mismatch', () => {
-  const dir = scratch('exact-layout-stale-stop-');
-  writeFileSync(join(dir, 'app.json'), JSON.stringify({
-    name: 'StaleStop',
-    app: { id: 'test.layout.stalestop', name: 'StaleStop' },
-    host: { web: {} },
-    rust: false,
-  }));
-  writeFileSync(join(dir, 'app.contract'), `component App
-  view
-    column
-      box testId="row" width=120 height=40
-      button "Submit" testId="submit"
-`);
-  const testFile = join(dir, 'app.test.contract');
+test('layout refuses stale nodes, records mismatches and checks the replay’s own screenshots', () => {
+  const dir = scratch('exact-layout-stale-stop-'), testFile = join(dir, 'app.test.contract');
+  writeFileSync(join(dir, 'app.contract'), 'component App\n  view\n    box testId="row" width=120 height=40\n');
   writeFileSync(testFile, `test "stale node stops before tap submit"
   expect layout "row" width == 40
   tap "submit"
-test "numerical mismatch continues to tap submit"
+test "a width mismatch still runs the tap and compares the row before and after"
   expect layout "row" width == 40
+  screenshot "row.png"
+  expect screenshot "row" matches "row.png"
   tap "submit"
+  expect screenshot "row" matches "row.png"
+  screenshot "row.png"
+  expect screenshot "row" matches "row.png"
+test "a different test still reads its fixture"
+  expect screenshot "row" matches "row.png"
 `);
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const script = join(dir, 'drive.mjs');
+  const root = fileURLToPath(new URL('..', import.meta.url)), script = join(dir, 'drive.mjs');
   writeFileSync(script, `import { mock } from 'bun:test';
+import { writeFileSync } from 'node:fs';
+import { encodePng } from ${JSON.stringify(join(root, 'scripts/png.mjs'))};
+const image = shade => encodePng({ width: 120, height: 40, data: Buffer.alloc(120 * 40 * 4, Buffer.from([shade, shade, shade, 255])) });
+writeFileSync('row.png', image(255));
 const taps = [];
 let run = 0;
 mock.module(${JSON.stringify(join(root, 'scripts/agent.mjs'))}, () => ({
   open: async () => {
-    const id = ++run;
+    const id = ++run, row = { id: 1, type: 'View', props: { testId: 'row' } };
     return {
-      host: 'linux',
-      session: 'main',
-      now: 0,
-      carrier: { hostLines: [] },
+      host: 'linux', session: 'main', now: 0, carrier: { hostLines: [] },
+      async screenshot(path) {
+        writeFileSync(path, image(taps.at(-1)?.[0] === id ? 0 : 255));
+        return { screenshot: path, w: 120, h: 40 };
+      },
       async clock() { return { clock: 0, settled: true }; },
       async state() { return { slots: {}, derives: {}, resources: {}, mutationRequests: 0 }; },
-      async tree() { return { generation: 1, epoch: 1, incarnation: 1, nodes: [{ id: 1, type: 'View', props: { testId: 'row' } }, { id: 2, type: 'Pressable', props: { testId: 'submit' } }] }; },
+      async tree() { return { generation: 1, epoch: 1, incarnation: 1, nodes: [row, { id: 2, type: 'Pressable', props: { testId: 'submit' } }] }; },
       async layout(nid) {
         if (id === 1) throw Object.assign(new Error(\`layout: stale node #\${nid}\`), { reply: { error: \`stale node #\${nid}\` } });
-        return { node: { generation: 1, epoch: 1, incarnation: 1, id: nid, type: 'View', props: { testId: 'row' }, space: { viewport: { x: 0, y: 0, w: 120, h: 40 } } } };
+        return { node: { generation: 1, epoch: 1, incarnation: 1, ...row, space: { viewport: { x: 0, y: 0, w: 120, h: 40 } } } };
       },
-      async op(req) {
-        if (req.op === 'logs') return { lines: [], next: 0 };
-        return {};
-      },
+      async op() { return { lines: [], next: 0 }; },
       async tap(target) { taps.push([id, target]); return { tapped: 2, delivery: 'recognized' }; },
-      async logs() { return { lines: [], host: [] }; },
-      async close() {},
+      async logs() { return { lines: [], host: [] }; }, async close() {},
     };
   },
 }));
 const { runTests } = await import(${JSON.stringify(join(root, 'scripts/agent-test.mjs'))});
-const r = await runTests({ host: 'linux', app: ${JSON.stringify(dir)}, file: ${JSON.stringify(testFile)} });
-console.log(JSON.stringify({ taps, results: r.results.map(x => ({ name: x.name, failures: x.failures })) }));
+const r = await runTests({ host: 'linux', app: process.cwd(), file: ${JSON.stringify(testFile)}, replayShots: 'replay' });
+console.log(JSON.stringify({ taps, failures: r.results.map(x => x.failures) }));
 `);
-  const out = spawnSync(process.execPath, [script], { cwd: root, env: process.env, encoding: 'utf8' });
+  const out = spawnSync(process.execPath, [script], { cwd: dir, encoding: 'utf8' });
   expect(out.status, out.stderr).toBe(0);
-  const parsed = JSON.parse(out.stdout.trim().split('\n').at(-1));
-  expect(parsed.taps).toEqual([[2, 'submit']]);
-  expect(parsed.results[0].failures).toHaveLength(1);
-  expect(parsed.results[0].failures[0]).toContain('layout: stale node #1');
-  expect(parsed.results[1].failures).toHaveLength(1);
-  expect(parsed.results[1].failures[0]).toContain('width of "row" is 120, expected 40');
+  const { taps, failures } = JSON.parse(out.stdout.trim().split('\n').at(-1));
+  expect(taps).toEqual([[2, 'submit']]);
+  expect(failures.map(list => list.length)).toEqual([1, 2, 0]);
+  expect(failures[0][0]).toContain('layout: stale node #1');
+  expect(failures[1][0]).toContain('width of "row" is 120, expected 40');
+  expect(failures[1][1]).toContain('line 9: 4800 of 4800 points differ');
 });
 
 test('drag layout preflight stays within one bounded snapshot and rejects >64 distinct targets before input', async () => {
