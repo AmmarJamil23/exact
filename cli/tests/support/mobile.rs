@@ -376,15 +376,14 @@ fn apple_collection_preflight_selects_the_standalone_product() {
             local_app.as_slice(),
             "Ordinary Apple builds do not yet carry origin collections",
         ),
-        (bundled.as_slice(), "bundled `app.ibc`"),
+        (bundled.as_slice(), "loose `app.ibc`"),
     ] {
         let (out, _) = super::run("exact check ios", files);
-        let finding = out
-            .findings
-            .iter()
-            .find(|d| d.message.contains(reason))
-            .unwrap_or_else(|| panic!("{reason}: {:?}", out.findings));
         assert_eq!(out.verdict, Verdict::Findings);
+        let [finding] = out.findings.as_slice() else {
+            panic!("{reason}: {:?}", out.findings);
+        };
+        assert!(finding.message.contains(reason), "{finding:?}");
         let range = finding.range.as_ref().unwrap();
         assert_eq!(range.file, "app.contract");
         assert!(files[0].1[range.start..].starts_with(b"collection notes"));
@@ -547,14 +546,10 @@ fn seeded_account_typescript_call_selects_the_host_product() {
         "  resource wall",
         "  resource label = heading() as shape string else empty()\n  resource wall",
     );
-    let files: super::Files = &[
-        ("app.contract", source.as_bytes()),
-        (
-            "app.json",
-            include_bytes!("../../../apps/notes/release/app.json"),
-        ),
-        ("app.ts", b"export function heading() { return 'Notes' }"),
-    ];
+    let app = ("app.contract", source.as_bytes());
+    let manifest = include_bytes!("../../../apps/notes/release/app.json");
+    let entry = "export function heading() { return 'Notes' }";
+    let files: super::Files = &[app, ("app.json", manifest), ("app.ts", entry.as_bytes())];
     let (mac, _) = super::run("exact check macos", files);
     assert_eq!(mac.verdict, Verdict::Findings, "{:?}", mac.findings);
     let why = &mac.findings[0].message;
@@ -573,22 +568,27 @@ fn seeded_account_typescript_call_selects_the_host_product() {
         let (linux, _) = super::run("exact check linux", files);
         assert_eq!(linux.verdict, Verdict::Pass, "{:?}", linux.findings);
     }
+    let (valid, _) = super::run("exact check ios", files);
+    assert_eq!(valid.verdict, Verdict::Pass, "{valid:?}");
+    let (missing, _) = super::run("exact check ios", &files[..2]);
+    let call = missing.findings[0].range.as_ref().unwrap();
+    assert_eq!(missing.verdict, Verdict::Findings);
+    assert_eq!(call.file, "app.contract");
+    assert_eq!(&source[call.start..call.end], "heading");
+    assert!(missing.findings[0].message.contains("app.ibc"));
+
+    let invalid = format!("{entry}\nexport let grants = 'net.fetch https://api.example';");
+    let files: super::Files = &[app, files[1], ("app.ts", invalid.as_bytes())];
     let (ios, _) = super::run("exact check ios", files);
     assert_eq!(ios.verdict, Verdict::Findings, "{:?}", ios.findings);
-    let finding = &ios.findings[0];
-    let range = finding.range.as_ref().unwrap();
-    assert_eq!(range.file, "app.contract");
-    assert_eq!(&source[range.start..range.end], "heading");
-    assert!(finding.message.contains("app.ibc"));
+    assert_eq!(
+        super::finding_sites(&ios, "contract-ts-grants"),
+        [("app.ts", 2)]
+    );
     for command in ["exact check", "exact verify"] {
         let (all, _) = super::run(command, files);
-        assert_eq!(
-            all.verdict,
-            Verdict::Findings,
-            "{command}: {:?}",
-            all.findings
-        );
-        for (host, expected) in [("ios", finding), ("macos", &mac.findings[0])] {
+        assert_eq!(all.verdict, Verdict::Findings, "{command}: {all:?}");
+        for (host, expected) in [("ios", &ios.findings[0]), ("macos", &mac.findings[0])] {
             assert!(
                 all.findings.iter().any(|d| d.message.contains(host)
                     && d.message.ends_with(&expected.message)
