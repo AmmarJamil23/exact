@@ -436,6 +436,10 @@ pub struct Block {
     pub decls: Vec<(String, String)>,
 }
 
+fn is_theme(rule: &str) -> bool {
+    rule.split_ascii_whitespace().next() == Some("@theme")
+}
+
 /// Separate a custom property's priority from the value its token reads.
 pub fn take_important(value: &mut String) -> bool {
     match value.rsplit_once('!') {
@@ -770,7 +774,7 @@ fn body(
                 body(css, (i + 1, close), (k + 1, j), prelude_at, context, read);
                 // An `@theme` with no custom properties still marks where
                 // Tailwind writes the theme.
-                if prelude.starts_with("@theme") && read.out.len() == before {
+                if is_theme(prelude) && read.out.len() == before {
                     read.push(context, Vec::new(), prelude_at);
                 }
                 context.pop();

@@ -3,7 +3,7 @@
 //! literal, or a reference resolved where the block reads it), and the
 //! tokens: a `light-dark()` of each theme's sides, `when` lines for themes.
 
-use super::Mapped;
+use super::{Mapped, Unmapped};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A block a declaration sets: its theme (`None` the default) and whether
@@ -15,7 +15,7 @@ pub(super) type Specificity = (usize, usize);
 
 pub(super) fn specificity(selector: &str) -> Specificity {
     let mut rank = (0, 0);
-    for part in selector.split_whitespace().flat_map(split_compound) {
+    for part in parts(selector) {
         match part {
             "html" | "body" => rank.1 += 1,
             _ => rank.0 += 1,
@@ -505,6 +505,49 @@ pub fn assemble(
     (tokens, fates)
 }
 
+pub(super) fn report(
+    unmapped: &mut Vec<Unmapped>,
+    block: &str,
+    name: &str,
+    value: &str,
+    why: String,
+    token: Option<String>,
+) {
+    unmapped.push(Unmapped {
+        block: block.into(),
+        name: name.into(),
+        value: value.into(),
+        why,
+        token,
+    });
+}
+
+pub(super) fn is_layer(rule: &str) -> bool {
+    rule.split_ascii_whitespace()
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("@layer"))
+}
+
+/// A layer groups rules without conditioning them. Keep other at-rules
+/// separate from the selectors that participate in CSS nesting.
+pub(super) fn scope(context: &[String]) -> (Vec<&String>, Vec<&String>) {
+    context
+        .iter()
+        .filter(|p| !is_layer(p))
+        .partition(|p| p.starts_with('@'))
+}
+
+pub(super) fn condition(rule: &str, expected: &str) -> bool {
+    rule.split_whitespace()
+        .flat_map(str::bytes)
+        .map(|b| b.to_ascii_lowercase())
+        .eq(expected.bytes())
+}
+
+pub(super) fn dark_media(rule: &str) -> bool {
+    condition(rule, "@media(prefers-color-scheme:dark)")
+}
+
 /// The selectors a nested rule's chain names, each in full: `&` is its
 /// parent, and a rule without `&` is a descendant of it (CSS nesting).
 /// Deduplicated level by level; a list past 1024, or a selector past 1 KiB
@@ -514,7 +557,10 @@ pub fn nested(rules: &[&String]) -> Vec<String> {
     const LONGEST: usize = 1024;
     let mut out = vec![String::new()];
     for prelude in rules {
-        let mut alternatives: Vec<&str> = split_top(prelude).into_iter().map(str::trim).collect();
+        let mut alternatives: Vec<&str> = prelude
+            .split(outside(|c| c == ','))
+            .map(str::trim)
+            .collect();
         // The same alternative twice names the same selectors.
         alternatives.sort_unstable();
         alternatives.dedup();
@@ -545,44 +591,47 @@ pub fn nested(rules: &[&String]) -> Vec<String> {
     out
 }
 
-/// A selector list's selectors: its commas outside parentheses and
-/// brackets (`:is(.a, .b)` is one).
-fn split_top(list: &str) -> Vec<&str> {
-    let (mut out, mut start, mut depth) = (Vec::new(), 0, 0i32);
-    for (i, c) in list.char_indices() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            ',' if depth == 0 => {
-                out.push(&list[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(&list[start..]);
-    out
-}
-
-/// A compound selector's simple selectors: `.dark.theme-x` → `.dark`,
-/// `.theme-x`; `[data-theme=x].dark` → `[data-theme=x]`, `.dark`.
-pub fn split_compound(w: &str) -> impl Iterator<Item = &str> {
+/// Split between selectors or their parts only outside brackets and parentheses.
+fn outside(boundary: fn(char) -> bool) -> impl FnMut(char) -> bool {
     let mut depth = 0;
-    let ends = w.char_indices().filter_map(move |(i, c)| {
-        let boundary = depth == 0 && i > 0 && matches!(c, '[' | '.' | ':');
+    move |c| {
+        let split = depth == 0 && boundary(c);
         match c {
             '[' | '(' => depth += 1,
             ']' | ')' => depth -= 1,
             _ => {}
         }
-        boundary.then_some(i)
-    });
+        split
+    }
+}
+
+pub(super) fn parts(selector: &str) -> impl Iterator<Item = &str> {
+    let boundary = outside(|c| c.is_whitespace() || matches!(c, '[' | '.' | ':'));
+    let ends = selector.match_indices(boundary).map(|(i, _)| i);
     let mut start = 0;
-    ends.chain(std::iter::once(w.len())).map(move |end| {
-        let part = &w[start..end];
-        start = end;
-        part
-    })
+    ends.chain([selector.len()])
+        .map(move |end| {
+            let part = selector[start..end].trim();
+            start = end;
+            [":root", "html", "body"]
+                .into_iter()
+                .find(|name| part.eq_ignore_ascii_case(name))
+                .unwrap_or(part)
+        })
+        .filter(|part| !part.is_empty())
+}
+
+/// HTML attribute names ignore ASCII case. Theme values keep their spelling.
+pub(super) fn theme_attribute(part: &str) -> Option<&str> {
+    let (key, value) = part.strip_prefix('[')?.strip_suffix(']')?.split_once('=')?;
+    if !key.trim().eq_ignore_ascii_case("data-theme") {
+        return None;
+    }
+    let value = value.trim();
+    match value.chars().next()? {
+        q @ ('"' | '\'') => value[1..].strip_suffix(q),
+        _ => Some(value),
+    }
 }
 
 #[cfg(test)]

@@ -109,7 +109,7 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(|t| t.name.value.clone())
         .chain(own.dials.iter().map(|d| d.name.value.clone()))
         .collect();
-    let (mut tokens, mut refused) = read(&css);
+    let (mut tokens, mut refused, scoped) = read(&css);
     tokens.retain(|t| {
         let outside = taken.contains(&t.name);
         if outside {
@@ -182,6 +182,14 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         for shown in outside {
             eprintln!("  outside the import's markers: {shown}");
+        }
+        if scoped {
+            eprintln!(
+                "Use `:root` or `html`, optionally inside `@media (prefers-color-scheme: dark)`. \
+                 Declare app modes under `axes`. To preview a theme, use \
+                 `contract forma import shadcn <file>` for `.dark` or \
+                 `contract forma import tailwind <file>` for `@theme`."
+            );
         }
         return ExitCode::from(1);
     }
@@ -292,25 +300,27 @@ fn checked(
     Ok((said.collect(), folding.tokens))
 }
 
-/// The stylesheet's tokens in the order it first declares them, and each
-/// custom property refused, with why.
-fn read(css: &str) -> (Vec<Token>, Vec<(String, String)>) {
+type Refusals = Vec<(String, String)>;
+
+/// Tokens in declaration order, refusals and whether any refusal was for a scope.
+fn read(css: &str) -> (Vec<Token>, Refusals, bool) {
     let (mut blocks, deep) = css_read(css);
-    let mut refused: Vec<(String, String)> = deep
+    let mut refused: Refusals = deep
         .into_iter()
         .map(|d| (d.prelude, format!("line {}: {}, not read", d.line, d.why)))
         .collect();
     let mut names = Vec::new();
     let mut decls = std::collections::HashMap::new();
+    let mut scoped = false;
     for block in &mut blocks {
-        let (dark, specificity) = match scope(&block.context) {
-            Ok(scope) => scope,
-            Err(why) => {
-                for (name, _) in &block.decls {
-                    refused.push((name.clone(), why.clone()));
-                }
-                continue;
+        let Some((dark, specificity)) = scope(&block.context) else {
+            let shown =
+                block.context.join(" { ") + &" }".repeat(block.context.len().saturating_sub(1));
+            for (name, _) in &block.decls {
+                scoped = true;
+                refused.push((name.clone(), format!("unsupported scope `{shown}`")));
             }
+            continue;
         };
         for (name, value) in &mut block.decls {
             let var = name.as_str();
@@ -379,55 +389,27 @@ fn read(css: &str) -> (Vec<Token>, Vec<(String, String)>) {
             fixed,
         });
     }
-    (tokens, refused)
+    (tokens, refused, scoped)
 }
 
-/// Whether a block's context applies in the dark scheme only (`true`) or in
-/// both, with its selector's specificity (`:root`, a pseudo-class, over
-/// `html`, a type), or why it is neither. A block the import reads has one
-/// or more preludes `:root` or `html` and any others the dark query, nested
-/// in either order (`:root { @media (prefers-color-scheme: dark) { … } }`,
-/// CSS Nesting's form, as well as the query around the rule).
-fn scope(context: &[String]) -> Result<(bool, u8), String> {
-    let squash = |s: &str| {
-        s.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_lowercase()
-    };
-    // `html` is the root of an HTML page, as `:root` is.
-    let root = |s: &str| match squash(s).as_str() {
-        ":root" => Some(2),
-        "html" => Some(1),
-        _ => None,
-    };
-    let dark = |s: &str| {
-        matches!(
-            squash(s).as_str(),
-            "@media (prefers-color-scheme: dark)" | "@media (prefers-color-scheme:dark)"
-        )
-    };
-    let roots: Vec<u8> = context.iter().filter_map(|c| root(c)).collect();
-    let darks = context.iter().filter(|c| dark(c)).count();
-    let specificity = roots.iter().copied().max();
-    specificity
-        .filter(|_| roots.len() + darks == context.len())
-        .map(|s| (darks > 0, s))
-        .ok_or_else(|| {
-            let shown = context.join(" { ") + &" }".repeat(context.len().saturating_sub(1));
-            if context.iter().any(|c| c.contains('.') || c.contains('[')) {
-                format!(
-                    "`{shown}` is a scope the page switches. Declare an app axis in the design \
-                     (`axes`, docs/recipes/forma.md). For the reader's dark scheme, put `:root` \
-                     inside `@media (prefers-color-scheme: dark)`."
-                )
-            } else {
-                format!(
-                    "unsupported scope `{shown}`. Use `:root` or `html`, optionally inside \
-                     `@media (prefers-color-scheme: dark)`."
-                )
+/// A root selector and a dark query can nest in either order. Return
+/// whether the rule is dark-only and its highest specificity (`:root`
+/// outranks `html`). Any other selector makes the scope unsupported.
+fn scope(context: &[String]) -> Option<(bool, u8)> {
+    let mut dark = false;
+    let mut specificity = 0;
+    for selector in context {
+        let words = selector.split_whitespace().collect::<Vec<_>>().join(" ");
+        match words.to_ascii_lowercase().as_str() {
+            ":root" => specificity = 2,
+            "html" => specificity = specificity.max(1),
+            "@media (prefers-color-scheme: dark)" | "@media (prefers-color-scheme:dark)" => {
+                dark = true;
             }
-        })
+            _ => return None,
+        }
+    }
+    (specificity > 0).then_some((dark, specificity))
 }
 
 /// A custom property's value as a token's: on one line, and one whole

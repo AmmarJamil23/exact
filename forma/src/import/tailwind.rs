@@ -28,7 +28,7 @@
 //! - A rule narrower than a whole block (`:root:not(.dark)`, `.dark .card`,
 //!   `.card { @variant dark { … } }`) is reported: it is no theme's.
 
-use super::engine::{self, Decl, Fate};
+use super::engine::{self, report, Decl, Fate};
 use super::{counted, css_read, forma_name, reconcile, Import, Unmapped};
 use crate::{Design, Diagnostic};
 use std::collections::{HashMap, HashSet};
@@ -118,23 +118,6 @@ fn contains_ascii_ci(haystack: &str, needle_lower: &[u8]) -> bool {
         .any(|w| w.eq_ignore_ascii_case(needle_lower))
 }
 
-fn eq_squashed_ascii_ci(s: &str, target_lower: &str) -> bool {
-    let mut tb = target_lower.bytes();
-    for c in s.chars() {
-        if c.is_whitespace() {
-            continue;
-        }
-        if !c.is_ascii() {
-            return false;
-        }
-        match tb.next() {
-            Some(expected) if (c as u8).to_ascii_lowercase() == expected => {}
-            _ => return false,
-        }
-    }
-    tb.next().is_none()
-}
-
 /// A variable in none of the namespaces Forma's mapping names.
 const UNNAMED: &str = "a namespace Forma's Tailwind mapping does not name";
 
@@ -212,21 +195,15 @@ fn custom_variant(css: &str) -> Option<String> {
 /// root. Anything narrower (`:not(.dark)`, `.card`, a state) is an error.
 fn block_of(selector: &str) -> Result<bool, String> {
     let mut dark = false;
-    for word in selector.split_whitespace() {
-        for part in engine::split_compound(word) {
-            let unquoted = if part.contains(['"', '\'']) {
-                std::borrow::Cow::Owned(part.replace(['"', '\''], ""))
-            } else {
-                std::borrow::Cow::Borrowed(part)
-            };
-            match unquoted.as_ref() {
-                ".dark" | "[data-theme=dark]" => dark = true,
-                ":root" | "html" | "body" | ".light" => {}
-                _ => {
-                    return Err(format!(
-                        "`{selector}` sets the variables on some elements only, not the theme"
-                    ))
-                }
+    for part in engine::parts(selector) {
+        match part {
+            ".dark" => dark = true,
+            ":root" | "html" | "body" | ".light" => {}
+            _ if engine::theme_attribute(part) == Some("dark") => dark = true,
+            _ => {
+                return Err(format!(
+                    "`{selector}` sets the variables on some elements only, not the theme"
+                ))
             }
         }
     }
@@ -337,22 +314,6 @@ fn import_with_unbounded(
 ) -> Result<Import, Vec<Diagnostic>> {
     let mut source = 0;
     let mut unmapped = Vec::new();
-    let report = |unmapped: &mut Vec<Unmapped>,
-                  block: &str,
-                  name: &str,
-                  value: &str,
-                  why: String,
-                  token: Option<String>| {
-        unmapped.push(Unmapped {
-            block: block.to_string(),
-            name: name.to_string(),
-            value: value.to_string(),
-            why,
-            token,
-        });
-    };
-    let dark_media = |p: &str| eq_squashed_ascii_ci(p, "@media(prefers-color-scheme:dark)");
-    let variant_dark = |p: &str| eq_squashed_ascii_ci(p, "@variantdark");
     // The theme's declarations in source order (`@theme` keys, light), and
     // the stylesheet's own blocks (`:root`, `.dark` …), each as an entry.
     let mut theme: Vec<Entry> = Vec::new();
@@ -370,8 +331,7 @@ fn import_with_unbounded(
     }
     for (seq, block) in blocks.into_iter().enumerate() {
         let label = block.context.join(" ");
-        let at_theme = block.context.iter().position(|p| p.starts_with("@theme"));
-        if let Some(i) = at_theme {
+        if let Some(i) = block.context.iter().position(|p| super::is_theme(p)) {
             first_theme.get_or_insert(seq);
             let options: Vec<&str> = block.context[i].split_whitespace().skip(1).collect();
             // `@theme` holds custom properties and keyframes; a rule inside
@@ -403,19 +363,12 @@ fn import_with_unbounded(
         }
         // The stylesheet's own block: the root's or its dark side, as a
         // whole; any narrower rule or other condition is no theme's.
-        let rules: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| !p.starts_with('@'))
-            .collect();
-        let ats: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| p.starts_with('@'))
-            .collect();
+        let (ats, rules) = engine::scope(&block.context);
+        let variant_dark = |p: &str| engine::condition(p, "@variantdark");
         let other = ats
             .iter()
-            .find(|p| !p.starts_with("@layer") && !dark_media(p) && !variant_dark(p));
+            .find(|p| !engine::dark_media(p) && !variant_dark(p));
+        let dark_media = ats.iter().any(|p| engine::dark_media(p));
         let selectors = engine::nested(&rules);
         let side = if !rules.is_empty() && selectors.is_empty() {
             Err("a selector list too long to read".to_string())
@@ -466,7 +419,7 @@ fn import_with_unbounded(
                     block: label.clone(),
                     name,
                     value,
-                    dark: *dark || ats.iter().any(|p| dark_media(p) || variant_dark(p)),
+                    dark: *dark || dark_media || variant,
                     default: false,
                     inline: false,
                 }),
@@ -482,20 +435,16 @@ fn import_with_unbounded(
     let mut by_name: std::collections::BTreeMap<String, usize> = Default::default();
     let mut gone: Vec<(usize, String)> = Vec::new();
     for (k, e) in theme.iter().enumerate() {
-        let held = |name: &str| {
-            by_name
-                .get(name)
+        // A default yields to an explicit value, except for namespace resets.
+        if e.default
+            && !e.name.ends_with("-*")
+            && by_name
+                .get(&e.name)
                 .and_then(|&s| slots[s].as_ref())
-                .map(|(_, at)| *at)
-        };
-        // A default yields to a value the key has, its own reset too; a
-        // namespace reset clears whatever its declaration.
-        if e.default && !e.name.ends_with("-*") {
-            if let Some(at) = held(&e.name).filter(|at| !theme[*at].default) {
-                let _ = at;
-                gone.push((k, "a default, and the key has a value already".into()));
-                continue;
-            }
+                .is_some_and(|&(_, at)| !theme[at].default)
+        {
+            gone.push((k, "a default, and the key has a value already".into()));
+            continue;
         }
         if e.value.trim().eq_ignore_ascii_case("initial") {
             // What it clears, in the order they are held.
@@ -526,16 +475,9 @@ fn import_with_unbounded(
         }
     }
     let keys: Vec<(String, usize)> = slots.into_iter().flatten().collect();
-    for (k, why) in &gone {
-        let e = &theme[*k];
-        report(
-            &mut unmapped,
-            &e.block,
-            &e.name,
-            &e.value,
-            why.clone(),
-            None,
-        );
+    for (k, why) in gone {
+        let e = &theme[k];
+        report(&mut unmapped, &e.block, &e.name, &e.value, why, None);
     }
     let inline: HashSet<&str> = keys
         .iter()

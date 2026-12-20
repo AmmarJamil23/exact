@@ -7,7 +7,7 @@ fn tailwind_uses_specificity_for_theme_colors_and_backing_variables() {
       :root { --color-ink: green; --fg: blue; }
       html, :root { --color-ink: blue; }
       html { --color-ink: green; --fg: red; }
-      :root.dark { --fg: green; }
+      :ROOT.dark { --fg: green; }
       .dark { --fg: yellow; }
     ";
     let import = exact_forma::import::tailwind::import(css, "tw", &parse(EMPTY).unwrap()).unwrap();
