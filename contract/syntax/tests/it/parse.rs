@@ -1246,3 +1246,44 @@ fn paginated_resources_reject_conflicting_clauses_and_invalid_limits() {
         );
     }
 }
+
+#[test]
+fn an_api_has_one_base_for_all_its_relative_endpoints() {
+    let setting = r#"url "{env:API_BASE_URL}""#;
+    let fixed = r#"url "https://prod.example""#;
+    for (first, second) in [(setting, fixed), (fixed, setting), (setting, setting)] {
+        let error = parse(&format!(
+            "api demo:\n  {first}\n  {second}\n  source ping() -> string\n"
+        ))
+        .unwrap_err();
+        assert_eq!(error.id, "syntax-duplicate-declaration");
+        assert_eq!((error.span.line, error.span.col), (3, 3));
+    }
+    let error = parse(&format!("api demo:\n  {fixed} \"{{env:API_BASE_URL}}\"\n")).unwrap_err();
+    assert_eq!(error.id, "syntax-source-line");
+}
+
+#[test]
+fn disabled_api_lines_cannot_replace_a_build_setting() {
+    let app = parse(
+        r#"api demo:
+  url "{env:API_BASE_URL}"
+  /- url "https://prod.example"
+  /- header "X-Test" "1"
+  /- source old() -> string
+  source ping() -> string:
+    get "/ping"
+"#,
+    )
+    .unwrap();
+    let [ping] = app.sources.as_slice() else {
+        panic!("expected only ping")
+    };
+    assert_eq!(ping.name, "demo__ping");
+    assert_eq!(ping.lines.len(), 1);
+    use contract_syntax::SourceWord::{ApiBase, Quoted};
+    assert_eq!(
+        ping.lines[0].words,
+        [ApiBase("API_BASE_URL".into()), Quoted("/ping".into())]
+    );
+}
