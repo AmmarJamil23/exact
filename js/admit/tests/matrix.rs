@@ -820,6 +820,8 @@ fn seeded_numeric_indices() {
         "function f(a, i) { a[i = 0] = a[(i = 1, 2)]; }",
         "function f(a, cursor) { const j = cursor.at = a.length - 1; return a[j]; }",
         "function f(a, x) { const i = +x; a[i || 1] = a[(i && 2) ?? 0]; }",
+        "function f(a, x) { let i = x; i &= 3; i += 1; return a[i]; }",
+        "function f(a, x) { let i; i = +x; return a[i ||= 1]; }",
         "function f(a, x) { let i = x | 0; a[i ||= 1] = a[i &&= 2]; return a[i ??= 0]; }",
         "function f(a, flag) { return a[flag ? a.length - 1 : 0]; }",
         "function f(a, flag) { if (flag) { var i = 1; a[i] = 2; } }",
@@ -828,6 +830,8 @@ fn seeded_numeric_indices() {
         "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
     ];
     let unknown = [
+        "function f(a, x) { let i = x; i += 1; return a[i]; }",
+        "function f(a, x) { let i = x; if (x) i &= 3; i += 1; return a[i]; }",
         "function f(a, x) { let i = x; read?.((i &= 3) + 1); return a[i]; }",
         "function f(a, x) { let i = x; read?.(a[i++]); return a[i]; }",
         "function f(a, x) { let i = x; return [a[i], a[i++]]; }",
