@@ -259,13 +259,16 @@ pub(crate) fn symbol_mark(
     symbol(plan, site, source).map(|(_, kind)| (SYMBOL, kind))
 }
 
-fn leading_rows(plan: &Plan) -> BTreeSet<NodesId> {
+fn included<'a>(plan: &'a Plan<'_>) -> impl Iterator<Item = (usize, exact_plan::NodesRow)> + 'a {
     plan.nodes
         .iter()
         .enumerate()
-        .filter(|(_, n)| {
-            n.node_type == NodeType::Image as u8 && crate::regions::included(plan, n.parent, n.arm)
-        })
+        .filter(move |(_, n)| crate::regions::included(plan, n.parent, n.arm))
+}
+
+fn leading_rows(plan: &Plan) -> BTreeSet<NodesId> {
+    included(plan)
+        .filter(|(_, n)| n.node_type == NodeType::Image as u8)
         .filter_map(|(site, _)| {
             let source = crate::projection::props::literal(plan, site, PropId::ImageSource)?;
             let (owner, kind) = symbol(plan, site, &source)?;
@@ -387,13 +390,7 @@ pub(crate) fn document_sheet(
 }
 
 fn stylesheet(plan: &Plan) -> String {
-    let nodes = || {
-        plan.nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| crate::regions::included(plan, n.parent, n.arm))
-    };
-    let styles = nodes()
+    let styles = included(plan)
         .flat_map(|(_, n)| n.bindings.iter())
         .map(|id| plan.binding(id))
         .filter(|b| is_prop(b, PropId::ListStyle))
@@ -433,13 +430,16 @@ fn stylesheet(plan: &Plan) -> String {
     }
     let row = format!("{card}>[{ROW}]");
     let children = || {
-        nodes().filter(|(_, n)| parent(plan, n.parent, n.arm).is_some_and(|p| cards.contains(&p)))
+        included(plan)
+            .filter(|(_, n)| parent(plan, n.parent, n.arm).is_some_and(|p| cards.contains(&p)))
     };
     let mut eligible = format!("{row}{shown}:not([{ROW}~=bottom],[aria-hidden=true])");
-    if children().any(|(_, n)| visibility(plan, &n).1) {
-        write!(eligible, ":has(~{shown})").unwrap();
-    } else {
+    if !children().any(|(_, n)| visibility(plan, &n).1) {
         eligible.push_str(":not(:last-child)");
+    } else if children().all(|(_, n)| marked(plan, &n)) {
+        write!(eligible, ":has(~[{ROW}]:where({shown}))").unwrap();
+    } else {
+        write!(eligible, ":has(~{shown})").unwrap();
     }
     if children().any(|(_, n)| top(plan, &n)) {
         let skip = (0..=LOOK_PAST).map(|n| {
@@ -451,11 +451,12 @@ fn stylesheet(plan: &Plan) -> String {
     for (dir, x, sign) in [("ltr", 0, 1), ("rtl", 100, -1)] {
         write!(css, ":where([dir={dir}],[dir=auto]:dir({dir})){{--exact-separator-origin:{x}%;--exact-separator-sign:{sign}}}").unwrap();
     }
-    if nodes().any(|(_, n)| crate::mode::style(plan, &n, StyleId::Direction).is_some()) {
+    if included(plan).any(|(_, n)| crate::mode::style(plan, &n, StyleId::Direction).is_some()) {
         for (dir, x, sign) in [("ltr", 0, 1), ("rtl", 100, -1)] {
             write!(css, ":where([style^='direction:{dir};'],[style*=';direction:{dir};']){{--exact-separator-origin:{x}%;--exact-separator-sign:{sign}}}").unwrap();
         }
     }
+    let offset = "--exact-separator-bottom";
     // The content box resolves the inline inset, including percentages.
     // The last background layer preserves the row's background colour clip.
     write!(
@@ -464,23 +465,17 @@ fn stylesheet(plan: &Plan) -> String {
          background-origin:content-box,padding-box!important;background-clip:padding-box,border-box!important;\
          background-size:calc(100% + 100vw) 1px,auto!important;background-repeat:no-repeat!important;\
          background-position:calc(var(--exact-separator-origin,0%) + var(--exact-separator-sign,1) * var(--exact-separator-lead,0px)) \
-         calc(100% + var(--exact-separator-bottom,0px)),0 0!important}}"
+         calc(100% + var({offset},0px)),0 0!important}}"
     ).unwrap();
 
     let mut offsets = false;
-    for (site, node) in nodes() {
-        if marked(plan, &node) {
-            if let Some(value) = padding_bottom(plan, &node).filter(|value| !value.is_empty()) {
-                if !offsets {
-                    write!(css, "{row}{{--exact-separator-bottom:0px}}").unwrap();
-                    offsets = true;
-                }
-                write!(
-                    css,
-                    "{row}[{ROW}~=p{site}]{{--exact-separator-bottom:{value}}}"
-                )
-                .unwrap();
+    for (site, node) in included(plan).filter(|(_, n)| marked(plan, n)) {
+        if let Some(value) = padding_bottom(plan, &node).filter(|value| !value.is_empty()) {
+            if !offsets {
+                write!(css, "{row}{{{offset}:0px}}").unwrap();
+                offsets = true;
             }
+            write!(css, "{row}[{ROW}~=p{site}]{{{offset}:{value}}}").unwrap();
         }
     }
     let symbols = leading_rows(plan);
@@ -519,10 +514,9 @@ fn parent(plan: &Plan, mut node: Option<NodesId>, mut arm: Option<ArmsId>) -> Op
 }
 
 fn cards(plan: &Plan) -> BTreeSet<NodesId> {
-    plan.nodes
-        .iter()
-        .filter(|n| crate::regions::included(plan, n.parent, n.arm) && marked(plan, n))
-        .filter_map(|n| parent(plan, n.parent, n.arm))
+    included(plan)
+        .filter(|(_, n)| marked(plan, n))
+        .filter_map(|(_, n)| parent(plan, n.parent, n.arm))
         .collect()
 }
 

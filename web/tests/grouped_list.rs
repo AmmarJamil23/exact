@@ -83,7 +83,7 @@ fn edges(hidden: usize) -> String {
 }
 
 #[test]
-fn grouped_list_refuses_an_unexpressed_next_shown_edge() {
+fn grouped_list_bounds_the_search_for_the_next_shown_edge() {
     let temp = tempfile::tempdir().unwrap();
     let app = app(temp.path());
     for development in [false, true] {
@@ -96,6 +96,10 @@ fn grouped_list_refuses_an_unexpressed_next_shown_edge() {
             .contains("groupedListNextShownEdge"));
         assert!(result.findings[0].range.is_some());
         assert!(!out.exists());
+        let result = publish(&app, &out, &edges(2), development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(html.contains(":has(~[data-exact-grouped-row]"));
     }
 }
 
