@@ -650,9 +650,16 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
     let scene = &(*raw.cast::<Held>()).scene;
     for (row, text) in scene.rows::<exact_scene::Reorder>().values() {
         let (row_y, row_height) = if row.role == 1 {
-            scene
-                .item(row.row_node)
-                .map_or((0.0, 0.0), |item| (item.node.y, item.node.height))
+            // Include the section and card offsets in the scroll document.
+            let Some(item) = scene.item(row.row_node) else {
+                continue;
+            };
+            let (mut y, mut node) = (item.node.y, row.row_node);
+            while let Some(parent) = scene.parent(node).filter(|p| *p != row.parent_list) {
+                y += scene.item(parent).expect("mounted ancestor").node.y;
+                node = parent;
+            }
+            (y, item.node.height)
         } else {
             (row.first_y, 0.0)
         };

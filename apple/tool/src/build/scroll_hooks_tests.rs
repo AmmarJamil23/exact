@@ -372,3 +372,20 @@ fn only_generated_grouped_deletes_claim_the_next_swipe() {
         assert_eq!(links.contains("SceneScrollBase = DeleteScroll"), expected);
     }
 }
+
+#[test]
+fn grouped_reorder_focus_requires_a_drop_handler() {
+    let source = include_str!("../../../../contract/tests/fixtures/section-reorder.contract");
+    for (binding, expected) in [("reorderdrop=drop", true), ("", false)] {
+        let plan = contract::compile(&source.replace("reorderdrop=drop", binding)).unwrap();
+        let mut links = String::new();
+        SwiftHooks {
+            appearance: true,
+            gestures: true,
+            owner: crate::build::swift_hooks::owner_policy(&plan),
+            ..Default::default()
+        }
+        .emit(&mut links);
+        assert_eq!(links.contains("func hasReorderGrips("), expected);
+    }
+}

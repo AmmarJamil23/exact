@@ -6,6 +6,7 @@ pub(crate) const CARD_INSET: &str = "cardInset";
 
 #[derive(Clone, Copy)]
 pub(crate) struct Sheet {
+    pub reorder: bool,
     pub style: &'static str,
     inset: Option<(f64, Span)>,
 }
@@ -33,6 +34,7 @@ pub(crate) fn sheet(tag: &str, attrs: &[Attr]) -> Result<Option<Sheet>, LowerErr
         inset = Some((value, a.span));
     }
     Ok(style.map(|style| Sheet {
+        reorder: attrs.iter().any(|a| a.name == "reorderdrop"),
         style,
         inset: inset.filter(|_| style == "inset-grouped"),
     }))

@@ -103,6 +103,8 @@ pub struct Sites {
     pub modal_detents: Box<[Span]>,
     /// First read of the click count, for hosts that cannot supply it.
     pub mouse_detail: Option<Span>,
+    /// First grouped list that needs section-local drops.
+    pub section_reorder: Option<Span>,
     /// Authored translation calls that contribute keys to the locale tables.
     pub translations: Option<std::collections::BTreeSet<Span>>,
     /// Authored commands and sends keyed by action and instruction offset.
@@ -403,6 +405,7 @@ impl Sites {
                 Box::default()
             },
             mouse_detail: None,
+            section_reorder: None,
             translations: (capture == CaptureSites::Admission).then(Default::default),
             commands: matches!(
                 capture,

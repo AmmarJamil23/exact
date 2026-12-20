@@ -179,7 +179,14 @@ pub fn contract_revision_label(revision: &[u8; 32]) -> String {
 }
 
 impl SourceMap {
-    pub(crate) fn check_mouse_detail(&self, target: &str) -> Result<(), Vec<CompileError>> {
+    pub(crate) fn check_host_features(&self, target: &str) -> Result<(), Vec<CompileError>> {
+        if let Some(span) = self.sites.section_reorder {
+            if !matches!(target, "ios" | "web") {
+                return Err(vec![self.sources.resolve(
+                    contract_lower::LowerError::section_reorder(target, span).into(),
+                )]);
+            }
+        }
         if let Some(span) = self.sites.mouse_detail {
             if !matches!(target, "web" | "macos") {
                 return Err(vec![self.sources.resolve(contract_lower::LowerError {

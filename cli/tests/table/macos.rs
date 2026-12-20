@@ -212,3 +212,51 @@ fn check_admits_video_controls_and_refuses_audio() {
         refused.findings
     );
 }
+
+const REORDER: &str = include_str!("../../../contract/tests/fixtures/section-reorder.contract");
+
+#[test]
+fn grouped_reorder_is_refused_at_the_list_on_unsupported_hosts() {
+    for cmd in [
+        "exact check linux",
+        "exact check android",
+        "exact check macos",
+    ] {
+        let (out, _) = run(cmd, &[("app.contract", REORDER.as_bytes())]);
+        assert_eq!(out.verdict, Verdict::Findings, "{cmd} {:?}", out.findings);
+        assert_eq!(
+            finding_sites(&out, "[lower-reorder-collection]"),
+            [("app.contract", 8)]
+        );
+        let refusal = finding(&out, "[lower-reorder-collection]").unwrap();
+        assert!(
+            refusal.message.contains("remove `reorderdrop`"),
+            "{refusal:?}"
+        );
+    }
+}
+
+#[test]
+fn grouped_reorder_checks_the_macos_origin_path() {
+    let source = format!(
+        r#"type Note = {{ id: string, updatedAt: number }}
+collection notes: Note key id origin:
+  order (updatedAt desc)
+{REORDER}      list virtualized=true height=120 estimated-item-height=40:
+        for n in notes:
+          row height=40:
+            text n.id
+"#
+    );
+    let check = |src: &str| run("exact check macos", &[("app.contract", src.as_bytes())]).0;
+    let out = check(&source);
+    assert_eq!(out.verdict, Verdict::Findings, "{:?}", out.findings);
+    assert_eq!(
+        finding_sites(&out, "[lower-reorder-collection]"),
+        [("app.contract", 11)]
+    );
+    let repaired = source
+        .replace(" reorderdrop=drop", "")
+        .replace(" reorderFor=\"items\"", "");
+    assert_eq!(check(&repaired).verdict, Verdict::Pass);
+}
