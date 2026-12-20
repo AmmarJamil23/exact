@@ -1162,7 +1162,8 @@ export function implementationFor(app, iface, target) {
     const root = dirname(manifest), file = resolve(root, entry), json = read(file);
     return json && { name, root, dir: dirname(file), json };
   };
-  const covers=(i)=>i?.json?.kind==='implementation' && String(i.json.implements ?? '').replace(/@[^@]*$/,'')===iface.name && (i.json.targets ?? []).includes(target);
+  const covers = i => i?.json?.kind === 'implementation' && (i.json.targets ?? []).includes(target)
+    && (i.json.implements === iface.name || String(i.json.implements).startsWith(iface.name + '@'));
   const checked=(i)=>{
     const range=String(i.json.implements).slice(iface.name.length+1), version=read(join(iface.root,'package.json'))?.version;
     if (range && version && !Bun.semver.satisfies(version,range)) throw new Error(`bake-implementation-mismatch: ${i.name ?? iface.name} implements ${i.json.implements}, and the installed ${iface.name} is ${version}`);
@@ -1180,9 +1181,8 @@ export function implementationFor(app, iface, target) {
   const dependencies = read(join(dir, 'package.json'))?.dependencies ?? {};
   const deps=Object.keys(dependencies).filter(n=>n!==iface.name).map(located).filter(covers);
   if (deps.length>1) throw new Error(`bake-implementation-ambiguous: ${deps.map(d=>d.name).join(' and ')} each implement ${iface.name} for ${target}; name one in app.json: "implementations": { "${iface.name}": { "${target}": "${deps[0].name}" } }`);
-  if (deps.length) return checked(deps[0]);
-  const carried=iface.implementations.find(i=>(i.json.targets ?? []).includes(target));
-  return carried ? checked({name:iface.name,...carried}) : null;
+  const selected = deps[0] ?? iface.implementations.find(covers);
+  return selected ? checked(selected) : null;
 }
 
 /** Only a provider the host can load receives configuration. */

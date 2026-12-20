@@ -142,13 +142,18 @@ test('only the selected interface supplies an implementation and configuration w
       json.config = { web: { key: { type: 'string', required: true } } };
       writeFileSync(path, JSON.stringify(json));
     }
+    // A package can export a provider for another interface on the same host.
+    const a = resolve(app, 'node_modules/@a/swatch'), manifest = resolve(a, 'package.json');
+    cpSync(resolve(app, 'node_modules/@b/swatch/android'), resolve(a, 'other'), { recursive: true });
+    const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+    pkg.exports = { './other': './other/exact.json', ...pkg.exports };
+    writeFileSync(manifest, JSON.stringify(pkg));
     writeFileSync(resolve(app, 'app.json'), JSON.stringify({ packages: { '@a/swatch': { web: { key: 'selected' } } } }));
     writeFileSync(resolve(app, 'app.contract'), 'component App\n  view\n    a-box tint="red"\n');
     const extensions = { swatch: '@a/swatch' };
     assert.equal(appleImplementations(app, 'macos', extensions).length, 1);
-    assert.equal(androidImplementations(app, extensions).length, 1);
+    assert.deepEqual(androidImplementations(app, extensions).map(i => i.dirs), [[resolve(a, 'android')]]);
     assert.ok(appleImplementations(app, 'macos', extensions)[0].sources.every(p => p.includes('/@a/swatch/')));
-    assert.ok(androidImplementations(app, extensions)[0].dirs.every(p => p.includes('/@a/swatch/')));
     assert.ok(webImplementations(app, extensions).get('swatch').includes('/@a/swatch/'));
     assert.deepEqual([...packageConfig(app, 'web', { extensions })], [['swatch', { key: 'selected' }]]);
   } finally { rmSync(app, { recursive: true, force: true }); }
