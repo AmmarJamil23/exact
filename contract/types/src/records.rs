@@ -4,7 +4,7 @@
 //! the named fields replaced. Lowering reads the same arguments
 //! (`contract-lower`'s `record` / `compile_record_update`).
 
-use super::{checks, err, infer, Scope, Shapes, Ty, TypeError};
+use super::{checks, err, infer, Ref, Scope, Shapes, Ty, TypeError};
 use contract_syntax::{Expr, Span};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -35,23 +35,11 @@ fn field_index(
     shape: &str,
     fields: &[(String, Ty)],
 ) -> Arc<HashMap<String, usize>> {
-    if let Ok(mut guard) = shapes.field_indexes.lock() {
-        if let Some((len, index)) = guard.by_shape.get(shape) {
-            if *len == fields.len() {
-                return Arc::clone(index);
-            }
+    let mut cache = shapes.field_indexes.lock().ok();
+    if let Some((len, index)) = cache.as_ref().and_then(|c| c.by_shape.get(shape)) {
+        if *len == fields.len() {
+            return Arc::clone(index);
         }
-        let mut built = HashMap::with_capacity(fields.len());
-        for (i, (name, _)) in fields.iter().enumerate() {
-            built.entry(name.clone()).or_insert(i);
-        }
-        #[cfg(test)]
-        count_field_work(fields.len());
-        let arc = Arc::new(built);
-        guard
-            .by_shape
-            .insert(shape.to_owned(), (fields.len(), Arc::clone(&arc)));
-        return arc;
     }
     let mut built = HashMap::with_capacity(fields.len());
     for (i, (name, _)) in fields.iter().enumerate() {
@@ -59,45 +47,52 @@ fn field_index(
     }
     #[cfg(test)]
     count_field_work(fields.len());
-    Arc::new(built)
+    let index = Arc::new(built);
+    if let Some(c) = cache.as_mut() {
+        c.by_shape
+            .insert(shape.to_owned(), (fields.len(), Arc::clone(&index)));
+    }
+    index
+}
+
+fn find_field<'a>(
+    fields: &'a [(String, Ty)],
+    index: Option<&HashMap<String, usize>>,
+    name: &str,
+) -> Option<(usize, &'a Ty)> {
+    let i = if let Some(index) = index {
+        #[cfg(test)]
+        count_field_work(1);
+        *index.get(name)?
+    } else {
+        fields.iter().position(|(n, _)| {
+            #[cfg(test)]
+            count_field_work(1);
+            n == name
+        })?
+    };
+    Some((i, &fields.get(i)?.1))
 }
 
 /// Resolve a field's position and borrowed type in `shape`.
 pub(crate) fn field<'a>(shapes: &'a Shapes, shape: &str, name: &str) -> Option<(usize, &'a Ty)> {
     let fields = shapes.map.get(shape)?;
-    if fields.len() < INDEXED_SHAPE_FIELDS {
-        for (i, (n, ty)) in fields.iter().enumerate() {
-            #[cfg(test)]
-            count_field_work(1);
-            if n == name {
-                return Some((i, ty));
-            }
-        }
-        return None;
-    }
-    let index = field_index(shapes, shape, fields);
-    #[cfg(test)]
-    count_field_work(1);
-    let &i = index.get(name)?;
-    fields.get(i).map(|(_, ty)| (i, ty))
+    let index = (fields.len() >= INDEXED_SHAPE_FIELDS).then(|| field_index(shapes, shape, fields));
+    find_field(fields, index.as_deref(), name)
 }
 
-/// The compiler shapes an app builds as it builds its own: the Media
-/// Session's `MediaMetadata`, by the API's constructor (LLP 1098 D1), and a
-/// textarea's `TextDecorations` with its spans (LLP 1114.007), a
-/// Markdown node's `AtomFace` (LLP 1045.000 D2), and a capture's `clip=`
-/// as Geometry's `DOMRect` (LLP 1020.002 D7).
+/// Compiler shapes with the same construction and update rules as app records.
+/// A `Picked` value describes a file. The host still checks access to its path.
 pub const COMPILER_RECORDS: &[&str] = &[
     "MediaMetadata",
     "TextDecorations",
     "TextDecorationSpan",
     "AtomFace",
     "DOMRect",
+    "Picked",
 ];
 
-/// Whether `name(…)` builds a record: a shape the app declares or one of
-/// [`COMPILER_RECORDS`], never another compiler shape (`Router`,
-/// `Geometry`) or a `fn`.
+/// Whether a declared shape or a compiler record has a constructor with this name.
 pub fn is_record_call(name: &str, shapes: &Shapes) -> bool {
     (shapes.declared.contains(name) || COMPILER_RECORDS.contains(&name))
         && !shapes.fns.contains_key(name)
@@ -176,16 +171,15 @@ pub(crate) fn infer_record_update(
     Ok(Ty::Record(shape))
 }
 
-/// Type `shape(args)`: the shape, once every field is named exactly once
-/// with a value of its type.
-pub(crate) fn infer_record(
-    shape: &str,
-    args: &[Expr],
-    span: Span,
-    scope: &Scope,
-    shapes: &Shapes,
-) -> Result<Ty, TypeError> {
-    infer_fields(shape, args, span, scope, shapes, Fields::Record)
+/// A scoped action takes positional arguments where a compiler record needs named fields.
+pub(super) fn constructs(name: &str, args: &[Expr], scope: &Scope, shapes: &Shapes) -> bool {
+    is_record_call(name, shapes)
+        && (shapes.declared.contains(name)
+            || matches!(args.first(), Some(Expr::NamedArg(..)))
+            || !matches!(
+                scope.lookup(name),
+                Some((Ref::Action(_) | Ref::Prop(_), Ty::Action(_)))
+            ))
 }
 
 #[derive(Clone, Copy)]
@@ -206,11 +200,6 @@ pub(crate) fn infer_fields(
     shapes: &Shapes,
     mode: Fields<'_>,
 ) -> Result<Ty, TypeError> {
-    let generated_key = match mode {
-        Fields::Add(key) => Some(key),
-        _ => None,
-    };
-    let fields = &shapes.map[shape];
     let base = base(args);
     if let Some(stray) = args
         .iter()
@@ -243,19 +232,20 @@ pub(crate) fn infer_fields(
     }
     let given = check_named_fields(shape, args, scope, shapes, mode)?;
     if base.is_none() && !matches!(mode, Fields::Set(_) | Fields::Update) {
-        let missing: Vec<&str> = fields
-            .iter()
-            .enumerate()
-            .filter(|(i, (f, _))| Some(f.as_str()) != generated_key && !given[*i])
-            .map(|(_, (f, _))| f.as_str())
-            .collect();
+        let mut missing = Vec::new();
+        let mut options_only = matches!(mode, Fields::Record);
+        for ((name, ty), supplied) in shapes.map[shape].iter().zip(given) {
+            if !supplied && !matches!(mode, Fields::Add(key) if key == name) {
+                missing.push(name.as_str());
+                options_only &= matches!(ty, Ty::Option(_));
+            }
+        }
         if !missing.is_empty() {
-            let fields = missing
-                .iter()
-                .map(|f| format!("`{f}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let message = if matches!(mode, Fields::Record) {
+            let fields = format!("`{}`", missing.join("`, `"));
+            let message = if options_only {
+                let args = missing.join("=none, ");
+                format!("`{shape}(…)` is missing {fields}. For unknown values, add `{args}=none`.")
+            } else if matches!(mode, Fields::Record) {
                 format!(
                     "`{shape}(…)` names every field, and {} {} missing: a field is never defaulted; `base with {{ field: value }}` copies the rest from `base`",
                     fields,
@@ -277,10 +267,6 @@ fn check_named_fields(
     shapes: &Shapes,
     mode: Fields<'_>,
 ) -> Result<Vec<bool>, TypeError> {
-    let generated_key = match mode {
-        Fields::Add(key) => Some(key),
-        _ => None,
-    };
     let fields = &shapes.map[shape];
     let list = || {
         fields
@@ -289,18 +275,13 @@ fn check_named_fields(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let call = match mode {
-        Fields::Set(_) => "set(…)",
-        Fields::Update => "with { … }",
-        _ => "",
-    };
     let index = (fields.len() >= INDEXED_SHAPE_FIELDS).then(|| field_index(shapes, shape, fields));
     let mut given = vec![false; fields.len()];
     for arg in args {
         let Expr::NamedArg(name, value, at) = arg else {
             continue;
         };
-        if generated_key == Some(name) {
+        if matches!(mode, Fields::Add(key) if key == name) {
             return err(
                 "type-write-add-key",
                 format!(
@@ -316,26 +297,7 @@ fn check_named_fields(
                 *at,
             );
         }
-        let found = if let Some(index) = &index {
-            #[cfg(test)]
-            count_field_work(1);
-            index
-                .get(name.as_str())
-                .copied()
-                .and_then(|i| fields.get(i).map(|(_, ty)| (i, ty)))
-        } else {
-            let mut hit = None;
-            for (i, (n, ty)) in fields.iter().enumerate() {
-                #[cfg(test)]
-                count_field_work(1);
-                if n == name {
-                    hit = Some((i, ty));
-                    break;
-                }
-            }
-            hit
-        };
-        let Some((pos, want)) = found else {
+        let Some((pos, want)) = find_field(fields, index.as_deref(), name) else {
             return err(
                 "type-record-unknown-field",
                 format!("`{shape}` has no field `{name}`; its fields are {}", list()),
@@ -343,14 +305,14 @@ fn check_named_fields(
             );
         };
         if given[pos] {
-            let where_in = if call.is_empty() {
-                format!("`{shape}(…)`")
-            } else {
-                format!("`{call}`")
+            let call = match mode {
+                Fields::Set(_) => "set(…)".to_owned(),
+                Fields::Update => "with { … }".to_owned(),
+                _ => format!("{shape}(…)"),
             };
             return err(
                 "type-record-duplicate",
-                format!("`{name}` is given twice in {where_in}"),
+                format!("`{name}` is given twice in `{call}`"),
                 *at,
             );
         }
@@ -417,6 +379,28 @@ pub(crate) fn nominal(e: &mut TypeError, shapes: &Shapes, file: &contract_syntax
 mod tests {
     use super::RECORD_FIELD_WORK;
     use std::fmt::Write as _;
+
+    #[test]
+    fn camera_metadata_can_enter_a_picked_file_list() {
+        let src = r#"component App:
+  state taken: Picked[] = []
+  action Picked(path: string):
+    addTaken(Picked(path=path, name="a.jpg", type="image/jpeg", size=10, width=none, height=none, duration=none))
+  action addTaken(p: Picked):
+    taken = taken.concat([p with { name: "cover.jpg" }])
+  view:
+    button `Add (${taken.length})` press=Picked("app:/photo.jpg")
+"#;
+        let file = contract_syntax::parse(src).unwrap();
+        crate::check(&file, |_| false).unwrap();
+        for unknown in ["duration=none", "width=none, height=none, duration=none"] {
+            let input = src.replace(&format!(", {unknown}"), "");
+            let incomplete = contract_syntax::parse(&input).unwrap();
+            let err = crate::check(&incomplete, |_| false).err().unwrap();
+            assert_eq!(err.id, "type-record-missing", "{err}");
+            assert!(err.message.contains(unknown), "{err}");
+        }
+    }
 
     #[test]
     fn nested_arguments_do_not_multiply_field_lookups() {

@@ -131,16 +131,14 @@ fn an_action_prop_called_last_runs_the_named_action_in_the_same_commit() {
 fn curried_arguments_reach_the_call_ahead_of_its_own() {
     let src = r#"component App
   state log = ""
-  action note(who: string, what: string)
+  action Picked(who: string, what: string)
     log = `${who}:${what}`
   view
     column
-      Row(done=note("ada"))
+      Row(done=Picked("ada"))
       text log testId="log"
 
-component Row
-  props
-    done: action
+component Row(done: action(string))
   state n = 0
   action finish
     n = n + 1
@@ -611,10 +609,10 @@ fn an_arrow_parameter_spelled_like_a_written_slot_is_not_a_stale_read() {
 fn an_injected_action_is_called_like_a_prop() {
     let src = r#"component App
   state hits = 0
-  action hit(by: number)
+  action Picked(by: number)
     hits = hits + by
   provide
-    onHit = hit(3)
+    onHit = Picked(3)
   view
     column
       Deep()

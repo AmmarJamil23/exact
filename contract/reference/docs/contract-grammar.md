@@ -218,8 +218,14 @@ indent one member per line. The first member on a line may take a leading `|`.
 `Router`, `Tab`, `Entry`, `Params`, and `SharedFiles` are introduced by routes. The compiler
 also declares `Geometry` (geometry reads), `Failure` (`failure(x)`'s
 `{ code: string, message: string, reason: string }`), `MarkdownSelection` (the `select`
-payload) and `Picked` (a file input's `change` payload). None of these is
-constructible. The actual sources are [`format.json`](../../../plan/tables/format.json),
+payload). Apps cannot construct these records.
+
+To pass a photo to the same action as a file input, supply all seven fields:
+`Picked(path=path, name="a.jpg", type="image/jpeg", size=bytes, width=none, height=none, duration=none)`.
+Use `none` for unknown media measurements. Constructing or updating this record
+does not read a file or grant access to its path.
+
+The actual sources are [`format.json`](../../../plan/tables/format.json),
 [`engine/stdlib`](../../../engine/stdlib/src/lib.rs),
 [`engine/core-eval`](../../../engine/core-eval/src/calls.rs), and the compiler's type/lowering
 modules. A function available in JavaScript, CSS, Swift, or a data module does

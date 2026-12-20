@@ -1384,51 +1384,31 @@ pub(super) fn check_attr(a: &Attr, scope: &Scope, shapes: &Shapes) -> Result<(),
         return glass_group_value(&a.value, scope, shapes).map(|_| ());
     }
     if super::component::handler_attr(&a.name) {
-        if let Some(checked) = handler_action(&a.name, &a.value, scope, shapes) {
-            return checked;
-        }
+        return handler_action(&a.name, &a.value, scope, shapes).map(|_| ());
     }
     infer(&a.value, scope, shapes).map(|_| ())
 }
 
-/// A handler's value where `infer` would read it as something else. A
-/// handler names an action of its own component or an action prop, as
-/// lowering binds it (and analyze's `check_handler` holds it to): a call
-/// is the action's even where an app `fn` shares the name, which a call in
-/// an expression reaches first; a name that is only a `fn`, or another
-/// component's action, is refused as a handler's, not typed as the fn or
-/// left to the roster's refusal. `None` leaves the value to `infer`.
-fn handler_action(
+/// Both a handler and an action prop bind the scoped action, even when a
+/// call in a value position would build a record or call a function.
+pub(super) fn handler_action(
     attr: &str,
     value: &Expr,
     scope: &Scope,
     shapes: &Shapes,
-) -> Option<Result<(), TypeError>> {
+) -> Result<Ty, TypeError> {
     let (name, args, span) = match value {
-        Expr::Ident(n, span) => (n, &[][..], *span),
-        Expr::Call(n, args, span) => (n, args.as_slice(), *span),
-        _ => return None,
+        Expr::Ident(n, span) => (n, None, *span),
+        Expr::Call(n, args, span) => (n, Some(args), *span),
+        _ => return infer(value, scope, shapes),
     };
-    match scope.lookup(name) {
-        Some((target @ (Ref::Action(_) | Ref::Prop(_)), Ty::Action(params))) => {
-            // A call with any count of arguments, `pick()` too: `infer`
-            // would type it as the fn.
-            if matches!(value, Expr::Call(..)) && shapes.fns.contains_key(name) {
-                let checked = super::component::action_call(
-                    name,
-                    target,
-                    params.as_deref(),
-                    args,
-                    span,
-                    scope,
-                    shapes,
-                );
-                return Some(checked.map(|_| ()));
-            }
-            None
+    match (scope.lookup(name), args) {
+        (Some((target @ (Ref::Action(_) | Ref::Prop(_)), Ty::Action(params))), Some(args)) => {
+            let params = params.as_deref();
+            super::component::action_call(name, target, params, args, span, scope, shapes)
         }
-        Some(_) => None,
-        None => {
+        (Some(_), _) => infer(value, scope, shapes),
+        (None, _) => {
             let names =
                 format!("`{attr}=` names an action of its own component or an `action` prop");
             let message = match shapes.actions.get(name) {
@@ -1439,9 +1419,9 @@ fn handler_action(
                 None if shapes.fns.contains_key(name) => {
                     format!("`{name}` is a `fn`, not an action: {names}")
                 }
-                None => return None,
+                None => return infer(value, scope, shapes),
             };
-            Some(err("type-handler-action", message, span))
+            err("type-handler-action", message, span)
         }
     }
 }
