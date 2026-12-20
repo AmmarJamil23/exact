@@ -309,7 +309,7 @@ pub(super) struct SuiteBuild {
 type Chosen<'a> = (
     Hosts,
     Option<&'a SuitePlan<'a>>,
-    Option<(test_driver::Case, &'a [contract_syntax::Step])>,
+    test_driver::Setup<'a>,
     Option<PathBuf>,
     CompileMode,
 );

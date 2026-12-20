@@ -2,6 +2,7 @@
 use crate::replay::Reached;
 use crate::walk::{Input, Walk};
 use crate::{Options, Seed};
+use contract_syntax::blank_control_name;
 use exact_session_verify_api::{Claim, Counterexample, Evidence, Fact, Validation};
 use std::path::Path;
 
@@ -213,27 +214,24 @@ fn controls(walk: &Walk, refute: &Refute) -> Claim {
         RUNNER.into(),
     ];
     let unnamed = walk.states.iter().find_map(|s| {
-        let bad = s.observed.controls.iter();
-        let bad = bad
-            .filter(|c| c.name.trim().is_empty() || matches!(c.role.as_str(), "none" | "absent"));
-        bad.map(|c| (s, c)).next()
+        let bad = s.observed.controls.iter().find(|c| {
+            blank_control_name(&c.name) || matches!(c.role.as_str(), "none" | "absent")
+        })?;
+        Some((s, bad))
     });
-    let unread = walk.states.iter().find_map(|s| Some((s, s.observed.unread.as_ref()?)));
-    if let (None, Some((state, why))) = (unnamed, unread) {
-        let n = walk.states.iter().filter(|s| s.observed.unread.is_some()).count();
-        let obligation =
-            format!("a scene for every reached state ({why}, at {})", state.observed.url);
+    let mut unread = walk.states.iter().filter_map(|s| Some((s, s.observed.unread.as_ref()?)));
+    let unread_note = if let Some((state, why)) = unread.next() {
+        let n = 1 + unread.count();
         let detail = format!("{n} of {} states have no scene the walk can read", walk.states.len());
-        return Claim::unknown(Fact::Controls, obligation, detail);
-    }
-    let unread_n = walk.states.iter().filter(|s| s.observed.unread.is_some()).count();
-    let unread_note = unread.map_or(String::new(), |(state, why)| {
-        format!(
-            "; {unread_n} of {} states have no scene the walk can read, first at {} ({why})",
-            walk.states.len(),
-            state.observed.url
-        )
-    });
+        let url = &state.observed.url;
+        if unnamed.is_none() {
+            let obligation = format!("a scene for every reached state ({why}, at {url})");
+            return Claim::unknown(Fact::Controls, obligation, detail);
+        }
+        format!("; {detail}, first at {url} ({why})")
+    } else {
+        String::new()
+    };
     let Some((state, control)) = unnamed else {
         let n: usize = walk.states.iter().map(|s| s.observed.controls.len()).sum();
         let detail = format!("{n} controls across {} states each have a role and a non-empty name; the compiler refuses a control with no name it can see (LLP 1172.024 V11), so what the walk adds is each name bound to state, read in the states it reached", walk.states.len());

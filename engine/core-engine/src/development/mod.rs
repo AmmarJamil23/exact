@@ -25,7 +25,7 @@ mod viewport;
 pub struct Detail {
     /// The test id of the node the input was aimed at.
     pub target: Option<String>,
-    /// The action the node's handler for the input names.
+    /// The direct action, or the first handler on the navigation root or dialog.
     pub handler: Option<String>,
     /// Each write's value before the turn, in the turn's order; none at launch.
     pub old: Vec<Option<String>>,
@@ -197,7 +197,7 @@ pub(super) struct DevState {
     locations: Rc<Locations>,
     declarations: Rc<Declarations>,
     files: Vec<PathBuf>,
-    details: BTreeMap<u64, Detail>,
+    pub(super) details: BTreeMap<u64, Detail>,
     pub(super) viewport: Viewport,
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
@@ -711,17 +711,13 @@ where
             return;
         };
         let turn = self.log.turns.last().expect("recorded turn");
-        let refusal = self.log.reason(turn.index).map(|reason| match reason {
+        let detail = dev.details.entry(turn.index).or_default();
+        detail.old = vec![None; turn.writes.len()];
+        detail.refusal = self.log.reason(turn.index).map(|reason| match reason {
             refusal::Reason::Named(key) => (*key).to_string(),
             refusal::Reason::Message(msg) => msg.clone(),
             refusal::Reason::Action(action) => action.message(&self.plan),
         });
-        let detail = Detail {
-            old: vec![None; turn.writes.len()],
-            refusal,
-            ..Detail::default()
-        };
-        dev.details.insert(turn.index, detail);
     }
 
     pub(super) fn describe_last_turn(
@@ -738,15 +734,11 @@ where
             return;
         };
         detail.target = target;
-        detail.handler = handler;
+        detail.handler = handler.or(detail.handler.take());
         let mask = cfg!(exact_native) && secure;
         for (old, write) in detail.old.iter_mut().zip(&turn.writes) {
             if let Some((_, value)) = old_slots.iter().find(|(slot, _)| *slot == write.slot) {
-                *old = Some(if mask {
-                    "\"•••\"".into()
-                } else {
-                    value.clone()
-                });
+                *old = Some(if mask { "\"•••\"" } else { value }.to_owned());
             }
         }
         if mask && detail.refusal.is_some() {
