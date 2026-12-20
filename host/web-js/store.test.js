@@ -127,8 +127,18 @@ test("a secret lease is armed by its first write, and a failed lease that never 
   const { exclusiveSecret } = await import('../web/storage-environment.js');
   const saved = ['navigator', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
   const disk = new Map([['exact.secret.token', 'old']]), marker = 'exact.exclusive.exact.secret.token';
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: k => disk.get(k) ?? null, setItem: (k, v) => disk.set(k, v), removeItem: k => disk.delete(k) } });
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: async (_name, work) => work() } } });
+  // Model another tab seeing the final storage change in a later task.
+  const publication = new MessageChannel();
+  let published = false;
+  publication.port1.onmessage = () => { published = true; };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: k => disk.get(k) ?? null, setItem: (k, v) => disk.set(k, v),
+    removeItem(k) { if (disk.delete(k) && k === marker) publication.port2.postMessage(null); },
+  } });
+  let released;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: {
+    request: (_name, work) => work().finally(() => { released = published; }),
+  } } });
   Store.map = new Map(); Store.writes = []; Store.pending.clear();
   try {
     await expect(exclusiveSecret(Store, 'exact.secret.', 'token', async () => {
@@ -148,7 +158,9 @@ test("a secret lease is armed by its first write, and a failed lease that never 
       throw new Error('after a write');
     })).rejects.toThrow('after a write');
     expect([...disk]).toEqual([]);
+    expect(released).toBe(true);
   } finally {
+    publication.port1.close(); publication.port2.close();
     Store.map = new Map(); Store.writes = []; Store.pending.clear();
     for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
   }
@@ -175,12 +187,12 @@ test("an answer's lease inside its own is refused, and another answer's waits fo
   Store.map = new Map(); Store.writes = []; Store.pending.clear();
   try {
     const a = {}, b = {};
-    let inner, other;
-    let reacted;
+    let inner, other, reacted;
+    const nested = () => store.exclusive('token', async () => 'ran').catch(e => e.message);
     const first = as(a, () => store.exclusive('token', () => {
-      inner = store.exclusive('token', async () => 'inner ran');
+      inner = nested();
       // A promise reaction's answer, as ts-fetch.js's AnswerPromise makes it current
-      reacted = (() => { const before = current; current = null; reaction = a; try { return store.exclusive('token', async () => 'reaction ran'); } finally { current = before; reaction = null; } })();
+      reacted = (() => { const before = current; current = null; reaction = a; try { return nested(); } finally { current = before; reaction = null; } })();
       other = as(b, () => store.exclusive('token', async () => store.get('token')));
       store.set('token', 'first');
       return 'first';
@@ -188,8 +200,8 @@ test("an answer's lease inside its own is refused, and another answer's waits fo
     // What follows a lease is still its answer's: the lease answers the answer's promise.
     expect(first).toBeInstanceOf(Owned);
     expect(await first).toBe('first');
-    expect(await inner.catch(e => e.message)).toBe('nested secret leases are unsupported');
-    expect(await reacted.catch(e => e.message)).toBe('nested secret leases are unsupported');
+    expect(await inner).toBe('nested secret leases are unsupported');
+    expect(await reacted).toBe('nested secret leases are unsupported');
     expect(await other).toBe('first');
     expect(await as(a, () => store.exclusive('token', async () => store.get('token')))).toBe('first');
   } finally {

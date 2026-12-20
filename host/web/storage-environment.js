@@ -190,9 +190,15 @@ export function exclusiveSecret(store, prefix, name, work) {
       if (failed || (!completed && armed)) {
         discard();
         try { localStorage.removeItem(key); } finally { store.peer(name, null); }
-        if (failed) throw new Error('The shared secret could not be persisted');
       }
-      localStorage.removeItem(marker);
+      if (!failed) localStorage.removeItem(marker);
+      // Firefox can grant the next tab the lock before it sees the previous task's storage changes.
+      if (armed) await new Promise(resolve => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
+        channel.port2.postMessage(null);
+      });
+      if (failed) throw new Error('The shared secret could not be persisted');
     }
   });
 }
