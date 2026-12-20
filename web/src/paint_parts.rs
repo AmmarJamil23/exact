@@ -68,17 +68,15 @@ pub(crate) fn part_rule(plan: &Plan, name: &str, value: &str) -> Result<(), Stri
     }
     let mut rules = plan.facts.part_rules.borrow_mut();
     if property == contract_lower::dataset::FRAME_SIZING {
-        if value == "auto" {
-            return Ok(());
+        if value == "content-height" {
+            let selector = format!(r#"[{name}="{value}"]"#);
+            // The guest needs one bounded row even when the browser ignores frame-sizing.
+            rules.insert(format!(
+                "iframe{selector}{{{property}:{value}}}\
+                 exact-preview:where({selector}){{display:inline-grid;height:max-content;grid:1fr/1fr!important;flex-flow:row!important}}\
+                 exact-preview{selector}::part(frame){{{property}:{value};height:auto;min-height:0;align-self:stretch}}"
+            ));
         }
-        let selector = format!(r#"[{name}="{value}"]"#);
-        rules.insert(format!("iframe{selector}{{{property}:{value}}}"));
-        // The guest owns one internal row. Authored classes can size or hide the preview.
-        rules.insert(format!(
-            "@supports ({property}:{value}){{\
-             exact-preview:where({selector}){{display:inline-grid;--exact-preview-display:grid;height:max-content;grid:1fr/1fr!important;flex-flow:row!important}}\
-             exact-preview{selector}::part(frame){{{property}:{value};height:auto;min-height:0;align-self:stretch}}}}"
-        ));
     } else if property == "transition" {
         for pseudo in ["::-webkit-slider-thumb", "::-moz-range-thumb"] {
             rules.insert(format!("@media (prefers-reduced-motion:no-preference) and (forced-colors:none){{input[{name}=\"{value}\"]{pseudo}{{transition:{value}}}}}"));

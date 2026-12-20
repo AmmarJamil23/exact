@@ -149,7 +149,7 @@ test('preview publication checks origin and sandbox before emitting a page', () 
 test('sandboxed previews size and deliver readiness only from their current documents', async () => {
   const app = mkdtempSync(resolve(tmpdir(), 'exact-previews-'));
   let site = resolve(app, 'out');
-  let browser, editor, preview, secondPreview, unlisted;
+  let browser, firefox, editor, preview, secondPreview, unlisted;
   try {
     editor = Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
       const path = new URL(request.url).pathname;
@@ -174,9 +174,7 @@ test('sandboxed previews size and deliver readiness only from their current docu
         });
       </script>`, {headers:{'content-type':'text/html'}});
     }});
-    preview = servePreview();
-    secondPreview = servePreview();
-    unlisted = servePreview();
+    [preview, secondPreview, unlisted] = Array.from({length:3}, servePreview);
     const origin = preview.url.origin;
     const secondOrigin = secondPreview.url.origin;
     const manifest = {name:'Editor', app:{id:'dev.exact.previews',name:'Editor'}, web_previews:{origins:[origin,secondOrigin]}};
@@ -272,6 +270,11 @@ ${Array(8).fill('      iframe src=url title="Hidden" sandbox="" frame-sizing="co
       }, [selector, expected], {timeout:5000});
       await height('exact-preview', 240);
       await height('exact-preview[title="Block"]', 180);
+      // A browser without responsive sizing must still keep the frame inside its box.
+      firefox = await suiteBrowser('firefox');
+      const reader = await firefox.newPage();
+      await reader.goto(editor.url.href);
+      expect(await reader.locator('iframe[title="Bounded"]').evaluate(f => f.clientHeight)).toBe(80);
       await height('exact-preview[title="Bounded"]', 80);
       await height('exact-preview[title="Capped"]', 80);
       await height('exact-preview[title="Column"]', 190);
@@ -311,10 +314,8 @@ component App:
     } finally { await page.close(); }
   } finally {
     await browser?.close();
-    unlisted?.stop(true);
-    secondPreview?.stop(true);
-    preview?.stop(true);
-    editor?.stop(true);
+    await firefox?.close();
+    for (const server of [unlisted, secondPreview, preview, editor]) server?.stop(true);
     rmSync(app, {recursive:true, force:true});
   }
 }, 60000);
