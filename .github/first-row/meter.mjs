@@ -9,7 +9,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { here, identify, stamp } from './capture.mjs';
 
 export function meterFor(mode, tmp, dir, library = join(here, 'meter.dylib')) {
-  if (!['display', 'profile'].includes(mode)) return;
+  const stacks = ['stacks', 'calibrate'].includes(mode);
+  if (!stacks && !['display', 'profile'].includes(mode)) return;
   const name = randomUUID();
   assert.equal(realpathSync(tmp), tmp);
   const box = join(tmp, name), control = join(box, 'step');
@@ -17,6 +18,7 @@ export function meterFor(mode, tmp, dir, library = join(here, 'meter.dylib')) {
   writeFileSync(control, Uint8Array.of(0), { mode: 0o600, flag: 'wx' });
   const env = {
     SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: realpathSync(library),
+    SIMCTL_CHILD_FIRST_REPLY_STACKS: stacks ? mode : 'off',
     SIMCTL_CHILD_FIRST_REPLY_METER: name,
     SIMCTL_CHILD_FIRST_REPLY_CLOCK_MARKS: mode === 'profile' ? '1' : '0',
   };
@@ -53,6 +55,11 @@ export function meterFor(mode, tmp, dir, library = join(here, 'meter.dylib')) {
     assert.equal(count.pid, identity.pid);
     assert.equal(count.profile_span.length, mode === 'profile' ? 2 : 0);
     if (step === 2) {
+      if (stacks) {
+        const samples = JSON.parse(await read('samples.json', 48_000_000));
+        assert.equal(samples.visit, name);
+        assert.equal(samples.pid, identity.pid);
+      }
       assert.equal((await read('frames.bin', 32 * 40000)).length, count.callbacks * 32);
       assert.equal((await read('touches.bin', 64 * 80)).length, count.contacts * 64);
     }

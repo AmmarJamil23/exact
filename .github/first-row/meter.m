@@ -1,5 +1,6 @@
 // Count the station and the full board on either side of the timed visit.
 // The display callback walks no views and writes no files during the visit.
+#import "threads.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <mach/mach_time.h>
@@ -21,7 +22,7 @@ static struct Contact {
 static NSUInteger total, contacts, otherContacts;
 static NSInteger requestedFps;
 static NSMapTable<UIWindow *, NSString *> *identities;
-static BOOL timing, alignProfiler;
+static BOOL timing, alignProfiler, wantStacks, calibrate;
 static NSString *folder, *name;
 static volatile const uint8_t *command;
 static void (*deliver)(id, SEL, UIEvent *);
@@ -142,10 +143,16 @@ static void inventory(NSString *part) {
       }
     }
     if (!requestedFps) abort();
+    if (wantStacks) startBoth(calibrate);
     inventory(@"station-count.json");
     timing = YES;
   } else if (next == 2 && timing) {
     timing = NO;
+    if (wantStacks) {
+      NSDictionary *reading = finishBoth();
+      NSDictionary *record = @{@"visit":name, @"pid":@(getpid()), @"reading":reading};
+      writeFile(@"samples.json", [NSJSONSerialization dataWithJSONObject:record options:0 error:NULL]);
+    }
     [link invalidate];
     munmap((void *)command, 1);
     _Static_assert(sizeof(frames[0]) == 32 && sizeof(taps[0]) == 64, "Unexpected data layout");
@@ -167,6 +174,9 @@ __attribute__((constructor)) static void install(void) {
     name = NSProcessInfo.processInfo.environment[@"FIRST_REPLY_METER"];
     if (!name || ![[NSUUID alloc] initWithUUIDString:name] ||
         ![NSBundle.mainBundle.bundleIdentifier isEqual:@"org.example.rowvisit"]) return;
+    NSString *sample = NSProcessInfo.processInfo.environment[@"FIRST_REPLY_STACKS"];
+    calibrate = [sample isEqual:@"calibrate"];
+    wantStacks = calibrate || [sample isEqual:@"stacks"];
     alignProfiler = [NSProcessInfo.processInfo.environment[@"FIRST_REPLY_CLOCK_MARKS"] isEqual:@"1"];
     folder = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
     int fd = open([folder stringByAppendingPathComponent:@"step"].fileSystemRepresentation,

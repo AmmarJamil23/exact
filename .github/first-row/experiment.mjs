@@ -8,14 +8,20 @@ import { here, id, identify, save, sim, stamp } from './capture.mjs';
 
 export function plan() {
   const table = { count: 40, days: 'fortnight', kind: 'icons', delay: 400, when: 'reply', offset: 16, mode: 'plain' };
+  const display = { ...table, mode: 'display' };
+  const stacks = { ...table, mode: 'stacks' };
   return [
     { ...table, count: 1, days: 'week', offset: null },
+    { ...table, count: 5, mode: 'calibrate' },
     table,
-    { ...table, mode: 'display' },
-    { ...table, mode: 'display', count: 5 },
-    { ...table, mode: 'display', count: 80 },
-    { ...table, mode: 'display', kind: 'boxes' },
-    { ...table, mode: 'profile' },
+    display,
+    stacks,
+    stacks,
+    display,
+    table,
+    { ...stacks, count: 5 },
+    { ...stacks, kind: 'boxes' },
+    { ...stacks, count: 80 },
   ];
 }
 

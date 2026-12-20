@@ -1,7 +1,7 @@
-name: Trace the pause at the first reply
+name: Trace the touch on both threads
 on:
   push:
-    branches: [checks/ticket-on-clean-phone-056e3a]
+    branches: [checks/two-threads-at-the-tap-056e3a]
     paths: [.github/workflows/review-first-row.yml, '.github/first-row/**']
 
 permissions:
@@ -46,9 +46,8 @@ jobs:
           git log -1 --format='%H %T %s' >"$RUNNER_TEMP/results/driver.txt"
           p="$RUNNER_TEMP/results/meter"
           mkdir "$p"
-          xcrun xctrace help record >"$p/help.txt" 2>&1 || true
           cd "$d"
-          xcrun --sdk iphonesimulator clang meter.m -target arm64-apple-ios26.0-simulator \
+          xcrun --sdk iphonesimulator clang meter.m threads.m -target arm64-apple-ios26.0-simulator \
             -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
             -dynamiclib -fobjc-arc -fmodules -O2 -g -fno-omit-frame-pointer -fno-optimize-sibling-calls \
             -Wall -Werror -framework UIKit -framework QuartzCore -o meter.dylib
@@ -57,6 +56,7 @@ jobs:
           codesign --verify --strict meter.dylib
           xcrun dwarfdump --uuid meter.dylib "$p/meter.dSYM" >"$p/uuid.txt"
           cp meter.dylib "$p/"
+          python3 -B while_stopped.py meter.dylib "$p/stopped.txt"
           shasum -a256 meter.dylib >"$p/hash.txt"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
@@ -71,13 +71,12 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/signed
       - name: Load a board and buy a ticket
-        id: visit
         run: python3 -uB "$RUNNER_TEMP/driver/start.py"
       - name: Keep the request, touch and screen times
-        if: ${{ !cancelled() && (steps.visit.outcome == 'success' || steps.visit.outcome == 'failure') }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: time-within-a-reply
+          name: threads-through-the-touch
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 7
