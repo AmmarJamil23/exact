@@ -1279,3 +1279,31 @@ component App
         );
     }
 }
+
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn custom_font_stacks_write_escaped_names_and_faces_into_one_buffer() {
+    use exact_plan::builder::{Face, PlanBuilder};
+    use exact_plan::StackMemberKind::{Family, Serif};
+
+    let mut b = PlanBuilder::new(0, 0);
+    let face = Face {
+        source: "assets/b.ttf",
+        weight: [300, 700],
+        stretch: [1000, 1000],
+        italic: true,
+    };
+    let family = b.font_family("A\"B", &[face]);
+    b.font_stack(&[(Family, Some(family)), (Serif, None)]);
+    b.font_stack(&[(Family, Some(family))]);
+    let plan = b.finish().unwrap();
+    let (bytes, count, _, _) =
+        allocations::measure(|| exact_core_link::serialize_custom_font_stacks(&plan).unwrap());
+    assert_eq!(
+        bytes,
+        br#"{"stacks":{"8":["A\"B","serif"],"9":["A\"B"]},"faces":{"A\"B":[{"source":"assets/b.ttf","weight":300,"weightMax":700,"italic":true}]}}"#
+    );
+    assert_eq!(count, 1);
+}

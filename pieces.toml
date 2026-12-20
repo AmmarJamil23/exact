@@ -3843,6 +3843,7 @@ grow = [
   [8, "Offer Ctrl+S to the Windows document host after text service dispatch (LLP 1197 D2, D6)."],
   [41, "Read a bounded text preview with the Windows folder worker and keep file keys separate from navigation (LLP 1197 D1)."],
   [14, "Identify the bound field and required assignment order in Windows input diagnostics (LLP 1197 D2)."],
+  [60, "Project the current document title into each Windows display caption and coalesce changes on its window thread (LLP 1197 D1)."],
 ]
 
 [[piece]]

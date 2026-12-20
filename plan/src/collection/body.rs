@@ -11,7 +11,7 @@ use crate::{
     table_id, FieldsId, PlanError, RegionKind, SlotsId, TypeKind, FORMAT_DIGEST, FORMAT_VERSION,
     HEADER_COMPILER_IDENTITY, HEADER_EXT_FEATURES, MAX_TABLE_ROWS,
 };
-use alloc::collections::BTreeMap as HashMap;
+use alloc::collections::BTreeMap;
 
 /// Inspect only the Format-7 sparse rows needed to resolve declaration references
 /// and locate `REGIONS` for guard rewriting (`LLP 1248` D4). The ordinary decoder
@@ -281,20 +281,14 @@ impl<'a> Body<'a> {
                 .is_some_and(|row| word(row, SLOTS_OWNER) == u32::MAX)
         };
         let status_ids = [decl.pending, decl.current, decl.failure];
-        if !root_slot(decl.pending)
-            || !root_slot(decl.current)
-            || !root_slot(decl.failure)
-            || decl.pending == decl.current
-            || decl.pending == decl.failure
-            || decl.current == decl.failure
-        {
-            return Err(bad(Refusal::StatusSlot));
+        for (i, id) in status_ids.into_iter().enumerate() {
+            if !root_slot(id) || status_ids[..i].contains(&id) {
+                return Err(bad(Refusal::StatusSlot));
+            }
         }
-        let mut inline_results: [(SlotsId, (SlotsId, SlotsId, super::Operation)); 8] =
-            [(SlotsId(0), (SlotsId(0), SlotsId(0), super::Operation::Add)); 8];
-        let mut inline_len = 0usize;
-        let mut overflow_results: Option<HashMap<SlotsId, (SlotsId, SlotsId, super::Operation)>> =
-            None;
+        // A slot stays in the first free position or, once full, in the overflow map.
+        let mut inline = [None; 8];
+        let mut overflow = BTreeMap::new();
         for site in &decl.sites {
             let action = self
                 .row(ACTIONS, site.action.0)
@@ -316,32 +310,22 @@ impl<'a> Body<'a> {
                         if !root_slot(id) || status_ids.contains(&id) {
                             return Err(bad(Refusal::ResultSlot));
                         }
-                        if let Some(map) = overflow_results.as_mut() {
-                            if map.insert(id, pair).is_some_and(|old| old != pair) {
-                                return Err(bad(Refusal::ResultSlot));
-                            }
-                        } else if let Some((_, old)) =
-                            inline_results[..inline_len].iter().find(|(k, _)| *k == id)
+                        let previous = match inline
+                            .iter_mut()
+                            .find(|slot| slot.is_none_or(|(key, _)| key == id))
                         {
-                            if *old != pair {
-                                return Err(bad(Refusal::ResultSlot));
-                            }
-                        } else if inline_len < inline_results.len() {
-                            inline_results[inline_len] = (id, pair);
-                            inline_len += 1;
-                        } else {
-                            let mut map: HashMap<_, _> = inline_results.into_iter().collect();
-                            if map.insert(id, pair).is_some_and(|old| old != pair) {
-                                return Err(bad(Refusal::ResultSlot));
-                            }
-                            overflow_results = Some(map);
+                            Some(slot) => slot.replace((id, pair)).map(|(_, old)| old),
+                            None => overflow.insert(id, pair),
+                        };
+                        if previous.is_some_and(|old| old != pair) {
+                            return Err(bad(Refusal::ResultSlot));
                         }
                     }
                 }
                 _ => return Err(bad(Refusal::ResultSlot)),
             }
         }
-        if inline_len > 0 || overflow_results.is_some() {
+        if inline[0].is_some() {
             let slot_rows = [(MUTATIONS, MUTATIONS_SLOT), (WRITES, WRITES_SLOT)]
                 .into_iter()
                 .flat_map(|(table, field)| {
@@ -351,10 +335,7 @@ impl<'a> Body<'a> {
                 });
             let is_result_slot = |id: u32| {
                 let slot = SlotsId(id);
-                match &overflow_results {
-                    Some(map) => map.contains_key(&slot),
-                    None => inline_results[..inline_len].iter().any(|(k, _)| *k == slot),
-                }
+                inline.iter().flatten().any(|(k, _)| *k == slot) || overflow.contains_key(&slot)
             };
             if self
                 .header_slots

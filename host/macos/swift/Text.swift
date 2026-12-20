@@ -85,9 +85,8 @@ func measureStyledTextMac(
       UnsafeBufferPointer(start: bytes, count: byteCount), paragraph.pointee
     )
     let lineHeight: CGFloat? = p.strut.line_height_set == 0 ? nil : CGFloat(p.strut.line_height)
-    let whitespace = p.whitespace
-    let clamp = macWhitespaceIsNowrap(whitespace) ? 1 : Int(p.clamp)
-    let effectiveWidth = macWhitespaceWraps(whitespace) ? width : Float.infinity
+    let clamp = macWhitespaceIsNowrap(p.whitespace) ? 1 : Int(p.clamp)
+    let effectiveWidth = macWhitespaceWraps(p.whitespace) ? width : Float.infinity
     func runFont(_ run: ExactSceneMeasureRun) -> NSFont {
       let s = run.style
       return resolveMacCustomFont(nil, s.family, CGFloat(s.size), s.weight, s.slant, s.numeric)
@@ -103,7 +102,7 @@ func measureStyledTextMac(
     if runBuf.count == 1 {
       let run = runBuf[0]
       let font = runFont(run)
-      let text = normalizeMacWhitespace(runText(run), whitespace: whitespace)
+      let text = normalizeMacWhitespace(runText(run), whitespace: p.whitespace)
       let attrs: CFDictionary =
         run.style.spacing == 0
         ? [kCTFontAttributeName: font] as CFDictionary
@@ -143,6 +142,7 @@ func normalizeMacWhitespace(_ input: String, whitespace: UInt32) -> String {
 }
 
 func collapseWhitespace(_ input: String, preservingLines: Bool = false) -> String {
+  if input.isEmpty { return input }
   // Already normalized labels can share their original UTF-8 storage.
   if input.utf8.withContiguousStorageIfAvailable({ bytes in
     var previous: UInt8 = 32
@@ -154,25 +154,25 @@ func collapseWhitespace(_ input: String, preservingLines: Bool = false) -> Strin
   }) == true {
     return input
   }
-  // CRLF is one Swift Character. Match CSS whitespace bytes without splitting UTF-8 scalars.
-  var out: [UInt8] = []
-  out.reserveCapacity(input.utf8.count)
-  var pendingSpace = false
-  var afterCR = false
-  for byte in input.utf8 {
-    if preservingLines && (byte == 10 || byte == 13) {
-      if byte != 10 || !afterCR { out.append(10) }
-      pendingSpace = false
-    } else if byte == 32 || byte == 9 || byte == 10 || byte == 12 || byte == 13 {
-      pendingSpace = true
-    } else {
-      if pendingSpace, let last = out.last, last != 10 { out.append(32) }
-      pendingSpace = false
-      out.append(byte)
+  func write(_ bytes: some Sequence<UInt8>, _ dst: UnsafeMutableBufferPointer<UInt8>) -> Int {
+    var (n, pending, afterCR) = (0, false, false)
+    for byte in bytes {
+      if preservingLines && (byte == 10 || byte == 13) {
+        if byte != 10 || !afterCR { (dst[n], n) = (10, n + 1) }
+        pending = false
+      } else if byte == 32 || byte == 9 || byte == 10 || byte == 12 || byte == 13 {
+        pending = true
+      } else {
+        if pending && n > 0 && dst[n - 1] != 10 { (dst[n], n) = (32, n + 1) }
+        (pending, dst[n], n) = (false, byte, n + 1)
+      }
+      afterCR = byte == 13
     }
-    afterCR = byte == 13
+    return n
   }
-  return String(decoding: out, as: UTF8.self)
+  return String(unsafeUninitializedCapacity: input.utf8.count) { dst in
+    input.utf8.withContiguousStorageIfAvailable { write($0, dst) } ?? write(input.utf8, dst)
+  }
 }
 
 // Core Text breaks on the Unicode newline set. Scan normalized UTF-8 so a long
@@ -196,7 +196,6 @@ private func macNeedsTextFrame(_ text: String) -> Bool {
 func clampBaseline(_ value: CGFloat, height: Float) -> Float {
   Float(min(CGFloat(height), max(0, value)))
 }
-
 private func macCanPreview(_ length: Int, _ clamp: Int) -> Bool {
   clamp > 0 && length >= 128 * (clamp + 2)
 }
@@ -293,13 +292,11 @@ private func macLineOverflows(_ line: CTLine, width: CGFloat, text: NSString) ->
   return advance - CTLineGetTrailingWhitespaceWidth(line) > 2 * width
     && macStableSingleLine(line, text: text)
 }
-
 private func macParagraphStyle(_ height: CGFloat) -> NSMutableParagraphStyle {
   let style = NSMutableParagraphStyle()
   (style.minimumLineHeight, style.maximumLineHeight) = (height, height)
   return style
 }
-
 private func macPreviewLineHeight(_ text: NSAttributedString, _ height: CGFloat?)
   -> NSAttributedString
 {
@@ -374,20 +371,26 @@ private func macEndsParagraph(_ line: CTLine, in text: NSString) -> Bool {
   let last = text.character(at: range.location + range.length - 1)
   return last == 10 || last == 0x2029
 }
-
 private func macPreviewHasContext(_ lines: [CTLine], clamp: Int, text: NSString) -> Bool {
   if macStableDirection(lines[...], text: text) { return true }
   guard let end = lines.lastIndex(where: { macEndsParagraph($0, in: text) }) else { return false }
   return end >= clamp - 1 || macStableDirection(lines[(end + 1)...], text: text)
 }
-
 private func macStablePrefix(_ text: NSString, start: Int, end: Int) -> Bool {
+  var (hasLetter, i) = (false, start)
+  while i < end {
+    let u = text.character(at: i)
+    if u >= 128 { break }
+    if u == 10 || u == 13 || u == 11 || u == 12 { return false }
+    if (65...90).contains(u) || (97...122).contains(u) { hasLetter = true }
+    i += 1
+  }
+  if i == end { return hasLetter }
   let prefix = text.substring(with: NSRange(location: start, length: end - start))
   return prefix.rangeOfCharacter(from: .letters) != nil
     && prefix.rangeOfCharacter(from: .newlines) == nil
     && !prefix.unicodeScalars.contains(where: { $0.properties.isBidiControl })
 }
-
 private func macLineHasNoRTL(_ line: CTLine) -> Bool {
   let runs = CTLineGetGlyphRuns(line)
   return (0..<CFArrayGetCount(runs)).allSatisfy {
@@ -395,7 +398,6 @@ private func macLineHasNoRTL(_ line: CTLine) -> Bool {
       .contains(.rightToLeft)
   }
 }
-
 private func macStableSingleLine(_ line: CTLine, text: NSString) -> Bool {
   let r = CTLineGetStringRange(line)
   return macStablePrefix(text, start: r.location, end: r.location + r.length)
@@ -522,14 +524,21 @@ private func measureMacLines(
     width: Float(min(maxW, maxLineW)), height: h, baseline: clampBaseline(firstBaseline, height: h))
 }
 
+func macSameUTF8(_ lhs: String, _ rhs: String) -> Bool {
+  let fast = lhs.utf8.withContiguousStorageIfAvailable { a in
+    rhs.utf8.withContiguousStorageIfAvailable { b in
+      a.count == b.count
+        && (a.baseAddress == b.baseAddress || a.count == 0
+          || memcmp(a.baseAddress!, b.baseAddress!, a.count) == 0)
+    }
+  }
+  return (fast ?? nil) ?? lhs.utf8.elementsEqual(rhs.utf8)
+}
+
 // Preserve the exact spelling that supplies both the pixels and the accessibility label.
 private struct MacLabelText: Hashable {
   let value: String
-
-  static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.value.utf8.elementsEqual(rhs.value.utf8)
-  }
-
+  static func == (lhs: Self, rhs: Self) -> Bool { macSameUTF8(lhs.value, rhs.value) }
   func hash(into hasher: inout Hasher) {
     var text = value
     text.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
@@ -547,6 +556,12 @@ struct MacLabel: Hashable {
   let lineHeight: CGFloat?
   let clamp: Int
   let clips, ellipsis: Bool
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    (lhs.clamp, lhs.alignment, lhs.decoration, lhs.spacing, lhs.clips, lhs.ellipsis)
+      == (rhs.clamp, rhs.alignment, rhs.decoration, rhs.spacing, rhs.clips, rhs.ellipsis)
+      && lhs.lineHeight == rhs.lineHeight && (lhs.font === rhs.font || lhs.font == rhs.font)
+      && lhs.source == rhs.source && lhs.runs == rhs.runs
+  }
 }
 
 @MainActor protocol MacTextRaster: NSView {
@@ -624,9 +639,7 @@ final class SceneTextView: MacTextBase, MacTextRaster, MacBorderSurface, MacAcce
     inlineHits = MacInlineHits()
     super.invalidateDisplay()
   }
-
   private var isDark: Bool { macViewIsDark(self) }
-
   func readerText(_ label: MacLabel, dark: Bool? = nil) -> NSAttributedString {
     let color =
       hasAuthoredInk ? packedNSColor((dark ?? isDark) ? darkInk : lightInk) : NSColor.labelColor
@@ -659,12 +672,10 @@ final class SceneTextView: MacTextBase, MacTextRaster, MacBorderSurface, MacAcce
     let hit = super.hitTest(point)
     return hit === self ? nil : hit
   }
-
   override func layout() {
     super.layout()
     if MacParagraph.reader(self) != nil { edgeLayers?.layout(self) }
   }
-
   // Scrolling can move the cached image without drawing the glyphs again.
   override func updateLayer() { updateLayer(allowDefer: true) }
 
@@ -727,10 +738,12 @@ final class SceneTextView: MacTextBase, MacTextRaster, MacBorderSurface, MacAcce
   }
 
   // Avoid shaping a long clamped paragraph just to discover that it wraps.
-  private func singleLineFit(_ label: MacLabel, _ ink: CGColor) -> (CTLine, CGPoint)? {
+  private func singleLineFit(_ label: MacLabel, _ ink: CGColor, ascii: Bool? = nil) -> (
+    CTLine, CGPoint
+  )? {
     guard macosHasScroll || macosHasTypography, label.runs.joined == nil,
       label.lineHeight == nil, label.decoration == 0,
-      label.text.utf8.count <= 256, !macNeedsTextFrame(label.text)
+      label.text.utf8.count <= 256, ascii == true || !macNeedsTextFrame(label.text)
     else { return nil }
     let attrs: CFDictionary =
       label.spacing == 0
@@ -744,7 +757,7 @@ final class SceneTextView: MacTextBase, MacTextRaster, MacBorderSurface, MacAcce
     let (width, height, ascent) = macLineMetrics(line, nil)
     let offer = max(1, bounds.width)
     guard width <= offer - 1e-4 else { return nil }
-    if label.alignment == .natural, label.text.utf8.contains(where: { $0 >= 128 }),
+    if label.alignment == .natural, ascii != true, label.text.utf8.contains(where: { $0 >= 128 }),
       !macStableSingleLine(line, text: label.text as NSString)
     {
       return nil
@@ -768,7 +781,7 @@ final class SceneTextView: MacTextBase, MacTextRaster, MacBorderSurface, MacAcce
       let ascii =
         boxPaint == nil && label.decoration == 0 && label.runs.joined == nil
         && label.text.utf8.allSatisfy { (32...126).contains($0) }
-      if let (line, origin) = singleLineFit(label, ink) {
+      if let (line, origin) = singleLineFit(label, ink, ascii: ascii) {
         let right = ascii && origin.x == 0 ? CTLineGetImageBounds(line, nil).maxX : bounds.width
         guard let ctx = textBitmap(right, scale, colorSpace) else { return nil }
         (ctx.textMatrix, ctx.textPosition) = (
@@ -864,17 +877,14 @@ final class SceneTextView: MacTextBase, MacTextRaster, MacBorderSurface, MacAcce
 // The control owns input, focus and accessibility for pressable text.
 final class SceneLinkTextView: SceneControlView {
   let textView = SceneTextView(frame: .zero)
-
   override init(nodeId: UInt32, frame: NSRect = .zero) {
     super.init(nodeId: nodeId, frame: frame)
     addSubview(textView)
   }
-
   override func layout() {
     super.layout()
     if textView.frame != bounds { textView.frame = bounds }
   }
-
   override func resetForRecycle(newId: UInt32) {
     super.resetForRecycle(newId: newId)
     textView.resetForRecycle()
@@ -890,26 +900,20 @@ func macViewAppearance(_ view: NSView) -> NSAppearance {
   }
   return view.window?.appearance ?? view.effectiveAppearance
 }
-
 // Vibrant surfaces can use different label opacity within the same light or dark scheme.
 func macLabelInk(_ drawing: NSAppearance) -> CGColor {
   var ink: CGColor?
   drawing.performAsCurrentDrawingAppearance { ink = NSColor.labelColor.cgColor }
   return ink ?? NSColor.labelColor.cgColor
 }
-
 private let macAppearanceNames: [NSAppearance.Name] = [.darkAqua, .aqua]
-
 func macAppearanceIsDark(_ appearance: NSAppearance) -> Bool {
   let name = appearance.name
   if name == .darkAqua { return true }
   if name == .aqua { return false }
   return appearance.bestMatch(from: macAppearanceNames) == .darkAqua
 }
-
-func macViewIsDark(_ view: NSView) -> Bool {
-  macAppearanceIsDark(macViewAppearance(view))
-}
+func macViewIsDark(_ view: NSView) -> Bool { macAppearanceIsDark(macViewAppearance(view)) }
 
 class SceneDrawingView: SceneIdentifiedView {
   override var wantsUpdateLayer: Bool { true }

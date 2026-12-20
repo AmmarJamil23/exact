@@ -44,6 +44,33 @@ fn pointer_and_keyboard_reach_the_visible_controls() {
     assert_ne!(frames[0], added);
 }
 
+const TITLE: &str = "head title=`来場者 ${count}`";
+
+fn tally_with(head: &str) -> String {
+    format!(
+        "{}\n      {head}\n",
+        include_str!("tally.contract").trim_end()
+    )
+}
+
+#[test]
+fn seeded_caption_cannot_depend_on_mount_order() {
+    let with = |head| contract::compile(&tally_with(head)).unwrap();
+    let mut display = Display::boot(with(TITLE), (320, 240), 96).unwrap();
+    display.dispatch(Expose, |f, _| Ok(f)).unwrap();
+    assert_eq!(display.host.title(), Some("来場者 0"));
+    for invalid in [
+        "head title=\"A\"\n      head title=\"B\"",
+        "if count == 1\n        head title=\"A\"",
+        "head title=\"A\" description=\"B\"",
+    ] {
+        assert!(
+            Display::boot(with(invalid), (320, 240), 96).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
 #[test]
 fn seeded_keyboard_record_keeps_the_key_modifiers_and_repeat() {
     let source = r#"component App:

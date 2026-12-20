@@ -163,9 +163,18 @@ fn resolve_at(
     signed: bool,
     intern_calc: &mut dyn FnMut(CalcValue) -> CalcId,
 ) -> Option<LengthValue> {
-    with_entry(id, |entry| {
+    // The caller may link another style. Defer its one calculation until the
+    // table read ends, then replace the temporary ID with the caller's ID.
+    let mut calc = None;
+    let mut eval = |ops: &[MathOp], root, env| {
+        exact_core_layout::math::eval_ops(ops, root, env, signed, &mut |value| {
+            calc = Some(value);
+            CalcId(0)
+        })
+    };
+    let value = with_entry(id, |entry| {
         if let Some((root, ops)) = entry.ops() {
-            return exact_core_layout::math::eval_ops(ops, *root, env, signed, intern_calc);
+            return eval(ops, *root, env);
         }
         // Dynamic-only fallback text (`env(var, fallback)`): substitute once and evaluate
         // through the same `lower_dimension` + `eval_ops` path.
@@ -179,8 +188,9 @@ fn resolve_at(
         let sub = comp.resolve_substituted(&kenv)?;
         let mut ops = Vec::new();
         let root = lower_dimension(&sub, &mut ops)?;
-        exact_core_layout::math::eval_ops(&ops, root, env, signed, intern_calc)
-    })
+        eval(&ops, root, env)
+    })?;
+    Some(calc.map_or(value, |v| LengthValue::Calc(intern_calc(v))))
 }
 
 fn lower_viewport_unit(

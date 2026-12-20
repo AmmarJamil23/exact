@@ -11,6 +11,7 @@ pub(crate) use slate_legacy::record_copy_replacement;
 use crate::CompileError;
 use contract_syntax::Span;
 use sha2::{Digest, Sha256};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -214,7 +215,7 @@ fn unambiguous_tag_rename(tag: &str) -> Option<&'static str> {
     })
 }
 
-fn single_edit_fix_rev(
+fn single_edit_fix(
     title: impl Into<String>,
     applicability: FixApplicability,
     file: &str,
@@ -237,40 +238,20 @@ fn single_edit_fix_rev(
     }
 }
 
-fn single_edit_fix(
-    title: impl Into<String>,
-    applicability: FixApplicability,
-    file: &str,
-    text: &str,
-    start: usize,
-    end: usize,
-    replacement: impl Into<String>,
-) -> DiagnosticFix {
-    single_edit_fix_rev(
-        title,
-        applicability,
-        file,
-        sha256_revision(text),
-        (start, end),
-        replacement,
-    )
-}
-
 #[derive(Default)]
 struct FileFixCache {
-    revision: Option<String>,
-    retired: Option<Vec<(usize, usize, String)>>,
+    breaks: Vec<usize>,
+    revision: OnceCell<String>,
+    retired: OnceCell<Vec<(usize, usize, String)>>,
 }
 
 impl FileFixCache {
-    fn rev(&mut self, text: &str) -> String {
-        self.revision
-            .get_or_insert_with(|| sha256_revision(text))
-            .clone()
+    fn revision(&self, text: &str) -> String {
+        self.revision.get_or_init(|| sha256_revision(text)).clone()
     }
-    fn retired(&mut self, text: &str) -> &[(usize, usize, String)] {
+    fn retired(&self, text: &str) -> &[(usize, usize, String)] {
         self.retired
-            .get_or_insert_with(|| contract_syntax::migrate::retired_edits(text))
+            .get_or_init(|| contract_syntax::migrate::retired_edits(text))
     }
 }
 
@@ -283,7 +264,7 @@ pub fn fixes_for_error(error: &CompileError, file_display: &str, text: &str) -> 
         file_display,
         text,
         range,
-        &mut FileFixCache::default(),
+        &FileFixCache::default(),
     )
 }
 
@@ -295,48 +276,22 @@ fn fixes_for_error_with_hole(
     file_display: &str,
     text: &str,
     range: Option<(usize, usize)>,
-    cache: &mut FileFixCache,
+    cache: &FileFixCache,
 ) -> Vec<DiagnosticFix> {
-    // 2. Other retired syntax spellings (`list<T>` -> `T[]`, `view:` -> `view`, `else:` -> `else`).
-    if error.id != "syntax-method-form" && contract_syntax::migrate::is_retired(&error.id) {
-        if let Some((start, end)) = range {
-            let matching: Vec<TextReplacement> = cache
-                .retired(text)
-                .iter()
-                .filter(|(s, _e, _)| *s >= start.saturating_sub(2) && *s <= end + 2)
-                .map(|(s, e, t)| TextReplacement {
-                    start: *s,
-                    end: *e,
-                    text: t.clone(),
-                })
-                .collect();
-            if !matching.is_empty() {
-                return vec![DiagnosticFix {
-                    title: format!("Rewrite retired spelling ({})", error.id),
-                    applicability: FixApplicability::MachineApplicable,
-                    files: vec![FileReplacement {
-                        file: file_display.to_string(),
-                        revision: cache.rev(text),
-                        replacements: matching,
-                    }],
-                }];
-            }
-        }
-    }
-
     let mut fixes = Vec::new();
     let mut push = |title: String, app, span, rep: String| {
-        fixes.push(single_edit_fix_rev(
+        fixes.push(single_edit_fix(
             title,
             app,
             file_display,
-            cache.rev(text),
+            cache.revision(text),
             span,
             rep,
         ));
     };
 
-    // 1. `syntax-method-form`: `length(xs)` -> `xs.length`, `method(recv, args)` -> `recv.method(args)`.
+    // Only a complete method rewrite is safe. A nearby edit can remove the name alone.
+    // `syntax-method-form`: `length(xs)` -> `xs.length`, `method(recv, args)` -> `recv.method(args)`.
     if error.id == "syntax-method-form" {
         if let Some((start, _)) = range {
             if let Some((call_end, replacement)) = rewrite_method_form_call(text, start) {
@@ -349,9 +304,34 @@ fn fixes_for_error_with_hole(
                 return fixes;
             }
         }
+    } else if contract_syntax::migrate::is_retired(&error.id) {
+        if let Some((start, end)) = range {
+            let retired = cache.retired(text);
+            let first = retired.partition_point(|(s, ..)| *s < start.saturating_sub(2));
+            let matching: Vec<TextReplacement> = retired[first..]
+                .iter()
+                .take_while(|(s, ..)| *s <= end + 2)
+                .map(|(s, e, t)| TextReplacement {
+                    start: *s,
+                    end: *e,
+                    text: t.clone(),
+                })
+                .collect();
+            if !matching.is_empty() {
+                return vec![DiagnosticFix {
+                    title: format!("Rewrite retired spelling ({})", error.id),
+                    applicability: FixApplicability::MachineApplicable,
+                    files: vec![FileReplacement {
+                        file: file_display.to_string(),
+                        revision: cache.revision(text),
+                        replacements: matching,
+                    }],
+                }];
+            }
+        }
     }
 
-    // 3. `syntax-brace-call-parens`: `text "hi"` inside `{ ... }` -> `text("hi")`.
+    // `syntax-brace-call-parens`: `text "hi"` inside `{ ... }` -> `text("hi")`.
     if error.id == "syntax-brace-call-parens" {
         if let Some((start, _)) = range {
             if let Some((rs, re, rep)) = rewrite_brace_call_parens(text, start) {
@@ -366,7 +346,7 @@ fn fixes_for_error_with_hole(
         }
     }
 
-    // 4. `syntax-nested-optional`: `T??` -> `option<option<T>>`.
+    // `syntax-nested-optional`: `T??` -> `option<option<T>>`.
     if error.id == "syntax-nested-optional" {
         if let Some((start, end)) = range {
             if let Some((rs, re, base)) = find_nested_optional(text, start, end) {
@@ -382,7 +362,7 @@ fn fixes_for_error_with_hole(
         }
     }
 
-    // 5. Renamed element / style / event attributes via canonical `contract_lower::tags::renamed`.
+    // Renamed element / style / event attributes via canonical `contract_lower::tags::renamed`.
     if matches!(
         error.id.as_str(),
         "lower-unknown-attr" | "lower-renamed-attr" | "type-unknown-prop" | "syntax-renamed-attr"
@@ -402,7 +382,7 @@ fn fixes_for_error_with_hole(
         }
     }
 
-    // 6. Unambiguous tag renames (`hstack` -> `row`, `vstack` -> `column`, `divider` -> `hr`, `span` -> `text`, `img` -> `image`).
+    // Unambiguous tag renames (`hstack` -> `row`, `vstack` -> `column`, `divider` -> `hr`, `span` -> `text`, `img` -> `image`).
     if error.id == "lower-unknown-tag" {
         if let Some((start, end)) = range {
             let (ts, te, tok) = ident_at(text, start, end);
@@ -418,7 +398,7 @@ fn fixes_for_error_with_hole(
         }
     }
 
-    // 7. Exact-equivalent method/Math idiom rewrites (`contains` -> `includes`, `replace` -> `replaceAll`,
+    // Exact-equivalent method/Math idiom rewrites (`contains` -> `includes`, `replace` -> `replaceAll`,
     //    `substring` -> `slice`, `Math.floor/ceil/round` -> `floor/ceil/round`).
     if matches!(
         error.id.as_str(),
@@ -457,7 +437,7 @@ fn fixes_for_error_with_hole(
         }
     }
 
-    // 8. `lower-list-virtualized`: insert `virtualized=true` on `list`.
+    // `lower-list-virtualized`: insert `virtualized=true` on `list`.
     if error.id == "lower-list-virtualized" {
         if let Some((start, end)) = range {
             if let Some((ins, ins_text)) = insert_virtualized_attr(text, start, end) {
@@ -472,13 +452,13 @@ fn fixes_for_error_with_hole(
         }
     }
 
-    // 8b. Contract Slate v1 / LLP 1249 local retired spellings (`exact fix`).
-    if let Some(fix) = slate_legacy::slate_legacy_fix(error, file_display, text, range) {
+    // Contract Slate v1 / LLP 1249 local retired spellings (`exact fix`).
+    if let Some(fix) = slate_legacy::slate_legacy_fix(error, file_display, text, range, cache) {
         fixes.push(fix);
         return fixes;
     }
 
-    // 9. `PossiblyWrong` suggestions (never auto-applied).
+    // `PossiblyWrong` suggestions (never auto-applied).
     if error.id == "syntax-no-out-member" {
         if let Some((start, end)) = range {
             let (ts, te, tok) = ident_at(text, start, end);
@@ -601,6 +581,7 @@ fn use_fix_to_diagnostic_fix(
     file_display: &str,
     orig_text: &str,
     lines: &[crate::sources::UseLine],
+    cache: &FileFixCache,
 ) -> Option<DiagnosticFix> {
     if lines.is_empty() {
         return None;
@@ -615,11 +596,11 @@ fn use_fix_to_diagnostic_fix(
     } else {
         format!("Update {} `use` lines", lines.len())
     };
-    Some(single_edit_fix_rev(
+    Some(single_edit_fix(
         title,
         FixApplicability::MachineApplicable,
         file_display,
-        sha256_revision(orig_text),
+        cache.revision(orig_text),
         (start, end),
         rep,
     ))
@@ -720,6 +701,7 @@ pub(crate) fn check_path_source_in(
     warnings.sort_by_key(crate::warning_rank);
 
     // Harvest multi-file missing-`use` fixes when any `contract-use-missing` fired.
+    let mut fix_caches: BTreeMap<String, FileFixCache> = BTreeMap::new();
     let mut use_fixes_by_file: BTreeMap<String, Vec<DiagnosticFix>> = BTreeMap::new();
     if let Err(ref errs) = compiled {
         if errs.iter().any(|e| e.id == "contract-use-missing") {
@@ -747,8 +729,9 @@ pub(crate) fn check_path_source_in(
                         )
                         .unwrap_or_default()
                     };
-                    files.entry(fdisp.clone()).or_insert_with(|| ftext.clone());
-                    if let Some(df) = use_fix_to_diagnostic_fix(&fdisp, &ftext, &uf.lines) {
+                    let ftext = files.entry(fdisp.clone()).or_insert(ftext);
+                    let cache = fix_caches.entry(fdisp.clone()).or_default();
+                    if let Some(df) = use_fix_to_diagnostic_fix(&fdisp, ftext, &uf.lines, cache) {
                         use_fixes_by_file.entry(fdisp).or_default().push(df);
                     }
                 }
@@ -758,8 +741,6 @@ pub(crate) fn check_path_source_in(
 
     let mut diagnostics = Vec::new();
     let ok = compiled.is_ok();
-    let mut breaks = BTreeMap::new();
-    let mut fix_caches: BTreeMap<String, FileFixCache> = BTreeMap::new();
     let mut display_cache: BTreeMap<std::path::PathBuf, String> = BTreeMap::new();
     for err in compiled.err().into_iter().flatten().chain(warnings) {
         let p = err.file.as_deref().unwrap_or(path);
@@ -811,12 +792,18 @@ pub(crate) fn check_path_source_in(
             Vec::new()
         };
         if fixes.is_empty() && !ftext.is_empty() {
-            let lines = breaks.entry(fdisp.clone()).or_default();
-            let range = indexed_range(ftext, lines, err.span);
             let cache = fix_caches.entry(fdisp.clone()).or_default();
+            let range = indexed_range(ftext, &mut cache.breaks, err.span);
             fixes = fixes_for_error_with_hole(&err, hole.as_ref(), &fdisp, ftext, range, cache);
             if fixes.is_empty() {
-                fixes.extend(sibling_use_fix(cx.policy.as_mut(), &err, p, &fdisp, ftext));
+                fixes.extend(sibling_use_fix(
+                    cx.policy.as_mut(),
+                    &err,
+                    p,
+                    &fdisp,
+                    ftext,
+                    cache,
+                ));
             }
         }
         diagnostics.push(CheckDiagnostic {
@@ -1036,15 +1023,19 @@ fn split_args_top(s: &str) -> Vec<&str> {
 
 fn rewrite_method_form_call(text: &str, start: usize) -> Option<(usize, String)> {
     let (_, name_end, name) = ident_at(text, start, start);
-    let open = text[name_end..].find('(').map(|r| name_end + r)?;
-    if !text[name_end..open].trim().is_empty() {
-        return None;
+    let mut call = text[name_end..].trim_start();
+    while let Some(comment) = call.strip_prefix("//") {
+        call = comment.split_once('\n')?.1.trim_start();
     }
+    let open = text.len() - call.len();
+    let trivia = &text[name_end..open];
     let close = find_matching_paren(text, open)?;
     let args = split_args_top(&text[open + 1..close]);
     let recv = *args.first()?;
     let needs_parens = recv.contains(' ') && !(recv.starts_with('(') && recv.ends_with(')'));
-    let recv_fmt = if needs_parens {
+    let recv_fmt = if !trivia.trim().is_empty() {
+        format!("({trivia}{recv})")
+    } else if needs_parens {
         format!("({recv})")
     } else {
         recv.to_string()
@@ -1364,6 +1355,7 @@ fn sibling_use_fix(
     file_path: &Path,
     file_display: &str,
     text: &str,
+    cache: &FileFixCache,
 ) -> Option<DiagnosticFix> {
     let want_kind = match error.id.as_str() {
         "type-unknown-component" => "component",
@@ -1470,5 +1462,5 @@ fn sibling_use_fix(
             text: format!("use {sym} from \"{spec}\""),
         },
     };
-    use_fix_to_diagnostic_fix(file_display, text, &[use_line])
+    use_fix_to_diagnostic_fix(file_display, text, &[use_line], cache)
 }

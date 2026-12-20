@@ -21,6 +21,17 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 `exact3`'s Windows UI host owns its Win32 window class, `CreateWindowExW`, `WndProc`, and message loop directly over `windows` / `windows-sys`. (`exact3`'s standalone `game/native` harness stays governed by `LLP 1183`.)
 
 - **Admission.** Derive capabilities from the selected links. Inspect the entire validated plan, including inactive routes, conditional bodies, application calls and the declared update envelope. Check at bake and again before creating a window or replacing a revision. Name the unsupported feature. The loose-plan preview checks at load and has no update channel.
+- **Window title.** Admit one permanent `head` with only a title
+  directly under the root view of a display. Use the shared desktop
+  title after a successful turn, including a track change while
+  minimized. Keep the latest change in the window's mailbox. Post
+  once while a change is pending. Release the mailbox before setting
+  the caption on the window thread. Use **Exact** for absent, empty,
+  null-containing or oversized titles. Limit titles to 4,096 UTF-8
+  bytes. [Check a changing Unicode title](../host/windows/tests/desktop/mod.rs).
+  Give Chat history a fixed title. In Files show the path within the
+  chosen folder. In Sheet flag unsaved changes while at least one
+  edit remains applied.
 - **Application functions.** A packaged display can bind a trusted
   Contract to a window's [source provider](../host/windows/src/lib.rs).
   Reject a reference outside its declared names before opening the

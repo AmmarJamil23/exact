@@ -56,6 +56,7 @@ component Player:
     notice = "Cannot play this track"
   view:
     column keydown=transport width="100%" height="100%" padding=20 gap=14 box-sizing="border-box" background-color="light-dark(#f6f5f2, #15191e)":
+      head title=(track.title == "" ? "Player" : `${track.title} — Player`)
       if failed(queue):
         text "Could not open your playlist" font-size=20 color="light-dark(#972d20, #ffa897)"
       if track.id != "":

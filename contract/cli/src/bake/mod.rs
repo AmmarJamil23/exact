@@ -19,7 +19,7 @@ pub(crate) use facts::page_answer;
 use facts::{host_fact_answer, resources_reading_clock};
 pub(crate) use layout::Frame;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{hash_map::Entry, BTreeSet, HashMap};
 use std::rc::Rc;
 use tree::TreeBuilder;
 
@@ -176,20 +176,20 @@ pub(super) struct BakeEval {
     now_ms: f64,
     derives: Vec<Option<Rc<[Step]>>>,
     cached_derives: RefCell<Vec<Option<Value>>>,
-    code_cache: RefCell<HashMap<(u32, u32), Rc<[Step]>>>,
+    code_cache: RefCell<HashMap<Code, Rc<[Step]>>>,
 }
 
 impl BakeEval {
     fn lowered_code(&self, plan: &Plan, code: Code, pc: usize) -> Result<Rc<[Step]>, Trap> {
-        let key = (code.offset, code.len);
-        if let Some(steps) = self.code_cache.borrow().get(&key) {
-            return Ok(Rc::clone(steps));
-        }
-        let steps: Rc<[Step]> = lower(plan.code(code))
-            .map_err(|_| Trap::Malformed { pc })?
-            .into();
-        self.code_cache.borrow_mut().insert(key, Rc::clone(&steps));
-        Ok(steps)
+        let mut cache = self.code_cache.borrow_mut();
+        let steps = match cache.entry(code) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let steps = lower(plan.code(code)).map_err(|_| Trap::Malformed { pc })?;
+                entry.insert(steps.into())
+            }
+        };
+        Ok(Rc::clone(steps))
     }
 
     pub(super) fn eval_in(

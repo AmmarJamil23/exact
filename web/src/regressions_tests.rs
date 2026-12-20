@@ -424,6 +424,22 @@ component App:
 }
 
 #[test]
+fn calculated_lengths_require_complete_pixel_slots() {
+    let source = include_str!("../tests/numeric-lengths.contract.in");
+    for width in [
+        "calc(${size} * 1px)",
+        "calc(${size}px + ${size}%)",
+        "calc(${size}qu + 25px)",
+        "calc(.${size}px + 25px)",
+        "calc(1e${size}px + 25px)",
+        "calc(${size}px + 25px",
+    ] {
+        let (_temp, request) = fixture(&source.replace("calc(${size}px + 25px)", width));
+        refused(&request, "width needs numeric slots in a fixed template");
+    }
+}
+
+#[test]
 fn refused_web_styles_point_to_each_attribute_across_components() {
     let entry = r#"use Other from "./other.contract"
 component App:

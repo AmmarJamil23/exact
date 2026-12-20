@@ -409,10 +409,12 @@ impl Prepared {
             })
         };
         let mut has_joining_runs = false;
+        let mut has_letter_spacing = false;
         for (run_idx, run) in itemization.runs.iter_mut().enumerate() {
             charge!(work);
             has_joining_runs |= shaping::joining_run(run);
             let style = &styles[run.style];
+            has_letter_spacing |= style.letter_spacing != LayoutUnit::ZERO;
             let span = flow.index(run.bytes.start)..flow.index(run.bytes.end);
             let mut shaped = if span.len() == 1 && flow.cells[span.start].is_empty_inline() {
                 shaping::empty_run(run.font)
@@ -500,6 +502,28 @@ impl Prepared {
                     _ => 0,
                 });
             runs.push(cached);
+        }
+        if has_letter_spacing {
+            // A mark can start another run. Classify the whole cluster by its
+            // first scalar and put the gap after its rightmost visual cell.
+            let mut ends = cluster_starts.iter().skip(1);
+            let mut first = 0;
+            for run in &itemization.runs {
+                charge!(work);
+                while flow.byte(first) < run.bytes.end {
+                    charge!(work);
+                    let end = flow.index(ends.next().unwrap());
+                    // X9 removes standalone joiners and other boundary neutrals.
+                    if flow.is_ascii()
+                        || merged.level(first).is_some()
+                            && shaping::letter_spaced(run, flow.cells[first].ch())
+                    {
+                        let edge = if run.level.0 % 2 == 0 { end - 1 } else { first };
+                        flow.cells[edge].space_letter();
+                    }
+                    first = end;
+                }
+            }
         }
         let box_fonts = crate::work::collect(
             work,
@@ -596,10 +620,7 @@ impl Prepared {
                         _ => break_space_items.push(i..i + 1),
                     }
                 }
-                adv += styles[c_style].letter_spacing.to_f64();
-                if c.ch() == ' ' {
-                    adv += styles[c_style].word_spacing.to_f64()
-                }
+                c.add_spacing(&mut adv, &styles[c_style]);
             }
             // A forced ending in the same text item terminates that item.
             // A separate forced ending leaves the space's soft break intact.

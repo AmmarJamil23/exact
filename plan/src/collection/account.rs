@@ -427,23 +427,24 @@ impl Plan {
                 raw_edges.push((placeholder.0, i as u32));
             }
         }
-        let mut offsets = vec![0u32; total_nodes + 1];
+        // Count into the end offsets, then fill backwards so the same offsets
+        // give each node's start and its dependents keep their encounter order.
+        let mut offsets = vec![0usize; total_nodes + 1];
         for &(src, _) in &raw_edges {
-            offsets[src as usize + 1] += 1;
+            offsets[src as usize] += 1;
         }
         for i in 1..=total_nodes {
             offsets[i] += offsets[i - 1];
         }
-        let mut cursor = offsets.clone();
         let mut targets = vec![0u32; raw_edges.len()];
-        for &(src, dst) in &raw_edges {
-            let at = &mut cursor[src as usize];
-            targets[*at as usize] = dst;
-            *at += 1;
+        for (src, dst) in raw_edges.into_iter().rev() {
+            let start = &mut offsets[src as usize];
+            *start -= 1;
+            targets[*start] = dst;
         }
         while let Some(row) = scoped.pop() {
-            let start = offsets[row] as usize;
-            let end = offsets[row + 1] as usize;
+            let start = offsets[row];
+            let end = offsets[row + 1];
             for &dst in &targets[start..end] {
                 let i = dst as usize;
                 if let Some(source) = sources.get_mut(i) {

@@ -316,8 +316,10 @@ fn seeded_edits_apply_once_recalculate_dependents_and_undo_without_reopening() {
         settle(app, &rx);
     };
     replace(&mut app, "5");
+    assert_eq!(app.host.title(), Some("Sheet"));
     assert_eq!(app.host.text("value-B1").as_deref(), Some("6"));
     commit(&mut app, "apply");
+    assert_eq!(app.host.title(), Some("Sheet — Unsaved changes"));
     assert_eq!(app.host.text("value-B1").as_deref(), Some("15"));
     assert_eq!(app.host.text("value-B2").as_deref(), Some("9"));
     click(&mut app, "A2");
@@ -353,6 +355,7 @@ fn seeded_edits_apply_once_recalculate_dependents_and_undo_without_reopening() {
     commit(&mut app, "undo");
     commit(&mut app, "undo");
     assert_eq!(app.host.text("value-A1").as_deref(), Some("2"));
+    assert_eq!(app.host.title(), Some("Sheet"));
     assert_eq!(app.host.text("value-A2").as_deref(), Some("4"));
     click(&mut app, "A1");
     replace(&mut app, "青茶🦊");

@@ -77,11 +77,7 @@ impl<'a> TreeBuilder<'a> {
             items.sort_by_key(|(order, _)| *order);
             children_by_parent.insert(
                 key,
-                items
-                    .into_iter()
-                    .map(|(_, item)| item)
-                    .collect::<Vec<_>>()
-                    .into(),
+                items.into_iter().map(|(_, item)| item).collect::<Rc<[_]>>(),
             );
         }
         let mut slots_by_owner: HashMap<ArmsId, Vec<SlotsId>> = HashMap::new();

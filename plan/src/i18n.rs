@@ -577,84 +577,32 @@ pub fn pseudo_localize(text: &str) -> String {
     let mut out = String::with_capacity(text.len().saturating_mul(2).saturating_add(8));
     out.push('[');
     let mut literal_chars = 0usize;
-    let mut rest = text;
-    while !rest.is_empty() {
-        let mut chars = rest.char_indices();
-        let mut copy_end = 0;
-        let mut hit = None;
-        for (i, c) in chars.by_ref() {
-            match c {
-                '{' => {
-                    hit = Some((i, None));
-                    break;
-                }
-                'a' => {
-                    hit = Some((i, Some('á')));
-                    break;
-                }
-                'e' => {
-                    hit = Some((i, Some('é')));
-                    break;
-                }
-                'i' => {
-                    hit = Some((i, Some('í')));
-                    break;
-                }
-                'o' => {
-                    hit = Some((i, Some('ó')));
-                    break;
-                }
-                'u' => {
-                    hit = Some((i, Some('ú')));
-                    break;
-                }
-                'A' => {
-                    hit = Some((i, Some('Á')));
-                    break;
-                }
-                'E' => {
-                    hit = Some((i, Some('É')));
-                    break;
-                }
-                'I' => {
-                    hit = Some((i, Some('Í')));
-                    break;
-                }
-                'O' => {
-                    hit = Some((i, Some('Ó')));
-                    break;
-                }
-                'U' => {
-                    hit = Some((i, Some('Ú')));
-                    break;
-                }
-                _ => {
-                    literal_chars += 1;
-                    copy_end = i + c.len_utf8();
-                }
-            }
+    let mut start = 0;
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c == '{' {
+            chars.find(|&(_, c)| c == '}');
+            continue;
         }
-        if copy_end > 0 {
-            out.push_str(&rest[..copy_end]);
-        }
-        let Some((at, mapped)) = hit else {
-            break;
+        literal_chars += 1;
+        let accent = match c {
+            'a' => 'á',
+            'e' => 'é',
+            'i' => 'í',
+            'o' => 'ó',
+            'u' => 'ú',
+            'A' => 'Á',
+            'E' => 'É',
+            'I' => 'Í',
+            'O' => 'Ó',
+            'U' => 'Ú',
+            _ => continue,
         };
-        if let Some(ch) = mapped {
-            literal_chars += 1;
-            out.push(ch);
-            rest = &rest[at + 1..];
-        } else {
-            let tail = &rest[at..];
-            if let Some(close) = tail.find('}') {
-                out.push_str(&tail[..=close]);
-                rest = &tail[close + 1..];
-            } else {
-                out.push_str(tail);
-                break;
-            }
-        }
+        out.push_str(&text[start..i]);
+        out.push(accent);
+        start = i + c.len_utf8();
     }
+    out.push_str(&text[start..]);
     let extra = (literal_chars * 35).div_ceil(100);
     if extra > 0 {
         out.push(' ');

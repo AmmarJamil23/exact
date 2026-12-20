@@ -245,8 +245,14 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     fs::create_dir(temp.path().join("Morning")).unwrap();
     fs::write(temp.path().join("Morning/Tea"), "t").unwrap();
     assert_eq!(click(&mut display, "refresh").0.as_deref(), Some("Morning"));
+    let root_title = display.host.title().unwrap().to_owned();
     assert_eq!(click(&mut display, "open-0").0.as_deref(), Some("Tea"));
+    assert_eq!(
+        display.host.title().unwrap(),
+        format!("{} — Files", display.host.text("location").unwrap())
+    );
     assert_eq!(click(&mut display, "up").0.as_deref(), Some("Morning"));
+    assert_eq!(display.host.title(), Some(root_title.as_str()));
     use exact_windows::Held;
     let key = |display: &mut Display<DirectoryCalls>, name, held, repeat| {
         display

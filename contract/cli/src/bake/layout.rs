@@ -19,7 +19,7 @@ use exact_layout::{
     LeafSizing, LengthValue, MeasureLeaf, MinMaxSizes, NodeKey, Poll, Rounding, Shaper as _,
     SimpleTree, Solver, SolverRegistry,
 };
-use std::cell::Cell;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -48,52 +48,44 @@ struct TextLeaf {
     text: String,
     paragraph: Paragraph,
     reserved: [LayoutUnit; 2],
-    intrinsic: Cell<Option<((f32, f32), (f32, f32, Option<f32>))>>,
+    intrinsic: OnceCell<([MinMaxSizes; 2], Option<LayoutUnit>)>,
 }
 
 impl MeasureLeaf for TextLeaf {
     fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
         let mono = Monospace::default();
         let runs = [TextRun::new(&self.text, self.paragraph.strut)];
-        let ((min_w, min_h), (max_w, max_h, max_base)) =
-            self.intrinsic.get().unwrap_or_else(|| {
-                let min_m = mono.measure(&runs, &self.paragraph, AxisOffer::MinContent);
-                let max_m = mono.measure(&runs, &self.paragraph, AxisOffer::MaxContent);
-                let v = (
-                    (min_m.width, min_m.height),
-                    (max_m.width, max_m.height, max_m.first_baseline),
-                );
-                self.intrinsic.set(Some(v));
-                v
-            });
-        let (m_width, m_height, m_base) = match known[0] {
-            None => (max_w, max_h, max_base),
+        let height = |h| px(h).max(self.reserved[1]);
+        let &(contributions, natural_baseline) = self.intrinsic.get_or_init(|| {
+            let width = |w| px(w).max(self.reserved[0]);
+            let min = mono.measure(&runs, &self.paragraph, AxisOffer::MinContent);
+            let max = mono.measure(&runs, &self.paragraph, AxisOffer::MaxContent);
+            let inline = MinMaxSizes {
+                min_content: width(min.width),
+                max_content: width(max.width),
+            };
+            let block = MinMaxSizes {
+                min_content: height(max.height),
+                max_content: height(min.height),
+            };
+            ([inline, block], max.first_baseline.map(px))
+        });
+        let (block, baseline) = match known[0] {
+            None => (contributions[1].min_content, natural_baseline),
             Some(w) => {
                 let m = mono.measure(&runs, &self.paragraph, AxisOffer::Definite(from_unit(w)));
-                (m.width, m.height, m.first_baseline)
+                (height(m.height), m.first_baseline.map(px))
             }
         };
-        let width = |w| px(w).max(self.reserved[0]);
-        let height = |h| px(h).max(self.reserved[1]);
-        let size = [
-            known[0].unwrap_or_else(|| width(m_width)),
-            known[1].unwrap_or_else(|| height(m_height)),
-        ];
         Ok(LeafMetrics {
-            size,
-            has_natural_size: true,
-            contributions: [
-                MinMaxSizes {
-                    min_content: width(min_w),
-                    max_content: width(max_w),
-                },
-                MinMaxSizes {
-                    min_content: height(max_h),
-                    max_content: height(min_h),
-                },
+            size: [
+                known[0].unwrap_or(contributions[0].max_content),
+                known[1].unwrap_or(block),
             ],
+            has_natural_size: true,
+            contributions,
             ratio: None,
-            baseline: m_base.map(px),
+            baseline,
         })
     }
 }
@@ -417,7 +409,7 @@ fn make_leaf(tree: &StyleTree, node: &StyleNodeRef<'_>) -> Rc<dyn MeasureLeaf> {
                 text,
                 paragraph,
                 reserved,
-                intrinsic: Cell::new(None),
+                intrinsic: OnceCell::new(),
             })
         }
         NodeType::TextInput => {
@@ -435,7 +427,7 @@ fn make_leaf(tree: &StyleTree, node: &StyleNodeRef<'_>) -> Rc<dyn MeasureLeaf> {
                     text,
                     paragraph,
                     reserved: [LayoutUnit::ZERO; 2],
-                    intrinsic: Cell::new(None),
+                    intrinsic: OnceCell::new(),
                 })
             } else {
                 Rc::new(FixedLeaf {

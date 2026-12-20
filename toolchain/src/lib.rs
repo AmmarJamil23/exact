@@ -296,7 +296,7 @@ fn unpack(bytes: &[u8], expected: &str, target: &str) -> Result<(Manifest, Files
             "expected a complete bounded tar archive",
         ));
     }
-    let mm = |m: &str| refuse("toolchain.manifest-mismatch", m);
+    let mismatch = |m: &str| refuse("toolchain.manifest-mismatch", m);
     let mut tar = tar::Archive::new(&raw[..]);
     let mut files = Files::new();
     for entry in tar
@@ -311,13 +311,12 @@ fn unpack(bytes: &[u8], expected: &str, target: &str) -> Result<(Manifest, Files
         }
         let mode = entry.header().mode().map_err(io)?;
         if ![0o644, 0o755].contains(&mode) {
-            return Err(mm("unexpected mode"));
+            return Err(mismatch("unexpected mode"));
         }
-        let mut content =
-            Vec::with_capacity(entry.header().size().unwrap_or(0).min(16 << 20) as usize);
+        let mut content = Vec::with_capacity(entry.size().min(raw.len() as u64) as usize);
         entry.read_to_end(&mut content).map_err(io)?;
         if files.len() >= 4096 || files.insert(name, (content, mode == 0o755)).is_some() {
-            return Err(mm("duplicate or excess entry"));
+            return Err(mismatch("duplicate or excess entry"));
         }
     }
     drop(raw);
@@ -325,23 +324,23 @@ fn unpack(bytes: &[u8], expected: &str, target: &str) -> Result<(Manifest, Files
     let (manifest, _) = files
         .remove_entry("manifest.json")
         .map(|(_, listed)| listed)
-        .ok_or_else(|| mm("missing manifest"))?;
+        .ok_or_else(|| mismatch("missing manifest"))?;
     let m: Manifest =
         serde_json::from_slice(&manifest).map_err(|e| refuse("toolchain.manifest-mismatch", e))?;
     validate_manifest(&m, target)?;
     files.insert("manifest.json".into(), (manifest, false));
     if m.files.len() + 1 != files.len() {
-        return Err(mm("version, commit, target or file set differs"));
+        return Err(mismatch("version, commit, target or file set differs"));
     }
     for (name, file) in &m.files {
-        let (b, x) = files.get(name).ok_or_else(|| mm(name))?;
+        let (b, x) = files.get(name).ok_or_else(|| mismatch(name))?;
         if !safe(name)
             || name == ".complete.json"
             || file.bytes != b.len() as u64
             || file.sha256 != digest(b)
             || file.executable != *x
         {
-            return Err(mm(name));
+            return Err(mismatch(name));
         }
     }
     Ok((m, files))
@@ -664,14 +663,8 @@ fn settle(directory: &Path, hash: &str, target: &str, verify: bool) -> Result<ca
     for (name, (expected, _)) in files {
         release::observe("hash", "installed", expected.len());
         let unread = |e| cache::unread(name.as_ref(), e);
-        let mut f = fs::File::open(directory.join(&name)).map_err(unread)?;
-        let mut rest = expected.as_slice();
-        while let n @ 1.. = f.read(&mut buf).map_err(unread)? {
-            rest = rest
-                .strip_prefix(&buf[..n])
-                .ok_or_else(|| cache::differs(&name, "differs in bytes"))?;
-        }
-        if !rest.is_empty() {
+        let file = fs::File::open(directory.join(&name)).map_err(unread)?;
+        if !matches_bytes(file, &expected, &mut buf).map_err(unread)? {
             return Err(cache::differs(&name, "differs in bytes"));
         }
     }
@@ -681,4 +674,17 @@ fn settle(directory: &Path, hash: &str, target: &str, verify: bool) -> Result<ca
         manifest_sha256,
         stamps,
     ))
+}
+
+fn matches_bytes(mut file: impl Read, expected: &[u8], buf: &mut [u8]) -> std::io::Result<bool> {
+    let mut rest = Some(expected);
+    loop {
+        // A read error takes precedence even if an earlier chunk differed.
+        match file.read(buf) {
+            Ok(0) => return Ok(rest == Some(&[])),
+            Ok(n) => rest = rest.and_then(|bytes| bytes.strip_prefix(&buf[..n])),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
 }

@@ -111,3 +111,31 @@ fn cached_math_resolve_matches_static_math_table_including_wide_operands_and_env
     );
     assert_eq!(exact_core_link::build_math_table(&[0]), None);
 }
+
+#[test]
+fn resolving_a_calculation_allows_linking_another_style() {
+    let parse_width = |text| {
+        let plan = PlanBuilder::new(0, 0).finish().unwrap();
+        let width = style_row(StyleId::Width);
+        let Some(Declaration::Set(StyleValue::Math(id))) =
+            exact_core_link::parse_style(&plan, &width, &Value::str(text))
+        else {
+            panic!("expected a math width for {text}");
+        };
+        id
+    };
+    let id = parse_width("min(50%, 100px)");
+    std::thread::scope(|scope| {
+        let value = exact_core_link::resolve_math(id, &LayoutEnv::default(), false, &mut |_| {
+            // A writer must be able to finish before the caller returns its calculation ID.
+            let (tx, rx) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _ = tx.send(parse_width("max(10vw, 20px)"));
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("style linking blocked inside the calculation callback");
+            CalcId(42)
+        });
+        assert_eq!(value, Some(LengthValue::Calc(CalcId(42))));
+    });
+}

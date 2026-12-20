@@ -113,8 +113,12 @@ impl<'p> Reads<'p> {
     /// `f`'s headers, each as `(name, value)`.
     #[inline]
     pub fn headers(&mut self, f: &FetchesRow) -> Vec<(&'p str, &'p str)> {
+        self.header_parts(f).collect()
+    }
+
+    fn header_parts(&mut self, f: &FetchesRow) -> impl Iterator<Item = (&'p str, &'p str)> + 'p {
         self.visits[4] += f.headers.len;
-        self.plan.fetch_parts(f.headers).collect()
+        self.plan.fetch_parts(f.headers)
     }
 
     /// The name of token `t`.
@@ -134,22 +138,25 @@ pub trait Lookup<'p> {
 }
 
 /// Each declared source by name and each Forma token's name, each read once.
-pub struct Index<'p>(Vec<(&'p str, &'p FetchesRow)>, Vec<StrId>);
+pub struct Index<'p> {
+    fetches: &'p [FetchesRow],
+    sources: Vec<(&'p str, usize)>,
+    tokens: Vec<StrId>,
+}
 
 impl<'p> Index<'p> {
     /// The index of the plan `reads` reads.
     #[inline]
     pub fn new(reads: &mut Reads<'p>) -> Self {
         let plan = reads.plan;
-        let mut sources = Vec::with_capacity(plan.fetches.len());
-        for f in &plan.fetches {
-            sources.push((reads.source(f), f));
-        }
-        // Preserve the first declared fetch for any duplicate name without a scratch buffer.
-        sources.sort_unstable_by(|a, b| {
-            a.0.cmp(b.0)
-                .then_with(|| (a.1 as *const FetchesRow).cmp(&(b.1 as *const FetchesRow)))
-        });
+        let mut sources: Vec<_> = plan
+            .fetches
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (reads.source(f), i))
+            .collect();
+        // The declaration index breaks ties for duplicate source names.
+        sources.sort_unstable();
         sources.dedup_by(|a, b| a.0 == b.0);
         let mut tokens = Vec::with_capacity(plan.theme.len());
         for t in &plan.theme {
@@ -157,22 +164,26 @@ impl<'p> Index<'p> {
         }
         tokens.sort_unstable();
         tokens.dedup();
-        Self(sources, tokens)
+        Self {
+            fetches: &plan.fetches,
+            sources,
+            tokens,
+        }
     }
 }
 
 impl<'p> Lookup<'p> for Index<'p> {
     #[inline]
     fn source(&mut self, _: &mut Reads<'p>, name: &str) -> Option<&'p FetchesRow> {
-        self.0
+        self.sources
             .binary_search_by_key(&name, |&(k, _)| k)
             .ok()
-            .map(|i| self.0[i].1)
+            .map(|i| &self.fetches[self.sources[i].1])
     }
 
     #[inline]
     fn token(&mut self, _: &mut Reads<'p>, s: StrId) -> bool {
-        self.1.binary_search(&s).is_ok()
+        self.tokens.binary_search(&s).is_ok()
     }
 }
 
@@ -262,104 +273,97 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                 }
                 _ if is_duplicate(r.source) => "another resource asks its source",
                 Some(f) => {
-                    reads.visits[4] += f.headers.len;
                     headers_buf.clear();
-                    headers_buf.extend(plan.fetch_parts(f.headers));
-                    if headers_buf.iter().any(|(_, v)| v.contains("{secret:")) {
-                        "names a secret"
-                    } else if headers_buf.iter().any(|(_, v)| v.contains('{')) {
-                        "a templated header"
-                    } else {
-                        match read(
-                            r,
-                            &mut gate,
-                            &headers_buf,
-                            &mut scratch,
-                            (&mut reads, &mut lookup),
-                        ) {
-                            Err(why) => why,
-                            Ok((gate, args)) => {
-                                let is_post = plan.str(f.method) == "POST";
-                                let body_kind = if !is_post {
-                                    LaunchBody::Empty
-                                } else if plan.str(f.body) == "graphql" {
-                                    let doc = plan.str(f.document);
-                                    if !is_readonly_graphql_document(doc) {
-                                        refused.push((
-                                            name.into(),
-                                            "not a read-only GraphQL query",
-                                            Some(gate),
-                                        ));
-                                        continue;
-                                    }
-                                    LaunchBody::Graphql(S::from(doc))
-                                } else {
-                                    // `POST` with `body json`: admit ONLY verified query-only GraphQL JSON.
-                                    let query_doc = plan
-                                        .fetch_parts(f.params)
-                                        .map(|(n, _)| n)
-                                        .zip(&args)
-                                        .find(|(n, _)| *n == "query")
-                                        .and_then(|(_, term)| match term {
-                                            Launch::Literal(v) => v.as_str(),
-                                            _ => None,
-                                        });
-                                    if !query_doc.is_some_and(is_readonly_graphql_document) {
-                                        refused.push((name.into(), "not a GET", Some(gate)));
-                                        continue;
-                                    }
-                                    LaunchBody::Json
-                                };
-                                // The ninth row discards the set; none is built past it.
-                                if rows.len() == LAUNCH_ROWS || !over.is_empty() {
-                                    over.extend(rows.drain(..).map(|w| (w.resource, w.gate)));
-                                    over.push((name.into(), gate));
+                    headers_buf.extend(reads.header_parts(f));
+                    match read(
+                        r,
+                        &mut gate,
+                        &headers_buf,
+                        &mut scratch,
+                        (&mut reads, &mut lookup),
+                    ) {
+                        Err(why) => why,
+                        Ok((gate, args)) => {
+                            let is_post = plan.str(f.method) == "POST";
+                            let body_kind = if !is_post {
+                                LaunchBody::Empty
+                            } else if plan.str(f.body) == "graphql" {
+                                let doc = plan.str(f.document);
+                                if !is_readonly_graphql_document(doc) {
+                                    refused.push((
+                                        name.into(),
+                                        "not a read-only GraphQL query",
+                                        Some(gate),
+                                    ));
                                     continue;
                                 }
-                                let text = |id| S::from(plan.str(id));
-                                let accept = headers_buf
-                                    .iter()
-                                    .any(|(n, _)| n.eq_ignore_ascii_case("accept"));
-                                let content_type = headers_buf
-                                    .iter()
-                                    .any(|(n, _)| n.eq_ignore_ascii_case("content-type"));
-                                let default_accept =
-                                    (!accept).then_some(("Accept", "application/json"));
-                                let default_ct = (is_post && !content_type)
-                                    .then_some(("Content-Type", "application/json"));
-                                let mut headers = Vec::with_capacity(
-                                    headers_buf.len()
-                                        + usize::from(default_accept.is_some())
-                                        + usize::from(default_ct.is_some()),
-                                );
-                                headers.extend(
-                                    headers_buf
-                                        .iter()
-                                        .copied()
-                                        .chain(default_accept)
-                                        .chain(default_ct)
-                                        .map(|(n, v)| (n.into(), v.into())),
-                                );
-                                let mut bound_args = Vec::with_capacity(args.len());
-                                bound_args.extend(
-                                    plan.fetch_parts(f.params)
-                                        .map(|(n, _)| S::from(n))
-                                        .zip(args),
-                                );
-                                reads.visits[6] += 1;
-                                rows.push(LaunchRow {
-                                    resource: name.into(),
-                                    source: text(r.source),
-                                    method: text(f.method),
-                                    url: text(f.url),
-                                    origin: text(f.origin),
-                                    headers,
-                                    body: body_kind,
-                                    gate,
-                                    args: bound_args,
-                                });
+                                LaunchBody::Graphql(S::from(doc))
+                            } else {
+                                // `POST` with `body json`: admit ONLY verified query-only GraphQL JSON.
+                                let query_doc = plan
+                                    .fetch_parts(f.params)
+                                    .map(|(n, _)| n)
+                                    .zip(&args)
+                                    .find(|(n, _)| *n == "query")
+                                    .and_then(|(_, term)| match term {
+                                        Launch::Literal(v) => v.as_str(),
+                                        _ => None,
+                                    });
+                                if !query_doc.is_some_and(is_readonly_graphql_document) {
+                                    refused.push((name.into(), "not a GET", Some(gate)));
+                                    continue;
+                                }
+                                LaunchBody::Json
+                            };
+                            // The ninth row discards the set; none is built past it.
+                            if rows.len() == LAUNCH_ROWS || !over.is_empty() {
+                                over.extend(rows.drain(..).map(|w| (w.resource, w.gate)));
+                                over.push((name.into(), gate));
                                 continue;
                             }
+                            let text = |id| S::from(plan.str(id));
+                            let accept = headers_buf
+                                .iter()
+                                .any(|(n, _)| n.eq_ignore_ascii_case("accept"));
+                            let content_type = headers_buf
+                                .iter()
+                                .any(|(n, _)| n.eq_ignore_ascii_case("content-type"));
+                            let default_accept =
+                                (!accept).then_some(("Accept", "application/json"));
+                            let default_ct = (is_post && !content_type)
+                                .then_some(("Content-Type", "application/json"));
+                            let mut headers = Vec::with_capacity(
+                                headers_buf.len()
+                                    + usize::from(default_accept.is_some())
+                                    + usize::from(default_ct.is_some()),
+                            );
+                            headers.extend(
+                                headers_buf
+                                    .iter()
+                                    .copied()
+                                    .chain(default_accept)
+                                    .chain(default_ct)
+                                    .map(|(n, v)| (n.into(), v.into())),
+                            );
+                            let mut bound_args = Vec::with_capacity(args.len());
+                            bound_args.extend(
+                                plan.fetch_parts(f.params)
+                                    .map(|(n, _)| S::from(n))
+                                    .zip(args),
+                            );
+                            reads.visits[6] += 1;
+                            rows.push(LaunchRow {
+                                resource: name.into(),
+                                source: text(r.source),
+                                method: text(f.method),
+                                url: text(f.url),
+                                origin: text(f.origin),
+                                headers,
+                                body: body_kind,
+                                gate,
+                                args: bound_args,
+                            });
+                            continue;
                         }
                     }
                 }
@@ -397,6 +401,12 @@ fn read<'p, L: Lookup<'p>>(
     scratch: &mut Scratch,
     (reads, lookup): (&mut Reads<'p>, &mut L),
 ) -> Result<(Launch, Vec<Launch>), &'static str> {
+    if headers.iter().any(|(_, v)| v.contains("{secret:")) {
+        return Err("names a secret");
+    }
+    if headers.iter().any(|(_, v)| v.contains('{')) {
+        return Err("a templated header");
+    }
     let never = *gate.as_ref().map_err(|why| *why)? == Launch::Literal(Value::Bool(false));
     let text = (headers.iter()).fold(0, |n: usize, (k, v)| n.saturating_add(k.len() + v.len()));
     reads.spend([0, 0, u32::try_from(text).unwrap_or(u32::MAX)])?;

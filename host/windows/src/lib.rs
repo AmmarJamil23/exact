@@ -183,6 +183,8 @@ impl Sources for () {
 /// no application functions, network, picture loader or native editor.
 pub struct Program {
     app: Arc<ExactApp>,
+    #[cfg(windows)]
+    caption: bool,
     links: Links,
     next: AtomicU64,
     url: String,
@@ -249,10 +251,33 @@ impl Program {
         if C::SINGLE_INPUT {
             field::admit::single(&plan)?;
         }
+        let mut caption = false;
         for node in plan.nodes.iter() {
             use NodeType::*;
             match NodeType::from_wire(node.node_type) {
                 Some(View | Text | ScrollView | List | Pressable | Control) => (),
+                Some(Head) => {
+                    if caption
+                        || node.arm.is_some()
+                        || !node.parent.is_some_and(|id| {
+                            let parent = plan.node(id);
+                            parent.parent.is_none()
+                                && parent.arm.is_none()
+                                && parent.node_type == View as u8
+                        })
+                        || node.bindings.len != 1
+                        || !node.bindings.iter().all(|id| {
+                            let b = plan.binding(id);
+                            b.kind == exact_plan::BindingKind::Prop
+                                && b.id == exact_core_plan::vocab::PropId::HeadTitle as u16
+                        })
+                    {
+                        return Err(
+                            "put one permanent head with only a title under the root view".into(),
+                        );
+                    }
+                    caption = true;
+                }
                 #[cfg(feature = "player")]
                 Some(Video) if audio && exact_core_plan::native_tables::is_audio(&plan, &node) => {
                     audio = false;
@@ -301,6 +326,8 @@ impl Program {
         admission.require_supported()?;
         Ok(Self {
             app: ExactApp::new(plan),
+            #[cfg(windows)]
+            caption,
             links,
             next: AtomicU64::new(1),
             url: url.into(),
@@ -335,6 +362,8 @@ pub enum Input {
 /// A window gives messages the identity of the targets visible at receipt.
 #[derive(Clone, Default)]
 pub struct Targets {
+    #[cfg(windows)]
+    caption: Option<Arc<std::sync::Mutex<Option<Vec<u16>>>>>,
     #[cfg(all(windows, feature = "fields"))]
     field: Arc<std::sync::Mutex<win32::entry::Pending>>,
     version: Arc<AtomicU64>,

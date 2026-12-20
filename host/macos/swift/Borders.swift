@@ -11,8 +11,9 @@ func packedCGColor(_ rgba: UInt32) -> CGColor {
 
 func macCGColorMatchesRGBA(_ existing: CGColor?, _ rgba: UInt32) -> Bool {
   guard rgba & 255 != 0 else { return existing == nil }
-  guard let existing, existing.numberOfComponents == 4, existing.colorSpace == macSRGBSpace,
-    let c = existing.components
+  guard let existing, existing.numberOfComponents == 4,
+    existing.colorSpace === macSRGBSpace || existing.colorSpace == macSRGBSpace,
+    let c = existing.__unsafeComponents
   else { return false }
   return c[0] == CGFloat((rgba >> 24) & 255) / 255.0
     && c[1] == CGFloat((rgba >> 16) & 255) / 255.0
@@ -36,24 +37,21 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
 }
 
 @MainActor struct MacBoxBorder {
-  let p: ExactScenePaint
-  let dark: Bool
-  private var widths: SIMD4<Float> { pointwiseMax(SIMD4(p.top, p.right, p.bottom, p.left), .zero) }
+  private let widths, x, y: SIMD4<Float>
+  let colors: SIMD4<UInt32>
+  init(p: ExactScenePaint, dark: Bool) {
+    widths = pointwiseMax(SIMD4(p.top, p.right, p.bottom, p.left), .zero)
+    x = pointwiseMax(SIMD4(p.top_left_x, p.top_right_x, p.bottom_right_x, p.bottom_left_x), .zero)
+    y = pointwiseMax(SIMD4(p.top_left_y, p.top_right_y, p.bottom_right_y, p.bottom_left_y), .zero)
+    colors =
+      dark
+      ? SIMD4(p.top_dark, p.right_dark, p.bottom_dark, p.left_dark)
+      : SIMD4(p.top_light, p.right_light, p.bottom_light, p.left_light)
+  }
   var top: CGFloat { CGFloat(widths[0]) }
   private var right: CGFloat { CGFloat(widths[1]) }
   private var bottom: CGFloat { CGFloat(widths[2]) }
   private var left: CGFloat { CGFloat(widths[3]) }
-  private var x: SIMD4<Float> {
-    pointwiseMax(SIMD4(p.top_left_x, p.top_right_x, p.bottom_right_x, p.bottom_left_x), .zero)
-  }
-  private var y: SIMD4<Float> {
-    pointwiseMax(SIMD4(p.top_left_y, p.top_right_y, p.bottom_right_y, p.bottom_left_y), .zero)
-  }
-  var colors: SIMD4<UInt32> {
-    dark
-      ? SIMD4(p.top_dark, p.right_dark, p.bottom_dark, p.left_dark)
-      : SIMD4(p.top_light, p.right_light, p.bottom_light, p.left_light)
-  }
   var sameRadius: Bool { x.min() == x.max() && y == x }
   var maxXRadius: CGFloat { CGFloat(x.max()) }
   var maxRadius: CGFloat { max(maxXRadius, CGFloat(y.max())) }
@@ -76,11 +74,11 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     _ target: CALayer, bg: CGColor? = nil, radius: CGFloat = 0, width: CGFloat = 0,
     border: CGColor? = nil, curve: CALayerCornerCurve = .continuous
   ) {
-    if target.backgroundColor != bg { target.backgroundColor = bg }
+    if target.backgroundColor !== bg && target.backgroundColor != bg { target.backgroundColor = bg }
     if target.cornerRadius != radius { target.cornerRadius = radius }
     if radius > 0 && target.cornerCurve != curve { target.cornerCurve = curve }
     if target.borderWidth != width { target.borderWidth = width }
-    if target.borderColor != border { target.borderColor = border }
+    if target.borderColor !== border && target.borderColor != border { target.borderColor = border }
   }
 
   @discardableResult
@@ -88,7 +86,6 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     layer.setValue(suppressedActions, forKey: #keyPath(CALayer.actions))
     return layer
   }
-
   private func roundedBoxPath(
     _ rect: CGRect, _ c0: (CGFloat, CGFloat), _ c1: (CGFloat, CGFloat),
     _ c2: (CGFloat, CGFloat), _ c3: (CGFloat, CGFloat)
@@ -115,14 +112,12 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     p.closeSubpath()
     return p
   }
-
   func outerPath(_ size: CGSize) -> CGPath {
     roundedBoxPath(
       CGRect(origin: .zero, size: size),
       (CGFloat(x[0]), CGFloat(y[0])), (CGFloat(x[1]), CGFloat(y[1])),
       (CGFloat(x[2]), CGFloat(y[2])), (CGFloat(x[3]), CGFloat(y[3])))
   }
-
   func innerPath(_ rect: CGRect) -> CGPath {
     roundedBoxPath(
       rect,
@@ -131,7 +126,6 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
       (max(0, CGFloat(x[2]) - right), max(0, CGFloat(y[2]) - bottom)),
       (max(0, CGFloat(x[3]) - left), max(0, CGFloat(y[3]) - bottom)))
   }
-
   static func clear(_ layers: inout [CALayer]) {
     guard !layers.isEmpty else { return }
     for sub in layers { sub.removeFromSuperlayer() }
@@ -307,10 +301,11 @@ extension MacBorderSurface {
   ) {
     guard let layer else { return }
     let border = paint.map { MacBoxBorder(p: $0, dark: dark) }
+    let uniform = border?.uniform ?? true
     let bg = paint.map { dark ? $0.background_dark : $0.background_light } ?? 0
     var radius = border.map { $0.sameRadius ? $0.maxRadius : 0 } ?? 0
     if clampRadius { radius = min(radius, min(bounds.width, bounds.height) * 0.5) }
-    let width = border.map { $0.uniform ? $0.top : 0 } ?? 0
+    let width = uniform ? (border?.top ?? 0) : 0
     let edge = width > 0 ? (border?.colors[0] ?? 0) : 0
     MacBoxBorder.paintUniform(
       layer,
@@ -320,7 +315,7 @@ extension MacBorderSurface {
       border: macCGColorMatchesRGBA(layer.borderColor, edge)
         ? layer.borderColor : (edge & 255 != 0 ? packedCGColor(edge) : nil),
       curve: curve)
-    if let border, !border.uniform {
+    if let border, !uniform {
       if edgeLayers == nil { edgeLayers = MacBorderLayers(border) }
       edgeLayers?.layout(self, applying: border)
     } else if let old = edgeLayers {

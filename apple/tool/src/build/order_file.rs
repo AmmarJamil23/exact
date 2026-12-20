@@ -23,48 +23,52 @@ pub struct ValidatedOrderFile {
 impl ValidatedOrderFile {
     /// Reads and validates an order file fail-closed before linking (`P13`).
     pub fn load(path: &Path) -> Result<Self> {
-        let p = path.display();
         let meta = fs::metadata(path).map_err(|e| {
             Failure::Internal(format!(
-                "cannot read order file {p}: {e}; supply an existing regular order file"
+                "cannot read order file {}: {e}; supply an existing regular order file",
+                path.display()
             ))
         })?;
         if !meta.is_file() {
             return Err(Failure::Internal(format!(
-                "order file {p} is not a regular file; supply a regular UTF-8 order file"
+                "order file {} is not a regular file; supply a regular UTF-8 order file",
+                path.display()
             )));
         }
         if meta.len() as usize > MAX_ORDER_FILE_BYTES {
-            return Err(Failure::Internal(format!("order file {p} exceeds {MAX_ORDER_FILE_BYTES} bytes; trim duplicate or cold symbols")));
+            return Err(Failure::Internal(format!(
+                "order file {} exceeds {MAX_ORDER_FILE_BYTES} bytes; trim duplicate or cold symbols",
+                path.display()
+            )));
         }
         let bytes = fs::read(path).map_err(|e| {
             Failure::Internal(format!(
-                "cannot read order file {p}: {e}; check permissions"
+                "cannot read order file {}: {e}; check permissions",
+                path.display()
             ))
         })?;
-        Self::parse_bytes(bytes, &p.to_string())
+        Self::parse_bytes(bytes, &path.display().to_string())
     }
 
     /// Validates raw order-file bytes (UTF-8, non-empty, no NUL bytes, at least one symbol).
     pub fn parse_bytes(bytes: Vec<u8>, label: &str) -> Result<Self> {
-        let bad = |msg: String| Failure::Internal(msg);
         if bytes.is_empty() {
-            return Err(bad(format!(
+            return Err(Failure::Internal(format!(
                 "order file {label} is empty; record launch symbols before linking"
             )));
         }
         if bytes.len() > MAX_ORDER_FILE_BYTES {
-            return Err(bad(format!(
+            return Err(Failure::Internal(format!(
                 "order file {label} exceeds {MAX_ORDER_FILE_BYTES} bytes"
             )));
         }
         if bytes.contains(&0) {
-            return Err(bad(format!(
+            return Err(Failure::Internal(format!(
                 "order file {label} contains a NUL byte; supply plain UTF-8 symbol names"
             )));
         }
         let text = std::str::from_utf8(&bytes).map_err(|_| {
-            bad(format!(
+            Failure::Internal(format!(
                 "order file {label} is not valid UTF-8; supply UTF-8 symbol names"
             ))
         })?;
@@ -77,12 +81,14 @@ impl ValidatedOrderFile {
             // Strip optional `arch:` or `object.o:` prefixes supported by ld64 `-order_file`.
             let symbol = trimmed.rsplit(':').next().unwrap_or(trimmed).trim();
             if symbol.is_empty() || symbol.chars().any(char::is_whitespace) {
-                return Err(bad(format!("order file {label} has malformed symbol line {trimmed:?}; list one symbol per line")));
+                return Err(Failure::Internal(format!(
+                    "order file {label} has malformed symbol line {trimmed:?}; list one symbol per line"
+                )));
             }
             symbols.push(symbol.to_owned());
         }
         if symbols.is_empty() {
-            return Err(bad(format!(
+            return Err(Failure::Internal(format!(
                 "order file {label} lists zero symbols; include at least one launch symbol"
             )));
         }
@@ -171,12 +177,15 @@ impl StagedOrderFile {
         let mut reader =
             BufReader::with_capacity(64 * 1024, fs::File::open(link_map).map_err(err)?);
         let mut line = Vec::with_capacity(256);
-        verify_link_map_with(&self.symbols, |feed| loop {
+        let mut symbols = LiveSymbols::new(&self.symbols);
+        while symbols.remaining > 0 {
             line.clear();
-            if reader.read_until(b'\n', &mut line).map_err(err)? == 0 || !feed(&line) {
-                return Ok(());
+            if reader.read_until(b'\n', &mut line).map_err(err)? == 0 {
+                break;
             }
-        })
+            symbols.record(&line);
+        }
+        symbols.verify()
     }
 }
 
@@ -203,8 +212,8 @@ pub fn stage_optional(
 
 /// Stages an opt-in order file when `EXACT_APPLE_ORDER_FILE` is set in the environment.
 pub fn stage_if_configured(out: &Path, args: &mut Vec<String>) -> Result<Option<StagedOrderFile>> {
-    let env = std::env::var_os(ORDER_FILE_ENV).map(PathBuf::from);
-    stage_optional(env.as_deref(), out, args)
+    let env_path = std::env::var_os(ORDER_FILE_ENV).map(PathBuf::from);
+    stage_optional(env_path.as_deref(), out, args)
 }
 
 /// Appends the standard Apple executable linker tail (`-dead_strip`, `-no_adhoc_codesign`,
@@ -214,8 +223,19 @@ pub fn append_link_tail(
     executable: &Path,
     args: &mut Vec<String>,
 ) -> Result<Option<StagedOrderFile>> {
-    let flags = "-Xlinker -dead_strip -Xlinker -no_adhoc_codesign -Xlinker -map -Xlinker";
-    args.extend(flags.split(' ').map(str::to_owned));
+    args.extend(
+        [
+            "-Xlinker",
+            "-dead_strip",
+            "-Xlinker",
+            "-no_adhoc_codesign",
+            "-Xlinker",
+            "-map",
+            "-Xlinker",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
     args.push(out.join("link.map").display().to_string());
     let staged = stage_if_configured(out, args)?;
     args.extend(["-o".into(), executable.display().to_string()]);
@@ -228,69 +248,93 @@ impl Drop for StagedOrderFile {
     }
 }
 
-fn verify_link_map_with(
-    expected_symbols: &[String],
-    drive: impl FnOnce(&mut dyn FnMut(&[u8]) -> bool) -> Result<()>,
-) -> Result<()> {
-    let mut wanted: HashMap<_, Option<u64>> = expected_symbols
-        .iter()
-        .map(|s| (s.as_bytes(), None))
-        .collect();
-    let (mut in_symbols, mut remaining) = (false, wanted.len());
-    drive(&mut |raw| {
-        let line = raw.strip_suffix(b"\n").unwrap_or(raw);
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
+struct LiveSymbols<'a> {
+    expected: &'a [String],
+    addresses: HashMap<&'a str, Option<u64>>,
+    remaining: usize,
+    in_symbols: bool,
+}
+
+impl<'a> LiveSymbols<'a> {
+    fn new(expected: &'a [String]) -> Self {
+        let addresses: HashMap<_, _> = expected.iter().map(|s| (s.as_str(), None)).collect();
+        Self {
+            expected,
+            remaining: addresses.len(),
+            addresses,
+            in_symbols: false,
+        }
+    }
+
+    fn record(&mut self, line: &[u8]) {
         if let Some(header) = line.strip_prefix(b"# ") {
-            in_symbols = header == b"Symbols:";
-        } else if in_symbols && !line.starts_with(b"#") && !line.trim_ascii().is_empty() {
-            let mut p = line.split(|&b| b == b'\t');
-            let (Some(addr_b), Some(_), Some(rest)) = (p.next(), p.next(), p.next()) else {
-                return true;
-            };
-            let Some(i) = rest.iter().position(|&b| b == b']') else {
-                return true;
-            };
-            let s = &rest[i + 1..];
-            let sym =
-                std::str::from_utf8(s).map_or_else(|_| s.trim_ascii(), |s| s.trim().as_bytes());
-            if let Some(slot) = wanted.get_mut(sym).filter(|s| s.is_none()) {
-                let hex = addr_b
-                    .trim_ascii()
-                    .strip_prefix(b"0x")
-                    .and_then(|h| std::str::from_utf8(h).ok());
-                if let Some(Ok(addr)) = hex.map(|h| u64::from_str_radix(h, 16)) {
-                    *slot = Some(addr);
-                    remaining -= 1;
-                }
+            // ld64 prints column headings immediately after the section name.
+            if !header.starts_with(b"Address\t") {
+                self.in_symbols = matches!(header, b"Symbols:\n" | b"Symbols:\r\n" | b"Symbols:");
+            }
+            return;
+        }
+        if !self.in_symbols {
+            return;
+        }
+        let mut fields = line.split(|&b| b == b'\t');
+        let (Some(address), Some(_), Some(rest)) = (fields.next(), fields.next(), fields.next())
+        else {
+            return;
+        };
+        let Some(end) = rest.iter().position(|&b| b == b']') else {
+            return;
+        };
+        let symbol = String::from_utf8_lossy(&rest[end + 1..]);
+        let Some(slot) = self
+            .addresses
+            .get_mut(symbol.trim())
+            .filter(|slot| slot.is_none())
+        else {
+            return;
+        };
+        let address = String::from_utf8_lossy(address);
+        if let Some(hex) = address.trim().strip_prefix("0x") {
+            if let Ok(value) = u64::from_str_radix(hex, 16) {
+                *slot = Some(value);
+                self.remaining -= 1;
             }
         }
-        remaining > 0
-    })?;
-    let mut prev: Option<(&str, u64)> = None;
-    for sym in expected_symbols {
-        let Some(Some(addr)) = wanted.get(sym.as_bytes()).copied() else {
-            let m = format!("order file symbol `{sym}` did not resolve in the live link map; regenerate the order file for this binary");
-            return Err(Failure::Internal(m));
-        };
-        if let Some((ps, pa)) = prev.filter(|&(_, pa)| addr < pa) {
-            let m = format!("order file symbol `{sym}` landed at 0x{addr:x} before `{ps}` at 0x{pa:x}; verify ld64 -order_file application");
-            return Err(Failure::Internal(m));
-        }
-        prev = Some((sym.as_str(), addr));
     }
-    Ok(())
+
+    fn verify(self) -> Result<()> {
+        let mut prev: Option<(&str, u64)> = None;
+        for sym in self.expected {
+            let Some(addr) = self.addresses[sym.as_str()] else {
+                return Err(Failure::Internal(format!(
+                    "order file symbol `{sym}` did not resolve in the live link map; regenerate the order file for this binary"
+                )));
+            };
+            if let Some((prev_sym, prev_addr)) = prev {
+                if addr < prev_addr {
+                    return Err(Failure::Internal(format!(
+                        "order file symbol `{sym}` landed at 0x{addr:x} before `{prev_sym}` at 0x{prev_addr:x}; verify ld64 -order_file application"
+                    )));
+                }
+            }
+            prev = Some((sym.as_str(), addr));
+        }
+        Ok(())
+    }
 }
 
 /// Verifies against an ld64 link map (`-Xlinker -map`) that every requested symbol in
 /// `expected_symbols` resolved in the live `# Symbols:` section and appears in non-decreasing
 /// address order (LLP 1237.001 D3).
 pub fn verify_link_map_order(map: &[u8], expected_symbols: &[String]) -> Result<()> {
-    verify_link_map_with(expected_symbols, |feed| {
-        map.split(|&b| b == b'\n')
-            .take_while(|line| feed(line))
-            .for_each(drop);
-        Ok(())
-    })
+    let mut symbols = LiveSymbols::new(expected_symbols);
+    for line in map.split_inclusive(|&b| b == b'\n') {
+        symbols.record(line);
+        if symbols.remaining == 0 {
+            break;
+        }
+    }
+    symbols.verify()
 }
 
 #[cfg(test)]
@@ -299,14 +343,17 @@ mod tests {
 
     #[test]
     fn order_file_refuses_invalid_inputs_fail_closed() {
-        for (i, label) in [
+        for (bytes, label) in [
             (vec![], "empty"),
             (b"# only comments\n\n".to_vec(), "comments"),
             (b"_main\0_foo\n".to_vec(), "nul"),
             (vec![0xff, 0xfe], "utf8"),
             (b"_bad symbol\n".to_vec(), "space"),
         ] {
-            assert!(ValidatedOrderFile::parse_bytes(i, label).is_err());
+            assert!(
+                ValidatedOrderFile::parse_bytes(bytes, label).is_err(),
+                "{label}"
+            );
         }
     }
 
@@ -366,6 +413,26 @@ mod tests {
     }
 
     #[test]
+    fn link_map_keeps_the_first_live_address_and_ignores_stripped_symbols() {
+        let map = b"# Symbols:\r\n# Address\tSize    \tFile  Name\r\n\
+                    invalid\t0x10\t[  1] _first\r\n\
+                    0x1010\t0x10\t[  1] _first\r\n\
+                    0x1020\t0x10\t[  1] _second\r\n\
+                    0x1030\t0x10\t[  2] _first\r\n\
+                    # Dead Stripped Symbols:\r\n0x1040\t0x10\t[  2] _dead";
+        let symbols = ["_first", "_first", "_second", "_dead"].map(String::from);
+        verify_link_map_order(map, &symbols[..3]).unwrap();
+        let err = verify_link_map_order(map, &symbols).unwrap_err();
+        assert!(err.to_string().contains("`_dead` did not resolve"), "{err}");
+    }
+
+    #[test]
+    fn link_map_trims_whitespace_around_addresses_and_symbols() {
+        let map = "# Symbols:\n\u{a0}0x1234\t0x10\t[  1] _main\u{a0}";
+        verify_link_map_order(map.as_bytes(), &["_main".into()]).unwrap();
+    }
+
+    #[test]
     fn optional_order_file_adds_zero_args_when_unset_and_fails_closed_when_invalid() {
         let (dir, mut args) = (
             std::env::temp_dir().join(format!("exact-order-opt-{}", std::process::id())),
@@ -381,7 +448,7 @@ mod tests {
         let (src, map_path) = (dir.join("launch.order"), dir.join("link.map"));
         fs::write(&src, "_main\n_exact_session_create\n").unwrap();
         let map_body =
-            "# Symbols:\n0x1000\t0x10\t[  1] _main\n0x1010\t0x20\t[  1] _exact_session_create\n";
+            "# Symbols:\n# Address\tSize    \tFile  Name\n0x1000\t0x10\t[  1] _main\n0x1010\t0x20\t[  1] _exact_session_create\n";
         fs::write(&map_path, map_body).unwrap();
         let staged = stage_optional(Some(&src), &dir, &mut args)
             .unwrap()

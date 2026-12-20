@@ -1353,3 +1353,19 @@ fn graphql_readonly_document_refuses_unclosed_strings_and_escaped_block_string_b
     assert!(!readonly("query A { a } \"\"\"unterminated"));
     assert!(!readonly("query A { a } \"trailing-escape\\"));
 }
+
+#[test]
+fn duplicate_source_names_keep_the_first_declared_request() {
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    let source = b.source("read", &[], string);
+    let origin = "https://x.example";
+    for path in ["first", "other"] {
+        let url = format!("{origin}/{path}");
+        b.fetch(source, "GET", &url, origin, &[], &[], "", "", "");
+    }
+    b.resource("r", "read", &[], string, None);
+    let plan = b.finish().unwrap();
+    let set = Set::derive(&plan);
+    assert_eq!(set.rows[0].url, "https://x.example/first");
+}

@@ -391,3 +391,48 @@ fn a_short_callback_cannot_use_its_callers_operands() {
         );
     }
 }
+
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn property_lookup_allocates_only_the_result_and_checks_the_whole_object() {
+    let lookup = |s| native_props::string_property(s, "title");
+    let json = r#"{"title":"old","more":[{"title":"\u00E9"},false,1e-3],"title":"新"}"#;
+    let (title, count, _, _) = allocations::measure(|| lookup(json));
+    assert_eq!(title.as_deref(), Some("新"));
+    assert_eq!(count, 1);
+    assert_eq!(lookup(r#"{"title":"ok","t\u0069tle":null}"#), None);
+    assert_eq!(lookup(r#"{"title":"ok","more":["\uD800"]}"#), None);
+    assert_eq!(lookup(r#"{"title":"ok"} null"#), None);
+}
+
+#[test]
+fn a_filter_copies_the_kept_prefix_only_at_the_first_rejection() {
+    let (plan, slot, _) = test_plan();
+    let mut wire = Asm::new();
+    let end = wire.label();
+    wire.load_slot(slot)
+        .each_item(Opcode::Filter, end)
+        .load_local(0)
+        .number(0.)
+        .simple(Opcode::Gt)
+        .place(end);
+    let steps = lower(&wire.finish()).unwrap();
+    let filter = |items| {
+        let mut scope = TestScope {
+            slots: vec![Value::list(items)],
+            derives: vec![],
+        };
+        allocations::measure(|| run(&steps, &plan, &mut scope).unwrap())
+    };
+    let (mixed, _, _, _) = filter([1., 2., 0., 3., 0., 4.].map(Value::Number).to_vec());
+    assert_eq!(
+        mixed,
+        Value::list([1., 2., 3., 4.].map(Value::Number).to_vec())
+    );
+    let (_, one, _, _) = filter(vec![Value::Number(1.)]);
+    let (all, many, _, _) = filter(vec![Value::Number(1.); 128]);
+    assert_eq!(all, Value::list(vec![Value::Number(1.); 128]));
+    assert_eq!(many, one);
+}

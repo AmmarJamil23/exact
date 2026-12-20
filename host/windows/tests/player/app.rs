@@ -23,6 +23,7 @@ fn seeded_player_advances_and_rejects_a_late_end() {
         app.dispatch(Input::Stroke(key, held, false), show).unwrap();
     };
     assert_eq!(app.host.text("title").as_deref(), Some("Night"));
+    assert_eq!(app.host.title(), Some("Night — Player"));
     assert!(track(&app).paused);
     stroke(&mut app, " ", Held::default());
     let first = track(&app);
@@ -36,6 +37,7 @@ fn seeded_player_advances_and_rejects_a_late_end() {
     app.dispatch(Input::Tick, show).unwrap();
     assert!(!track(&app).paused);
     assert_eq!(app.host.text("title").as_deref(), Some("海"));
+    assert_eq!(app.host.title(), Some("海 — Player"));
     app.host.audio_event(&last, AudioEvent::Error).unwrap();
     app.dispatch(Input::Tick, show).unwrap();
     assert!(track(&app).paused);
