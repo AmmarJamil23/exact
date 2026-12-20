@@ -1,5 +1,65 @@
 //! Shared input to plan admission. Only a decoder can attest to validation.
-use crate::{Plan, PlanError};
+use crate::{bytes::Reader, table_id, Plan, PlanError, HEADER_EXT_FEATURES};
+
+pub(crate) fn read_extensions<const ADMITTED: u128>(
+    r: &mut Reader<'_>,
+    header: u8,
+) -> Result<u128, PlanError> {
+    if header & HEADER_EXT_FEATURES == 0 {
+        return Ok(0);
+    }
+    let required = u128::from(r.u64()?) | (u128::from(r.u64()?) << 64);
+    let unlinked = required & !ADMITTED;
+    if unlinked != 0 {
+        let id = unlinked.trailing_zeros() as u8;
+        return Err(PlanError::UnadmittedTable {
+            id,
+            table: table_id::name(id),
+        });
+    }
+    let count = r.u8()?;
+    if !(1..=128).contains(&count) {
+        return Err(PlanError::BadCount(count.into()));
+    }
+    let bad = |row: u8| PlanError::BadReference {
+        table: "header",
+        row: row.into(),
+        field: "ext_features",
+    };
+    let mut next = 0;
+    let mut declared = 0;
+    for _ in 0..count {
+        let id = r.u8()?;
+        let actual = r.u64()?;
+        if id < next || id >= 128 {
+            return Err(bad(id));
+        }
+        next = id + 1;
+        if usize::from(id) >= table_id::COUNT {
+            return Err(PlanError::UnadmittedTable {
+                id,
+                table: "unknown",
+            });
+        }
+        let bit = 1 << id;
+        if (required & table_id::OPTIONAL_MASK & bit) == 0 {
+            return Err(bad(id));
+        }
+        let expected = table_id::table_digest(id);
+        if actual != expected {
+            return Err(PlanError::TableDigestMismatch {
+                table: table_id::name(id),
+                expected,
+                actual,
+            });
+        }
+        declared |= bit;
+    }
+    if declared != required {
+        return Err(bad(0));
+    }
+    Ok(declared)
+}
 
 pub(crate) enum Lending {
     All(&'static [u8]),

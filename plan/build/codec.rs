@@ -706,48 +706,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         }
     }
     w.push_str(
-        r#"        let mut ext_opt_tables_declared = 0u128;
-        if (header_mask & HEADER_EXT_FEATURES) != 0 {
-            let lo = r.u64()? as u128;
-            let hi = r.u64()? as u128;
-            let req_tables = lo | (hi << 64);
-            let missing_tables = req_tables & !ADMITTED;
-            if missing_tables != 0 {
-                let id = missing_tables.trailing_zeros() as u8;
-                return Err(PlanError::UnadmittedTable { id, table: table_id::name(id) });
-            }
-            let opt_count = r.u8()? as usize;
-            if opt_count == 0 || opt_count > 128 {
-                return Err(PlanError::BadCount(opt_count as u32));
-            }
-            let mut prev_opt: Option<u8> = None;
-            for _ in 0..opt_count {
-                let tid = r.u8()?;
-                let dig = r.u64()?;
-                if prev_opt.is_some_and(|p| tid <= p) || tid >= 128 {
-                    return Err(PlanError::BadReference { table: "header", row: tid as u32, field: "ext_features" });
-                }
-                prev_opt = Some(tid);
-                if (tid as usize) >= table_id::COUNT {
-                    return Err(PlanError::UnadmittedTable { id: tid, table: "unknown" });
-                }
-                let bit = 1u128 << tid;
-                if (table_id::OPTIONAL_MASK & bit) == 0 || (req_tables & bit) == 0 {
-                    return Err(PlanError::BadReference { table: "header", row: tid as u32, field: "ext_features" });
-                }
-                if (ADMITTED & bit) == 0 {
-                    return Err(PlanError::UnadmittedTable { id: tid, table: table_id::name(tid) });
-                }
-                let expected = table_id::table_digest(tid);
-                if dig != expected {
-                    return Err(PlanError::TableDigestMismatch { table: table_id::name(tid), expected, actual: dig });
-                }
-                ext_opt_tables_declared |= bit;
-            }
-            if req_tables != ext_opt_tables_declared {
-                return Err(PlanError::BadReference { table: "header", row: 0, field: "ext_features" });
-            }
-        }
+        r#"        let ext_opt_tables_declared = crate::input::read_extensions::<ADMITTED>(&mut r, header_mask)?;
         let compiler_identity = if (header_mask & HEADER_COMPILER_IDENTITY) != 0 {
             let v = r.u64()?;
             if v == 0 {
