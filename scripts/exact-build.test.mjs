@@ -166,14 +166,17 @@ test('a linked worktree sends both pending and committed changes to the Exact 2 
     mkdirSync(app);
     writeFileSync(resolve(app, 'app.contract'), 'app only');
     const source = () => sdkSource(linked, app, async () => ({ upstream: head }));
-    const pending = await source();
-    expect(pending.commit).toBe(head);
-    expect(pending.patch.toString().trim()).toBe(git(linked, 'diff', '--full-index', '--no-ext-diff', '--no-textconv', 'HEAD', '--', 'sdk.txt'));
     git(main, 'config', 'color.ui', 'always');
     git(main, 'config', 'diff.noPrefix', 'true');
     git(main, 'config', 'diff.context', '0');
+    const pending = await source();
+    expect(pending.commit).toBe(head);
+    const patch = resolve(dir, 'sdk.patch');
+    writeFileSync(patch, pending.patch);
+    git(main, 'apply', '--cached', patch);
     git(main, 'update-ref', 'refs/remotes/origin/exact2-release', head);
     git(linked, 'commit', '-qam', 'two');
+    expect(git(main, 'write-tree')).toBe(git(linked, 'rev-parse', 'HEAD^{tree}'));
     expect(await source()).toEqual(pending);
     await expect(sdkSource(linked, resolve(dir, 'app'), async () => ({ upstream: 'f'.repeat(40) }))).rejects.toThrow(/git fetch of the SDK snapshot's commit/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
