@@ -440,13 +440,17 @@ mod domain {
         }
     }
 
-    /// Numeric literals that can reach the result, including both arms of a choice.
+    /// Literal outcomes across every arm of a choice.
     /// A value read from mutable state or computed at runtime has no such bound.
-    pub fn literal_numbers(p: &Plan, row: &BindingsRow) -> Option<Vec<f64>> {
+    pub fn literal_choices(p: &Plan, row: &BindingsRow) -> Option<Vec<Value>> {
         let (steps, ret) = decode(&p.code_at(row.expr))?;
         let mut values = Vec::new();
         branch::<0>(p, row, &steps, ret, &mut values, &mut BTreeSet::new(), 0)?;
-        values
+        Some(values)
+    }
+
+    pub fn literal_numbers(p: &Plan, row: &BindingsRow) -> Option<Vec<f64>> {
+        literal_choices(p, row)?
             .into_iter()
             .map(|v| match v {
                 Value::Number(n) => Some(n),
@@ -772,7 +776,7 @@ mod domain {
     }
 }
 
-pub use domain::{display_toggles, literal_numbers, optional_displays};
+pub use domain::{display_toggles, literal_choices, literal_numbers, optional_displays};
 pub(crate) use domain::{external_slot, local_display_guard, value_expr, values as binding_values};
 
 /// A slot can belong to an enclosing instance. Late slots and the route

@@ -11,7 +11,7 @@ fn detailed_map_keeps_each_slot_fill_in_its_callers_branch() {
   state active = true
   state size = 16
   view:
-    column:
+    column font-size=(active ? 24 : 16):
       if active:
         Card():
           Label()
@@ -20,7 +20,7 @@ fn detailed_map_keeps_each_slot_fill_in_its_callers_branch() {
         Card():
           Label()
           text "Other" font-size=size
-      text "Plain"
+      text "Plain" class=(active ? Accent : none) margin-top=(active ? 10 : size)
 
 component Card:
   slot
@@ -32,6 +32,9 @@ component Card:
 component Label:
   view:
     text "Label"
+
+style Accent:
+  font-size="1.5rem"
 "#,
     );
     let build = |flag| {
@@ -54,7 +57,13 @@ component Label:
     assert_eq!(nodes[1]["props"]["accessibilityHeadingLevel"], 2.0);
     assert_eq!(nodes[1]["styles"]["font_size"], 24.0);
     assert_eq!(nodes[2]["styles"]["font_size"], json!({"computed": true}));
-    assert!(nodes[3]["styles"].get("font_size").is_none());
+    assert_eq!(nodes[0]["style_choices"]["font_size"], json!([24.0, 16.0]));
+    assert_eq!(
+        nodes[3]["style_choices"],
+        json!({"font_size": ["1.5rem", null]})
+    );
+    assert!(nodes[2].get("style_choices").is_none());
+    assert!(nodes[4]["styles"].get("font_size").is_none());
     assert_eq!(nodes[5]["parent"], 4);
     let slot = &map["component_slots"][0];
     assert_eq!(slot["parent"], 4);

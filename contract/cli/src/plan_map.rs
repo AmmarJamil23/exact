@@ -3,6 +3,16 @@ use exact_kernel_style::{PropId, StyleId};
 use exact_plan::{ArmsId, BindingKind, NodesId, Plan, Value as Literal};
 use serde_json::{json, Value};
 
+fn scalar(value: Literal) -> Option<Value> {
+    Some(match value {
+        Literal::Number(n) => json!(n),
+        Literal::Bool(b) => json!(b),
+        Literal::Option(None) => Value::Null,
+        text @ exact_plan::str_value!() => json!(text.text()),
+        _ => return None,
+    })
+}
+
 fn place(entry: &mut Value, parent: Option<NodesId>, arm: Option<ArmsId>, order: u32) {
     entry["parent"] = json!(parent.map(|p| p.0));
     entry["arm"] = json!(arm.map(|a| a.0));
@@ -35,13 +45,15 @@ impl SourceMap {
                         ("styles", StyleId::from_bit(b.id.into()).unwrap().name())
                     }
                 };
-                entry[kind][name] = match exact_core_plan::binding_literal_value(plan, &b) {
-                    Some(Literal::Number(n)) => json!(n),
-                    Some(Literal::Bool(b)) => json!(b),
-                    Some(Literal::Option(None)) => Value::Null,
-                    Some(text @ exact_plan::str_value!()) => json!(text.text()),
-                    _ => json!({"computed": true}),
-                };
+                let value = exact_core_plan::binding_literal_value(plan, &b).and_then(scalar);
+                if value.is_none() && b.kind == BindingKind::Style {
+                    if let Some(choices) = exact_core_plan::literal_choices(plan, &b)
+                        .and_then(|v| v.into_iter().map(scalar).collect::<Option<Value>>())
+                    {
+                        entry["style_choices"][name] = choices;
+                    }
+                }
+                entry[kind][name] = value.unwrap_or_else(|| json!({"computed": true}));
             }
         }
         let mut arms = Vec::with_capacity(plan.arms.len());
