@@ -1,0 +1,63 @@
+name: Read the first due date
+on:
+  push:
+    branches: [checks/see-the-return-date-056e3a]
+    paths: ['.github/see-day/**', .github/workflows/see-day.yml]
+permissions:
+  actions: read
+jobs:
+  read:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 130
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
+      COLD: f7e517039fdcca3dd191d35fd12da85ccfa25192
+      DRIVER: 2397b55c33eb2cefc5267d9db2174c81aa0b9c63
+      SAVED: 3bff7e61d4f08c6ecd03d15c0d57b4642a2affbf
+    steps:
+      - name: Compile the observer and touch driver
+        id: test
+        run: |
+          mkdir "$RUNNER_TEMP/results"
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$GITHUB_SHA" "$RECEIPTS" "$COLD" "$DRIVER" "$SAVED"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          git show -s --format='%H %T' "$GITHUB_SHA" >"$RUNNER_TEMP/results/recipe"
+          d="$RUNNER_TEMP/test"
+          mkdir "$d"
+          git archive "$SAVED:.github/notebook-save" setup.py screens.py process.py process.c Saved.swift | tar -xf - -C "$d"
+          git archive "$GITHUB_SHA:.github/see-day" | tar -xf - -C "$d"
+          xcrun --sdk macosx clang -Wall -Werror "$d/process.c" -o "$d/inspect_note_pid"
+          xcrun --sdk iphonesimulator clang "$d/FirstBox.m" -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+            -dynamiclib -target arm64-apple-ios26.0-simulator -O2 -fobjc-arc -fmodules -Wall -Werror \
+            -framework UIKit -framework QuartzCore -o "$d/observe.dylib"
+          codesign -fs - "$d/observe.dylib"
+          codesign --verify --strict "$d/observe.dylib"
+          python3 -B "$d/prepare_loan.py"
+          cd "$d"
+          python3 -c 'import loan;loan.compile_driver()'
+      - name: Read the sealed app
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50648471917
+          artifact-ids: 17375946652
+          merge-multiple: true
+          path: ${{ runner.temp }}/sealed
+      - name: Shorten a loan and pick a day
+        run: python3 -uB "$RUNNER_TEMP/test/loan.py"
+      - name: Save the first frames, taps and screen readings
+        if: ${{ !cancelled() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: due-date-screens
+          path: ${{ runner.temp }}/results
+          retention-days: 7
+          if-no-files-found: error
