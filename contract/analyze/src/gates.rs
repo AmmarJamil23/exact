@@ -3,13 +3,15 @@
 //! or through a `fn` body, is refused (`analyze-task-gate-clock`).
 
 use super::AnalyzeError;
+use contract_syntax::inline::calls::shown;
 use contract_syntax::inline::routes::collect_expr_idents;
-use contract_syntax::{Component, Expr, FnDecl, Stmt, TaskKind};
+use contract_syntax::{Component, Expr, File, FnDecl, Stmt, Task, TaskKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Task and sequence expressions that cannot observe a moving clock.
-pub(super) fn check(c: &Component, fns: &[FnDecl]) -> Vec<AnalyzeError> {
-    let mut errors = reactive_cycles(c, fns);
+pub(super) fn check(c: &Component, file: &File) -> Vec<AnalyzeError> {
+    let fns = &file.fns;
+    let mut errors = reactive_cycles(c, file);
     for t in &c.tasks {
         let delay = (t.kind == TaskKind::After && (t.gate.is_some() || t.key.is_some()))
             .then_some(&t.timer.0);
@@ -22,14 +24,14 @@ pub(super) fn check(c: &Component, fns: &[FnDecl]) -> Vec<AnalyzeError> {
             let Some(through) = clock_path(e, c, fns) else {
                 continue;
             };
-            let name = &t.name;
+            let name = task_label(file, t);
             let (id, message) = if what == "delay" {
                 ("analyze-task-delay-clock", format!(
-                    "`task {name}`'s computed `after` delay reads `performanceNow()`{through}. Use a duration from state such as `after(backoffMs, …)`. The timer measures from the commit that arms it."
+                    "{name}'s computed `after` delay reads `performanceNow()`{through}. Use a duration from state such as `after(backoffMs, …)`. The timer measures from the commit that arms it."
                 ))
             } else {
                 ("analyze-task-gate-clock", format!(
-                    "`task {name}`'s {what} reads `performanceNow()`{through}. A gate is read at commits, not as the clock moves, so an `after` gated on `performanceNow()` cannot be dropped before it fires, and an `every` stops up to an interval late. Gate on state (`toast != \"\"`) and let `after(5000, …)` measure the time"
+                    "{name}'s {what} reads `performanceNow()`{through}. A gate is read at commits, not as the clock moves, so an `after` gated on `performanceNow()` cannot be dropped before it fires, and an `every` stops up to an interval late. Gate on state (`toast != \"\"`) and let `after(5000, …)` measure the time"
                 ))
             };
             errors.push(AnalyzeError {
@@ -40,6 +42,9 @@ pub(super) fn check(c: &Component, fns: &[FnDecl]) -> Vec<AnalyzeError> {
             });
         }
     }
+    // Two uses can point to one faulty declaration or to different arguments.
+    let mut seen = BTreeSet::new();
+    errors.retain(|e| seen.insert((e.span, e.id, e.message.clone())));
     // @ref LLP 1125 D2 — a sequence's gate and key as a task's; its `play`
     // arguments are re-read after every commit, not as the clock moves, so
     // one that reads the clock would change at commits only.
@@ -72,19 +77,7 @@ pub(super) fn check(c: &Component, fns: &[FnDecl]) -> Vec<AnalyzeError> {
 }
 
 fn clock_path(e: &Expr, c: &Component, fns: &[FnDecl]) -> Option<String> {
-    Some(
-        match clock(e, c, fns, &mut BTreeSet::new(), &BTreeSet::new())? {
-            Through::Direct => String::new(),
-            Through::Derive(d) => format!(" through `{d}`"),
-            Through::Fn(f) => format!(" through `fn {f}`"),
-        },
-    )
-}
-
-enum Through {
-    Direct,
-    Derive(String),
-    Fn(String),
+    clock(e, c, fns, &mut BTreeSet::new(), &BTreeSet::new())
 }
 
 /// Where `e` reads the clock, if it does: `performanceNow()` itself, or the first
@@ -95,21 +88,21 @@ fn clock<'a>(
     fns: &'a [FnDecl],
     seen: &mut BTreeSet<(&'static str, &'a str)>,
     bound: &BTreeSet<&'a str>,
-) -> Option<Through> {
+) -> Option<String> {
     match e {
         Expr::Call(name, args, _)
             if name == "performanceNow"
                 && args.is_empty()
                 && !fns.iter().any(|f| f.name == "performanceNow") =>
         {
-            Some(Through::Direct)
+            Some(String::new())
         }
         Expr::Call(name, args, _) => {
             if let Some(f) = fns.iter().find(|f| &f.name == name) {
                 if seen.insert(("fn", &f.name)) {
                     let locals = f.params.iter().map(|p| p.name.as_str()).collect();
                     if clock(&f.body, c, fns, seen, &locals).is_some() {
-                        return Some(Through::Fn(shown(name)));
+                        return Some(format!(" through `fn {}`", shown(name)));
                     }
                 }
             }
@@ -120,7 +113,7 @@ fn clock<'a>(
                 if let Some(d) = c.derives.iter().find(|d| d.name == *name) {
                     // A derive's inputs belong to its declaration, not the caller's locals.
                     return clock(&d.expr, c, fns, seen, &BTreeSet::new())
-                        .map(|_| Through::Derive(shown(name)));
+                        .map(|_| format!(" through `{}`", shown(name)));
                 }
             }
             None
@@ -136,14 +129,20 @@ fn clock<'a>(
     }
 }
 
-/// A name as written: a lifted child's `name#N` without its suffix.
-fn shown(name: &str) -> String {
-    name.split('#').next().unwrap_or(name).to_string()
+fn task_label(file: &File, task: &Task) -> String {
+    let name = shown(&task.name);
+    for c in file.components.iter().skip(1) {
+        if c.tasks.iter().any(|t| t.span == task.span) {
+            return format!("In `{}`, `task {name}`", c.declared_name());
+        }
+    }
+    format!("`task {name}`")
 }
 
 /// Both change tasks and page requests depend on the free inputs of every
 /// derive and resource they read. A write back into that set retriggers them.
-fn reactive_cycles(c: &Component, fns: &[FnDecl]) -> Vec<AnalyzeError> {
+fn reactive_cycles(c: &Component, file: &File) -> Vec<AnalyzeError> {
+    let fns = &file.fns;
     let tasks: Vec<_> = c
         .tasks
         .iter()
@@ -298,7 +297,7 @@ fn reactive_cycles(c: &Component, fns: &[FnDecl]) -> Vec<AnalyzeError> {
         while let Some(i) = pending.pop() {
             if i == start {
                 errors.push(AnalyzeError { id: "analyze-change-cycle",
-                    message: format!("`task {}` can change its own gate or key through its action or another change task. Use a derive for pure values; a change action must not write or refresh an input of its trigger", task.name),
+                    message: format!("{} can change its own gate or key through its action or another change task. Use a derive for pure values; a change action must not write or refresh an input of its trigger", task_label(file, task)),
                     span: task.span, related: Vec::new() });
                 break;
             }
@@ -313,6 +312,45 @@ fn reactive_cycles(c: &Component, fns: &[FnDecl]) -> Vec<AnalyzeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_timer_reports_each_fault_once_at_its_source() {
+        let file = contract_syntax::parse(
+            "component App:
+  view:
+    column:
+      Clock(ms=performanceNow())
+      Clock(ms=performanceNow())
+component Clock(ms: number):
+  state n = 0
+  task refresh when performanceNow() > 0 key=n:
+    after(ms, tick)
+  task loopBack key=n:
+    change(tick)
+  action tick:
+    n = n + 1
+  view:
+    text(n.toString())
+",
+        )
+        .unwrap();
+        let checked = contract_types::check(&file, |_| false).unwrap();
+        let errors = crate::check_all(&checked).unwrap_err();
+        let expected = [
+            (10, "loopBack"),
+            (8, "refresh"),
+            (4, "refresh"),
+            (5, "refresh"),
+        ];
+        assert_eq!(errors.len(), expected.len(), "{errors:?}");
+        for (e, (line, task)) in errors.iter().zip(expected) {
+            assert_eq!(e.span.line, line);
+            assert!(
+                e.message.starts_with(&format!("In `Clock`, `task {task}`")),
+                "{e:?}"
+            );
+        }
+    }
 
     fn check_feed(next: &str, extra: &str) -> Vec<AnalyzeError> {
         let src = format!(
@@ -330,7 +368,7 @@ mod tests {
         );
         let file = contract_syntax::parse(&src).unwrap();
         let checked = contract_types::check(&file, |_| false).unwrap();
-        check(&checked.expanded.root, &file.fns)
+        check(&checked.expanded.root, &file)
     }
 
     #[test]
