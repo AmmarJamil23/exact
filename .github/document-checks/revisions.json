@@ -1,0 +1,23 @@
+{
+  "before": {
+    "pin": [
+      "06d6f7892d1cffd4a6d4ae805690468ba498512b",
+      "67d53509d4b5876770036cc548832bb0d240a704"
+    ],
+    "before": [
+      "87174da81abf965630ee2bfceac9bcc7ed0bd365",
+      "933cbf4b864a5c8bdc8da2cceaacbf2b8981b633"
+    ],
+    "instrumented": [
+      "host/macos/swift/App.swift",
+      "host/macos/swift/Dialogs.swift",
+      "host/macos/swift/Input.swift",
+      "host/macos/swift/Menus.swift",
+      "host/macos/swift/StatusItems.swift",
+      "host/macos/tests/menus/mod.rs",
+      "host/macos/tests/menus/shelf/FileWindow.swift",
+      "host/macos/tests/menus/shelf/app.contract",
+      "host/macos/tests/menus/shelf/app.json"
+    ]
+  }
+}
