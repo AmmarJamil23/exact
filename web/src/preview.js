@@ -22,8 +22,7 @@ function update(host) {
     (source?.protocol === 'http:' && location.protocol !== 'http:');
   if (!source || source.username || source.password || !origins.has(source.origin) ||
       !valid || (isolated && sharedOrigin)) {
-    unmount(host);
-    return;
+    return unmount(host);
   }
   const previous = frames.get(host);
   if (previous?.url === source.href && previous.sandbox === sandbox) {
@@ -45,14 +44,14 @@ function update(host) {
     if (!current()) return;
     frame.port?.close();
     if (isolated && element.sandbox.contains('allow-scripts')) {
-      const channel = new MessageChannel();
-      frame.port = channel.port1;
-      frame.port.onmessage = event => {
-        if (frame.port === channel.port1 && current() && typeof event.data === 'string') {
-          host.dispatchEvent(new MessageEvent('message', {data:event.data, origin:source.origin}));
-        }
+      const guest = element.contentWindow;
+      const {port1, port2} = new MessageChannel();
+      frame.port = port1;
+      port1.onmessage = ({data}) => {
+        if (frame.port !== port1 || element.contentWindow !== guest || !current() || typeof data !== 'string') return;
+        host.dispatchEvent(new MessageEvent('message', {data, origin:source.origin}));
       };
-      element.contentWindow.postMessage('exact-preview-connect', source.origin, [channel.port2]);
+      guest.postMessage('exact-preview-connect', source.origin, [port2]);
     }
     host.dispatchEvent(new Event('load'));
   });

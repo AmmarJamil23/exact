@@ -163,9 +163,7 @@ test('two sandboxed previews deliver readiness only from their current documents
         });
       </script>`, {headers:{'content-type':'text/html'}});
     }});
-    preview = servePreview();
-    secondPreview = servePreview();
-    unlisted = servePreview();
+    [preview, secondPreview, unlisted] = Array.from({length:3}, servePreview);
     const origin = preview.url.origin;
     const secondOrigin = secondPreview.url.origin;
     const manifest = {name:'Editor', app:{id:'dev.exact.previews',name:'Editor'}, web_previews:{origins:[origin,secondOrigin]}};
@@ -217,6 +215,11 @@ test('two sandboxed previews deliver readiness only from their current documents
       expect(await frames.first().getAttribute('title')).toBe('First');
       expect(await frames.first().getAttribute('sandbox')).toBe('allow-scripts allow-same-origin allow-forms');
       expect(await page.getByTestId('loads').textContent()).toBe('1');
+      const nextMessage = await page.locator('exact-preview').last().evaluate(host => new Promise(resolve => {
+        host.addEventListener('message', event => resolve(event.data), {once:true});
+        host.replaceWith(host);
+      }));
+      expect(nextMessage).toBe('/two');
       await page.getByRole('button',{name:'Next'}).click();
       await state('first','[/one][/next]');
       expect(await page.getByTestId('loads').textContent()).toBe('2');
