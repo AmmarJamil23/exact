@@ -501,23 +501,24 @@ component App:
     fs::write(&entry, source).unwrap();
     declare(r#""TEST_API_BASE""#);
     let mut session = CompileSession::new();
-    for (file, origin) in [
-        (".env", "https://stage.example"),
-        (".env.local", "https://api.example"),
+    for (file, origin, prefix, quote) in [
+        (".env", "https://stage.example", "/v1/", "'"),
+        (".env.local", "https://api.example", "/v2'", "\""),
     ] {
-        let base = format!("{origin}/v1/");
-        fs::write(tmp.path().join(file), format!("TEST_API_BASE='{base}'")).unwrap();
+        let base = format!("{origin}{prefix}");
+        let setting = format!("TEST_API_BASE={quote}{base}{quote}");
+        fs::write(tmp.path().join(file), setting).unwrap();
         let (compiled, paths) = session.observe_source_paths(|s| s.compile_path(&entry));
         let plan = compiled.unwrap();
         for file in [".env", ".env.local"] {
             assert!(paths.contains(&tmp.path().canonicalize().unwrap().join(file)));
         }
         assert_eq!(plan.fetches.len(), 1);
-        assert_eq!(plan.str(plan.fetches[0].url), format!("{origin}/v1/ping"));
+        let expected = format!("{}/ping", base.trim_end_matches('/'));
+        assert_eq!(plan.str(plan.fetches[0].url), expected);
         assert_eq!(plan.str(plan.fetches[0].origin), origin);
-        let literal =
-            contract::compile_path_source(&entry, &source.replace("{env:TEST_API_BASE}", &base))
-                .unwrap();
+        let fixed = source.replace("{env:TEST_API_BASE}", &base);
+        let literal = contract::compile_path_source(&entry, &fixed).unwrap();
         assert_eq!(plan.encode(), literal.encode());
     }
     assert_eq!(session.cache_stats().file_hits, 1);
@@ -543,6 +544,7 @@ component App:
         "ftp://api.example",
         "https://api.example:bad",
         "https://user@api.example",
+        "'https://api.example",
         "https://api.example/%xx",
         "https://api.example/{id}",
         "https://api.example?q",

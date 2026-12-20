@@ -60,11 +60,13 @@ fn resolve<'a>(
         };
         let text = read_bounded_under(policy.as_deref_mut(), app, &path, false)
             .map_err(|e| format!("Cannot read {file}: {e}"))?;
-        for line in text.lines() {
-            if let Some((name, value)) = line.split_once('=') {
-                if let Some(slot) = values.get_mut(name.trim()) {
-                    slot.get_or_insert_with(|| value.trim().trim_matches(['"', '\'']).to_owned());
-                }
+        for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            if let Some(slot @ None) = values.get_mut(name.trim()) {
+                let value = value.trim();
+                let inner = ['"', '\'']
+                    .into_iter()
+                    .find_map(|q| value.strip_prefix(q)?.strip_suffix(q));
+                *slot = Some(inner.unwrap_or(value).to_owned());
             }
         }
     }
@@ -117,13 +119,7 @@ impl Loader<'_, '_> {
         let Some((&first, &span)) = reads.first_key_value() else {
             return Ok(());
         };
-        let fail = |message: String| {
-            vec![name_error(
-                "source-line",
-                format!("{first}: {message}"),
-                span,
-            )]
-        };
+        let fail = |msg: String| vec![name_error("source-line", format!("{first}: {msg}"), span)];
         let root = self.manifest_root;
         let manifest = match &self.sources.manifest {
             Some(m) => m,
