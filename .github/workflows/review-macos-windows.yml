@@ -1,0 +1,61 @@
+# One-off verification for #2522. Leave this file out of the merge.
+name: Keep Fieldbook divider text intact
+
+on:
+  push:
+    branches: [review/macos-window-regressions]
+    paths: [.github/workflows/review-macos-windows.yml, '.github/window-checks/**']
+
+permissions: {}
+
+jobs:
+  fieldbook:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Read the review script at this commit
+        run: |
+          git clone --quiet --no-checkout --single-branch --filter=blob:none --no-tags \
+            https://github.com/expo/exact.git .
+          git fetch --quiet origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cp -R .github/window-checks "$RUNNER_TEMP/checks"
+          git log -1 --format='%H %T %s'
+      - name: Record the host and prepare the pinned tools
+        run: |
+          sw_vers
+          uname -m
+          df -h .
+          xcodebuild -version
+          xcrun swiftc --version
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --target wasm32-unknown-unknown --component rustfmt --component clippy
+          printf 'pub fn main() {}\n' | rustc +1.100.1 - --target wasm32-unknown-unknown \
+            -o "$RUNNER_TEMP/check.wasm"
+          rustc +1.100.1 -Vv
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare Exact’s TypeScript tools
+        run: bash "$RUNNER_TEMP/checks/ts-tools.sh"
+      - name: Type, select, delete and undo
+        run: python3 "$RUNNER_TEMP/checks/literal_divider.py"
+      - name: Keep completed measurements and release apps
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fieldbook
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
+          retention-days: 3
