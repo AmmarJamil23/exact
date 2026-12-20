@@ -28,6 +28,7 @@ pub(super) struct Timestamps {
     set: Obj<dyn MTLCounterSet>,
     base: (u64, u64),
     free: Vec<Obj<dyn MTLCounterSampleBuffer>>,
+    free_passes: Vec<Vec<u32>>,
 }
 
 impl Timestamps {
@@ -39,6 +40,7 @@ impl Timestamps {
             set,
             base,
             free: Vec::new(),
+            free_passes: Vec::new(),
         })
     }
 
@@ -55,38 +57,54 @@ impl Timestamps {
             Some(index) => self.free.swap_remove(index),
             None => ffi::counter_sample_buffer(raw, &self.set, needed)?,
         };
+        let mut passes = self.free_passes.pop().unwrap_or_default();
+        passes.clear();
+        if passes.capacity() < cap_passes {
+            passes.reserve(cap_passes);
+        }
         Ok(Submission {
             buffer,
-            passes: Vec::with_capacity(cap_passes),
+            passes,
             overflow: Vec::new(),
         })
     }
 
-    pub(super) fn finish(
+    pub(super) fn finish_into(
         &mut self,
         raw: &ProtocolObject<dyn MTLDevice>,
-        sub: Submission,
-    ) -> Vec<ReplyBody> {
+        mut sub: Submission,
+        mut emit: impl FnMut(u32, Option<u64>),
+    ) {
         let now = ffi::sample_timestamps(raw);
-        let samples = ffi::resolve_timestamps(&sub.buffer, sub.passes.len() * 2);
-        let mut out = Vec::with_capacity(sub.passes.len() + sub.overflow.len());
-        for (slot, pass) in sub.passes.into_iter().enumerate() {
-            let nanos = samples
-                .as_ref()
-                .and_then(|s| convert_ticks(s[slot * 2], s[slot * 2 + 1], self.base, now));
-            out.push(ReplyBody::PassTime { pass, nanos });
-        }
+        ffi::with_resolved_timestamps(&sub.buffer, sub.passes.len() * 2, |bytes| {
+            for (slot, &pass) in sub.passes.iter().enumerate() {
+                let nanos = bytes.and_then(|raw| {
+                    let at = slot * 16;
+                    let start = u64::from_ne_bytes(raw[at..at + 8].try_into().expect("8 bytes"));
+                    let end = u64::from_ne_bytes(raw[at + 8..at + 16].try_into().expect("8 bytes"));
+                    convert_ticks(start, end, self.base, now)
+                });
+                emit(pass, nanos);
+            }
+        });
         for pass in sub.overflow {
-            out.push(ReplyBody::PassTime { pass, nanos: None });
+            emit(pass, None);
         }
         if self.free.len() < 3 {
             self.free.push(sub.buffer);
         }
-        out
+        if self.free_passes.len() < 3 {
+            sub.passes.clear();
+            if sub.passes.capacity() > 64 {
+                sub.passes.shrink_to(64);
+            }
+            self.free_passes.push(sub.passes);
+        }
     }
 
     pub(super) fn clear(&mut self) {
         self.free.clear();
+        self.free_passes.clear();
     }
 }
 

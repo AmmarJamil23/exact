@@ -28,11 +28,11 @@ pub(super) struct Checks<'a, F> {
     pub minimums: BTreeMap<u32, BindingSizes>,
     pub compute_minimums: BTreeMap<u32, BindingSizes>,
     pipeline: Option<u32>,
-    last_group: Option<(u32, u32)>,
+    groups: [Option<u32>; 8],
     draw_state_checked: bool,
     draw_bounds_checked: Option<(bool, u32, u32)>,
     compute_pipeline: Option<u32>,
-    compute_last_group: Option<(u32, u32)>,
+    compute_groups: [Option<u32>; 8],
     compute_state_checked: bool,
     extent: Option<Size>,
     vertices: [Option<u64>; 16],
@@ -72,11 +72,11 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             minimums: BTreeMap::new(),
             compute_minimums: BTreeMap::new(),
             pipeline: None,
-            last_group: None,
+            groups: [None; 8],
             draw_state_checked: false,
             draw_bounds_checked: None,
             compute_pipeline: None,
-            compute_last_group: None,
+            compute_groups: [None; 8],
             compute_state_checked: false,
             extent: None,
             vertices: [None; 16],
@@ -94,6 +94,15 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
         self
     }
 
+    fn shader_key(&self, index: u32) -> Option<ShaderKey> {
+        self.modules.get(&index).copied().or_else(|| {
+            match self.existing.get(&(Kind::ShaderModule as u32, index)) {
+                Some(Object::Shader(key)) => Some(*key),
+                _ => None,
+            }
+        })
+    }
+
     pub fn command(&mut self, c: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
         match c {
@@ -105,16 +114,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                 self.modules.insert(h.index, *key);
             }
             CreateComputePipeline(h, d) => {
-                let key = self.modules.get(&d.shader.index).copied().or_else(|| {
-                    match self
-                        .existing
-                        .get(&(Kind::ShaderModule as u32, d.shader.index))
-                    {
-                        Some(Object::Shader(key)) => Some(*key),
-                        _ => None,
-                    }
-                });
-                if let Some(key) = key {
+                if let Some(key) = self.shader_key(d.shader.index) {
                     let empty_layouts = vertex_layouts_digest(&[]);
                     let variant = (self.variants)(key, Some(&empty_layouts))
                         .or_else(|| (self.variants)(key, None))
@@ -134,31 +134,23 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             }
             BeginComputePass(_) => {
                 self.compute_pipeline = None;
-                self.compute_last_group = None;
+                self.compute_groups = [None; 8];
                 self.compute_state_checked = false;
             }
             SetComputePipeline(h) if self.compute_pipeline != Some(h.index) => {
                 self.compute_pipeline = Some(h.index);
                 self.compute_state_checked = false;
             }
-            SetComputeBindGroup(slot, h) if self.compute_last_group != Some((*slot, h.index)) => {
-                self.compute_last_group = Some((*slot, h.index));
+            SetComputeBindGroup(slot, h)
+                if update_group(&mut self.compute_groups, *slot, h.index) =>
+            {
                 self.compute_state_checked = false;
             }
             DispatchWorkgroups(..) | DispatchWorkgroupsIndirect(..) => {
                 self.check_compute_state(&view)?;
             }
             CreateRenderPipeline(h, d) => {
-                let key = self.modules.get(&d.shader.index).copied().or_else(|| {
-                    match self
-                        .existing
-                        .get(&(Kind::ShaderModule as u32, d.shader.index))
-                    {
-                        Some(Object::Shader(key)) => Some(*key),
-                        _ => None,
-                    }
-                });
-                if let Some(key) = key {
+                if let Some(key) = self.shader_key(d.shader.index) {
                     let layouts = vertex_layouts_digest(&d.vertices);
                     let variant = (self.variants)(key, Some(&layouts)).ok_or_else(|| {
                         format!(
@@ -185,12 +177,15 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                 self.vertices = [None; 16];
                 self.indexed = None;
                 self.extent = None;
+                let mut check_att = |att_view: &Handle<TextureView>, clear_discard, msg| {
+                    let d = view.attachment(att_view)?;
+                    self.extent = Some(view.attachment_size(att_view)?);
+                    require(!is_transient(d) || clear_discard, msg)
+                };
                 for a in &p.colors {
-                    let d = view.attachment(&a.view)?;
-                    self.extent = Some(view.attachment_size(&a.view)?);
-                    require(
-                        !is_transient(d)
-                            || (matches!(a.load, ColorLoad::Clear(_)) && a.store == Store::Discard),
+                    check_att(
+                        &a.view,
+                        matches!(a.load, ColorLoad::Clear(_)) && a.store == Store::Discard,
                         "transient color attachment; fix: clear and discard it",
                     )?;
                     if let Some(resolve) = a.resolve {
@@ -201,11 +196,9 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                     }
                 }
                 if let Some(a) = &p.depth {
-                    let d = view.attachment(&a.view)?;
-                    self.extent = Some(view.attachment_size(&a.view)?);
-                    require(
-                        !is_transient(d)
-                            || (matches!(a.load, DepthLoad::Clear(_)) && a.store == Store::Discard),
+                    check_att(
+                        &a.view,
+                        matches!(a.load, DepthLoad::Clear(_)) && a.store == Store::Discard,
                         "transient depth attachment; fix: clear and discard it",
                     )?;
                 }
@@ -215,8 +208,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                 self.draw_state_checked = false;
                 self.draw_bounds_checked = None;
             }
-            SetBindGroup(slot, h) if self.last_group != Some((*slot, h.index)) => {
-                self.last_group = Some((*slot, h.index));
+            SetBindGroup(slot, h) if update_group(&mut self.groups, *slot, h.index) => {
                 self.draw_state_checked = false;
             }
             SetVertexBuffer(slot, _, _, size) => {
@@ -246,14 +238,21 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             Draw(a, b) | DrawIndexed(a, _, b) => {
                 self.check_draw_state(&view)?;
                 let indexed = matches!(c, DrawIndexed(..));
-                let bounds = Some((indexed, a.end, b.end));
-                if bounds != self.draw_bounds_checked && a.start < a.end && b.start < b.end {
+                let covered = self
+                    .draw_bounds_checked
+                    .is_some_and(|(pi, pa, pb)| pi == indexed && a.end <= pa && b.end <= pb);
+                if !covered && a.start < a.end && b.start < b.end {
                     #[cfg(all(test, debug_assertions))]
                     {
                         self.draw_checks[1] += 1;
                     }
                     self.draw_bounds(view.drawing().1, indexed, a.end, b.end)?;
-                    self.draw_bounds_checked = bounds;
+                    self.draw_bounds_checked = Some(match self.draw_bounds_checked {
+                        Some((pi, pa, pb)) if pi == indexed => {
+                            (indexed, pa.max(a.end), pb.max(b.end))
+                        }
+                        _ => (indexed, a.end, b.end),
+                    });
                 }
             }
             DrawIndirect(..) | DrawIndexedIndirect(..) => self.check_draw_state(&view)?,
@@ -358,25 +357,13 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                 && total <= self.max_total_threads,
             "Metal compute workgroup_size exceeds device maxTotalThreadsPerThreadgroup or per-axis limit; fix: reduce the shader workgroup size",
         )?;
-        let groups = view.layout(&desc.layout)?;
-        let mut minimums = Vec::new();
-        for binding in &held.entry.bindings {
-            if binding.min_binding_size > 0 {
-                minimums.push(((binding.group, binding.binding), binding.min_binding_size));
-            }
-            let reason = "baked compute shader binding; fix: match reflected group, binding, kind and Compute visibility";
-            let group = groups.get(binding.group as usize).ok_or(reason)?;
-            let layout = view.bindings(group)?;
-            require(
-                layout.iter().any(|e| {
-                    e.binding == binding.binding
-                        && binding_kind_compatible(e.kind, binding.kind)
-                        && e.visibility == Stages::Compute
-                }),
-                reason,
-            )?;
-        }
-        Ok(finish_binding_sizes(minimums))
+        reflect_bindings(
+            view,
+            &desc.layout,
+            held.entry.bindings.iter(),
+            "baked compute shader binding; fix: match reflected group, binding, kind and Compute visibility",
+            |vis, _| vis == Stages::Compute,
+        )
     }
 
     /// Resolves both stages in the variant the pipeline's layouts name, as the executor will
@@ -414,31 +401,16 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
         let fragment = fragment
             .map(|name| entry(name, Stages::Fragment))
             .transpose()?;
-        let groups = view.layout(&desc.layout)?;
-        let mut minimums = Vec::new();
-        for binding in vertex
-            .bindings
-            .iter()
-            .chain(fragment.into_iter().flat_map(|e| &e.bindings))
-        {
-            if binding.min_binding_size > 0 {
-                minimums.push(((binding.group, binding.binding), binding.min_binding_size));
-            }
-            let reason =
-                "baked shader binding; fix: match reflected group, binding, kind and visibility";
-            let group = groups.get(binding.group as usize).ok_or(reason)?;
-            let layout = view.bindings(group)?;
-            require(
-                layout.iter().any(|e| {
-                    e.binding == binding.binding
-                        && binding_kind_compatible(e.kind, binding.kind)
-                        && (e.visibility == binding.visibility
-                            || e.visibility == Stages::VertexFragment)
-                }),
-                reason,
-            )?;
-        }
-        Ok(finish_binding_sizes(minimums))
+        reflect_bindings(
+            view,
+            &desc.layout,
+            vertex
+                .bindings
+                .iter()
+                .chain(fragment.into_iter().flat_map(|e| &e.bindings)),
+            "baked shader binding; fix: match reflected group, binding, kind and visibility",
+            |vis, needed| vis == needed || vis == Stages::VertexFragment,
+        )
     }
 
     fn draw_bounds(
@@ -490,6 +462,44 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             require(bytes.is_some_and(|bytes| bytes <= size), reason)?;
         }
         Ok(())
+    }
+}
+
+fn reflect_bindings<'a>(
+    view: ValidationView<'_, '_>,
+    layout: &Handle<PipelineLayout>,
+    bindings: impl Iterator<Item = &'a ShaderBindingReflection>,
+    reason: &str,
+    vis_ok: impl Fn(Stages, Stages) -> bool,
+) -> Result<BindingSizes, String> {
+    let groups = view.layout(layout)?;
+    let mut minimums = Vec::new();
+    for binding in bindings {
+        if binding.min_binding_size > 0 {
+            minimums.push(((binding.group, binding.binding), binding.min_binding_size));
+        }
+        let group = groups.get(binding.group as usize).ok_or(reason)?;
+        let entries = view.bindings(group)?;
+        require(
+            entries.iter().any(|e| {
+                e.binding == binding.binding
+                    && binding_kind_compatible(e.kind, binding.kind)
+                    && vis_ok(e.visibility, binding.visibility)
+            }),
+            reason,
+        )?;
+    }
+    Ok(finish_binding_sizes(minimums))
+}
+
+fn update_group(groups: &mut [Option<u32>; 8], slot: u32, handle: u32) -> bool {
+    match groups.get_mut(slot as usize) {
+        Some(entry) if *entry == Some(handle) => false,
+        Some(entry) => {
+            *entry = Some(handle);
+            true
+        }
+        None => true,
     }
 }
 

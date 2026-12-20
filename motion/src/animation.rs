@@ -132,11 +132,17 @@ impl Keyframe {
 
     /// A property's value under an appearance.
     fn get(&self, property: Property, dark: bool) -> Option<Value> {
-        let own =
-            |list: &[(Property, Value)]| list.iter().find(|(q, _)| *q == property).map(|(_, v)| *v);
-        dark.then(|| own(&self.dark))
-            .flatten()
-            .or_else(|| own(&self.values))
+        let light = self
+            .values
+            .iter()
+            .find(|(q, _)| *q == property)
+            .map(|(_, v)| *v)?;
+        if dark && !self.dark.is_empty() {
+            if let Some((_, v)) = self.dark.iter().find(|(q, _)| *q == property) {
+                return Some(*v);
+            }
+        }
+        Some(light)
     }
 }
 
@@ -220,9 +226,7 @@ impl std::fmt::Display for AnimationError {
             AnimationError::TooManyKeyframes => {
                 write!(f, "keyframes hold at most {MAX_KEYFRAMES} keyframes")
             }
-            AnimationError::TooManyValues => {
-                write!(f, "a keyframe sets at most {MAX_VALUES} values")
-            }
+            AnimationError::TooManyValues => write!(f, "a keyframe sets at most {MAX_VALUES} values"),
             AnimationError::Repeated(Property::FontVariationSettings) => {
                 f.write_str("a keyframe sets each `font-variation-settings` axis once")
             }
@@ -233,20 +237,18 @@ impl std::fmt::Display for AnimationError {
             AnimationError::NonFinite(what) => write!(f, "an animation's {what} is finite"),
             AnimationError::NegativeDuration => f.write_str("a duration is 0 or more"),
             AnimationError::NegativeCount => f.write_str("an iteration count is 0 or more"),
-            AnimationError::OffsetOutOfRange => {
-                f.write_str("a keyframe's offset is from 0% to 100%")
-            }
+            AnimationError::OffsetOutOfRange => f.write_str("a keyframe's offset is from 0% to 100%"),
             AnimationError::Unordered => f.write_str("keyframes are in the order of their offsets"),
-            AnimationError::ValueShape => {
-                f.write_str("a property is given more numbers than it takes")
-            }
+            AnimationError::ValueShape => f.write_str("a property is given more numbers than it takes"),
             AnimationError::Easing(e) => e.fmt(f),
             AnimationError::HalfShadow => {
                 f.write_str("a keyframe sets a `box-shadow`'s geometry and colour together")
             }
-            AnimationError::DarkWithoutLight(p) if !p.is_color() => {
-                write!(f, "`{}` is no colour, and only a colour takes a dark value", p.name())
-            }
+            AnimationError::DarkWithoutLight(p) if !p.is_color() => write!(
+                f,
+                "`{}` is no colour, and only a colour takes a dark value",
+                p.name()
+            ),
             AnimationError::DarkWithoutLight(p) => write!(
                 f,
                 "a keyframe gives `{}` a dark value only beside its light one",
@@ -415,37 +417,67 @@ impl Keyframes {
         easing: &'a Easing,
     ) -> Vec<(f64, &'a Easing, Value)> {
         let mut track = vec![(0.0, easing, underlying); self.0.len() + 2];
-        let len = self.fill_track(property, underlying, dark, easing, &mut track);
+        let (len, _) = self.fill_track_declared(property, underlying, dark, easing, &mut track);
         track.truncate(len);
         track
     }
 
+    /// Run `f` on the resolved track for `property` without heap allocation up
+    /// to [`MAX_KEYFRAMES`]. Passes whether any keyframe declared `property`.
+    pub(crate) fn with_track<R>(
+        &self,
+        property: Property,
+        underlying: Value,
+        dark: bool,
+        easing: &Easing,
+        f: impl FnOnce(&[(f64, &Easing, Value)], bool) -> R,
+    ) -> R {
+        let n = self.0.len();
+        if n <= MAX_KEYFRAMES {
+            let mut track = [(0.0, easing, underlying); MAX_KEYFRAMES + 2];
+            let (len, declared) =
+                self.fill_track_declared(property, underlying, dark, easing, &mut track);
+            f(&track[..len], declared)
+        } else {
+            let mut track = vec![(0.0, easing, underlying); n + 2];
+            let (len, declared) =
+                self.fill_track_declared(property, underlying, dark, easing, &mut track);
+            f(&track[..len], declared)
+        }
+    }
+
     // Leave room for both implicit endpoints in the caller's buffer.
-    fn fill_track<'a>(
+    fn fill_track_declared<'a>(
         &'a self,
         property: Property,
         underlying: Value,
         dark: bool,
         easing: &'a Easing,
         track: &mut [(f64, &'a Easing, Value)],
-    ) -> usize {
+    ) -> (usize, bool) {
         let mut len = 0;
         for f in self.0.iter() {
             let Some(v) = f.get(property, dark) else {
                 continue;
             };
             let e = f.easing.as_ref().unwrap_or(easing);
-            match track[..len]
-                .iter_mut()
-                .find(|k| k.0 == f.offset && k.1 == e)
-            {
-                Some(same) => same.2 = v,
-                None => {
-                    track[len] = (f.offset, e, v);
-                    len += 1;
+            let mut merged = false;
+            for k in track[..len].iter_mut().rev() {
+                if k.0 != f.offset {
+                    break;
+                }
+                if k.1 == e {
+                    k.2 = v;
+                    merged = true;
+                    break;
                 }
             }
+            if !merged {
+                track[len] = (f.offset, e, v);
+                len += 1;
+            }
         }
+        let declared = len > 0;
         if len == 0 || track[0].0 > 0.0 {
             track.copy_within(..len, 1);
             track[0] = (0.0, easing, underlying);
@@ -455,7 +487,7 @@ impl Keyframes {
             track[len] = (1.0, easing, underlying);
             len += 1;
         }
-        len
+        (len, declared)
     }
 }
 
@@ -608,16 +640,14 @@ impl Animation {
         underlying: Value,
         dark: bool,
     ) -> Option<Value> {
-        if !self
-            .keyframes
-            .0
-            .iter()
-            .any(|f| f.values.iter().any(|(p, _)| *p == property))
-        {
-            return None;
-        }
         let (p, before) = self.directed(t)?;
-        Some(self.value_from(p, before, property, underlying, dark))
+        self.keyframes.with_track(
+            property,
+            underlying,
+            dark,
+            &self.easing,
+            |track, declared| declared.then(|| sample_track(track, p, before)),
+        )
     }
 
     /// The keyframe effect at directed progress `p` for one property, a
@@ -636,18 +666,10 @@ impl Animation {
         underlying: Value,
         dark: bool,
     ) -> Value {
-        const INLINE: usize = 8;
-        if self.keyframes.0.len() <= INLINE {
-            let mut track = [(0.0, &self.easing, underlying); INLINE + 2];
-            let len =
-                self.keyframes
-                    .fill_track(property, underlying, dark, &self.easing, &mut track);
-            return sample_track(&track[..len], p, before);
-        }
-        let track = self
-            .keyframes
-            .track(property, underlying, dark, &self.easing);
-        sample_track(&track, p, before)
+        self.keyframes
+            .with_track(property, underlying, dark, &self.easing, |track, _| {
+                sample_track(track, p, before)
+            })
     }
 }
 
