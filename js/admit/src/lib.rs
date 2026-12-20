@@ -505,16 +505,7 @@ fn inspect(
             _ => None,
         };
         if let Some((symbol, last, reason)) = refusal {
-            report.findings.push(Finding {
-                symbol: symbol.into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tokens[last].end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason,
-            });
+            refuse(tok.start, tokens[last].end, symbol.into(), reason);
             i = last + 1;
             continue;
         }
@@ -524,16 +515,12 @@ fn inspect(
                 .names
                 .contains(&(base + tok.start, base + tok.end))
         {
-            report.findings.push(Finding {
-                symbol: "constructor".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tok.end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "constructor identifier/destructuring access is build-refused",
-            });
+            refuse(
+                tok.start,
+                tok.end,
+                "constructor".into(),
+                "constructor identifier/destructuring access is build-refused",
+            );
             i += 1;
             continue;
         }
@@ -543,62 +530,46 @@ fn inspect(
                     let mut at = i + 2;
                     match eval_const_string_expr(&tokens, &mut at, 0) {
                         ConstStrEval::TooDeep => {
-                            report.findings.push(Finding {
-                                symbol: "require(<deep>)".into(),
-                                line: tok.line,
-                                byte_start: tok.start,
-                                byte_end: tokens[close].end,
-                                in_function: in_fn,
-                                shorthand_key: false,
-                                disposition: Disposition::Refused,
-                                reason: "require() specifier nesting exceeds limit",
-                            });
+                            refuse(
+                                tok.start,
+                                tokens[close].end,
+                                "require(<deep>)".into(),
+                                "require() specifier nesting exceeds limit",
+                            );
                             i = close + 1;
                             continue;
                         }
                         ConstStrEval::Value(spec) if at == close => {
                             if is_forbidden_builtin_specifier(&spec) {
-                                report.findings.push(Finding {
-                                    symbol: spec.into_owned(),
-                                    line: tok.line,
-                                    byte_start: tok.start,
-                                    byte_end: tokens[close].end,
-                                    in_function: in_fn,
-                                    shorthand_key: false,
-                                    disposition: Disposition::Refused,
-                                    reason: "builtin host module require() is build-refused",
-                                });
+                                refuse(
+                                    tok.start,
+                                    tokens[close].end,
+                                    spec.into_owned(),
+                                    "builtin host module require() is build-refused",
+                                );
                             }
                             i = close + 1;
                             continue;
                         }
                         _ => {
-                            report.findings.push(Finding {
-                                symbol: "require(<dynamic>)".into(),
-                                line: tok.line,
-                                byte_start: tok.start,
-                                byte_end: tokens[close].end,
-                                in_function: in_fn,
-                                shorthand_key: false,
-                                disposition: Disposition::Refused,
-                                reason: "dynamic require() specifier is build-refused",
-                            });
+                            refuse(
+                                tok.start,
+                                tokens[close].end,
+                                "require(<dynamic>)".into(),
+                                "dynamic require() specifier is build-refused",
+                            );
                         }
                     }
                 }
             } else {
                 // Any non-direct `require` reference (`const load = require`, `(require)(...)`,
                 // `require?.(...)`) escapes static specifier validation and is build-refused.
-                report.findings.push(Finding {
-                    symbol: "require".into(),
-                    line: tok.line,
-                    byte_start: tok.start,
-                    byte_end: tok.end,
-                    in_function: in_fn,
-                    shorthand_key: false,
-                    disposition: Disposition::Refused,
-                    reason: "aliased or indirect require reference is build-refused",
-                });
+                refuse(
+                    tok.start,
+                    tok.end,
+                    "require".into(),
+                    "aliased or indirect require reference is build-refused",
+                );
                 i += 1;
                 continue;
             }
@@ -606,16 +577,12 @@ fn inspect(
         if matches!(&tok.kind, TokKind::Ident(id) if id == "from" || id == "import") {
             if let Some(TokKind::Str(spec)) = tokens.get(i + 1).map(|t| &t.kind) {
                 if is_forbidden_builtin_specifier(spec) {
-                    report.findings.push(Finding {
-                        symbol: spec.as_ref().to_owned(),
-                        line: tok.line,
-                        byte_start: tok.start,
-                        byte_end: tokens[i + 1].end,
-                        in_function: in_fn,
-                        shorthand_key: false,
-                        disposition: Disposition::Refused,
-                        reason: "builtin host module import is build-refused",
-                    });
+                    refuse(
+                        tok.start,
+                        tokens[i + 1].end,
+                        spec.as_ref().to_owned(),
+                        "builtin host module import is build-refused",
+                    );
                     i += 2;
                     continue;
                 }

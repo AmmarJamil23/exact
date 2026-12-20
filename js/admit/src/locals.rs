@@ -17,7 +17,7 @@ pub(crate) struct Locals {
     pub uses_intl: bool,
     pub native_intl: Option<super::Finding>,
     pub names: HashSet<(usize, usize)>,
-    // Type brackets and numeric lookups end at their own closing brackets.
+    // Type brackets and proven lookups end at their own closing brackets.
     pub proven_brackets: HashSet<usize>,
     pub grouped_probes: HashSet<(usize, usize)>,
     pub erased: Vec<(usize, usize)>,
@@ -95,7 +95,7 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
     let typed = parsed.program.source_type.is_typescript();
     let nodes = built.semantic.nodes();
     let scoping = built.semantic.scoping();
-    let mut numbers = None;
+    let mut keys = None;
     let bounds = |s: Span| (s.start as usize, s.end as usize);
     let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
     for node in nodes.iter() {
@@ -118,9 +118,9 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
                 continue;
             }
             AstKind::ComputedMemberExpression(member) if matches!(scope, Scope::Module) => {
-                let numbers = numbers.get_or_insert_with(|| numeric_references(&built.semantic));
+                let (numbers, names) = keys.get_or_insert_with(|| key_references(&built.semantic));
                 let key = &member.expression;
-                if known_name(key) || numeric(key, &mut |r| numbers.contains(&r), 0) {
+                if known_name(key, names) || numeric(key, &mut |r| numbers.contains(&r), 0) {
                     locals.proven_brackets.insert(member.span.end as usize);
                 }
                 continue;
@@ -168,13 +168,18 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
     locals
 }
 
-fn known_name(expr: &Expression<'_>) -> bool {
+fn literal_name(expr: &Expression<'_>) -> bool {
+    matches!(expr.get_inner_expression(), Expression::StringLiteral(s)
+        if s.value.as_str().is_some_and(|n| !super::restricted_member(n) && !locale_method(n)))
+}
+
+fn known_name(expr: &Expression<'_>, names: &HashSet<ReferenceId>) -> bool {
     match expr.get_inner_expression() {
         Expression::UnaryExpression(op) => op.operator.is_typeof(),
-        Expression::ConditionalExpression(c) => [&c.consequent, &c.alternate].iter().all(|arm| {
-            matches!(arm.get_inner_expression(), Expression::StringLiteral(s)
-                if s.value.as_str().is_some_and(|n| !super::restricted_member(n) && !locale_method(n)))
-        }),
+        Expression::ConditionalExpression(c) => {
+            literal_name(&c.consequent) && literal_name(&c.alternate)
+        }
+        Expression::Identifier(id) => id.reference_id.get().is_some_and(|r| names.contains(&r)),
         _ => false,
     }
 }
@@ -368,10 +373,11 @@ fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
     matches!(parents.next()?, FunctionBody(_) | BlockStatement(_)).then_some(end)
 }
 
-fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
+fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<ReferenceId>) {
     let nodes = semantic.nodes();
     let scopes = semantic.scoping();
     let mut numbers = HashSet::new();
+    let mut names = HashSet::new();
     let mut uses = HashMap::new();
     // Initializers need earlier candidates. A later write can copy a cursor back.
     for symbol in scopes.symbol_ids() {
@@ -383,6 +389,30 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
             continue;
         };
         let scope = scopes.symbol_scope_id(symbol);
+        if vars.declare
+            || scopes.scope_flags(scope).is_ts_module_block()
+            || !scopes.symbol_redeclarations(symbol).is_empty()
+        {
+            continue;
+        }
+        let refs = scopes.get_resolved_reference_ids(symbol);
+        let writes = || {
+            scopes
+                .get_resolved_references(symbol)
+                .filter(|r| r.is_write())
+        };
+        if scope == scopes.root_scope_id() {
+            // A bundler may emit var for a constant. An early read can only add the key "undefined".
+            if decl.id.is_binding_identifier()
+                && decl.init.as_ref().is_some_and(literal_name)
+                && writes().next().is_none()
+            {
+                names.extend(refs);
+            }
+            if vars.kind != Const {
+                continue;
+            }
+        }
         let mut record = |id| {
             uses.entry(id).or_insert_with(Vec::new).push(symbol);
             true
@@ -390,16 +420,8 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
         let initializer = |init| numeric(init, &mut |r| numbers.contains(&r) && record(r), 0);
         let initialized =
             decl.id.is_binding_identifier() && decl.init.as_ref().is_some_and(initializer);
-        let refs = scopes.get_resolved_reference_ids(symbol);
-        let resolved = || scopes.get_resolved_references(symbol);
-        let writes = || resolved().filter(|r| r.is_write());
-        if vars.declare
-            || scopes.scope_flags(scope).is_ts_module_block()
-            || !scopes.symbol_redeclarations(symbol).is_empty()
-            || (scope == scopes.root_scope_id() && vars.kind != Const)
-            || writes().any(|r| {
-                !preserves_number(nodes.parent_kind(r.node_id()), initialized, &mut record)
-            })
+        if writes()
+            .any(|r| !preserves_number(nodes.parent_kind(r.node_id()), initialized, &mut record))
         {
             continue;
         }
@@ -450,5 +472,5 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
             }
         }
     }
-    numbers
+    (numbers, names)
 }
