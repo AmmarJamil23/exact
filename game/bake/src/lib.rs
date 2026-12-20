@@ -346,7 +346,7 @@ pub fn expected_table_with_assets(
     spec: &AssetBakeSpec<'_>,
     target: TargetKind,
 ) -> Result<ShaderKeys, String> {
-    Ok(expected_table_inner(spec, target.capabilities())?.table)
+    Ok(expected_table_inner(spec, target.capabilities(), target.target_format())?.table)
 }
 
 struct ShaderPlan {
@@ -358,12 +358,14 @@ struct ShaderPlan {
 fn expected_table_inner(
     spec: &AssetBakeSpec<'_>,
     caps: Capabilities,
+    format: Format,
 ) -> Result<ShaderPlan, String> {
     let name = spec.name;
     let mut renderer = match spec.renderer {
         RendererKind::Standard => Renderer::new(caps, 1, 0),
         RendererKind::ForPost => Renderer::for_post(caps, 1, 0),
     };
+    renderer.set_target_format(format)?;
     renderer.record_selections()?;
     (spec.producers)(&mut renderer, caps)?;
     let key_error = std::cell::RefCell::new(None);
@@ -680,7 +682,7 @@ fn capture_shaders_inner(
         }
     }
 
-    let plan = expected_table_inner(spec, caps)?;
+    let plan = expected_table_inner(spec, caps, format)?;
     let made = (spec.make_world)(caps, true)
         .map_err(|e| format!("{}: construct hosted world failed: {}", spec.name, e.0))?
         .into_made(None, WallTime(0))

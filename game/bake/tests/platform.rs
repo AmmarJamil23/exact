@@ -62,6 +62,14 @@ fn seeded_greybox_platform_shader_failures_precede_drawing() {
     };
     let (mut bundle, digest) = bake_platform(&spec, CAPS, FORMAT, compile, validate).unwrap();
     assert_eq!(sha256(&bundle), digest);
+    let bgra = BakeSpec {
+        producers: |renderer| {
+            assert_eq!(renderer.target_format(), Format::Bgra8Unorm);
+            host::producers(renderer);
+        },
+        ..spec
+    };
+    bake_platform(&bgra, CAPS, Format::Bgra8Unorm, compile, validate).unwrap();
     let load = |bytes: &[u8], device| {
         hosted_with_bundle_for(Args::default(), Some(bytes), CAPS, false)
             .unwrap()
