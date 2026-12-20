@@ -373,7 +373,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 .1
                 .into_iter()
                 .map(|a| plan.region(plan.arm(a).region))
-                .take_while(|r| r.kind == exact_plan::RegionKind::When)
+                .take_while(|r| r.kind != exact_plan::RegionKind::Each)
                 .find_map(|r| r.parent)
         });
         if let (Some(parent), Some(binding)) = (parent, last_prop(plan, &node, Id)) {
