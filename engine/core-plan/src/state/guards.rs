@@ -174,23 +174,23 @@ enum SingleVerdict {
 
 /// Evaluate all guards on `route_idx` outermost-to-innermost, short-circuiting on first
 /// `Hold` or `Redirect`. Fails closed on any non-`Bool(true)` or trap (`LLP 1212.001` D1/D2).
-fn eval_route_rules<const DATA: bool>(
+fn eval_route_rules<'a, const DATA: bool>(
     plan: &Plan,
-    state: &State,
-    changes: &BTreeMap<usize, Value>,
+    state: &'a State,
+    changes: &'a BTreeMap<usize, Value>,
     settled: &BTreeSet<usize>,
+    scope: &mut Option<Image<'a, DATA>>,
     route_idx: usize,
 ) -> SingleVerdict {
     let Some(run) = state.run else {
         return SingleVerdict::Allow;
     };
-    let mut scope = Image::<DATA>::new(state, changes);
     for g in state.route_guards.iter().filter(|g| g.route == route_idx) {
         if !g.resources.iter().all(|r| settled.contains(r)) {
             return SingleVerdict::Hold;
         }
-        let allowed = matches!(run(&g.steps, plan, &mut scope), Ok(Value::Bool(true)));
-        if !allowed {
+        let scope = scope.get_or_insert_with(|| Image::<DATA>::new(state, changes));
+        if !matches!(run(&g.steps, plan, scope), Ok(Value::Bool(true))) {
             return SingleVerdict::Redirect(g.redirect_to);
         }
     }
@@ -217,12 +217,13 @@ pub(super) fn check_all_tabs<const DATA: bool>(
         return TabGuardVerdict::Allow;
     };
     let mut verdict = TabGuardVerdict::Allow;
+    let mut scope = None;
     for tab in &router.tabs {
         for entry in &tab.stack {
             let Some(ridx) = route_index(routes, &entry.name) else {
                 continue;
             };
-            match eval_route_rules::<DATA>(plan, state, changes, settled, ridx) {
+            match eval_route_rules::<DATA>(plan, state, changes, settled, &mut scope, ridx) {
                 SingleVerdict::Allow => {}
                 SingleVerdict::Hold => verdict = TabGuardVerdict::Hold,
                 SingleVerdict::Redirect(_) => return TabGuardVerdict::Redirect,
@@ -274,15 +275,16 @@ fn evaluate_active_and_tabs<const DATA: bool>(
     let Some(mut router) = routes.router(current(slot)?) else {
         return writes(None, false, false);
     };
-    let Some(initial) = routes::top(&router) else {
+    if routes::top(&router).is_none() {
         return writes(None, false, false);
-    };
-    let orig_url = initial.url.clone();
-    let orig_fragment = initial.fragment.clone();
-    let blocked = |stack: &[Entry]| {
+    }
+    let mut orig: Option<(String, String)> = None;
+    let mut scope = None;
+    let mut blocked = |stack: &[Entry]| {
         stack.iter().enumerate().find_map(|(pos, entry)| {
             let index = route_index(routes, &entry.name)?;
-            let verdict = eval_route_rules::<DATA>(plan, state, changes, settled, index);
+            let verdict =
+                eval_route_rules::<DATA>(plan, state, changes, settled, &mut scope, index);
             (!matches!(verdict, SingleVerdict::Allow)).then_some((pos, verdict))
         })
     };
@@ -298,9 +300,13 @@ fn evaluate_active_and_tabs<const DATA: bool>(
             None | Some((_, SingleVerdict::Allow)) => break,
             Some((_, SingleVerdict::Hold)) => return writes(None, true, false),
             Some((_, SingleVerdict::Redirect(target_idx))) => {
+                let (orig_url, orig_fragment) = orig.get_or_insert_with(|| {
+                    let top = routes::top(&router).expect("checked initial top");
+                    (top.url.clone(), top.fragment.clone())
+                });
                 let top = tab.stack.last()?;
                 let target_url =
-                    guard_redirect_url(plan, &top.name, &orig_url, &orig_fragment, target_idx);
+                    guard_redirect_url(plan, &top.name, orig_url, orig_fragment, target_idx);
                 let stack_len = tab.stack.len();
                 let target_tab = tab_root_name(&routes.table, target_idx);
                 let same_tab = target_tab.is_none_or(|t| t == router.tab);
@@ -356,8 +362,12 @@ fn evaluate_active_and_tabs<const DATA: bool>(
         }
     }
     if let Some(target_idx) = bg_reset_target {
+        let (orig_url, orig_fragment) = orig.get_or_insert_with(|| {
+            let top = routes::top(&router).expect("checked initial top");
+            (top.url.clone(), top.fragment.clone())
+        });
         let top_name = routes::top(&router).map(|e| e.name.as_str()).unwrap_or("");
-        let target_url = guard_redirect_url(plan, top_name, &orig_url, &orig_fragment, target_idx);
+        let target_url = guard_redirect_url(plan, top_name, orig_url, orig_fragment, target_idx);
         let (next_router, refusal) = routes::reset(&routes.table, router, &target_url);
         if refusal.is_some() {
             return None;

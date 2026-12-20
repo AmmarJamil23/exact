@@ -104,17 +104,21 @@ pub(super) fn gate_step<const DATA: bool>(
     }
     let run = state.run.ok_or(ActionError::MissingRouter)?;
     let mut updates = Vec::new();
+    let mut scope = None;
     for (i, (row, slot)) in p.timers.iter().zip(&state.timers).enumerate() {
         if !(row.gated || row.keyed) {
             continue;
         }
-        let mut scope = Image::<DATA>::new(state, changes);
-        scope.questions = questions;
+        let scope = scope.get_or_insert_with(|| {
+            let mut s = Image::<DATA>::new(state, changes);
+            s.questions = questions;
+            s
+        });
         let on = !row.gated
-            || run(&slot.gate, p, &mut scope).map_err(ActionError::Trap)? == Value::Bool(true);
+            || run(&slot.gate, p, scope).map_err(ActionError::Trap)? == Value::Bool(true);
         let key = if row.keyed && on {
             // Scalar equality treats signed zeros alike and compares text by bytes.
-            let value = run(&slot.key, p, &mut scope).map_err(ActionError::Trap)?;
+            let value = run(&slot.key, p, scope).map_err(ActionError::Trap)?;
             match value {
                 Value::Number(n) if !n.is_finite() => {
                     return Err(ActionError::Trap(Trap::NonFiniteKey { pc: 0 }));
@@ -154,8 +158,7 @@ pub(super) fn gate_step<const DATA: bool>(
                             .bodies
                             .resolve(p, code)
                             .map_err(|_| ActionError::Trap(Trap::Malformed { pc: 0 }))?;
-                        let Value::Number(ms) =
-                            run(&delay, p, &mut scope).map_err(ActionError::Trap)?
+                        let Value::Number(ms) = run(&delay, p, scope).map_err(ActionError::Trap)?
                         else {
                             return Err(ActionError::TaskInterval);
                         };

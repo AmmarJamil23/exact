@@ -302,6 +302,7 @@ fn streaming_measure_and_spill_fast_paint_match_slow_past_inline_run_cap() {
         &mut shaper,
     )
     .unwrap();
+    assert_eq!(p.runs.len(), 20);
     let b = *p.breaks.last().unwrap();
     let (range, used) =
         simple_ltr_line_range(p.as_ref(), 0, b, 0., 2000., shaper.capabilities()).unwrap();

@@ -567,5 +567,6 @@ fn seeded_keydown_can_suppress_the_default_without_enabling_other_commands() {
         }
         assert_eq!(display.host.text("total").as_deref(), Some(expected));
     }
-    refused(compile("preventDefault()\n      focus(\"total\")"), "focus");
+    refused(compile("preventDefault()\n      focus()"), "focus");
+    refused(compile("focus(\"total\")\n      blur()"), "blur");
 }

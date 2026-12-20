@@ -13,7 +13,7 @@ mod tokens;
 mod typography;
 mod wire;
 use crate::CoreFault::{self, MalformedStyle};
-use alloc::{rc::Rc, vec::Vec};
+use alloc::{rc::Rc, sync::Arc, vec::Vec};
 pub use typography::{apply_text_transform, TypographyRows};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -901,50 +901,13 @@ impl TextPresentation {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub(super) struct Tokens(Option<Rc<Vec<(u16, Option<StyleValue>)>>>);
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Tokens(Option<Arc<Vec<(u16, Option<StyleValue>)>>>);
 
 impl core::ops::Deref for Tokens {
     type Target = [(u16, Option<StyleValue>)];
-    #[inline]
     fn deref(&self) -> &Self::Target {
         self.0.as_deref().map_or(&[], Vec::as_slice)
-    }
-}
-
-impl PartialEq for Tokens {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => true,
-            _ => **self == **other,
-        }
-    }
-}
-impl Eq for Tokens {}
-
-impl Tokens {
-    pub(super) fn from_vec(values: Vec<(u16, Option<StyleValue>)>) -> Self {
-        Self((!values.is_empty()).then(|| Rc::new(values)))
-    }
-
-    fn try_set(&mut self, id: u16, value: StyleValue) -> Result<(), CoreFault> {
-        let mut owned = None;
-        let vec = match self.0.as_mut().and_then(Rc::get_mut) {
-            Some(vec) => vec,
-            None => owned.insert(copy_slice(self)?),
-        };
-        match vec.binary_search_by_key(&id, |(k, _)| *k) {
-            Ok(at) => vec[at].1 = Some(value),
-            Err(at) => {
-                vec.try_reserve(1)?;
-                vec.insert(at, (id, Some(value)));
-            }
-        }
-        if let Some(next) = owned {
-            self.0 = Some(Rc::new(next));
-        }
-        Ok(())
     }
 }
 
@@ -1118,12 +1081,6 @@ impl ComputedStyle {
     pub fn written(&self, property: StylePropId) -> bool {
         (1..=64).contains(&property.0) && self.written & (1 << (property.0 - 1)) != 0
     }
-    pub(crate) fn try_copy(&self) -> Result<Self, CoreFault> {
-        Ok(Self {
-            tokens: self.tokens.clone(),
-            ..*self
-        })
-    }
     pub(crate) fn layout_equal(&self, other: &Self) -> bool {
         // Properties whose authored-vs-implied presence changes default box sizing or
         // scroll overflow even when their computed value equals the initial value.
@@ -1192,13 +1149,6 @@ impl ComputedStyle {
         self.tokens.first().is_some_and(|(id, _)| *id < 0x8000)
     }
 
-    pub(super) fn custom_tokens_shared(&self) -> Option<Tokens> {
-        self.tokens
-            .last()
-            .is_some_and(|(id, _)| *id < 0x8000)
-            .then(|| self.tokens.clone())
-    }
-
     fn custom_tokens(&self) -> &[(u16, Option<StyleValue>)] {
         &self.tokens[..self.tokens.partition_point(|(id, _)| *id < 0x8000)]
     }
@@ -1247,7 +1197,20 @@ impl ComputedStyle {
     }
 
     fn set_extension(&mut self, property: StylePropId, value: StyleValue) -> Result<(), CoreFault> {
-        self.tokens.try_set(property.0 | 0x8000, value)
+        let id = property.0 | 0x8000;
+        let shared = self.tokens.0.get_or_insert_with(Arc::default);
+        if Arc::get_mut(shared).is_none() {
+            *shared = Arc::new(copy_slice(shared)?);
+        }
+        let tokens = Arc::get_mut(shared).unwrap();
+        match tokens.binary_search_by_key(&id, |entry| entry.0) {
+            Ok(at) => tokens[at].1 = Some(value),
+            Err(at) => {
+                tokens.try_reserve(1)?;
+                tokens.insert(at, (id, Some(value)));
+            }
+        }
+        Ok(())
     }
 
     pub fn token(&self, k: u16) -> Option<StyleValue> {

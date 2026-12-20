@@ -585,16 +585,13 @@ func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, 
       thin: node.flags & SceneFlag.scrollbarThin != 0)
   }
   scroll.snapAxis = macosHasSnap ? (snapshotSnapPortRow(snapshot, id)?.axes ?? 0) : 0
-  if let paint: ExactScenePaint = snapshot.row(id, .paint) {
-    let r = CGFloat(paint.top_left_x)
-    scroll.applyRoundedClip(
-      radius: r,
-      border: NSEdgeInsets(
-        top: CGFloat(paint.top), left: CGFloat(paint.left),
-        bottom: CGFloat(paint.bottom), right: CGFloat(paint.right)))
-  } else {
-    scroll.applyRoundedClip(radius: 0, border: NSEdgeInsets())
-  }
+  let paint = snapshot.row(id, .paint) ?? ExactScenePaint()
+  scroll.fill = (paint.background_light, paint.background_dark)
+  scroll.applyRoundedClip(
+    radius: CGFloat(paint.top_left_x),
+    border: NSEdgeInsets(
+      top: CGFloat(paint.top), left: CGFloat(paint.left),
+      bottom: CGFloat(paint.bottom), right: CGFloat(paint.right)))
   // A content-derived name could visit every mounted row on each scroll.
   let label: ExactSceneLabel? = snapshot.row(id, .label)
   scroll.syncAccessibility(label: label == nil ? "" : snapshot.name(id), identifier: testId ?? "", hidden: axHidden)

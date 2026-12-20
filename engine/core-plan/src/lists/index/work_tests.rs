@@ -293,16 +293,19 @@ fn journal_reuse_across_arm_disarm_rollback_and_window_pins() {
     index
         .replace_keys((0..10).map(|i| format!("k{i}").into()).collect(), None)
         .unwrap();
-    // Turn 1: arm, push_back, disarm (commits and keeps journal allocation idle).
     index.arm();
     index.push_back("k10".into()).unwrap();
+    let buffer = index.journal.as_ref().unwrap().undo.as_ptr();
     index.disarm();
-    assert_eq!(index.len(), 11);
-    // Unarmed mutation must not be undone by a subsequent rollback.
+    assert_eq!(
+        index.journal.as_ref().map(|j| j.undo.as_ptr()),
+        Some(buffer)
+    );
+    index.push_back("k11".into()).unwrap();
+    assert!(index.journal.as_ref().unwrap().undo.is_empty());
     let committed = index.fingerprint();
     index.rollback();
     assert_eq!(index.fingerprint(), committed);
-    // Turn 2: re-arm, mutate, rollback cleanly.
     index.arm();
     index.push_front("front".into()).unwrap();
     index.push_back("back".into()).unwrap();
@@ -310,8 +313,8 @@ fn journal_reuse_across_arm_disarm_rollback_and_window_pins() {
     assert!(index.set_measured_height_at(1, tok, 75.).unwrap());
     index.rollback();
     assert_eq!(index.fingerprint(), committed);
-    assert_eq!(index.len(), 11);
-    // Window lookup with 0, 1, and 2 pins matches sorted merged segments.
+    assert_eq!(index.len(), 12);
+    assert_eq!(index.journal.as_ref().unwrap().undo.as_ptr(), buffer);
     let w0 = index.window_led(0., 90., [0., 0.], [None, None]).unwrap();
     assert_eq!(w0.segments, vec![0..3]);
     let w2 = index

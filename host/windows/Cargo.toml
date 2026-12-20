@@ -22,8 +22,22 @@ path = "files/main.rs"
 required-features = ["files"]
 bench = false
 
+[[bin]]
+name = "exact-sheet"
+path = "sheet/main.rs"
+required-features = ["sheet"]
+bench = false
+
 [features]
 script = ["display/script-worker"]
+sheet = [
+    "script",
+    "directwrite",
+    "dep:contract",
+    "dep:exact-js-ts-build",
+    "windows/Win32_UI_WindowsAndMessaging",
+    "windows/Win32_Storage_FileSystem",
+]
 files = [
     "directwrite",
     "dep:contract",
@@ -55,6 +69,7 @@ exact-core-plan = { path = "../../engine/core-plan" }
 
 [build-dependencies]
 contract = { path = "../../contract/cli", optional = true }
+exact-js-ts-build = { path = "../../js/ts-build", optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Direct3D_Fxc"] }

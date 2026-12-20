@@ -176,12 +176,12 @@ impl Program {
             return Err("Windows preview cannot load native modules".into());
         }
         let mut command = None;
-        exact_core_plan::any_command(&plan, |name, arity| {
-            if name == "preventDefault" && arity == 0 {
-                return false;
+        exact_core_plan::any_command(&plan, |name, arity| match (name, arity) {
+            ("focus", 1) | ("preventDefault", 0) | ("scrollIntoView", 4) => false,
+            _ => {
+                command = Some(name.to_owned());
+                true
             }
-            command.get_or_insert_with(|| name.to_owned());
-            true
         });
         if let Some(command) = command {
             return Err(format!(

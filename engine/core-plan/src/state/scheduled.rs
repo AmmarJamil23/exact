@@ -68,30 +68,35 @@ pub(super) fn deliver<const SELECT: u32>(
     value: exact_core_data::Answer,
     now: Option<f64>,
 ) -> Result<Delivered, ActionError> {
-    let old = session.work_target(cap).and_then(|target| {
+    let mut old = session.work_target(cap).and_then(|target| {
         let crate::WorkTarget::Mutation { index, .. } = target else {
             return None;
         };
         let row = &session.plan.mutations[index];
-        (row.then.is_some() || session.due().is_some())
-            .then(|| (row.slot, session.slot(row.slot).cloned()))
+        (row.then.is_some()
+            || session.queued(index) > 0
+            || session.due().is_some_and(|(_, d)| d.is_mutation()))
+        .then(|| (row.slot, session.slot(row.slot).cloned()))
     });
     let mut receipt = session.sampled(now, ActionError::MissingRouter, |s| {
         s.settle_reply(cap, value, |_, _| Ok(()))
     })?;
-    let mut before: BTreeMap<_, _> = old.into_iter().collect();
+    let mut before: Vec<(SlotsId, Option<Value>)> = Vec::new();
     let writes = &mut receipt.writes;
     session.visit_due(session.now(), |session, _, due| {
         if !due.is_mutation() {
             return false;
         }
+        if let Some(entry) = old.take() {
+            before.push(entry);
+        }
         let action = due.action(&session.plan);
         if let Some(id) = action {
             for i in session.plan.action(id).writes.iter() {
                 let slot = session.plan.write(i).slot;
-                before
-                    .entry(slot)
-                    .or_insert_with(|| session.slot(slot).cloned());
+                if !before.iter().any(|(s, _)| *s == slot) {
+                    before.push((slot, session.slot(slot).cloned()));
+                }
             }
         }
         match session.run_due() {
@@ -108,10 +113,13 @@ pub(super) fn deliver<const SELECT: u32>(
         }
         true
     });
-    writes.retain(|&id| {
-        before
-            .get(&id)
-            .is_none_or(|old| session.slot(id) != old.as_ref())
-    });
+    if !before.is_empty() {
+        writes.retain(|&id| {
+            before
+                .iter()
+                .find(|(s, _)| *s == id)
+                .is_none_or(|(_, old)| session.slot(id) != old.as_ref())
+        });
+    }
     Ok(receipt)
 }

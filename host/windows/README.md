@@ -42,6 +42,37 @@ as the last argument and handle those names yourself. Keep application
 state in Contract. A call can start in a fresh interpreter. Closing a
 window retires pending replies.
 
+## Calculate a table
+
+[Sheet](../../apps/sheet/app.contract) displays a local tab-separated
+table. [TypeScript](../../apps/sheet/app.ts) calculates numeric cells,
+references such as `=B2*C2`, and sums such as `=SUM(D2:D7)`. Arithmetic
+supports parentheses, addition, subtraction, multiplication and division.
+Formulas use floating-point numbers and show up to 12 significant digits.
+
+Use the [pinned TypeScript tools](../../llp/1252-native-macos-appkit-host.rfc.md)
+for this build. In PowerShell on Windows x64, prepare a local tools
+directory with the following commands.
+
+```powershell
+$env:EXACT_TS_TOOLS_DIR = Join-Path $PWD "target/ts-tools"
+$tools = $env:EXACT_TS_TOOLS_DIR
+npm.cmd install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact "@esbuild/win32-x64@0.28.2" "@typescript/typescript-win32-x64@7.0.2"
+New-Item -ItemType Directory -Force "$tools/bin" | Out-Null
+Copy-Item "$tools/node_modules/@esbuild/win32-x64/esbuild.exe" "$tools/bin/"
+$env:CC_x86_64_pc_windows_msvc = "clang-cl"
+cargo build --release -p exact-windows --features sheet --bin exact-sheet
+.\target\release\exact-sheet.exe
+```
+
+Open the [market sample](../../apps/sheet/Market.tsv) with no arguments.
+Select D8 to inspect the total. Use the arrows, Home and End to move.
+Tab moves between the current address and the formula toggle.
+F5 switches between values and formulas. Drop a UTF-8 `.tsv` file onto
+the executable to open your own table. Each tab starts a cell and each
+line break starts a row. The preview opens up to 64 KiB, 512 rows and
+six columns. It cannot edit or save a table.
+
 ## Browse a folder
 
 Build [Files](../../apps/files/app.contract) on Windows.

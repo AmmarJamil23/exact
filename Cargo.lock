@@ -4077,6 +4077,7 @@ dependencies = [
  "exact-fs",
  "exact-grants",
  "exact-js-ibex-compile",
+ "exact-js-ts-build",
  "exact-linux",
  "exact-plan",
  "exact-scene",

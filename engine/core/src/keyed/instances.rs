@@ -344,25 +344,18 @@ impl<V: Clone> Instances<V> {
                 self.fields.remove(id.bits());
             }
         }
-        if self.fields.is_empty() {
-            self.fields = render.fields;
-        } else {
-            self.fields.overlay(render.fields);
+        fn overlay<T: Clone>(target: &mut Ordered<Rc<str>, T>, incoming: Ordered<Rc<str>, T>) {
+            if target.is_empty() {
+                *target = incoming;
+            } else {
+                incoming.for_each(|key, value| {
+                    target.insert(key.clone(), value.clone());
+                });
+            }
         }
-        if self.frames.is_empty() {
-            self.frames = render.frames;
-        } else {
-            render.frames.for_each(|key, frame| {
-                self.frames.insert(key.clone(), frame.clone());
-            });
-        }
-        if self.sites.is_empty() {
-            self.sites = render.sites;
-        } else {
-            render.sites.for_each(|key, site| {
-                self.sites.insert(key.clone(), site.clone());
-            });
-        }
+        self.fields.overlay(render.fields);
+        overlay(&mut self.frames, render.frames);
+        overlay(&mut self.sites, render.sites);
     }
     /// A static site owns both its direct node path and every keyed arm
     /// at that position. A colon can also occur *inside* a key, so this

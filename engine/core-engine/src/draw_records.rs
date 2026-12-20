@@ -34,7 +34,6 @@ impl CanvasBinding {
 #[derive(Default)]
 pub(super) struct DrawRecords {
     records: HashMap<CanvasKey, Record>,
-    geometry: BTreeSet<CanvasKey>,
     due: BTreeSet<CanvasKey>,
     retry: BTreeSet<CanvasKey>,
     room: usize,
@@ -44,6 +43,7 @@ pub(super) struct DrawRecords {
     retirements: Vec<u64>,
     #[cfg(exact_canvas_images)]
     mounting: BTreeSet<CanvasKey>,
+    #[cfg(debug_assertions)]
     dark: Option<bool>,
     sequence: u64,
     #[cfg(exact_app_calls)]
@@ -163,7 +163,6 @@ impl DrawRecords {
                 self.ready.remove(&key);
             } else {
                 self.records.insert(key, Record::new(update, now_ms));
-                self.geometry.insert(key);
             }
             self.schedule(key);
         }
@@ -198,7 +197,6 @@ impl DrawRecords {
                     keys.remove(&key);
                 }
             }
-            self.geometry.remove(&key);
             self.due.remove(&key);
             self.retry.remove(&key);
             self.ready.remove(&key);
@@ -210,19 +208,12 @@ impl DrawRecords {
 
     pub(super) fn laid_out(
         &mut self,
-        dark: bool,
+        _dark: bool,
         mut read: impl FnMut(CanvasKey) -> Option<(DrawBox, DrawEnvironment)>,
     ) {
-        if self.dark.replace(dark).is_some_and(|old| old != dark) {
-            #[cfg(debug_assertions)]
-            {
-                self.counts[0] += self.records.len();
-            }
-            self.geometry.extend(self.records.keys().copied());
-        }
         #[cfg(debug_assertions)]
-        if self.seed_scan {
-            self.geometry.extend(self.records.keys().copied());
+        if self.dark.replace(_dark).is_some_and(|old| old != _dark) {
+            self.counts[0] += self.records.len();
         }
         let (mut changed, mut gone) = (Vec::new(), Vec::new());
         for (&key, record) in &self.records {
@@ -240,7 +231,6 @@ impl DrawRecords {
         for (key, content, environment) in changed {
             self.update_inputs(key, content, environment);
         }
-        self.geometry.clear();
     }
 
     fn update_inputs(
@@ -492,9 +482,7 @@ impl DrawRecords {
     ) -> Vec<CanvasDrawing> {
         let mut drawings = Vec::with_capacity(self.ready.len() + self.cleared.len());
         let mut changed = std::mem::take(&mut self.ready);
-        if !self.cleared.is_empty() {
-            changed.append(&mut self.cleared);
-        }
+        changed.append(&mut self.cleared);
         self.rescaling = false;
         for key in changed {
             let Some(record) = self.records.get_mut(&key) else {

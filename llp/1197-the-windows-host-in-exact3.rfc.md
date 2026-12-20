@@ -55,7 +55,25 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   `preventDefault()` command handled by the shared display. A keydown
   handler can keep Enter from pressing the focused button or an arrow
   from scrolling. [Require the default when the handler lets the key
-  through](../host/windows/tests/window.rs). Refuse other host commands.
+  through](../host/windows/tests/window.rs).
+- **Active cell.** Allow the four-argument element form of
+  `scrollIntoView` on the shared display. Reveal the mounted element
+  vertically at the nearest edge. The preview ignores alignment
+  and animation options and refuses the keyed list command. Accept
+  `focus(id)` for a mounted target in the same display. Leave the
+  other commands closed. [Sheet](../apps/sheet/app.contract) keeps
+  one grid tab stop on the current address so pressing Enter after
+  a move cannot select a previously clicked cell. Use the mounted
+  neighbor for an arrow and native scrolling for Home and End.
+  Verify that the [last cell and the first cell](../host/windows/tests/sheet/app.rs)
+  become visible when their original rows are no longer mounted.
+- **Tabular input.** [Open](../host/windows/sheet/main.rs) one regular
+  UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
+  snapshot. Keep the path out of the plan. Compile and check
+  [the calculation module](../apps/sheet/app.ts) against the remaining
+  Contract sources. Limit the first viewer to 512 rows and six columns.
+  A formula can read numbers and cell references, never executable
+  code or host services. Selection and formula display stay in Contract.
 - **One application owner.** Use LLP 1172.017 E11 and LLP 1212.000 D1. The app owns shared facts and durable writes. Each session owns its router, viewport, focus, capture, scroll offsets, presentation and live edit. Navigation causes zero writes or wakes in another window. Both windows see an app-scoped write within one commit. Close A during a reply and verify that B continues without duplicate work. Keep the preview single-window until these checks pass.
 - **Input at acquisition.** Publish the displayed window, revision, target
   identities, clips and physical transform as one immutable result. Capture

@@ -3809,6 +3809,7 @@ grow = [
   [2, "Deliver F5 and Alt+Up to the shared display shortcut dispatcher (LLP 1197 D1)."],
   [2, "Expose the shared TypeScript worker to packaged Windows apps only when selected (LLP 1197 D1)."],
   [3, "Let a Contract keyboard handler cancel a display default through the shared host (LLP 1197 D1)."],
+  [114, "Build checked TypeScript with the Sheet plan and open a bounded local table through the Windows host (LLP 1197 D1)."],
 ]
 
 [[piece]]

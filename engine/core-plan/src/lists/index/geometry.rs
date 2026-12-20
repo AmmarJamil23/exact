@@ -225,7 +225,7 @@ impl SizeIndex {
         let members = Membership::new(rows, positions.into());
         let old = core::mem::replace(&mut self.members, members);
         let old_tree = core::mem::replace(&mut self.tree, tree);
-        if let Some(journal) = self.active_journal() {
+        if let Some(journal) = active_journal(&mut self.journal) {
             journal
                 .undo
                 .push(Undo::Membership(Box::new((old, old_tree))));
@@ -257,11 +257,8 @@ impl SizeIndex {
 
     fn insert(&mut self, row: Row, front: bool) -> Result<(), IndexError> {
         let len = self.len();
-        self.tree.push(
-            row.size,
-            front,
-            self.journal.as_deref_mut().filter(|j| j.armed),
-        )?;
+        self.tree
+            .push(row.size, front, active_journal(&mut self.journal))?;
         let m = &mut self.members;
         if front {
             m.origin = m.origin.wrapping_sub(1);
@@ -272,7 +269,7 @@ impl SizeIndex {
                 .insert(row.key.clone(), m.origin.wrapping_add(len));
             m.suffix.push(row);
         }
-        if let Some(journal) = self.active_journal() {
+        if let Some(journal) = active_journal(&mut self.journal) {
             journal.undo.push(Undo::Push(front));
         }
         Ok(())
@@ -290,7 +287,7 @@ impl SizeIndex {
         }
         m.positions.remove(&row.key);
         self.tree.pop(front);
-        if let Some(journal) = self.active_journal() {
+        if let Some(journal) = active_journal(&mut self.journal) {
             journal.undo.push(Undo::Pop(front, row));
         }
     }
@@ -369,10 +366,8 @@ impl SizeIndex {
     pub fn invalidate_all(&mut self) -> Result<(), IndexError> {
         self.epoch = next_generation(self.epoch)?;
         if self.epoch - self.tree.epoch_base >= u64::from(u32::MAX) {
-            self.tree.rebase(
-                self.epoch - 1,
-                self.journal.as_deref_mut().filter(|j| j.armed),
-            );
+            self.tree
+                .rebase(self.epoch - 1, active_journal(&mut self.journal));
         }
         Ok(())
     }
@@ -583,8 +578,7 @@ fn valid_geometry(value: f64) -> Result<(), IndexError> {
 /// A turn's changes to an index, oldest first, after its scalars as armed.
 #[derive(Debug, Default)]
 struct Journal {
-    armed: bool,
-    scalars: (u64, u64, [f64; 2]),
+    scalars: Option<(u64, u64, [f64; 2])>,
     undo: Vec<Undo>,
 }
 
@@ -597,25 +591,23 @@ enum Undo {
     Membership(Box<(Membership, SumTree)>),
 }
 
-impl SizeIndex {
-    fn active_journal(&mut self) -> Option<&mut Journal> {
-        self.journal.as_deref_mut().filter(|j| j.armed)
-    }
+fn active_journal(journal: &mut Option<Box<Journal>>) -> Option<&mut Journal> {
+    journal.as_deref_mut().filter(|j| j.scalars.is_some())
+}
 
+impl SizeIndex {
     /// Record changes from the first call until the turn commits or rolls back.
     pub fn arm(&mut self) {
         let journal = self.journal.get_or_insert_with(Default::default);
-        if !journal.armed {
-            journal.scalars = (self.epoch, self.next_generation, self.padding);
-            journal.undo.clear();
-            journal.armed = true;
-        }
+        journal
+            .scalars
+            .get_or_insert((self.epoch, self.next_generation, self.padding));
     }
 
     /// The turn stood: nothing more is recorded.
     pub fn disarm(&mut self) {
         if let Some(journal) = &mut self.journal {
-            journal.armed = false;
+            journal.scalars = None;
             journal.undo.clear();
             journal.undo.shrink_to(64);
         }
@@ -626,7 +618,7 @@ impl SizeIndex {
         let Some(mut journal) = self.journal.take() else {
             return;
         };
-        if journal.armed {
+        if let Some(scalars) = journal.scalars.take() {
             for undo in journal.undo.drain(..).rev() {
                 match undo {
                     Undo::Row(i, row) => {
@@ -642,16 +634,15 @@ impl SizeIndex {
                     Undo::Membership(old) => (self.members, self.tree) = *old,
                 }
             }
-            (self.epoch, self.next_generation, self.padding) = journal.scalars;
-            journal.armed = false;
+            (self.epoch, self.next_generation, self.padding) = scalars;
         }
         journal.undo.shrink_to(64);
         self.journal = Some(journal);
     }
 
     fn note_row(&mut self, i: usize) {
-        let row = self.members.get(i).unwrap().size;
-        if let Some(journal) = self.active_journal() {
+        if let Some(journal) = active_journal(&mut self.journal) {
+            let row = self.members.get(i).unwrap().size;
             journal.undo.push(Undo::Row(i, row));
         }
     }

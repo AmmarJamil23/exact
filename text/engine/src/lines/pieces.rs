@@ -31,6 +31,7 @@ struct Run {
     style: usize,
 }
 
+#[derive(Default)]
 struct Piece {
     box_index: usize,
     first: usize,
@@ -142,10 +143,10 @@ impl Pieces {
             }
         });
         let pos = self.members.len();
-        if self.indices.is_empty() && pos < self.keys.len() {
-            self.keys[pos] = index;
+        if let Some(key) = self.keys.get_mut(pos) {
+            *key = index;
         } else {
-            if self.indices.is_empty() {
+            if pos == self.keys.len() {
                 self.indices
                     .extend(self.keys.iter().copied().enumerate().map(|(i, k)| (k, i)));
             }
@@ -159,15 +160,8 @@ impl Pieces {
             removed,
             present,
             edges,
-            left: 0.,
-            right: 0.,
-            baseline: LayoutUnit::ZERO,
-            fragments: Vec::new(),
-            fragment: None,
-            next_visual: 0,
-            runs: Vec::new(),
-            descendant_fragments: HashSet::new(),
             last_visual: usize::MAX,
+            ..Piece::default()
         });
     }
 
@@ -213,18 +207,16 @@ impl Pieces {
         interval: [f64; 2],
     ) {
         let piece = self.piece_mut(index);
-        let [left, right] = [
-            if cell == piece.first {
-                piece.left
-            } else {
-                interval[0]
-            },
-            if cell == piece.last {
-                piece.right
-            } else {
-                interval[1]
-            },
-        ];
+        let left = if cell == piece.first {
+            piece.left
+        } else {
+            interval[0]
+        };
+        let right = if cell == piece.last {
+            piece.right
+        } else {
+            interval[1]
+        };
         if visual == piece.next_visual && !before {
             piece.fragment.as_mut().unwrap()[1] = right;
         } else if let Some(previous) = piece.fragment.replace([left, right]) {
@@ -306,14 +298,14 @@ impl Pieces {
         atomics: &[PlacedAtomic],
     ) -> Option<PlacedInline> {
         let (i, run) = self.cursor;
-        if run == 0 && i < self.members.len() && self.members[i].runs.len() > 1 {
+        if run == 0 && self.members.get(i)?.runs.len() > 1 {
             // Visit source text and child boxes in order. Each contributes its
             // own visual fragments from left to right.
-            let left = |r: &Run, pieces: &Pieces| match r.leaf {
-                Leaf::Box(k, part) => pieces.piece(k).interval(part)[0],
+            let mut runs = core::mem::take(&mut self.members[i].runs);
+            let left = |r: &Run| match r.leaf {
+                Leaf::Box(k, part) => self.piece(k).interval(part)[0],
                 _ => r.left,
             };
-            let mut runs = core::mem::take(&mut self.members[i].runs);
             runs.sort_by(|a, b| {
                 let item = |r: &Run| match r.leaf {
                     Leaf::Box(k, _) => boxes[k].cells.start,
@@ -321,7 +313,7 @@ impl Pieces {
                 };
                 item(a)
                     .cmp(&item(b))
-                    .then_with(|| left(a, self).total_cmp(&left(b, self)))
+                    .then_with(|| left(a).total_cmp(&left(b)))
             });
             self.members[i].runs = runs;
         }

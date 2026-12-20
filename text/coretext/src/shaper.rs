@@ -595,17 +595,7 @@ impl Shaper for CoreTextShaper {
                 let diff = width - advances_sum;
                 let lead = if diff.abs() > 1e-3 { diff } else { 0.0 };
                 single_clean_run = !rtl && diff.abs() <= 1e-3;
-                let first_nz = self
-                    .scratch
-                    .advances
-                    .iter()
-                    .position(|a| a.width != 0.0)
-                    .unwrap_or(0);
-                let mut pen = self
-                    .scratch
-                    .positions
-                    .get(first_nz)
-                    .map_or(0.0, |pos| pos.x - lead);
+                let mut pen = first_pen(&self.scratch.advances, &self.scratch.positions, lead);
                 let n = self.scratch.glyphs.len();
                 glyphs = Vec::with_capacity(n);
                 for i in 0..n {
@@ -879,21 +869,9 @@ impl Shaper for CoreTextShaper {
                     if group_len == 1 {
                         single_clean = !first_rtl && diff.abs() <= 1e-3;
                     }
-                    let start_x = match group_start_pen {
-                        Some(s) => s,
-                        None => {
-                            let first_nz = self
-                                .scratch
-                                .advances
-                                .iter()
-                                .position(|a| a.width != 0.0)
-                                .unwrap_or(0);
-                            self.scratch
-                                .positions
-                                .get(first_nz)
-                                .map_or(0.0, |pos| pos.x - lead)
-                        }
-                    };
+                    let start_x = group_start_pen.unwrap_or_else(|| {
+                        first_pen(&self.scratch.advances, &self.scratch.positions, lead)
+                    });
                     let mut pen = start_x;
                     let n = self.scratch.glyphs.len();
                     gs.reserve(n);
@@ -1134,32 +1112,25 @@ impl CoreTextShaper {
     }
 }
 
-/// Each glyph's pen and advance, run by run, over a line's runs in visual
-/// order. The pen enters the first run where its first glyph that moves the
-/// pen stands (Core Text sets the white space that ends a right-to-left line
-/// before the line's start), and leaves each run its width on. What a run's
-/// width holds beyond its glyphs' advances is what the face displaces its
-/// first glyphs by; the first glyph carries it, so that the advances sum to
-/// the width.
-pub(crate) fn for_each_run_pens<'a>(
-    runs: &'a [Run<'a>],
-    mut visit: impl FnMut(&'a Run<'a>, f64, f64),
-) {
-    let lead = |run: &Run<'_>| {
-        let advances: f64 = run.advances.iter().map(|a| a.width).sum();
-        Some(run.width - advances)
-            .filter(|lead| lead.abs() > 1e-3)
-            .unwrap_or(0.)
-    };
-    let mut start = runs.first().map_or(0., |run| {
-        let first = run.advances.iter().position(|a| a.width != 0.);
-        run.positions
-            .get(first.unwrap_or(0))
-            .map_or(0., |position| position.x - lead(run))
-    });
+// Core Text sets trailing RTL whitespace before the start of the line.
+// Use the position of the first glyph that advances the pen.
+fn first_pen(advances: &[CGSize], positions: &[CGPoint], lead: f64) -> f64 {
+    let first = advances.iter().position(|a| a.width != 0.).unwrap_or(0);
+    positions
+        .get(first)
+        .map_or(0., |position| position.x - lead)
+}
+
+/// Visit runs in visual order. The first glyph carries the difference
+/// between the run width and its glyph advances.
+pub(crate) fn for_each_run_pens(runs: &[Run<'_>], mut visit: impl FnMut(&Run<'_>, f64, f64)) {
+    let mut next = None;
     for run in runs {
-        visit(run, start, lead(run));
-        start += run.width;
+        let diff = run.width - run.advances.iter().map(|a| a.width).sum::<f64>();
+        let lead = if diff.abs() > 1e-3 { diff } else { 0. };
+        let start = next.unwrap_or_else(|| first_pen(&run.advances, &run.positions, lead));
+        visit(run, start, lead);
+        next = Some(start + run.width);
     }
 }
 

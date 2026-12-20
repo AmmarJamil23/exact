@@ -101,14 +101,7 @@ impl FontFeatures {
             if idx > 0 {
                 out.push_str(", ");
             }
-            out.push('"');
-            for b in tag.to_be_bytes() {
-                if matches!(b, b'"' | b'\\') {
-                    out.push('\\');
-                }
-                out.push(b as char);
-            }
-            out.push('"');
+            write_css_tag(&mut out, tag);
             if value != 1 {
                 let _ = write!(out, " {value}");
             }
@@ -124,6 +117,22 @@ impl FontFeatures {
             .find(|(t, _)| *t == tag)
             .map(|(_, v)| *v)
     }
+}
+
+pub(crate) fn split_tag(css: &str) -> Option<(u32, &str)> {
+    let mut tokens = Tokens { s: css, i: 0 };
+    Some((tokens.string_tag().ok()?, &css[tokens.i..]))
+}
+
+pub(crate) fn write_css_tag(out: &mut String, tag: u32) {
+    out.push('"');
+    for b in tag.to_be_bytes() {
+        if matches!(b, b'"' | b'\\') {
+            out.push('\\');
+        }
+        out.push(b as char);
+    }
+    out.push('"');
 }
 
 const SHAPE: &str = "each feature is a quoted tag, as `\"cv05\"`, then an optional value; features are separated by commas";

@@ -152,7 +152,8 @@ fn patch_handles_partially_empty_target_tables() {
     for i in 0..8u32 {
         render.bind(format!("/0/row/{i}"), i, &ctx);
     }
-    let next = base.staged(&[], &[], render);
+    let next = base.staged(&[], &[], render.clone());
+    assert_eq!(next.sites.copied_from(&render.sites), 0);
     assert!(next.made("/0/panel"));
     assert_eq!(next.sites.len(), 8);
     for i in 0..8u32 {
@@ -163,7 +164,8 @@ fn patch_handles_partially_empty_target_tables() {
     site(&mut base2, "/0/keep/0");
     let mut render2 = Instances::<u32>::default();
     render2.make("/0/fresh".into());
-    let next2 = base2.staged(&[], &[], render2);
+    let next2 = base2.staged(&[], &[], render2.clone());
+    assert_eq!(next2.frames.copied_from(&render2.frames), 0);
     assert!(next2.made("/0/fresh"));
     assert_eq!(next2.sites.len(), 1);
 }

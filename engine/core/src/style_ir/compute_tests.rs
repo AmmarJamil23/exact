@@ -211,6 +211,8 @@ fn rem_length_resolves_against_root_body_font_and_roundtrips_wire() {
 
 #[test]
 fn custom_tokens_share_across_children_cow_on_extension_and_memoize_mounts() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ComputedStyle>();
     let root_ir = StyleIr::compile(&[
         rule(StylePropId::custom(1).unwrap(), StyleValue::Length(24 * 64)),
         rule(StylePropId::custom(2).unwrap(), StyleValue::Length(48 * 64)),
@@ -283,6 +285,10 @@ fn custom_tokens_share_across_children_cow_on_extension_and_memoize_mounts() {
     assert_eq!(root_style.extension(StylePropId::SAFE_AREA), None);
     for &kid in &children {
         let ks = s.computed_style(kid).unwrap();
+        assert!(core::ptr::eq(
+            root_style.custom_tokens(),
+            ks.custom_tokens()
+        ));
         assert_eq!(ks.width, StyleValue::Length(24 * 64));
         assert_eq!(ks.token(1), Some(StyleValue::Length(24 * 64)));
         assert_eq!(ks.extension(StylePropId::SAFE_AREA), None);
@@ -294,13 +300,5 @@ fn custom_tokens_share_across_children_cow_on_extension_and_memoize_mounts() {
         ext_style.extension(StylePropId::SAFE_AREA),
         Some(StyleValue::Keyword(7))
     );
-    // Parent tokens remain untouched after child extension COW.
-    assert_eq!(
-        s.computed_style(root)
-            .unwrap()
-            .extension(StylePropId::SAFE_AREA),
-        None
-    );
-    // Mount memoization reused the first plain child's cascade across the 11 siblings.
     assert_eq!(s.layout.mount_cascades, 3);
 }

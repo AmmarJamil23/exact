@@ -1,9 +1,9 @@
-check = "cargo test -p exact-windows --features files,script"
-measured_ms = 1894
-budget_ms = 3800
-readings_ms = [1894, 1093, 1011, 1120, 1111]
+check = "cargo test -p exact-windows --features files,sheet"
+measured_ms = 2392
+budget_ms = 4800
+readings_ms = [2392, 1485, 1510, 1433, 1506]
 
 gate = true
 package = "exact-windows"
-paths = ["host/windows", "host/linux/src", "apps/files", "apps/hello/app.contract", "apps/web-fixture/requests/scalar.contract", "apps/web-fixture/routes/links/app.contract"]
+paths = ["host/windows", "host/linux/src", "apps/files", "apps/sheet", "apps/hello/app.contract", "apps/web-fixture/requests/scalar.contract", "apps/web-fixture/routes/links/app.contract"]
 reason = "Run a compiled plan through the shared CPU display on any build host. Verify plan admission, displayed targets, navigation, DPI changes, focus and refused frames without opening a window."

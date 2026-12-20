@@ -16,6 +16,8 @@ pub mod host;
     any(feature = "reads", feature = "signed-network")
 ))]
 mod http_agent;
+#[cfg(any(test, feature = "script-worker"))]
+mod idle;
 pub mod keymap;
 pub mod keys;
 #[cfg(all(target_os = "linux", feature = "queries"))]

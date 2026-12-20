@@ -90,7 +90,7 @@ fn a_single_caption_needs_no_pending_siblings() {
                 (ids, slots)
             };
             assert_eq!(walk(1), (vec![1, 2, 3], 0));
-            assert_eq!(walk(4).0, [4, 1, 2, 3, 5, 6]);
+            assert_eq!(walk(4), (vec![4, 1, 2, 3, 5, 6], 0));
         }
     }
 }
@@ -99,7 +99,7 @@ fn a_single_caption_needs_no_pending_siblings() {
 fn scroll_clip_matches_nested_and_deep_window_frames() {
     let mut scene = Snapshot::default();
     scene.roots.push(1);
-    let depth = 40u32;
+    let depth = 50u32;
     for id in 1..=depth {
         let children = if id < depth { vec![id + 1] } else { vec![] };
         scene.put_item(Item {
@@ -116,10 +116,9 @@ fn scroll_clip_matches_nested_and_deep_window_frames() {
             );
         }
     }
-    // Clips at 10, 20, 30 have window origins (20, 30), (40, 60), (60, 90) ->
-    // clip rects (25,34,200,150), (45,64,200,150), (65,94,200,150).
-    // Intersection: left=65, top=94, right=225, bottom=184 -> (65, 94, 160, 90).
-    assert_eq!(scene.scroll_clip(depth), Some((65., 94., 160., 90.)));
+    // The innermost clip at 40 sets the origin. The outermost at 10
+    // sets the right and bottom edges at 225 and 184.
+    assert_eq!(scene.scroll_clip(depth), Some((85., 124., 140., 60.)));
     assert_eq!(scene.scroll_clip(1), None);
     // Missing intermediate item invalidates clip resolution just like window_frame.
     scene.items.remove(&5);
@@ -128,7 +127,7 @@ fn scroll_clip_matches_nested_and_deep_window_frames() {
 
 #[test]
 fn paint_order_and_hit_handle_inline_and_spill_sibling_counts() {
-    for count in [6u32, 24u32] {
+    for count in [6u32, 16, 17, 24] {
         let mut scene = Snapshot::default();
         scene.roots.push(1);
         let children: Vec<u32> = (2..2 + count).collect();
@@ -182,5 +181,5 @@ fn name_and_walk_handle_wide_fanout_and_single_or_multi_text() {
     assert_eq!(scene.name(1).as_deref(), Some("Only"));
     scene.sides.texts.insert(22, (Text::new(22), "Tail".into()));
     assert_eq!(scene.name(1).as_deref(), Some("Only Tail"));
-    assert_eq!(scene.reading_order().len(), 22);
+    assert_eq!(scene.reading_order(), (1..=22).collect::<Vec<_>>());
 }

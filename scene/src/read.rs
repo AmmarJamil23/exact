@@ -212,18 +212,13 @@ impl Snapshot {
                 .or_else(|| self.row::<Text>(id).map(|(_, s)| s.as_str()))
                 .filter(|s| !s.is_empty())
             {
-                if name.is_empty() {
+                if name.is_empty() && first_part.is_none() {
+                    first_part = Some(part);
+                } else {
                     if let Some(first) = first_part.take() {
                         name.reserve((first.len() + 1 + part.len()).max(64));
                         name.push_str(first);
-                        if !in_paragraph {
-                            name.push(' ');
-                        }
-                        name.push_str(part);
-                    } else {
-                        first_part = Some(part);
                     }
-                } else {
                     if !in_paragraph {
                         name.push(' ');
                     }
@@ -404,81 +399,37 @@ impl Snapshot {
         &self,
         node: u32,
         live: bool,
-        stack: &mut Vec<u32>,
+        stack: &mut Vec<(u32, bool)>,
         visit: &mut impl FnMut(usize),
         enter: &mut impl FnMut(&Item) -> bool,
     ) {
-        if live && self.authored_inert != 0 {
-            return self.preorder_live(node, visit, enter);
-        }
-        // Keep only later siblings on the stack. A single caption descends
-        // without reserving slots, and shallow fan-out stays on the stack.
-        stack.clear();
-        let mut inline = [0u32; 16];
-        let mut inline_len = 0usize;
-        let mut next = Some(node);
-        while let Some(id) = next.take().or_else(|| {
-            stack.pop().or_else(|| {
-                (inline_len > 0).then(|| {
-                    inline_len -= 1;
-                    inline[inline_len]
-                })
-            })
-        }) {
-            visit(stack.capacity());
-            if let Some(item) =
-                self.items.get(&id).filter(|_| !live || !self.covered_at(id, None, None))
-            {
-                if enter(item) {
-                    next = item.children.first().copied();
-                    for &child in item.children.iter().skip(1).rev() {
-                        if stack.is_empty() && inline_len < inline.len() {
-                            inline[inline_len] = child;
-                            inline_len += 1;
-                        } else {
-                            stack.push(child);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn preorder_live(
-        &self,
-        node: u32,
-        visit: &mut impl FnMut(usize),
-        enter: &mut impl FnMut(&Item) -> bool,
-    ) {
-        let parent = self.parent(node);
+        let check_inert = live && self.authored_inert != 0;
+        let parent = if check_inert { self.parent(node) } else { None };
         if parent.is_some_and(|id| self.navigation_covered(id)) {
             return;
         }
-        let inherited = parent.is_some_and(|id| self.inert(id));
-        let mut next = Some((node, inherited));
-        let mut inline = [(0u32, false); 16];
-        let mut inline_len = 0usize;
-        let mut stack = Vec::new();
-        while let Some((id, inherited)) = next.take().or_else(|| {
-            stack.pop().or_else(|| {
-                (inline_len > 0).then(|| {
-                    inline_len -= 1;
-                    inline[inline_len]
-                })
-            })
+        // A chain of only children needs no pending siblings.
+        let mut next = Some((node, parent.is_some_and(|id| self.inert(id))));
+        let mut inline = [(0, false); 16];
+        let mut len = 0usize;
+        stack.clear();
+        while let Some((id, inherited)) = next.take().or_else(|| stack.pop()).or_else(|| {
+            len = len.checked_sub(1)?;
+            Some(inline[len])
         }) {
             visit(stack.capacity());
-            let Some(item) = self.item(id).filter(|_| !self.covered_at(id, None, None)) else {
+            let Some(item) = self.item(id).filter(|_| !live || !self.covered_at(id, None, None))
+            else {
                 continue;
             };
-            let inert = self.authored_in_walk(item, inherited);
+            let inert = check_inert && self.authored_in_walk(item, inherited);
             let descend = if inert { !self.modals.is_empty() } else { enter(item) };
             if descend {
                 next = item.children.first().map(|&child| (child, inert));
                 for &child in item.children.iter().skip(1).rev() {
-                    if stack.is_empty() && inline_len < inline.len() {
-                        inline[inline_len] = (child, inert);
-                        inline_len += 1;
+                    if let Some(slot) = inline.get_mut(len) {
+                        *slot = (child, inert);
+                        len += 1;
                     } else {
                         stack.push((child, inert));
                     }
@@ -556,44 +507,30 @@ impl Snapshot {
         if self.rows::<ClipRect>().is_empty() {
             return None;
         }
-        let mut at = self.parent(node);
-        let mut first = None;
-        while let Some(id) = at {
-            if let Some((r, _)) = self.row::<ClipRect>(id) {
-                first = Some((id, *r));
-                break;
-            }
-            at = self.parent(id);
-        }
-        let (first_id, first_rect) = first?;
-        let mut inline = [(0.0f32, 0.0f32, None::<ClipRect>); 32];
-        let mut len = 0usize;
+        // Accumulate origins from the root, as hit testing does. Nothing
+        // below the nearest clip contributes to its window position.
+        let mut inline = [(0., 0., None); 32];
+        let mut len = 0;
         let mut spill = Vec::new();
-        let mut cur = Some(first_id);
-        while let Some(id) = cur {
-            let n = self.item(id)?.node;
-            let rect = if id == first_id {
-                Some(first_rect)
-            } else {
-                self.row::<ClipRect>(id).map(|(r, _)| *r)
-            };
+        let mut at = self.parent(node);
+        while let Some(id) = at {
+            at = self.parent(id);
+            let rect = self.row::<ClipRect>(id).map(|(r, _)| r);
+            if len == 0 && rect.is_none() {
+                continue;
+            }
+            let n = &self.item(id)?.node;
             let entry = (n.x, n.y, rect);
-            if spill.is_empty() && len < inline.len() {
-                inline[len] = entry;
+            if let Some(slot) = inline.get_mut(len) {
+                *slot = entry;
                 len += 1;
             } else {
-                if spill.is_empty() {
-                    spill.reserve(len + 16);
-                    spill.extend_from_slice(&inline[..len]);
-                }
                 spill.push(entry);
             }
-            cur = self.parent(id);
         }
-        let chain = if spill.is_empty() { &inline[..len] } else { &spill };
         let (mut wx, mut wy) = (0.0f32, 0.0f32);
         let mut clip = None::<(f32, f32, f32, f32)>;
-        for &(nx, ny, rect) in chain.iter().rev() {
+        for &(nx, ny, rect) in inline[..len].iter().chain(&spill).rev() {
             wx += nx;
             wy += ny;
             if let Some(r) = rect {
@@ -640,31 +577,24 @@ impl Snapshot {
         if children.len() <= 1 || self.rows::<PaintOrder>().is_empty() {
             return None;
         }
-        if children.len() <= inline.len() {
-            let mut prev = self.paint_rank(children[0]);
-            inline[0] = (prev, children[0]);
-            let mut sorted = true;
-            for (slot, &c) in inline[1..children.len()].iter_mut().zip(&children[1..]) {
-                let rank = self.paint_rank(c);
-                sorted &= rank >= prev;
-                prev = rank;
-                *slot = (rank, c);
+        let ranked = if let Some(out) = inline.get_mut(..children.len()) {
+            for (slot, &child) in out.iter_mut().zip(children) {
+                *slot = (self.paint_rank(child), child);
             }
-            if sorted {
+            if out.is_sorted_by_key(|&(rank, _)| rank) {
                 return None;
             }
-            let out = &mut inline[..children.len()];
-            out.sort_by_key(|&(rank, _)| rank);
-            return Some(out);
-        }
-        if children.iter().map(|&c| self.paint_rank(c)).is_sorted() {
-            return None;
-        }
-        spill.clear();
-        spill.reserve(children.len());
-        spill.extend(children.iter().map(|&c| (self.paint_rank(c), c)));
-        spill.sort_by_key(|&(rank, _)| rank);
-        Some(spill.as_slice())
+            out
+        } else {
+            if children.iter().map(|&c| self.paint_rank(c)).is_sorted() {
+                return None;
+            }
+            spill.clear();
+            spill.extend(children.iter().map(|&c| (self.paint_rank(c), c)));
+            spill.as_mut_slice()
+        };
+        ranked.sort_by_key(|&(rank, _)| rank);
+        Some(ranked)
     }
 
     /// Preorder with each sibling list stably sorted by the producer's stacking rank.

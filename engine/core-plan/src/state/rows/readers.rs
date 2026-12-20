@@ -57,11 +57,15 @@ pub(super) struct Edits(BTreeMap<usize, Vec<(Rc<str>, bool)>>);
 
 impl Edits {
     pub fn change(&mut self, id: &Rc<str>, before: &BTreeSet<usize>, after: &BTreeSet<usize>) {
-        for &cell in before.symmetric_difference(after) {
-            self.0
-                .entry(cell)
-                .or_default()
-                .push((id.clone(), after.contains(&cell)));
+        let mut push = |cell, add| self.0.entry(cell).or_default().push((id.clone(), add));
+        if before.is_empty() {
+            after.iter().for_each(|&c| push(c, true));
+        } else if after.is_empty() {
+            before.iter().for_each(|&c| push(c, false));
+        } else {
+            before
+                .symmetric_difference(after)
+                .for_each(|&c| push(c, after.contains(&c)));
         }
     }
 
@@ -79,7 +83,9 @@ impl Edits {
 
     pub fn apply(self, readers: &mut Readers) {
         for (cell, ops) in self.0 {
-            let mut ids = readers.0.get(&cell).cloned().unwrap_or_default();
+            let existing = readers.0.get(&cell);
+            let existed = existing.is_some();
+            let mut ids = existing.cloned().unwrap_or_default();
             for (id, reads) in ops {
                 if reads {
                     ids.insert(id, ());
@@ -88,7 +94,9 @@ impl Edits {
                 }
             }
             if ids.is_empty() {
-                readers.0.remove(&cell);
+                if existed {
+                    readers.0.remove(&cell);
+                }
             } else {
                 readers.0.insert(cell, ids);
             }

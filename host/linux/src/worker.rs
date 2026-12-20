@@ -8,6 +8,7 @@ use std::{
         Arc,
     },
     thread,
+    time::Duration,
 };
 
 pub(crate) const QUEUE_CAPACITY: usize = 128;
@@ -66,7 +67,11 @@ impl<const DURABLE: bool> Worker<DURABLE> {
                 let opened = IbexAppCarrier::from_plan(plan, module, Default::default());
                 let _ = ready.send(opened.as_ref().map(|_| ()).map_err(Clone::clone));
                 let Ok(mut app) = opened else { return };
-                for request in recv {
+                while let Some(request) =
+                    crate::idle::after_turn(&recv, Duration::from_secs(1), || {
+                        app.release_idle_vm();
+                    })
+                {
                     if !DURABLE && window.upgrade().is_none() {
                         break;
                     }
@@ -82,9 +87,9 @@ impl<const DURABLE: bool> Worker<DURABLE> {
                                 .answer
                                 .give(Err("Unexpected native document reply".into())),
                         }
-                        continue;
+                    } else {
+                        request.invoke(&mut app);
                     }
-                    request.invoke(&mut app);
                 }
             })
             .map_err(|e| e.to_string())?;
