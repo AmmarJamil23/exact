@@ -135,16 +135,20 @@ export function sameWatchedDirectory(previous, now, skip) {
 }
 
 /** The links on an input path, including links in another link's target. Resolve `..` after following a link. */
-export function watchLinkTrace(path) {
+export function watchLinkTrace(path, links) {
   let at = parse(path).root, parts = path.slice(at.length).split(sep), hops = [];
   for (let i = 0; i < parts.length; i++) {
     const name = parts[i];
     if (!name || name === '.') continue;
     if (name === '..') { at = dirname(at); continue; }
     at = resolve(at, name);
-    let info; try { info = lstatSync(at); } catch { break; }
-    if (!info.isSymbolicLink()) continue;
-    const target = readlinkSync(at);
+    let target = links?.get(at);
+    if (target === undefined) {
+      let info; try { info = lstatSync(at); } catch { break; }
+      target = info.isSymbolicLink() ? readlinkSync(at) : null;
+      links?.set(at, target);
+    }
+    if (target === null) continue;
     hops.push([at, target]);
     if (hops.length === 40) break;
     const root = parse(target).root;
@@ -326,7 +330,7 @@ export function watchedDigest(paths, outputs, options) {
 
 // Reuse the resolved output roots within this scan. A later validation
 // (including the scans on both sides of Cargo) resolves them again.
-function digestWatches(paths, roots, { inventory = false, since = Infinity, snapshots, hashes, parents } = {}) {
+function digestWatches(paths, roots, { inventory = false, since = Infinity, snapshots, hashes, parents, links } = {}) {
   const hash = createHash('sha256');
   const ancestors = new Set();
   let stable = true;
@@ -339,7 +343,7 @@ function digestWatches(paths, roots, { inventory = false, since = Infinity, snap
       if (top || info.isSymbolicLink()) {
         // A trailing slash can make lstat follow a directory link. Only share parents of regular files.
         const parent = parents && info.isFile() ? dirname(path) : null;
-        if (parent && !parents.has(parent)) parents.set(parent, watchLinkTrace(parent));
+        if (parent && !parents.has(parent)) parents.set(parent, watchLinkTrace(parent, links));
         const via = parent ? parents.get(parent) : watchLinkTrace(path);
         if (via) { entry.via = via; row(path, 'links', via); }
       }
@@ -461,8 +465,9 @@ export function inputDigest(path, hashes, info = statSync(path, { bigint: !!hash
 
 export function pendingSourceInputs(record, hashes) {
   // Resolve links again on every launch, even when the file digests survive.
-  const roots = outputRoots(record.outputs), parents = hashes && new Map();
-  const changed = record.inputs.filter(({path, sha256}) => digestWatches([path], roots, { hashes, parents }) !== sha256).map(({path}) => path);
+  const roots = outputRoots(record.outputs);
+  const scan = hashes ? { hashes, parents:new Map(), links:new Map() } : undefined;
+  const changed = record.inputs.filter(({path, sha256}) => digestWatches([path], roots, scan) !== sha256).map(({path}) => path);
   const inventory = record.inventory;
   if (watchedDigest(inventory.paths, inventory.outputs, {inventory:true}) !== inventory.sha256) changed.push('app source inventory');
   return changed;
