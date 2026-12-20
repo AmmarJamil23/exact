@@ -420,35 +420,29 @@ fn fixes_for_error_with_hole(
         }
     }
 
-    if error.id == "lower-level-without-heading" {
-        if let Some((at, _)) = range.filter(|&(start, end)| &text[start..end] == "aria-level") {
-            let role = if needs_argument_comma(&text[..at]) {
-                "role=\"heading\", "
+    if let Some((at, end)) = range {
+        let insert = |attr: &str| {
+            let sep = if needs_argument_comma(&text[..at]) {
+                ", "
             } else {
-                "role=\"heading\" "
+                " "
             };
-            push(
+            format!("{attr}{sep}")
+        };
+        match error.id.as_str() {
+            "lower-level-without-heading" if &text[at..end] == "aria-level" => push(
                 "Mark this element as a heading".into(),
                 FixApplicability::PossiblyWrong,
                 (at, at),
-                role.into(),
-            );
-            return fixes;
-        }
-    }
-
-    // `lower-list-virtualized`: insert `virtualized=true` on `list`.
-    if error.id == "lower-list-virtualized" {
-        if let Some((start, end)) = range {
-            if let Some((ins, ins_text)) = insert_virtualized_attr(text, start, end) {
-                push(
-                    "Add `virtualized=true` to `list`".into(),
-                    FixApplicability::MachineApplicable,
-                    (ins, ins),
-                    ins_text,
-                );
-                return fixes;
-            }
+                insert("role=\"heading\""),
+            ),
+            "lower-list-virtualized" if flat_list(text, error.span) => push(
+                "Add `virtualized=true` to `list`".into(),
+                FixApplicability::MachineApplicable,
+                (at, at),
+                insert("virtualized=true"),
+            ),
+            _ => {}
         }
     }
 
@@ -1240,19 +1234,17 @@ fn needs_argument_comma(prefix: &str) -> bool {
         .is_some_and(|t| matches!(t.text(prefix), "," | "("))
 }
 
-fn insert_virtualized_attr(text: &str, start: usize, end: usize) -> Option<(usize, String)> {
-    let line_end = text[start..].find('\n').map_or(text.len(), |r| start + r);
-    let slice = &text[start..line_end];
-    if let Some(open) = slice.find('(') {
-        let abs_open = start + open;
-        if let Some(close) = find_matching_paren(text, abs_open) {
-            let inside = text[abs_open + 1..close].trim();
-            let sep = if inside.is_empty() { "" } else { ", " };
-            return Some((close, format!("{sep}virtualized=true")));
-        }
-    }
-    let (_, tag_end, _) = ident_at(text, start, end);
-    Some((tag_end, "(virtualized=true)".to_string()))
+fn flat_list(text: &str, mut span: Span) -> bool {
+    use contract_syntax::Node;
+    span.source_id = 0;
+    contract_syntax::parse(text).is_ok_and(|file| {
+        file.components.iter().flat_map(|c| Node::walk(&c.view)).any(|node| {
+            matches!(node, Node::Element { tag, attrs, children, .. }
+                if tag == "list" && matches!(children.as_slice(), [Node::Each { .. }])
+                    && attrs.iter().any(|a| a.span == span)
+                    && !attrs.iter().any(|a| matches!(a.name.as_str(), "virtualized" | "class" | "listStyle")))
+        })
+    })
 }
 
 fn parse_refinement_bounds(msg: &str) -> Option<(String, String)> {

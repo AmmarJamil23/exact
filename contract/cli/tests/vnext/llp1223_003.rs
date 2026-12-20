@@ -859,33 +859,40 @@ fn llp1223_real_app_vnext_dogfooding() {
 }
 
 #[test]
-fn heading_suggestion_preserves_the_label_and_level_in_both_forms() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../diag/fixtures/check.warning/input/app.contract");
+fn suggested_attributes_preserve_their_neighbors_in_both_forms() {
+    use contract::edits::{check_path_source, FixApplicability::*};
+    let check = |src: &str| check_path_source(std::path::Path::new("app.contract"), src);
+    let repair = |node: &str, id: &str, intent| {
+        let mut source = format!("component App:\n  view:\n    {node}\n");
+        let report = check(&source);
+        let diag = &report.diagnostics[0];
+        assert_eq!(diag.error.id, id);
+        if intent == None {
+            assert!(diag.fixes.is_empty());
+            return;
+        }
+        let fix = &diag.fixes[0];
+        assert_eq!(fix.applicability, intent);
+        let edit = &fix.files[0].replacements[0];
+        assert_eq!(edit.start, edit.end);
+        source.insert_str(edit.start, &edit.text);
+        assert!(check(&source).diagnostics.is_empty(), "{source}");
+    };
     for node in [
         r#"text "Title" aria-level=2"#,
         r#"text("Title", aria-level=2)"#,
     ] {
-        let mut source = format!("component App:\n  view:\n    {node}\n");
-        let report = contract::edits::check_path_source(&path, &source);
-        let warning = report
-            .diagnostics
-            .iter()
-            .find(|d| d.error.id == "lower-level-without-heading")
-            .unwrap();
-        let fix = &warning.fixes[0];
-        assert_eq!(
-            fix.applicability,
-            contract::edits::FixApplicability::PossiblyWrong
-        );
-        let edit = &fix.files[0].replacements[0];
-        assert_eq!(edit.start, edit.end);
-        source.insert_str(edit.start, &edit.text);
-        let repaired = contract::edits::check_path_source(&path, &source);
-        assert!(
-            repaired.diagnostics.is_empty(),
-            "{:?}",
-            repaired.diagnostics
-        );
+        repair(node, "lower-level-without-heading", PossiblyWrong);
+    }
+    for (attrs, intent) in [
+        (" height=200 estimated-item-height=60", MachineApplicable),
+        (
+            "(height=200, estimated-item-height=(60))",
+            MachineApplicable,
+        ),
+        (" virtualized=false estimated-item-height=60", None),
+    ] {
+        let node = format!("list{attrs}:\n      for i in range(3) key=i:\n        text \"A\"");
+        repair(&node, "lower-list-virtualized", intent);
     }
 }
