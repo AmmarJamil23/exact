@@ -2063,9 +2063,9 @@ and `minHeight` to the main window and every named window with
 [`NSWindow.contentMinSize`](https://developer.apple.com/documentation/appkit/nswindow/contentminsize)
 so the title bar leaves the layout its full minimum height. A secondary
 window listed under `host.macos.window.named` takes all four dimensions
-from its own entry at creation. Use a valid XML property list key that names
-an AppKit window. Reuse keeps the live size. Clamp inherited and restored
-frames to the resulting frame minimum before starting the session.
+from its entry at creation. Require XML-safe AppKit names distinct under
+Swift’s canonical equivalence. Reuse keeps the live size. Clamp inherited
+and restored frames to the frame minimum before starting the session.
 
 `menus::settings_link_opens_and_reuses_its_own_window` checks clicks,
 menu commands, keys, pane titles, reopening and distinct names at one URL.
