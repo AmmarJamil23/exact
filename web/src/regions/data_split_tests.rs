@@ -365,6 +365,10 @@ fn routed_data_apps_share_authenticated_modules() {
             reading.documents >= documents && reading.modules >= 2,
             "{app}: {reading:?}"
         );
+        if app == STACK_ROUTES {
+            let about = std::fs::read_to_string(site(&temp).join("about/index.html")).unwrap();
+            assert!(about.contains(r#"["about","home"]"#));
+        }
         let views: BTreeSet<String> = views.iter().map(|v| v.to_string()).collect();
         assert_eq!(reading.views, views, "{app}");
         println!("{app}: {reading:?}");

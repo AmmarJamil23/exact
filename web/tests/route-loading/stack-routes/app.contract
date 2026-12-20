@@ -1,8 +1,8 @@
 // The generated notfound screen nests each stack entry’s views in its else arm.
 routes nav:
-  home "/":
-    about "/about"
-    item "/items/:id"
+  home "/"
+  about "/about"
+  item "/items/:id"
 
 type Item = {
   id: string,
