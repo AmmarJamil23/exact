@@ -114,33 +114,36 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.window_reader()?.get(id).map(|(list, _)| list)
     }
 
-    /// Returns whether `ident` (e.g. `"s:card-1"`) exists in the list's full logical index.
-    pub fn list_reorder_has_key(&self, id: SlotId, ident: &str) -> bool {
-        self.list(id)
-            .is_some_and(|l| l.index.borrow().position(ident).is_some())
-    }
-
-    /// Returns the immediate logical successor identity of `ident` in the list, if `ident` exists.
-    pub fn list_reorder_next_key(&self, id: SlotId, ident: &str) -> Option<Option<String>> {
-        let list = self.list(id)?;
-        let idx = list.index.borrow();
-        let pos = idx.position(ident)?;
-        Some(idx.key(pos + 1).map(str::to_owned))
-    }
-
-    /// Records a pending native reorder drop so `List::replace` holds the viewport anchor cleanly.
-    pub fn list_remember_reorder_drop(
+    /// Check the full logical order, including rows outside the mounted window.
+    /// Record the move for scroll anchoring only after both lists accept it.
+    pub fn prepare_list_drop(
         &mut self,
-        id: SlotId,
-        source_ident: String,
-        before_ident: Option<String>,
-    ) {
-        if const { SELECT & crate::WINDOWS == 0 } {
-            return;
+        source: SlotId,
+        target: SlotId,
+        item: String,
+        before: Option<String>,
+    ) -> Option<()> {
+        let position = self.list(source)?.index.borrow().position(&item)?;
+        {
+            let dest = self.list(target)?.index.borrow();
+            let before = before.as_deref();
+            if before.is_some_and(|key| dest.position(key).is_none())
+                || (source == target && dest.key(position + 1) == before)
+                || (source != target && dest.position(&item).is_some())
+            {
+                return None;
+            }
         }
-        if let Some((list, _)) = self.window_mut(id) {
-            list.pending_reorder_drop = Some((source_ident, before_ident));
+        let mut remember = |id, drop| {
+            if let Some((list, _)) = self.window_mut(id) {
+                list.pending_reorder_drop = Some(drop);
+            }
+        };
+        if source != target {
+            remember(source, (item.clone(), None));
         }
+        remember(target, (item, before));
+        Some(())
     }
 
     /// Mounted virtualized list container slots (`LLP 1251.000`).

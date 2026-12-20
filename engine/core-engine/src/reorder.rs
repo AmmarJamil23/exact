@@ -83,23 +83,12 @@ where
                 return None;
             }
         } else {
-            // The full index retains the source even after it scrolls out of view.
-            let item = format!("s:{}", p.item_key);
-            let before = p.before_key.as_deref().map(|b| format!("s:{b}"));
-            let next = session.list_reorder_next_key(source_id, &item)?;
-            if before
-                .as_ref()
-                .is_some_and(|b| !session.list_reorder_has_key(target_id, b))
-                || (source_id == target_id && next == before)
-                || (source_id != target_id && session.list_reorder_has_key(target_id, &item))
-            {
-                return None;
-            }
-            let session = self.session.as_mut()?;
-            session.list_remember_reorder_drop(target_id, item.clone(), before);
-            if source_id != target_id {
-                session.list_remember_reorder_drop(source_id, item, None);
-            }
+            self.session.as_mut()?.prepare_list_drop(
+                source_id,
+                target_id,
+                format!("s:{}", p.item_key),
+                p.before_key.as_deref().map(|b| format!("s:{b}")),
+            )?;
         }
 
         let item_val = Value::str(&p.item_key);

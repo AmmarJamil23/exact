@@ -98,7 +98,7 @@ fn grouped_drop_uses_only_its_section_and_rechecks_the_new_order() {
 fn reorder_drop_validates_payload_single_and_cross_list_in_core_engine() {
     let src = r#"component App
   state left = ["a", "b", "c"]
-  state right = ["d"]
+  state right = ["d", "a"]
   state log = ""
   action onDrop(item: string, before: option<string>, ev: ReorderEvent)
     let b = match before { case some(v) => v, case none => "end" }
@@ -134,7 +134,7 @@ fn reorder_drop_validates_payload_single_and_cross_list_in_core_engine() {
     );
     // Verify Table::Reorder rows were projected for both lists, rows, and handles.
     assert!(rev.reorders.iter().any(|r| r.role == 0 && r.index == 3));
-    assert!(rev.reorders.iter().any(|r| r.role == 0 && r.index == 1));
+    assert!(rev.reorders.iter().any(|r| r.role == 0 && r.index == 2));
     assert!(rev.reorders.iter().any(|r| r.role == 1));
     assert!(rev.reorders.iter().any(|r| r.role == 2));
 
@@ -170,19 +170,20 @@ fn reorder_drop_validates_payload_single_and_cross_list_in_core_engine() {
         post_drop(&mut engine, left_target, r#"["a","a","left","left"]"#),
         Verdict::AppRefused
     );
-    // No-op (a is already immediately before b) -> Dropped at commit.
-    assert_eq!(
-        post_drop(&mut engine, left_target, r#"["a","b","left","left"]"#),
-        Verdict::Queued
-    );
-    assert_eq!(engine.run(), Verdict::Dropped);
-
-    // A real item in the destination cannot stand in for a missing source.
-    assert_eq!(
-        post_drop(&mut engine, left_target, r#"["c","a","absent","left"]"#),
-        Verdict::Queued
-    );
-    assert_eq!(engine.run(), Verdict::Dropped);
+    for payload in [
+        r#"["a","b","left","left"]"#,
+        r#"["c",null,"left","left"]"#,
+        r#"["c","a","absent","left"]"#,
+        r#"["missing","b","left","left"]"#,
+        r#"["a","missing","left","left"]"#,
+        r#"["a",null,"right","left"]"#,
+    ] {
+        assert_eq!(
+            post_drop(&mut engine, left_target, payload),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Dropped, "{payload}");
+    }
 
     // Valid single-list reorder: move "c" before "a".
     assert_eq!(
