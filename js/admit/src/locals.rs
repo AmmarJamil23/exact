@@ -350,6 +350,7 @@ fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
     loop {
         match parents.next()? {
             BinaryExpression(_)
+            | ParenthesizedExpression(_)
             | SequenceExpression(_)
             | VariableDeclarator(_)
             | ArrayExpression(_) => {}
