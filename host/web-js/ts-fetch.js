@@ -182,11 +182,11 @@ function arming(lease, input, options) {
 // What `fetch` reads of its options, read now (inherited ones too), with
 // the headers and a body that can change copied. `kept`: `keepaliveOf`'s answer, whose reads are not made again.
 const POLICY = ['mode', 'credentials', 'cache', 'referrer', 'referrerPolicy', 'integrity'];
-const OPTIONS = ['method', 'headers', 'body', 'redirect', 'signal', ...POLICY, 'keepalive', 'priority', 'exactTimeout', 'exactIndependentHttp'];
-const STREAM = ['method', 'headers', 'body', 'signal', 'mode', 'credentials', 'cache', 'exactTimeout', 'exactIndependentHttp',
+const OPTIONS = ['method', 'body', 'redirect', 'signal', ...POLICY, 'keepalive', 'priority', 'exactTimeout'];
+const STREAM = ['method', 'body', 'signal', 'mode', 'credentials', 'cache', 'exactTimeout',
   'exactStream', 'exactUploadProgress', 'exactBodyFrom', 'exactLongPoll', 'exactIdleTimeout', 'exactStreamOpen'];
-function snapshotHeaders(init, input, headers) {
-  if (headers === undefined && input instanceof Request) headers = input.headers;
+function snapshot(init, input, { headers = input instanceof Request ? input.headers : undefined, exactIndependentHttp }) {
+  if (exactIndependentHttp !== undefined) init.exactIndependentHttp = { maxResponseBytes: exactIndependentHttp?.maxResponseBytes };
   if (headers !== undefined) init.headers = new Headers(headers);
 }
 function captured(options, kept, streamInput) {
@@ -198,7 +198,7 @@ function captured(options, kept, streamInput) {
   }
   if (kept != null) init.keepalive = !!kept;
   if (kept?.body !== undefined) init.body = kept.body;
-  snapshotHeaders(init, streamInput, init.headers);
+  snapshot(init, streamInput, options);
   const body = init.body;
   if (body instanceof ArrayBuffer) init.body = body.slice(0);
   else if (ArrayBuffer.isView(body)) init.body = new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
@@ -206,12 +206,12 @@ function captured(options, kept, streamInput) {
   else if (typeof FormData === 'function' && body instanceof FormData) { init.body = new FormData(); for (const [k, v] of body) init.body.append(k, v); }
   return init;
 }
-const INHERITED = ['redirect', 'exactIndependentHttp', 'method', 'body', 'exactStream', 'signal', 'exactTimeout'];
+const INHERITED = ['redirect', 'method', 'body', 'exactStream', 'signal', 'exactTimeout'];
 function fileOptions(input, options, kept, exactBodyFrom) {
   const inherited = { exactBodyFrom, exactBodyTo: options.exactBodyTo };
   if (exactBodyFrom === undefined && inherited.exactBodyTo === undefined) return;
-  const own = ownWithout(options, ['exactBodyFrom', 'exactBodyTo', 'headers', 'keepalive', 'exactPreload', 'exactPrefetch']);
-  snapshotHeaders(own, input, options.headers);
+  const own = ownWithout(options, ['exactBodyFrom', 'exactBodyTo', 'headers', 'exactIndependentHttp', 'keepalive', 'exactPreload', 'exactPrefetch']);
+  snapshot(own, input, options);
   // Fetch reads policy by name. Keep inherited bodies separate for the file checks above.
   for (const key of POLICY) if (!Object.hasOwn(own, key)) own[key] = options[key];
   if (kept === false) own.keepalive = false;
