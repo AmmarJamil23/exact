@@ -689,7 +689,7 @@ enum Main {
         let selection = controller.observe(\.selectedTab, options: [.prior]) { _, change in
           if change.isPrior { animated = UIView.areAnimationsEnabled }
         }
-        session.syncTabBarHost()
+        UIView.performWithoutAnimation { session.syncTabBarHost() }
         selection.invalidate()
         guard let target = controller.selectedViewController else { fail("missing tab") }
         func ownsStacks() -> Bool {
@@ -751,8 +751,11 @@ enum Main {
         select(0, entries: originalEntries)
         UIView.performWithoutAnimation { session.syncTabBarHost() }
         if hosted {
+          await frames.finish(controller, from: target, to: initial)
           await frames.presented()
-          check(frames.pageVisible(), "the returning tab must be visible before another selection")
+          check(
+            frames.gaps == 0 && frames.pageVisible(),
+            "the returning tab must stay visible until the next selection")
         }
         check(
           session.navigation[1] === nav && nav.parent === initial && controller.selectedIndex == 0,

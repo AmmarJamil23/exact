@@ -25,66 +25,58 @@ const MIN_WAKE_BOOT_BYTES: usize = 16_000;
 const EARLY_RECORDER_HEAD: &str =
     "<script>{const s=document.currentScript,r=s.parentNode;const q=r._log=[];";
 const EARLY_RECORDER_TAIL: &str = "s.replaceWith('');}</script>";
-const LOAD_REGION_ORIG: &str = "const loadRegion=path=>{const i=regionIntegrity()?.['/'+path];if(!i)return Promise.reject(Error('Region integrity check failed: '+path));return verifiedRegion(path,i);};";
+pub(crate) fn inline_loader() -> &'static str {
+    static LOADER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LOADER.get_or_init(|| {
+        let verify: String = include_str!("region-verified.js").lines().map(str::trim).collect();
+        format!("{verify}{INTEGRITY}const loadRegion=path=>{{const i=regionIntegrity()?.['/'+path];if(!i)return Promise.reject(Error('Region integrity check failed: '+path));return verifiedRegion(path,i);}};")
+    })
+}
+
+const INTEGRITY: &str = "const regionIntegrity=()=>{const m=document.querySelector('script[type=\"importmap\"]');return m?JSON.parse(m.textContent).integrity:null;};";
 
 /// Attempt to convert an already-patched cold `tx_split` document into a Cold-Dormant
 /// Single-Session Wake-Up document. Returns `None` when the route stays eager inline
 /// (e.g., interactive list/tab pages like `/order`, or documents needing boot-time effects).
 pub(crate) fn maybe_defer_boot(
     plan: &Plan,
-    defer_nav: bool,
+    boot: &crate::tx_lazy::Boot,
     doc: &TxDoc,
     patched: &str,
     integrity: &BTreeMap<String, String>,
     files: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<Option<DeferredBoot>, String> {
-    if !eligible(plan, defer_nav, doc, patched) {
+    if !eligible(plan, boot, doc) {
         return Ok(None);
     }
-    let Some((script_start, body_start, body_end, script_end)) = find_tx_script_span(patched)
+    let Some((script_start, body_start, body_end, script_end)) =
+        crate::tx_lazy::find_main_iife_span(patched)
     else {
         return Ok(None);
     };
     let raw_body = &patched[body_start..body_end];
-    if doc.has_cold_handlers && raw_body.len() < MIN_WAKE_BOOT_BYTES
-        || !raw_body.contains("const r=document.currentScript.parentElement;")
-        || !raw_body.contains(LOAD_REGION_ORIG)
-        || !raw_body.contains("function regionRunLink(")
-        || !raw_body.contains("function regionEntryChange(")
-    {
+    if doc.has_cold_handlers && raw_body.len() < MIN_WAKE_BOOT_BYTES {
         return Ok(None);
     }
-    static VERIFY_JS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let verify_js = VERIFY_JS.get_or_init(|| {
-        include_str!("region-verified.js")
-            .lines()
-            .map(str::trim)
-            .collect()
-    });
+    let Some(mut boot_body) = boot.body(raw_body, false) else {
+        return Ok(None);
+    };
+    let end = boot
+        .split
+        .and_then(|n| boot_body.len().checked_sub(n))
+        .ok_or("Missing region loader offset")?;
+    let loader = inline_loader();
+    if !boot_body.get(..end).is_some_and(|s| s.ends_with(loader)) {
+        return Err("Missing inline region loader".into());
+    }
     let hashes_json = serde_json::to_string(integrity).unwrap();
     let load_region_merkle = format!(
-        "const regionHashes={hashes_json};\
+        "{INTEGRITY}const regionHashes={hashes_json};\
 const loadRegion=path=>{{const i=regionIntegrity()?.['/'+path]||regionHashes['/'+path];\
 if(!i)return Promise.reject(Error('Region integrity check failed: '+path));\
 return verifiedRegion(path,i);}};"
     );
-    let mut boot_body = crate::mutation::replace_many(
-        raw_body,
-        &[
-            ("const r=document.currentScript.parentElement;", ""),
-            ("document.currentScript.remove();", ""),
-            (verify_js.as_str(), ""),
-            (LOAD_REGION_ORIG, load_region_merkle.as_str()),
-            ("routeURL(routeAddress(),true)", "routeURL(initUrl,true)"),
-            (",routeAddress(),", ",initUrl,"),
-            ("===routeAddress()", "===initUrl"),
-        ],
-        true,
-    )
-    .unwrap_or_else(|| raw_body.to_owned());
-    if boot_body.contains("document.currentScript") {
-        return Ok(None);
-    }
+    boot_body.replace_range(end - loader.len()..end, &load_region_merkle);
     boot_body.push_str("return {runLink:regionRunLink,onEntryChange:regionEntryChange};");
     let boot_src = format!("export default function(r,verifiedRegion,initUrl){{{boot_body}}}");
     let boot_path = format!("regions/{}.js", chunk_api::digest(boot_src.as_bytes()));
@@ -112,8 +104,9 @@ return verifiedRegion(path,i);}};"
     }))
 }
 
-fn eligible(plan: &Plan, defer_nav: bool, doc: &TxDoc, patched: &str) -> bool {
-    defer_nav
+fn eligible(plan: &Plan, boot: &crate::tx_lazy::Boot, doc: &TxDoc) -> bool {
+    boot.nav.is_some()
+        && boot.cold
         && !doc.has_inline_tabs
         && !doc.has_reactive_each
         && plan.timers.is_empty()
@@ -125,26 +118,7 @@ fn eligible(plan: &Plan, defer_nav: bool, doc: &TxDoc, patched: &str) -> bool {
         && !plan.facts.media.enabled()
         && !plan.facts.modules.enabled()
         && !crate::window_mode::enabled(plan)
-        && patched.contains("coldPatch=true")
-        && ![
-            "data-exact-height-target",
-            "r._focus",
-            "data-exact-viewport",
-            // A key handler must be able to prevent the default before dispatch returns.
-            crate::events::ROOT_CAPTURE,
-        ]
-        .iter()
-        .any(|s| patched.contains(s))
-}
-
-fn find_tx_script_span(html: &str) -> Option<(usize, usize, usize, usize)> {
-    let marker = html.find("const regionViews=new Map(")?;
-    let script_start = html[..marker].rfind("<script>(()=>{")?;
-    let body_start = script_start + "<script>(()=>{".len();
-    let close_rel = html[marker..].find("})();</script>")?;
-    let body_end = marker + close_rel;
-    let script_end = body_end + "})();</script>".len();
-    Some((script_start, body_start, body_end, script_end))
+        && !crate::events::root_capture(plan)
 }
 
 /// Append `html` with ` data-k="n<digits>"` stripped inside opening HTML tags.

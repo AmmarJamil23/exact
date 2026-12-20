@@ -215,7 +215,6 @@ pub(crate) fn script(
     // Count the authored view before launch sharing and mode-specific lowering.
     let shell = authored.unwrap_or(plan);
     let startup = routed && page.initial_read && !platform && large_view(shell);
-    page.startup_boundary = startup;
     if launch {
         js.push_str(&crate::routes::requests::attach_launch(startup));
         if development {
@@ -316,6 +315,15 @@ pub(crate) fn script(
             let continuation = build_session(deferred_local, true)?;
             page.region_edits
                 .push(Edit::at(js.len(), &session, continuation));
+        }
+        page.boot.session = js.len() - crate::expr::SCRIPT_START.len();
+        page.boot.session_len = session.len();
+        if defer_nav {
+            page.boot.nav = Some(
+                session
+                    .find(crate::tx_opt::TX_COLD_NAV_MARK)
+                    .ok_or("Missing cold navigation initializer")?,
+            );
         }
         js.push_str(&session);
     }
@@ -592,6 +600,11 @@ pub(crate) fn script(
         && !retire
         && (!restore_controls || controls.ordinary)
         && crate::tx_opt::cold_patch_eligible(plan, census);
+    page.boot.cold = cold_patch
+        && !module_url
+        && !census.split_regions
+        && !shapes.selected()
+        && page.drag_style.is_empty();
     let fast_adopt = cold_rows && viewport_lists;
     let when = |enabled, body| if enabled { body } else { "" };
     let adoption = if cold_patch {
@@ -802,7 +815,7 @@ pub(crate) fn script(
     runtime = crate::app_data::esm::wire(plan, runtime, delivery)?;
     runtime = crate::web_keep::wire_runtime(plan, &kept_indices, routed, runtime, &mut head);
     if delivery && !plan.resource_pages.is_empty() {
-        runtime = gates::order_page_gates(plan, &mut head, runtime)?;
+        runtime = gates::order_page_gates(plan, routed.then_some(&mut head), runtime)?;
     }
     js.push_str(&crate::app_data::esm::runtime(plan));
     js.push_str(&crate::world::runtime(plan, development));
@@ -1138,6 +1151,7 @@ pub(crate) fn script(
     if patch_guard {
         dom = events::guard_patch(&dom)?;
     }
+    crate::projection::nodes::specialize(plan, page, &mut dom)?;
     js.push_str(&dom);
     js.push_str(&row_hooks.listeners);
     if census.list_windows.enabled() {
@@ -1277,7 +1291,7 @@ pub(crate) fn script(
     }
     let adopt = js.len();
     if startup {
-        crate::routes::requests::startup_activation(
+        page.boot.startup = Some(crate::routes::requests::startup_activation(
             &mut js,
             crate::routes::requests::adopt(plan),
             launch,
@@ -1289,7 +1303,7 @@ pub(crate) fn script(
             cold_patch,
             has_kept,
             &controls,
-        );
+        ));
     } else {
         if !boot_validation.is_empty() {
             let _ = write!(js, "try{{{boot_validation}}}catch(error){{verdict='CommitRefused';turn.error=error;return;}}");
@@ -1350,6 +1364,10 @@ pub(crate) fn script(
         js.push_str("})();</script>");
     }
     let tail_length = js.len();
+    if plan.facts.tx_split {
+        page.boot.split = Some(tail_length - "})();</script>".len() - adopt);
+    }
+    page.boot.tail_remove = tail_remove.map(|at| tail_length - "})();</script>".len() - at);
     page.viewport_activation = platform;
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
     let mut insert_head = |at: usize, code: &str| {
@@ -1363,6 +1381,11 @@ pub(crate) fn script(
     insert_head(maximum_start, &maximum_code);
     let view_code = shapes.runtime(reached.len(), detached || module_url) + &view_functions;
     let view_start = shape_start + definitions.len();
+    let added = definitions.len() + view_code.len();
+    page.boot.session += added + maximum_code.len();
+    if remove_script {
+        page.boot.remove = Some(shape_start + added - crate::expr::SCRIPT_START.len());
+    }
     insert_head(shape_start, &(definitions + &view_code));
     if census.literal_regions {
         if census.split_regions && !view_code.is_empty() {
@@ -1390,6 +1413,7 @@ pub(crate) fn script(
             && crate::routes::prelude_encodes(plan);
     let head_length = head.len();
     let mut activation = crate::expr::script(plan, head, !equality.is_empty(), encodes, census)?;
+    page.boot.root = activation.len() - head_length;
     page.region_edits
         .iter_mut()
         .for_each(|e| e.shift(0, activation.len() - head_length));

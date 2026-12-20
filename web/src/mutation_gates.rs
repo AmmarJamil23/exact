@@ -92,7 +92,11 @@ pub(crate) fn order_route_gates(plan: &Plan, source: &mut String) -> Checked<boo
 
 // A transient gate closure would discard a committed prefix even if a later
 // pass reopened it. Settle the inputs first, keeping the request slots fixed.
-pub(super) fn order_page_gates(plan: &Plan, head: &mut String, runtime: String) -> Checked<String> {
+pub(super) fn order_page_gates(
+    plan: &Plan,
+    head: Option<&mut String>,
+    runtime: String,
+) -> Checked<String> {
     use crate::active::events::replace_once;
     let Some(order) = gate_order(plan)? else {
         return Ok(runtime);
@@ -104,7 +108,7 @@ pub(super) fn order_page_gates(plan: &Plan, head: &mut String, runtime: String) 
             &format!("{order:?}.forEach(family=>{{const f=resources[family];"),
         );
     }
-    if head.contains("function routeGates(){") {
+    if let Some(head) = head {
         *head = order_rows(head, "row", &order)?;
     }
     order_rows(&runtime, "r", &order)
@@ -308,7 +312,7 @@ if(error!=='resource gate cycle')throw Error('unbounded gates');
         )
         .unwrap();
         let runtime = crate::app_data::esm::wire(&plan, runtime, true).unwrap();
-        let runtime = super::order_page_gates(&plan, &mut routed, runtime).unwrap();
+        let runtime = super::order_page_gates(&plan, Some(&mut routed), runtime).unwrap();
         let begin = runtime.find("function gates(){").unwrap();
         let end = runtime[begin..].find("function commitView(").unwrap();
         let plain_gates = format!("{app}{}", &runtime[begin..begin + end]);

@@ -676,12 +676,13 @@ fn uikit_admits_anchored_panels_and_rejects_unresolved_popover_targets() {
   view:
     main:
       button "Open" popovertarget="details" popovertargetaction="show"
-      column id="details" popover="manual" width=240 height=120:
+      column id="details" popover="manual" position-area="bottom span-right" width=240 height=120:
         text "Details"
         button "Done" popovertarget="details" popovertargetaction="hide"
 "#;
     let (dir, plan) = compile_ios_plan(anchored);
     admit_ios_plan(&plan, dir.path(), false).unwrap();
+    assert!(!crate::selection::appearance(&plan));
     for invalid in [
         anchored.replace(
             "Open\" popovertarget=\"details",
@@ -695,6 +696,7 @@ fn uikit_admits_anchored_panels_and_rejects_unresolved_popover_targets() {
     ] {
         let (dir, plan) = compile_ios_plan(&invalid);
         let errors = admit_ios_plan(&plan, dir.path(), false).unwrap_err();
+        assert!(errors.iter().any(|r| r.message.contains("position_area")));
         assert!(errors
             .iter()
             .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));

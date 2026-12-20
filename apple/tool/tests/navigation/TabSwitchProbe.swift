@@ -189,8 +189,11 @@ struct TabSwitchMain {
       }
     }
 
-    // 3. A tab switch moves the stack into the selected slot before UIKit shows it.
-    sync(selected: 1, hidden: false)
+    // 3. The renderer disables animations while applying the revision.
+    UIView.performWithoutAnimation {
+      sync(selected: 1, hidden: false)
+      window.check(!UIView.areAnimationsEnabled, "switch: enabled animations for the renderer")
+    }
     window.check(window.selections.count == 1, "switch: \(window.selections.count) selections")
     window.check(window.barCalls.isEmpty, "switch: the bar was hidden or shown: \(window.barCalls)")
     if #available(iOS 26.0, *) {

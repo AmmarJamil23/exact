@@ -21,8 +21,15 @@ component App:
             h2 "Page"
             row role="group":
               button "Add" popovertarget="picker"
-          column id="picker" popover="auto" role="menu":
+          column id="picker" popover="auto" role="menu" position-area="right span-bottom":
             button "Photo" press=pick popovertarget="picker" popovertargetaction="hide"
+"#;
+    let panel = r#"component App:
+  view:
+    main:
+      button "Open" popovertarget="details"
+      column id="details" popover="auto" role="group" position-area="bottom span-right":
+        text "Details"
 "#;
     for sdk in [SdkTarget::Simulator, SdkTarget::Device] {
         let manifest = HostPackManifest::default_for(sdk);
@@ -41,8 +48,10 @@ component App:
             })
             .unwrap()
         };
-        let valid = inspect(menu);
-        assert!(valid.stampable, "{sdk:?} {:?}", valid.native_reasons);
+        for source in [menu, panel] {
+            let valid = inspect(source);
+            assert!(valid.stampable, "{sdk:?} {:?}", valid.native_reasons);
+        }
         let body = menu.replace("header:", "column:");
         for invalid in [
             body.replace(

@@ -956,8 +956,7 @@ fn p1_markdown_links_use_admit_url_scheme_and_block_scheme_relative_backslashes(
 
 #[test]
 fn p1_motion_dynamic_style_sanitizes_css_injection() {
-    let (_dir, req) = fixture(
-        r#"component App:
+    let source = r#"component App:
   state pos = "0px 0px"
   action inject:
     pos = "0px 0px; background: url(https://evil.example/leak)"
@@ -969,8 +968,20 @@ fn p1_motion_dynamic_style_sanitizes_css_injection() {
         text "Card"
       button("Inject", press=inject)
       button("Valid", press=valid)
-"#,
+"#;
+    let marker = source.replace(
+        "0px 0px; background: url(https://evil.example/leak)",
+        "function $mcss(",
     );
+    for development in [false, true] {
+        let (_dir, mut req) = fixture(&marker);
+        req.development = development;
+        let built = build(&req);
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let html = fs::read_to_string(req.out.join("index.html")).unwrap();
+        assert!(html.contains("function $mcss(p,v,u)") && html.contains("$mcss('translate',"));
+    }
+    let (_dir, req) = fixture(source);
     let built = build(&req);
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let html = fs::read_to_string(req.out.join("index.html")).unwrap();

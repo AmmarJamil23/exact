@@ -427,6 +427,11 @@ pub(crate) fn project(
         } else if let Some(root) = &options.fragment {
             embed_build::fragment_document(root, scheme, &mode_css, &layout_css, &page.html)
         } else {
+            if page.boot.split.is_some() || page.boot.cold {
+                page.boot.cold &= viewport.is_empty();
+                page.boot.launch = !page.request_head.html.is_empty();
+                census.boots.insert(file.clone(), page.boot);
+            }
             output::open_document(
                 shared.title,
                 shared.lang,
@@ -501,7 +506,7 @@ pub(crate) fn project(
         region_tx::TxDoc::record(
             &mut out.tx_docs,
             tx_route_name,
-            &page.activation,
+            page.boot.split.is_some(),
             url,
             file,
             out.tabs_by_document.contains_key(file),
