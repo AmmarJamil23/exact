@@ -228,3 +228,19 @@ fn an_omitted_style_row_is_in_both_maps() {
         "the ordinary map's omissions, then the collection's"
     );
 }
+
+#[cfg(feature = "ts-imports")]
+#[test]
+fn a_collection_does_not_provide_fetch_to_a_stateless_source() {
+    let source = NOTES.replace(
+        "  view:",
+        "  resource api = probe() as shape string\n  view:",
+    );
+    let entry = r#"export const grants = "net.fetch https://api.example";
+export function probe() { return typeof fetch; }"#;
+    let app = App::new("grant", &source, &[("app.ts", entry)]);
+    let report = contract::check_path(&app.path());
+    assert!(report.ok, "{:?}", report.diagnostics);
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].error.id, "grant-stateless-fetch");
+}

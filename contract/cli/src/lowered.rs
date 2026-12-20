@@ -376,6 +376,7 @@ fn compile_loaded_lowered_with_holes(
             related: Box::new([]),
         }]);
     }
+    let resolve = |all: Vec<CompileError>| all.into_iter().map(|e| sources.resolve(e)).collect();
     // A target without the port refuses a collection: what it reports first is the
     // types' refusals, then the port's.
     if !port && !file.collections().is_empty() {
@@ -395,11 +396,7 @@ fn compile_loaded_lowered_with_holes(
             BTreeMap::new(),
         )
         .map(ordinary)
-        .map_err(|all| {
-            all.into_iter()
-                .map(|e| sources.resolve(e))
-                .collect::<Vec<_>>()
-        })?;
+        .map_err(resolve)?;
         let map = sites.map(|sites| SourceMap::new(sites, sources, app_root, file));
         return Ok((LoweredPlan::Ordinary(plan), map));
     }
@@ -418,11 +415,7 @@ fn compile_loaded_lowered_with_holes(
         .collect();
     picker::check_manifest(&file, manifest)
         .and(orientationlock::check_manifest(&file, manifest))
-        .map_err(|all| {
-            all.into_iter()
-                .map(|e| sources.resolve(e))
-                .collect::<Vec<_>>()
-        })?;
+        .map_err(resolve)?;
     // Surface findings join the compile's own refusals; neither hides the other.
     let surface: Vec<CompileError> = match surfaces.then(|| surface::arguments(&app_root)) {
         Some(declared) => match declared.map_err(|e| vec![e])? {
@@ -538,42 +531,31 @@ fn compile_loaded_lowered_with_holes(
         &serde_json::Value::Null
     };
     let assets = (Some(app_root.as_path()), Some(json));
-    let compiled = match warned.as_deref_mut() {
-        Some(warned) => {
-            let mut own = grants::check(&file, &app_root, strings.as_deref());
-            own.extend(shortcut_warnings_with_manifest(
-                &file,
-                &app_root,
-                Some(manifest),
-            ));
-            let fallbacks = contract_lower::var_tokens::fallback_warning(&sources.var_fallbacks);
-            own.extend(fallbacks.map(CompileError::warning));
-            let compiled = compile_file_lowered_with_holes(
-                cx,
-                &file,
-                assets,
-                strings,
-                target,
-                Some(&mut own),
-                Some(&mut finish_account),
-                holes_out,
-                declared_views,
-            );
-            warned.extend(own.into_iter().map(|e| sources.resolve(e)));
-            compiled
-        }
-        None => compile_file_lowered_with_holes(
-            cx,
+    let mut own = warned.as_ref().map(|_| {
+        let mut own = grants::check(&file, &app_root, strings.as_deref());
+        own.extend(shortcut_warnings_with_manifest(
             &file,
-            assets,
-            strings,
-            target,
-            None,
-            Some(&mut finish_account),
-            holes_out,
-            declared_views,
-        ),
-    };
+            &app_root,
+            Some(manifest),
+        ));
+        let fallbacks = contract_lower::var_tokens::fallback_warning(&sources.var_fallbacks);
+        own.extend(fallbacks.map(CompileError::warning));
+        own
+    });
+    let compiled = compile_file_lowered_with_holes(
+        cx,
+        &file,
+        assets,
+        strings,
+        target,
+        own.as_mut(),
+        Some(&mut finish_account),
+        holes_out,
+        declared_views,
+    );
+    if let (Some(warnings), Some(own)) = (warned.as_deref_mut(), own) {
+        warnings.extend(own.into_iter().map(|e| sources.resolve(e)));
+    }
     if let Some(errors) = finalization_errors {
         return Err(joined(errors));
     }
@@ -583,11 +565,7 @@ fn compile_loaded_lowered_with_holes(
                 all.insert(0, error);
             }
         }
-        joined(
-            all.into_iter()
-                .map(|e| sources.resolve(e))
-                .collect::<Vec<_>>(),
-        )
+        joined(resolve(all))
     })?;
     if !surface.is_empty() {
         return Err(cap_diagnostics(surface));
@@ -602,9 +580,6 @@ fn compile_loaded_lowered_with_holes(
     let lowered = match lowered {
         LoweredPlan::Ordinary(mut plan) => {
             finish_without_account(&mut plan)?;
-            if let (Some(warnings), Some(grants)) = (warned, &sources.fetch_grants) {
-                warnings.extend(grants.warning(&file, &plan, &app_root));
-            }
             LoweredPlan::Ordinary(plan)
         }
         LoweredPlan::Collection(collection, envelope)
@@ -619,12 +594,22 @@ fn compile_loaded_lowered_with_holes(
         }
         account => account,
     };
+    if let (Some(warnings), Some(grants)) = (warned, &sources.fetch_grants) {
+        warnings.extend(grants.warning(&file, plan_of(&lowered), &app_root));
+    }
     Ok((
         lowered,
         sites
             .filter(|_| !checking)
             .map(|sites| SourceMap::new(sites, sources, &app_root, file)),
     ))
+}
+
+fn plan_of(lowered: &LoweredPlan) -> &Plan {
+    match lowered {
+        LoweredPlan::Ordinary(plan) => plan,
+        LoweredPlan::Collection(collection, _) => collection.plan(),
+    }
 }
 
 /// The collection envelope of `plan`, which the checks after lowering changed.
@@ -893,10 +878,7 @@ fn compile_file_lowered_with_holes<'a>(
             }
             .map_err(|all| each(all, |e| e))
             .and_then(|built| {
-                let plan = match &built.0 {
-                    LoweredPlan::Ordinary(p) => p,
-                    LoweredPlan::Collection(p, _) => p.plan(),
-                };
+                let plan = plan_of(&built.0);
                 crate::vnext::check_delays(plan, &checked.expanded.root)
                     .map_err(|all| each(all, |e| e))?;
                 for row in plan.resources.iter() {
