@@ -538,28 +538,27 @@ fn split_top(list: &str) -> Vec<&str> {
 
 /// A compound selector's simple selectors: `.dark.theme-x` → `.dark`,
 /// `.theme-x`; `[data-theme=x].dark` → `[data-theme=x]`, `.dark`.
-pub fn split_compound(w: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let (mut start, mut depth) = (0, 0);
-    for (i, c) in w.char_indices() {
+pub fn split_compound(w: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0;
+    let ends = w.char_indices().filter_map(move |(i, c)| {
+        let boundary = depth == 0 && i > 0 && matches!(c, '[' | '.' | ':');
         match c {
-            '[' | '(' => {
-                if depth == 0 && c == '[' && i > start {
-                    out.push(&w[start..i]);
-                    start = i;
-                }
-                depth += 1;
-            }
+            '[' | '(' => depth += 1,
             ']' | ')' => depth -= 1,
-            '.' | ':' if depth == 0 && i > start => {
-                out.push(&w[start..i]);
-                start = i;
-            }
             _ => {}
         }
-    }
-    out.push(&w[start..]);
-    out
+        boundary.then_some(i)
+    });
+    let mut start = 0;
+    ends.chain(std::iter::once(w.len())).map(move |end| {
+        let part = &w[start..end];
+        start = end;
+        // Match the pseudo-class and HTML names without folding class names.
+        [":root", "html", "body"]
+            .into_iter()
+            .find(|name| part.eq_ignore_ascii_case(name))
+            .unwrap_or(part)
+    })
 }
 
 #[cfg(test)]
