@@ -84,7 +84,7 @@ helpers! {
         "const $styled=(n,s,c)=>Number.isFinite(n)?($formats[s+c]??=Intl.NumberFormat('en-US',",
         "s==='compact'?{notation:s,roundingMode:'trunc',signDisplay:'negative'}:",
         "s==='decimal'?{minimumFractionDigits:c,maximumFractionDigits:c}:",
-        "{style:s,currency:c||undefined}).format)(n):'';",
+        "{style:s,currency:c||undefined}).format)(s==='compact'?String(n):n):'';",
     ),
     Range => range_source(false, false),
     RangeLimit => range_source(false, true),
