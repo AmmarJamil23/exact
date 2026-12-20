@@ -768,6 +768,8 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
 #[test]
 fn seeded_numeric_indices() {
     let proven = [
+        "function f(a, x) { let i = x; const head = a[i++]; return head + a[i]; }",
+        "function f(a, x) { let i = x; return a[i++] + a[i]; }",
         "function f(a, x) { let i; return i = x & 7, a[i]; }",
         "function f(a, x) { let i; i = x & 7; return a[i]; }",
         "function f(a, x) { let i = x; i >>>= 1; a[i] = 2; }",
@@ -811,6 +813,7 @@ fn seeded_numeric_indices() {
         "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
     ];
     let unknown = [
+        "function f(a, x) { let i = x; const head = a?.[i++]; return head + a[i]; }",
         "function f(a, x) { let i = x; return x = i, a[i], i = 0; }",
         "function f(a, x) { let i = x, j = 1; i = j; j = x; return a[i]; }",
         "async function f(a, x) { let i = x; const p = (async () => { i += (await 0, 1); })(); i++; await p; return a[i]; }",

@@ -355,21 +355,18 @@ fn initialized_until(semantic: &Semantic<'_>, declaration: NodeId) -> Option<u32
 // Only unconditional writes checked by preserves_number can prove later reads.
 fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
     use AstKind::*;
-    let mut parents = semantic.nodes().ancestor_kinds(id);
+    let mut parents = semantic.nodes().ancestor_kinds(id).take(16);
     let end = parents.next()?.span().end;
-    let mut next = parents.next()?;
-    if let ComputedMemberExpression(m) = next {
-        if !matches!(parents.next()?, AssignmentExpression(a) if a.left.span() == m.span) {
-            return None;
+    loop {
+        match parents.next()? {
+            BinaryExpression(_) | SequenceExpression(_) | VariableDeclarator(_) => {}
+            ComputedMemberExpression(m) if !m.optional => {}
+            AssignmentExpression(a) if end <= a.left.span().end => {}
+            ExpressionStatement(_) | ReturnStatement(_) | VariableDeclaration(_) => {
+                return matches!(parents.next()?, FunctionBody(_)).then_some(end);
+            }
+            _ => return None,
         }
-        next = parents.next()?;
-    }
-    if matches!(next, SequenceExpression(_)) {
-        next = parents.next()?;
-    }
-    match (next, parents.next()?) {
-        (ExpressionStatement(_) | ReturnStatement(_), FunctionBody(_)) => Some(end),
-        _ => None,
     }
 }
 
