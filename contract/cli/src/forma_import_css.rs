@@ -336,9 +336,10 @@ fn read(css: &str) -> (Vec<Token>, Vec<(String, String)>, bool) {
         .into_iter()
         .map(|d| (d.prelude, format!("line {}: {}, not read", d.line, d.why)))
         .collect();
-    let mut decls: Vec<Decl> = Vec::new();
+    let mut names = Vec::new();
+    let mut decls = std::collections::HashMap::new();
     let mut scope_refused = false;
-    for block in blocks {
+    for block in &mut blocks {
         let (dark, specificity) = match scope(&block.context) {
             Ok(scope) => scope,
             Err(why) => {
