@@ -9,7 +9,6 @@ type RunSlice = (usize, Range<usize>);
 
 struct SimpleLtrHeader {
     runs: Range<usize>,
-    ink_end: usize,
     base: u8,
     forced_break: Option<usize>,
 }
@@ -51,58 +50,56 @@ fn check_simple_ltr(
     let [style] = p.styles.as_slice() else {
         return None;
     };
-    let base = p.base_at(start);
-    if base > 1
-        || !p.plain_measure()
-        || p.flow.has_paint_positions
-        || p.shape_failure.is_some()
-        || style.vertical_align != VerticalAlign::Baseline
-        || style.white_space == WhiteSpace::BreakSpaces
-        || style.letter_spacing != LayoutUnit::ZERO
-        || style.word_spacing != LayoutUnit::ZERO
-    {
+    if first >= fit_end {
         return None;
     }
-    if style.text_align == TextAlign::Justify
-        && matches!(b.kind, BreakKind::Soft | BreakKind::Emergency)
-    {
-        return None;
-    }
-    if b.byte() < p.flow.text.len() && end > start && p.flow.cells[end - 1].ch() == '\u{ad}' {
-        return None;
-    }
-    let mut ink_end = end;
-    while ink_end > fit_end && p.trims_ink(ink_end - 1, end) {
-        ink_end -= 1;
-    }
-    let cells = &p.flow.cells;
-    if ink_end != fit_end
-        || first >= ink_end
-        || !cells[first..ink_end].iter().all(|cell| cell.is_text())
-    {
-        return None;
-    }
-    let forced_break = (base == 0
-        && ink_end + 1 == end
-        && cells[end - 1].is_forced_break()
-        && p.bidi.level(end - 1) == Some(0)
-        && has_text_range(&p.flow, end - 1, p.settings))
-    .then_some(end - 1);
-    let tail_end = forced_break.unwrap_or(end);
-    for i in (start..first).chain(ink_end..tail_end) {
-        let cell = cells[i];
-        if !(cell.is_text() || cell.is_forced_break()) || has_text_range(&p.flow, i, p.settings) {
-            return None;
-        }
-    }
-    // For pure-RTL (`base == 1`), require every cell in `first..ink_end` to sit
-    // at level 1 so UAX #9 L2 visual order is provably pure reverse.
-    if base == 1 && (first..ink_end).any(|i| p.bidi.level(i) != Some(1)) {
-        return None;
-    }
+    let (base, forced_break) =
+        if p.plain_prefix_header && !p.flow.has_place && !p.flow.has_paint_positions {
+            (p.default_base, None)
+        } else {
+            let base = p.base_at(start);
+            let mut ink_end = end;
+            while ink_end > fit_end && p.trims_ink(ink_end - 1, end) {
+                ink_end -= 1;
+            }
+            let cells = &p.flow.cells;
+            if base > 1
+                || !p.plain_measure()
+                || p.flow.has_paint_positions
+                || p.shape_failure.is_some()
+                || style.vertical_align != VerticalAlign::Baseline
+                || style.white_space == WhiteSpace::BreakSpaces
+                || style.letter_spacing != LayoutUnit::ZERO
+                || style.word_spacing != LayoutUnit::ZERO
+                || (style.text_align == TextAlign::Justify
+                    && matches!(b.kind, BreakKind::Soft | BreakKind::Emergency))
+                || (b.byte() < p.flow.text.len() && end > start && cells[end - 1].ch() == '\u{ad}')
+                || ink_end != fit_end
+                || !cells[first..fit_end].iter().all(|cell| cell.is_text())
+                || (base == 1 && (first..fit_end).any(|i| p.bidi.level(i) != Some(1)))
+            {
+                return None;
+            }
+            let forced_break = (base == 0
+                && fit_end + 1 == end
+                && cells[end - 1].is_forced_break()
+                && p.bidi.level(end - 1) == Some(0)
+                && has_text_range(&p.flow, end - 1, p.settings))
+            .then_some(end - 1);
+            let tail_end = forced_break.unwrap_or(end);
+            if (start..first).chain(fit_end..tail_end).any(|i| {
+                let c = cells[i];
+                !(c.is_text() || c.is_forced_break()) || has_text_range(&p.flow, i, p.settings)
+            }) {
+                return None;
+            }
+            (base, forced_break)
+        };
     let first_byte = p.flow.byte(first);
-    let last_byte = p.flow.byte(ink_end);
-    let start_run = p.runs.partition_point(|c| c.run.bytes.end <= first_byte);
+    let last_byte = p.flow.byte(fit_end);
+    let start_run = (p.runs.len() > 1)
+        .then(|| p.runs.partition_point(|c| c.run.bytes.end <= first_byte))
+        .unwrap_or(0);
     let mut r = start_run;
     let mut covered = first_byte;
     while covered < last_byte {
@@ -127,25 +124,51 @@ fn check_simple_ltr(
     }
     Some(SimpleLtrHeader {
         runs: start_run..r,
-        ink_end,
         base,
         forced_break,
     })
 }
 
 fn add_run_used(p: PreparedRef<'_>, (r_idx, indices): &RunSlice, pen: &mut f64, rtl: bool) {
-    let run_glyphs = &p.runs[*r_idx].glyphs[indices.clone()];
-    let clusters = run_glyphs.chunk_by(|a, b| a.cluster == b.cluster);
-    // Sum in logical order while keeping the shaper's glyph order
-    // within each cluster, exactly as the painter does.
-    let add = |cluster: &[Glyph]| {
-        *pen += cluster.iter().map(|g| f64::from(g.advance)).sum::<f64>();
-    };
-    if rtl {
-        clusters.rev().for_each(add);
-    } else {
-        clusters.for_each(add);
+    let glyphs = &p.runs[*r_idx].glyphs[indices.clone()];
+    if !rtl {
+        let mut i = 0;
+        while i < glyphs.len() {
+            let cluster = glyphs[i].cluster;
+            let mut adv = 0. + f64::from(glyphs[i].advance);
+            i += 1;
+            while i < glyphs.len() && glyphs[i].cluster == cluster {
+                adv += f64::from(glyphs[i].advance);
+                i += 1;
+            }
+            *pen += adv;
+        }
+        return;
     }
+    for cluster in glyphs.chunk_by(|a, b| a.cluster == b.cluster).rev() {
+        *pen += cluster.iter().map(|g| f64::from(g.advance)).sum::<f64>();
+    }
+}
+
+pub(in crate::lines) fn simple_ltr_line_used(
+    p: PreparedRef<'_>,
+    start: usize,
+    b: BreakPoint,
+    origin: f64,
+    caps: ShaperCapabilities,
+    glyph_limit: Option<usize>,
+) -> Option<(Range<usize>, f64)> {
+    let end = p.flow.index(b.byte());
+    let first = p.trim_start_at(start).min(end);
+    let fit_end = p.trim_end_at(end).max(first);
+    let (mut pen, mut glyphs, rtl) = (origin, 0usize, p.base_at(start) == 1);
+    let line = check_simple_ltr(p, start, end, first, fit_end, b, caps, |slice| {
+        glyphs += slice.1.len();
+        add_run_used(p, &slice, &mut pen, rtl);
+    })?;
+    glyph_limit
+        .is_none_or(|cap| glyphs <= cap)
+        .then_some((line.runs, pen - origin))
 }
 
 /// Zero-alloc exact glyphless line metrics for the proven plain cached LTR and
@@ -160,19 +183,12 @@ pub(in crate::lines) fn simple_ltr_line_range(
     available: f64,
     caps: ShaperCapabilities,
 ) -> Option<(LineRange, f64)> {
-    let end = p.flow.index(b.byte());
-    let first = p.trim_start_at(start).min(end);
-    let fit_end = p.trim_end_at(end).max(first);
-    let mut pen = origin;
-    let rtl = p.base_at(start) == 1;
-    let line = check_simple_ltr(p, start, end, first, fit_end, b, caps, |slice| {
-        add_run_used(p, &slice, &mut pen, rtl);
-    })?;
-    let (height, baseline) = p.plain_metrics(line.runs);
-    let used = pen - origin;
+    let (runs, used) = simple_ltr_line_used(p, start, b, origin, caps, None)?;
+    let (height, baseline) = p.plain_metrics(runs);
+    let cells = start..p.flow.index(b.byte());
     let range = LineRange::measured(
         &p.flow,
-        start..end,
+        cells,
         b,
         line_width(used, available),
         height,
@@ -344,7 +360,6 @@ impl PaintJob {
             self.steps += (self.end - self.start).max(1);
         }
         let style = &p.styles[0];
-        let ink_end = slice.ink_end;
         let base = slice.base;
         let (height, baseline) = p.plain_metrics(slice.runs);
         let direct = base == 0
@@ -367,8 +382,7 @@ impl PaintJob {
                     TextAlign::Center => spare / 2.,
                     TextAlign::Right => spare,
                     TextAlign::End if base == 0 => spare,
-                    TextAlign::Start if base == 1 => spare,
-                    TextAlign::Justify if base == 1 => spare,
+                    TextAlign::Start | TextAlign::Justify if base == 1 => spare,
                     _ => 0.,
                 };
             (aligned, Some(used))
@@ -377,7 +391,7 @@ impl PaintJob {
         let mut pen = aligned;
         let draw = |(run, indices): &RunSlice| {
             let cache = &p.runs[*run];
-            let mut end = p.flow.index(cache.run.bytes.end).min(ink_end);
+            let mut end = p.flow.index(cache.run.bytes.end).min(self.fit_end);
             let mut clusters = cache.glyphs[indices.clone()]
                 .chunk_by(|a, b| a.cluster == b.cluster)
                 .map(|cluster| (p.flow.index(cluster[0].cluster as usize), cluster))

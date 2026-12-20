@@ -93,12 +93,9 @@ struct MacPlaceholderCache: Equatable {
 extension NSTextField {
   func installLineCell(_ cell: NSTextFieldCell) {
     self.cell = cell
-    isEditable = true
-    isSelectable = true
-    isBezeled = true
-    bezelStyle = .roundedBezel
-    drawsBackground = true
-    usesSingleLineMode = true
+    (isEditable, isSelectable, isBezeled, bezelStyle, drawsBackground, usesSingleLineMode) = (
+      true, true, true, .roundedBezel, true, true
+    )
   }
 
   func applyPlaceholder(_ text: String, colour: NSColor?, dark: Bool = false) {
@@ -468,15 +465,11 @@ class SceneTextAreaView: NSTextView {
     container.widthTracksTextView = true
     textLayoutManager.textContainer = container
     super.init(frame: frame, textContainer: container)
-    isRichText = false
-    allowsUndo = true
-    isEditable = true
-    isSelectable = true
-    drawsBackground = false
+    (isRichText, allowsUndo, isEditable, isSelectable, drawsBackground) = (
+      false, true, true, true, false
+    )
     textContainerInset = NSSize(width: 6, height: 6)
-    isVerticallyResizable = true
-    isHorizontallyResizable = false
-    autoresizingMask = [.width]
+    (isVerticallyResizable, isHorizontallyResizable, autoresizingMask) = (true, false, [.width])
   }
 
   func applyPlaceholder(_ text: String, colour: NSColor?) {
@@ -717,7 +710,14 @@ extension NSTextView {
 // The engine stores the exact UTF-8 spelling. Swift String equality also
 // accepts canonically equivalent text with different bytes and edit offsets.
 func sameMacFieldValue(_ lhs: String, _ rhs: String) -> Bool {
-  lhs.utf8.elementsEqual(rhs.utf8)
+  let fast = lhs.utf8.withContiguousStorageIfAvailable { a in
+    rhs.utf8.withContiguousStorageIfAvailable { b in
+      a.count == b.count
+        && (a.baseAddress == b.baseAddress || a.count == 0
+          || memcmp(a.baseAddress!, b.baseAddress!, a.count) == 0)
+    }
+  }
+  return (fast ?? nil) ?? lhs.utf8.elementsEqual(rhs.utf8)
 }
 
 final class SceneTextAreaScroll: NSScrollView, MacBorderSurface {
@@ -757,12 +757,10 @@ final class SceneTextAreaScroll: NSScrollView, MacBorderSurface {
 
   override init(frame: NSRect) {
     super.init(frame: frame)
-    wantsLayer = true
-    drawsBackground = true
-    backgroundColor = .textBackgroundColor
-    borderType = .bezelBorder
-    hasVerticalScroller = true
-    autohidesScrollers = true
+    (wantsLayer, drawsBackground, backgroundColor, borderType) = (
+      true, true, .textBackgroundColor, .bezelBorder
+    )
+    (hasVerticalScroller, autohidesScrollers) = (true, true)
   }
 
   required init?(coder: NSCoder) {
