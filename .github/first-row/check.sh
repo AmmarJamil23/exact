@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+[[ $PAIR_INDEX =~ ^[0-5]$ ]]
 cd "$GITHUB_WORKSPACE"
 out="$RUNNER_TEMP/results"
 pin=6c5aa5ea7ce7436deecdc363df92dac5e390a3f2
@@ -10,7 +11,7 @@ git checkout --quiet --detach "$pin"
 test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
 test -z "$(git status --porcelain)"
 test "$(bun --version)" = 1.4.2
-{ git log -1 --format='%H %T'; uname -m; sw_vers; xcodebuild -version; bun --version; } >"$out/host.txt"
+{ git log -1 --format='%H %T'; uname -m; sysctl machdep.cpu.brand_string hw.ncpu; sw_vers; xcodebuild -version; bun --version; } >"$out/host.txt"
 
 export EXACT="$PWD" EXACT_FEEDBACK=0
 bun install --frozen-lockfile
@@ -31,15 +32,20 @@ trap cleanup EXIT
 export EXACT_SIM="$sim"
 
 cd "$RUNNER_TEMP"
-saved="$RUNNER_TEMP/signed"
-dest="$out/product"
-( cd "$saved" && shasum -a256 -c "$driver/verified.sha256" )
-cmp "$saved/inputs.sha256" "$driver/inputs.sha256"
-mkdir "$dest"
-cp "$driver/verified.sha256" "$dest/"
-cp "$saved/"{driver.txt,host.txt,bundle.json,symbols.json} "$dest/"
-ditto -x -k "$saved/app.zip" "$saved/product"
-python3 - "$saved" "$dest" <<'PY'
+bun "$driver/orders.mjs" >"$out/both-visits.json"
+echo "$PAIR_INDEX" >"$out/pair.txt"
+for arm in tag pair; do
+  saved="$RUNNER_TEMP/signed/$arm"
+  dest="$out/$arm/product"
+  manifest="$driver/verified.sha256"
+  if [[ $arm == pair ]]; then manifest="$driver/with-pair.sha256"; fi
+  ( cd "$saved" && shasum -a256 -c "$manifest" )
+  cmp "$saved/inputs.sha256" "$driver/inputs.sha256"
+  mkdir "$out/$arm" "$dest"
+  cp "$manifest" "$dest/verified.sha256"
+  cp "$saved/"{driver.txt,host.txt,bundle.json,symbols.json} "$dest/"
+  ditto -x -k "$saved/app.zip" "$saved/product"
+  python3 - "$saved" "$dest" <<'PY'
 import json,sys
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -52,6 +58,7 @@ assert manifest == json.loads((root / "bundle.json").read_bytes())
 assert manifest["uuid"].split()[1] == json.loads((root / "symbols.json").read_bytes())["uuid"]
 write(Path(sys.argv[2]) / "build.json", {**built, "path": str(product)})
 PY
+done
 cd "$app"
 xcrun simctl bootstatus "$sim" -b 2>&1 | tee "$out/boot.log"
 xcrun simctl list -j devices | python3 -c 'import json,sys;print(json.dumps({r:d for r,ds in json.load(sys.stdin)["devices"].items() for d in ds if d["udid"]==sys.argv[1]}))' "$sim" >"$out/sim.json"
@@ -79,7 +86,7 @@ with dest.open("x") as f:
 sys.stdout.writelines(difflib.unified_diff(original.splitlines(True), longer.splitlines(True), source.name, dest.name))
 PY
 shasum -a256 "$TRAIN_TOUCH_DRIVER" >"$out/startup.sha256"
-bun "$driver/experiment.mjs" "$sim" "$out"
+bun "$driver/experiment.mjs" "$sim" "$out" "$PAIR_INDEX"
 shasum -a256 -c "$out/startup.sha256"
 unlink "$TRAIN_TOUCH_DRIVER"
 test -z "$(git -C "$EXACT" status --porcelain)"

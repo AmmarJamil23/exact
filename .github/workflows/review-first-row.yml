@@ -1,7 +1,7 @@
-name: Time a first visit when the data arrives
+name: Compare two releases at the first reply
 on:
   push:
-    branches: [checks/visit-after-data-056e3a]
+    branches: [checks/match-the-first-reply-056e3a]
     paths: [.github/workflows/review-first-row.yml, '.github/first-row/**']
 
 permissions:
@@ -11,12 +11,19 @@ jobs:
   visit:
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 100
+    name: First reply · pair ${{ matrix.index }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        index: [0, 1, 2, 3, 4, 5]
+    timeout-minutes: 65
     defaults:
       run:
         shell: bash
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      PAIR_INDEX: ${{ matrix.index }}
       VISIT: 55e84cb0d548c1a11ee752fddc324bafe5da3bd1
       INSPECT: 3bff7e61d4f08c6ecd03d15c0d57b4642a2affbf
     steps:
@@ -51,7 +58,15 @@ jobs:
           run-id: 50635346010
           artifact-ids: 17371515406
           merge-multiple: true
-          path: ${{ runner.temp }}/signed
+          path: ${{ runner.temp }}/signed/tag
+      - name: Read the signed station with both fixes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50642580352
+          artifact-ids: 17374366261
+          merge-multiple: true
+          path: ${{ runner.temp }}/signed/pair
       - name: Load a board and buy a ticket
         id: visit
         run: bash "$RUNNER_TEMP/driver/check.sh"
@@ -59,7 +74,7 @@ jobs:
         if: ${{ !cancelled() && (steps.visit.outcome == 'success' || steps.visit.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: visit-with-a-reply
+          name: first-reply-pair-${{ matrix.index }}
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 7

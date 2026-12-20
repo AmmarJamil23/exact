@@ -67,7 +67,7 @@ export async function visit(phone, trial, dir, point, series) {
     save(dir + '/trial.json', { ...trial, series, link, url, point });
     const trace = dir + '/trace.jsonl';
     const extra = mode === 'feel'
-      ? Object.fromEntries(Object.entries(recorderEnv(trace, { hold: 25 })).map(([k, v]) => ['SIMCTL_CHILD_' + k, v]))
+      ? Object.fromEntries(Object.entries({ ...recorderEnv(trace, { hold: 25, sample: 0 }), FEEL_STACKS: '0' }).map(([k, v]) => ['SIMCTL_CHILD_' + k, v]))
       : {};
     const start = stamp();
     const launch = await sim(['launch', udid, id], extra);
@@ -97,8 +97,8 @@ export async function visit(phone, trial, dir, point, series) {
     }
     const response = await within(feed.first, 35_000, 'the first reply');
     assert.equal(response.count, count);
-    // Capture the next two seconds without asking the app for its tree.
-    await sleep(2000);
+    // Bound the measured window without asking the app for its tree.
+    await sleep(count === 80 ? 6000 : 3000);
     log({ endOfTiming: true });
     if (stop && mode !== 'film') { const finish = stop; stop = undefined; await finish(); }
 

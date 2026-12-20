@@ -1,29 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { check, forRun } from './orders.mjs';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { visit } from './visit.mjs';
 import { here, id, identify, save, sim, stamp } from './capture.mjs';
 
-export function plan() {
-  const table = { count: 40, days: 'fortnight', kind: 'icons', delay: 400, when: 'reply', offset: 16, mode: 'plain' };
-  return [
-    { ...table, count: 1, days: 'week', offset: null },
-    table,
-    { ...table, mode: 'frames' },
-    { ...table, mode: 'frames', when: 'empty', delay: 4000, offset: 1400 },
-    { ...table, mode: 'frames', delay: 4000 },
-    { ...table, mode: 'feel' },
-    { ...table, mode: 'tree', offset: null },
-    { ...table, mode: 'film' },
-    { ...table, mode: 'sample' },
-  ];
-}
-
-async function experiment(udid, out) {
+async function experiment(udid, out, visits, previous) {
   const receipts = join(out, 'product');
-  const trials = plan();
+  const trials = visits.map(v => v.trial);
   save(out + '/plan.json', { trials, start: stamp(), udid, recipe: process.env.GITHUB_SHA });
   const verify = verb => execFileSync('python3', [here + '/installed.py', verb, receipts, id, udid], { timeout: 300_000 });
   verify('install');
@@ -31,6 +16,10 @@ async function experiment(udid, out) {
     const app = realpathSync(await sim(['get_app_container', udid, id, 'app']));
     const data = realpathSync(await sim(['get_app_container', udid, id, 'data']));
     assert(app.includes('/' + udid + '/') && data.includes('/' + udid + '/') && app.endsWith('.app'));
+    if (previous) {
+      assert.notEqual(data, previous.data, 'reused the first install’s data directory');
+      assert.notEqual(app, previous.app, 'reused the first install’s bundle path');
+    }
     const { executable } = JSON.parse(readFileSync(receipts + '/install.json'));
     const binary = realpathSync(join(app, executable));
     assert.equal(binary, join(app, 'First Visit'));
@@ -44,14 +33,12 @@ async function experiment(udid, out) {
       const pid = Number(launch.match(/: (\d+)$/)?.[1]);
       save(out + '/before-trials.json', await identify(pid, binary));
       await sim(['terminate', udid, id]);
-      const used = new Set(), errors = {};
+      const errors = {};
       let point = null;
       for (const [i, trial] of trials.entries()) {
         const dir = join(out, 'trial-' + i);
         mkdirSync(dir);
-        let series;
-        do { series = randomBytes(2).toString('hex').toUpperCase(); } while (used.has(series));
-        used.add(series);
+        const { series } = visits[i];
         console.log('Visit', i, JSON.stringify({ series, ...trial }));
         try { point = await visit({ udid, touches, binary, tmp: data + '/tmp' }, trial, dir, point, series); }
         catch (e) {
@@ -61,7 +48,7 @@ async function experiment(udid, out) {
         }
       }
       save(out + '/errors.json', errors);
-      assert.deepEqual(errors, {});
+      return { errors, data, app };
     } finally {
       try { await touches.end(); } finally { await touches.close(); }
     }
@@ -70,4 +57,20 @@ async function experiment(udid, out) {
   }
 }
 
-if (import.meta.main) await experiment(...process.argv.slice(2));
+export function blockForRun(out, index, env = process.env) {
+  assert.match(index, /^[0-5]$/);
+  const blocks = check(JSON.parse(readFileSync(join(out, 'both-visits.json'))));
+  assert.deepEqual(blocks, forRun(env));
+  return blocks[Number(index)];
+}
+if (import.meta.main) {
+  const [udid, out, index] = process.argv.slice(2);
+  const b = blockForRun(out, index);
+  const failures = {};
+  let previous;
+  for (const arm of b.order) {
+    previous = await experiment(udid, join(out, arm), b.visits, previous);
+    if (Object.keys(previous.errors).length) failures[arm] = previous.errors;
+  }
+  assert.deepEqual(failures, {});
+}
