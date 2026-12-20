@@ -1,0 +1,61 @@
+name: Cold starts from landscape
+on:
+  push:
+    branches: [review/glass-cold-visit]
+    paths: ['.github/cold-visit/**', .github/workflows/film-cold-start.yml]
+permissions:
+  actions: read
+jobs:
+  phone:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 100
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
+    steps:
+      - name: Read the pinned tests
+        shell: bash
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$RECEIPTS" "$GITHUB_SHA"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          git sparse-checkout set --cone .github/cold-visit apple/tool/tests/dialog_access/Observe.xcodeproj
+          git checkout -q --detach "$GITHUB_SHA"
+          d="$RUNNER_TEMP/visit"
+          cp -R .github/cold-visit "$d"
+          git show "$RECEIPTS:.github/date-face/capture.py" >"$d/receipts.py"
+          cp -R apple/tool/tests/dialog_access/Observe.xcodeproj "$d/"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '17356242919'
+          run-id: 50600378567
+          merge-multiple: true
+          path: ${{ runner.temp }}/visit/products/main
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '17356120375'
+          run-id: 50598419268
+          merge-multiple: true
+          path: ${{ runner.temp }}/visit/products/reported
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '17355597031'
+          run-id: 50597670238
+          merge-multiple: true
+          path: ${{ runner.temp }}/visit/products/two
+          github-token: ${{ github.token }}
+      - name: Film the first frame on iOS 26.3.1
+        run: python3 -u "$RUNNER_TEMP/visit/visit.py"
+      - name: Keep each visit, including failed cases
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cold-starts
+          path: ${{ runner.temp }}/cold-results
+          retention-days: 5
+          if-no-files-found: error
