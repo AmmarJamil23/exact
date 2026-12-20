@@ -5,7 +5,7 @@ Add a Supabase backend (Auth, tables, Storage, Functions) to the Exact app in th
 
 2. If I did not say which tables, buckets and functions the app uses, ask me before you write code. Ask me for my project's URL and publishable key: they are settings, and neither is a secret. Put no secret key in the app. The project setup is mine: read `bun exact.mjs docs supabase accounts` and tell me what the project needs.
 
-3. Install the clients: `bun add @supabase/postgrest-js @supabase/storage-js @supabase/functions-js`. Do not add `supabase-js` or `auth-js`, and do not use Realtime: they do not run here (`bun exact.mjs docs supabase limits`).
+3. Install the clients: `bun add @supabase/postgrest-js @supabase/storage-js @supabase/functions-js`. Use these clients and the recipe’s Auth calls. The umbrella client expects WebSocket for Realtime (`bun exact.mjs docs supabase limits`).
 
 4. Write `supabase.ts` beside app.ts: copy it whole from `bun exact.mjs docs supabase session` and the section after it. As that section says, declare `"env": ["SUPABASE_URL", "SUPABASE_KEY"]` in app.json, and put their values in `.env.local`.
 

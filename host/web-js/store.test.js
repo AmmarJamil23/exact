@@ -5,9 +5,9 @@ import { chromium } from '../../scripts/agent-launch.mjs';
 import { runtimeSource } from '../web/tests/stand-ins.mjs';
 const chromeTest = need('chrome', chromium().unavailable);
 
-// The build copies navigation.js and prompt-glue.js in from host/web and writes names.js.
-const nav = await import("../web/navigation.js");
-mock.module("./navigation.js", () => nav);
+// The build copies the host modules from host/web and writes names.js.
+mock.module("./navigation.js", () => import("../web/navigation.js"));
+mock.module("./storage-environment.js", () => import("../web/storage-environment.js"));
 mock.module("./prompt-glue.js", () => ({}));
 mock.module("./alert-message.js", () => ({}));
 mock.module("./menu-rows.js", () => ({}));
@@ -61,21 +61,34 @@ test("keeping what is already kept is no write", () => {
   expect(Store.get("token")).toBeUndefined();
 });
 
-test("a shared-store lock reads another realm's committed value before writing", async () => {
+test("a lease tells readers when it discovers a peer change or loses a secret", async () => {
   const { exclusiveSecret } = await import('../web/storage-environment.js');
   const saved = ['navigator', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
   const disk = new Map([['test.token', 'new']]);
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: k => disk.get(k) ?? null, setItem: (k, v) => disk.set(k, v), removeItem: k => disk.delete(k) } });
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: async (_name, work) => work() } } });
-  const store = { map: new Map([['token', 'stale']]), pending: new Map(), persist() {} };
+  const seen = [];
+  const store = { ...Store, map: new Map([['token', 'stale']]), pending: new Map(), writes: [], changedAt: new Map(),
+    onPeer(k) { seen.push([k, this.get(k)]); }, persist() {} };
+  const read = () => exclusiveSecret(store, 'test.', 'token', async () => store.get('token'));
   try {
-    expect(await exclusiveSecret(store, 'test.', 'token', async () => store.map.get('token'))).toBe('new');
+    expect(await read()).toBe('new');
     store.pending.set('token', {});
-    expect(await exclusiveSecret(store, 'test.', 'token', async () => store.map.get('token'))).toBe('new');
+    expect(await read()).toBe('new');
     expect(store.pending.size).toBe(0);
     await expect(exclusiveSecret(store, 'test.', 'token', async () => { store.pending.set('token', {}); })).rejects.toThrow('persisted');
     expect(store.pending.size).toBe(0);
     expect(disk.has('test.token')).toBe(false);
+    expect(seen).toEqual([['token', 'new'], ['token', undefined]]);
+    store.map.set('token', 'spent');
+    disk.set('test.token', 'spent');
+    disk.set('exact.exclusive.test.token', '1');
+    expect(await read()).toBeUndefined();
+    expect(disk.size).toBe(0);
+    disk.set('test.token', 'current');
+    await expect(exclusiveSecret(store, 'test.', 'token', async arm => { arm(); throw new Error('interrupted'); })).rejects.toThrow('interrupted');
+    expect(disk.size).toBe(0);
+    expect(seen.slice(2)).toEqual([['token', undefined], ['token', 'current'], ['token', undefined]]);
   } finally {
     for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
   }
@@ -83,7 +96,6 @@ test("a shared-store lock reads another realm's committed value before writing",
 
 
 test("failed secret writes cannot overwrite a later realm's rotation", async () => {
-  const { exclusiveSecret } = await import('../web/storage-environment.js');
   const saved = ['navigator', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
   const disk = new Map([['exact.secret.token', 'old']]); let fail = true;
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: k => disk.get(k) ?? null,
@@ -92,15 +104,23 @@ test("failed secret writes cannot overwrite a later realm's rotation", async () 
   Store.map = new Map([['token', 'old']]); Store.writes = []; Store.pending.clear();
   try {
     Store.writes.push(['token', 'ordinary-stale']); Store.persist();
-    disk.set('exact.secret.token', 'another-realm'); fail = false; await Store.persist();
+    disk.set('exact.secret.token', 'another-realm');
+    Store.peer('token', 'another-realm');
+    fail = false; await Store.persist();
     expect(disk.get('exact.secret.token')).toBe('another-realm');
-    await expect(exclusiveSecret(Store, 'exact.secret.', 'token', async () => { fail = true; Store.writes.push(['token', 'rotated-A']); })).rejects.toThrow('persisted');
+    expect(Store.get('token')).toBe('another-realm');
+    await expect(Store.exclusive('token', async () => { fail = true; Store.writes.push(['token', 'rotated-A']); })).rejects.toThrow('persisted');
     expect(Store.pending.size).toBe(0);
     disk.set('exact.secret.token', 'rotated-B'); disk.delete('exact.exclusive.exact.secret.token'); fail = false; Store.persist();
     expect(disk.get('exact.secret.token')).toBe('rotated-B');
     Store.writes.push(['token', 'queued-before-lease']);
-    expect(await exclusiveSecret(Store, 'exact.secret.', 'token', async () => Store.get('token'))).toBe('rotated-B');
+    expect(await Store.exclusive('token', async () => Store.get('token'))).toBe('rotated-B');
     expect(disk.get('exact.secret.token')).toBe('rotated-B');
+    await expect(Store.exclusive('token', async () => {
+      Store.set('token', 'rotated-C');
+      localStorage.getItem = () => { throw new Error('read blocked'); };
+    })).rejects.toThrow('persisted');
+    expect([Store.get('token'), disk.get('exact.secret.token')]).toEqual([undefined, undefined]);
   } finally {
     Store.writes = []; Store.pending.clear();
     for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
@@ -108,52 +128,56 @@ test("failed secret writes cannot overwrite a later realm's rotation", async () 
 });
 
 
-test("a new secret owner invalidates a credential left by an interrupted update", async () => {
-  const { exclusiveSecret } = await import('../web/storage-environment.js');
-  const saved = ['navigator', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
-  const disk = new Map([['test.token', 'spent'], ['exact.exclusive.test.token', '1']]);
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: k => disk.get(k) ?? null, setItem: (k, v) => disk.set(k, v), removeItem: k => disk.delete(k) } });
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: async (_name, work) => work() } } });
-  const store = { map: new Map([['token', 'spent']]), pending: new Map(), persist() {} };
-  try {
-    expect(await exclusiveSecret(store, 'test.', 'token', async () => store.map.get('token'))).toBeUndefined();
-    expect(disk.size).toBe(0);
-    disk.set('test.token', 'current');
-    await expect(exclusiveSecret(store, 'test.', 'token', async arm => { arm(); throw new Error('interrupted'); })).rejects.toThrow('interrupted');
-    expect(disk.size).toBe(0);
-  } finally {
-    for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
-  }
-});
-
 // LLP 1146 D5, as on every host: recovery is armed by a lease's first write or request with effects, and only an
 // armed lease that fails loses the secret.
 test("a secret lease is armed by its first write, and a failed lease that never armed keeps the secret", async () => {
   const { exclusiveSecret } = await import('../web/storage-environment.js');
   const saved = ['navigator', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
-  const disk = new Map([['exact.secret.token', 'old']]), marker = 'exact.exclusive.exact.secret.token';
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: k => disk.get(k) ?? null, setItem: (k, v) => disk.set(k, v), removeItem: k => disk.delete(k) } });
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: async (_name, work) => work() } } });
+  const key = 'exact.secret.token', marker = 'exact.exclusive.' + key, disk = new Map([[key, 'old']]);
+  // Model another tab seeing the final storage change in a later task.
+  const publication = new MessageChannel();
+  let published = false, released, blocked;
+  publication.port1.onmessage = () => { published = true; };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: k => disk.get(k) ?? null, setItem: (k, v) => disk.set(k, v),
+    removeItem(k) {
+      if (k === blocked) throw Error('removal blocked');
+      if (disk.delete(k) && (k === marker || blocked === marker)) publication.port2.postMessage(null);
+    },
+  } });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: {
+    request: (_name, work) => work().finally(() => { released = published; }),
+  } } });
+  const lease = work => exclusiveSecret(Store, 'exact.secret.', 'token', work);
   Store.map = new Map(); Store.writes = []; Store.pending.clear();
   try {
-    await expect(exclusiveSecret(Store, 'exact.secret.', 'token', async () => {
-      Store.set('token', 'old'); // keeping what it holds is no write
-      expect(disk.has(marker)).toBe(false);
-      throw new Error('before any write');
-    })).rejects.toThrow('before any write');
-    expect([...disk]).toEqual([['exact.secret.token', 'old']]);
-    await expect(exclusiveSecret(Store, 'exact.secret.', 'absent', async () => {
-      Store.set('absent', null); // nor is forgetting what it does not hold
-      expect(disk.has('exact.exclusive.exact.secret.absent')).toBe(false);
-      throw new Error('forgot nothing');
-    })).rejects.toThrow('forgot nothing');
-    await expect(exclusiveSecret(Store, 'exact.secret.', 'token', async () => {
-      Store.set('token', 'partial');
-      expect(disk.get(marker)).toBe('1');
-      throw new Error('after a write');
-    })).rejects.toThrow('after a write');
-    expect([...disk]).toEqual([]);
+    for (const [name, value, armed] of [['token', 'old', false], ['absent', null, false], ['token', 'partial', true]]) {
+      await expect(exclusiveSecret(Store, 'exact.secret.', name, async () => {
+        Store.set(name, value);
+        expect(disk.get('exact.exclusive.exact.secret.' + name)).toBe(armed ? '1' : undefined);
+        throw Error('interrupted');
+      })).rejects.toThrow('interrupted');
+      expect([...disk]).toEqual(armed ? [] : [[key, 'old']]);
+    }
+    expect(released).toBe(true);
+    published = false;
+    blocked = marker;
+    await expect(lease(() => Store.set('token', 'rotated'))).rejects.toThrow('removal blocked');
+    expect([Store.get('token'), ...disk]).toEqual([undefined, [marker, '1']]);
+    expect(released).toBe(true);
+    blocked = key;
+    Store.map.set('token', 'spent');
+    disk.set(key, 'spent');
+    await expect(lease(() => Store.get('token'))).rejects.toThrow('removal blocked');
+    expect(Store.get('token')).toBeUndefined();
+    blocked = null;
+    expect(await lease(() => Store.get('token'))).toBeUndefined();
+    expect(disk.size).toBe(0);
+    blocked = marker;
+    disk.set(key, 'current');
+    expect(await lease(() => Store.get('token'))).toBe('current');
   } finally {
+    publication.port1.close(); publication.port2.close();
     Store.map = new Map(); Store.writes = []; Store.pending.clear();
     for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
   }
@@ -180,12 +204,12 @@ test("an answer's lease inside its own is refused, and another answer's waits fo
   Store.map = new Map(); Store.writes = []; Store.pending.clear();
   try {
     const a = {}, b = {};
-    let inner, other;
-    let reacted;
+    let inner, other, reacted;
+    const nested = () => store.exclusive('token', async () => 'ran').catch(e => e.message);
     const first = as(a, () => store.exclusive('token', () => {
-      inner = store.exclusive('token', async () => 'inner ran');
+      inner = nested();
       // A promise reaction's answer, as ts-fetch.js's AnswerPromise makes it current
-      reacted = (() => { const before = current; current = null; reaction = a; try { return store.exclusive('token', async () => 'reaction ran'); } finally { current = before; reaction = null; } })();
+      reacted = (() => { const before = current; current = null; reaction = a; try { return nested(); } finally { current = before; reaction = null; } })();
       other = as(b, () => store.exclusive('token', async () => store.get('token')));
       store.set('token', 'first');
       return 'first';
@@ -193,8 +217,8 @@ test("an answer's lease inside its own is refused, and another answer's waits fo
     // What follows a lease is still its answer's: the lease answers the answer's promise.
     expect(first).toBeInstanceOf(Owned);
     expect(await first).toBe('first');
-    expect(await inner.catch(e => e.message)).toBe('nested secret leases are unsupported');
-    expect(await reacted.catch(e => e.message)).toBe('nested secret leases are unsupported');
+    expect(await inner).toBe('nested secret leases are unsupported');
+    expect(await reacted).toBe('nested secret leases are unsupported');
     expect(await other).toBe('first');
     expect(await as(a, () => store.exclusive('token', async () => store.get('token')))).toBe('first');
   } finally {
@@ -716,7 +740,7 @@ test("a kept key's name holds its new handle only once the pair is kept, and the
   expect(await store.key('token')).toBe(second);
 });
 
-test('a memory-only kept key stays live in this page, never persists to localStorage, and clears any older persisted entry', async () => {
+test('a peer update respects pending writes, sign-out and memory-only keys', async () => {
   const { keyStore, exclusiveSecret } = await import('../web/storage-environment.js');
   const granted = { version: 1, entries: [[1, 'secret.keep token', ['secret-keep', 'token'], null]], error: null, seal: 'b22a759eedfe6bc2' };
   const disk = new Map([['exact.secret.token', 'stale-persisted']]);
@@ -735,6 +759,23 @@ test('a memory-only kept key stays live in this page, never persists to localSto
   try {
     Store.load();
     expect(Store.get('token')).toBe('stale-persisted');
+    const peer = (newValue, key = 'exact.secret.token') =>
+      dispatchEvent(Object.assign(new Event('storage'), { storageArea: localStorage, key, newValue }));
+    disk.set('exact.secret.token', 'rotated');
+    peer('rotated');
+    peer(null, null); // A delayed clear cannot erase the rotation.
+    expect(Store.get('token')).toBe('rotated');
+    Store.set('token', 'mine');
+    disk.delete('exact.secret.token');
+    peer(null);
+    expect(Store.get('token')).toBe('mine');
+    await Store.persist();
+    disk.delete('exact.secret.token');
+    peer(null);
+    peer('rotated'); // A late refresh cannot undo sign-out.
+    expect(Store.get('token')).toBeUndefined();
+    disk.set('exact.secret.token', 'old');
+    peer('old');
     // No indexedDB -> memory-only keyStore (same non-persisted path as WebKit DataCloneError).
     const service = keyStore('test-mem', null, () => {});
     const facade = createSecretFacade(
@@ -743,6 +784,7 @@ test('a memory-only kept key stays live in this page, never persists to localSto
     );
     await facade.keepKey('token', pair);
     await Store.persist();
+    peer('old');
     expect(facade.has('token')).toBe(true);
     expect(Store.get('token')).toMatch(/^exact\.key:mem:/);
     expect(await facade.key('token')).toEqual(pair);
@@ -783,19 +825,6 @@ test('denied secret writes throw ordinary errors', () => {
   const denied = (() => { try { store.set('missing', 'x'); } catch (error) { return error; } })();
   expect(denied).toBeInstanceOf(Error);
   expect(denied.refuse).toBeUndefined();
-});
-
-// LLP 1030.004 D2: another tab's write or removal of a key is taken, unless this tab owes its own write of it.
-test("another tab's store write is taken unless this tab's own is owed", () => {
-  Store.map = new Map([["token", "old"], ["gone", "x"]]); Store.writes = []; Store.pending.clear();
-  Store.peer("token", "theirs");
-  expect(Store.get("token")).toBe("theirs");
-  Store.peer("gone", null);
-  expect(Store.get("gone")).toBeUndefined();
-  Store.set("token", "mine");
-  Store.peer("token", "later");
-  expect(Store.get("token")).toBe("mine");
-  Store.writes = [];
 });
 
 // A request with effects arms its answer's lease before it goes (LLP 1146 D5), as a native host's park does; a GET
@@ -887,6 +916,67 @@ test('the render fetch boundary defers effective credentials before the cache or
     expect(page.deferred).toEqual([true, true, true, true, false, false, false, false, true]);
     expect(sent).toEqual(['https://site.test/public', 'https://api.test/current', 'https://other.test/public']);
   } finally { page?.dispose(); globalThis.fetch = saved; }
+});
+
+test('the Supabase recipe reads the current session and retries only a lost refresh reply', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const { transformSync } = await import('rolldown/utils');
+  const guide = await Bun.file(new URL('../../docs/contract-for-agents.md', import.meta.url)).text();
+  const source = guide.split('### Supabase session\n')[1].split('```ts\n').slice(1, 3)
+    .map(block => block.split('\n```')[0]).join('\n').replace(/^import .*$/gm, '').replace(/^export /gm, '');
+  const code = transformSync('supabase.ts', source, { define: { 'import.meta.env': '{}' } }).code;
+  const requests = [];
+  let reply;
+  const fetch = async (_, init) => {
+    requests.push(init.body ? JSON.parse(init.body) : init.headers.Authorization);
+    if (reply) return reply();
+    throw Error('sent');
+  };
+  const { session, signOut, signInWithApple, supabase, PROJECT } = runInNewContext(code + '\n({ session, signOut, signInWithApple, supabase, PROJECT })', { fetch });
+  const kept = (token, is_anonymous = false) => JSON.stringify({ project: PROJECT, user: { id: 'a', is_anonymous }, access_token: token, refresh_token: 'old', expires_at: 3600, expires_in: 3600 });
+  let local = kept('old'), shared = null;
+  const store = { get: () => local, set: (_, value) => { shared = value; }, forget: () => { shared = null; }, exclusive: (_, work) => { local = shared; return work(); } };
+  expect(await session(store, 0)).toBeNull();
+  shared = kept('rotated');
+  expect((await session(store)).access_token).toBe('rotated');
+  await expect(supabase(store, 3600000, 'b')).rejects.toMatchObject({ code: 'signed_out' });
+  const apple = (now, switching = false) => signInWithApple(store, 'apple', 'nonce', now, 'a', switching);
+  for (const flag of ['false', false]) {
+    shared = kept('rotated', flag);
+    for (const now of [0, 3600000]) await expect(apple(now)).rejects.toMatchObject({ code: 'already_linked' });
+  }
+  expect(requests).toHaveLength(0);
+  await expect(apple(0, true)).rejects.toThrow('sent');
+  expect(requests).toEqual([{ provider: 'apple', id_token: 'apple', nonce: 'nonce' }]);
+  await signOut(store, 0, 'b');
+  expect([shared, requests.slice(1)]).toEqual([kept('rotated'), []]);
+  await signOut(store, 0, 'a');
+  expect([shared, requests.slice(1)]).toEqual([null, ['Bearer rotated']]);
+  const fresh = { access_token: 'a.b_1-~/+=', refresh_token: 'next', expires_in: 3600, user: { id: 'a' } };
+  shared = kept('expired', true);
+  for (const fields of [{ access_token: '\r\n' }, { access_token: 'a\nb' }, { access_token: 'a b' }, { refresh_token: '' }, { expires_in: '3600' }, { expires_in: 0.5 }, { user: { id: 'b' } }]) {
+    reply = () => Response.json({ ...fresh, ...fields });
+    for (const run of [() => session(store, 3600000), () => apple(0)]) {
+      await expect(run()).rejects.toMatchObject({ code: 'bad_session' });
+      expect(shared).toBe(kept('expired', true));
+    }
+  }
+  reply = () => Response.json({ ...fresh, user: { id: '' } });
+  await expect(apple(0, true)).rejects.toMatchObject({ code: 'bad_session' });
+  reply = () => Response.json({ ...fresh, user: { id: 'b' } });
+  await apple(0, true);
+  expect(JSON.parse(shared).user.id).toBe('b');
+  shared = kept('expired');
+  for (const [status, body] of [[429, 'Slow down'], [502, ''], [200, 'null'], [503, '{"error_code":"session_expired"}']]) {
+    requests.length = 0;
+    reply = () => new Response(body, { status });
+    await expect(session(store, 3600000)).rejects.toMatchObject({ status });
+    expect([requests.length, shared]).toEqual([1, kept('expired')]);
+  }
+  requests.length = 0;
+  reply = () => requests.length === 1 ? Promise.reject(Error('lost')) : Response.json({ error_code: 'session_expired' }, { status: 400 });
+  expect(await session(store, 3600000)).toBeNull();
+  expect([requests.length, shared]).toEqual([2, null]);
 });
 
 test('the web-session recipe selects cookies or native storage at run time', async () => {

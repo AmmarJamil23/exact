@@ -163,6 +163,7 @@ pub fn typescript_exporting(
            /** Throws `NotSupportedError` when the name would be kept locked and this device keeps no locked secret. */\n\
            set(name: string, value: string): void;\n\
            forget(name: string): void;\n\
+           exclusive<T>(name: string, work: () => T | globalThis.PromiseLike<T>): Promise<globalThis.Awaited<T>>;\n\
            /** A value is kept under `name`, locked or not. */\n\
            has(name: string): boolean;\n\
            /** `name` is kept under its presence policy, or awaits the move to it. */\n\

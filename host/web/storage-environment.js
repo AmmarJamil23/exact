@@ -164,20 +164,21 @@ export function keyStore(name, indexedDB, say) {
 /** A kept session's read/modify/write spans every tab sharing its localStorage key. */
 export function exclusiveSecret(store, prefix, name, work) {
   if (!globalThis.navigator?.locks) return Promise.reject(Object.assign(new Error('This browser cannot coordinate shared secret updates'), { name: 'NotSupportedError' }));
-  return navigator.locks.request(`${prefix}${name}`, async () => {
+  const key = prefix + name, marker = `exact.exclusive.${key}`;
+  return navigator.locks.request(key, async () => {
     const discard = () => {
       store.pending.delete(name);
       if (store.writes) store.writes = store.writes.filter(([key]) => key !== name);
     };
-    const key = prefix + name, marker = `exact.exclusive.${key}`;
+    const forget = () => { try { localStorage.removeItem(key); } finally { store.peer(name, null); } };
     // A prior failed write belongs to an older snapshot, never this lease.
     discard();
     if (localStorage.getItem(marker) != null) {
-      localStorage.removeItem(key); localStorage.removeItem(marker); store.map.delete(name);
+      forget(); localStorage.removeItem(marker);
     }
     const fresh = localStorage.getItem(key);
-    if (fresh != null) store.map.set(name, fresh);
-    else if (!store.map.get(name)?.startsWith(MEM)) store.map.delete(name);
+    // A lease can see another tab's change before its storage event. Wake readers on the first observation.
+    if (fresh != null || !store.map.get(name)?.startsWith(MEM)) store.peer(name, fresh);
     // Recovery is armed before the lease's first write (the store's `set`) or request with effects (`work`'s
     // argument), as on every host (LLP 1146 D5): an armed lease that fails or is cut off loses the secret.
     let armed = false;
@@ -186,13 +187,22 @@ export function exclusiveSecret(store, prefix, name, work) {
     let completed = false;
     try { const value = await work(arm); completed = true; return value; } finally {
       try { store.persist(); } finally { store.leased.delete(name); }
-      if (store.pending.has(name)) {
-        discard(); store.map.delete(name);
-        localStorage.removeItem(key);
-        throw new Error('The shared secret could not be persisted');
+      const failed = store.pending.has(name);
+      try {
+        if (failed || (!completed && armed)) { discard(); forget(); }
+        if (failed) throw new Error('The shared secret could not be persisted');
+        // A token is unusable while the next lease must discard it.
+        if (armed) {
+          try { localStorage.removeItem(marker); } catch (error) { if (completed) forget(); throw error; }
+        }
+      } finally {
+        // Firefox can grant the next tab the lock before it sees the previous task's storage changes.
+        if (armed) await new Promise(resolve => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
+          channel.port2.postMessage(null);
+        });
       }
-      if (!completed && armed) { discard(); store.map.delete(name); localStorage.removeItem(key); }
-      localStorage.removeItem(marker);
     }
   });
 }

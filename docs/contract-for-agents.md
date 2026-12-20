@@ -2733,15 +2733,14 @@ tried against a loopback stand-in for Supabase's APIs, not a live project.
 
 ### Supabase session
 
-Copy `supabase.ts` whole, this section's code and the next one's. The origin and the publishable key are settings:
-`"env": ["SUPABASE_URL", "SUPABASE_KEY"]` in app.json, their values in
-`.env.local`. Each Auth call keeps its reply under the `secret.keep` name; a
-change to the session holds that name's lease (`store.exclusive`, LLP 1146 D5),
-which ends when its callback settles. On every host, a callback that fails after
-its first write that changes the value, or after it starts a request with effects,
-loses the secret; one that fails before either keeps it. An answer holds one lease
-at a time: a second `store.exclusive` while its first waits or is held is refused
-with "nested secret leases are unsupported".
+Copy the two code blocks into `supabase.ts`. Declare `SUPABASE_URL` and
+`SUPABASE_KEY` in app.json's `env` array and set the origin and publishable key
+in `.env.local`. Each session read or change takes the `secret.keep` lease
+(`store.exclusive`, LLP 1146 D5). Use Web Locks on the web and shared secrets on
+native. Await one `supabase(store, now, user)` per answer before parallel requests.
+Overlapping leases in an answer fail with "nested secret leases are unsupported".
+The lease ends when the callback settles. A failure loses the secret only after a
+write changes it or a request with effects starts.
 
 ```ts
 import { PostgrestClient } from '@supabase/postgrest-js';
@@ -2762,31 +2761,30 @@ export class AuthError extends Error {
 // Auth's answers to a refresh token it will never take again.
 const ENDED = ['refresh_token_not_found', 'refresh_token_already_used', 'session_not_found', 'session_expired'];
 
-// The session's changes, one at a time: a refresh, a sign-in and a sign-out each
-// read what is kept inside the lease, so none writes over another's result. A
-// lease whose work throws after a POST forgets the secret (LLP 1146 D5), so the
-// work's error is carried out of the lease and thrown there.
+// Throw outside the lease. A callback that throws after a POST loses the secret (LLP 1146 D5).
 async function exclusive<T>(store: Store, work: () => Promise<T>): Promise<T> {
-  type Done = { value: T } | { error: unknown };
-  const leased = store as Store & { exclusive(name: string, work: () => Promise<Done>): Promise<Done> };
-  const done = await leased.exclusive(SESSION, () => work().then((value) => ({ value }), (error: unknown) => ({ error })));
+  const done = await store.exclusive(SESSION, () => work().then((value) => ({ value }), (error: unknown) => ({ error })));
   if ('error' in done) throw done.error;
   return done.value;
 }
-// A session kept for another project's URL is not this one's.
-const kept = (store: Store): Session | null => {
+// Check the queued action's owner before spending a refresh token.
+const kept = (store: Store, user?: string): Session | null => {
   const s: Session | null = JSON.parse(store.get(SESSION) ?? 'null');
-  return s?.project === PROJECT ? s : null;
+  return s?.project === PROJECT && (user === undefined || s.user.id === user) ? s : null;
 };
 
 // One Auth (GoTrue) call that answers a session, kept with its expiry on the app's clock.
-async function auth(store: Store, now: number, path: string, body: object, jwt = KEY): Promise<Session> {
+async function auth(store: Store, now: number, path: string, body: object, user?: string, jwt = KEY): Promise<Session> {
   const res = await fetch(`${PROJECT}/auth/v1/${path}`, { method: 'POST', body: JSON.stringify(body),
     headers: { apikey: KEY, Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' } });
-  const out = await res.json();
-  if (!res.ok) throw new AuthError(res.status, typeof out.error_code === 'string' ? out.error_code : '', out.msg ?? out.message ?? `Auth answered ${res.status}`);
-  if (typeof out.access_token !== 'string' || typeof out.refresh_token !== 'string' || typeof out.user?.id !== 'string' || !(out.expires_in > 0))
+  // A proxy may send an empty or plain-text refusal. Only a lost reply warrants another POST.
+  const out = res.ok ? await res.json() : await res.json().catch(() => null);
+  if (!res.ok) throw new AuthError(res.status, typeof out?.error_code === 'string' ? out.error_code : '', out?.msg ?? out?.message ?? `Auth answered ${res.status}`);
+  if (!Number.isSafeInteger(out?.expires_in) || out.expires_in <= 0 ||
+      typeof out.access_token !== 'string' || !/^[\w.~+/-]+=*$/.test(out.access_token) ||
+      ![out.refresh_token, out.user?.id].every(value => typeof value === 'string' && value.trim().length > 0))
     throw new AuthError(res.status, 'bad_session', 'Auth answered no session');
+  if (user !== undefined && out.user.id !== user) throw new AuthError(res.status, 'bad_session', 'Auth returned another user');
   const s = { ...out, project: PROJECT, expires_at: Math.floor(now / 1000) + out.expires_in };
   store.set(SESSION, JSON.stringify(s));
   return s;
@@ -2800,32 +2798,29 @@ export const signInAnonymously = (store: Store, now: number) =>
 // minutes, so the minute tick reaches a five-minute token in time.
 const due = (s: Session | null, now?: number): s is Session => s !== null && now !== undefined
   && s.expires_at * 1000 - now <= Math.min(300_000, s.expires_in * 250);
-// The refreshed session, or `null` when Auth has ended it. A reply lost on the way is
-// asked for again at once, inside Auth's reuse interval, which answers it as before.
+// Retry a lost reply once inside Auth's reuse interval.
 async function refresh(store: Store, s: Session, now: number): Promise<Session | null> {
-  const ask = () => auth(store, now, 'token?grant_type=refresh_token', { refresh_token: s.refresh_token });
+  const ask = () => auth(store, now, 'token?grant_type=refresh_token', { refresh_token: s.refresh_token }, s.user.id);
   try {
     return await ask().catch((e: unknown) => { if (e instanceof AuthError) throw e; return ask(); });
   } catch (e) {
-    if (!(e instanceof AuthError && ENDED.includes(e.code))) throw e;
+    if (!(e instanceof AuthError) || e.status === 429 || e.status >= 500 || !ENDED.includes(e.code)) throw e;
     store.forget(SESSION);
     return null;
   }
 }
 
-/** The kept session, or `null` when signed out; given `now`, refreshed first when due. */
-export async function session(store: Store, now?: number): Promise<Session | null> {
-  if (!due(kept(store), now)) return kept(store);
-  return exclusive(store, async () => {
-    const s = kept(store);
+// Another tab can sign out or rotate even a fresh token before its storage event arrives.
+export const session = (store: Store, now?: number, user?: string) =>
+  exclusive(store, async () => {
+    const s = kept(store, user);
     return due(s, now) ? refresh(store, s, now!) : s;
   });
-}
 
 /** Supabase's own clients, sending the session's access token; given `user`, only that user's. */
 export async function supabase(store: Store, now?: number, user?: string) {
-  const s = await session(store, now);
-  if (s === null || (user !== undefined && s.user.id !== user)) throw new AuthError(401, 'signed_out', 'Signed out');
+  const s = await session(store, now, user);
+  if (!s) throw new AuthError(401, 'signed_out', 'Signed out');
   const headers = { apikey: KEY, Authorization: `Bearer ${s.access_token}` };
   return {
     user: s.user, headers,
@@ -2841,28 +2836,25 @@ export async function supabase(store: Store, now?: number, user?: string) {
 The rest of `supabase.ts`:
 
 ```ts
-/** Signs this device out. Revoking its refresh token is best effort: offline, the token stays valid on the server. */
-export const signOut = (store: Store, now: number) => exclusive(store, async () => {
-  let s = kept(store);
+export const signOut = (store: Store, now: number, user: string) => exclusive(store, async () => {
+  let s = kept(store, user);
   if (due(s, now)) s = await refresh(store, s, now).catch(() => s);
+  if (!s || s.user.id !== user) return;
   store.forget(SESSION);
-  if (s !== null) await fetch(`${PROJECT}/auth/v1/logout?scope=local`, { method: 'POST',
+  await fetch(`${PROJECT}/auth/v1/logout?scope=local`, { method: 'POST',
     headers: { apikey: KEY, Authorization: `Bearer ${s.access_token}` } }).catch(() => undefined);
 });
 
-/** Sign in with Apple's ID token, linked to `user`, the anonymous user the sheet
- * opened for. An Apple ID that already has an account throws `identity_already_exists`
- * and keeps the anonymous session: switching leaves its data behind, so it is the
- * app's choice (`true`). */
+// Link only while the user who opened the sheet is still anonymous.
 export const signInWithApple = (store: Store, idToken: string, nonce: string, now: number, user: string, switching = false) =>
   exclusive(store, async () => {
-    let s = kept(store);
+    let s = kept(store, user);
+    if (due(s, now) && (switching || s.user.is_anonymous === true)) s = await refresh(store, s, now);
     if (s?.user.id !== user) throw new AuthError(401, 'signed_out', 'Signed out');
-    if (due(s, now)) s = await refresh(store, s, now);
-    if (s === null) throw new AuthError(401, 'signed_out', 'Signed out');
     const body = { provider: 'apple', id_token: idToken, nonce };
-    if (!s.user.is_anonymous || switching) return auth(store, now, 'token?grant_type=id_token', body);
-    return auth(store, now, 'token?grant_type=id_token', { ...body, link_identity: true }, s.access_token);
+    if (switching) return auth(store, now, 'token?grant_type=id_token', body);
+    if (s.user.is_anonymous !== true) throw new AuthError(409, 'already_linked', 'Account already linked');
+    return auth(store, now, 'token?grant_type=id_token', { ...body, link_identity: true }, user, s.access_token);
   });
 
 // Auth checks that an ID token's nonce is the hex SHA-256 of the nonce it is given: ask Apple for this.
@@ -2879,22 +2871,18 @@ export async function sha256(text: string) {
   `authenticated` role (an anonymous user has it too), and the bucket policies
   on the first folder of an object's name, which is the user's id here. Row
   security that refuses a read answers an empty list, not an error.
-- **Sign out** from a mutation that refreshes `session`, passing the press's
-  time: `signOut: async ([now], store) => { await signOut(store, now); return {
-  ok: true, error: '' }; }`. The recipe's `anonymous` task then signs in a new
-  anonymous user. Until a read of the new user lands, and while a `when` is
-  false, a resource shows its last answer: put the user in the answer and show
-  rows only when it is `session.userId`, as [your own REST
-  server](recipes/rest-backend.md) does with `owner`.
-- **A refused refresh** (`refresh_token_not_found` and the other ended
-  sessions) forgets the session, and `session` answers `null`; a 429, a 5xx or
-  no network keeps it for the next tick, and a reply lost on the way is asked
-  for again at once. Auth takes a refresh token again within its reuse interval (10 s
-  by default), or when it is the active token's parent, and revokes the session
-  for any other reuse ([Supabase
-  sessions](https://supabase.com/docs/guides/auth/sessions)); the lease keeps
-  two answers from spending one token. A session kept for another
-  `SUPABASE_URL` is ignored, and its token never sent there.
+- **Sign out** with the time and `session.userId` at the press. Use a mutation
+  that refreshes `session` like `signOut: async ([now, user], store) => {
+  await signOut(store, now, user); return { ok: true, error: '' }; }`.
+  Offline, the server token stays valid. The `anonymous` task signs in a new user.
+  Resources keep their last answer. Include the owner and show only rows
+  for `session.userId`, as [your REST server](recipes/rest-backend.md) does.
+- **A refused refresh** such as `refresh_token_not_found` clears the session
+  and returns `null`. A 429, 5xx or network failure keeps it for the next tick.
+  Retry a lost reply at once. [Auth](https://supabase.com/docs/guides/auth/sessions)
+  permits reuse within its interval (10 s by default) or for the active token's
+  parent. Other reuse revokes the session. The lease serializes refreshes.
+  The recipe ignores sessions for another `SUPABASE_URL` and never sends their tokens.
 - **Sign in with Apple** links the Apple ID to the anonymous user. The project
   enables manual linking, and its Apple provider lists the app's bundle ID.
   `@exact/sign-in` passes `params.nonce` to Apple unchanged, and Auth compares
@@ -2906,9 +2894,10 @@ export async function sha256(text: string) {
   ([sign-in recipe](recipes/sign-in.md)), whose token's audience is the
   Services ID, which the Apple provider then lists too; that server makes the
   exchange, with the anonymous session to link, and hands back the session.
-  An Apple ID with an account of its own throws `identity_already_exists`
-  (`failure(x).code`, from `AuthError`'s `reason`) and keeps the anonymous
-  user; switching (`signInWithApple(…, true)`) leaves that user's rows behind.
+  Check `failure(x).code`. If the user is no longer anonymous, the recipe
+  returns `already_linked`. If another account owns the Apple ID, Auth returns
+  `identity_already_exists` and keeps the anonymous session. Only pass `true`
+  for `switching` to leave that user's rows behind and change accounts.
 - **The tokens:** on the web `secret.keep` is the page's `localStorage`, where
   supabase-js keeps them in a browser, readable by any script on the origin;
   on Linux an unencrypted file. A web refresh token out of scripts' reach needs
@@ -2940,14 +2929,13 @@ if (!res.ok) throw new Error((await res.json()).message);
 
 ### Supabase limits
 
-- **`@supabase/auth-js`, and so `@supabase/supabase-js`.** The build refuses
-  both for their uses of the DOM's and Node's globals: the Auth client reads
-  `window`, `location`, `localStorage` and `navigator.locks` on browser-only
-  paths, and Realtime's socket factory reads `process`. The umbrella client
-  with `accessToken` would serve tables, Storage and Functions, at 403 KB of
-  web JavaScript to these three packages' 92 KB.
-- **Realtime.** Its socket outlives an answer; `QUEUE.md`, "A stream that can
-  send: Supabase Realtime without polling".
+- **`@supabase/supabase-js` 2.119.2** builds with warnings. On the web,
+  `createClient` sets up Realtime even with `autoRefreshToken: false`. It
+  looks for a `WebSocket` constructor the data module lacks and fails before
+  `getSession()`. Use the three clients in the recipe.
+- **`@supabase/auth-js` 2.119.2** can refresh a kept session on the web.
+  Inside `store.exclusive`, create an `AuthClient` for this answer with a Store
+  adapter and `autoRefreshToken: false`, then await `getSession()`. The constructor starts reading storage.
 
 ### Child processes (`@exact/child-process`)
 

@@ -85,8 +85,7 @@ function marking(): OAuthStore & { map: Map<string, string>; send: (url: string,
   });
 }
 
-// The browser's `localStorage` and Web Locks over one map, `disk`, for the web host's `exclusiveSecret`: `realm` makes
-// a JS realm's store over them, and `restore` puts the globals back
+// Each realm has its own store. They share localStorage and Web Locks as tabs of one origin do.
 function browserStorage(): { disk: Map<string, string>; realm: () => OAuthStore & { map: Map<string, string> }; restore: () => void } {
   const descriptors = ['navigator', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
   const disk = new Map<string, string>(), locks = new Map<string, Promise<unknown>>();
@@ -108,6 +107,7 @@ function browserStorage(): { disk: Map<string, string>; realm: () => OAuthStore 
   const realm = () => {
     const map = new Map<string, string>(), pending = new Map<string, string | null>();
     const store = { map, pending,
+      peer: (k: string, v: string | null) => { if (v === null) map.delete(k); else map.set(k, v); },
       get: (k: string) => map.get(k) ?? null,
       set: (k: string, v: string) => { map.set(k, v); pending.set(k, v); },
       forget: (k: string) => { map.delete(k); pending.set(k, null); },
