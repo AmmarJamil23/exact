@@ -351,12 +351,20 @@ class Products(unittest.TestCase):
                 release.sign_apple(root, meta, self.root, self.root)
             command.assert_not_called()
             archive.side_effect = None
-            for name in (*resources, "plan", "ok"):
+            mutations = {
+                "launch": {"launch.exls": b"changed"},
+                "privacy": {"PrivacyInfo.xcprivacy": b"changed"},
+                "purpose": {"Info.plist": release.plistlib.dumps(info)},
+                "mode": {"Info.plist": release.plistlib.dumps(dict(approved, UIBackgroundModes=["audio"]))},
+                "receipt": {"ExactModules.json": b'{"grants":[]}'},
+                "plan": {},
+                "ok": {},
+            }
+            for name, changed in mutations.items():
                 work = self.root / name
                 work.mkdir()
-                if name in resources:
-                    original = resources[name]
-                    resources[name] = release.plistlib.dumps(info) if name == "Info.plist" else b"changed"
+                original = resources
+                resources = {**original, **changed}
                 product.return_value = ("wrong", "wrong") if name == "plan" else expected
                 if name == "ok":
                     result = release.sign_apple(root, meta, work, work)
@@ -365,8 +373,7 @@ class Products(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, "export changed"):
                         release.sign_apple(root, meta, work, work)
-                if name in resources:
-                    resources[name] = original
+                resources = original
             imported = self.root / "imported"
             imported.mkdir()
             selected = (None, {"UUID": "UUID"}, None, "pinned", "iPhone Distribution: Example")
@@ -854,6 +861,9 @@ class Products(unittest.TestCase):
                     with self.subTest(approved=approved, modes=modes, stale=stale, step=mode), \
                          self.assertRaisesRegex(ValueError, grant):
                         self.preview(root, meta, self.root / "output" if mode == "export" else "", mode)
+                if stale:
+                    (bundle / "ExactModules.json").write_bytes(release.encode(receipt))
+                    self.assertIn("archive-layout", self.preview(root, meta)["checked"])
 
     def test_store_checks_declared_apple_purposes_without_a_provider(self):
         root, meta, app, info = self.unsigned_archive()

@@ -254,6 +254,7 @@ pub(super) fn release_for(
     let manifest = read_manifest(&app)?;
     let mut protocol_routes = routes(&manifest)?;
     let mut audio_owner = None;
+    let mut speech_owner = None;
     for id in packages {
         let (unit, files) = Workspace::read_inputs(&app, id, &[target])?;
         if target.is_apple() {
@@ -280,6 +281,13 @@ pub(super) fn release_for(
                     return Err(format!("{first} and {id} both require {CALL_AUDIO}. Choose one provider to own AVAudioSession."));
                 }
             }
+            if target == Target::Ios
+                && ["speech.recognize", "media.microphone"]
+                    .iter()
+                    .all(|key| approvals.names.iter().any(|name| name == key))
+            {
+                speech_owner = Some(*id);
+            }
             for scheme in &approvals.schemes {
                 protocol_routes.remove(scheme);
             }
@@ -292,6 +300,9 @@ pub(super) fn release_for(
         implementations.insert(pkg.clone(), crate::digest::sha256_hex(&projection));
         slices.push((pkg, "core".to_string()));
         schemas.push(unit.schema);
+    }
+    if let (Some(call), Some(speech)) = (audio_owner, speech_owner) {
+        return Err(format!("{speech} also configures AVAudioSession for speech recognition. Remove microphone recording from {speech} or remove {CALL_AUDIO} from {call}."));
     }
     let swift_pins = if uses_swift_sdk && app.join("modules/Package.resolved").exists() {
         swift_pins(&app)?
@@ -340,8 +351,7 @@ pub fn admit_ios(
     plan: &exact_plan::Plan,
     uses_video: fn(&exact_plan::Plan) -> bool,
 ) -> Result<Option<Release>, String> {
-    if !has_local_provider(plan) {
-        check_ios_grants(&read_manifest(app)?, &BTreeSet::new())?;
+    if !has_local_provider(app, plan, Target::Ios)? {
         return Ok(None);
     }
     let record = selection(app, plan, Target::Ios)?;
@@ -364,10 +374,15 @@ pub fn admit_ios(
     Ok(Some(record))
 }
 
-fn has_local_provider(plan: &exact_plan::Plan) -> bool {
-    plan.package_extensions()
+fn has_local_provider(app: &Path, plan: &exact_plan::Plan, target: Target) -> Result<bool, String> {
+    let selected = plan
+        .package_extensions()
         .values()
-        .any(|pkg| provider_interface(pkg).starts_with("local/"))
+        .any(|pkg| provider_interface(pkg).starts_with("local/"));
+    if !selected && target == Target::Ios {
+        check_ios_grants(&read_manifest(app)?, &BTreeSet::new())?;
+    }
+    Ok(selected)
 }
 
 /// No release record and no file for apps without a selected local provider.
@@ -376,7 +391,7 @@ pub fn release(
     plan: &exact_plan::Plan,
     target: Target,
 ) -> Result<Option<Vec<u8>>, String> {
-    if !has_local_provider(plan) {
+    if !has_local_provider(app, plan, target)? {
         return Ok(None);
     }
     let record = inspect(app, plan, target)?;

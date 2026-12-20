@@ -610,9 +610,9 @@ def check_apple_access(archive, app, config, checkout=None):
     purposes, modes, archived = apple_access(only(archive / "Products/Applications", "*.app"))
     grant = "media.microphone.background"
     check("voip" not in modes and "calls" not in modes, f"Remove unsupported call modes. Use {grant} for active calls.")
-    if ("audio" in modes or grant in config.get("grants", []) or archived is not None
+    if ("audio" in modes or grant in (config.get("grants") or []) or archived is not None
             or config.get("host", {}).get("ios", {}).get("backgroundModes")
-            or any(name.startswith("local/") for name in config.get("packages", []))):
+            or any(name.startswith("local/") for name in (config.get("packages") or []))):
         expected = inspect_modules(app, checkout)
         capability = {"kind": "capability", "name": grant}
         approved = capability in expected["grants"]

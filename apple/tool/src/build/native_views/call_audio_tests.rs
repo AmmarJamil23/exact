@@ -107,6 +107,18 @@ fn seeded_call_audio_follows_one_selected_provider() {
             "{source}: {errors:?}"
         );
     };
+    let mut speech = manifest.json.clone();
+    speech["packages"] = json!(["local/voice", "local/speech"]);
+    speech["link"] = speech["packages"].clone();
+    speech["grants"] = json!(["media.microphone", grant, "speech.recognize"]);
+    speech["apple"]["permissions"]["NSSpeechRecognitionUsageDescription"] =
+        json!("Transcribe notes.");
+    for (path, content) in local::install::files("speech").unwrap() {
+        let path = app.join("modules/speech").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    conflict(&speech, "local/speech");
     let mut playback = manifest.json.clone();
     playback["audio_session"] = json!("playback");
     conflict(&playback, "audio_session");
@@ -132,6 +144,10 @@ fn seeded_call_audio_refuses_undeclared_background_modes() {
     for mode in ["audio", "voip", "unknown", "fetch", "processing"] {
         doc["host"]["ios"]["backgroundModes"] = json!([mode]);
         let errors = check(&doc).unwrap_err();
+        if mode == "audio" {
+            let error = local::release(app, &plan, Target::Ios).unwrap_err();
+            assert!(error.contains("media.microphone.background"), "{error}");
+        }
         assert!(
             errors
                 .iter()
@@ -160,6 +176,14 @@ fn seeded_resident_refuses_manual_call_audio_before_publication() {
     )
     .unwrap();
     fs::write(app.join("app.json"), r#"{"app":{"id":"org.example.talk","name":"Talk"},"host":{"ios":{"backgroundModes":["audio"]}}}"#).unwrap();
+    let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
+    let error = crate::build::resident::admit(&plan, &map, app, app, None)
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("media.microphone.background"),
+        "{error}"
+    );
     let error = Resident::preflight("talk", app).unwrap_err();
     assert!(
         error.to_string().contains("media.microphone.background"),

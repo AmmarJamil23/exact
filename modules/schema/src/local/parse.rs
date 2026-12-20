@@ -205,19 +205,20 @@ fn capability(name: &str) -> Result<GrantSpec, String> {
         apple::RECORDING,
         "ipc.listen",
         "local-auth",
-        "media.camera",
-        "media.microphone",
         CALL_AUDIO,
         "net.listen.loopback",
         "notifications.deliver",
         "notifications.push",
-        "photos.library",
         "signin.apple",
         "signin.google",
         "webview.partition.admin",
         "webview.partition.attach",
     ];
-    if NAMES.contains(&name) {
+    let names = NAMES
+        .iter()
+        .copied()
+        .chain(apple::USAGE_KEYS.iter().map(|row| row.0));
+    if names.clone().any(|key| name == key) {
         return Ok(GrantSpec::Capability { name: name.into() });
     }
     let hint = match name {
@@ -227,8 +228,7 @@ fn capability(name: &str) -> Result<GrantSpec, String> {
         | "geolocation.background"
         | "geolocation.always" => "Use geolocation for When In Use location only.".into(),
         _ => {
-            let nearest = NAMES
-                .iter()
+            let nearest = names
                 .min_by_key(|key| contract_syntax::edit_distance(name, key))
                 .unwrap();
             format!("Did you mean requires {nearest}?")

@@ -61,6 +61,14 @@ impl From<String> for AppleAccessError {
 pub const CALL_AUDIO: &str = "media.microphone.background";
 pub(super) const RECORDING: &str = "geolocation.background-updates";
 const PURPOSE: &str = "NSLocationWhenInUseUsageDescription";
+pub(super) const USAGE_KEYS: &[(&str, &str)] = &[
+    ("media.camera", "NSCameraUsageDescription"),
+    ("contacts.read", "NSContactsUsageDescription"),
+    ("reminders.write", "NSRemindersFullAccessUsageDescription"),
+    ("speech.recognize", "NSSpeechRecognitionUsageDescription"),
+    ("photos.library", "NSPhotoLibraryUsageDescription"),
+    ("media.microphone", "NSMicrophoneUsageDescription"),
+];
 
 pub(super) fn check_recording(grants: &[GrantSpec], target: Target) -> Result<(), String> {
     let requires = |key| {
@@ -224,12 +232,6 @@ pub fn apple_access(
                 }
                 continue;
             }
-            "media.camera" => "NSCameraUsageDescription",
-            "contacts.read" => "NSContactsUsageDescription",
-            "reminders.write" => "NSRemindersFullAccessUsageDescription",
-            "speech.recognize" => "NSSpeechRecognitionUsageDescription",
-            "photos.library" => "NSPhotoLibraryUsageDescription",
-            "media.microphone" => "NSMicrophoneUsageDescription",
             "geolocation" if target == Target::Ios => {
                 location_keys(&manifest)?;
                 PURPOSE
@@ -253,7 +255,10 @@ pub fn apple_access(
                 result.background_modes.insert("location".into());
                 continue;
             }
-            _ => continue,
+            _ => match USAGE_KEYS.iter().find(|(grant, _)| grant == name) {
+                Some(&(_, key)) => key,
+                None => continue,
+            },
         };
         let purpose = permissions[key]
             .as_str()

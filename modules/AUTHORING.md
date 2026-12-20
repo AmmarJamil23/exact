@@ -564,6 +564,7 @@ module:
 ```
 
 Approve both names in `app.json` and explain why the microphone stays on.
+Replace placeholder text such as `TODO` before building.
 
 ```json
 {
@@ -579,15 +580,19 @@ Approve both names in `app.json` and explain why the microphone stays on.
 When the app links the provider, the builder adds `audio` once to
 `UIBackgroundModes`. Leave it out of `host.ios.backgroundModes`. Remove
 the extra grant when the app stops linking the provider. Enabling this
-mode requires a new binary even if the installed app has microphone
-access. Other targets ignore the extra requirement.
+mode requires a new store build even if the installed app has microphone
+access. For an externally signed archive, include the matching
+`ExactModules.json` and the same microphone purpose. Other targets ignore
+the extra requirement.
 
 Request microphone access from the foreground call. The provider owns
 the shared `AVAudioSession`. Set its category, activate it, handle
 interruptions and release it on hangup or session teardown. Omit
-`audio_session` from `app.json`. The built-in `@exact/media` recorder and
-UIKit `video` player can also configure the session, so the builder refuses
-either alongside this grant. Built-in recording stays foreground-only.
+`audio_session` from `app.json`. The built-in `@exact/media` recorder, the
+installed `local/speech` provider and UIKit `video` also configure the session.
+The builder refuses them alongside this grant. The recorder alone adds
+no background mode. Whether an active recording stops when the app goes
+into the background is unverified.
 
 This grant provides no incoming-call wake, system call controls or restart
 of capture from the background. The `voip` mode needs a separate proposal.
