@@ -94,19 +94,26 @@ pub(crate) fn has_record(plan: &Plan) -> bool {
         || plan.mutations.iter().any(|m| record(m.ty))
 }
 pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str, path: Option<&str>) -> Checked<String> {
-    // The compiler's private unit receiver commits an effect without a result slot.
-    if path == Some("@local/effects") && plan.type_(ty).kind == TypeKind::Unit {
-        return Ok("null".into());
-    }
-    decode_reply(plan, ty, value, path, false)
+    decode_reply(plan, ty, value, path, Reply::default())
 }
-fn decode_reply(
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Reply {
+    pub app: bool,
+    pub page: bool,
+}
+
+pub(crate) fn decode_reply(
     plan: &Plan,
     ty: TypesId,
     value: &str,
     path: Option<&str>,
-    page: bool,
+    reply: Reply,
 ) -> Checked<String> {
+    // The compiler's private unit receiver commits an effect without a result slot.
+    if path == Some("@local/effects") && plan.type_(ty).kind == TypeKind::Unit {
+        return Ok("null".into());
+    }
     fn at(
         plan: &Plan,
         ty: TypesId,
@@ -114,14 +121,14 @@ fn decode_reply(
         path: Option<&str>,
         depth: usize,
         strict: bool,
-        page: bool,
+        reply: Reply,
     ) -> Checked<String> {
         if depth > 64 {
             return Err("a shape nests deeper than 64".into());
         }
         let row = plan.type_(ty);
         let child =
-            |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, page);
+            |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, reply);
         let decoded = match form(row.kind) {
             Form::Scalar("string") if !row.fields.is_empty() => {
                 let words = row
@@ -147,7 +154,7 @@ fn decode_reply(
             Form::List => {
                 let items = path.map(|path| format!("{path}[]"));
                 let item = child(row.elem.ok_or("list element")?, "v", items.as_deref())?;
-                if page {
+                if reply.page {
                     let bound = plan
                         .list_maximum(ty)
                         .map(|max| format!(",{max},{}", quote(path.unwrap_or("reply"))))
@@ -181,7 +188,10 @@ fn decode_reply(
                         Ok(if let Some(bytes) = plan.default_for_field(id) {
                             let literal = exact_plan::Value::from_bytes(bytes)
                                 .map_err(|_| "invalid field default")?;
-                            format!("[{name},(v={})=>{child}]", self::value(&literal)?)
+                            // Read app fields once, including getters (LLP 1198.001 D2).
+                            // JSON can only supply an own property.
+                            let read = if reply.app { ",null" } else { "" };
+                            format!("[{name},(v={})=>{child}{read}]", self::value(&literal)?)
                         } else if strict {
                             let optional = plan.type_(f.ty).kind == TypeKind::Option;
                             format!("[{name},v=>{child},{optional}]")
@@ -193,7 +203,7 @@ fn decode_reply(
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
-                if page {
+                if reply.page {
                     format!("(charge({}),$record({value},[{fields}]))", row.fields.len)
                 } else if strict {
                     format!("$record({value},[{fields}])")
@@ -205,7 +215,7 @@ fn decode_reply(
             }
             Form::Refused(why) => return Err(why.into()),
         };
-        Ok(if page && row.kind == TypeKind::String {
+        Ok(if reply.page && row.kind == TypeKind::String {
             format!("text({decoded})")
         } else {
             decoded
@@ -218,7 +228,7 @@ fn decode_reply(
         (!plan.list_maxima.is_empty()).then_some(path).flatten(),
         0,
         extended(plan),
-        page,
+        reply,
     )
 }
 pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> String {
@@ -229,7 +239,7 @@ pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> 
         format!("$pointer({value},{})", quote(pointer))
     }
 }
-const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',number:'a number',string:'a string',object:'an object'})[typeof v]}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(!Object.hasOwn(v,n)){/*defaults{*/if(o===undefined)return f();/*}else{*//*}defaults*/if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
+const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',number:'a number',string:'a string',object:'an object'})[typeof v]}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(/*defaults{*/o!==null&&/*}else{*//*}defaults*/!Object.hasOwn(v,n)){/*defaults{*/if(o===undefined)return f();/*}else{*//*}defaults*/if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
 
 pub(crate) fn helpers(plan: &Plan) -> String {
     let decode = if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {
@@ -1210,7 +1220,8 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
         "[[\"\",undefined]]".into()
     };
     let initial = resource(plan, &member)?;
-    let (args, carrier, input, origin) = if crate::app_data::esm::resource(plan, row) {
+    let app = crate::app_data::esm::resource(plan, row);
+    let (args, carrier, input, origin) = if app {
         (
             crate::app_data::esm::arguments(plan, row)?,
             "appMember:true".to_owned(),
@@ -1245,11 +1256,12 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
         } else {
             "[]"
         },
-        decode(
+        decode_reply(
             plan,
             member.ty,
             &input,
-            Some(plan.str(row.name))
+            Some(plan.str(row.name)),
+            Reply { app, page: false }
         )?,
         quote(plan.str(row.source))
     ))
@@ -1419,7 +1431,14 @@ component App:
             "{error:?}"
         );
     }
-    let decoder = decode_reply(&plan, ty, "answer", Some("reply"), true).unwrap();
+    let page = Reply {
+        app: false,
+        page: true,
+    };
+    let decoder = decode_reply(&plan, ty, "answer", Some("reply"), page).unwrap();
+    let mut app = Plan::new(&compiled);
+    app.facts.app_module.exports.insert("getReply".into());
+    let row = crate::app_data::esm::resource_row(&app, &app.resources[0]).unwrap();
     let script = format!(
         r#"{}
         const assert=require('node:assert/strict');
@@ -1431,6 +1450,15 @@ component App:
         assert.deepEqual(decode({{status:'open',verified:true,title:'é'}}),['open',true,'é']);
         assert.equal(bytes,12);
         assert.deepEqual(decode({{status:'open',title:undefined}}),['open',false,'é']);
+        const read=({row}).decode;
+        let calls=0;
+        const reply=Object.create({{get title(){{calls++;return 'note'}}}});
+        reply.status='open';
+        assert.deepEqual(decode(reply),['open',false,'é']);
+        assert.deepEqual(read(reply),['open',false,'note']);
+        assert.equal(calls,1);
+        const proxy=new Proxy({{status:'open'}},{{get:(v,k)=>k==='verified'||v[k]}});
+        assert.deepEqual(read(proxy),['open',true,'é']);
         for(const status of ['outside',42])assert.throws(()=>decode({{status,verified:true}}),/status/);
         assert.throws(()=>decode({{status:'open',title:null}}),/title/);
         "#,
