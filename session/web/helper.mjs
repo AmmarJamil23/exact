@@ -62,10 +62,11 @@ function browserInput(host,verb,id,motion,testing){
   const style=getComputedStyle(node);
   const scrolls=value=>/^(auto|scroll)$/.test(value);
   const horizontal=!scrolls(style.overflowY)&&scrolls(style.overflowX);
+  const actionable=n=>n.matches('button,input,select,textarea,a[href],summary,[role="button"]')||
+    n.onclick||Object.keys(n._events||{}).some(key=>key.startsWith('click:'));
   const eligible=verb==='scroll'?scrolls(horizontal?style.overflowX:style.overflowY):
     verb==='type'?node.matches('input:read-write,textarea:read-write')||node.isContentEditable:
-    node.matches('button,input,select,textarea,a[href],summary,[role="button"]')||
-      node.onclick||node._eventRun||Object.keys(node._events||{}).some(key=>key.startsWith('click:'));
+    actionable(node)||node._eventRun;
   if(node.closest('[inert]'))return {reason:'the control is inert'};
   if(node.matches(':disabled')||node.closest('[aria-disabled="true"]'))return {reason:'the control is disabled'};
   if(!eligible)return {reason:'use a control that accepts this input'};
@@ -84,21 +85,34 @@ function browserInput(host,verb,id,motion,testing){
   if(testing){
     const hit=document.elementFromPoint(x,y);
     if(!hit||!box.width||!box.height)return {reason:'the control center is outside the viewport'};
-    if(!node.contains(hit))return {reason:'another element covered the control center'};
+    function obstruction(target){
+      if(!node.contains(target))return 'another element covered the control center';
+      for(let n=target;n!==node;n=n.parentElement){
+        if(actionable(n))return 'the press would activate nested control '+(n.dataset.testid||n.localName);
+      }
+    }
+    const reason=obstruction(hit);
+    if(reason)return {reason};
     // Keep the actual element. A render can reuse a test ID before mouseup.
     const receipt=host.delivery={node,id,secure:node.type==='password'};
     const events=new AbortController();
     receipt.finish=()=>events.abort();
+    // Capture sees clicks even when a descendant stops propagation below the control.
+    node.addEventListener('click',event=>{
+      if(event.isTrusted)receipt.click=true;
+    },{signal:events.signal});
     for(const kind of ['pointerdown','mousedown','pointerup','mouseup','click','beforeinput','input']){
       addEventListener(kind,event=>{
         if(!event.isTrusted)return;
-        if(!node.contains(event.target)){
+        const blocked=obstruction(event.target);
+        if(blocked){
           event.preventDefault();
           event.stopImmediatePropagation();
-          receipt.missed=true;
+          receipt.missed=blocked;
           return;
         }
-        receipt[kind]=true;
+        if(kind==='click')receipt.origin=event.target.dataset.testid;
+        else receipt[kind]=true;
         if(kind==='input'){
           receipt.secure||=node.type==='password';
           receipt.delivered=node.value;
@@ -139,15 +153,21 @@ async function presented(documentId,op,value){
         throw Error('Expected '+op+' to present '+value+', got '+url+' at '+location.href);
     }
     if(op==='texts'){
-      if(!value||!host.node(value))return {at,missing:true};
+      const node=value&&host.node(value);
+      if(!node)return {at,missing:true};
+      if(node.type==='password')return {at,secure:node.value?'value present':'empty'};
+      if(node.querySelector('input[type="password"]'))return {at,secure:'contains a password field'};
+      if(node.matches('input,textarea'))return {at,texts:[node.value]};
       return {at,texts:host.texts(value)};
     }
     if(op==='press'||op==='type'){
       const d=host.delivery,id=op==='press'?value:value.test_id;
       d?.finish();
       delete host.delivery;
-      if(!d?.pointerdown||!d.click||d.missed||d.id!==id)
-        return {at,reason:'the target did not receive the trusted press'};
+      if(!d?.pointerdown||!d.click||d.missed||d.id!==id){
+        const cause=d?.missed||(!d?.click&&d?.origin&&'click from '+d.origin+' did not reach the control');
+        return {at,reason:'the target did not receive the trusted press'+(cause?': '+cause:'')};
+      }
       if(op==='type'){
         const field=host.node(id);
         if(!field||field!==d.node)return {at,reason:'the edit target changed'};
@@ -166,6 +186,7 @@ async function presented(documentId,op,value){
 async function observe(op,value){
   const found=await evaluate(`(${presented})(${JSON.stringify(documentId)},${JSON.stringify(op)},${JSON.stringify(value)})`);
   at=found.at;
+  if(found.secure)throw Error('Cannot compare secure text for '+value+' ('+found.secure+')');
   if(found.missing)throw new InputRefusal('expect text',value,'missing mounted target',true);
   if(found.reason)throw new InputRefusal(op,value.test_id??value,found.reason);
   return found;
@@ -632,7 +653,6 @@ try{
   const {executable,unavailable}=chromium();if(unavailable)throw Error(unavailable);
   browser=spawn(executable,['--headless=new','--remote-debugging-pipe',`--user-data-dir=${join(dir,profile)}`,'--no-sandbox','--no-first-run','--disable-background-networking','--disable-renderer-backgrounding','--disable-background-timer-throttling','about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']});
   exited=new Promise((resolve,reject)=>{browser.once('exit',resolve);browser.once('error',reject);});
-  if(authored)resources();
   cdp=new Cdp(browser.stdio[3],browser.stdio[4]);
   cdp.listeners.push(restoreEdit);
   await fresh();

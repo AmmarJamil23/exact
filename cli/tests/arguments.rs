@@ -329,7 +329,3 @@ fn source_web_builds_explain_relative_paths_without_a_session() {
         assert_eq!(result["findings"][0]["id"], "cli.host-unsupported");
     }
 }
-
-#[cfg(unix)]
-#[path = "support/web_cases.rs"]
-mod web_cases;

@@ -1,6 +1,12 @@
 //! Run the installed CLI with mutations confined to its copy of the browser helper.
 use serde_json::{json, Value};
-use std::{fs, net::TcpListener, path::Path, process::Command};
+use std::{
+    fs,
+    net::TcpListener,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 const APP: &str = r#"routes nav:
   tab home "/":
@@ -31,6 +37,11 @@ component Probe:
       text "old" testId="status"
       button "Disabled" testId="disabled" disabled=true press=under
       input type="password" value=value input=edit maxlength=1 aria-label="PIN" testId="pin"
+      column role="button" testId="outer" press=under width="12rem" height=42:
+        button "Inner" testId="inner" press=over width="12rem" height=42
+      column role="button" testId="parent" press=under width="12rem" height=42:
+        text "Label" testId="label" width="12rem" height=42
+      input input=edit aria-label="Unbound" testId="free"
       button "Far" testId="far" press=under position="absolute" top=4000
 "#;
 
@@ -42,7 +53,7 @@ fn run(steps: &str, seed: &str) -> Value {
     fs::create_dir_all(tools.join("session/web")).unwrap();
     fs::create_dir_all(root.join("core/bin")).unwrap();
     let exe = root.join("core/bin/exact");
-    let cli = env!("CARGO_BIN_EXE_exact");
+    let cli = &super::support::exact_binary();
     fs::hard_link(cli, &exe)
         .or_else(|_| fs::copy(cli, &exe).map(drop))
         .unwrap();
@@ -78,6 +89,19 @@ fn run(steps: &str, seed: &str) -> Value {
         "transformed" => (
             "const result=await act(record,receipt);",
             "if(record.type)await evaluate(`addEventListener('input',e=>requestAnimationFrame(()=>e.target.value='Z'),true)`);const result=await act(record,receipt);",
+        ),
+        "suspended" => (
+            "browser=spawn(executable,",
+            r#"browser=spawn('/bin/sleep',['120'],{stdio:'ignore'});
+            writeFileSync('started',JSON.stringify({helper:process.pid,browser:browser.pid,port:server.address().port}));
+            process.kill(process.pid,'SIGSTOP');
+            await new Promise(()=>{});
+            browser=spawn(executable,"#,
+        ),
+        "stopped" => (
+            "const result=await act(record,receipt);",
+            r#"if(record.press)await evaluate(`document.body.sessionHost.node('label').addEventListener('click',e=>e.stopPropagation())`);
+            const result=await act(record,receipt);"#,
         ),
         "timeout" => (
             "if(op==='open'){",
@@ -124,7 +148,7 @@ fn run(steps: &str, seed: &str) -> Value {
             })()`);
             const result=await act(record,receipt);"#,
         ),
-        "" => ("", ""),
+        "" | "held" => ("", ""),
         _=>panic!("Unknown mutation {seed}"),
     };
     if !anchor.is_empty() {
@@ -139,28 +163,57 @@ fn run(steps: &str, seed: &str) -> Value {
     .unwrap();
     let scratch = root.join("scratch");
     fs::create_dir(&scratch).unwrap();
-    let output = Command::new(exe)
+    let stdout = root.join("stdout");
+    let mut cli = Command::new(exe)
         .args(["test", "web", "Probe.contract", "--json"])
         .current_dir(root)
         .env("TMPDIR", &scratch)
+        .env(
+            "EXACT_SESSION_HOLD_PRESENTATION",
+            if seed == "held" { "1" } else { "" },
+        )
         .env_remove("EXACT_TOOLCHAIN_ROOT")
-        .output()
+        .stdout(fs::File::create(&stdout).unwrap())
+        .spawn()
         .unwrap();
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let resources: Value = serde_json::from_slice(
-        &fs::read(root.join("started"))
-            .unwrap_or_else(|_| panic!("{result} {}", String::from_utf8_lossy(&output.stderr))),
-    )
-    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(75);
+    let mut stalled = false;
+    while cli.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            stalled = true;
+            cli.kill().unwrap();
+            cli.wait().unwrap();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = fs::read(stdout).unwrap();
+    let resources: Value =
+        serde_json::from_slice(&fs::read(root.join("started")).unwrap_or_else(|_| {
+            panic!(
+                "no {seed} launch receipt: {}",
+                String::from_utf8_lossy(&output)
+            )
+        }))
+        .unwrap();
+    // A regression must leave no suspended helper or browser double behind.
+    let mut survivors = Vec::new();
     for key in ["helper", "browser"] {
         let pid = resources[key].as_u64().unwrap() as u32;
-        assert!(
-            exact_session_host::lease::process_identity(pid)
-                .unwrap()
-                .is_none(),
-            "{key} {pid} still running"
-        );
+        if exact_session_host::lease::process_identity(pid)
+            .unwrap()
+            .is_some()
+        {
+            survivors.push((key, pid));
+            let pid = rustix::process::Pid::from_raw(pid as i32).unwrap();
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
     }
+    assert!(
+        !stalled && survivors.is_empty(),
+        "{seed} stalled={stalled}, still running {survivors:?}"
+    );
+    let result: Value = serde_json::from_slice(&output).unwrap();
     let port = resources["port"].as_u64().unwrap() as u16;
     TcpListener::bind(("127.0.0.1", port)).unwrap();
     assert_eq!(fs::read_dir(scratch).unwrap().count(), 0);
@@ -187,6 +240,13 @@ fn seeded_web_inputs_need_the_intended_control_and_value() {
             "  type \"q\" \"AB\"\n  expect text \"echo\" == \"A\"",
             "expected \"AB\", got \"A\"",
         ),
+        (
+            "",
+            r#"  tap "outer"
+  expect text "hit" == "top""#,
+            "inner",
+        ),
+        ("stopped", r#"  tap "parent""#, "trusted press"),
         ("", "  tap \"far\"", "viewport"),
         ("", "  tap \"disabled\"", "disabled"),
         ("inert", "  tap \"top\"", "inert"),
@@ -200,6 +260,7 @@ fn seeded_web_inputs_need_the_intended_control_and_value() {
         ("", "  type \"pin\" \"private\"", "secure value withheld"),
     ] {
         let out = run(steps, seed);
+        assert_eq!(out["findings"][0]["id"], "verify.false", "{out}");
         assert!(!out.to_string().contains("private"), "{out}");
         let row = &out["result"]["tests"][0];
         assert_eq!(row["inputs"], json!(["open /"]), "{out}");
@@ -213,6 +274,15 @@ fn seeded_web_inputs_need_the_intended_control_and_value() {
 #[test]
 #[ignore = "real Chrome and development publications"]
 fn seeded_web_observes_the_presented_document() {
+    let out = run(
+        r#"  tap "parent"
+  expect text "hit" == "bottom"
+  type "free" "X"
+  expect text "echo" == "X"
+  expect text "free" == "X""#,
+        "",
+    );
+    assert_eq!(out["exit_code"], 0, "{out}");
     let out = run("  tap \"go\"\n  expect text \"status\" == \"new\"", "late");
     assert_eq!(out["exit_code"], 0, "{out}");
     for (seed, steps, why) in [
@@ -225,11 +295,12 @@ fn seeded_web_observes_the_presented_document() {
         ("back", "  tap \"go\"\n  back", "history"),
         ("", "  expect text \"now\" == \"wrong\"", "exists"),
         ("", "  at \"/refused\"", "/refused"),
-        ("interrupt", "  tap \"go\"", "interrupted"),
         (
-            "quit",
-            "  expect text \"now\" == \"exists\"",
-            "persistent quit failure",
+            "",
+            r#"  type "free" "X"
+  expect text "echo" == "X"
+  expect text "free" == """#,
+            r#"got "X""#,
         ),
     ] {
         let out = run(steps, seed);
@@ -245,15 +316,71 @@ fn seeded_web_observes_the_presented_document() {
 }
 
 #[test]
+#[ignore = "real Chrome and private browser helpers"]
+fn seeded_web_incomplete_observations() {
+    for (seed, steps, why) in [
+        (
+            "",
+            r#"  type "pin" "Ω"
+  expect text "pin" == """#,
+            "value present",
+        ),
+        ("", r#"  expect text "pin" == """#, "empty"),
+        ("held", r#"  expect text "now" == "exists""#, "present"),
+        ("interrupt", "  tap \"go\"", "interrupted"),
+        (
+            "quit",
+            "  expect text \"now\" == \"exists\"",
+            "persistent quit failure",
+        ),
+    ] {
+        let out = run(steps, seed);
+        assert_eq!(out["exit_code"], 1, "{out}");
+        assert_eq!(out["findings"][0]["id"], "verify.incomplete", "{out}");
+        assert_eq!(out["result"]["tests"][0]["failures"], json!([]), "{out}");
+        assert!(out["findings"][0]["range"]["line"].is_number(), "{out}");
+        assert!(out["result"]["tests"][0]["unknown"].is_string(), "{out}");
+        assert!(!out.to_string().contains('Ω'), "{out}");
+        assert!(
+            out["findings"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(why),
+            "{out}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "real Chrome and a silent browser helper"]
 fn seeded_web_timeout_reaps_the_browser() {
-    let out = run("  tap \"go\"", "timeout");
+    check_timeout("timeout", "open");
+}
+
+#[test]
+#[ignore = "suspended helper and browser double"]
+fn seeded_web_timeout_before_browser_receipt() {
+    check_timeout("suspended", "launch");
+}
+
+fn check_timeout(seed: &str, stage: &str) {
+    let out = run(r#"  expect text "now" == "exists""#, seed);
     assert_eq!(out["exit_code"], 1, "{out}");
+    assert_eq!(out["findings"][0]["id"], "verify.incomplete", "{out}");
+    let message = out["result"]["tests"][0]["unknown"].as_str().unwrap();
     assert!(
-        out["findings"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("timed out"),
+        message.contains("timed out") && message.contains(stage),
         "{out}"
     );
+}
+
+#[test]
+#[ignore = "real Chrome and routed publication"]
+fn seeded_web_encoded_launch() {
+    let out = run(
+        r#"  at "/%64etail"
+  expect text "hit" == "none""#,
+        "",
+    );
+    assert_eq!(out["exit_code"], 0, "{out}");
 }

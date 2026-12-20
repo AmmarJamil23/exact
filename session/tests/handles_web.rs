@@ -1,5 +1,8 @@
 //! Hourly real browser leg: the CLI exits during launch, then waits for the same answer.
 mod support;
+#[cfg(unix)]
+#[path = "support/web_cases.rs"]
+mod web_cases;
 use exact_session::{
     api::{Answer, Op},
     client::Client,

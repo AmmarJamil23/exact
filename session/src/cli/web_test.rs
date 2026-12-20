@@ -65,69 +65,84 @@ pub(super) fn run(
         steps.push((step.span(), action));
     }
     let dir = tempfile::tempdir().map_err(|e| setup(e.to_string()))?;
-    let mut result = TestResult::default();
-    let run = || -> Result<(), String> {
-        let component = dir.path().join("component");
-        let app = if app.is_file() {
-            standalone(app, source, &component)?;
-            &component
-        } else {
-            app
-        };
-        let mut browser = Running::new(hosts.clone(), dir.path(), Some(app), None);
-        let launch = browser.get("web").map(|_| ()).map_err(|e| e.message);
-        if launch.is_ok() {
-            for (span, step) in steps {
-                if let Err(why) = step.execute(&mut browser, inputs) {
-                    result.failures.push(format!("{span}: {why}"));
-                    break;
-                }
-            }
-            result.checkpoint = Some(browser.checkpoint("web"));
-        }
-        match browser.end_host("web").map(|answer| answer.result) {
-            Some(Ok(Hosted::Closed)) => {}
-            Some(Err(e)) => result
-                .failures
-                .push(format!("Browser cleanup: {}", e.message)),
-            None if launch.is_err() => {}
-            _ => result.failures.push("Missing browser close receipt".into()),
-        }
-        launch
+    let component = dir.path().join("component");
+    let app = if app.is_file() {
+        standalone(app, source, &component).map_err(setup)?;
+        &component
+    } else {
+        app
     };
-    let launch = run();
-    if let Err(e) = dir.close() {
-        result.failures.push(format!("Remove test directory: {e}"));
-    }
-    if let Err(e) = launch {
-        if result.failures.is_empty() {
-            return Err(setup(e));
+    let mut browser = Running::new(hosts.clone(), dir.path(), Some(app), None);
+    let mut result = TestResult::default();
+    let mut incomplete = browser.get("web").err().map(|e| setup(e.message));
+    if incomplete.is_none() {
+        for (span, step) in steps {
+            match step.execute(&mut browser, inputs) {
+                Ok(()) => continue,
+                Err(Problem::Failed(why)) => result.failures.push(format!("{span}: {why}")),
+                Err(Problem::Incomplete(why)) => incomplete = Some((span, why)),
+            }
+            break;
         }
-        result.failures.insert(0, e);
+        result.checkpoint = Some(browser.checkpoint("web"));
+    }
+    let mut cleanup = Vec::new();
+    match browser.end_host("web").map(|answer| answer.result) {
+        Some(Ok(Hosted::Closed)) => {}
+        Some(Err(e)) => cleanup.push(format!("Browser cleanup: {}", e.message)),
+        None if incomplete.is_some() => {}
+        _ => cleanup.push("Missing browser close receipt".into()),
+    }
+    if let Err(e) = dir.close() {
+        cleanup.push(format!("Remove test directory: {e}"));
+    }
+    if let Some((span, why)) = incomplete {
+        cleanup.insert(0, why);
+        return Err((span, cleanup.join(". ")));
+    }
+    if !cleanup.is_empty() {
+        result.failures.extend(cleanup);
+        return Err(setup(result.failures.join(". ")));
     }
     Ok(result)
 }
 
+enum Problem {
+    Failed(String),
+    Incomplete(String),
+}
+
 impl Action<'_> {
-    fn execute(self, browser: &mut Running, inputs: &mut Vec<String>) -> Result<(), String> {
-        let mut send = |record| -> Result<Hosted, String> {
-            let answer = browser.drive("web", record).map_err(|e| e.message)?;
-            let result = answer.result.map_err(|e| e.message)?;
-            // The web helper waits for presentation before answering.
+    fn execute(self, browser: &mut Running, inputs: &mut Vec<String>) -> Result<(), Problem> {
+        use Problem::{Failed, Incomplete};
+        let mut send = |record, stage: &str| {
+            let unavailable = |why: String| Incomplete(format!("Browser {stage}: {why}"));
+            let answer = browser
+                .drive("web", record)
+                .map_err(|e| unavailable(e.message))?;
+            let result = answer.result.map_err(|e| {
+                if e.id == ids::SESSION_NO_TARGET.name || e.id == ids::SESSION_REFUSED.name {
+                    Failed(e.message)
+                } else {
+                    unavailable(e.message)
+                }
+            })?;
             if answer.at.applied != answer.at.presented {
-                return Err("the browser has not presented the current revision".into());
+                return Err(unavailable("the current revision was not presented".into()));
             }
             Ok(result)
         };
         match self {
-            Self::Open(url) => match send(Record::Open(url.into()))? {
-                Hosted::Opened(Ok(actual)) if actual == url => inputs.push(format!("open {url}")),
-                Hosted::Opened(Err(e)) => {
-                    return Err(format!("open {url}: {}. {}", e.detail, e.fix))
+            Self::Open(url) => match send(Record::Open(url.into()), "open")? {
+                Hosted::Opened(Ok(actual)) if same_location(url, &actual) => {
+                    inputs.push(format!("open {url}"))
                 }
-                _ => return Err(format!("the browser did not open {url}")),
+                Hosted::Opened(Err(e)) => {
+                    return Err(Failed(format!("open {url}: {}. {}", e.detail, e.fix)))
+                }
+                _ => return Err(Incomplete(format!("the browser did not open {url}"))),
             },
-            Self::Input(record, name) => match send(record)? {
+            Self::Input(record, name) => match send(record, &name)? {
                 Hosted::Input {
                     verdict: Verdict::Accepted,
                     through: Through::Platform,
@@ -135,23 +150,34 @@ impl Action<'_> {
                 Hosted::Input {
                     through: Through::Engine(why),
                     ..
-                } => return Err(format!("{name}: {why}")),
-                _ => return Err(format!("the browser did not accept {name}")),
+                } => return Err(Failed(format!("{name}: {why}"))),
+                Hosted::Input { .. } => {
+                    return Err(Failed(format!("the browser did not accept {name}")))
+                }
+                _ => return Err(Incomplete(format!("missing browser receipt for {name}"))),
             },
             Self::Text(id, expected) => {
-                let Hosted::Texts(parts) = send(Record::Texts(id.into()))? else {
-                    return Err(format!("could not read text for {id:?}"));
+                let Hosted::Texts(parts) = send(Record::Texts(id.into()), "expect text")? else {
+                    return Err(Incomplete(format!("could not read text for {id:?}")));
                 };
                 let actual = parts.concat();
                 if actual != expected {
-                    return Err(format!(
+                    return Err(Failed(format!(
                         "expected text {id:?} to be {expected:?}, got {actual:?}"
-                    ));
+                    )));
                 }
             }
         }
         Ok(())
     }
+}
+
+fn same_location(requested: &str, actual: &str) -> bool {
+    fn key(url: &str) -> Option<(std::borrow::Cow<'_, str>, &str)> {
+        let (path, suffix) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
+        Some((exact_location::url::web_path_key(path, false)?, suffix))
+    }
+    requested == actual || key(requested).is_some_and(|k| Some(k) == key(actual))
 }
 
 // A development publication reads app.contract. Keep the selected component

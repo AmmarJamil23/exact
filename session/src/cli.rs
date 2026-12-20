@@ -188,6 +188,9 @@ fn run_tests(request: &Request, build: Option<AppBuilder>, web: Option<crate::Ho
             Err((span, reason)) => {
                 unknown += 1;
                 let mut finding = explain(ids::VERIFY_INCOMPLETE, &reason);
+                if !inputs.is_empty() {
+                    finding = finding.lost("The browser test did not finish.");
+                }
                 if let Some((start, end)) =
                     span.and_then(|span| contract::edits::span_byte_range(&text, span))
                 {
@@ -201,7 +204,7 @@ fn run_tests(request: &Request, build: Option<AppBuilder>, web: Option<crate::Ho
                 findings.push(finding);
                 rows.push(json!({
                     "name": test.name, "unknown": reason, "failures": [], "injected": [],
-                    "carrier_asks": 0, "inputs": [], "checkpoint": null,
+                    "carrier_asks": 0, "inputs": inputs, "checkpoint": null,
                 }));
                 continue;
             }
