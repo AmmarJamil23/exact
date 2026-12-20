@@ -1,4 +1,4 @@
-"""Build both arms of #6819 with the same toolchain and absolute input paths."""
+"""Measure the lift fix in both paying and non-paying apps for #6819."""
 import hashlib
 import json
 import os
@@ -30,22 +30,6 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def sheet_menu(rows):
-    return (rows
-            .replace('  home "/"', '  home "/":\n    sheet "/sheet" modal detents="large"')
-            .replace('        if e.name == "home":', '''        if e.name == "home":
-          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto":
-            header:
-              h1 "Mountains"
-            link href="/sheet" padding-top=160:
-              text "Open sheet"
-        if e.name == "sheet":''')
-            .replace("  view:", "  action close:\n    nav = back(nav)\n  view:")
-            .replace('navigationScroll="rows":', 'navigationScroll="rows" z-index=(aimed == 0 ? 1 : 2147483645):')
-            .replace('h1 "Rows"', 'h1 "Rows"\n              button press=close:\n                text "Close sheet"')
-            .replace("button press=mark width", 'button press=mark aria-label="Save place" width'))
-
-
 def inputs():
     examples = cases()
     rows = examples["rows"]
@@ -61,9 +45,13 @@ def inputs():
             .replace('contextmenu=aim contextPopover="row-menu"',
                      'draggable=true dataTransfer=DataTransfer(text="Meal") dragstart=aim dragend=mark '
                      '-exact-lift-shape="inset(-4px round 10px)"'))
-    viewless = rows.replace('position="absolute" inset=0 ', "")
-    for name, title, source in [("rows", "Meals", rows), ("flat", "Flat", examples["flat"]),
-                                ("sheet", "Peaks", sheet_menu(rows)), ("viewless", "Simple", viewless),
+    bars = buttons.replace('h1 "Rows"', '''h1 "Rows"
+              button popovertarget="row-menu" aria-label="More":
+                image "symbol:ellipsis.circle"''')
+    at = bars.index('        if e.name == "detail"')
+    bars = bars[:at] + rows[start:end] + bars[at:]
+    assert "contextmenu" not in bars and bars.count('role="menu"') == 1
+    for name, title, source in [("rows", "Meals", rows), ("bars", "Bars", bars),
                                 ("drag", "Takeaway", drag), ("buttons", "Buttons", buttons)]:
         folder = TEMP / "inputs" / name
         folder.mkdir(exist_ok=True, parents=True)
@@ -125,6 +113,8 @@ def main(arm):
     run("cargo", "build", "--locked", "-p", "exact-apple-tool", "--bin", "exact-apple-tool")
     failures = []
     for path in inputs():
+        if arm not in ("base", "owned") and path.name not in ("rows", "drag"):
+            continue
         out = output / path.name
         out.mkdir()
         start = time.monotonic()

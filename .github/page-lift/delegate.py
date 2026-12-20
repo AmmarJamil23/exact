@@ -31,8 +31,12 @@ def program(arm, sdk):
     for file in files:
         file.write_bytes(source(rev, "apple/swift/" + file.name))
     files.append(folder / "LinkFixture.swift")
-    test = source(PINS["trial"][0], "apple/tool/tests/native_bar_identifiers.rs")
-    files[-1].write_bytes(extract(test))
+    test = source(PINS["owned"][0], "apple/tool/tests/native_bar_identifiers.rs")
+    fixture = extract(test)
+    if arm != "owned":
+        fixture += b"\ntypealias SceneMenus = Void\n"
+        fixture = fixture.replace(b"var menus = SceneMenus()", b"var menus: SceneMenus = SceneMenus()")
+    files[-1].write_bytes(fixture)
     binary = OUT / arm
     args = ["xcrun", "--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-whole-module-optimization", "-swift-version", "5",
             "-D", "FIELD", "-sdk", sdk, "-target", "arm64-apple-ios17.0-simulator",
@@ -62,9 +66,9 @@ def main():
                 failed.append(arm)
                 continue
             write(OUT / (arm + "-run.json"), dict(argv=argv, code=p.returncode, stdout=p.stdout, stderr=p.stderr))
-            markers = {"Link menu passed", "FAIL: the link lifted without its neighbouring button"}
+            markers = {"Link menu passed", "FAIL: the page covered the lifting row"}
             lines = [line for line in (p.stderr + "\n" + p.stdout).splitlines() if line in markers]
-            want = (2, ["FAIL: the link lifted without its neighbouring button"]) if arm == "base" else (0, ["Link menu passed"])
+            want = (2, ["FAIL: the page covered the lifting row"]) if arm == "base" else (0, ["Link menu passed"])
             if (p.returncode, lines) != want:
                 failed.append(arm)
     if failed:
