@@ -367,13 +367,13 @@ document.title = 'Ready';
       const code = source.slice(source.indexOf('function bind('));
       const bind = new Function('window', 'document', code + '\nreturn bind;')(doc, doc);
       canvas.hasPointerCapture = () => false;
-      const contacts = new Map([[7, {}]]), phases = [];
+      const previous = { owner: 7, pointer: {} }, phases = [];
       const request = async (_, { kind }) => phases.push(kind[0].phase.name);
-      bind({ canvas, options: {}, abort, contacts, request, listen() {} });
+      const input = bind({ canvas, options: {}, abort, previous, request });
       const lift = Object.assign(new Event('pointerup'), { pointerId: 7 });
       doc.dispatchEvent(lift);
       doc.dispatchEvent(lift);
-      expect(phases).toEqual(['Cancel']);
+      expect([phases, input.pointer]).toEqual([['Cancel'], null]);
       const first = await loop.trigger();
       for (const base of [server.url, page.url]) {
         for (const [name, type, body] of files) {

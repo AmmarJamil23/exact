@@ -730,10 +730,18 @@ export async function open(canvas, options = {}) {
   window.__exactReloadReady = Promise.resolve(shell);
   return shell.ready;
 }
-function bind({ canvas, options, keys, BRIDGE, held, contacts, buttons, abort, request, failure }) {
+function bind({ canvas, options, keys, BRIDGE, held, previous, buttons, abort, request, failure }) {
   const resting = () => document.hidden;
 ${keys[1]}${keys[2]}
   listen(document, 'visibilitychange', e => { if (document.hidden) release(e); });
+  heldPointer = previous?.pointer;
+  owner = previous?.owner;
+  return {
+    abort: () => abort.abort(),
+    get pointer() { return heldPointer; },
+    get owner() { return owner; },
+    clear() { heldPointer = null; },
+  };
 }`;
   let generation;
   let diagnostic;

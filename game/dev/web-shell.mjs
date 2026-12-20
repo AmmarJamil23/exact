@@ -136,7 +136,6 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   let hold;
   let closed = false;
   const heldCodes = new Set();
-  const contacts = new Map();
   const buttons = new Set();
   const events = [];
   const enqueue = createReloadQueue();
@@ -211,23 +210,16 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
       }
       request('input', event).catch(failure);
     }
-    if (cancelled) {
-      for (const id of contacts.keys()) {
-        if (authorCanvas.hasPointerCapture(id)) authorCanvas.releasePointerCapture(id);
-      }
-      contacts.clear();
+    if (cancelled && listeners.pointer) {
+      listeners.clear();
+      if (authorCanvas.hasPointerCapture(listeners.owner)) authorCanvas.releasePointerCapture(listeners.owner);
     }
   }
 
-  function watchInput(bridge) {
-    const abort = new AbortController();
-    bind({
-      canvas: authorCanvas, options, keys: keyMap, BRIDGE: bridge,
-      held: heldCodes, contacts, buttons, abort, request, failure,
-    });
-    return abort;
-  }
-
+  const watchInput = (BRIDGE, previous) => bind({
+    canvas: authorCanvas, options, keys: keyMap, BRIDGE, previous,
+    held: heldCodes, buttons, abort: new AbortController(), request, failure,
+  });
   let bridge = !!options.keyTarget;
   let listeners = watchInput(bridge);
   function show(genInfo, { client, canvas, warmed }) {
@@ -235,7 +227,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     const next = !!(warmed.actions || options.keyTarget);
     if (bridge !== next) {
       listeners.abort();
-      listeners = watchInput(next);
+      listeners = watchInput(next, listeners);
       bridge = next;
     }
     // Retire a removed button as a physical release. A key alias may have
@@ -253,9 +245,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     } else {
       // Startup may span a failed build. Only live holds cross the first draw.
       for (const { action } of stillHeldActions()) send({ name: 'Pressed', 0: action }).catch(failure);
-      for (const pointer of contacts.values()) {
-        send({ name: 'Pointer', 0: { ...pointer, phase: { name: 'Down' } } }).catch(failure);
-      }
+      if (listeners.pointer) send({ name: 'Pointer', 0: { ...listeners.pointer, phase: { name: 'Down' } } }).catch(failure);
     }
     ready.resolve(handle);
     resumeInput(true);
@@ -330,7 +320,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
       if (closed) throw new Error('shell closed');
       let carried;
       if (old) {
-        hold = { events: [], contact: contacts.size !== 0 };
+        hold = { events: [], contact: !!listeners.pointer };
         if (!rewind) await old.client.call('hold', {}, budget);
         carried = rewind ? kept.carried : await old.client.call('carry', {}, budget);
       } else if (genInfo.pageDigest) {
@@ -420,7 +410,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
       hold = null;
       heldCodes.clear();
       buttons.clear();
-      contacts.clear();
+      listeners.clear();
       listeners.abort();
       ready.reject(new Error('session closed; fix: open a new game'));
       sse.removeEventListener('generation', onGeneration);
