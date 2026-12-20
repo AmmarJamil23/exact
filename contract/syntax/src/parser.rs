@@ -765,10 +765,11 @@ impl Parser<'_> {
                     }
                     return self.err(
                         "syntax-expected-declaration",
-                        format!(
-                        "expected `routes`, `font`, `sound`, `type`, `enum`, `data`, `style`, `decoration`, `atom`, `keyframes`, `timeline`, `color-profile`, `theme`, `fn`, `source`, `use`, `component`, or `members`, found {}",
-                        describe(other)
-                    ),
+                        steps::unexpected_line(
+                            other,
+                            self.peek2(),
+                            "expected `routes`, `font`, `sound`, `type`, `enum`, `data`, `style`, `decoration`, `atom`, `keyframes`, `timeline`, `color-profile`, `theme`, `fn`, `source`, `use`, `component`, or `members`",
+                        ),
                     );
                 }
             }

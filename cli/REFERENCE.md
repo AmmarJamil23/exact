@@ -23,7 +23,7 @@ Verbs:
   show             Read screen or node text.
   select           Select a mounted node in the development session.
   deselect         Clear the development session's selection.
-  requests         List the work the app released that is not yet answered.
+  requests         List pending requests and hostless app calls.
   answer           Answer one outstanding request with a response file or a failure.
   wait             Wait for a condition or handle.
   provenance       Look up the compiler nodes at a source place or test id.
@@ -3610,12 +3610,12 @@ Its result, when it passes:
 ### `requests`
 
 ```text
-exact requests: List the work the app released that is not yet answered.
+exact requests: List pending requests and hostless app calls.
 
 Usage: exact requests [host]
 
-Each request the session holds for an answer, by ticket. Nothing goes to a
-network; `exact answer` gives each its reply. Then each app call, settled or not.
+Reply to offline HTTP requests by ticket with `exact answer`. Omit the host to see
+released calls, even settled ones. With `--json`, parse `result.calls[].args` as JSON.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: none.
@@ -3635,7 +3635,7 @@ Its result, when it passes:
       "additionalProperties": false,
       "properties": {
         "args": {
-          "description": "The arguments, as JSON.",
+          "description": "The argument list as JSON text. Records are arrays in field order.",
           "type": "string"
         },
         "settled": {
@@ -3702,6 +3702,7 @@ Its result, when it passes:
   "additionalProperties": false,
   "properties": {
     "calls": {
+      "description": "Without a host, one entry per released app call. A queued send appears only on release.",
       "items": {
         "$ref": "#/$defs/app_call"
       },

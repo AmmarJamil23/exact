@@ -398,6 +398,21 @@ fn rejections_carry_stable_ids_and_spans() {
 }
 
 #[test]
+fn held_fetches_point_to_ticketed_replies() {
+    for (prefix, id, line, col) in [
+        ("", "syntax-expected-declaration", 1, 1),
+        ("test \"save\":\n  ", "syntax-expected-step", 2, 3),
+    ] {
+        for verb in ["hold", "release"] {
+            let err = parse(&format!("{prefix}{verb} fetch \"/items\"\n")).unwrap_err();
+            assert_eq!((err.id, err.span.line, err.span.col), (id, line, col));
+            assert!(err.message.contains("exact requests"), "{err}");
+            assert!(err.message.contains("exact answer <ticket>"), "{err}");
+        }
+    }
+}
+
+#[test]
 fn unknown_declarations_name_atom_among_expected_forms() {
     let err = parse("banana\ncomponent App\n  view\n    text \"a\"\n").unwrap_err();
     assert_eq!(err.id, "syntax-expected-declaration");
@@ -1046,6 +1061,25 @@ test "independent":
          Declared event streams run on the web."
     );
     assert_eq!(err.id, "syntax-expected-step");
+}
+
+#[test]
+fn expect_sent_distinguishes_http_from_released_app_calls() {
+    for check in ["save times == 0", "save.0 == \"Tea\""] {
+        let e = parse(&format!("test \"Example\":\n  expect sent {check}\n")).unwrap_err();
+        assert_eq!(e.id, "syntax-expected-step");
+        assert_eq!(e.span, Span::at(2, 10, 14, 0));
+        for hint in [
+            "expect fetch",
+            "expect request",
+            "exact requests --json",
+            ".result.calls[].args",
+            "released",
+            "queued",
+        ] {
+            assert!(e.message.contains(hint), "{e}");
+        }
+    }
 }
 
 #[test]

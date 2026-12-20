@@ -85,9 +85,8 @@ fn a_host_the_session_cannot_hold_is_refused_by_name() {
 #[test]
 fn session_rows_take_the_hosts_they_list() {
     let session_rows = exact_cli::table::OPERATIONS.iter().filter(|o| o.engine);
-    let listed: Vec<(&str, usize)> = session_rows.map(|o| (o.verb, o.hosts.len())).collect();
-    assert_eq!(listed.len(), 23, "{listed:?}");
-    for op in exact_cli::table::OPERATIONS.iter().filter(|op| op.engine) {
+    assert_eq!(session_rows.clone().count(), 23);
+    for op in session_rows {
         let hosts: &[&str] = match op.verb {
             "record" => &[],
             "select" | "deselect" | "undo" => &["web"],
@@ -131,4 +130,12 @@ fn help_and_input_schemas_explain_each_optional_host() {
             "{verb}: {host}"
         );
     }
+}
+
+#[test]
+fn request_help_explains_how_to_inspect_hostless_calls() {
+    let op = exact_cli::operation("requests").unwrap();
+    assert!(op.summary.contains("hostless app calls"));
+    assert!(op.description.contains("`--json`"));
+    assert!(op.description.contains("result.calls[].args"));
 }

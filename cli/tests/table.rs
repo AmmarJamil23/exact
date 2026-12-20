@@ -847,7 +847,7 @@ fn mac_host_packs_require_one_pinned_operation() {
 }
 
 #[test]
-fn locale_admission_points_to_the_translation_calls_and_catalog_files() {
+fn locale_admission_accepts_catalogs_and_checks_translation_keys() {
     let source = r#"use Caption from "./ui/caption.contract"
 component App:
   view:
@@ -867,49 +867,25 @@ component App:
             br#"{"note":"Note","save":"Enregistrer"}"#,
         ),
     ]);
-    let check = || exact_cli::run(&["check".into(), "--strict".into()], &scratch.0);
-    let result = check();
-    let sites = |key: &str| {
-        let finding = result
-            .findings
-            .iter()
-            .find(|d| d.actual.as_deref() == Some(key))
-            .unwrap();
-        finding
-            .range
-            .iter()
-            .chain(finding.related.iter().map(|r| &r.range))
-            .map(|r| (r.file.as_str(), r.line, r.column))
-            .collect::<Vec<_>>()
-    };
-    for key in ["stdlib.t", "table.texts"] {
-        assert_eq!(
-            sites(key),
-            [("app.contract", 5, 12), ("ui/caption.contract", 3, 10)],
-            "{key}"
-        );
+    let entry = scratch.0.join("app.contract");
+    let targets = ["--strict", "ios", "macos", "android"];
+    let check = |target: &str| exact_cli::run(&["check".into(), target.into()], &scratch.0);
+    for text in [source, "component App:\n  view:\n    text \"Hello\"\n"] {
+        std::fs::write(&entry, text).unwrap();
+        for target in targets {
+            let out = check(target);
+            assert_eq!(out.exit_code, 0, "{target}: {:?}", out.findings);
+        }
     }
-    for key in ["header.locale", "table.locales"] {
-        assert_eq!(
-            sites(key),
-            [("strings/en.json", 1, 1), ("strings/fr.json", 1, 1)],
-            "{key}"
-        );
+    std::fs::write(&entry, source.replace("note", "missing")).unwrap();
+    for target in targets {
+        let out = check(target);
+        assert_eq!(out.exit_code, 1, "{target}: {:?}", out.findings);
+        assert!(out.findings.iter().any(|d| {
+            d.actual.as_deref() == Some("[type-strings-unknown-key]")
+                && d.message.contains("\"missing\"")
+        }));
     }
-    std::fs::write(
-        scratch.0.join("app.contract"),
-        "component App:\n  view:\n    text \"Hello\"\n",
-    )
-    .unwrap();
-    let data_only = check();
-    assert!(data_only
-        .findings
-        .iter()
-        .any(|d| d.actual.as_deref() == Some("table.locales") && d.related.len() == 1));
-    assert!(!data_only
-        .findings
-        .iter()
-        .any(|d| matches!(d.actual.as_deref(), Some("stdlib.t" | "table.texts"))));
 }
 
 #[test]
@@ -1187,9 +1163,11 @@ component App:
       CopyButton()
       CopyButton()
 "#;
-    let child = r#"use readText, writeText from "@exact/clipboard"
+    let child = r#"use readText, writeText, ClipboardText from "@exact/clipboard"
 component CopyButton:
+  mutation read as shape ClipboardText
   action save:
+    send read = readText()
     writeText(text="child")
   view:
     button "Copy child" press=save
@@ -1202,24 +1180,20 @@ component CopyButton:
         ("node_modules/instrument/exact.json", br#"{"kind":"interface","name":"instrument","version":"1.0.0","shapes":{"Availability":{"label":"string"}},"names":[{"source":"status","answers":"Availability"}]}"#),
         ("app.json", br#"{"app":{"id":"org.example.notes","name":"Notes"},"packages":["@exact/clipboard","instrument"],"grants":["clipboard.write","clipboard.read"]}"#.as_slice()),
     ];
-    let call = |file, source: &str, name: &str| {
-        let start = source.find(&format!("{name}(")).unwrap();
-        (file, start, start + name.len())
+    let read = |file, source: &str| {
+        let start = source.find("readText(").unwrap();
+        (file, start, start + "readText".len())
     };
-    let read = call("app.contract", entry, "readText");
-    let write = call("app.contract", entry, "copy");
-    let child_write = call("copy.contract", child, "writeText");
+    let reads = [read("app.contract", entry), read("copy.contract", child)];
     let at = entry.find("resource availability").unwrap();
     let resource = ("app.contract", at, at + "resource".len());
-    let sends = [read, write, child_write];
     for host in ["--strict", "ios", "macos", "android"] {
         let (out, _) = run(&format!("exact check {host} app.contract"), &files);
-        let refused = if host == "--strict" { sends.len() } else { 1 };
         for (key, expected) in [
-            ("modules.send", &sends[..refused]),
-            ("send.modules", &[read][..]),
+            ("modules.send", &reads[..]),
+            ("send.modules", &reads[..]),
             ("resource.modules", &[resource][..]),
-            ("completion.modules", &[resource, read][..]),
+            ("completion.modules", &[resource, reads[0], reads[1]][..]),
         ] {
             let findings = if host == "ios" && key == "send.modules" {
                 &finding(&out, "modules.send").unwrap().consequences

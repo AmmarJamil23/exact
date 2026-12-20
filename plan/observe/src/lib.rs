@@ -71,26 +71,18 @@ pub fn encode(v: &Value, out: &mut String) {
 
 /// Decode `text` as a persisted value of type `ty`: `None` when it does not fit.
 pub fn decode(plan: &Plan, ty: TypesId, text: &[u8]) -> Option<Value> {
-    let mut r = Reader {
-        b: text,
-        at: 0,
-        observed: None,
-    };
+    let mut r = Reader::persisted(text)?;
     let v = r.value(plan, ty, 0)?;
     r.space();
-    (r.at == r.b.len()).then_some(v)
+    (r.at == r.text.len()).then_some(v)
 }
 
 /// Decode `text` as a JSON string, unescaping escapes: `None` when it is not one.
 pub fn decode_string(text: &[u8]) -> Option<String> {
-    let mut r = Reader {
-        b: text,
-        at: 0,
-        observed: None,
-    };
+    let mut r = Reader::persisted(text)?;
     let s = r.string()?;
     r.space();
-    (r.at == r.b.len()).then_some(s)
+    (r.at == r.text.len()).then_some(s)
 }
 
 /// Compute the deterministic SHA-256 digest of a plan's root state schema.
@@ -151,40 +143,44 @@ pub fn decode_observed(
         return None;
     }
     let mut reader = Reader {
-        b: text.as_bytes(),
+        text,
         at: 0,
-        observed: Some(Observed {
-            text,
-            remaining: OBSERVED_MAX_VALUES,
-        }),
+        remaining: Some(OBSERVED_MAX_VALUES),
     };
     let value = reader.value(plan, ty, 0)?;
     reader.space();
     examined(reader.at);
-    (reader.at == reader.b.len()).then_some(value)
-}
-
-struct Observed<'a> {
-    text: &'a str,
-    remaining: usize,
+    (reader.at == reader.text.len()).then_some(value)
 }
 
 struct Reader<'a> {
-    b: &'a [u8],
+    text: &'a str,
     at: usize,
-    observed: Option<Observed<'a>>,
+    remaining: Option<usize>,
 }
 
 impl<'a> Reader<'a> {
+    fn persisted(bytes: &'a [u8]) -> Option<Self> {
+        Some(Self {
+            text: std::str::from_utf8(bytes).ok()?,
+            at: 0,
+            remaining: None,
+        })
+    }
+
+    fn byte(&self) -> Option<&u8> {
+        self.text.as_bytes().get(self.at)
+    }
+
     fn space(&mut self) {
-        while self.b.get(self.at).is_some_and(u8::is_ascii_whitespace) {
+        while self.byte().is_some_and(u8::is_ascii_whitespace) {
             self.at += 1;
         }
     }
 
     fn eat(&mut self, word: &str) -> bool {
         self.space();
-        let hit = self.b[self.at..].starts_with(word.as_bytes());
+        let hit = self.text.as_bytes()[self.at..].starts_with(word.as_bytes());
         if hit {
             self.at += word.len();
         }
@@ -192,22 +188,11 @@ impl<'a> Reader<'a> {
     }
 
     fn depth_limit(&mut self) -> Option<usize> {
-        let Some(observed) = &mut self.observed else {
+        let Some(remaining) = &mut self.remaining else {
             return Some(2);
         };
-        observed.remaining = observed.remaining.checked_sub(1)?;
+        *remaining = remaining.checked_sub(1)?;
         Some(32)
-    }
-
-    fn observes(&self) -> bool {
-        self.observed.is_some()
-    }
-
-    fn tail(&self) -> Option<&'a str> {
-        match &self.observed {
-            Some(observed) => observed.text.get(self.at + 1..),
-            None => std::str::from_utf8(&self.b[self.at + 1..]).ok(),
-        }
     }
 
     fn value(&mut self, plan: &Plan, ty: TypesId, depth: usize) -> Option<Value> {
@@ -225,7 +210,9 @@ impl<'a> Reader<'a> {
                 },
                 None => self.number().map(Value::Number),
             },
-            TypeKind::String | TypeKind::Record if self.observes() => self.special(plan, ty, depth),
+            TypeKind::String | TypeKind::Record if self.remaining.is_some() => {
+                self.special(plan, ty, depth)
+            }
             TypeKind::String => self.string().map(|s| Value::str(&s)),
             TypeKind::Bool if self.eat("true") => Some(Value::Bool(true)),
             TypeKind::Bool if self.eat("false") => Some(Value::Bool(false)),
@@ -251,7 +238,7 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
-                if self.observes()
+                if self.remaining.is_some()
                     && plan
                         .list_maximum(ty)
                         .is_some_and(|n| items.len() > n.get() as usize)
@@ -287,13 +274,12 @@ impl<'a> Reader<'a> {
         self.space();
         let start = self.at;
         while self
-            .b
-            .get(self.at)
+            .byte()
             .is_some_and(|c| c.is_ascii_digit() || matches!(c, b'-' | b'+' | b'.' | b'e' | b'E'))
         {
             self.at += 1;
         }
-        let text = std::str::from_utf8(&self.b[start..self.at]).ok()?;
+        let text = self.text.get(start..self.at)?;
         let n = exact_num::parse_f64(text).ok()?;
         (n.is_finite()
             && text
@@ -304,10 +290,10 @@ impl<'a> Reader<'a> {
 
     fn string(&mut self) -> Option<String> {
         self.space();
-        if self.b.get(self.at) != Some(&b'"') {
+        if self.byte() != Some(&b'"') {
             return None;
         }
-        let rest = self.tail()?;
+        let rest = self.text.get(self.at + 1..)?;
         let mut out = String::new();
         let mut chars = rest.char_indices();
         while let Some((i, c)) = chars.next() {

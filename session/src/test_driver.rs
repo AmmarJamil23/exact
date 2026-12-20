@@ -1,14 +1,15 @@
 //! Run an authored hostless test against an isolated session.
-use crate::api::{Answer, Commit, Op, Range, Recorded, TestOrientation, Until};
+use crate::api::{Answer, Commit, Handler, Op, Range, Recorded, TestOrientation, Until};
 use crate::client::Client;
 use crate::startup::AppPlan;
 use crate::test_faults::Faults;
-use crate::{Carrying, Hosts, Started};
+use crate::{app_calls, start_chosen, Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
 use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, Viewport, DEFAULT_VIEWPORT};
 use exact_origin_state::time::WallTime;
-use exact_plan::{Plan, SlotsId, Value};
-use exact_plan_observe::{decode, encode, PERSIST_LIMIT};
+use exact_plan::{Plan, SlotsId, TypeKind, Value};
+use exact_plan_observe::{decode, encode, OBSERVED_MAX_BYTES, PERSIST_LIMIT};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -116,14 +117,12 @@ impl<'a> TestApp<'a> {
     }
 
     pub fn start_replay(self, dir: &Path, mode: CompileMode) -> Result<Started, String> {
-        let options = (Hosts::default(), self.suite, None, None, mode);
-        crate::start_chosen(
-            dir,
-            self.path,
-            options,
-            self.carrying.clone(),
-            crate::app_calls,
-        )
+        self.start(dir, mode, None)
+    }
+
+    fn start(self, dir: &Path, mode: CompileMode, case: Setup<'_>) -> Result<Started, String> {
+        let options = (Hosts::default(), self.suite, case, None, mode);
+        start_chosen(dir, self.path, options, self.carrying.clone(), app_calls)
     }
 
     pub fn run<T>(
@@ -135,14 +134,7 @@ impl<'a> TestApp<'a> {
         if let Some(reason) = host_requirement(test) {
             return Err(reason);
         }
-        run_case(
-            (self.path, self.fixtures),
-            self.carrying.clone(),
-            test,
-            mode,
-            self.suite,
-            read,
-        )
+        run_case(self, test, mode, read)
     }
 
     /// Keep the input record across reloads, including replies served by fixtures.
@@ -153,15 +145,6 @@ impl<'a> TestApp<'a> {
             Ok(result)
         })
     }
-}
-
-pub fn start_replay(
-    dir: &Path,
-    app: &Path,
-    carrying: Carrying,
-    mode: CompileMode,
-) -> Result<Started, String> {
-    TestApp::new(app, &carrying).start_replay(dir, mode)
 }
 
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
@@ -246,6 +229,12 @@ pub fn run<T>(
 #[derive(Default)]
 pub(super) struct Settings(Mutex<std::collections::HashMap<String, String>>);
 
+fn persisted_text(value: &Value) -> Option<String> {
+    let mut text = String::new();
+    encode(value, &mut text);
+    (text.len() <= PERSIST_LIMIT).then_some(text)
+}
+
 impl exact_core_plan::RootSettings for Settings {
     fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
         let row = plan.slot(id);
@@ -254,9 +243,7 @@ impl exact_core_plan::RootSettings for Settings {
     }
 
     fn save(&self, plan: &Plan, id: SlotsId, value: &Value) {
-        let mut text = String::new();
-        encode(value, &mut text);
-        if text.len() <= PERSIST_LIMIT {
+        if let Some(text) = persisted_text(value) {
             let name = plan.str(plan.slot(id).name).to_owned();
             self.0.lock().unwrap().insert(name, text);
         }
@@ -269,6 +256,8 @@ pub(super) struct Case {
     pub(super) settings: Option<Arc<Settings>>,
     pub(super) clock: Option<(WallTime, String)>,
 }
+
+pub(super) type Setup<'a> = Option<(Case, &'a [Step])>;
 
 impl Case {
     pub(super) fn prepare(mut self, app: &AppPlan, launch: &[Step]) -> Result<Self, String> {
@@ -290,19 +279,27 @@ impl Case {
                 .iter()
                 .find(|s| s.persist && s.owner.is_none() && plan.str(s.name) == name)
                 .ok_or_else(|| format!("{at} needs a root state declared with `persist`"))?;
-            if value.len() > PERSIST_LIMIT {
-                return Err(format!("{at} exceeds {PERSIST_LIMIT} bytes"));
+            if value.len() > OBSERVED_MAX_BYTES {
+                return Err(format!("{at} input exceeds {OBSERVED_MAX_BYTES} bytes"));
             }
-            let Some(decoded) = decode(plan, row.ty, value.as_bytes()) else {
-                let ty = plan.str(plan.type_(row.ty).name);
-                return Err(format!("{at} needs a value of type {ty}"));
-            };
+            let decoded = decode(plan, row.ty, value.as_bytes()).ok_or_else(|| {
+                let ty = plan.type_(row.ty);
+                let name = plan.str(plan.type_(ty.elem.unwrap_or(row.ty)).name);
+                match (ty.kind, plan.list_maximum(row.ty)) {
+                    (_, Some(n)) => format!("{at} needs a list of {name} values (maximum {n})"),
+                    (TypeKind::List, _) => format!("{at} needs a list of {name} values"),
+                    (TypeKind::Option, _) => format!("{at} needs {name} or null"),
+                    _ => format!("{at} needs type {name}"),
+                }
+            })?;
             if !decoded.conforms(plan, row.ty) {
                 let why = exact_plan::mismatch(plan, &decoded, row.ty);
                 return Err(format!("{at}: {why}"));
             }
+            let text = persisted_text(&decoded)
+                .ok_or_else(|| format!("{at} exceeds {PERSIST_LIMIT} bytes"))?;
             let store = self.settings.get_or_insert_default();
-            store.0.lock().unwrap().insert(name.clone(), value.clone());
+            store.0.lock().unwrap().insert(name.clone(), text);
         }
         Ok(self)
     }
@@ -356,16 +353,14 @@ fn recorded(client: &Client, range: Range) -> Result<Vec<Recorded>, String> {
     }
 }
 
-pub(crate) fn run_case<T>(
-    roots: (&Path, &Path),
-    carrying: Carrying,
+fn run_case<T>(
+    case_app: TestApp,
     test: &TestDecl,
     mode: CompileMode,
-    suite: Option<&crate::startup::SuitePlan>,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
     let lines @ (initial, _) = Step::split_launch(&test.steps);
-    let (app, _) = roots;
+    let roots = (case_app.path, case_app.fixtures);
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let case = Case {
         faults: Faults::watching(&test.steps),
@@ -384,10 +379,7 @@ pub(crate) fn run_case<T>(
         if let Some(previous) = handle.take() {
             close(previous)?;
         }
-        let opening = Some((case.clone(), setup));
-        let options = (Hosts::default(), suite, opening, None, mode);
-        let started =
-            crate::start_chosen(dir.path(), app, options, carrying.clone(), crate::app_calls)?;
+        let started = case_app.start(dir.path(), mode, Some((case.clone(), setup)))?;
         let Started::New(session) = started else {
             return Err("a session already answered at a fresh test directory".into());
         };
@@ -425,11 +417,11 @@ pub(crate) fn run_case<T>(
     Ok((value, warnings))
 }
 
-fn authored_test_ids(app: &Path) -> Vec<String> {
+fn authored_test_ids(app: &Path) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
     let Ok(sources) = crate::authored::Sources::read(app) else {
-        return Vec::new();
+        return ids;
     };
-    let mut ids = std::collections::BTreeSet::new();
     for (_, _, text) in sources.contracts() {
         let Some(parsed) = text.and_then(|text| contract_syntax::parse(text).ok()) else {
             continue;
@@ -440,14 +432,14 @@ fn authored_test_ids(app: &Path) -> Vec<String> {
             }
         }
     }
-    ids.into_iter().collect()
+    ids
 }
 
-fn did_you_mean(target: &str, known: &[String]) -> String {
-    if let Some(id) = known
-        .iter()
-        .find(|id| *id != target && id.eq_ignore_ascii_case(target))
-    {
+fn did_you_mean(target: &str, known: &BTreeSet<String>) -> String {
+    if known.contains(target) {
+        return String::new();
+    }
+    if let Some(id) = known.iter().find(|id| id.eq_ignore_ascii_case(target)) {
         return format!(" (did you mean {id:?}?)");
     }
     let lower = target.to_ascii_lowercase();
@@ -458,7 +450,7 @@ fn did_you_mean(target: &str, known: &[String]) -> String {
             let d = contract_syntax::edit_distance(&lower, &id.to_ascii_lowercase());
             (d <= limit).then_some((d, id))
         })
-        .min_by_key(|(d, _)| *d)
+        .min()
         .map(|(_, id)| format!(" (did you mean {id:?}?)"))
         .unwrap_or_default()
 }
@@ -486,7 +478,23 @@ fn format_requests(issued: &[Request]) -> String {
         .join(", ")
 }
 
-pub fn checks_requests(steps: &[Step]) -> bool {
+/// An expected refusal can stop a tap before it reaches a handler.
+pub fn missed_input(test: &TestDecl, turns: &[Recorded]) -> Option<String> {
+    use crate::api::Input::{Enter, Paste, Press, Type};
+    if !checks_requests(&test.steps) {
+        return None;
+    }
+    let missed = turns.iter().find(|t| {
+        matches!(
+            t.input,
+            Press { .. } | Type { .. } | Paste { .. } | Enter { .. }
+        ) && t.commit == crate::api::Commit::Accepted
+            && !matches!(t.handler, Handler::Action { .. })
+    })?;
+    Some(format!("{} did not run its input handler", missed.input))
+}
+
+fn checks_requests(steps: &[Step]) -> bool {
     steps.iter().any(|step| {
         matches!(
             step,
@@ -718,7 +726,10 @@ fn run_lines(
                 else {
                     return Err(format!("could not read the disabled state of {target:?}"));
                 };
-                let actual = actual.ok_or_else(|| format!("no node has test ID {target:?}"))?;
+                let Some(actual) = actual else {
+                    assertions.push(format!("no node has test ID {target:?}"));
+                    break;
+                };
                 if actual != *disabled {
                     let expected = if *disabled { "disabled" } else { "enabled" };
                     assertions.push(format!("expected {expected} {target:?}"));
@@ -875,25 +886,12 @@ fn run_lines(
                 }
             }
             _ => {
-                let target = match step {
-                    Step::Pick { target, .. }
-                    | Step::Tap { target, .. }
-                    | Step::TapRefusal { target, .. }
-                    | Step::Clipboard { target, .. }
-                    | Step::Key { target, .. }
-                    | Step::Type { target, .. }
-                    | Step::TypeRefusal { target, .. } => Some(target.as_str()),
-                    _ => None,
-                };
-                if has_request_assertions && (target.is_some() || matches!(step, Step::Back { .. }))
+                let hint = |target: &str| did_you_mean(target, &known_ids);
+                if let Some(why) =
+                    drive(client, step, Some(fixtures), hint, has_request_assertions)?
                 {
-                    let _ = take_requests(client)?;
-                }
-                if let Err(err) = drive(client, step, Some(fixtures)) {
-                    if let Some(t) = target.filter(|_| err.contains("found no ")) {
-                        return Err(format!("{err}{}", did_you_mean(t, &known_ids)));
-                    }
-                    return Err(err);
+                    assertions.push(why);
+                    break;
                 }
             }
         }
@@ -922,15 +920,17 @@ fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
     }
 }
 
-/// The control a press names by its accessible name, where no node has that test ID: the
-/// one pressable control so named. With several, the press would have to choose among them.
-fn named(client: &Client, target: &str) -> Result<u32, String> {
+/// A test ID takes precedence over a unique accessible name.
+fn press_target(client: &Client, target: &str) -> Result<Option<u32>, String> {
+    if let Some(id) = find(client, target)? {
+        return Ok(Some(id));
+    }
     let Answer::Named(read) = call(client, Op::Named(target.into()))? else {
         return Err(format!("could not read the controls named {target:?}"));
     };
     match read?.as_slice() {
-        [] => Err(format!("the Contract test found no control {target:?}")),
-        [node] => Ok(*node),
+        [] => Ok(None),
+        [node] => Ok(Some(*node)),
         several => Err(format!(
             "the Contract test found {} controls named {target:?}; give the one to press a testId",
             several.len()
@@ -1063,12 +1063,27 @@ pub(crate) fn photo<'a>(root: &Path, path: &'a str) -> Option<(&'a str, &'static
 
 /// The steps shared by the authored test runner and the verifier's replays.
 pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
-    drive(client, step, None)
+    drive(client, step, None, |_| String::new(), false)?.map_or(Ok(()), Err)
 }
 
-fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), String> {
-    let require = |target: &str, kind: &str| {
-        find(client, target)?.ok_or_else(|| format!("the Contract test found no {kind} {target:?}"))
+/// A failed expectation ends the script with an observation the verifier can replay.
+fn drive(
+    client: &Client,
+    step: &Step,
+    fixtures: Option<&Path>,
+    hint: impl Fn(&str) -> String,
+    checks_requests: bool,
+) -> Result<Option<String>, String> {
+    let done = |()| None;
+    let absent = |target: &str, kind: &str| {
+        let help = hint(target);
+        format!("the Contract test found no {kind} {target:?}{help}")
+    };
+    let require =
+        |target: &str, kind: &str| find(client, target)?.ok_or_else(|| absent(target, kind));
+    let missing = |target: &str, kind: &str| match step {
+        Step::TapRefusal { .. } | Step::TypeRefusal { .. } => Ok(Some(absent(target, kind))),
+        _ => Err(absent(target, kind)),
     };
     let event = match step {
         Step::Pick { target, paths, .. } => {
@@ -1088,16 +1103,16 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             let wire = (!rows.is_empty()).then(|| rows.join("\0"));
             Event::Pick { node, wire }
         }
-        Step::At { location, .. } => return open(client, location, false),
+        Step::At { location, .. } => return open(client, location, false).map(done),
         Step::KeyboardHeight { points, .. } => Event::KeyboardHeight {
             points: points.map(|n| n as f32),
         },
         Step::Resize { width, height, .. } => {
-            return resize(client, size(*width, *height), None, Fold::default())
+            return resize(client, size(*width, *height), None, Fold::default()).map(done)
         }
         Step::Prefer { .. } => {
             configure(client, step)?;
-            return settle(client);
+            return settle(client).map(done);
         }
         Step::Tap {
             form,
@@ -1112,12 +1127,13 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             ..
         } if modifiers.is_empty() && matches!(form, TapForm::Contextmenu | TapForm::Press) => {
             if *form == TapForm::Contextmenu {
-                let node = require(target, "context target")?;
+                let Some(node) = find(client, target)? else {
+                    return missing(target, "context target");
+                };
                 Event::ContextMenu { node }
             } else {
-                let node = match find(client, target)? {
-                    Some(node) => node,
-                    None => named(client, target)?,
+                let Some(node) = press_target(client, target)? else {
+                    return missing(target, "control");
                 };
                 Event::Press { node }
             }
@@ -1143,7 +1159,9 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             append,
             ..
         } => {
-            let node = require(target, "field")?;
+            let Some(node) = find(client, target)? else {
+                return missing(target, "field");
+            };
             let text = if *append {
                 let current = read_text(client, node, target)?;
                 format!("{current}{text}")
@@ -1153,10 +1171,10 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             Event::Text { node, text }
         }
         Step::Back { .. } => Event::Back,
-        Step::Clock { arg, .. } if arg == "data" => return settle(client),
-        Step::Clock { arg, .. } if arg == "settle" => return clock_settle(client),
+        Step::Clock { arg, .. } if arg == "data" => return settle(client).map(done),
+        Step::Clock { arg, .. } if arg == "settle" => return clock_settle(client).map(done),
         Step::Clock { arg, .. } if arg.starts_with("until ") => {
-            return clock_until(client, arg);
+            return clock_until(client, arg).map(done);
         }
         Step::Clock { arg, .. } if arg == "held" || arg.starts_with("held ") => {
             return Err("the hostless test cannot wait for held requests with `clock held`".into());
@@ -1172,20 +1190,24 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             } else {
                 advance(client, TestClock::Advance(ms))?;
             }
-            return settle(client);
+            return settle(client).map(done);
         }
-        Step::BeforeData { .. } => return Ok(()),
+        Step::BeforeData { .. } => return Ok(None),
         _ => return Err(format!("the hostless test cannot run {}", step.kind())),
     };
+    // Start a fresh request batch only when dispatching an input.
+    if checks_requests && !matches!(event, Event::KeyboardHeight { .. }) {
+        take_requests(client)?;
+    }
     let refused = || format!("the Contract test's {} was refused", step.kind());
     match (step, call(client, Op::Input(event))?) {
         (Step::TapRefusal { .. } | Step::TypeRefusal { .. }, verdict) => {
             let kind = if matches!(step, Step::TapRefusal { .. }) { "Tap" } else { "Type" };
             match verdict {
                 Answer::Verdict(Verdict::CommitRefused | Verdict::Dropped) => settle(client),
-                Answer::Verdict(Verdict::Accepted) => Err(format!(
+                Answer::Verdict(Verdict::Accepted) => return Ok(Some(format!(
                     "the Contract test expected {kind} to be refused, but it was accepted"
-                )),
+                ))),
                 other => Err(format!("the Contract test expected {kind} to be refused, got {other:?}")),
             }
         }
@@ -1204,7 +1226,7 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             _ => Err(refused()),
         },
         _ => Err(refused()),
-    }
+    }.map(done)
 }
 
 fn advance(client: &Client, mut step: TestClock) -> Result<(), String> {

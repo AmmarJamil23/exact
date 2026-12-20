@@ -274,7 +274,7 @@ pub(crate) struct State<E: Engine> {
     work: Vec<Seen>,
     test_work: Option<Vec<Seen>>,
     /// Some until the first data wait in a test that opens with `before data`.
-    deferred: Option<Vec<(CapabilityInfo, Reply)>>,
+    deferred: Option<Vec<replies::Pending>>,
     pending_failures: Option<Result<Vec<api::TestFailure>, String>>,
     cancelled: Vec<Ticket>,
     /// The session's name, which qualifies its tickets for `why`.
@@ -854,7 +854,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             return false;
         }
         if let Some(pending) = &mut self.deferred {
-            pending.push((seen.capability.clone(), reply));
+            pending.push(replies::Pending::Carrier(epoch, ticket, reply));
             return false;
         }
         self.land(ticket, capability.clone(), reply);
