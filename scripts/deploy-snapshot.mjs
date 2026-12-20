@@ -616,15 +616,14 @@ function assertStagedSymlink(stagedSourceRoot, stagedRepos, repo, stagedRepo, na
 
 function captureRepository(source, sources, captureRoot, stagedRoot, common, paths, bridges) {
   const scratch = mkdtempSync(resolve(captureRoot, '.git-index-'));
-  const objects = resolve(scratch, 'objects');
-  mkdirSync(objects);
-  const originalObjects = canonicalPath(resolve(source.repo,
-    gitText(source.repo, ['rev-parse', '--git-path', 'objects'], 'could not locate Git objects').trim()));
+  const objects = gitText(source.repo, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], 'could not locate Git objects').slice(0, -1);
+  const quoted = `"${objects.replace(/["\\]/g, '\\$&')}"`;
   const env = { ...process.env };
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) delete env[name];
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[name];
   env.GIT_INDEX_FILE = resolve(scratch, 'index');
-  env.GIT_OBJECT_DIRECTORY = objects;
-  env.GIT_ALTERNATE_OBJECT_DIRECTORIES = [originalObjects, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(delimiter);
+  env.GIT_OBJECT_DIRECTORY = resolve(scratch, 'objects');
+  mkdirSync(env.GIT_OBJECT_DIRECTORY);
+  env.GIT_ALTERNATE_OBJECT_DIRECTORIES = [quoted, env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(delimiter);
   try {
     const { pathspec, excluded, untrackedPathspec, tracked, head } = paths;
     const outputRoot = (path) => matchingRoot(excluded, path);

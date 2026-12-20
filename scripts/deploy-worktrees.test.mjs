@@ -3,7 +3,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import { assertCapturedPackageDependencies, contractCompiler, defaultDeployCache, disposeSnapshot, materializeSnapshot, snapshotOf, sourcePaths } from './deploy.mjs';
 import { pinned } from './test-workspace.mjs';
 
@@ -145,7 +145,7 @@ test('a deploy leaves out live worktrees and stages bridging links for an app wo
 
 test('deploy captures app.contract.d.ts when the index or HEAD tracks it', () => {
   const { root: parent, compiler, git, write, commit } = bridgingHarness('tracked-types-');
-  const root = join(parent, 'repo\u00a0');
+  const root = join(parent, `repo${delimiter}types\u00a0`);
   const dir = join(root, 'app'), types = join(dir, 'app.contract.d.ts');
   const app = { name: 'test', dir, workspace: dir, manifest: {} };
   const capture = () => snapshotOf(app, { compiler }, root);
