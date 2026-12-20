@@ -78,4 +78,4 @@ test "authenticated avatar downloads and renders"
 
 ## 4. Long lists and grids
 
-Consecutive ready replies to a keyed family (`mediaPath(...) for m in rows key=m.id`) coalesce into one commit per wake (up to 32 per batch), settling only the answering members. For large remote galleries where HTTP fan-out dominates, ask one resource per page.
+A keyed resource family can commit up to 32 ready replies together. In this recipe, `storage.fs.stat` checks one file at a time, even on cache hits. To reduce the number of replies as a grid scrolls, return a page of paths from one resource.
