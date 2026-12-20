@@ -1429,12 +1429,22 @@ fn notes_links_static_device_info_only_on_ios() {
         plan
     };
     let read = r#"use getInfo, DeviceInfo from "@exact/device"
+
 component App:
-  mutation info as shape DeviceInfo
+  state summary = "Not read"
+  mutation info as shape DeviceInfo then show
   action read:
     send info = getInfo()
+  action show:
+    match info:
+      some(value):
+        summary = value.os + " on " + value.arch
+      none:
+        summary = "No reply"
   view:
-    button "Read device" press=read
+    column:
+      button "Read device" press=read
+      text (failed(info) ? "Read failed" : summary)
 "#;
     let notes = compile("ios", read);
     crate::admit_ios_plan(&notes, root, false).unwrap();
@@ -1447,12 +1457,22 @@ component App:
     assert!(!provider.bindings.contains("NetworkState"));
     assert!(provider.sources.iter().all(|source| source.is_file()));
 
-    let network = read
-        .replace("getInfo", "getNetwork")
-        .replace("DeviceInfo", "NetworkState");
-    assert!(crate::admit_ios_plan(&compile("ios", &network), root, false).is_err());
+    let network = r#"use getNetwork, NetworkState from "@exact/device"
+component App:
+  mutation network as shape NetworkState
+  action read:
+    send network = getNetwork()
+  view:
+    button "Read network" press=read
+"#;
+    assert!(crate::admit_ios_plan(&compile("ios", network), root, false).is_err());
     let mac = compile("macos", read);
     assert!(!macos(&mac, root).unwrap().selected());
+    fs::write(
+        root.join("app.json"),
+        r#"{"app":{"id":"dev.exact.hello","name":"Hello"}}"#,
+    )
+    .unwrap();
     let hello = compile("ios", "component App:\n  view:\n    text \"Hello\"\n");
     assert!(!ios(&hello, root).unwrap().selected());
 }
