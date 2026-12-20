@@ -1,39 +1,47 @@
 use super::super::SwiftHooks;
 
+fn links(hooks: SwiftHooks) -> String {
+    let mut out = String::new();
+    hooks.emit(&mut out);
+    out
+}
+
 #[test]
 fn row_raster_hooks_are_absent_unless_opted_in() {
-    let mut default_list = String::new();
-    SwiftHooks {
+    let list = || SwiftHooks {
         row_recycle: true,
         ..SwiftHooks::default()
-    }
-    .emit(&mut default_list);
+    };
+    let default_list = links(list());
     assert!(
         !default_list.contains("RowRasterHost"),
         "default list apps stay off row raster until opted in (P9)"
     );
 
-    let mut opted_in = String::new();
-    SwiftHooks {
-        row_recycle: true,
+    let raster = || SwiftHooks {
         row_raster: true,
+        ..list()
+    };
+    let opted_in = links(SwiftHooks {
         images: true,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut opted_in);
+        ..raster()
+    });
+    assert_eq!(
+        opted_in.matches("RowRasterHost.setScrollerActive(").count(),
+        1
+    );
+    assert!(opted_in
+        .contains("RowRasterHost.setScrollerActive(view, scrollId: scrollId, active: active)"));
+    assert!(opted_in.contains("RowRasterHost.attached(to: view)?.retireScroller(id)"));
     assert!(opted_in.contains("RowRasterHost.prepareApply("));
     assert!(opted_in.contains("RowRasterHost.detach(from: view)"));
     assert!(opted_in.contains("coordinateImageDecodedBudget"));
     assert!(opted_in.contains("trimImageDecodedCache"));
 
-    let mut typo = String::new();
-    SwiftHooks {
-        row_recycle: true,
-        row_raster: true,
+    let typo = links(SwiftHooks {
         typography: true,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut typo);
+        ..raster()
+    });
     assert!(typo.contains("row.family <= 2 || row.family == 5 || row.family == 6"));
     assert!(typo.contains("let mono = row.family == 5 || row.family == 6"));
     assert!(typo.contains("row.whitespace <= 4"));
@@ -43,17 +51,13 @@ fn row_raster_hooks_are_absent_unless_opted_in() {
     assert!(!typo.contains("monospace: row.family == 4"));
     assert!(!typo.contains("rowRasterHeadingSpec"));
 
-    let mut full = String::new();
-    SwiftHooks {
-        row_recycle: true,
-        row_raster: true,
+    let full = links(SwiftHooks {
         heading: true,
         text_styles: true,
         typography: true,
         images: true,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut full);
+        ..raster()
+    });
     assert!(full.contains("func rowRasterHeadingTableMask(_: Snapshot.Type) -> UInt64"));
     assert!(full.contains("return (h.size, h.weight)"));
     assert!(full.contains("guard fit <= 3 else { return nil }"));
@@ -65,15 +69,11 @@ fn row_raster_hooks_are_absent_unless_opted_in() {
     assert!(full.contains("rowRasterUpdateAssetPriority("));
     assert!(full.contains("Exact refused image:"));
 
-    let mut heading_no_styles = String::new();
-    SwiftHooks {
-        row_recycle: true,
-        row_raster: true,
+    let heading_no_styles = links(SwiftHooks {
         heading: true,
         text_styles: false,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut heading_no_styles);
+        ..raster()
+    });
     assert!(heading_no_styles.contains("return (h.size, h.weight >= 600 ? 700 : 400)"));
 }
 
@@ -91,12 +91,10 @@ fn launch_hooks_use_transport_app_delegate_and_delivery_hooks_transfer_single_op
     let marked = super::super::launch_hooks(true, false, true, false, true);
     assert!(!marked.contains("observeLaunchForeground"));
 
-    let mut deliv = String::new();
-    SwiftHooks {
+    let deliv = links(SwiftHooks {
         delivery: super::super::DeliveryHooks::View,
         ..SwiftHooks::default()
-    }
-    .emit(&mut deliv);
+    });
     assert!(deliv.contains("func prepareScreenDeliveryPlan(_ screen: ScreenController) -> Data?"));
     assert!(deliv.contains("DeliveryHost.transfer(from: screen, to: view)"));
 }

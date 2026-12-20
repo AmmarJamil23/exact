@@ -862,7 +862,7 @@ extension SessionView {
     retireMotionHook(self, id)
     let view = views.removeValue(forKey: id)
     #if REPORTS
-      if view is UIScrollView { reports.retire(id) }
+      if view is UIScrollView { retireScroll(id) }
     #endif
     if let view { retireRefreshHook(self, id, view, departing) }
     #if SCROLL && VIEWPORT

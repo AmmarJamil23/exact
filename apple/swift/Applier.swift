@@ -899,21 +899,26 @@ final class SessionView: UIView {
         resize(scroll, id, size)
       }
     }
-    // Fit a short document to the pixel-aligned port. Authored margins
-    // extend travel even when the document fits before applying them.
-    func fitScrollWidth(
-      _ scroll: UIScrollView, _ id: UInt32, _ width: CGFloat, _ rowWidth: Float,
-      _ snapshot: Snapshot
-    ) -> CGFloat? {
-      guard scroll.maximumZoomScale == 1, let owner = snapshot.node(id), width <= owner.frame.width
-      else { return nil }
-      var port = scroll.bounds.width
-      // A clipped axis publishes the owner's width and takes no side inset.
-      if rowWidth == 0 {
-        let inset = scroll.adjustedContentInset
-        port -= inset.left + inset.right - appliedScrollMarginWidth(self, id)
+    // Only plain ports deduct side insets. A clipped width still fits the pixel grid.
+    func fittedScrollSize(
+      _ scroll: UIScrollView, _ id: UInt32, _ snap: Snapshot,
+      _ row: ExactSceneScrollExtent?, initial: CGSize? = nil
+    ) -> CGSize {
+      var size = initial ?? scroll.contentSize
+      guard scroll.maximumZoomScale == 1, let owner = snap.node(id) else { return size }
+      let plain = (row?.width ?? 0) == 0
+      let raw = initial ?? snap.scrollExtent(id)
+      let inset = scroll.adjustedContentInset
+      let margin = appliedScrollMargin(self, id)
+      if plain || initial != nil, raw.width <= owner.frame.width {
+        let side = plain ? inset.left + inset.right - (margin.left + margin.right) : 0
+        size.width = min(raw.width, max(0, scroll.bounds.width - side))
       }
-      return min(width, max(0, port))
+      if !plain, row?.height == 0, raw.height == owner.frame.height, scroll.bounds.height > 0 {
+        let band = max(0, inset.top + inset.bottom - margin.top - margin.bottom)
+        size.height = max(0, scroll.bounds.height - band)
+      }
+      return size
     }
     func syncScrollExtents<S: Sequence>(
       _ scrolls: inout Set<UInt32>, removals: S, snapshot: Snapshot,
@@ -936,18 +941,8 @@ final class SessionView: UIView {
           let bounce = dismissal != .none || hasRefreshControl(self, scroll)
           if scroll.alwaysBounceVertical != bounce { scroll.alwaysBounceVertical = bounce }
         }
-        var size = snapshot.scrollExtent(id)
-        if let width = fitScrollWidth(scroll, id, size.width, scrollRow?.width ?? 0, snapshot) {
-          size.width = width
-        }
-        // With no declared vertical travel, full-height cards and their
-        // strip share one edge. Use its mounted height after pixel alignment.
-        if scroll.maximumZoomScale == 1, let scrollRow, scrollRow.height == 0,
-          scrollRow.width > 0, size.height != scroll.bounds.height,
-          snapshot.node(id)?.frame.height == size.height
-        {
-          size.height = scroll.bounds.height
-        }
+        let size = fittedScrollSize(
+          scroll, id, snapshot, scrollRow, initial: snapshot.scrollExtent(id))
         resize(scroll, id, size)
         #if APPEARANCE
           (scroll as? SceneScroll)?.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
@@ -957,16 +952,17 @@ final class SessionView: UIView {
   #endif
 }
 #if SCROLL && VIEWPORT
-  @MainActor func refitScrollWidth(_ view: SessionView, _ scroll: UIScrollView, _ id: UInt32) {
-    guard let snap = view.snapshot,
-      (snap.row(id, .scrollextent) as ExactSceneScrollExtent?)?.width ?? 0 == 0,
-      let width = view.fitScrollWidth(scroll, id, snap.scrollExtent(id).width, 0, snap),
-      scroll.contentSize.width != width
-    else { return }
-    scroll.contentSize.width = width
+  @MainActor func refitScrollSize(
+    _ view: SessionView, _ scroll: UIScrollView, _ id: UInt32, stripOnly: Bool
+  ) {
+    guard let snap = view.snapshot else { return }
+    let row: ExactSceneScrollExtent? = snap.row(id, .scrollextent)
+    if stripOnly && (row?.width ?? 0) == 0 { return }
+    let size = view.fittedScrollSize(scroll, id, snap, row)
+    if size != scroll.contentSize { scroll.contentSize = size }
   }
 #endif
-private func appliedScrollMarginWidth(_: some UIView, _: UInt32) -> CGFloat { 0 }
+private func appliedScrollMargin(_: some UIView, _: UInt32) -> UIEdgeInsets { .zero }
 private func hasRefreshControl(_: some UIView, _: UIScrollView) -> Bool { false }
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
 
