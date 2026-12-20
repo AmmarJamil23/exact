@@ -57,7 +57,10 @@ extension ExactMacAppDelegate {
       precondition(settings.contentMinSize == NSSize(width: 820, height: 540))
     }
     settings.setContentSize(NSSize(width: 900, height: 580))
+    // Keep the whole saved frame onscreen so AppKit need not move it on reopen.
+    settings.setFrameOrigin(NSPoint(x: 60, y: 70))
     let saved = settings.frame
+    NSLog("Checking saved frame %@", NSStringFromRect(saved))
     window.performClose(nil)
     check("settings only", 1, hidden: true)
     let panel = NSPanel(contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
@@ -67,10 +70,14 @@ extension ExactMacAppDelegate {
     until("visible panel") { panel.isVisible }
     settings.close()
     check("panel only", 0, hidden: true)
+    precondition(panel.isVisible)
     panel.orderOut(nil)
     show()
     let reopened = open("settings", 3)
-    precondition(reopened.frame == saved)
+    NSLog("Checking restored frame %@", NSStringFromRect(reopened.frame))
+    guard reopened.frame == saved else {
+      fatalError("Settings restored \(reopened.frame), expected \(saved)")
+    }
     window.makeKeyAndOrderFront(nil)
     let document = open("compose", 4)
     check("all three", 3, hidden: false)

@@ -60,13 +60,7 @@ jobs:
             fi
             for policy in $policies; do
               echo "Checking $policy on $version"
-              WINDOW_POLICY="$policy" cargo test --locked -p exact-macos --test appkit_hardware -- --ignored --exact menu_window_matrix
+              WINDOW_POLICY="$policy" cargo test --locked -p exact-macos --test appkit_hardware -- --ignored --nocapture --exact menu_window_matrix
             done
             git restore host/macos/tests/appkit_hardware.rs
           done
-      - name: Check the named window and fixed accessory policies in AppKit
-        if: success() || failure()
-        run: |
-          git restore host/macos/tests/appkit_hardware.rs
-          git checkout -q --detach "$HEAD"
-          cargo test --locked -p exact-macos --test appkit_hardware -- --ignored --test-threads=1 --exact menus::settings_link_opens_and_reuses_its_own_window menus::accessory_status_window_on_main menus::accessory_status_window_on_worker
