@@ -726,3 +726,34 @@ fn switching_to_scale_clears_the_rotation() {
     let product = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
     assert!(product.contains("PaintOp::clear_rotation()"));
 }
+
+#[test]
+fn native_page_admission_uses_the_presenter_platform() {
+    use exact_core_plan::{AdmissionHost::*, StyleColumn};
+    let links = exact_core_link::dynamic_images(StyleColumn::Web);
+    for (target, name) in [
+        (UIKit, "ios"),
+        (AppKit, "macos"),
+        (AndroidHybrid, "android"),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"enum Host = *"web" | "{name}"
+type Page = {{ platform: Host }}
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    text page.platform
+"#
+        ))
+        .unwrap();
+        let admits = |host| {
+            !links
+                .admit_on(host, &plan, |_, _| {})
+                .unwrap()
+                .missing
+                .contains_key("resources.host-fact-fields")
+        };
+        assert!(admits(target), "{name}");
+        assert!(!admits(if name == "ios" { AppKit } else { UIKit }));
+    }
+}

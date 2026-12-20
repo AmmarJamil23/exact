@@ -61,6 +61,16 @@ pub(super) fn inspect<const SELECT: u32>(
         if let Some(project) = project {
             let mut facts = host_facts::HostFacts::default();
             facts.delivery.production = (host == AdmissionHost::UIKit).then_some(true);
+            #[cfg(not(exact_core_product))]
+            {
+                facts.admission_platform = match host {
+                    AdmissionHost::UIKit => Some("ios"),
+                    AdmissionHost::AppKit => Some("macos"),
+                    AdmissionHost::AndroidCanvas => Some("android"),
+                    AdmissionHost::Gtk => Some("linux"),
+                    _ => None,
+                };
+            }
             if project(p, r, &facts).is_none() {
                 missing_resource("resources.host-fact-fields");
             }

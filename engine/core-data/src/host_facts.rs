@@ -94,6 +94,9 @@ pub struct HostFacts {
     pub activities_linked: bool,
     /// Only a subscribed host supplies this field. A baked page has focus.
     pub window_page: Option<Page>,
+    /// A hostless admission check can target a different OS.
+    #[cfg(not(exact_core_product))]
+    pub admission_platform: Option<&'static str>,
     /// Fixed before opening the route, including the root's initial tasks.
     #[cfg(any(exact_host_appkit, not(exact_core_product)))]
     pub window_name: Option<String>,
@@ -114,6 +117,8 @@ impl Default for HostFacts {
             delivery: DeliveryFacts::default(),
             activities_linked: false,
             window_page: None,
+            #[cfg(not(exact_core_product))]
+            admission_platform: None,
             #[cfg(any(exact_host_appkit, not(exact_core_product)))]
             window_name: None,
             activities_json: None,
@@ -242,6 +247,10 @@ pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Optio
     #[cfg(any(exact_host_appkit, not(exact_core_product)))]
     let window_name = facts.window_name.as_deref().unwrap_or(window_name);
     project_record(plan, row.ty, |name| {
+        #[cfg(not(exact_core_product))]
+        if let ("platform", Some(platform)) = (name, facts.admission_platform) {
+            return Some(Value::str(platform));
+        }
         Some(match name {
             "name" => Value::str(window_name),
             "canShare" if NATIVE_SHARE => Value::Bool(true),
