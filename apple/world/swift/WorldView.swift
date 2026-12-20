@@ -90,7 +90,7 @@ class WorldView: UIView, WorldGamepadHost {
   private var gamepads = WorldGamepadMount()
   private var gamepadFocus: LifecycleObservers?
   private var gamepadVisibility: [NSKeyValueObservation] = []
-  private var sceneFocused = true
+  private(set) var sceneFocused = true
   private var suspended = false
   var acceptsInput: Bool { window != nil && sceneFocused && !suspended }
   private var lastRefusal: String?
@@ -380,7 +380,7 @@ class WorldView: UIView, WorldGamepadHost {
   private func setFocused(_ next: Bool) {
     guard sceneFocused != next else { return }
     sceneFocused = next
-    if let handle { exact_world_set_focus(handle, next) }
+    if let handle { gamepads.postFocus(handle, next) }
     updateActivity()
   }
 
@@ -461,7 +461,7 @@ class WorldView: UIView, WorldGamepadHost {
       mountIfNeeded()
       if let handle {
         exact_world_set_visible(handle, true)
-        if !sceneFocused { exact_world_set_focus(handle, false) }
+        if !sceneFocused { gamepads.postFocus(handle, false) }
         if suspended { exact_world_set_suspended(handle, true) }
       }
       installLifecycleObservers(for: window)

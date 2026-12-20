@@ -26,6 +26,7 @@ final class MacWorldView: NSView, WorldGamepadHost {
   var onRefusal: ((String) -> Void)?
   private(set) var failure: String?
   private(set) var handle: OpaquePointer?
+  var sceneFocused: Bool { window?.isKeyWindow == true }
   private let audio = WorldAudioController()
   private var gamepads = WorldGamepadMount()
   private var lifecycleObservers: [NSObjectProtocol] = []
@@ -217,13 +218,16 @@ final class MacWorldView: NSView, WorldGamepadHost {
     if wantsSnapshotCapture {
       enableMacWorldSnapshot(mounted, offscreenProbe: isOffscreenBackgroundProbe)
     }
-    if let window {
-      visible = computedVisible(for: window)
-      exact_world_set_visible(mounted, visible)
-      _ = exact_world_set_focus(mounted, window.isKeyWindow)
-      if suspended { exact_world_set_suspended(mounted, true) }
-    }
+    if let window { syncWindow(window) }
     drainOutputs()
+  }
+
+  private func syncWindow(_ window: NSWindow) {
+    visible = computedVisible(for: window)
+    guard let handle else { return }
+    exact_world_set_visible(handle, visible)
+    gamepads.postFocus(handle, window.isKeyWindow)
+    if suspended { exact_world_set_suspended(handle, true) }
   }
 
   func sendCommand(_ command: String) {
@@ -260,7 +264,7 @@ final class MacWorldView: NSView, WorldGamepadHost {
   private func syncGamepads() {
     let running = visible && !suspended
     gamepads.input?.setActive(
-      running && window?.isKeyWindow == true && !isHiddenOrHasHiddenAncestor,
+      running && sceneFocused && !isHiddenOrHasHiddenAncestor,
       running: running)
   }
 
@@ -311,54 +315,34 @@ final class MacWorldView: NSView, WorldGamepadHost {
 
   private func installLifecycleObservers(for window: NSWindow) {
     removeLifecycleObservers()
-    let center = NotificationCenter.default
-    // Desktop macOS lifecycle (`LLP 1258.000` D1): suspend strictly on hide/miniaturize, drive
-    // rendering visibility from `didChangeOcclusionStateNotification`, and release held keys via
-    // `exact_world_set_focus` on resign/become-key without halting visible unfocused windows.
-    let suspendEntries: [(Notification.Name, Any?, Bool)] = [
-      (NSApplication.didHideNotification, nil, true),
-      (NSWindow.didMiniaturizeNotification, window, true),
-      (NSApplication.didUnhideNotification, nil, false),
-      (NSWindow.didDeminiaturizeNotification, window, false),
-    ]
-    lifecycleObservers = suspendEntries.map { name, obj, shouldSuspend in
-      center.addObserver(forName: name, object: obj, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.setSuspended(shouldSuspend) }
-      }
+    func observe(
+      _ name: Notification.Name, _ object: NSWindow?,
+      _ apply: @escaping @MainActor @Sendable (MacWorldView) -> Void
+    ) {
+      lifecycleObservers.append(
+        NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) {
+          [weak self] _ in
+          MainActor.assumeIsolated {
+            if let self { apply(self) }
+          }
+        })
     }
-    lifecycleObservers.append(
-      center.addObserver(
-        forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
-      ) { [weak self] _ in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          self.setVisible(self.computedVisible(for: self.window))
-        }
-      })
-    lifecycleObservers.append(
-      center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) {
-        [weak self] _ in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          if let h = self.handle { _ = exact_world_set_focus(h, false) }
-          self.gamepads.input?.setActive(false, running: self.visible && !self.suspended)
-        }
-      })
-    lifecycleObservers.append(
-      center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) {
-        [weak self] _ in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          if self.gamepads.input == nil, let h = self.handle { _ = exact_world_set_focus(h, true) }
-          self.syncGamepads()
-        }
-      })
-    lifecycleObservers.append(
-      center.addObserver(
-        forName: NSWindow.didChangeScreenNotification, object: window, queue: .main
-      ) { [weak self] _ in
-        MainActor.assumeIsolated { self?.wakeAfterDisplayChange() }
-      })
+    observe(NSApplication.didHideNotification, nil) { $0.setSuspended(true) }
+    observe(NSApplication.didUnhideNotification, nil) { $0.setSuspended(false) }
+    observe(NSWindow.didMiniaturizeNotification, window) { $0.setSuspended(true) }
+    observe(NSWindow.didDeminiaturizeNotification, window) { $0.setSuspended(false) }
+    observe(NSWindow.didChangeOcclusionStateNotification, window) {
+      $0.setVisible($0.computedVisible(for: $0.window))
+    }
+    observe(NSWindow.didResignKeyNotification, window) { view in
+      if let h = view.handle { view.gamepads.postFocus(h, false) }
+      view.gamepads.input?.setActive(false, running: view.visible && !view.suspended)
+    }
+    observe(NSWindow.didBecomeKeyNotification, window) { view in
+      if view.gamepads.input == nil, let h = view.handle { view.gamepads.postFocus(h, true) }
+      view.syncGamepads()
+    }
+    observe(NSWindow.didChangeScreenNotification, window) { $0.wakeAfterDisplayChange() }
     workspaceObservers.append(
       NSWorkspace.shared.notificationCenter.addObserver(
         forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
@@ -372,12 +356,7 @@ final class MacWorldView: NSView, WorldGamepadHost {
     if let window {
       setSuspended(NSApp.isHidden || window.isMiniaturized)
       mountIfNeeded()
-      visible = computedVisible(for: window)
-      if let handle {
-        exact_world_set_visible(handle, visible)
-        _ = exact_world_set_focus(handle, window.isKeyWindow)
-        if suspended { exact_world_set_suspended(handle, true) }
-      }
+      syncWindow(window)
       installLifecycleObservers(for: window)
       syncWorldActivity()
       syncDrawableSize()
@@ -388,7 +367,7 @@ final class MacWorldView: NSView, WorldGamepadHost {
       audio.setActive(false)
       if let handle {
         exact_world_set_visible(handle, false)
-        _ = exact_world_set_focus(handle, false)
+        gamepads.postFocus(handle, false)
       }
     }
   }
@@ -474,11 +453,7 @@ final class MacWorldView: NSView, WorldGamepadHost {
 
   func drainOutputs() {
     guard let handle else { return }
-    if gamepads.attachIfReady(self) {
-      // The first focus notification may have preceded input readiness.
-      if window?.isKeyWindow != true { _ = exact_world_set_focus(handle, false) }
-      syncGamepads()
-    }
+    if gamepads.attachIfReady(self) { syncGamepads() }
     audio.attachIfReady(worldHandle: handle, active: window != nil && !suspended && visible)
     let n = recordBuffer.withUnsafeMutableBufferPointer {
       exact_world_take_record(handle, $0.baseAddress, $0.count)

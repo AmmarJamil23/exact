@@ -15,6 +15,7 @@ private final class World: WorldGamepadHost {
   var full = false
   var slots = Int.max
   var refuseFocus = false
+  var sceneFocused = true
   var focused = false
   var focusAt: TimeInterval = 0
   var buttons: [UInt32: Set<UInt8>] = [:]
@@ -1385,9 +1386,12 @@ struct WorldGamepadsTests {
     let second = World()
     var off = WorldGamepadMount()
     second.ready = true
+    second.refuseFocus = true
+    precondition(!off.attachIfReady(second, center: center))
+    second.refuseFocus = false
     precondition(!off.attachIfReady(second, center: center))
     precondition(!off.attachIfReady(second, center: center))
-    precondition(off.input == nil && second.checks == 1)
+    precondition(off.input == nil && second.checks == 2 && second.focused)
     var mount = WorldGamepadMount()
     precondition(!mount.attachIfReady(first, center: center))
     first.ready = true

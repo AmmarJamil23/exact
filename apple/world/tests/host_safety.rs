@@ -516,15 +516,10 @@ fn restored_bindings_decide_opt_in_and_wake_an_otherwise_silent_mount() {
             },
         )
         .unwrap();
-        signals
-            .recv_timeout(Duration::from_secs(3))
-            .expect("construction wake");
-        if enabled {
-            signals
-                .recv_timeout(Duration::from_secs(3))
-                .expect("ready wake");
+        for phase in ["construction wake", "ready wake"] {
+            signals.recv_timeout(Duration::from_secs(3)).expect(phase);
         }
-        until(|| mount.ready().then_some(())).expect("mount ready");
+        assert!(mount.ready());
         assert_eq!(mount.refusal(), None);
         assert_eq!(mount.wants_gamepad(), enabled);
         mount.close();

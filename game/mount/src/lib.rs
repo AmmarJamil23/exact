@@ -413,10 +413,12 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
             self.ledger.submitted(id, self.surface);
         }
         drop(binding);
-        self.notices.shared.consumed(
-            self.occupancy.entries - answer.occupancy.entries,
+        if self.notices.shared.consumed(
+            consumed,
             self.occupancy.post_bytes - answer.occupancy.post_bytes,
-        );
+        ) {
+            self.host.output(Output::FreshPresses);
+        }
         self.occupancy = answer.occupancy;
         self.ledger.admitted(answer.inputs.admitted);
         self.next = answer.next;

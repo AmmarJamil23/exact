@@ -43,7 +43,7 @@ pub struct FrameTiming {
     pub kind: TargetKind,
 }
 
-/// Fresh presses are requested at readiness and after the last absence ends.
+/// Request fresh presses at readiness, when a full queue drains and on return.
 #[derive(Debug)]
 pub enum Output {
     FreshPresses,

@@ -5,13 +5,21 @@ import QuartzCore
 @MainActor
 protocol WorldGamepadHost: AnyObject {
   var handle: OpaquePointer? { get }
+  var sceneFocused: Bool { get }
 }
 
 /// Resolve the binding decision once, even if the view wakes during construction.
 @MainActor
 struct WorldGamepadMount {
   private var pending = true
+  private var acceptedFocus: Bool?
   private(set) var input: WorldGamepads?
+
+  mutating func postFocus(_ handle: OpaquePointer, _ next: Bool) {
+    if input == nil && acceptedFocus == next { return }
+    acceptedFocus = exact_world_set_focus(handle, next) ? next : nil
+    if input == nil && acceptedFocus == nil { pending = true }
+  }
 
   mutating func attachIfReady(_ host: WorldGamepadHost, center: NotificationCenter = .default)
     -> Bool
@@ -19,6 +27,11 @@ struct WorldGamepadMount {
     guard pending, let handle = host.handle else { return false }
     var enabled = false
     guard exact_world_gamepad_ready(handle, &enabled) else { return false }
+    // An active controller sends its own gain before its first sample.
+    if !enabled || !host.sceneFocused {
+      postFocus(handle, host.sceneFocused)
+      guard acceptedFocus != nil else { return false }
+    }
     pending = false
     if enabled { input = WorldGamepads(host, center: center) }
     return enabled
