@@ -129,14 +129,7 @@ impl<'a> TestApp<'a> {
         if let Some(reason) = host_requirement(test) {
             return Err(reason);
         }
-        run_case(
-            (self.path, self.fixtures),
-            self.carrying.clone(),
-            test,
-            mode,
-            self.suite,
-            read,
-        )
+        run_case(self, test, mode, read)
     }
 
     /// Keep the input record across reloads, including replies served by fixtures.
@@ -353,16 +346,14 @@ fn recorded(client: &Client, range: Range) -> Result<Vec<Recorded>, String> {
     }
 }
 
-pub(crate) fn run_case<T>(
-    roots: (&Path, &Path),
-    carrying: Carrying,
+fn run_case<T>(
+    app: TestApp<'_>,
     test: &TestDecl,
     mode: CompileMode,
-    suite: Option<&crate::startup::SuitePlan>,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
     let lines @ (initial, _) = Step::split_launch(&test.steps);
-    let (app, _) = roots;
+    let roots = (app.path, app.fixtures);
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let case = Case {
         faults: Faults::watching(&test.steps),
@@ -382,9 +373,14 @@ pub(crate) fn run_case<T>(
             close(previous)?;
         }
         let opening = Some((case.clone(), setup));
-        let options = (Hosts::default(), suite, opening, None, mode);
-        let started =
-            crate::start_chosen(dir.path(), app, options, carrying.clone(), crate::app_calls)?;
+        let options = (Hosts::default(), app.suite, opening, None, mode);
+        let started = crate::start_chosen(
+            dir.path(),
+            app.path,
+            options,
+            app.carrying.clone(),
+            crate::app_calls,
+        )?;
         let Started::New(session) = started else {
             return Err("a session already answered at a fresh test directory".into());
         };

@@ -96,14 +96,11 @@ pub(super) fn single_test_reload(app: &Path, items: &str, build: crate::cli::App
     std::fs::write(app.join("app.test.contract"), reload).unwrap();
     let tests = parse(app, reload, mode).unwrap();
     let uncached = crate::startup::SuitePlan::new(false, Some(build));
-    let error = run_case(
-        (app, app),
-        crate::built_carrier(),
-        &tests[0],
-        mode,
-        Some(&uncached),
-        |_, _| Ok(()),
-    )
+    let error = TestApp {
+        suite: Some(&uncached),
+        ..TestApp::new(app, &crate::built_carrier())
+    }
+    .run(&tests[0], mode, |_, _| Ok(()))
     .unwrap_err();
     assert!(error.contains("missing items.ts"), "{error}");
 
