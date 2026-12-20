@@ -424,6 +424,7 @@ pub(crate) fn project(
         }
         let html = if let Some(embed) = &census.embed {
             embed_build::bundle_module(plan, &page, &root_css, embed, census.app_id.as_deref())
+                .map_err(projection::unsupported)?
         } else if let Some(root) = &options.fragment {
             embed_build::fragment_document(root, scheme, &mode_css, &layout_css, &page.html)
         } else {

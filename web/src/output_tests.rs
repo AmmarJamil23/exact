@@ -445,3 +445,28 @@ component App:
         assert_eq!(html.matches("node.style.setProperty(k,val)").count(), 1);
     }
 }
+
+#[test]
+fn seeded_embed_keeps_quoted_document_apis() {
+    let message = "document.currentScript";
+    let more =
+        "document.activeElement, document.addEventListener('click', scrollTo(, new ResizeObserver(";
+    let (_dir, request) = crate::regressions_tests::fixture(&format!(
+        r#"component App:
+  state message = "{more}"
+  action show:
+    message = "{message}"
+  view:
+    column:
+      text message
+      button "Show" press=show
+"#
+    ));
+    let built = crate::build_embed(&request, &Default::default());
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let js = std::fs::read_to_string(request.out.join("index.js")).unwrap();
+    for text in [message, more] {
+        assert!(js.contains(&format!(r#""{text}""#)), "{text}");
+    }
+    assert!(!js.contains("const r=document.currentScript.parentElement;"));
+}
