@@ -336,10 +336,12 @@ fn preserves_number(
 fn initialized_at(semantic: &Semantic<'_>, id: NodeId) -> Option<(ScopeId, u32)> {
     use AstKind::*;
     let nodes = semantic.nodes();
-    let end = nodes.kind(id).span().end;
+    let write = nodes.get_node(id);
+    let end = write.span().end;
     for parent in nodes.ancestors(id).take(16) {
         match parent.kind() {
             BinaryExpression(_)
+            | UnaryExpression(_)
             | ParenthesizedExpression(_)
             | SequenceExpression(_)
             | VariableDeclarator(_)
@@ -366,9 +368,7 @@ fn initialized_at(semantic: &Semantic<'_>, id: NodeId) -> Option<(ScopeId, u32)>
                 };
                 return Some((scope, end));
             }
-            FunctionBody(_) | BlockStatement(_) => {
-                return Some((nodes.get_node(id).scope_id(), end))
-            }
+            FunctionBody(_) | BlockStatement(_) => return Some((write.scope_id(), end)),
             _ => return None,
         }
     }

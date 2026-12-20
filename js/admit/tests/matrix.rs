@@ -771,6 +771,7 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
 fn seeded_numeric_indices() {
     let proven = [
         "function f(a, i) { if (a[i++]) return a[i]; }",
+        "function f(a, i) { for (; !a[i++];) return a[i]; }",
         "function f(a, i) { while (a[++i]) return a[i]; }",
         "function f(a, i) { return a[i++] ? 0 : a[i]; }",
         "function f(a, i) { return a[i++] && a[i]; }",
@@ -859,6 +860,7 @@ fn seeded_numeric_indices() {
     ];
     let unknown = [
         "function f(a, i, x) { if (x && a[i++]) return 0; return a[i]; }",
+        "function f(a, i, x) { if (!(x && a[i++])) return a[i]; }",
         "function f(a, i, x) { x ? a[i++] : 0; return a[i]; }",
         "function f(a, i, x) { while (x) a[i++]; return a[i]; }",
         "function f(a, x) { let i = x; a[typeof i === 'number' ? i : 0]; return a[i]; }",
