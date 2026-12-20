@@ -218,7 +218,7 @@ pub(crate) mod scheduled;
 mod settlement;
 mod splits;
 pub use geometry::{
-    geometry_bar, geometry_chrome, geometry_keyboard, geometry_keyboard_guide,
+    geometry_bar, geometry_chrome, geometry_hierarchy, geometry_keyboard, geometry_keyboard_guide,
     geometry_keyboard_tracking, geometry_view, NativeBand,
 };
 pub use splits::OwnerBlock;

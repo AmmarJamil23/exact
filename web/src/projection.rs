@@ -99,7 +99,7 @@ impl Page {
     }
 }
 
-pub(crate) fn record_region_link(links: &mut Vec<String>, href: &str) {
+fn record_region_link(links: &mut Vec<String>, href: &str) {
     if href.starts_with('/') && !href.starts_with("//") {
         links.push(href.split('#').next().unwrap().into());
     }
@@ -171,6 +171,17 @@ pub(crate) fn enclosing_region_arm(
         .or_else(|| region.parent.and_then(|node| enclosing_arm(plan, node)))
 }
 
+pub(crate) fn frame_region<'a>(
+    plan: &'a crate::plan::Plan,
+    mut arm: Option<ArmsId>,
+    depth: u64,
+) -> Option<&'a exact_plan::RegionsRow> {
+    for _ in 0..depth {
+        arm = enclosing_region_arm(plan, plan.region(plan.arm(arm?).region));
+    }
+    Some(plan.region(plan.arm(arm?).region))
+}
+
 #[derive(Clone, Copy)]
 enum RouteRow {
     Tab,
@@ -178,17 +189,9 @@ enum RouteRow {
 }
 
 // Only the router's own tab and visit rows have a stable identity on a shared document.
-fn cold_route_row(
-    plan: &crate::plan::Plan,
-    mut arm: Option<ArmsId>,
-    depth: u64,
-) -> Option<RouteRow> {
+fn cold_route_row(plan: &crate::plan::Plan, arm: Option<ArmsId>, depth: u64) -> Option<RouteRow> {
     use exact_plan::{Opcode, RegionKind, Stdlib};
-    let enclosing = |region| enclosing_region_arm(plan, region);
-    for _ in 0..depth {
-        arm = enclosing(plan.region(plan.arm(arm?).region));
-    }
-    let region = plan.region(plan.arm(arm?).region);
+    let region = frame_region(plan, arm, depth)?;
     if region.kind != RegionKind::Each {
         return None;
     }
@@ -210,7 +213,7 @@ fn cold_route_row(
         (true, _, Opcode::Field, 1) => Some(RouteRow::Tab),
         (_, Opcode::LoadItem, Opcode::Field, 1)
             if matches!(
-                cold_route_row(plan, enclosing(region), load.args[0]),
+                cold_route_row(plan, enclosing_region_arm(plan, region), load.args[0]),
                 Some(RouteRow::Tab)
             ) =>
         {
@@ -1124,7 +1127,9 @@ fn emit_checked(
                         unsupported(format!("Unreachable link {raw}: {why}")).range(range.clone())
                     })?;
                     let target = href.split('#').next().unwrap();
-                    if href.starts_with('/')
+                    let sibling = crate::routes::external(plan, raw);
+                    if !sibling
+                        && href.starts_with('/')
                         && !href.starts_with("//")
                         && (!runner.route_matches(target)
                             || (!*live
@@ -1140,7 +1145,11 @@ fn emit_checked(
                     } else {
                         attrs.push_str(&format!(" href=\"{}\"", escape(&href)));
                     }
-                    if collect_links {
+                    // Formatting a local link can make it look like a sibling.
+                    if !sibling && crate::routes::external(plan, &href) {
+                        attrs.push_str(" data-exact-local=\"1\"");
+                    }
+                    if collect_links && !sibling {
                         region_link = Some(href);
                     }
                 }
@@ -1394,7 +1403,7 @@ fn emit_checked(
     if tag == "textarea" {
         crate::control::textarea_markup(&mut page.html, node.props.str(PropId::Value));
     } else if let Some(markup) = markup {
-        let links = collect_links.then_some(&mut page.region_links);
+        let links = collect_links.then_some((*plan, &mut page.region_links));
         page.html
             .push_str(&markup.html(live.then_some(site.0 as usize), links));
     } else if matches!(

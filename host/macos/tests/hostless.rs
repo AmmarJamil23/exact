@@ -936,7 +936,8 @@ fn macos_wave4_dogfood_regressions_hold() {
     assert!(session.contains("func runProbeScriptAsync("));
     assert!(session.contains("payload[\"transport\"] = transportMetrics"));
     assert!(transport.contains("func probeMetrics() -> [String: Any]?"));
-    assert!(field.contains("else if !isBezeled && !isBordered"));
+    assert!(field.contains("let bare = !isBezeled && !isBordered"));
+    assert!(field.contains("colour ?? (bare ? (dark ? macBareDark : macBareLight) : nil)"));
 
     // 9. Modulo (`%`) in a style ternary guard + bare `<hr>` compile cleanly and emit literal-colour links.
     let mod_hr_src = r##"component App:

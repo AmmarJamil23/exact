@@ -177,7 +177,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     // Swift can ignore the AppKit version in DragLinks after an unversioned
     // canImport(AppKit) in Scene.swift or a package.
     sources.extend([work.join("Links.swift"), work.join("Scene.swift")]);
-    let chrome = s.nav_chrome || s.material || s.router || s.multi_window || s.workspace;
+    let chrome = s.has_window_registry();
     let shadow = s.box_shadow && s.native_hints;
     let rules = chrome || s.has_menu_host() || s.field || s.field_keys;
     for (enabled, name) in [

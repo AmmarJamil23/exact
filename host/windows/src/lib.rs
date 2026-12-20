@@ -564,7 +564,7 @@ pub struct Targets {
 pub struct Message {
     input: Input,
     #[cfg(feature = "fields")]
-    edit: Option<exact_windows_editor::Edit>,
+    field: Option<field::Event>,
     #[cfg(all(windows, feature = "copy-text"))]
     press: Option<u64>,
     #[cfg(all(windows, feature = "text-export"))]
@@ -580,7 +580,7 @@ impl Targets {
         Message {
             input,
             #[cfg(feature = "fields")]
-            edit: None,
+            field: None,
             #[cfg(all(windows, feature = "copy-text"))]
             press: None,
             #[cfg(all(windows, feature = "text-export"))]
@@ -796,9 +796,10 @@ impl<C: Sources> Display<C> {
     fn receive(&mut self, message: Message) -> Result<Option<Input>, String> {
         let input = self.view.accept(&message);
         #[cfg(feature = "fields")]
-        if let (Some(_), Some(edit), Some(entry)) = (input, message.edit, self.view.entry.as_mut())
+        if let (Some(_), Some(event), Some(entry)) =
+            (input, message.field, self.view.entry.as_mut())
         {
-            entry.edit(&mut self.host, edit, message.version)?;
+            entry.deliver(&mut self.host, event, message.version)?;
         }
         Ok(input)
     }

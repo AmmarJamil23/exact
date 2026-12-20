@@ -458,7 +458,7 @@ pub fn math_px(value: &Value, prefix: &str, suffix: &str, subtract: bool) -> Opt
 mod legacy;
 use crate::vocab::f64_round as round;
 
-fn srgb(s: &str) -> Option<u32> {
+pub(crate) fn srgb(s: &str) -> Option<u32> {
     let s = s.trim();
     let c = if s.contains('(') {
         let lower = s.to_ascii_lowercase();
@@ -614,7 +614,11 @@ fn parse_scalar(
                 #[cfg(any(not(exact_core_product), exact_vectors))]
                 F::VectorMetric(i) => {
                     let n = number(text().map(|s| s.strip_suffix("px").unwrap_or(s)))?;
-                    let n = if i == 2 { n.clamp(0., 1.) } else { n.max(0.) };
+                    let n = match i {
+                        0 | 1 => n.max(0.),
+                        2 => n.clamp(0., 1.),
+                        _ => n,
+                    };
                     return paint(PaintOp::vector_metric(i, n.to_bits()));
                 }
                 F::ZIndex => {
@@ -768,7 +772,7 @@ fn parse_scalar(
     crate::baked::scalar(property, value, None).map(Set)
 }
 
-/// A changed border (or gesture-target height) can leave the frame unchanged. Its
+/// A changed border, gesture-target height or SVG dimension can leave the frame unchanged. Its
 /// selected scalar also belongs to the immutable host row used to decide whether to
 /// publish side rows.
 pub fn bind_painted_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Binding> {
@@ -779,7 +783,8 @@ pub fn bind_painted_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option
         && p.bindings
             .iter()
             .any(|x| x.is_prop(crate::vocab::PropId::Dataset));
-    let tracked = (is_border || is_gesture_height).then_some((b.id, is_gesture_height));
+    let dimension = is_gesture_height || crate::native_tables::rectangle_dimension(p, b);
+    let tracked = (is_border || dimension).then_some((b.id, dimension));
     if let Some(table) = alternatives::<
         { crate::GUARD_CALLS | crate::DISPLAY_TOGGLE | crate::OPTIONAL_DISPLAY },
     >(p, b, parse)

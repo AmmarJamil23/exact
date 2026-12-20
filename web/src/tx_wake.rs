@@ -90,7 +90,7 @@ return verifiedRegion(path,i);}};"
     let boot_path = format!("regions/{}.js", chunk_api::digest(boot_src.as_bytes()));
     files.insert(boot_path.clone(), boot_src.into_bytes());
     let boot_integrity = BTreeMap::from([(format!("/{boot_path}"), regions::sri_of(&boot_path))]);
-    let door = build_wake_door(plan);
+    let door = plan.facts.wake_door.get_or_init(|| build_wake_door(plan));
     let mut out = String::with_capacity(patched.len() - (script_end - script_start) + door.len());
     let prefix = &patched[..script_start];
     let (a, b) = prefix
@@ -180,13 +180,9 @@ fn push_stripped_cold_data_k(html: &str, out: &mut String) {
     out.push_str(&html[copied..]);
 }
 
-fn build_wake_door(plan: &Plan) -> &'static str {
-    static DOORS: [std::sync::OnceLock<String>; 2] =
-        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+fn build_wake_door(plan: &Plan) -> String {
     let mouse = plan.takes_mouse_record();
-    DOORS[mouse as usize]
-        .get_or_init(|| {
-            let script = "(()=>{const s=document.currentScript,r=s.parentElement,iu=location.pathname+location.search;s.remove();\
+    let script = "(()=>{const s=document.currentScript,r=s.parentElement,iu=location.pathname+location.search;s.remove();\
 async function verifiedRegion(p,i){if(!('integrity'in Request.prototype))throw Error('SRI');\
 const q=await fetch('/'+p,{integrity:i,mode:'same-origin'});\
 if(!q.ok)throw Error(p);\
@@ -209,7 +205,7 @@ else{if(n.value!==v)n.value=v;if(n.model!==v)ev(n,n.localName==='select'?'change
 for(const[k,t,e]of q.splice(0)){if(!r.contains(t)||t.disabled||t.closest('[inert]'))continue;\
 if(k)ev(t,'submit');else if(t._door&&t._press)t._door(e);else t./*click*/;}\
 return api;});\
-on(r,'pointerdown',e=>{if(e.target?.closest?.('a,'+btn+','+inp))load().catch(()=>{});});\
+on(r,'pointerdown',e=>{/*warm*/if(e.target?.closest?.('a,'+btn+','+inp))load().catch(()=>{});});\
 on(r,'focusin',e=>{if(e.target?.matches?.(inp))load().catch(()=>{});});\
 const mk=e=>{const t=e.target;if(t?.matches?.(inp)){dirty.add(t);go();}};\
 on(r,'input',mk);on(r,'change',mk);\
@@ -219,16 +215,19 @@ const nv=globalThis.navigation;\
 if(nv){\
 on(nv,'navigate',e=>{if(aw||!r.isConnected||!e.canIntercept||e.hashChange||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
 const a=e.sourceElement?.closest('a');if(a?.matches('/*native-link*/'))return;\
-const u=new URL(e.destination.url);if(u.origin!==location.origin)return;\
+const u=new URL(e.destination.url);if(u.origin!==location.origin)return;/*external*/\
 e.intercept({focusReset:'manual',scroll:'manual',async handler(){try{const b=await wake();e.signal.throwIfAborted();await b.runLink(e,u,a);}catch{if(!e.signal.aborted)location.assign(e.destination.url);}}});});\
 on(nv,'currententrychange',e=>{if(!aw&&e.navigationType==='traverse')wake().then(b=>b.onEntryChange(e),()=>location.reload());});\
 }else on(self,'popstate',()=>{if(!aw)wake().then(b=>b.onEntryChange({navigationType:'traverse'}),()=>location.reload());});\
 })();";
-            let script = script
-                .replace("/*native-link*/", crate::routes::NATIVE_LINK)
-                .replace("/*click*/", crate::active::events::replay_click(mouse));
-            let body = crate::sanitize::escape_inline_script(&script);
-            format!("<script>{body}</script>")
-        })
-        .as_str()
+    let script = script
+        .replace("/*native-link*/", crate::routes::NATIVE_LINK)
+        .replace("/*click*/", crate::active::events::replay_click(mouse))
+        .replace(
+            "/*warm*/",
+            &crate::routes::external_guard(plan, "e.target?.closest?.('a')"),
+        )
+        .replace("/*external*/", &crate::routes::external_guard(plan, "a"));
+    let body = crate::sanitize::escape_inline_script(&script);
+    format!("<script>{body}</script>")
 }

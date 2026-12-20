@@ -160,13 +160,23 @@ impl Loader<'_, '_> {
                 .collect(),
         );
 
-        let key = target.canonicalize().map_err(|e| {
-            name_error(
+        let unreadable = |e: std::io::Error| {
+            let error = name_error(
                 "data-unreadable",
                 format!("`data {name} from \"{spec}\"`: {e}"),
                 span,
-            )
-        })?;
+            );
+            let public = dir
+                .canonicalize()
+                .ok()
+                .map(|dir| lexical(&dir.join(spec)))
+                .filter(|path| path.starts_with(root))
+                .and_then(|path| super::named_home(&path, from, self.app_root, true))
+                .map(|(name, _)| name)
+                .filter(|name| crate::map::public_path(name));
+            super::unreadable_target(error, public)
+        };
+        let key = target.canonicalize().map_err(unreadable)?;
         if !key.starts_with(root) {
             let what = match from {
                 Origin::Package { name: pkg, .. } => format!("the package `{pkg}`"),
@@ -242,11 +252,7 @@ impl Loader<'_, '_> {
                     },
                     span,
                 ),
-                StaticDataReadError::Io(e) => name_error(
-                    "data-unreadable",
-                    format!("`data {name} from \"{spec}\"`: {e}"),
-                    span,
-                ),
+                StaticDataReadError::Io(e) => unreadable(e),
             })?;
 
         let arc = self.cx.intern_cached_data_bytes(&key, bytes).map_err(|e| {

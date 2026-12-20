@@ -184,6 +184,8 @@ pub struct Shapes {
     pub route_query_kinds: BTreeMap<(String, String), contract_syntax::RouteParamKindAst>,
     /// Declared tab root route names (`LLP 1212` E5).
     pub route_tabs: std::collections::BTreeSet<String>,
+    /// Root resource slot and record type behind the reserved media name.
+    media_viewport: Option<Box<(u32, String)>>,
     /// Shape name → fields in order.
     pub map: BTreeMap<String, Vec<(String, Ty)>>,
     /// Lazily populated field-name → position index per wide shape (`records::ShapeFieldIndexes`).
@@ -550,19 +552,22 @@ impl Types {
                 Ty::Option(Box::new(ct.mutations[i].clone())),
             ));
         }
-        if self
-            .shapes
-            .map
-            .contains_key(contract_syntax::EXACT_RM_SHAPE)
-            && !names
+        if let Some((slot, shape)) = self.shapes.media_viewport.as_deref() {
+            // Children type-check before inlining. Only the root owns the answer.
+            if !names
                 .iter()
                 .any(|(n, _, _)| n == contract_syntax::EXACT_RM_RESOURCE)
-        {
-            names.push((
-                contract_syntax::EXACT_RM_RESOURCE.into(),
-                Ref::Resource(u32::MAX),
-                Ty::Record(contract_syntax::EXACT_RM_SHAPE.into()),
-            ));
+            {
+                let root = self
+                    .components
+                    .first()
+                    .is_some_and(|first| first.name == c.name);
+                names.push((
+                    contract_syntax::EXACT_RM_RESOURCE.into(),
+                    Ref::Resource(if root { *slot } else { u32::MAX }),
+                    Ty::Record(shape.clone()),
+                ));
+            }
         }
         if self.shapes.route_components.contains(&c.name) {
             if let Some(slot) = &self.shapes.route_slot {
@@ -1143,6 +1148,7 @@ pub fn check_declarations(
         strings,
         view_events: file.view_events.clone(),
         track_list_maxima: list_maximum::declared_in(file),
+        media_viewport: vnext::media_viewport(file),
         ..Shapes::default()
     };
     for c in &file.components {

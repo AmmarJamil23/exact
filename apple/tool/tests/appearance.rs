@@ -326,11 +326,11 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
     return ScrollPolicyPan(target: nil, action: nil)
 }
 @MainActor func outerShadowLayers(_ view: SessionView, _ id: UInt32) -> [CALayer] {
-    if CommandLine.arguments.contains("--omit-fade-shadow") { return [] }
+    if view.fault == "omit-fade-shadow" { return [] }
     return view.shadows[id] ?? []
 }
 @MainActor func syncBoxShadowTransformHook(_ view: SessionView, _ id: UInt32, _ matrix: CATransform3D) {
-    if matrix.m43 != 0 && CommandLine.arguments.contains("--omit-translation-shadow") { return }
+    if matrix.m43 != 0 && view.fault == "omit-translation-shadow" { return }
     for shadow in view.shadows[id] ?? [] { shadow.transform = matrix }
 }
 final class TranslationLayer: CALayer {
@@ -360,8 +360,9 @@ func floatingSearchEditor(_ controller: UINavigationController) -> UIView? {
 func hasGestureBridge(_ view: UIView) -> Bool { false }
 func applyTextAreaGate(_: SessionView, _: UIView, enabled: Bool, node: ExactSceneNode) {}
 
-func isSceneScrollSurface(_ view: UIView) -> Bool {
-    view is SceneScroll && !CommandLine.arguments.contains("--scroll-surface-occludes")
+@MainActor func isSceneScrollSurface(_ view: UIView) -> Bool {
+    guard let scroll = view as? SceneScroll else { return false }
+    return scroll.host?.fault != "scroll-surface-occludes"
 }
 @MainActor func hasMenuInteraction(_ view: UIView) -> Bool {
     view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction }
@@ -467,7 +468,7 @@ final class SessionView: UIView {
     var inkCache: [UInt64: UIColor] = [:]
     var paintOrderNodes = Set<UInt32>()
     func isNonInteractiveTextView(_ view: UIView) -> Bool {
-        if CommandLine.arguments.contains("--unconditional-label-gate") { return view is UILabel }
+        if fault == "unconditional-label-gate" { return view is UILabel }
         return view is UILabel && !hasMenuInteraction(view)
     }
     func takePooledLayer() -> CALayer? { nil }
@@ -483,6 +484,7 @@ final class SessionView: UIView {
         fatalError("unexpected sheet dismissal")
     }
     var started = false
+    var fault = ""
 
     func dispose() {}
     func isWindowAtURL(_ url: String) -> Bool { false }
@@ -514,7 +516,26 @@ final class SessionView: UIView {
     func open(_ location: String, launching: Bool = false) {
         guard !started else { return }
         started = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.runHitChecks() }
+        // Each fault owns its scene and controllers. Never race a relaunch against app exit.
+        var cases = argument("--hit-cases")!.split(separator: ",").makeIterator()
+        var reports: [String: [String]] = [:]
+        func next() {
+            guard let name = cases.next() else {
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                let data = try! JSONEncoder().encode(reports)
+                try! data.write(to: docs.appendingPathComponent("result.json"), options: .atomic)
+                return
+            }
+            let probe = SessionView(frame: frame, identity: identity, exactApp: nil, isPrimary: true, rooted: true)
+            probe.fault = String(name)
+            superview!.addSubview(probe)
+            probe.runHitChecks { failures in
+                reports[probe.fault] = failures
+                probe.removeFromSuperview()
+                DispatchQueue.main.async { next() }
+            }
+        }
+        DispatchQueue.main.async { next() }
     }
 
     private func center(of view: UIView, in window: UIWindow) -> CGPoint {
@@ -858,6 +879,7 @@ final class SessionView: UIView {
         s.transform = nil
         layers[id] = CALayer()
         let gesture = GestureProbe(self, id)
+        gesture.omitShadow = fault == "omit-gesture-shadow"
         let shadow = gesture.hostSession.shadow
         shadow.frame = box.bounds
         layer.addSublayer(shadow)
@@ -865,7 +887,7 @@ final class SessionView: UIView {
         CATransaction.flush()
         shadow.draws = 0
         gesture.sampleAndApply(now: 1)
-        if CommandLine.arguments.contains("--flush-gesture") { CATransaction.flush() }
+        if fault == "flush-gesture" { CATransaction.flush() }
         check(shadow.draws == 0, "gesture drew before the rest of the frame")
         check(CATransaction.disableActions() == disabled, "gesture changed animation policy")
         let pose = CGAffineTransform(rotationAngle: -.pi / 4).scaledBy(x: 2, y: 2)
@@ -985,19 +1007,19 @@ final class SessionView: UIView {
         check(moves == [1, 2, 5], "a recycled view lost its new pan")
     }
 
-    private func runHitChecks() {
+    private func runHitChecks(_ report: @escaping ([String]) -> Void) {
         var failures: [String] = []
         func check(_ cond: Bool, _ msg: String) { if !cond { failures.append(msg) } }
         guard let window = self.window, let s = self.snapshot,
               let rootVC = window.rootViewController else {
-            writeResult(["window or root controller missing"])
+            report(["window or root controller missing"])
             return
         }
 
         checkTranslation(check)
         checkParagraph(s, check)
         checkGradient(s, check)
-        if CommandLine.arguments.count == 1 { checkVoice(s, check) }
+        if fault == "baseline" { checkVoice(s, check) }
         checkScalePivot(s, check)
         checkScrollHits(window, s, check)
 
@@ -1185,6 +1207,8 @@ final class SessionView: UIView {
                   "sheet pointer-events:auto child unhittable: got \(String(describing: hitSheetRestored))")
             if #available(iOS 17, *), let owner = sheetContent.window,
                let presentation = sheet.presentationController {
+                let original = owner.overrideUserInterfaceStyle
+                defer { owner.overrideUserInterfaceStyle = original }
                 owner.overrideUserInterfaceStyle = .light
                 owner.updateTraitsIfNeeded()
                 sheetContent.updateTraitsIfNeeded()
@@ -1202,15 +1226,12 @@ final class SessionView: UIView {
             }
             sheet.dismiss(animated: false) {
                 check(published().contains(rBtn), "the dismissed sheet hid the route")
-                self.writeResult(failures)
+                nav.willMove(toParent: nil)
+                nav.view.removeFromSuperview()
+                nav.removeFromParent()
+                report(failures)
             }
         }
-    }
-
-    private func writeResult(_ failures: [String]) {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let data = try! JSONSerialization.data(withJSONObject: ["failures": failures])
-        try! data.write(to: docs.appendingPathComponent("result.json"), options: .atomic)
     }
 }
 "#;
@@ -1240,6 +1261,7 @@ final class SessionView: UIView {
         ],
     )?;
 
+    let source = |path: &str| root().join("apple").join(path).display().to_string();
     let executable = bundle.join("HitProbe");
     exact_apple_tool::run_swift(
         &[
@@ -1274,78 +1296,27 @@ final class SessionView: UIView {
             "-import-objc-header".into(),
             dir.join("HitProbe.h").display().to_string(),
             dir.join("Scene.swift").display().to_string(),
-            root().join("apple/swift/App.swift").display().to_string(),
-            root()
-                .join("apple/swift/NoTestIdentifiers.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/swift/ScrollTouch.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/swift/ScrollButton.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/selection/ParagraphStorage.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/selection/ParagraphLinks.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/selection/SelectableParagraph.swift")
-                .display()
-                .to_string(),
-            root().join("apple/swift/Style.swift").display().to_string(),
-            root()
-                .join("apple/gradient/NativeGradient.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/gradient/UIKitGradient.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/swift/NativeAppearance.swift")
-                .display()
-                .to_string(),
-            root().join("apple/swift/Hover.swift").display().to_string(),
-            root()
-                .join("apple/swift/ButtonCaption.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/swift/Button.swift")
-                .display()
-                .to_string(),
-            root().join("apple/swift/Href.swift").display().to_string(),
-            root()
-                .join("apple/transform/TransitionTiming.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/transform/TransformHost.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/transform/LayoutPan.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/swift/GestureScroll.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/tool/tests/appearance/Gradient.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/tool/tests/appearance/TransitionChoices.swift")
-                .display()
-                .to_string(),
+            source("swift/App.swift"),
+            source("swift/NoTestIdentifiers.swift"),
+            source("swift/ScrollTouch.swift"),
+            source("swift/ScrollButton.swift"),
+            source("selection/ParagraphStorage.swift"),
+            source("selection/ParagraphLinks.swift"),
+            source("selection/SelectableParagraph.swift"),
+            source("swift/Style.swift"),
+            source("gradient/NativeGradient.swift"),
+            source("gradient/UIKitGradient.swift"),
+            source("swift/NativeAppearance.swift"),
+            source("swift/Hover.swift"),
+            source("swift/ButtonCaption.swift"),
+            source("swift/Button.swift"),
+            source("swift/Href.swift"),
+            source("transform/TransitionTiming.swift"),
+            source("transform/TransformHost.swift"),
+            source("transform/LayoutPan.swift"),
+            source("swift/GestureScroll.swift"),
+            source("tool/tests/appearance/Gradient.swift"),
+            source("tool/tests/appearance/TransitionChoices.swift"),
             dir.join("Probe.swift").display().to_string(),
             stub_obj.display().to_string(),
             "-o".into(),
@@ -1374,51 +1345,27 @@ final class SessionView: UIView {
     let mut device = Simulator::named(&format!("hit-probe-{}", std::process::id()))?;
     let outcome = (|| -> Result<()> {
         device.install(&product)?;
-        for (arguments, expected) in [
-            (&[][..], serde_json::json!([])),
-            (
-                &["--stale-gradient"][..],
-                serde_json::json!(["the gradient reversed or missed the box"]),
-            ),
-            (
-                &["--flush-gesture"][..],
-                serde_json::json!(["gesture drew before the rest of the frame"]),
-            ),
-            (
-                &["--omit-fade-shadow"][..],
-                serde_json::json!(["the outer shadows did not follow the highlight opacity"]),
-            ),
-            (
-                &["--omit-translation-shadow"][..],
-                serde_json::json!(["translation missed the shadow"]),
-            ),
-            (
-                &["--omit-gesture-shadow"][..],
-                serde_json::json!(["outer shadow missed the first gesture sample"]),
-            ),
-            (
-                &["--scroll-surface-occludes"][..],
-                serde_json::json!(["front scroller hides overflowing control behind it"]),
-            ),
-            (
-                &["--unconditional-label-gate"][..],
-                serde_json::json!([
-                    "plain label with edit menu lost touch hit",
-                    "plain label with context menu lost touch hit",
-                ]),
-            ),
-        ] {
-            let _ = fs::remove_file(device.documents(&product)?.join("result.json"));
-            let pid = device.start(&product, arguments)?;
-            let record = device.tree(&product, "result.json", pid);
-            device.stop(pid)?;
-            let record = record?;
-            assert_eq!(record["failures"], expected, "{arguments:?}");
-            eprintln!(
-                "SceneContent hit-testing {arguments:?}: {}",
-                record["failures"]
-            );
-        }
+        let expected = serde_json::json!({
+            "baseline": [],
+            "stale-gradient": ["the gradient reversed or missed the box"],
+            "flush-gesture": ["gesture drew before the rest of the frame"],
+            "omit-fade-shadow": ["the outer shadows did not follow the highlight opacity"],
+            "omit-translation-shadow": ["translation missed the shadow"],
+            "omit-gesture-shadow": ["outer shadow missed the first gesture sample"],
+            "scroll-surface-occludes": ["front scroller hides overflowing control behind it"],
+            "unconditional-label-gate": ["plain label with edit menu lost touch hit", "plain label with context menu lost touch hit"],
+        });
+        let cases = expected
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(",");
+        let (reports, pid) = device.launch(&product, "result.json", &["--hit-cases", &cases])?;
+        device.stop(pid)?;
+        assert_eq!(reports, expected);
+        eprintln!("SceneContent hit-testing: {reports}");
         Ok(())
     })();
     let deleted = device.delete();

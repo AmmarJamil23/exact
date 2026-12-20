@@ -14,6 +14,8 @@ pub enum Format {
     Italic,
     Code,
     Strike,
+    Task,
+    ToggleTask,
 }
 
 #[cfg(windows)]
@@ -303,6 +305,41 @@ impl Document {
         self
     }
 
+    /// A complete list continuation or exit. Other positions use a literal break.
+    pub fn list_break(&self) -> Option<(Range<usize>, String)> {
+        let blocks = &self.markdown.as_ref()?.blocks;
+        if self.marked.is_some() || !self.selection.is_empty() {
+            return None;
+        }
+        let caret = self.selection.start;
+        let row = self.text.char_to_line(self.text.utf16_cu_to_char(caret));
+        if matches!(blocks.char(row), BODY | FENCE | ROW | RULE)
+            || blocks.get_char(row + 1) == Some(RULE)
+        {
+            return None;
+        }
+        // Limit parsing before copying. A contiguous list can span the file.
+        let line = crate::content(self.text.line(row));
+        let start = self.text.char_to_utf16_cu(self.text.line_to_char(row));
+        if line.len_bytes() > 4096 || start + line.len_utf16_cu() != caret {
+            return None;
+        }
+        let source = line.to_string();
+        if !md::starts_list_item(&source) {
+            return None;
+        }
+        let end = (caret - start) as u32;
+        let edit = md::edit(&source, md::Range::caret(end), md::Command::Newline);
+        let [(span, text)] = edit.replacements.as_slice() else {
+            return None;
+        };
+        if span.end == end && span.start == 0 && text.is_empty() {
+            return Some((start..caret, String::new()));
+        }
+        (span.start == end && span.end == end && self.fits(0, text.encode_utf16().count()))
+            .then(|| (caret..caret, text.clone()))
+    }
+
     pub fn markdown(&self) -> Option<Markdown> {
         Some(Markdown {
             index: self.markdown.clone()?,
@@ -341,6 +378,8 @@ impl Markdown {
             Format::Italic => md::Command::Italic,
             Format::Code => md::Command::Code,
             Format::Strike => md::Command::Strike,
+            Format::Task => md::Command::Task,
+            Format::ToggleTask => md::Command::ToggleTask,
         };
         let local = md::Range::new((at.start - base) as u32, (at.end - base) as u32);
         let edit = md::edit(&source, local, command);

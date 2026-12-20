@@ -3,16 +3,61 @@
 use super::*;
 use exact_scene::Role;
 
+use exact_core_plan::lists::program::Snapshot;
+use std::sync::Arc;
+
 struct Batch {
+    program: Option<Snapshot>,
     controls: std::vec::IntoIter<Control>,
     input: Sender<Action>,
     axis: Adjustment,
 }
 
+impl Batch {
+    fn shares_rows(&self, data: &Snapshot) -> bool {
+        self.program
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(&p.rows, &data.rows))
+    }
+
+    fn pair_at(&self, y: i32) -> Option<&[Control]> {
+        let rows = self.controls.as_slice();
+        let first = rows.first()?.rect;
+        let n = usize::try_from((y - first.y) / first.h).ok()?;
+        rows.get(n * 2..n * 2 + 2)
+    }
+
+    fn covers_view(&self) -> bool {
+        let rows = self.controls.as_slice();
+        let top = self.axis.value();
+        let last = rows[rows.len() - 2].rect;
+        f64::from(rows[0].rect.y) <= top
+            && f64::from(last.y + last.h) >= (top + self.axis.page_size()).min(self.axis.upper())
+    }
+
+    fn report(&self, layer: &Layer) {
+        if let Some(owner) = self.controls.as_slice()[0].parent {
+            layer.imp().rows.sync(&self.axis, owner, &self.input);
+        }
+    }
+}
+
+struct Intent {
+    owner: Target,
+    data: Snapshot,
+    index: usize,
+    released: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Surface {
+    intent: RefCell<Option<Intent>>,
+    handoff: RefCell<Option<Arc<std::sync::OnceLock<Option<Target>>>>>,
     batch: RefCell<Option<Batch>>,
+    revealed: RefCell<HashMap<i32, (Fixed, Button, glib::SignalHandlerId)>>,
     native: Cell<bool>,
+    requesting: Cell<bool>,
+    direction: Cell<Option<gtk4::DirectionType>>,
     current: RefCell<Option<Current>>,
     live: RefCell<Vec<(Target, Native)>>,
     slots: RefCell<Vec<Option<Slot>>>,
@@ -143,6 +188,7 @@ impl Scroll {
         controls: &mut std::vec::IntoIter<Control>,
         input: &Sender<Action>,
         allow: bool,
+        program: Option<&Snapshot>,
         old: &mut HashMap<Target, Native>,
     ) {
         let layer = self.content.downcast_ref::<Layer>().unwrap();
@@ -159,8 +205,11 @@ impl Scroll {
         let axis = self.window.vadjustment();
         let s = layer.imp().surface.get_or_init(|| {
             let weak = layer.downgrade();
-            axis.connect_value_changed(move |_| {
+            axis.connect_value_changed(move |axis| {
                 if let Some(layer) = weak.upgrade().filter(|l| !l.surface().native.get()) {
+                    if layer.imp().rows.local.get() {
+                        layer.surface().cancel_offscreen(axis);
+                    }
                     layer.queue_draw();
                 }
             });
@@ -174,7 +223,12 @@ impl Scroll {
         }
         // A newly selected button replaces the current one on this frame.
         // Updating the old button would style it just before removing it.
-        let next = s.cancel_focus().filter(|t| {
+        let arrived = s
+            .handoff
+            .borrow_mut()
+            .take_if(|v| v.get().is_some())
+            .and_then(|v| v.get().copied().flatten());
+        let next = s.cancel_focus().or(arrived).filter(|t| {
             layer.is_mapped()
                 && controls
                     .as_slice()
@@ -193,13 +247,66 @@ impl Scroll {
                 }
             }
         }
-        s.batch.replace(Some(Batch {
+        let batch = Batch {
+            program: program
+                .filter(|p| consistent(p, controls.as_slice()))
+                .cloned(),
             controls: std::mem::take(controls),
             input: input.clone(),
             axis,
-        }));
+        };
+        // An earlier reply can arrive after the next movement. Keep the
+        // crossings that identify the visible window until it arrives.
+        let same = batch
+            .program
+            .as_ref()
+            .is_some_and(|p| s.batch.borrow().as_ref().is_some_and(|b| b.shares_rows(p)));
+        if !same {
+            if s.batch
+                .borrow()
+                .as_ref()
+                .and_then(|b| b.program.as_ref())
+                .is_some_and(|p| p.live)
+            {
+                s.pressed.set(None);
+                s.held.set(None);
+                s.intent.take();
+            }
+            layer.retire_revealed();
+        }
+        if let Some(p) = &batch.program {
+            if batch.covers_view() || !same {
+                self.rows.history.replace(Some(History {
+                    height: f64::from(p.height),
+                    band: self.quiet.get(),
+                    origin: batch.axis.value(),
+                    reported: false,
+                    previous: None,
+                    // A changed list can arrive after local movement but
+                    // before the worker sees the crossing. Keep one request
+                    // for the new table, bounded by its current extent.
+                    last: (p.live && !batch.covers_view()).then(|| {
+                        let extent = f64::from(p.height) * p.rows.len() as f64;
+                        let maximum = (extent - batch.axis.page_size()).max(0.);
+                        ScrollPosition {
+                            offset: batch.axis.value().clamp(0., maximum),
+                            maximum,
+                        }
+                    }),
+                }));
+            }
+        }
+        self.rows.local.set(batch.program.is_some());
+        self.rows.place(&batch.axis, &self.document);
+        s.batch.replace(Some(batch));
         if let Some(target) = next {
             layer.focus_selection(target);
+        }
+        layer.resume_press(owner);
+        if s.requesting.get() && layer.realize_rows() {
+            if let Some(direction) = s.direction.take() {
+                layer.child_focus(direction);
+            }
         }
         layer.queue_draw();
     }
@@ -210,11 +317,104 @@ impl Layer {
         self.imp().surface.get().expect("list controller")
     }
 
-    pub(super) fn realize_rows(&self) {
-        let Some(s) = self.imp().surface.get() else {
+    pub(super) fn defer_focus(&self, direction: gtk4::DirectionType) -> bool {
+        if self.realize_rows() {
+            return false;
+        }
+        self.surface().direction.set(Some(direction));
+        true
+    }
+
+    fn retire_revealed(&self) {
+        let s = self.surface();
+        if s.revealed.borrow().is_empty() {
             return;
-        };
+        }
+        for (_, (row, button, signal)) in s.revealed.take() {
+            button.disconnect(signal);
+            self.remove(&row);
+        }
+    }
+
+    // The accessibility bridge reads children synchronously. Give it the
+    // visible buttons now and bind the same objects to real targets later.
+    pub(super) fn accessible_rows(&self) {
+        if self.realize_rows() {
+            return;
+        }
+        let s = self.surface();
         let Some(batch) = s.batch.take() else { return };
+        let data = batch.program.as_ref().unwrap();
+        let first = &batch.controls.as_slice()[0];
+        let owner = first.parent.unwrap();
+        let h = f64::from(data.height);
+        let top = batch.axis.value();
+        let start = (top / h).floor() as usize;
+        let end = ((top + batch.axis.page_size()) / h).ceil() as usize;
+        let mut old = s.revealed.take();
+        let mut after: Option<Fixed> = None;
+        for i in start..end.min(data.rows.len()) {
+            let y = i as i32 * data.height;
+            if s.current
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| batch.pair_at(y).is_some_and(|p| c.matches(p)))
+            {
+                continue;
+            }
+            let item = old.remove(&y).unwrap_or_else(|| {
+                let (row, button) = s
+                    .mounts
+                    .reveal(data.rows[i].name(), first.rect.w, data.height);
+                let weak = self.downgrade();
+                let data = data.clone();
+                let signal = button.connect_clicked(move |_| {
+                    if let Some(layer) = weak.upgrade() {
+                        layer.surface().intent.replace(Some(Intent {
+                            owner,
+                            data: data.clone(),
+                            index: i,
+                            released: true,
+                        }));
+                    }
+                });
+                self.put(&row, 0., f64::from(y));
+                (row, button, signal)
+            });
+            if item.0.prev_sibling().as_ref() != after.as_ref().map(|w| w.upcast_ref::<Widget>()) {
+                item.0.insert_after(self, after.as_ref());
+            }
+            after = Some(item.0.clone());
+            s.revealed.borrow_mut().insert(y, item);
+        }
+        for (_, (row, button, signal)) in old {
+            button.disconnect(signal);
+            self.remove(&row);
+        }
+        s.batch.replace(Some(batch));
+        self.place_rows();
+    }
+
+    pub(super) fn realize_rows(&self) -> bool {
+        let Some(s) = self.imp().surface.get() else {
+            return true;
+        };
+        let Some(batch) = s.batch.take() else {
+            return true;
+        };
+        if self.imp().rows.local.get() {
+            batch.report(self);
+            // Never expose buttons from a previous viewport. Keep drawing
+            // while the engine names the controls for this position.
+            if !batch.covers_view() {
+                s.requesting.set(true);
+                s.batch.replace(Some(batch));
+                return false;
+            }
+            self.imp().rows.local.set(false);
+        }
+        s.requesting.set(false);
+        s.intent.take();
         s.native.set(true);
         let down = s.pressed.take();
         s.slots.borrow_mut().clear();
@@ -246,21 +446,24 @@ impl Layer {
         if let Some(old) = current {
             old.retire(self);
         }
+        self.retire_revealed();
         self.place_rows();
         if let Some(button) = selected {
             button.grab_focus();
         }
+        true
     }
 
     fn mount_pair(&self, pair: &[Control], input: &Sender<Action>) -> Current {
         let s = self.surface();
         let serial = Rc::new(Cell::new(0));
-        let create = |c: &Control| {
-            let mut n = Native::create(
+        let create = |c: &Control, widget| {
+            let mut n = Native::bind(
                 c,
                 input.clone(),
                 serial.clone(),
                 &s.mounts,
+                widget,
                 #[cfg(feature = "providers")]
                 &views::Registry::default(),
             )
@@ -268,11 +471,20 @@ impl Layer {
             n.apply(c, 0, &mut s.sources.borrow_mut());
             n
         };
-        let row = create(&pair[0]);
-        let button = create(&pair[1]);
-        let fixed = row.widget.downcast_ref::<Fixed>().unwrap();
-        button.widget.set_parent(fixed);
-        self.put(fixed, 0., f64::from(pair[0].rect.y));
+        let revealed = s.revealed.borrow_mut().remove(&pair[0].rect.y);
+        let (group, face) = revealed
+            .map(|(row, button, signal)| {
+                button.disconnect(signal);
+                (row.upcast(), button.upcast())
+            })
+            .unzip();
+        let row = create(&pair[0], group);
+        let button = create(&pair[1], face);
+        if row.widget.parent().is_none() {
+            let fixed = row.widget.downcast_ref::<Fixed>().unwrap();
+            button.widget.set_parent(fixed);
+            self.put(fixed, 0., f64::from(pair[0].rect.y));
+        }
         Current {
             row: (pair[0].target, row),
             button: (pair[1].target, button),
@@ -311,6 +523,62 @@ impl Layer {
         }
     }
 
+    fn resume_press(&self, owner: Target) {
+        let s = self.surface();
+        let Some(waiting) = s.intent.take() else {
+            return;
+        };
+        let guard = s.batch.borrow();
+        let Some(batch) = guard.as_ref() else { return };
+        if owner != waiting.owner || !batch.shares_rows(&waiting.data) {
+            return;
+        }
+        let y = waiting.index as i32 * waiting.data.height;
+        let Some(pair) = batch.pair_at(y) else {
+            s.intent.replace(Some(waiting));
+            return;
+        };
+        let target = pair[1].target;
+        if waiting.released {
+            self.activate_target(target);
+        } else {
+            s.pressed.set(Some(target));
+        }
+    }
+
+    fn activate_target(&self, target: Target) {
+        let s = self.surface();
+        let batch = s.batch.borrow();
+        let Some(batch) = batch.as_ref() else { return };
+        let action = match &batch.program {
+            Some(p) if p.live => Action::RowPress(target, p.clone()),
+            _ => Action::Press(target),
+        };
+        if batch.input.send(action).is_err() {
+            return;
+        }
+        // Mount on publication. Mounting now paints the previous selection
+        // and can postpone the new one by a whole refresh.
+        s.cancel_focus();
+        let weak = self.downgrade();
+        let interval = self
+            .frame_clock()
+            .map(|c| c.refresh_info(glib::monotonic_time()).0)
+            .filter(|t| *t > 0)
+            .unwrap_or(16667);
+        // A press that publishes nothing still needs keyboard focus.
+        let id = glib::timeout_add_local_once(
+            std::time::Duration::from_micros(interval as u64),
+            move || {
+                if let Some(layer) = weak.upgrade() {
+                    layer.surface().pending.take();
+                    layer.focus_selection(target);
+                }
+            },
+        );
+        s.pending.replace(Some((target, id)));
+    }
+
     fn listen(&self) {
         let click = gtk4::GestureClick::new();
         click.set_button(1);
@@ -324,7 +592,28 @@ impl Layer {
                 return;
             }
             s.pressed.set(None);
+            s.intent.take();
+            s.handoff.take();
             let next = s.hit(x, y);
+            if let Some(b) = s.batch.borrow().as_ref() {
+                if let Some(intent) = b.intent(x, y) {
+                    // A press is the first application input since the scroll.
+                    // Update the engine's window even for a retained button.
+                    if next.is_none() {
+                        let defer = intent.data.live
+                            && !s.requesting.get()
+                            && layer.imp().rows.joins_press.get();
+                        s.intent.replace(Some(intent));
+                        if defer {
+                            return;
+                        }
+                    }
+                    b.report(&layer);
+                }
+            }
+            if next.is_none() {
+                return;
+            }
             if s.current
                 .borrow()
                 .as_ref()
@@ -350,41 +639,63 @@ impl Layer {
                 }
                 return;
             }
+            if let Some(mut waiting) = s.intent.take() {
+                let guard = s.batch.borrow();
+                if guard
+                    .as_ref()
+                    .and_then(|b| b.intent(x, y))
+                    .is_some_and(|i| {
+                        i.index == waiting.index
+                            && i.owner == waiting.owner
+                            && Arc::ptr_eq(&i.data.rows, &waiting.data.rows)
+                    })
+                {
+                    if waiting.data.live
+                        && !s.requesting.get()
+                        && layer.imp().rows.joins_press.get()
+                    {
+                        if let Some(history) = layer.imp().rows.history.borrow_mut().as_mut() {
+                            if let Some(last) = history.last.filter(|_| !history.reported) {
+                                let completion = Arc::new(std::sync::OnceLock::new());
+                                let jump = worker::Jump {
+                                    owner: waiting.owner,
+                                    data: waiting.data,
+                                    index: waiting.index,
+                                    positions: [history.previous, Some(last)],
+                                    key: None,
+                                    completion: completion.clone(),
+                                };
+                                if guard
+                                    .as_ref()
+                                    .unwrap()
+                                    .input
+                                    .send(Action::Jump(Box::new(jump)))
+                                    .is_ok()
+                                {
+                                    history.reported = true;
+                                    s.cancel_focus();
+                                    s.handoff.replace(Some(completion));
+                                }
+                                return;
+                            }
+                        }
+                    }
+                    waiting.released = true;
+                    s.intent.replace(Some(waiting));
+                }
+                return;
+            }
             let Some(target) = s.pressed.take() else {
                 return;
             };
             if s.hit(x, y) != Some(target) {
                 return;
             }
-            let Some(input) = s.batch.borrow().as_ref().map(|b| b.input.clone()) else {
-                return;
-            };
-            if input.send(Action::Press(target)).is_err() {
-                return;
-            }
-            // Mount on publication. Mounting now paints the previous selection
-            // and can postpone the new one by a whole refresh.
-            s.cancel_focus();
-            let weak = layer.downgrade();
-            let interval = layer
-                .frame_clock()
-                .map(|c| c.refresh_info(glib::monotonic_time()).0)
-                .filter(|t| *t > 0)
-                .unwrap_or(16667);
-            // A press that publishes nothing still needs keyboard focus.
-            let id = glib::timeout_add_local_once(
-                std::time::Duration::from_micros(interval as u64),
-                move || {
-                    if let Some(layer) = weak.upgrade() {
-                        layer.surface().pending.take();
-                        layer.focus_selection(target);
-                    }
-                },
-            );
-            s.pending.replace(Some((target, id)));
+            layer.activate_target(target);
         });
         click.connect_cancel(|click, _| {
             if let Some(layer) = click.widget().and_downcast::<Layer>() {
+                layer.surface().intent.take();
                 layer.surface().pressed.take();
                 layer.surface().held.set(None);
             }
@@ -394,6 +705,25 @@ impl Layer {
 }
 
 impl Surface {
+    fn cancel_offscreen(&self, axis: &Adjustment) {
+        let top = axis.value();
+        let bottom = top + axis.page_size();
+        let outside = |y: i32, h: i32| f64::from(y + h) <= top || f64::from(y) >= bottom;
+        if let Some(down) = self.pressed.get() {
+            if let Some(batch) = self.batch.borrow().as_ref() {
+                if batch.controls.as_slice().chunks_exact(2).any(|pair| {
+                    let rect = pair[0].rect;
+                    pair[1].target == down && outside(rect.y, rect.h)
+                }) {
+                    self.pressed.set(None);
+                }
+            }
+        }
+        self.intent
+            .borrow_mut()
+            .take_if(|i| !i.released && outside(i.index as i32 * i.data.height, i.data.height));
+    }
+
     fn cancel_focus(&self) -> Option<Target> {
         let (target, id) = self.pending.take()?;
         id.remove();
@@ -424,31 +754,61 @@ impl Surface {
         // Keep each overlapping row in its own slot in both directions.
         // A partially clipped row can appear at each edge of the page.
         let needed = ((bottom - top) / f64::from(height)).ceil() as usize + 1;
-        let capacity = needed.min(rows.len() / 2);
+        let (first, last) = if let Some(program) = &batch.program {
+            (
+                (top / height as f64).floor().max(0.) as usize,
+                ((bottom / height as f64).ceil() as usize).min(program.rows.len()),
+            )
+        } else {
+            (0, rows.len() / 2)
+        };
+        let capacity = needed.min(
+            batch
+                .program
+                .as_ref()
+                .map_or(rows.len() / 2, |p| p.rows.len()),
+        );
         slots.resize_with(capacity, || None);
         #[allow(deprecated)]
         let ink = layer.style_context().color();
-        for pair in rows.chunks_exact(2) {
-            let r = pair[0].rect;
-            if f64::from(r.y + r.h) <= top {
-                continue;
-            }
-            if f64::from(r.y) >= bottom {
-                break;
-            }
-            if let Some(widget) = self
-                .current
-                .borrow()
+        let current = self.current.borrow();
+        for i in first..last {
+            let (r, caption, fill, run, pair) = if let Some(p) = &batch.program {
+                let r = crate::Rect::new(0, i as i32 * height, rows[0].rect.w, height);
+                let pair = current.as_ref().and_then(|_| batch.pair_at(r.y));
+                (
+                    r,
+                    &p.rows[i].caption,
+                    p.fill(i),
+                    rows[1].runs[0].whole(),
+                    pair,
+                )
+            } else {
+                let pair = &rows[2 * i..2 * i + 2];
+                let r = pair[0].rect;
+                if f64::from(r.y + r.h) <= top {
+                    continue;
+                }
+                if f64::from(r.y) >= bottom {
+                    break;
+                }
+                let c = &pair[1];
+                (
+                    r,
+                    &c.title,
+                    c.background.unwrap().background_light,
+                    c.runs[0],
+                    Some(pair),
+                )
+            };
+            if let Some(item) = current
                 .as_ref()
-                .filter(|c| c.matches(pair))
-                .map(|c| c.row.1.widget.clone())
+                .filter(|item| pair.is_some_and(|p| item.matches(p)))
             {
-                layer.snapshot_child(&widget, snapshot);
+                layer.snapshot_child(&item.row.1.widget, snapshot);
                 continue;
             }
-            let c = &pair[1];
-            let run = c.runs[0];
-            raster::fill(snapshot, r, c.background.unwrap().background_light);
+            raster::fill(snapshot, r, fill);
             let index = r.y.div_euclid(height).rem_euclid(capacity as i32) as usize;
             let slot = slots[index].get_or_insert_with(|| {
                 let layout = layer.create_pango_layout(None);
@@ -459,15 +819,59 @@ impl Surface {
                     title: String::new(),
                 }
             });
-            if slot.title != c.title || slot.run != run {
-                let attrs = self.sources.borrow_mut().caption(c, Some(run));
-                slot.layout.set_attributes(Some(&attrs));
-                slot.layout.set_text(&c.title);
+            if &slot.title != caption || slot.run != run {
+                if batch.program.is_none() {
+                    let attrs = self
+                        .sources
+                        .borrow_mut()
+                        .caption(&rows[2 * i + 1], Some(run));
+                    slot.layout.set_attributes(Some(&attrs));
+                } else if slot.title.is_empty() || slot.run != run {
+                    slot.layout.set_attributes(Some(&run.attributes()));
+                }
+                slot.layout.set_text(caption);
                 slot.run = run;
-                slot.title.clone_from(&c.title);
+                slot.title.clone_from(caption);
             }
             text::draw_caption(snapshot, r, &slot.layout, &ink);
         }
         true
+    }
+}
+
+fn consistent(program: &Snapshot, controls: &[Control]) -> bool {
+    let h = program.height;
+    let y = controls[0].rect.y;
+    if y < 0 || y % h != 0 || controls[0].rect.h != h {
+        return false;
+    }
+    let start = (y / h) as usize;
+    controls.chunks_exact(2).enumerate().all(|(n, pair)| {
+        let i = start + n;
+        let c = &pair[1];
+        program.rows.get(i).is_some_and(|r| {
+            r.caption == c.title
+                && r.name() == c.name
+                && program.fill(i) == c.background.unwrap().background_light
+                && c.runs[0].whole() == controls[1].runs[0].whole()
+        })
+    })
+}
+
+impl Batch {
+    fn intent(&self, x: f64, y: f64) -> Option<Intent> {
+        let program = self.program.as_ref()?;
+        let row = &self.controls.as_slice()[0];
+        if !x.is_finite() || !y.is_finite() || x < 0. || x >= row.rect.w as f64 || y < 0. {
+            return None;
+        }
+        let index = (y / program.height as f64).floor() as usize;
+        program.rows.get(index)?;
+        Some(Intent {
+            owner: row.parent?,
+            data: program.clone(),
+            index,
+            released: false,
+        })
     }
 }

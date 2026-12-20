@@ -99,20 +99,36 @@ impl Template {
         Some((n, &self.slots[0]))
     }
 
-    fn pixel_slots(&self) -> bool {
+    fn whole_slots(&self, math: bool) -> bool {
         // A digit or decimal point joined to the probe could make a
         // different number or invalid CSS when the slot becomes fractional.
         self.shape.match_indices('#').all(|(at, _)| {
             let before = &self.shape[..at];
             let start = before.strip_suffix(['+', '-']).unwrap_or(before);
-            (start.is_empty() || start.ends_with(['(', ',', ' ', ']']))
-                && self.shape[at + 1..].starts_with("px")
+            let after = &self.shape[at + 1..];
+            (start.is_empty() || start.ends_with(['(', ',', ' ', ']', '*', '/']))
+                && (after.starts_with("px")
+                    || math && after.starts_with(['%', ' ', ')', ',', '*', '/']))
+        })
+    }
+
+    // Checking the slots separately cannot rule out zero in a computed divisor.
+    fn direct_divisors(&self) -> bool {
+        self.shape.split('/').skip(1).all(|rhs| {
+            let divisor = rhs.trim_start().split([' ', '*', ')', ',']).next().unwrap();
+            matches!(divisor, "#" | "+#" | "-#")
+                || divisor
+                    .parse::<f64>()
+                    .is_ok_and(|n| n.is_finite() && n != 0.0)
         })
     }
 }
 
 fn checked_number(js: &str, prop: &str, signed: bool) -> String {
-    let domain = if signed { "" } else { "||v<0" };
+    checked_in(js, prop, if signed { "" } else { "||v<0" })
+}
+
+fn checked_in(js: &str, prop: &str, domain: &str) -> String {
     format!(
         "((v)=>{{if(!Number.isFinite(v){domain})throw Error('Invalid {prop}');return v}})({js})"
     )
@@ -165,12 +181,20 @@ fn numeric_css(
         if !accepted {
             if signed
                 || template.slots.is_empty()
-                || !template.pixel_slots()
-                || !shape
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b" #,%.[]()+-".contains(&b))
+                || !template.whole_slots(math)
+                || shape.contains("/*")
+                || !shape.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || b" #,%.[]()+-".contains(&b)
+                        || math && b"*/".contains(&b)
+                })
             {
                 return Err(error());
+            }
+            if !template.direct_divisors() {
+                return Err(format!(
+                    "{prop} needs a nonzero number or a single numeric slot as each divisor"
+                ));
             }
             map(&Value::str(&shape.replace('#', "100")))?;
         }
@@ -180,33 +204,38 @@ fn numeric_css(
             shape.into()
         };
         let mut parts = shape.split('#');
-        css.push_str(&format!(
-            "+{}",
-            crate::resource::quote(parts.next().unwrap())
-        ));
-        for (slot, suffix) in template.slots.iter().zip(parts) {
-            css.push_str(&format!(
-                "+{}+{}",
-                checked(slot, signed),
-                crate::resource::quote(suffix)
-            ));
+        for (slot, prefix) in template.slots.iter().zip(&mut parts) {
+            let before = prefix.strip_suffix(['+', '-']).unwrap_or(prefix);
+            let number = if before.trim_end().ends_with('/') {
+                checked_in(slot, prop, "||v<=0")
+            } else {
+                checked(slot, signed)
+            };
+            css.push_str(&format!("+{}+{number}", crate::resource::quote(prefix)));
         }
-        Ok(format!("({css}+';')"))
+        let tail = crate::resource::quote(parts.next().unwrap());
+        Ok(format!("({css}+{tail}+';')"))
     } else {
         let signed = matches!(id, Left | Right | Top | Bottom | Scale | Order | Rotate)
             || crate::bindings::styles::margin(id);
         let (number, unit) = match length_template {
             Some(template) => {
-                let unit = match template.shape.as_str() {
-                    "#%" => {
-                        // A percent alternative on the document root selects its viewport basis.
-                        map(&Value::str("1%"))?;
-                        "%"
+                let unit = match template.shape.strip_prefix('#') {
+                    Some("px") => "px",
+                    // The row checks one probe in the unit, as for a literal: a percent
+                    // alternative on the document root selects its viewport basis.
+                    Some(unit)
+                        if ["%", "em", "rem"].contains(&unit)
+                            || exact_kernel_style::ViewportUnit::ALL
+                                .iter()
+                                .any(|u| u.name() == unit) =>
+                    {
+                        map(&Value::str(&format!("1{unit}")))?;
+                        unit
                     }
-                    "#px" => "px",
                     _ => {
                         return Err(format!(
-                            "{prop} needs a number or a numeric slot followed by px or %"
+                            "{prop} needs a number or a numeric slot followed by px, %, em, rem or a viewport unit"
                         ))
                     }
                 };
@@ -247,55 +276,25 @@ fn is_const_derive(plan: &Plan, id: usize, memo: &mut [bool], state: &mut [u8]) 
     }
     state[id] = 1;
     let d = &plan.derives[id];
-    if d.owner.is_some() {
-        memo[id] = false;
-        state[id] = 2;
-        return false;
-    }
-    let mut is_const = true;
-    for op in instructions(plan.code(d.body)) {
-        let Ok(inst) = op else {
-            is_const = false;
-            break;
-        };
-        match inst.op {
-            Opcode::LoadSlot
-            | Opcode::LoadResource
-            | Opcode::PendingResource
-            | Opcode::FailedResource
-            | Opcode::FailureResource
-            | Opcode::CurrentResource
-            | Opcode::HasMoreResource
-            | Opcode::CappedResource
-            | Opcode::PendingMoreResource
-            | Opcode::FailedMoreResource
-            | Opcode::FailureMoreResource
-            | Opcode::PendingMutation
-            | Opcode::FailedMutation
-            | Opcode::FailureMutation
-            | Opcode::LoadItem
-            | Opcode::LoadIndex
-            | Opcode::LoadBound
-            | Opcode::LoadParam
-            | Opcode::Command
-            | Opcode::NativeProps => {
-                is_const = false;
-                break;
-            }
-            Opcode::Call if inst.args[0] as u32 == exact_plan::Stdlib::PerformanceNow as u32 => {
-                is_const = false;
-                break;
-            }
-            Opcode::LoadDerive => {
-                let child = inst.args[0] as usize;
-                if child >= memo.len() || !is_const_derive(plan, child, memo, state) {
-                    is_const = false;
-                    break;
+    let is_const = d.owner.is_none()
+        && instructions(plan.code(d.body)).all(|op| {
+            let Ok(inst) = op else { return false };
+            match inst.op {
+                Opcode::LoadSlot
+                | Opcode::LoadItem
+                | Opcode::LoadIndex
+                | Opcode::LoadBound
+                | Opcode::LoadParam
+                | Opcode::Command
+                | Opcode::NativeProps => false,
+                Opcode::Call => inst.args[0] as u32 != exact_plan::Stdlib::PerformanceNow as u32,
+                Opcode::LoadDerive => {
+                    let child = inst.args[0] as usize;
+                    child < memo.len() && is_const_derive(plan, child, memo, state)
                 }
+                op => !crate::active::reads_request_state(op),
             }
-            _ => {}
-        }
-    }
+        });
     memo[id] = is_const;
     state[id] = 2;
     is_const
@@ -397,9 +396,9 @@ pub(super) fn finite_lower(
         } else if let Some(id) = cx.scope.numeric_style {
             *cx.traps = true;
             numeric_css(id, value, dimension, map)
-        } else if let Some(id) = cx.scope.swatch {
+        } else if let Some((id, reset)) = &cx.scope.swatch {
             *cx.traps = true;
-            let name = crate::projection::styles::css_name(id);
+            let name = crate::projection::styles::css_name(*id);
             let mut tokens = String::new();
             if let Some(slot) = value.slot.filter(|_| !cx.plan.theme.is_empty()) {
                 for token in crate::option_color::tokens(cx.plan, slot) {
@@ -409,7 +408,7 @@ pub(super) fn finite_lower(
                 }
             }
             Ok(format!(
-                "((v)=>{{{tokens}if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB');return '{name}:'+v+';'}})({})",
+                "((v)=>{{{tokens}if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB');return '{name}:'+v+';{reset}'}})({})",
                 value.js
             ))
         } else {

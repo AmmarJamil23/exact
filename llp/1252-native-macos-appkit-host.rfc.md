@@ -336,6 +336,9 @@ release window and a virtualized list on the worker.
      Reset interaction, accessibility and animation state on every adoption.
      An attached box can retain matching fill and border layers. A plain
      label can retain its glyph image while its drawing inputs still match.
+     Fields, labels and shaped text compare the exact UTF-8 bytes, including
+     differences in combining marks. When any line reaches the view width,
+     use the full bitmap width and skip the per-run ink bounds queries.
      The AppKit wire and reuse test claims one of 32 siblings through
      the other parent and takes the other 31 in order.
    - **First mount.** Assemble new subtrees from the leaves up in sibling

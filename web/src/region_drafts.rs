@@ -431,6 +431,7 @@ pub(super) fn split_drafts(
                 ""
             };
             loader(
+                plan,
                 &kernel,
                 manifest,
                 &hint_setup,

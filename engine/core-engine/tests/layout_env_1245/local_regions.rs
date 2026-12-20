@@ -1430,3 +1430,41 @@ component App
 #[cfg(exact_native)]
 #[path = "panes.rs"]
 mod panes;
+
+#[test]
+fn native_chain_selection_follows_the_loaded_plan_before_and_after_open() {
+    for (reader, routed, hierarchy) in [
+        ("exactNativeChain", true, true),
+        ("exactNativeChain", false, true),
+        ("exactGeometry", true, false),
+    ] {
+        let routes = if routed {
+            "routes nav\n  home \"/\"\n"
+        } else {
+            ""
+        };
+        let shape = if hierarchy {
+            "available: bool"
+        } else {
+            "available: bool, chrome: Chrome?"
+        };
+        let plan = compile(&format!(
+            r#"
+type Chrome = {{ verticalBarEdge: string? }}
+type Reading = {{ {shape} }}
+{routes}component App
+  resource box = {reader}("target") as shape Reading
+  view
+    text `${{box.available}}` id="target"
+"#
+        ));
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(375., 667.).viewport())).unwrap();
+        for open in [false, true] {
+            if open {
+                engine.open("/").unwrap();
+            }
+            assert_eq!(engine.reads_native_hierarchy(false), hierarchy);
+            assert_eq!(engine.reads_native_hierarchy(true), hierarchy && routed);
+        }
+    }
+}

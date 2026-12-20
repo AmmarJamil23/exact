@@ -61,6 +61,7 @@ pub(super) fn loader_from(
 }
 
 pub(super) fn loader(
+    plan: &Plan,
     kernel: &str,
     full_manifest: &str,
     hints: &str,
@@ -83,6 +84,7 @@ pub(super) fn loader(
     };
     let source = loader_template(template, fallback, aliases, single, redirects, integrity);
     let source = crate::routes::select_template(&source, "literal", literal_build);
+    let source = source.replace("/*external*/", &crate::routes::external_guard(plan, "a"));
     let source: String = source.lines().map(str::trim).collect();
     // The press loader is one module an app's documents share: each passes its root, its state
     // and its route's row. It, and the shared URL module that holds the verifying loader, open

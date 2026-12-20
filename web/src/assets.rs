@@ -3,8 +3,8 @@ use crate::plan::Plan;
 use exact_kernel_style::PropId;
 use exact_plan::{
     bytecode::{instructions, MAX_VALUE_DEPTH},
-    ActionsId, ArmsId, BindingKind, Code, ComponentUsesId, NodesId, Opcode, RegionKind, Stdlib,
-    StrId, TypesId, Value,
+    ActionsId, ArmsId, BindingKind, Code, ComponentUseActionsId, ComponentUsesId, HandlersId,
+    NodesId, Opcode, RegionKind, Stdlib, StrId, TypesId, Value,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -169,13 +169,23 @@ impl CaseTransform {
             Self::Upper => s.to_uppercase(),
         }
     }
+}
 
-    fn compose(self, outer: Self) -> Self {
-        match outer {
-            Self::Identity => self,
-            Self::Lower | Self::Upper => outer,
-        }
-    }
+// Keep the traversal order stable when several sources refer to missing files.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    Derive(u32),
+    Slot(u32),
+    Resource(u32),
+    Region(u16, RegionKind),
+    Param(u16),
+}
+
+/// Field selections run from the producer outwards. The outermost case conversion wins.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Projection {
+    path: Vec<u16>,
+    case: CaseTransform,
 }
 
 #[derive(Clone, Default)]
@@ -194,26 +204,17 @@ struct AssetFlow {
     /// precision for `Opcode::Field` so unrelated record fields like `id`/`note` don't pollute
     /// `ImageSource`).
     fields: BTreeMap<u16, AssetFlow>,
-    /// Handler/action parameter indices (`LoadParam`) plus projected field path and case transform.
-    params: BTreeSet<(u16, Vec<u16>, CaseTransform)>,
-    /// Data sources (derives, slots, resources, enclosing Each/Match regions) plus projected
-    /// field path and case transform flowing into this value.
-    derives: BTreeSet<(u32, Vec<u16>, CaseTransform)>,
-    slots: BTreeSet<(u32, Vec<u16>, CaseTransform)>,
-    resources: BTreeSet<(u32, Vec<u16>, CaseTransform)>,
-    items: BTreeSet<(u16, bool, Vec<u16>, CaseTransform)>,
-}
-
-const MAX_FIELD_PATH_DEPTH: usize = MAX_VALUE_DEPTH as usize;
-
-fn push_field_path(mut path: Vec<u16>, field_idx: u16) -> Vec<u16> {
-    if path.len() < MAX_FIELD_PATH_DEPTH {
-        path.push(field_idx);
-    }
-    path
+    sources: BTreeSet<(Source, Projection)>,
 }
 
 impl AssetFlow {
+    fn source(source: Source) -> Self {
+        Self {
+            sources: BTreeSet::from([(source, Projection::default())]),
+            ..Self::default()
+        }
+    }
+
     fn extend_from(&mut self, other: &Self) {
         self.url_suffix |= other.url_suffix;
         self.has_query_or_fragment |= other.has_query_or_fragment;
@@ -221,84 +222,21 @@ impl AssetFlow {
         for (&idx, field_flow) in &other.fields {
             self.fields.entry(idx).or_default().extend_from(field_flow);
         }
-        self.params.extend(other.params.iter().cloned());
-        self.derives.extend(other.derives.iter().cloned());
-        self.slots.extend(other.slots.iter().cloned());
-        self.resources.extend(other.resources.iter().cloned());
-        self.items.extend(other.items.iter().cloned());
+        self.sources.extend(other.sources.iter().cloned());
     }
 
-    /// Flatten all field flows into a single `AssetFlow` (used when an unprojected value is
-    /// returned or stored without an outer field selection).
-    fn flatten_fields(&self) -> Self {
-        let mut out = Self {
-            strings: self.strings.clone(),
-            url_suffix: false,
-            has_query_or_fragment: false,
-            fields: BTreeMap::new(),
-            params: self.params.clone(),
-            derives: self.derives.clone(),
-            slots: self.slots.clone(),
-            resources: self.resources.clone(),
-            items: self.items.clone(),
-        };
-        for field_flow in self.fields.values() {
-            let flat = field_flow.flatten_fields();
-            out.extend_from(&flat);
+    /// Follow just the selected field of a constructed record. Carry the selection
+    /// back to producers whose values are only known when the walker reaches them.
+    fn select_field(mut self, index: u16) -> Self {
+        let mut selected = self.fields.remove(&index).unwrap_or_default();
+        selected.strings.extend(self.strings);
+        for (source, mut projection) in self.sources {
+            if projection.path.len() < MAX_VALUE_DEPTH as usize {
+                projection.path.push(index);
+            }
+            selected.sources.insert((source, projection));
         }
-        out
-    }
-
-    /// Select field `field_idx` from this flow: uses exact per-field flow for constructed
-    /// records, and appends `field_idx` onto upstream producers (slots/derives/resources/items/params)
-    /// so `p.file` only inspects field `file` when resolving `p`'s producer.
-    fn select_field(&self, field_idx: u16) -> Self {
-        let mut out = Self {
-            strings: self.strings.clone(),
-            url_suffix: false,
-            has_query_or_fragment: false,
-            fields: BTreeMap::new(),
-            params: self
-                .params
-                .iter()
-                .map(|(id, p, c)| (*id, push_field_path(p.clone(), field_idx), *c))
-                .collect(),
-            derives: self
-                .derives
-                .iter()
-                .map(|(id, p, c)| (*id, push_field_path(p.clone(), field_idx), *c))
-                .collect(),
-            slots: self
-                .slots
-                .iter()
-                .map(|(id, p, c)| (*id, push_field_path(p.clone(), field_idx), *c))
-                .collect(),
-            resources: self
-                .resources
-                .iter()
-                .map(|(id, p, c)| (*id, push_field_path(p.clone(), field_idx), *c))
-                .collect(),
-            items: self
-                .items
-                .iter()
-                .map(|(d, is_item, p, c)| (*d, *is_item, push_field_path(p.clone(), field_idx), *c))
-                .collect(),
-        };
-        if let Some(selected) = self.fields.get(&field_idx) {
-            out.extend_from(selected);
-        }
-        out
-    }
-
-    /// Apply an outer field path (when this flow is returned by a derive/slot/param/subject whose
-    /// consumer selects `path`): selects from `fields` if constructed locally, and preserves
-    /// inner-to-outer order (`inner_path ++ remaining_outer_path`) for upstream producers.
-    fn apply_path(&self, path: &[u16]) -> Self {
-        let mut cur = self.clone();
-        for &idx in path {
-            cur = cur.select_field(idx);
-        }
-        cur
+        selected
     }
 
     fn clear_url_flags(&mut self) {
@@ -307,50 +245,44 @@ impl AssetFlow {
     }
 
     fn has_any_source(&self) -> bool {
-        !self.strings.is_empty()
-            || !self.params.is_empty()
-            || !self.derives.is_empty()
-            || !self.slots.is_empty()
-            || !self.resources.is_empty()
-            || !self.items.is_empty()
+        !self.strings.is_empty() || !self.sources.is_empty()
     }
 
     fn apply_case(&mut self, case: CaseTransform) {
         if case == CaseTransform::Identity {
             return;
         }
-        let transformed: BTreeSet<String> = self
+        self.strings = self
             .strings
             .iter()
             .map(|s| case.apply(s))
             .filter(|s| local_asset_literal(s))
             .collect();
-        self.strings = transformed;
-        self.params = self
-            .params
-            .iter()
-            .map(|(id, p, c)| (*id, p.clone(), c.compose(case)))
+        self.sources = std::mem::take(&mut self.sources)
+            .into_iter()
+            .map(|(source, mut projection)| {
+                projection.case = case;
+                (source, projection)
+            })
             .collect();
-        self.derives = self
-            .derives
-            .iter()
-            .map(|(id, p, c)| (*id, p.clone(), c.compose(case)))
-            .collect();
-        self.slots = self
-            .slots
-            .iter()
-            .map(|(id, p, c)| (*id, p.clone(), c.compose(case)))
-            .collect();
-        self.resources = self
-            .resources
-            .iter()
-            .map(|(id, p, c)| (*id, p.clone(), c.compose(case)))
-            .collect();
-        self.items = self
-            .items
-            .iter()
-            .map(|(d, is_item, p, c)| (*d, *is_item, p.clone(), c.compose(case)))
-            .collect();
+    }
+
+    /// Once the consumer has selected its path, any remaining field can supply a URL.
+    fn project(mut self, projection: &Projection) -> Self {
+        for &index in &projection.path {
+            self = self.select_field(index);
+        }
+        self.flatten_fields();
+        self.apply_case(projection.case);
+        self
+    }
+
+    fn flatten_fields(&mut self) {
+        for mut field in std::mem::take(&mut self.fields).into_values() {
+            field.flatten_fields();
+            self.strings.extend(field.strings);
+            self.sources.extend(field.sources);
+        }
     }
 }
 
@@ -475,23 +407,6 @@ fn analyze_flow_range(
             let mut next_idx = Some(idx + 1);
 
             match ins.op {
-                Opcode::Number
-                | Opcode::Bool
-                | Opcode::None
-                | Opcode::Unit
-                | Opcode::LoadIndex
-                | Opcode::PendingResource
-                | Opcode::PendingMutation
-                | Opcode::FailedResource
-                | Opcode::FailedMutation
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailureResource
-                | Opcode::FailureMutation => stack.push(AssetFlow::default()),
                 Opcode::Str => {
                     let mut f = AssetFlow::default();
                     let s = plan.str(StrId(a0 as u32));
@@ -514,42 +429,18 @@ fn analyze_flow_range(
                     let v = stack.pop().unwrap_or_default();
                     stack.push(v.select_field(a0 as u16));
                 }
-                Opcode::LoadSlot => {
-                    let mut f = AssetFlow::default();
-                    f.slots
-                        .insert((a0 as u32, Vec::new(), CaseTransform::Identity));
-                    stack.push(f);
-                }
-                Opcode::LoadDerive => {
-                    let mut f = AssetFlow::default();
-                    f.derives
-                        .insert((a0 as u32, Vec::new(), CaseTransform::Identity));
-                    stack.push(f);
-                }
-                Opcode::LoadResource => {
-                    let mut f = AssetFlow::default();
-                    f.resources
-                        .insert((a0 as u32, Vec::new(), CaseTransform::Identity));
-                    stack.push(f);
-                }
-                Opcode::LoadParam => {
-                    let mut f = AssetFlow::default();
-                    f.params
-                        .insert((a0 as u16, Vec::new(), CaseTransform::Identity));
-                    stack.push(f);
-                }
-                Opcode::LoadItem => {
-                    let mut f = AssetFlow::default();
-                    f.items
-                        .insert((a0 as u16, true, Vec::new(), CaseTransform::Identity));
-                    stack.push(f);
-                }
-                Opcode::LoadBound => {
-                    let mut f = AssetFlow::default();
-                    f.items
-                        .insert((a0 as u16, false, Vec::new(), CaseTransform::Identity));
-                    stack.push(f);
-                }
+                Opcode::LoadSlot => stack.push(AssetFlow::source(Source::Slot(a0 as u32))),
+                Opcode::LoadDerive => stack.push(AssetFlow::source(Source::Derive(a0 as u32))),
+                Opcode::LoadResource => stack.push(AssetFlow::source(Source::Resource(a0 as u32))),
+                Opcode::LoadParam => stack.push(AssetFlow::source(Source::Param(a0 as u16))),
+                Opcode::LoadItem => stack.push(AssetFlow::source(Source::Region(
+                    a0 as u16,
+                    RegionKind::Each,
+                ))),
+                Opcode::LoadBound => stack.push(AssetFlow::source(Source::Region(
+                    a0 as u16,
+                    RegionKind::Match,
+                ))),
                 Opcode::Record => {
                     let count = plan.type_(TypesId(a0 as u32)).fields.len as usize;
                     let mut fields = BTreeMap::new();
@@ -574,12 +465,6 @@ fn analyze_flow_range(
                     }
                     stack.push(merged);
                 }
-                Opcode::NativeProps => {
-                    for _ in 0..(a0 as usize * 2) {
-                        stack.pop();
-                    }
-                    stack.push(AssetFlow::default());
-                }
                 Opcode::Concat => {
                     let rhs = stack.pop().unwrap_or_default();
                     let mut lhs = stack.pop().unwrap_or_default();
@@ -598,28 +483,6 @@ fn analyze_flow_range(
                         stack.push(AssetFlow::default());
                     }
                 }
-                Opcode::Add
-                | Opcode::Sub
-                | Opcode::Mul
-                | Opcode::Div
-                | Opcode::Rem
-                | Opcode::Eq
-                | Opcode::Ne
-                | Opcode::Lt
-                | Opcode::Le
-                | Opcode::Gt
-                | Opcode::Ge => {
-                    stack.pop();
-                    stack.pop();
-                    stack.push(AssetFlow::default());
-                }
-                Opcode::Neg | Opcode::Not => {
-                    stack.pop();
-                    stack.push(AssetFlow::default());
-                }
-                Opcode::Pop => {
-                    stack.pop();
-                }
                 Opcode::StoreSlot => {
                     let v = stack.pop().unwrap_or_default();
                     stored.entry(a0 as u32).or_default().extend_from(&v);
@@ -633,17 +496,6 @@ fn analyze_flow_range(
                 Opcode::DropLocal => {
                     locals.pop();
                 }
-                Opcode::Command => {
-                    for _ in 0..(ins.args[1] as usize) {
-                        stack.pop();
-                    }
-                }
-                Opcode::Send => {
-                    for _ in 0..(ins.args[2] as usize) {
-                        stack.pop();
-                    }
-                }
-                Opcode::Refresh | Opcode::MoreResource | Opcode::RetryResource => {}
                 Opcode::Return => {
                     if let Some(top) = stack.pop() {
                         returned.extend_from(&top);
@@ -719,6 +571,13 @@ fn analyze_flow_range(
                     }
                     stack.push(out);
                 }
+                _ => {
+                    let (pop, produces) = plan.stack_effect(&ins).expect("calls handled above");
+                    stack.truncate(stack.len().saturating_sub(pop));
+                    if produces {
+                        stack.push(AssetFlow::default());
+                    }
+                }
             }
 
             match next_idx {
@@ -747,6 +606,9 @@ struct AssetWalker<'a, 'b> {
     plan: &'a Plan<'b>,
     slot_owners: BTreeMap<exact_plan::RegionsId, ComponentUsesId>,
     slot_writer_actions: BTreeMap<u32, Vec<u32>>,
+    action_handlers: BTreeMap<ActionsId, Vec<(NodesId, HandlersId)>>,
+    action_slots: BTreeMap<ActionsId, Vec<(ComponentUsesId, usize, ComponentUseActionsId)>>,
+    def_uses: BTreeMap<exact_plan::ComponentDefsId, Vec<ComponentUsesId>>,
     action_flows: BTreeMap<u32, Option<BodyFlow>>,
     out: Vec<String>,
     seen_code: BTreeSet<(
@@ -754,63 +616,75 @@ struct AssetWalker<'a, 'b> {
         u32,
         Option<ArmsId>,
         Option<ComponentUsesId>,
-        Vec<u16>,
-        CaseTransform,
+        Projection,
     )>,
-    seen_slots: BTreeSet<(u32, Vec<u16>, CaseTransform)>,
-    seen_derives: BTreeSet<(u32, Option<ComponentUsesId>, Vec<u16>, CaseTransform)>,
-    seen_resources: BTreeSet<(u32, Vec<u16>, CaseTransform)>,
-    seen_regions: BTreeSet<(u32, Option<ComponentUsesId>, Vec<u16>, CaseTransform)>,
-    seen_action_params: BTreeSet<(u32, u16, Option<ComponentUsesId>, Vec<u16>, CaseTransform)>,
-    queue: Vec<(
-        Code,
-        Option<ArmsId>,
-        Option<ComponentUsesId>,
-        Vec<u16>,
-        CaseTransform,
-    )>,
+    seen_slots: BTreeSet<(u32, Projection)>,
+    seen_derives: BTreeSet<(u32, Option<ComponentUsesId>, Projection)>,
+    seen_resources: BTreeSet<(u32, Projection)>,
+    seen_regions: BTreeSet<(u32, Option<ComponentUsesId>, Projection)>,
+    seen_action_params: BTreeSet<(u32, u16, Option<ComponentUsesId>, Projection)>,
+    #[cfg(test)]
+    visits: tests::Visits,
+    queue: Vec<(Code, Option<ArmsId>, Option<ComponentUsesId>, Projection)>,
 }
 
 impl<'a, 'b> AssetWalker<'a, 'b> {
     fn new(plan: &'a Plan<'b>, seeds: &[(Code, Option<ArmsId>)]) -> Self {
-        let slot_owners = plan
-            .component_use_frames
-            .iter()
-            .filter_map(|uf| Some((plan.arm(uf.slot_arm?).region, uf.use_id)))
-            .collect();
         let mut slot_writer_actions: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for (aid, action) in plan.actions.iter().enumerate() {
             if action.body.len == 0 {
                 continue;
             }
-            let mut recorded = false;
-            for w in action.writes.iter() {
-                let slot_id = plan.writes[w.0 as usize].slot.0;
+            let mut record = |slot| {
                 slot_writer_actions
-                    .entry(slot_id)
+                    .entry(slot)
                     .or_default()
                     .push(aid as u32);
-                recorded = true;
-            }
-            if !recorded {
-                if let Ok(insns) =
-                    instructions(plan.code(action.body)).collect::<Result<Vec<_>, _>>()
-                {
-                    for ins in insns {
-                        if ins.op == Opcode::StoreSlot {
-                            slot_writer_actions
-                                .entry(ins.args[0] as u32)
-                                .or_default()
-                                .push(aid as u32);
-                        }
-                    }
+            };
+            if !action.writes.is_empty() {
+                for w in action.writes.iter() {
+                    record(plan.writes[w.0 as usize].slot.0);
+                }
+            } else if let Ok(ops) =
+                instructions(plan.code(action.body)).collect::<Result<Vec<_>, _>>()
+            {
+                for ins in ops.into_iter().filter(|i| i.op == Opcode::StoreSlot) {
+                    record(ins.args[0] as u32);
                 }
             }
+        }
+        let mut action_handlers: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (site, node) in plan.view_nodes() {
+            for hid in node.handlers.iter() {
+                let entry = action_handlers.entry(plan.handler(hid).action);
+                entry.or_default().push((NodesId(site as u32), hid));
+            }
+        }
+        let mut slot_owners = BTreeMap::new();
+        let mut action_slots: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for uf in &plan.component_use_frames {
+            if let Some(arm) = uf.slot_arm {
+                slot_owners.insert(plan.arm(arm).region, uf.use_id);
+            }
+            for (slot_idx, act_id) in uf.action_args.iter().enumerate() {
+                let entry = action_slots.entry(plan.component_use_action(act_id).target);
+                entry.or_default().push((uf.use_id, slot_idx, act_id));
+            }
+        }
+        let mut def_uses: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (idx, u) in plan.component_uses.iter().enumerate() {
+            def_uses
+                .entry(u.def)
+                .or_default()
+                .push(ComponentUsesId(idx as u32));
         }
         Self {
             plan,
             slot_owners,
             slot_writer_actions,
+            action_handlers,
+            action_slots,
+            def_uses,
             action_flows: BTreeMap::new(),
             out: Vec::new(),
             seen_code: BTreeSet::new(),
@@ -819,9 +693,11 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
             seen_resources: BTreeSet::new(),
             seen_regions: BTreeSet::new(),
             seen_action_params: BTreeSet::new(),
+            #[cfg(test)]
+            visits: tests::Visits::default(),
             queue: seeds
                 .iter()
-                .map(|&(code, arm)| (code, arm, None, Vec::new(), CaseTransform::Identity))
+                .map(|&(code, arm)| (code, arm, None, Projection::default()))
                 .collect(),
         }
     }
@@ -830,287 +706,212 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
         arm.or_else(|| parent.and_then(|n| crate::projection::enclosing_arm(self.plan, n)))
     }
 
-    fn skip_slot_carriers(&self, mut arm: Option<ArmsId>) -> Option<ArmsId> {
-        let mut hops = 0usize;
-        while let Some(arm_id) = arm {
-            let rid = self.plan.arm(arm_id).region;
-            if let Some(&use_id) = self.slot_owners.get(&rid) {
+    /// Slot fills inherit the caller's scope. Only lexical regions consume depth.
+    fn scope_region(
+        &self,
+        mut arm: Option<ArmsId>,
+        mut depth: u16,
+    ) -> Option<exact_plan::RegionsId> {
+        let mut hops = 0;
+        while let Some(id) = arm {
+            let rid = self.plan.arm(id).region;
+            if let Some(&uid) = self.slot_owners.get(&rid) {
                 hops += 1;
                 if hops > self.plan.component_use_frames.len() {
                     return None;
                 }
-                let u = self.plan.component_use(use_id);
+                let u = self.plan.component_use(uid);
                 arm = self.enclosing_use_arm(u.parent, u.arm);
+            } else if depth == 0 {
+                return Some(rid);
             } else {
-                break;
+                depth -= 1;
+                hops = 0;
+                arm = crate::projection::enclosing_region_arm(self.plan, self.plan.region(rid));
             }
         }
-        arm
-    }
-
-    fn step_outer_arm(&self, arm: ArmsId) -> Option<ArmsId> {
-        let rid = self.plan.arm(arm).region;
-        if let Some(&use_id) = self.slot_owners.get(&rid) {
-            let u = self.plan.component_use(use_id);
-            return self.enclosing_use_arm(u.parent, u.arm);
-        }
-        crate::projection::enclosing_region_arm(self.plan, self.plan.region(rid))
-    }
-
-    fn resolve_scope_arm(&self, arm: Option<ArmsId>, depth: u16) -> Option<ArmsId> {
-        let mut cur = self.skip_slot_carriers(arm);
-        for _ in 0..depth {
-            cur = self.skip_slot_carriers(cur.and_then(|a| self.step_outer_arm(a)));
-        }
-        cur
+        None
     }
 
     fn enqueue_action_param(
         &mut self,
         action_id: ActionsId,
         param_idx: u16,
-        use_ctx: Option<ComponentUsesId>,
-        path: &[u16],
-        case: CaseTransform,
+        projection: &Projection,
     ) {
-        let mut pending = vec![(action_id, param_idx, use_ctx)];
+        let mut pending = vec![(action_id, param_idx, None)];
         while let Some((aid, pidx, active_use)) = pending.pop() {
             if !self
                 .seen_action_params
-                .insert((aid.0, pidx, active_use, path.to_vec(), case))
+                .insert((aid.0, pidx, active_use, projection.clone()))
             {
                 continue;
             }
-            for (site, node) in self.plan.view_nodes() {
-                if node.handlers.is_empty() {
-                    continue;
+            for &(site, hid) in self.action_handlers.get(&aid).into_iter().flatten() {
+                #[cfg(test)]
+                {
+                    self.visits.handlers += 1;
                 }
-                let mut node_arm: Option<Option<ArmsId>> = None;
-                for hid in node.handlers.iter() {
-                    let h = self.plan.handler(hid);
-                    if h.action == aid {
-                        if let Some(arg) = h.args.iter().nth(pidx as usize) {
-                            let arm = *node_arm.get_or_insert_with(|| {
-                                crate::projection::enclosing_arm(self.plan, NodesId(site as u32))
-                            });
-                            self.queue.push((
-                                self.plan.arg(arg).expr,
-                                arm,
-                                active_use,
-                                path.to_vec(),
-                                case,
-                            ));
-                        }
-                    }
+                if let Some(arg) = self.plan.handler(hid).args.iter().nth(pidx as usize) {
+                    self.queue.push((
+                        self.plan.arg(arg).expr,
+                        crate::projection::enclosing_arm(self.plan, site),
+                        active_use,
+                        projection.clone(),
+                    ));
                 }
             }
-            for uf in &self.plan.component_use_frames {
-                let u = self.plan.component_use(uf.use_id);
-                let use_arm = self.enclosing_use_arm(u.parent, u.arm);
-                let df = self.plan.def_frame(u.def);
-                for (slot_idx, act_id) in uf.action_args.iter().enumerate() {
-                    let ua = self.plan.component_use_action(act_id);
-                    if ua.target != aid {
-                        continue;
-                    }
-                    let curried = ua.curried.len as u16;
-                    if pidx < curried {
-                        if let Some(arg) = ua.curried.iter().nth(pidx as usize) {
-                            self.queue.push((
-                                self.plan.arg(arg).expr,
-                                use_arm,
-                                None,
-                                path.to_vec(),
-                                case,
-                            ));
-                        }
-                    } else if let Some(prop_action) =
-                        df.and_then(|df| df.action_props.iter().nth(slot_idx))
-                    {
-                        // Scope the forwarded prop_action back to `uf.use_id` so value props
-                        // read inside that component's handler only resolve against this use.
-                        pending.push((prop_action, pidx - curried, Some(uf.use_id)));
-                    }
+            for &(use_id, slot_idx, act_id) in self.action_slots.get(&aid).into_iter().flatten() {
+                #[cfg(test)]
+                {
+                    self.visits.action_slots += 1;
+                }
+                let u = self.plan.component_use(use_id);
+                let ua = self.plan.component_use_action(act_id);
+                if let Some(arg) = ua.curried.iter().nth(pidx as usize) {
+                    self.queue.push((
+                        self.plan.arg(arg).expr,
+                        self.enclosing_use_arm(u.parent, u.arm),
+                        None,
+                        projection.clone(),
+                    ));
+                } else if let Some(prop_action) = self
+                    .plan
+                    .def_frame(u.def)
+                    .and_then(|df| df.action_props.iter().nth(slot_idx))
+                {
+                    // A forwarded handler reads the value props of this use alone.
+                    pending.push((prop_action, pidx - ua.curried.len as u16, Some(use_id)));
                 }
             }
         }
     }
 
-    fn project_flow(flow: &AssetFlow, path: &[u16], case: CaseTransform) -> AssetFlow {
-        let mut out = flow.apply_path(path).flatten_fields();
-        out.apply_case(case);
-        out
-    }
-
-    fn follow(
-        &mut self,
-        flow: &AssetFlow,
-        arm: Option<ArmsId>,
-        use_ctx: Option<ComponentUsesId>,
-        path: &[u16],
-        case: CaseTransform,
-    ) {
-        let mut pending_flows: Vec<(AssetFlow, Option<ArmsId>, Option<ComponentUsesId>)> =
-            vec![(Self::project_flow(flow, path, case), arm, use_ctx)];
-        while let Some((cur, cur_arm, cur_use)) = pending_flows.pop() {
-            self.out.extend(cur.strings.iter().cloned());
-            for (id, sub_path, sub_case) in &cur.derives {
-                if let Some((def_id, prop_idx)) = self.plan.component_prop(*id) {
-                    let scoped_use =
-                        cur_use.filter(|&uid| self.plan.component_use(uid).def == def_id);
-                    if !self
-                        .seen_derives
-                        .insert((*id, scoped_use, sub_path.clone(), *sub_case))
-                    {
-                        continue;
-                    }
-                    if let Some(uid) = scoped_use {
-                        let u = self.plan.component_use(uid);
-                        if let Some(arg) = u.args.iter().nth(prop_idx as usize) {
-                            self.queue.push((
-                                self.plan.arg(arg).expr,
-                                self.enclosing_use_arm(u.parent, u.arm),
-                                None,
-                                sub_path.clone(),
-                                *sub_case,
-                            ));
-                        }
-                    } else {
-                        for u in &self.plan.component_uses {
-                            if u.def == def_id {
-                                if let Some(arg) = u.args.iter().nth(prop_idx as usize) {
-                                    self.queue.push((
-                                        self.plan.arg(arg).expr,
-                                        self.enclosing_use_arm(u.parent, u.arm),
-                                        None,
-                                        sub_path.clone(),
-                                        *sub_case,
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    if !self
-                        .seen_derives
-                        .insert((*id, cur_use, sub_path.clone(), *sub_case))
-                    {
-                        continue;
-                    }
-                    if let Some(d) = self.plan.derives.get(*id as usize) {
-                        self.queue
-                            .push((d.body, d.owner, cur_use, sub_path.clone(), *sub_case));
-                    }
+    fn derive(&mut self, id: u32, context: Option<ComponentUsesId>, projection: Projection) {
+        let plan = self.plan;
+        let prop = plan.component_prop(id);
+        let context =
+            context.filter(|&uid| prop.is_none_or(|(def, _)| plan.component_use(uid).def == def));
+        if !self.seen_derives.insert((id, context, projection.clone())) {
+            return;
+        }
+        if let Some((def, index)) = prop {
+            let uses = match &context {
+                Some(uid) => std::slice::from_ref(uid),
+                None => self.def_uses.get(&def).map_or(&[][..], Vec::as_slice),
+            };
+            for &uid in uses {
+                #[cfg(test)]
+                {
+                    self.visits.uses += 1;
                 }
-            }
-            for (id, sub_path, sub_case) in &cur.slots {
-                if !self.seen_slots.insert((*id, sub_path.clone(), *sub_case)) {
-                    continue;
-                }
-                let slot_arm = self.plan.slots.get(*id as usize).and_then(|slot| {
+                let u = plan.component_use(uid);
+                if let Some(arg) = u.args.iter().nth(index as usize) {
+                    let arm = self.enclosing_use_arm(u.parent, u.arm);
                     self.queue
-                        .push((slot.init, slot.owner, None, sub_path.clone(), *sub_case));
-                    slot.owner
-                });
-                let writer_ids = self
-                    .slot_writer_actions
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_default();
-                let mut writers = Vec::new();
-                for aid in writer_ids {
-                    let plan = self.plan;
-                    let body_flow = self
-                        .action_flows
-                        .entry(aid)
-                        .or_insert_with(|| analyze_flow(plan, plan.actions[aid as usize].body));
-                    if let Some(written) = body_flow.as_ref().and_then(|bf| bf.stored.get(id)) {
-                        writers.push((aid, Self::project_flow(written, sub_path, *sub_case)));
-                    }
-                }
-                for (aid, written) in writers {
-                    for (pidx, param_path, param_case) in &written.params {
-                        self.enqueue_action_param(
-                            ActionsId(aid),
-                            *pidx,
-                            None,
-                            param_path,
-                            *param_case,
-                        );
-                    }
-                    pending_flows.push((written, slot_arm, None));
+                        .push((plan.arg(arg).expr, arm, None, projection.clone()));
                 }
             }
-            for (id, sub_path, sub_case) in &cur.resources {
-                let mut res_stack = vec![*id];
-                while let Some(rid) = res_stack.pop() {
-                    if !self
-                        .seen_resources
-                        .insert((rid, sub_path.clone(), *sub_case))
-                    {
-                        continue;
-                    }
-                    let Some(r) = self.plan.resources.get(rid as usize) else {
-                        continue;
-                    };
-                    if r.initial.len != 0 {
-                        if let Ok(v) = Value::from_bytes(self.plan.bytes(r.initial)) {
-                            collect_value_assets(&v, sub_path, *sub_case, &mut self.out);
-                        }
-                    }
-                    if r.placeholder_value.len != 0 {
-                        if let Ok(v) = Value::from_bytes(self.plan.bytes(r.placeholder_value)) {
-                            collect_value_assets(&v, sub_path, *sub_case, &mut self.out);
-                        }
-                    }
-                    if let Some(ph) = r.placeholder {
-                        res_stack.push(ph.0);
-                    }
-                }
-            }
-            for (depth, is_item, sub_path, sub_case) in &cur.items {
-                let expected = if *is_item {
-                    RegionKind::Each
-                } else {
-                    RegionKind::Match
-                };
-                if let Some(arm_id) = self.resolve_scope_arm(cur_arm, *depth) {
-                    let rid = self.plan.arm(arm_id).region;
-                    let region = self.plan.region(rid);
-                    if region.kind == expected
-                        && self
-                            .seen_regions
-                            .insert((rid.0, cur_use, sub_path.clone(), *sub_case))
-                    {
-                        let outer = self.step_outer_arm(arm_id);
-                        self.queue.push((
-                            region.subject,
-                            outer,
-                            cur_use,
-                            sub_path.clone(),
-                            *sub_case,
-                        ));
-                    }
-                }
-            }
+        } else if let Some(d) = plan.derives.get(id as usize) {
+            self.queue.push((d.body, d.owner, context, projection));
         }
     }
 
-    fn run(mut self) -> Vec<String> {
-        while let Some((code, arm, use_ctx, path, case)) = self.queue.pop() {
-            if code.len == 0
-                || !self
-                    .seen_code
-                    .insert((code.offset, code.len, arm, use_ctx, path.clone(), case))
-            {
-                continue;
+    fn resource(&mut self, mut id: u32, projection: Projection) {
+        while self.seen_resources.insert((id, projection.clone())) {
+            let Some(r) = self.plan.resources.get(id as usize) else {
+                break;
+            };
+            for bytes in [r.initial, r.placeholder_value] {
+                if bytes.len != 0 {
+                    if let Ok(v) = Value::from_bytes(self.plan.bytes(bytes)) {
+                        collect_value_assets(&v, &projection.path, projection.case, &mut self.out);
+                    }
+                }
             }
-            let Some(body_flow) = analyze_flow(self.plan, code) else {
+            let Some(next) = r.placeholder else {
+                break;
+            };
+            id = next.0;
+        }
+    }
+
+    fn slot(
+        &mut self,
+        id: u32,
+        projection: Projection,
+        pending: &mut Vec<(AssetFlow, Option<ArmsId>, Option<ComponentUsesId>)>,
+    ) {
+        if !self.seen_slots.insert((id, projection.clone())) {
+            return;
+        }
+        let plan = self.plan;
+        let slot = plan.slots.get(id as usize);
+        if let Some(slot) = slot {
+            self.queue
+                .push((slot.init, slot.owner, None, projection.clone()));
+        }
+        let writers = self
+            .slot_writer_actions
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
+        for aid in writers {
+            let body = self
+                .action_flows
+                .entry(aid)
+                .or_insert_with(|| analyze_flow(plan, plan.actions[aid as usize].body));
+            let Some(flow) = body.as_ref().and_then(|b| b.stored.get(&id)) else {
                 continue;
             };
-            self.follow(&body_flow.returned, arm, use_ctx, &path, case);
+            let write = flow.clone().project(&projection);
+            for (source, selection) in &write.sources {
+                if let Source::Param(index) = source {
+                    self.enqueue_action_param(ActionsId(aid), *index, selection);
+                }
+            }
+            pending.push((write, slot.and_then(|s| s.owner), None));
         }
-        self.out
+    }
+
+    fn follow(&mut self, flow: AssetFlow, arm: Option<ArmsId>, context: Option<ComponentUsesId>) {
+        let mut pending = vec![(flow, arm, context)];
+        while let Some((flow, arm, context)) = pending.pop() {
+            self.out.extend(flow.strings);
+            for (source, projection) in flow.sources {
+                match source {
+                    Source::Derive(id) => self.derive(id, context, projection),
+                    Source::Resource(id) => self.resource(id, projection),
+                    Source::Region(depth, expected) => {
+                        let Some(rid) = self.scope_region(arm, depth) else {
+                            continue;
+                        };
+                        let region = self.plan.region(rid);
+                        let key = (rid.0, context, projection.clone());
+                        if region.kind == expected && self.seen_regions.insert(key) {
+                            let outer = crate::projection::enclosing_region_arm(self.plan, region);
+                            self.queue
+                                .push((region.subject, outer, context, projection));
+                        }
+                    }
+                    Source::Slot(id) => self.slot(id, projection, &mut pending),
+                    // A slot write resolves its parameters while the action is in scope.
+                    Source::Param(_) => {}
+                }
+            }
+        }
+    }
+
+    fn run(&mut self) -> Vec<String> {
+        while let Some((code, arm, context, projection)) = self.queue.pop() {
+            let key = (code.offset, code.len, arm, context, projection.clone());
+            if code.len != 0 && self.seen_code.insert(key) {
+                if let Some(body) = analyze_flow(self.plan, code) {
+                    self.follow(body.returned.project(&projection), arm, context);
+                }
+            }
+        }
+        std::mem::take(&mut self.out)
     }
 }
 
@@ -1265,30 +1066,6 @@ pub(crate) fn url_for<'a>(plan: &Plan, source: &'a str) -> std::borrow::Cow<'a, 
     url(source)
 }
 
-#[test]
-fn conditional_photos_visit_each_instruction_once() {
-    let compiled = contract::compile(
-        r#"component App:
-  state dark = false
-  state v = 1
-  derive photos = [
-    dark ? "assets/a" : "assets/b",
-    `assets/c${`${(dark ? "?v=" : "assets/b?v=")}${v}`}`,
-    `assets/d${`${(dark ? "assets/a?v=" : "?v=")}${v}`}`
-  ]
-  view:
-    column:
-      for photo in photos key=photo:
-        image photo alt=photo width=40 height=40
-"#,
-    )
-    .unwrap();
-    let plan = Plan::new(&compiled);
-    let flow = analyze_flow(&plan, plan.derives[0].body).unwrap();
-    assert_eq!(
-        flow.returned.strings,
-        ["assets/a", "assets/b", "assets/c", "assets/d"]
-            .map(String::from)
-            .into()
-    );
-}
+#[cfg(test)]
+#[path = "assets_tests.rs"]
+mod tests;

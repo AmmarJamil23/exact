@@ -2,8 +2,8 @@
 
 use exact_apple_tool::swift_sources;
 
-pub(super) fn hooks(delivery: bool, ibex: bool, framed: bool) -> String {
-    let mut swift = String::from(crate::bundle_plan::reader(delivery || framed));
+pub(super) fn emit(swift: &mut String, delivery: bool, ibex: bool, framed: bool) {
+    swift.push_str(crate::bundle_plan::reader(delivery || framed));
     swift_sources!(swift; ibex => [r#"
 private final class MacIbcSlot {}
 private let ibcKey = unsafeBitCast(MacIbcSlot.self, to: UnsafeRawPointer.self)
@@ -59,5 +59,4 @@ extension ExactMacAppDelegate {
 @inline(__always) func macDeliveryRefused() {}
 @inline(__always) func closeMacUpdates(_ app: ExactMacAppDelegate) {}
 "#);
-    swift
 }

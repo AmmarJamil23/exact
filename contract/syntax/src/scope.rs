@@ -353,7 +353,7 @@ fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), S
         r.params(&mut style.params)?;
         let mark = r.bind(style.params.iter().map(|p| p.name.clone()));
         r.attrs(&mut style.attrs)?;
-        r.attrs(&mut style.reduced_motion)?;
+        r.attrs(&mut style.media)?;
         r.unbind(mark);
     }
     for decoration in decorations {
@@ -1106,7 +1106,11 @@ impl<'a> Rewriter<'a> {
     /// or component argument it is a call like any other.
     fn element_attrs(&mut self, canvas: bool, attrs: &mut [Attr]) -> R {
         for a in attrs {
-            match a.name.as_str() {
+            let name = a
+                .name
+                .strip_prefix(crate::normalize_vnext::WIDTH_PREFIX)
+                .unwrap_or(&a.name);
+            match name {
                 "class" => self.class(&mut a.value)?,
                 STYLE_LIST_ATTR => {
                     self.style_list(&mut a.value)?;

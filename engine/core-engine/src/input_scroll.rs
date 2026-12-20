@@ -16,6 +16,52 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// Resolve one freshly mounted button in a keyed list. A recycled
+    /// position alone cannot identify the row the user pressed.
+    #[cfg(not(exact_core_no_std))]
+    pub fn list_press_target(
+        &self,
+        owner: u32,
+        generation: u32,
+        index: usize,
+        key: &str,
+    ) -> Option<(u32, u32)> {
+        let session = self.session.as_ref()?;
+        let reader = session.reader();
+        let list = reader.resolve(owner)?;
+        if self.slot_generation(list)? != generation || self.covers(list, owner) {
+            return None;
+        }
+        let rows = reader.child_order(list);
+        for n in 0..rows.len() {
+            let row = rows.get(n)?;
+            let children = reader.child_order(row);
+            if children.len() != 1 {
+                continue;
+            }
+            let button = children.get(0)?;
+            let Some((value, i)) = session.repeated_item(button) else {
+                continue;
+            };
+            if i != index {
+                continue;
+            }
+            let node = reader.number(button)?;
+            if value.as_str() != Some(key)
+                || self.view.slot_inert(&reader, button)
+                || self.view.slot_disabled(&reader, button)
+                || self.covers(button, node)
+                || session
+                    .handler(button, exact_plan::EventKind::Press)
+                    .is_none()
+            {
+                return None;
+            }
+            return Some((node, self.slot_generation(button)?));
+        }
+        None
+    }
+
     /// Settle an initial or resized virtualized viewport on its engine owner,
     /// before freezing the revision. No additional host input or action fires.
     pub fn prepare_list_viewports(&mut self) -> Result<(), Verdict> {

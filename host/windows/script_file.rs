@@ -4,6 +4,16 @@ use exact_plan::{Plan, Value};
 use exact_windows::PicturePreview;
 use exact_windows::{Answer, Calls, Script, Sources};
 
+pub trait Snapshot: Send + 'static {
+    fn value(&self) -> Value;
+}
+
+impl Snapshot for String {
+    fn value(&self) -> Value {
+        Value::str(self)
+    }
+}
+
 pub struct Document {
     script: Script,
     #[cfg(feature = "embedded-pictures")]
@@ -11,7 +21,7 @@ pub struct Document {
 }
 
 impl Document {
-    pub fn new(plan: &Plan, text: String) -> Result<Self, String> {
+    pub fn new(plan: &Plan, input: impl Snapshot) -> Result<Self, String> {
         let native = Self::NAMES
             .iter()
             .filter(|&&s| s != super::EXPORT)
@@ -28,7 +38,7 @@ impl Document {
             super::MODULE.to_vec(),
             native,
             move |name, args| match (name, args) {
-                (super::INPUT, []) => Ok(Value::str(&text)),
+                (super::INPUT, []) => Ok(input.value()),
                 #[cfg(feature = "embedded-pictures")]
                 ("embeddedPicture", [data]) => slot
                     .as_ref()

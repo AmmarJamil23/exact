@@ -9,11 +9,16 @@ const REDO: u32 = 1;
 const SELECT_ALL: u32 = 2;
 const RECONVERT: u32 = 3;
 #[cfg(feature = "field-markdown")]
-const STYLES: [(Format, PCWSTR); 4] = [
+const STYLES: [(Format, PCWSTR); 6] = [
     (Format::Bold, w!("&Bold\tCtrl+B")),
     (Format::Italic, w!("&Italic\tCtrl+I")),
     (Format::Code, w!("Inline c&ode")),
     (Format::Strike, w!("&Strikethrough")),
+    (Format::Task, w!("Task &list\tCtrl+Shift+T")),
+    (
+        Format::ToggleTask,
+        w!("Chec&k or uncheck task\tCtrl+Shift+Enter"),
+    ),
 ];
 #[cfg(feature = "field-markdown")]
 const FORMAT: u32 = 4;

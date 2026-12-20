@@ -131,8 +131,9 @@ On an `inset-grouped` list, set `cardInset` to a nonnegative number literal
 to fix both side margins of each card. Header and footer padding defaults
 to the row inset plus the card margin on each side. With `cardInset=8`,
 the 16 px row inset and 8 px margin give 24 px of padding on each side.
-You can override either side independently. Omit `cardInset` for automatic
-margins. The `grouped` style keeps its platform margins.
+You can override either side independently. Omit `cardInset` or write
+`cardInset="automatic"` for automatic margins. The `grouped` style keeps its
+platform margins.
 
 Each document carries the sheet for the list sites it can render.
 The development session can open any declared route in place.
@@ -385,41 +386,55 @@ Plans without a repeated handler retain their existing script bytes.
 
 ## Account sign-in
 
-Configure `auth.web` in `app.json` with `kind: "cookie-session"`, same-origin
-`session`, `signIn` and `signOut` paths and a valid `auth.issuer`. Declare
-`exactAccount()`, `exactSignIn()` or `exactSignOut()` in Contract to enable
-the account runtime. The manifest alone leaves requests anonymous.
+Configure `auth.web` in `app.json` with `kind: "cookie-session"`, `session`,
+`signIn` and `signOut` paths on one account origin and a valid `auth.issuer`.
+Declare `exactAccount()`, `exactSignIn()` or `exactSignOut()` in Contract to
+enable the account runtime. The manifest alone leaves requests anonymous.
+
+The three paths resolve against the page's origin by default. To use a
+separate account server, set `auth.web.origin` to an HTTPS origin without a
+path or query. HTTP works only on loopback. On that server, enable
+[credentialed CORS](../docs/site/pages/sign-in.md#sign-in-on-the-web) for
+the exact page origin and expose `Exact-Login`. Use absolute URLs on the
+account origin for sources that need the session.
 
 One live document shares its account across all visits. The router cancels
 requests when their visit ends. On direct entry, even a read whose arguments
 come entirely from the URL waits for session confirmation. A backend on the
-page's origin holds the tokens and sets an `HttpOnly` session cookie. The
+account origin holds the tokens and sets an `HttpOnly` session cookie. The
 page asks `session` for the public account record and posts to `signIn` and
-`signOut` with an `X-Exact-Account` header. Requests use
-`credentials: 'same-origin'` and GETs use `cache: 'no-store'`. A successful
-sign-in may name a `location` on the page's or issuer's origin. When the login
-changes in this tab or another, readers show signed out, account-scoped
-answers and sends reset, requests in flight stop and the partition closes.
-Those sources wait for the session to confirm the login. Each
-signed-in account opens its own origin private file system directory,
-`account-` and a SHA-256 prefix of the app, the configured issuer and the
-subject, reached through the root's `exactAccount` handle (`partition`, `list`,
-`read`, `write`). A listing or read checks the login again after its I/O, a
-write is staged, moved into place only while the login holds and checked again
-once in place, and a directory that cannot open reports storage unavailable. A
-tab whose sign-out is in flight hears no other tab, asks no session and sends
-no account-scoped request until it settles. Tabs tell each other on a channel
-named for the app and the configured issuer. A sign-in continues only at an
-HTTPS or loopback HTTP URL on the page's or the issuer's origin. The publisher
-refuses account endpoints off the page's origin, `{secret:…}` headers,
-snapshots, split regions, fragments, embedding, `keep`, `event_streams` and a
-source that declares `Exact-Login`. Pages without account operations carry
-none of this runtime.
+`signOut` with an `X-Exact-Account` header. A successful sign-in may return a
+`location` on the account origin or the issuer's origin. The page follows it
+only over HTTPS or loopback HTTP.
+
+Requests to the account origin use `credentials: 'same-origin'` when the page
+shares that origin and `credentials: 'include'` otherwise. Declared requests
+to other origins omit credentials. GETs use `cache: 'no-store'`.
+
+When the login changes in this tab or another, readers show signed out,
+account-scoped answers and sends reset, requests in flight stop and the
+partition closes. Those sources wait for the session to confirm the login.
+Tabs announce login changes on a channel named for the app and the configured
+issuer. While signing out, a tab ignores messages from other tabs and sends
+no session or account-scoped requests.
+
+Each signed-in account opens its own directory in the origin private file
+system. Its name combines `account-` with a prefix of the SHA-256 hash of
+the app, configured issuer and subject. The root's `exactAccount` handle
+provides `partition`, `list`, `read` and `write`. A listing or read checks
+the login again after its I/O. A write moves the staged file into place
+only while the login holds and checks again afterward. If the directory
+cannot open, the handle reports storage unavailable.
+
+The publisher refuses account endpoints off the account origin, `{secret:…}`
+headers, snapshots, split regions, fragments, embedding, `keep`,
+`event_streams` and a source that declares `Exact-Login`. Pages without
+account operations carry none of this runtime.
 
 All cookie sessions use Web Locks and BroadcastChannel to coordinate the
 account POSTs. The session GET establishes an in-memory `Exact-Login` value.
-Every same-origin source and both account POSTs must confirm it in both
-directions. See the [backend contract](../contract/reference/APP-JSON.md#web-cookie-sessions)
+Every source on the account origin and both account POSTs must confirm it in
+both directions. See the [backend contract](../contract/reference/APP-JSON.md#web-cookie-sessions)
 and [reference middleware](tests/auth-cookie/login.mjs). A mismatch clears
 drafts and answers, fails queued writes and triggers a session check. A tab
 that hears a new document confirm the same subject reads the session again
@@ -594,16 +609,25 @@ length grammar, and each distinct reachable string is checked once.
 The publisher keeps up to 16 distinct numeric stops for a bound length.
 Offsets, box dimensions, flex basis, flex factors and scale can also read
 continuous numbers. Offsets and scale allow negative values. Sizes and flex
-factors must be nonnegative. Each number must be finite. A length may also
-interpolate a number followed by a fixed `px` or `%` unit. For example,
-`width=pct(progress)` can use a function that returns `` `${round(progress)}%` ``.
-The page checks the number before applying the unit.
+factors must be nonnegative. Each number must be finite.
 
-In `calc()`, `min()`, `max()` and `clamp()`, each slot supplies the entire
-number before `px`. For example, `` width=`calc(100% - ${gap}px)` `` leaves
-room for a changing gap. The publisher checks the expression. The page
-accepts fractional pixel counts and rejects negative or nonfinite values
-before applying the change.
+A length may interpolate one number followed by `px`, `%`, `em`, `rem`, `vw`,
+`vh`, `vmin`, `vmax`, `svw`, `svh`, `lvw`, `lvh`, `dvw` or `dvh`. The property
+must accept that unit as a literal. For example, `` width=`${size}em` ``
+scales with the element's font size, and `width=pct(progress)` can use a
+function that returns `` `${round(progress)}%` ``. The page checks the number
+before applying the unit.
+
+In `calc()`, `min()`, `max()` and `clamp()`, each slot supplies a complete
+number before `px` or `%`, or a unitless factor or divisor. For example,
+`` width=`calc(${span} * (100% - ${gap}px) / ${columns})` `` sizes a grid
+item and `` left=`calc(${at}% - 2px)` `` positions a slider thumb.
+
+Write a divisor as a nonzero number or one slot. To divide by a computed
+value, put the calculation inside the slot, as in `` width=`calc(100% / ${n + 1})` ``.
+The publisher checks the expression with a sample value in each slot.
+The page accepts fractions and keeps the last valid length if a slot is
+negative or nonfinite, or if a divisor is zero.
 
 Use `translate` with one or two pixel lengths and `scale` with a number. Grid rows
 and columns accept up to 16 tracks in `px` or `fr`. Write the units in the

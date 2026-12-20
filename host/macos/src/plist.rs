@@ -2,6 +2,13 @@
 
 use crate::MacosAppConfig;
 use exact_apple_tool::build::xml_escape;
+use std::fmt::Write;
+
+fn string_entry(xml: &mut String, key: &str, value: &str) {
+    let key = xml_escape(key);
+    let value = xml_escape(value);
+    writeln!(xml, "  <key>{key}</key>\n  <string>{value}</string>").unwrap();
+}
 
 /// Render a well-formed Apple XML `Info.plist` for `config`.
 pub fn render_info_plist(config: &MacosAppConfig) -> Result<String, String> {
@@ -41,11 +48,7 @@ pub(crate) fn render_plan_plist(
         menus.push_str("  </array>\n");
     }
     for (name, value) in &packages.purposes {
-        menus.push_str(&format!(
-            "  <key>{}</key>\n  <string>{}</string>\n",
-            xml_escape(name),
-            xml_escape(value)
-        ));
+        string_entry(&mut menus, name, value);
     }
     for binding in plan.bindings.iter() {
         if binding.kind != exact_plan::BindingKind::Prop {
@@ -59,10 +62,7 @@ pub(crate) fn render_plan_plist(
         let value = exact_apple_tool::selection::literal_string(plan, binding.expr)
             .ok_or_else(|| format!("{key} requires a literal"))?;
         if !value.is_empty() {
-            menus.push_str(&format!(
-                "  <key>{key}</key>\n  <string>{}</string>\n",
-                xml_escape(value)
-            ));
+            string_entry(&mut menus, key, value);
         }
     }
     render(config, has_bundled_fonts, &menus)
@@ -70,43 +70,49 @@ pub(crate) fn render_plan_plist(
 
 fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Result<String, String> {
     config.validate()?;
-    let exec = xml_escape(&config.executable_name());
-    let name = xml_escape(&config.name);
-    let id = xml_escape(&config.bundle_id);
-    let ver = xml_escape(&config.version);
-    let build = xml_escape(&config.build_number);
-    let min_os = xml_escape(&config.minimum_os);
-    let start_url = xml_escape(&config.start_url);
-    let flag = |key: &str, enabled, pad: &str| {
+    let mut xml = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+"#,
+    );
+    for (key, value) in [
+        ("CFBundleDevelopmentRegion", "en"),
+        ("CFBundleDisplayName", &config.name),
+        ("CFBundleExecutable", &config.executable_name()),
+        ("CFBundleIdentifier", &config.bundle_id),
+        ("CFBundleInfoDictionaryVersion", "6.0"),
+        ("CFBundleName", &config.name),
+        ("CFBundlePackageType", "APPL"),
+        ("CFBundleShortVersionString", &config.version),
+        ("CFBundleVersion", &config.build_number),
+        ("LSMinimumSystemVersion", &config.minimum_os),
+    ] {
+        string_entry(&mut xml, key, value);
+    }
+    xml.push_str("  <key>NSHighResolutionCapable</key>\n  <true/>\n");
+    string_entry(&mut xml, "NSPrincipalClass", "NSApplication");
+    let flag = |xml: &mut String, key: &str, enabled, pad: &str| {
         if enabled {
-            format!("{pad}<key>{key}</key>\n{pad}<true/>\n")
-        } else {
-            String::new()
+            writeln!(xml, "{pad}<key>{key}</key>\n{pad}<true/>").unwrap();
         }
     };
-    let accessory = flag("LSUIElement", config.accessory, "  ");
-    let otp = flag(
+    flag(&mut xml, "LSUIElement", config.accessory, "  ");
+    flag(
+        &mut xml,
         "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac",
         config.explicit_otp_autofill,
         "  ",
     );
-    let keep = flag("keepRunning", config.window.keep_running, "    ");
-    let compact = flag("compactToolbar", config.window.compact_toolbar, "    ");
-    let mut sizes = String::new();
-    for (key, value) in config.window.dimensions() {
-        sizes.push_str(&format!("    <key>{key}</key>\n    <real>{value}</real>\n"));
+    if has_bundled_fonts {
+        string_entry(&mut xml, "ATSApplicationFontsPath", "assets/fonts");
     }
-    let fonts = if has_bundled_fonts {
-        "  <key>ATSApplicationFontsPath</key>\n  <string>assets/fonts</string>\n"
-    } else {
-        ""
-    };
-    let workspace = if let Some(workspace) = &config.workspace {
-        let json = xml_escape(&serde_json::to_string(workspace).map_err(|e| e.to_string())?);
-        format!(
-            r#"  <key>ExactWorkspace</key>
-  <string>{json}</string>
-  <key>CFBundleDocumentTypes</key>
+    if let Some(workspace) = &config.workspace {
+        let json = serde_json::to_string(workspace).map_err(|e| e.to_string())?;
+        string_entry(&mut xml, "ExactWorkspace", &json);
+        xml.push_str(
+            r#"  <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
       <key>CFBundleTypeName</key>
@@ -121,65 +127,29 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
       <array><string>public.plain-text</string><string>net.daringfireball.markdown</string></array>
     </dict>
   </array>
-"#
-        )
-    } else {
-        String::new()
-    };
-    let url_types = if config.url_schemes.is_empty() {
-        String::new()
-    } else {
-        let mut s = String::from(
-            "  <key>CFBundleURLTypes</key>\n  <array>\n    <dict>\n      <key>CFBundleURLName</key>\n      <string>",
+"#,
         );
-        s.push_str(&id);
-        s.push_str("</string>\n      <key>CFBundleURLSchemes</key>\n      <array>\n");
+    }
+    if !config.url_schemes.is_empty() {
+        xml.push_str("  <key>CFBundleURLTypes</key>\n  <array>\n    <dict>\n      <key>CFBundleURLName</key>\n      <string>");
+        xml.push_str(&xml_escape(&config.bundle_id));
+        xml.push_str("</string>\n      <key>CFBundleURLSchemes</key>\n      <array>\n");
         for scheme in &config.url_schemes {
-            s.push_str("        <string>");
-            s.push_str(&xml_escape(scheme));
-            s.push_str("</string>\n");
+            writeln!(xml, "        <string>{}</string>", xml_escape(scheme)).unwrap();
         }
-        s.push_str("      </array>\n    </dict>\n  </array>\n");
-        s
-    };
-    Ok(format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>en</string>
-  <key>CFBundleDisplayName</key>
-  <string>{name}</string>
-  <key>CFBundleExecutable</key>
-  <string>{exec}</string>
-  <key>CFBundleIdentifier</key>
-  <string>{id}</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>{name}</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>{ver}</string>
-  <key>CFBundleVersion</key>
-  <string>{build}</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>{min_os}</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-  <key>NSPrincipalClass</key>
-  <string>NSApplication</string>
-{accessory}{otp}{fonts}{workspace}{url_types}{menus}  <key>ExactStartURL</key>
-  <string>{start_url}</string>
-  <key>ExactWindow</key>
-  <dict>
-{keep}{compact}{sizes}  </dict>
-</dict>
-</plist>
-"#
-    ))
+        xml.push_str("      </array>\n    </dict>\n  </array>\n");
+    }
+    xml.push_str(menus);
+    string_entry(&mut xml, "ExactStartURL", &config.start_url);
+    xml.push_str("  <key>ExactWindow</key>\n  <dict>\n");
+    let window = &config.window;
+    flag(&mut xml, "keepRunning", window.keep_running, "    ");
+    flag(&mut xml, "compactToolbar", window.compact_toolbar, "    ");
+    for (key, value) in window.dimensions() {
+        writeln!(xml, "    <key>{key}</key>\n    <real>{value}</real>").unwrap();
+    }
+    xml.push_str("  </dict>\n</dict>\n</plist>\n");
+    Ok(xml)
 }
 
 pub(crate) fn capture_entitlements(

@@ -1221,7 +1221,67 @@ where
         self.settle(shown, false)
     }
 
+    fn open(&mut self, url: &str) -> Result<String, Refusal> {
+        self.open_with_seed(url, None)
+    }
+
+    fn url(&self) -> String {
+        self.url.clone()
+    }
+
+    fn turns(&self, from: u64) -> Vec<Turn> {
+        self.log.since(from)
+    }
+
+    fn next_turn_index(&self) -> u64 {
+        self.recorded()
+    }
+
+    fn forget_turns(&mut self, before: u64) {
+        let forgotten = self.log.forget(before);
+        #[cfg(exact_engine_development)]
+        self.forget_dev_details(forgotten);
+        #[cfg(not(exact_engine_development))]
+        let _ = forgotten;
+        if let Some(session) = &mut self.session {
+            session.forget_outcomes();
+        }
+    }
+
+    fn retire_step(&mut self) -> bool {
+        self.retired = true;
+        if self.session.is_some() {
+            let retired = self.take_layout_retirement();
+            self.session = None;
+            self.closed = retired;
+            #[cfg(any(exact_wakelock, feature = "development"))]
+            self.wake.close();
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            self.orientation.close();
+        }
+        if let Some(queue) = self.closed.as_mut() {
+            if !queue() {
+                return false;
+            }
+            self.closed = None;
+        }
+        true
+    }
+
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        self.take_revision_observing_edits(|_| {})
+    }
+}
+
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
+where
+    Self: DataPath,
+{
+    fn take_revision_observing_edits(
+        &mut self,
+        observe: impl FnOnce(&Self),
+    ) -> Result<Option<Revision>, String> {
         // A timer or a data reply can request a distant row without changing
         // any visible state. Mount it before testing whether a scene is due.
         #[cfg(not(exact_core_no_std))]
@@ -1273,6 +1333,7 @@ where
         #[cfg(any(exact_orientationlock, feature = "development"))]
         self.refresh_orientation();
         // Include rows prepared by list placement before the walk consumes them.
+        observe(self);
         #[cfg(any(exact_wakelock, feature = "development"))]
         let wake = self.wake_change();
         #[cfg(exact_native)]
@@ -1290,53 +1351,6 @@ where
             self.orientation.seen.clear();
         }
         Ok(next)
-    }
-
-    fn open(&mut self, url: &str) -> Result<String, Refusal> {
-        self.open_with_seed(url, None)
-    }
-
-    fn url(&self) -> String {
-        self.url.clone()
-    }
-
-    fn turns(&self, from: u64) -> Vec<Turn> {
-        self.log.since(from)
-    }
-
-    fn next_turn_index(&self) -> u64 {
-        self.recorded()
-    }
-
-    fn forget_turns(&mut self, before: u64) {
-        let forgotten = self.log.forget(before);
-        #[cfg(exact_engine_development)]
-        self.forget_dev_details(forgotten);
-        #[cfg(not(exact_engine_development))]
-        let _ = forgotten;
-        if let Some(session) = &mut self.session {
-            session.forget_outcomes();
-        }
-    }
-
-    fn retire_step(&mut self) -> bool {
-        self.retired = true;
-        if self.session.is_some() {
-            let retired = self.take_layout_retirement();
-            self.session = None;
-            self.closed = retired;
-            #[cfg(any(exact_wakelock, feature = "development"))]
-            self.wake.close();
-            #[cfg(any(exact_orientationlock, feature = "development"))]
-            self.orientation.close();
-        }
-        if let Some(queue) = self.closed.as_mut() {
-            if !queue() {
-                return false;
-            }
-            self.closed = None;
-        }
-        true
     }
 }
 

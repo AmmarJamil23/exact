@@ -35,6 +35,10 @@ secure.host = host
 
 for field in [plain, secure] as [NSTextField] {
   window.contentView!.addSubview(field)
+  for spelling in ["é", "e\u{301}"] {
+    field.applyPlaceholder(spelling, colour: .labelColor)
+    precondition(field.placeholderAttributedString!.string.utf8.elementsEqual(spelling.utf8))
+  }
   precondition(window.makeFirstResponder(other))
   let originalEditor = other.currentEditor()!
   let cell = field.cell!

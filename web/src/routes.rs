@@ -23,7 +23,7 @@ pub(crate) use kept::{opening_address, standalone, InstanceSlots};
 mod fragments;
 #[path = "route_moves.rs"]
 mod moves;
-use fragments::fragment_href;
+use crate::sanitize::wrap_fragment_href as fragment_href;
 pub(crate) use fragments::fragment_link;
 pub(crate) use moves::{moves_router, operations, Operations};
 #[path = "route_requests.rs"]
@@ -33,8 +33,43 @@ pub(crate) mod split;
 
 pub(crate) const NATIVE_LINK: &str = r#"[target]:not([target=""],[target=_self i]),[download]"#;
 
-pub(crate) fn plain_link() -> String {
-    format!("!e.button&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&e.target?.closest('a[href]:not({NATIVE_LINK})')?.origin===location.origin")
+pub(crate) fn external(plan: &Plan, raw: &str) -> bool {
+    contract_types::routes::external_link(&plan.facts.route_options.external_paths, raw)
+}
+
+pub(crate) fn local_target<'a>(plan: &Plan, href: Option<&'a str>) -> Option<&'a str> {
+    let raw = href?;
+    (raw.starts_with('/') && !raw.starts_with("//") && !external(plan, raw))
+        .then(|| raw.split('#').next().unwrap())
+}
+
+/// The prefix table contains only root-relative unreserved segments.
+/// Compare the authored href before either host formats a local URL.
+pub(crate) fn external_test(paths: &[String]) -> Option<String> {
+    (!paths.is_empty()).then(|| format!(
+        r#"(s=>{{const p=s.split(/[?#]/,1)[0];return !/[\\%\x00-\x20\x7f]|\/\.\.?(?:\/|$)/.test(p)&&{}.some(x=>p===x||p.startsWith(x+'/'))}})"#,
+        json!(paths)
+    ))
+}
+
+fn external_anchor(plan: &Plan, anchor: &str) -> Option<String> {
+    external_test(&plan.facts.route_options.external_paths).map(|test| format!("(a=>a?.origin===location.origin&&a.dataset.exactLocal!=='1'&&{test}(a.getAttribute('href')||''))({anchor})"))
+}
+
+pub(crate) fn external_guard(plan: &Plan, anchor: &str) -> String {
+    external_anchor(plan, anchor).map_or_else(String::new, |test| format!("if({test})return;"))
+}
+
+pub(crate) fn plain_link(plan: &Plan) -> String {
+    let local = external_anchor(plan, "e.target?.closest?.('a')")
+        .map_or(String::new(), |test| format!("&&!{test}"));
+    format!("!e.button&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&e.target?.closest('a[href]:not({NATIVE_LINK})')?.origin===location.origin{local}")
+}
+
+pub(crate) fn dev_link_press(plan: &Plan) -> String {
+    let guard =
+        external_anchor(plan, "e.target?.closest?.('a')").map(|test| format!("if(!{test})"));
+    guard.unwrap_or_default() + "e.preventDefault();"
 }
 
 pub(crate) fn link_owner(authored: bool) -> &'static str {
@@ -99,66 +134,51 @@ pub(crate) fn hint_routes(
     })
 }
 
-fn is_scheme_relative(trimmed: &str) -> bool {
-    trimmed.starts_with("//")
-        || trimmed.starts_with("/\\")
-        || trimmed.starts_with("\\/")
-        || trimmed.starts_with("\\\\")
-}
-
-/// True when `raw` (ignoring leading/trailing ASCII spaces) is a single-slash or
-/// single-backslash path-absolute URL (excluding scheme-relative prefixes).
-pub(crate) fn is_path_href(raw: &str) -> bool {
-    let base = raw
-        .split_once('#')
-        .map_or(raw, |(b, _)| b)
-        .trim_matches(' ');
-    (base.starts_with('/') || base.starts_with('\\')) && !is_scheme_relative(base)
+pub(crate) fn is_scheme_relative(trimmed: &str) -> bool {
+    matches!(trimmed.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
 }
 
 pub(crate) fn href(plan: &Plan, raw: &str) -> Result<String, String> {
-    let (base, fragment) = raw
-        .split_once('#')
-        .map_or((raw, None), |(b, f)| (b, Some(f)));
+    if external(plan, raw) {
+        return Ok(raw.into());
+    }
+    let (base, fragment) = raw.split_at(raw.find('#').unwrap_or(raw.len()));
     let base = base.trim_matches(' ');
     if is_scheme_relative(base) {
         return Err("Unsafe href".into());
     }
-    let base = if base.is_empty() {
-        String::new()
-    } else if base
-        .find([':', '/', '\\', '?', '#'])
-        .is_some_and(|c| c > 0 && base.as_bytes()[c] == b':')
+    let base = if base.is_empty()
+        || base
+            .find([':', '/', '\\', '?'])
+            .is_some_and(|c| c > 0 && base.as_bytes()[c] == b':')
     {
         base.to_owned()
-    } else if plan.router.is_some() && (base.starts_with('/') || base.starts_with('\\')) {
-        let (path, query) = base
-            .split_once('?')
-            .map_or((base, None), |(p, q)| (p, Some(q)));
-        let normalized = if path.contains('\\') {
-            let mut out = path.replace('\\', "/");
-            if let Some(q) = query {
-                out.push('?');
-                out.push_str(q);
-            }
-            out
-        } else {
-            base.to_owned()
-        };
-        address(plan, &normalized)?
+    } else if plan.router.is_some() && base.starts_with(['/', '\\']) {
+        let (path, query) = base.split_at(base.find('?').unwrap_or(base.len()));
+        address(plan, &(path.replace('\\', "/") + query))?
     } else {
         exact_location::url::canonical(base)
     };
-    Ok(base + &fragment.map_or(String::new(), |f| format!("#{f}")))
+    Ok(base + fragment)
 }
+
 pub(crate) fn href_helper(plan: &Plan) -> Result<String, String> {
-    let source = crate::sanitize::route_href_runtime_js(&[]);
+    let mut source = crate::sanitize::route_href_runtime_js(&[]);
     if plan.facts.fragment_href.get() {
-        fragment_href(&source)
-    } else {
-        Ok(source)
+        source = fragment_href(&source)?;
     }
+    if let Some(guard) = external_return(plan) {
+        let start = "function routeHref(r){";
+        source = replace_once(&source, start, &format!("{start}{guard}"))?;
+    }
+    Ok(source)
 }
+
+pub(crate) fn external_return(plan: &Plan) -> Option<String> {
+    external_test(&plan.facts.route_options.external_paths)
+        .map(|test| format!(r"if(typeof r==='string'&&!/\p{{Cc}}/u.test(r)&&{test}(r))return r;"))
+}
+
 fn navigation_helpers(
     plan: &Plan,
     scroll: bool,
@@ -182,6 +202,7 @@ fn navigation_helpers(
         &[
             ("/*startup*/", if startup { "adoption||" } else { "" }),
             ("/*native-link*/", NATIVE_LINK),
+            ("/*external*/", &external_guard(plan, "a")),
             ("/*raw-hash*/", hash(fragments || stack_hash)),
             ("/*stack-hash*/", hash(stack_hash)),
             (
@@ -307,6 +328,15 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
 type DocumentResult =
     Result<(Vec<(String, String)>, Vec<u8>, BTreeSet<String>), Box<exact_diag::Diagnostic>>;
 
+fn notfound_refusal() -> Box<exact_diag::Diagnostic> {
+    refusal(
+        STATIC,
+        "Authored notfound route needs build-time rendering",
+        "Declare notfound with render=build and a static view",
+    )
+    .into()
+}
+
 pub(crate) fn literal_documents(
     plan: &crate::plan::Plan,
 ) -> Result<Vec<(String, String)>, Box<exact_diag::Diagnostic>> {
@@ -316,15 +346,11 @@ pub(crate) fn literal_documents(
     let mut routes = Vec::new();
     for route in &plan.routes {
         let url = plan.str(route.pattern);
+        let build =
+            route.render == exact_plan::RenderPolicy::Build && plan.str(route.pages).is_empty();
         if route.notfound {
-            if route.render != exact_plan::RenderPolicy::Build || !plan.str(route.pages).is_empty()
-            {
-                return Err(refusal(
-                    STATIC,
-                    "Authored notfound route needs build-time rendering",
-                    "Declare notfound with render=build and a static view",
-                )
-                .into());
+            if !build {
+                return Err(notfound_refusal());
             }
             let mut missing = "/__exact_notfound".to_string();
             while plan
@@ -349,19 +375,12 @@ pub(crate) fn literal_documents(
             crate::static_pages::push_static_documents(plan, route, &mut routes, None)?;
             continue;
         }
-        if route.render != exact_plan::RenderPolicy::Build
-            || !plan.str(route.pages).is_empty()
-            || !url.starts_with('/')
-            || (url != "/"
-                && url.split('/').skip(1).any(|s| {
-                    s.is_empty()
-                        || s == "."
-                        || s == ".."
-                        || !s
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                }))
-        {
+        let segment = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        };
+        if !build || !url.starts_with('/') || url != "/" && !url[1..].split('/').all(segment) {
             return Err(refusal(
                 STATIC,
                 format!("Route {url} needs request-time route enumeration"),
@@ -427,32 +446,18 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
         }
         if r.notfound {
             if r.render != exact_plan::RenderPolicy::Build && !joined(plan) {
-                return Err(refusal(
-                    STATIC,
-                    "Authored notfound route needs build-time rendering",
-                    "Declare notfound with render=build and a static view",
-                )
-                .into());
+                return Err(notfound_refusal());
             }
-            documents.push((
-                format!(
-                    "/{}",
-                    vec![
-                        "__exact_notfound";
-                        plan.routes
-                            .iter()
-                            .map(|r| plan.str(r.pattern).split('/').count())
-                            .max()
-                            .unwrap()
-                            + 1
-                    ]
-                    .join("/")
-                ),
-                "404.html".into(),
-            ));
+            let depth = plan
+                .routes
+                .iter()
+                .map(|r| plan.str(r.pattern).split('/').count())
+                .max()
+                .unwrap();
+            documents.push(("/__exact_notfound".repeat(depth + 1), "404.html".into()));
             continue;
         }
-        let parameter = pattern.split('/').any(|s| s.starts_with(':'));
+        let parameter = codec::parameterized(pattern);
         if exact_paths && parameter {
             return Err(refusal(
                 STATIC,
@@ -472,13 +477,7 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
         };
         let sample = pattern
             .split('/')
-            .map(|s| {
-                if s.starts_with(':') {
-                    "__exact_param"
-                } else {
-                    s
-                }
-            })
+            .map(|s| s.strip_prefix(':').map_or(s, |_| "__exact_param"))
             .collect::<Vec<_>>()
             .join("/");
         if !parameter && pattern != "/" {
@@ -491,12 +490,10 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
     }
     for rd in &plan.redirects {
         if let Some(target) = plan.routes.get(rd.to_route.0 as usize) {
-            let from = plan.str(rd.from_pattern);
-            let to = plan.str(target.pattern);
             let param_map = plan.str(rd.param_map);
             let mut row = json!({
-                "pattern": from,
-                "redirect": to,
+                "pattern": plan.str(rd.from_pattern),
+                "redirect": plan.str(target.pattern),
                 "status": rd.status,
             });
             if !param_map.is_empty() {

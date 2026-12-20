@@ -90,6 +90,8 @@ enum Input {
 enum EditKey {
     #[cfg(feature = "field-markdown")]
     Format(Format),
+    #[cfg(feature = "field-markdown")]
+    Enter,
     Break,
     Delete {
         forward: bool,
@@ -108,6 +110,8 @@ impl EditKey {
         match self {
             #[cfg(feature = "field-markdown")]
             Self::Format(style) => return store.format(style),
+            #[cfg(feature = "field-markdown")]
+            Self::Enter => store.enter()?,
             Self::Break => store.insert_breaks(count)?,
             Self::Delete { forward } => store.delete_repeated(forward, count)?,
             Self::DeleteWord { forward } => store.delete_words(forward, count)?,
@@ -866,8 +870,7 @@ impl Control {
         let down = msg.message == WM_KEYDOWN;
         // A service can end composition inside TestKeyDown without eating Enter.
         let displayed = self.revision.get();
-        let submit = self.submit
-            && down
+        let first_enter = down
             && msg.wParam.0 == VK_RETURN.0 as usize
             && msg.lParam.0 & (1 << 30) == 0
             && !self.store().is_composing();
@@ -892,6 +895,21 @@ impl Control {
         if (key == VK_DELETE && shift && !ctrl) || (key == VK_RETURN && !self.multiline) {
             self.resume(window, true)?;
         }
+        #[cfg(feature = "field-markdown")]
+        if let Some(style) = match (ctrl, shift, key) {
+            (true, false, VK_B) => Some(Format::Bold),
+            (true, false, VK_I) => Some(Format::Italic),
+            (true, true, VK_T) => Some(Format::Task),
+            (true, true, VK_RETURN) => Some(Format::ToggleTask),
+            _ => None,
+        } {
+            if self.store().markdown()?.is_some() {
+                if msg.lParam.0 & (1 << 30) == 0 {
+                    self.edit_key(window, EditKey::Format(style), 1)?;
+                }
+                return Ok(true);
+            }
+        }
         match key {
             #[cfg(feature = "field-markdown")]
             VK_S if ctrl && !shift && self.multiline && self.private.is_none() => {
@@ -904,17 +922,6 @@ impl Control {
                         || (key == VK_F3 && !ctrl && GetKeyState(VK_MENU.0.into()) >= 0)) =>
             {
                 return window.find(self, key == VK_F, shift, msg.lParam.0 & (1 << 30) != 0);
-            }
-            #[cfg(feature = "field-markdown")]
-            VK_B | VK_I if ctrl && !shift && self.store().markdown()?.is_some() => {
-                if msg.lParam.0 & (1 << 30) == 0 {
-                    let style = if key == VK_B {
-                        Format::Bold
-                    } else {
-                        Format::Italic
-                    };
-                    self.edit_key(window, EditKey::Format(style), 1)?;
-                }
             }
             VK_C | VK_INSERT if ctrl => self.transfer(window, WM_COPY)?,
             VK_X if ctrl => self.transfer(window, WM_CUT)?,
@@ -931,11 +938,15 @@ impl Control {
                 drop(active);
                 window.traverse(self.hwnd, shift)?;
             }
+            #[cfg(feature = "field-markdown")]
+            VK_RETURN if self.multiline && first_enter && !shift && !ctrl && count == 1 => {
+                self.edit_key(window, EditKey::Enter, count)?;
+            }
             VK_RETURN if self.multiline => {
                 self.edit_key(window, EditKey::Break, count)?;
             }
             VK_RETURN if self.submit => {
-                if !submit || ctrl || shift {
+                if !first_enter || ctrl || shift {
                     return Ok(true);
                 }
                 self.flush(window)?;

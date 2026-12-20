@@ -363,15 +363,15 @@ pub(super) fn paint_refusal(p: &Plan, gaps: &[BindingsId]) -> String {
     )
 }
 
-pub struct AndroidStyleRefusal {
+pub struct AndroidPresenterRefusal {
     pub key: String,
     pub message: String,
     pub repair: String,
     pub sites: BTreeSet<exact_core_plan::AdmissionSite>,
 }
 
-/// The canvas receives final translations, rotations and opacity, and the width and colour of each edge.
-pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefusal> {
+/// Android check and the APK linker must reject the same missing presenters.
+pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPresenterRefusal> {
     use exact_core_plan::{binding_closed_values, presentation::transition_text, AdmissionSite};
     use exact_kernel_style::StyleId;
     use exact_motion::{Property, Transitions};
@@ -382,9 +382,16 @@ pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefu
         Transition(Property),
         OpenTransition,
         BorderPattern,
+        Range,
     }
 
     let mut gaps = BTreeMap::<Gap, BTreeSet<_>>::new();
+    for node in exact_core_plan::range_inputs(p) {
+        gaps.entry(Gap::Range)
+            .or_default()
+            .insert(AdmissionSite::Node(node));
+    }
+    // The canvas receives final translations, rotations and opacity, and the width and colour of each edge.
     for (index, b) in p.bindings.iter().enumerate() {
         if b.kind != exact_plan::BindingKind::Style {
             continue;
@@ -429,8 +436,13 @@ pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefu
                 "Android draws dashed and dotted borders as solid lines.".into(),
                 "Use `solid` for the border style or `none` to hide the border.".into(),
             ),
+            Gap::Range => (
+                "input.range".into(),
+                "Android cannot display or adjust `input type=\"range\"`.".into(),
+                "Use buttons to set the value or change it by one step.".into(),
+            ),
         };
-        AndroidStyleRefusal { key, message, repair, sites }
+        AndroidPresenterRefusal { key, message, repair, sites }
     })
 }
 
@@ -454,7 +466,7 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
         return Err("linear backgrounds require a native LinearGradient presenter".into());
     }
     if android {
-        if let Some(issue) = android_style_refusals(p).next() {
+        if let Some(issue) = android_presenter_refusals(p).next() {
             return Err(format!("{} {}", issue.message, issue.repair));
         }
         let wrong = |cmd, n| exact_core_plan::any_command(p, |name, argc| name == cmd && argc != n);

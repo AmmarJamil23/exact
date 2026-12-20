@@ -747,6 +747,18 @@ where
             .collect()
     }
 
+    /// The first viewport sample can precede open. Once mounted, use the session's
+    /// cached request so layout callbacks do not scan the plan.
+    pub fn reads_native_hierarchy(&self, routed: bool) -> bool {
+        if routed && self.plan.router.is_none() {
+            return false;
+        }
+        self.session.as_ref().map_or_else(
+            || exact_core_plan::geometry_hierarchy(&self.plan),
+            |s| s.reads_native_hierarchy(),
+        )
+    }
+
     /// The document root owns the window fit, even when a nested route declares its own.
     #[cfg(exact_native)]
     pub fn viewport_cover(&self) -> bool {

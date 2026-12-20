@@ -90,10 +90,16 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   decoding. Strip one leading byte order mark. Reject control characters
   except tabs and line endings. Render plain text. Close the preview
   when the filter or selection changes. Retire previous keys on a
-  successful directory read. Sort the full name list before
-  requesting metadata for up to 128 entries. Keep a selection on the
+  successful directory read. **Search folder** submits a term of up
+  to 128 UTF-16 units. Match immediate names by lowercase substring
+  before sorting and paging. Return the applied term, count and page
+  with the rows. Clamp the page if the directory shrinks. Request
+  metadata for up to 128 entries. Keep a selection on the
   current page by entry key. Clear it when the listing changes.
   Filter that page in Contract without another directory read.
+  Edits during a read filter the incoming page. Paging and refresh
+  keep the submitted term. Navigation and **End search** clear the
+  term and leave the live filter in place.
   Key the results by the lowercase search term. Start a new set
   of matches at the top, keeping the filter editor mounted.
   Match the row highlight by the same key. Filtering changes the row
@@ -272,8 +278,16 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   guarantee. Keep operations that need a warning across restarts
   on their own path under LLP 1231.000 D16.
   Show the selected model and the draft before asking for confirmation.
-  Editing cancels review. Send only that message as the user with
-  [streaming disabled](https://docs.ollama.com/api/chat). Accept
+  Editing cancels review. Start each review with just the new user
+  message. Allow one explicit addition of the last complete exchange
+  with the selected model. Show the prior question, assistant reply
+  and new question in wire order. Let the user remove the pair again.
+  Cap their combined length at 10,000 UTF-16 units to leave space for
+  JSON escaping, the model name and the envelope. Keep the 64 KiB
+  encoded limit. Never truncate. Capture the reviewed array before
+  replacing the question. Returning to the model list or receiving
+  an incomplete reply makes the previous pair ineligible.
+  Send with [streaming disabled](https://docs.ollama.com/api/chat). Accept
   a complete assistant reply as plain text. A failure leaves the
   outcome uncertain. Preserve edits made while waiting. Keep no
   journal and never replay or retry automatically. [Check the body,
@@ -361,9 +375,27 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
   snapshot. Keep the path out of the plan. Compile and check
   [the calculation module](../apps/sheet/app.ts) against the remaining
-  Contract sources. Limit the grid to 512 rows and six columns.
+  Contract sources. Limit the grid to 512 rows, 26 columns and
+  3,072 cells including padding to the widest row.
   A formula can read numbers and cell references, never executable
   code or host services. Selection and formula display stay in Contract.
+  - Use the extension to declare comma or tab separation alongside
+    the snapshot text. In TypeScript strip one initial byte order mark
+    and split records at CRLF, LF or CR. For CSV accept quoted commas,
+    doubled quotes, empty fields and a final record separator. Reject
+    broken quoting, tabs and embedded line breaks before showing a
+    grid. Count the 256 UTF-16 units per cell after decoding. Interpret
+    formulas the same way in both formats. Mark CSV imports and offer
+    only TSV export. [Compare copied sources with the reopened
+    table](../host/windows/tests/sheet/app.rs).
+  - Show at most six adjacent columns in the header and each mounted
+    row. Use the full address for identity. Arrow keys reveal the
+    active cell with the smallest shift. Browsing by five columns
+    keeps an overlap and changes neither the selection nor the draft.
+    Let the user return to the active cell. Keep range operations,
+    formulas, undo and export in whole-table coordinates. [Check a
+    range crossing the visible columns](../host/windows/tests/sheet/app.rs)
+    through copy, paste, recalculation, export and reopening.
   - Evaluate `SUM`, `AVERAGE`, `COUNT`, `MIN` and `MAX` over one
     rectangle. Check both corners against the grid before reading.
     Count each visit against the calculation limit. Include zeroes,
@@ -510,6 +542,15 @@ the value. Admit LF only in a textarea. Normalize pasted line endings
 in the native control. [Check row breaks and tabs](../host/windows/tests/window.rs)
 across edits from the same frame. While the
 field has focus, send only Tab traversal through desktop key handling.
+An optional single-line `submit` action takes no arguments and cannot
+write the draft. On plain Enter outside composition, flush the edits
+then post `Targets::submit` in order. Skip key repeats. Require the
+same window and permanently mounted field, a displayed frame, current
+focus and the exact accepted draft revision. A newer list frame may
+have arrived while typing. Keep the [host](../host/linux/src/host.rs)
+checks for enabled and inert state. Grant no button privileges.
+In Files both Enter and **Search folder** ignore a pending read or
+an unchanged term.
 [Filter a virtual list](../host/windows/tests/window.rs) with two edits
 from the same displayed frame and check the results after each.
 Outside the editor, send Ctrl+F through desktop key handling. Files
@@ -3716,12 +3757,27 @@ dismissal against the picker window itself.
   Collapsing syntax and replacing markers with controls need separate
   geometry and accessibility checks.
   - Ctrl+B and Ctrl+I toggle bold and italic. The field menu also
-    offers inline code and strikethrough. Use the [shared formatting
+    offers inline code and strikethrough. In the same menu and on
+    Ctrl+Shift+T, toggle task markers on the selected lines. Use
+    Ctrl+Shift+Enter or the menu to check or uncheck the task at the
+    start of the selection. Ignore held shortcuts. [Check the menu,
+    keys and undo](../host/windows/form/tests/desktop/actions.rs)
+    across paragraphs with emoji. Use the [shared formatting
     commands](../markdown/src/edit.rs) on the blocks covering the
     selection. Submit the changed span as one edit, including both
     delimiters. Preserve the selection on undo and redo. Ignore
     formatting during composition and refuse the whole edit when
     the markers would exceed the field limit.
+  - On the first plain Enter at the end of a Markdown list item,
+    apply the shared newline command to the current line alone.
+    Continue bullets, unchecked tasks and numbering. Leave subsequent
+    source untouched. An empty item loses its prefix. Keep the change
+    and caret movement in one undo step. Skip fenced code and tables.
+    [Bound the input](../host/windows/editor/tests/markdown.rs) to
+    4,096 UTF-8 bytes before copying, excluding the line ending.
+    Keep literal breaks for Shift+Enter, key repeats, selections,
+    longer lines and a continuation that exceeds the field limit.
+    Leave composition commits to the text service.
   - In a document build, Ctrl+F opens the Windows Find dialog for a
     multiline field. A single-line selection shorter than 512 UTF-16
     units supplies the initial query. Use the same bounded ordinal

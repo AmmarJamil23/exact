@@ -1,14 +1,14 @@
 //! Component-owned requests (LLP 1172.013 E9, LLP 1191 S4b).
 //!
-//! A child's data `resource`s and `mutation`s are lifted into the root, a
+//! A child's data `resource`s, `mutation`s and `task`s are lifted into the root, a
 //! row of each for each use, renamed apart as its states are (`feed#3`), so
 //! two uses of one component never share a request, an answer or a pending
 //! send. A resource whose use sits under `if` arms or view `match` arms is
 //! gated on what shows them: hiding an arm unmounts the instance and lets
 //! its request go, and a reply to a request let go lands nowhere; showing
-//! the arm again asks afresh. A mutation is lifted only where its use is never unmounted,
-//! outside every region arm, so the session owns its sends as it owns the
-//! root's. Every other placement is refused by name.
+//! the arm again asks afresh. Tasks and mutations use root rows only
+//! where the instance lives for the whole session. A timer fires outside
+//! any arm's frame and cannot write the state that frame owns.
 //!
 //! Boot settlement asks a resource before the states of instances outside
 //! every region start (they may read what it settles): the states a
@@ -165,41 +165,10 @@ pub(super) fn lift(
                 (root, *at)
             })
             .collect();
-        // A lifted action takes its captured props before the argument
-        // supplied by the scheduler. A wrapper supplies those props.
-        let mut continuation = |(a, at): &(String, crate::Span), failed: bool| match subst.get(a) {
-            Some(Expr::Call(f, held, _)) if !held.is_empty() => {
-                let kind = if failed { "failedWrapper" } else { "then" };
-                let wrapper = lifted(&format!("@{kind}:{}", m.name), n);
-                let mut args = held.clone();
-                let mut params = Vec::new();
-                if failed {
-                    params.push(Param {
-                        name: "@error".into(),
-                        ty: Some(crate::TypeExpr::Named("Failure".into(), *at)),
-                        span: *at,
-                    });
-                    args.push(Expr::Ident("@error".into(), *at));
-                }
-                wrappers.push(Action {
-                    name: wrapper.clone(),
-                    params,
-                    requires: Vec::new(),
-                    body: vec![Stmt::Call {
-                        action: format!("{}{f}", calls::MARK),
-                        args,
-                        body: Vec::new(),
-                        authored: usize::from(failed),
-                        curried: 0,
-                        binding: None,
-                        span: *at,
-                    }],
-                    span: *at,
-                });
-                (wrapper, *at)
-            }
-            Some(Expr::Call(f, _, _)) => (f.clone(), *at),
-            _ => (a.clone(), *at),
+        let mut continuation = |(a, at): &(String, crate::Span), failed: bool| {
+            let kind = if failed { "failedWrapper" } else { "then" };
+            let wrapper = || lifted(&format!("@{kind}:{}", m.name), n);
+            (callback(a, *at, subst, wrapper, failed, &mut wrappers), *at)
         };
         ctx.extra_mutations.push(MutationDecl {
             name: owned[&m.name].clone(),
@@ -207,6 +176,90 @@ pub(super) fn lift(
             then: m.then.as_ref().map(|a| continuation(a, false)),
             failed: m.failed.as_ref().map(|a| continuation(a, true)),
             ..m.clone()
+        });
+    }
+    Some(wrappers)
+}
+
+/// A lifted action takes its captured props before any argument from the
+/// scheduler. Only actions with captures need a wrapper to supply them.
+fn callback(
+    action: &str,
+    at: crate::Span,
+    subst: &BTreeMap<String, Expr>,
+    wrapper: impl FnOnce() -> String,
+    failed: bool,
+    wrappers: &mut Vec<Action>,
+) -> String {
+    let Some(Expr::Call(f, held, _)) = subst.get(action) else {
+        return action.to_owned();
+    };
+    if held.is_empty() {
+        return f.clone();
+    }
+    let name = wrapper();
+    let mut args = held.clone();
+    let mut params = Vec::new();
+    if failed {
+        params.push(Param {
+            name: "@error".into(),
+            ty: Some(crate::TypeExpr::Named("Failure".into(), at)),
+            span: at,
+        });
+        args.push(Expr::Ident("@error".into(), at));
+    }
+    wrappers.push(Action {
+        name: name.clone(),
+        params,
+        requires: Vec::new(),
+        body: vec![Stmt::Call {
+            action: format!("{}{f}", calls::MARK),
+            args,
+            body: Vec::new(),
+            authored: usize::from(failed),
+            curried: 0,
+            binding: None,
+            span: at,
+        }],
+        span: at,
+    });
+    name
+}
+
+pub(super) fn lift_tasks(
+    c: &Component,
+    n: u32,
+    child: &mut Subst<'_, Expr>,
+    span: crate::Span,
+    routed: bool,
+    ctx: &mut Ctx<'_>,
+) -> Option<Vec<Action>> {
+    if routed || !ctx.gates.is_empty() {
+        let name = c.declared_name();
+        let task = &c.tasks[0].name;
+        ctx.refuse(
+            "syntax-child-request-place",
+            format!(
+                "`{name}` owns task `{task}`. A root timer cannot reach state in an `if` or `match` arm, a `for` row, a tab panel or a route screen. Use `{name}` outside these regions or move the task to the root, gate it on what shows `{name}` and pass the state as props."
+            ),
+            span,
+        );
+        return None;
+    }
+    let mut wrappers = Vec::new();
+    for t in &c.tasks {
+        let (delay, action, at) = &t.timer;
+        let wrapper = || lifted(&format!("@task:{}", t.name), n);
+        let action = callback(action, *at, child.map(), wrapper, false, &mut wrappers);
+        ctx.extra_tasks.push(crate::ast::Task {
+            name: lifted(&t.name, n),
+            kind: t.kind,
+            gate: t.gate.as_ref().map(|g| subst_expr(g, child)),
+            key: t.key.as_ref().map(|k| subst_expr(k, child)),
+            timer: (subst_expr(delay, child), action, *at),
+            // Scheduling options are literals. A prop named `idle` cannot bind `wait=idle`.
+            options: t.options.clone(),
+            span: t.span,
         });
     }
     Some(wrappers)

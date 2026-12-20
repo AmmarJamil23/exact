@@ -200,10 +200,11 @@ fn inspect(
             if submit || embedded || !handler.args.is_empty() || action.params.len != 0 {
                 return Err("use one submit action without arguments on an ordinary input".into());
             }
-            let Surface::Form(actions) = &mut surface else {
-                return Err("remove submit from a display input".into());
-            };
-            actions.insert(handler.action);
+            if let Surface::Form(actions) = &mut surface {
+                actions.insert(handler.action);
+            } else if multiline {
+                return Err("use a single-line input for submit".into());
+            }
             submit = true;
             continue;
         }
@@ -286,8 +287,8 @@ pub(crate) fn single(plan: &Plan) -> Result<(), String> {
         .iter()
         .filter(|n| n.node_type == NodeType::TextInput as u8);
     let node = fields.next().ok_or("include one input or textarea")?;
-    if fields.next().is_some() || node.arm.is_some() || node.handlers.len != 1 {
-        return Err("use one permanent input with only an input action".into());
+    if fields.next().is_some() || node.arm.is_some() {
+        return Err("use one permanent input".into());
     }
     let mut parent = node.parent;
     while let Some(id) = parent {
@@ -297,13 +298,18 @@ pub(crate) fn single(plan: &Plan) -> Result<(), String> {
         }
         parent = row.parent;
     }
-    let handler = plan.handler(node.handlers.iter().next().unwrap());
     let mut computed = Vec::new();
     let slot = inspect(plan, node, false, false, Surface::Display, &mut computed)?
         .ok_or("use an editable input")?;
-    if !computed.is_empty() || plan.slot(slot).persist || handler.event != EventKind::Input {
+    if !computed.is_empty() || plan.slot(slot).persist {
         return Err("use a local string with a constant initial value".into());
     }
+    let handler = node
+        .handlers
+        .iter()
+        .map(|id| plan.handler(id))
+        .find(|h| h.event == EventKind::Input)
+        .ok_or("supply an input action")?;
     if plan
         .handlers
         .iter()

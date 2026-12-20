@@ -85,19 +85,69 @@ impl NewRow {
 #[derive(Default)]
 struct Rows {
     bounds: Cell<Option<(i32, i32)>>,
+    local: Cell<bool>,
+    joins_press: Cell<bool>,
+    history: RefCell<Option<History>>,
     shift: Cell<i32>,
     pins: RefCell<Vec<Pin>>,
 }
 
+struct History {
+    height: f64,
+    band: Option<(f64, f64)>,
+    previous: Option<ScrollPosition>,
+    last: Option<ScrollPosition>,
+    origin: f64,
+    reported: bool,
+}
+
+impl History {
+    fn observe(&mut self, axis: &Adjustment) {
+        let page = axis.page_size();
+        let y = axis.value();
+        if page <= 0. || self.band.is_some_and(|(lo, hi)| lo <= y && y < hi) {
+            return;
+        }
+        let last = self.last.map_or(self.origin, |s| s.offset);
+        self.reported = false;
+        self.previous = self.last.replace(ScrollPosition {
+            offset: y,
+            maximum: (axis.upper() - page).max(0.),
+        });
+        self.band =
+            exact_core_plan::lists::fixed_row_interval(last, y, page, axis.upper(), self.height);
+    }
+}
+
 impl Rows {
+    fn sync(&self, axis: &Adjustment, target: Target, tx: &Sender<Action>) {
+        if let Some(h) = self.history.borrow_mut().as_mut() {
+            // Replaying the previous crossing can retire the controls a
+            // client is enumerating, even if the last offset is unchanged.
+            if let Some(last) = h.last.filter(|_| !h.reported) {
+                h.reported = true;
+                let event = match h.previous {
+                    Some(prev) => Action::Window(target, [prev, last]),
+                    None => Action::Scroll(target, last),
+                };
+                let _ = tx.send(event);
+            }
+        } else {
+            report(axis, target, tx);
+        }
+    }
     // GTK keeps the full input and scrollbar position. Move the entire
     // control layer together until the worker delivers the missing rows.
     fn place(&self, axis: &Adjustment, document: &Overlay) {
-        let shift = self.bounds.get().map_or(0, |(top, bottom)| {
-            let y = axis.value() as i32;
-            let last = (bottom - axis.page_size() as i32).max(top);
-            y - y.clamp(top, last)
-        });
+        let shift = self
+            .bounds
+            .get()
+            .filter(|_| !self.local.get())
+            .map_or(0, |(top, bottom)| {
+                let y = axis.value() as i32;
+                let last = (bottom - axis.page_size() as i32).max(top);
+                y - y.clamp(top, last)
+            });
         if self.shift.replace(shift) != shift {
             document.queue_allocate();
         }
@@ -115,6 +165,16 @@ pub(super) struct Scroll {
     document: Overlay,
     snap: Rc<RefCell<[Stops; 2]>>,
     quiet: Rc<Cell<Option<(f64, f64)>>>,
+}
+
+fn report(axis: &Adjustment, target: Target, tx: &Sender<Action>) {
+    let offset = axis.value();
+    let maximum = (axis.upper() - axis.page_size()).max(0.);
+    let position = ScrollPosition {
+        offset: offset.clamp(0., maximum),
+        maximum,
+    };
+    let _ = tx.send(Action::Scroll(target, position));
 }
 
 impl Scroll {
@@ -186,17 +246,30 @@ impl Scroll {
                 if let Some(source) = timer.take() {
                     source.remove();
                 }
-                if !snap.borrow()[i].areas.is_empty() {
+                if i == 1 && live.local.get() {
+                    if let Some(history) = live.history.borrow_mut().as_mut() {
+                        history.observe(axis);
+                    }
+                }
+                if (i == 1 && live.local.get()) || !snap.borrow()[i].areas.is_empty() {
                     // Discrete wheel events have no gesture-end signal. Settle after
                     // motion, including the platform's own deceleration, goes quiet.
                     let weak = axis.downgrade();
                     let held = timer.clone();
                     let stops = snap.clone();
+                    let rows = live.clone();
+                    let tx = tx.clone();
                     let settle = glib::timeout_add_local_once(
                         std::time::Duration::from_millis(120),
                         move || {
                             held.take();
                             if let Some(axis) = weak.upgrade() {
+                                if rows.local.get() && i == 1 {
+                                    // Keep native traversal ready at rest without rebuilding
+                                    // the engine window on each movement.
+                                    rows.sync(&axis, target, &tx);
+                                    return;
+                                }
                                 let value = stops.borrow()[i].destination(&axis);
                                 if (value - axis.value()).abs() >= 0.5 {
                                     axis.set_value(value);
@@ -206,21 +279,17 @@ impl Scroll {
                     );
                     timer.replace(Some(settle));
                 }
-                if quiet
-                    .get()
-                    .is_some_and(|(lo, hi)| lo <= offset && offset < hi)
+                if live.local.get()
+                    || quiet
+                        .get()
+                        .is_some_and(|(lo, hi)| lo <= offset && offset < hi)
                 {
                     return;
                 }
                 // A reversal may enter the old interval before the new window
                 // arrives. Report it too so the last row set always follows GTK.
                 quiet.set(None);
-                let maximum = (axis.upper() - axis.page_size()).max(0.);
-                let position = ScrollPosition {
-                    offset: offset.clamp(0., maximum),
-                    maximum,
-                };
-                let _ = tx.send(Action::Scroll(target, position));
+                report(axis, target, &tx);
             });
         }
         Self {
@@ -252,6 +321,8 @@ impl Scroll {
         };
         self.window.set_policy(policy, policy);
         let axis = self.window.vadjustment();
+        self.rows.local.set(false);
+        self.rows.joins_press.set(port.joins_press);
         self.rows.bounds.set(port.rows);
         self.rows.place(&axis, &self.document);
         let y = axis.value();
@@ -338,14 +409,13 @@ impl ObjectImpl for LayerData {}
 impl FixedImpl for LayerData {}
 impl AccessibleImpl for LayerData {
     fn first_accessible_child(&self) -> Option<gtk4::Accessible> {
-        self.obj().realize_rows();
+        self.obj().accessible_rows();
         self.parent_first_accessible_child()
     }
 }
 impl WidgetImpl for LayerData {
     fn focus(&self, direction: gtk4::DirectionType) -> bool {
-        self.obj().realize_rows();
-        self.parent_focus(direction)
+        self.obj().defer_focus(direction) || self.parent_focus(direction)
     }
     fn snapshot(&self, snapshot: &gtk4::Snapshot) {
         if !self

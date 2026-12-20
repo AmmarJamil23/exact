@@ -172,6 +172,7 @@ impl CapturedInputs {
             (direct, session, "scroll_padding", "bool", &scroll("ExactSafeAreaInsets")),
             (direct, session, "scroll_clearance", "bool", &scroll("ExactScrollClearance")),
             (direct, session, "navigation_clearance", "bool", &scroll("ExactNavigationClearance")),
+            (direct, session, "reads_native_hierarchy", "bool", "void *, bool"),
             (direct, session, "viewport_cover", "bool", "void *"),
             (direct, session, "viewport_layout_pass", "uint64_t", "void *"),
             (self.clock, session, "live_clock", "bool", "void *, ExactNow"),

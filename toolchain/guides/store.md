@@ -195,6 +195,11 @@ are supported. If the identity is missing from
 unlocked and the [Apple WWDR G3 intermediate](https://developer.apple.com/help/account/certificates/wwdr-intermediate-certificates/)
 is available.
 
+If you prepare the input with `ios` and the app's `grants` include
+`notifications.push`, the profile must set `aps-environment` to
+`production`. With `ios-archive`, the imported app already carries
+its signed entitlements.
+
 Set `out` to the absolute path of the directory containing the approved
 `device-input`. Set `EXACT_APPLE_TEAM`,
 `EXACT_APPLE_PROFILE` (prefer its UUID) and `EXACT_STORE_CERT_SHA256`

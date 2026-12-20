@@ -353,24 +353,26 @@ fn compile_loaded_lowered_with_holes(
     cx: &mut CompileCx<'_>,
     path: &Path,
     app_root: &Path,
-    file: File,
+    mut file: File,
     mut sources: sources::Sources,
     (capture, surfaces, profile, port, tier, host): Target<'_>,
     mut warned: Option<&mut Vec<CompileError>>,
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
+    let invalid_manifest = |message, file: &Path| {
+        vec![CompileError {
+            pass: "app",
+            id: "app-manifest".into(),
+            message,
+            file: Some(file.into()),
+            span: Span::default(),
+            related: Box::new([]),
+        }]
+    };
     if sources.manifest.is_none() {
-        let (manifest, bytes) = Manifest::read_with_source(app_root).map_err(|message| {
-            vec![CompileError {
-                pass: "app",
-                id: "app-manifest".into(),
-                message,
-                file: Some(path.into()),
-                span: Span::default(),
-                related: Box::new([]),
-            }]
-        })?;
+        let (manifest, bytes) = Manifest::read_with_source(app_root)
+            .map_err(|message| invalid_manifest(message, path))?;
         sources.manifest = Some(manifest);
         sources.manifest_bytes = bytes;
     }
@@ -378,6 +380,10 @@ fn compile_loaded_lowered_with_holes(
         .manifest
         .as_ref()
         .expect("compiler holds its manifest");
+    if sources.allow_web_options {
+        manifest::admit_external_paths(&mut file, &manifest.json)
+            .map_err(|message| invalid_manifest(message, &app_root.join("app.json")))?;
+    }
     if !sources.allow_web_options && manifest.json.get("event_streams").is_some() {
         return Err(vec![CompileError {
             pass: "app",
@@ -486,23 +492,24 @@ fn compile_loaded_lowered_with_holes(
             // Separate documents can use Unicode literals. Check captures for
             // overlap and leave output path conflicts to the publisher.
             let documents = sources.allow_web_options && !check_table && !reserved;
-            let checked = if plan.routes.iter().any(|r| {
-                plan.str(r.pages) == exact_plan::STATIC_PAGES
-                    || (documents && plan.str(r.pattern).contains(':'))
-            }) {
-                exact_core_route::check_open_patterns(plan)
-            } else if enabled {
-                let patterns: Vec<_> = routes
-                    .rows
+            let checked = if enabled {
+                // Static pages have already been checked against the literal paths.
+                let patterns: Vec<_> = plan
+                    .routes
                     .iter()
-                    .filter(|r| !r.notfound)
+                    .filter(|r| !r.notfound && plan.str(r.pages) != exact_plan::STATIC_PAGES)
                     .map(|r| exact_route::loc::PathPattern {
-                        name: &r.name,
-                        pattern: &r.pattern,
+                        name: plan.str(r.name),
+                        pattern: plan.str(r.pattern),
                         params: &[],
                     })
                     .collect();
                 exact_route::loc::check_reserved_path_patterns(&patterns)
+            } else if plan.routes.iter().any(|r| {
+                plan.str(r.pages) == exact_plan::STATIC_PAGES
+                    || (documents && plan.str(r.pattern).contains(':'))
+            }) {
+                exact_core_route::check_open_patterns(plan)
             } else if check_table || (reserved && !sources.allow_web_options) {
                 exact_core_route::canonical_url(plan, None).map(drop)
             } else {

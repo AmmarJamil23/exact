@@ -92,7 +92,7 @@ fn seeded_attachments_stay_with_their_message_and_leave_text_intact() {
 #[test]
 fn seeded_retry_restores_the_open_conversation() {
     let input = r#"{"messages":[{"role":"user","content":"Tea"}]}"#;
-    let app = retry::run(input, 1, |_| {});
+    let app = retry::run(input.to_owned(), 1, |_| {});
     assert_eq!(app.host.text("body").as_deref(), Some("Tea"));
 }
 

@@ -2,6 +2,8 @@
 use crate::sites::BindingKey;
 use alloc::{format, string::String, vec, vec::Vec};
 pub(crate) mod cells;
+#[cfg(not(exact_core_no_std))]
+pub mod program;
 use super::support::{Lower, LIST_SUPPORT};
 
 #[inline(never)]
@@ -19,6 +21,56 @@ use alloc::{collections::BTreeSet, rc::Rc};
 use exact_plan::{ArmsId, BindingKind, BindingsRow, EventKind, NodesId, Plan, RegionKind, Value};
 mod margin;
 use margin::Margin;
+
+pub(crate) const JUMP_THRESHOLD: f64 = 0.45;
+pub(crate) const QUIET_MARGIN: f64 = 0.65;
+
+pub(crate) fn jumps_window(step: f64, height: f64) -> bool {
+    step.abs() > height * 3.
+}
+
+// A coalesced report just over the threshold grows the forward buffer
+// continuously from one viewport before switching to the fling lead.
+pub(crate) fn directional_lead(step: f64, height: f64) -> Option<[f64; 2]> {
+    let threshold = height * JUMP_THRESHOLD;
+    if step.abs() < threshold {
+        return None;
+    }
+    let ramp = (step.abs() / threshold).min(1.5);
+    let lead = (step.abs() / height * 1.35).clamp(ramp, 3.2);
+    Some(if step > 0. { [1., lead] } else { [lead, 1.] })
+}
+
+/// Predict the next refill interval for uniform rows without insets,
+/// edge listeners or end following. A jump requires another observation.
+#[cfg(not(exact_core_no_std))]
+pub fn fixed_row_interval(
+    previous: f64,
+    offset: f64,
+    page: f64,
+    extent: f64,
+    row: f64,
+) -> Option<(f64, f64)> {
+    let step = offset - previous;
+    if page <= 0. || row <= 0. || jumps_window(step, page) {
+        return None;
+    }
+    let [above, below] = directional_lead(step, page).unwrap_or([1., 1.]);
+    let start = ((offset - above * page) / row).floor() * row;
+    let end = ((offset + page + below * page) / row).ceil() * row;
+    let guard = page * QUIET_MARGIN;
+    let lo = if start <= 0. {
+        f64::NEG_INFINITY
+    } else {
+        start + guard
+    };
+    let hi = if end >= extent {
+        f64::INFINITY
+    } else {
+        end - page - guard
+    };
+    (lo < hi).then_some((lo, hi))
+}
 
 #[derive(Clone, Copy)]
 pub enum WindowTarget {

@@ -4,6 +4,13 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.RenderNode
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
@@ -30,8 +37,8 @@ class ProbeActivity : Activity() {
             height = 100f
             scene.nodes[id] = this
         }
-        scene.roots = intArrayOf(1)
-        node(1, 0, 2, 5, 6).apply {
+        scene.roots = intArrayOf(1, 8)
+        node(1, 0, 2, 5, 6, 7).apply {
             testId = "products"
             flags = FLAG_SCROLLS
             contentWidth = 360f
@@ -53,6 +60,18 @@ class ProbeActivity : Activity() {
         val add = label(4, 3, "Add")
         label(5, 1, "Details").x = 240f
         label(6, 1, "Shipping").y = 120f
+        node(7, 1).apply {
+            kind = KIND_FIELD
+            text = "Quantity"
+            fieldHints = FieldHints(0, 0)
+            x = 160f
+            y = 120f
+            width = 64f
+            height = 48f
+        }
+        scene.editableIds.add(7)
+        label(8, 0, "Total").y = 160f
+        lateinit var fields: ExactFieldHost
         val images = ImageStore(this, assets, HttpTransport({ error("no requests") }, false), { it }, {})
         lateinit var canvas: ExactCanvasView
         canvas = ExactCanvasView(
@@ -67,7 +86,7 @@ class ProbeActivity : Activity() {
             },
             onScrollReport = { _, _ -> },
             onGestureCommit = { _, _, _, _, _ -> },
-            onLocalScroll = {},
+            onLocalScroll = { fields.sync(false) },
         )
         val card = SheetCardLayout(
             this, null, canDrag = { false }, canDismiss = { false },
@@ -75,6 +94,13 @@ class ProbeActivity : Activity() {
             availableHeightPx = { 0 }, onApplyHeightPx = {}, onDragDismiss = {},
         )
         card.mountCanvas(canvas, restoring = false)
+        fields = ExactFieldHost(
+            this, packageName, card.content, scene, canvas,
+            onDispatchText = { _, _, _, _, _, _ -> error("unexpected edit") },
+            onDispatchSubmit = { _, _, _, _, _, _ -> error("unexpected submit") },
+            onDispatchFocus = { _, _, _, _ -> },
+        )
+        fields.sync(false)
         setContentView(card)
     }
 }
@@ -102,7 +128,10 @@ class CanvasProbe : Instrumentation() {
             val button = checkNotNull(label("Add", focusedParent = true).parent) { "Missing virtual button parent" }
             check(button.isClickable && button.text.toString() == "Add")
             val products = checkNotNull(button.parent)
-            check(products.isScrollable && products.parent != null)
+            val canvas = checkNotNull(label("Total").parent)
+            check(products.isScrollable && products.parent == canvas)
+            check(!canvas.isFocusable) { "A focusable canvas groups standalone labels into the host" }
+            check(quantity()?.isVisibleToUser != true) { "Field below the viewport is visible" }
             check(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             val start = checkNotNull(label("Added").parent?.parent)
             check(AccessibilityAction.ACTION_SCROLL_RIGHT in start.actionList)
@@ -118,6 +147,12 @@ class CanvasProbe : Instrumentation() {
             val restored = checkNotNull(label("Added").parent?.parent)
             check(restored.performAction(AccessibilityAction.ACTION_SCROLL_DOWN.id))
             val bottom = checkNotNull(label("Shipping").parent)
+            val editor = checkNotNull(quantity())
+            val visible = Rect().also { editor.getBoundsInScreen(it) }
+            val viewport = Rect().also { bottom.getBoundsInScreen(it) }
+            check(editor.isVisibleToUser && viewport.contains(visible) && visible.right == viewport.right) {
+                "Expected field clipped to $viewport, got $visible"
+            }
             check(AccessibilityAction.ACTION_SCROLL_UP in bottom.actionList)
             check(!bottom.performAction(AccessibilityAction.ACTION_SCROLL_DOWN.id))
             check(bottom.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
@@ -127,6 +162,9 @@ class CanvasProbe : Instrumentation() {
         result.putString("result", run.exceptionOrNull()?.stackTraceToString() ?: "passed")
         finish(if (run.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
     }
+
+    private fun quantity() = uiAutomation.rootInActiveWindow
+        ?.findAccessibilityNodeInfosByText("Quantity")?.singleOrNull { it.className == "android.widget.EditText" }
 
     private fun label(text: String, focusedParent: Boolean = false): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + 5000
@@ -345,4 +383,74 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     }
     drag(32)
     check(abs(port.scrollY - 76f) < 1f) { "Focus overrode a later drag" }
+
+    // Half of the editor crosses a fixed header. Only the native view paints green.
+    port.y = 56f
+    footer.y = port.y + port.height
+    scene.nodes.getValue(2).y = 16f
+    port.scrollY = 40f
+    fields.sync(false)
+    layout()
+    check(abs(edit.top - px(32)) <= 1 && edit.isFocused)
+    edit.setBackgroundColor(Color.GREEN)
+    val pixels = Bitmap.createBitmap(px(80), px(96), Bitmap.Config.ARGB_8888)
+    val target = Canvas(pixels)
+    pixels.eraseColor(Color.RED)
+    content.draw(target)
+    val headerClear = pixels.getPixel(px(64), px(48)) == Color.RED
+    pixels.eraseColor(Color.RED)
+    canvas.draw(target)
+    val inContent = pixels.getPixel(px(64), px(64)) == Color.GREEN
+    check(headerClear && inContent) { "Header clear: $headerClear, editor in scroll content: $inContent" }
+    val down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, px(64).toFloat(), px(16).toFloat(), 0)
+    try {
+        check(!edit.dispatchTouchEvent(down)) { "Clipped editor took a header tap" }
+    } finally {
+        down.recycle()
+    }
+    port.scrollY = 0f
+    fields.sync(false)
+    layout()
+    check(edit.clipBounds == null && edit.isFocused && abs(edit.top - px(72)) <= 1)
+
+    if (Build.VERSION.SDK_INT >= 31 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+        // The unattached editor draws directly into its parent's recording.
+        // A screen-sized recording would stretch the fixed header too.
+        for (bottom in listOf(false, true)) {
+            port.scrollY = if (bottom) port.maxScrollY else 0f
+            scene.nodes.getValue(2).y = if (bottom) 376f else 16f
+            fields.sync(false)
+            layout()
+            val start = SystemClock.uptimeMillis()
+            fun pull(action: Int, ms: Long, y: Int) {
+                val event = MotionEvent.obtain(start, start + ms, action, px(290).toFloat(), px(y).toFloat(), 0)
+                try {
+                    check(canvas.onTouchEvent(event))
+                } finally {
+                    event.recycle()
+                }
+            }
+            pull(MotionEvent.ACTION_DOWN, 0, 156)
+            pull(MotionEvent.ACTION_MOVE, 20, if (bottom) 100 else 212)
+            var draws = 0
+            edit.background = object : ColorDrawable(Color.GREEN) {
+                override fun draw(target: Canvas) {
+                    check(target.width == px(300) && target.height == px(200)) {
+                        "Editor drawn in ${target.width} by ${target.height} outside its viewport"
+                    }
+                    draws++
+                    super.draw(target)
+                }
+            }
+            val frame = RenderNode("frame")
+            val recording = frame.beginRecording(content.width, content.height)
+            try {
+                content.draw(recording)
+            } finally {
+                frame.endRecording()
+                pull(MotionEvent.ACTION_CANCEL, 40, 156)
+            }
+            check(draws == 1) { "Expected one editor in the stretched viewport, saw $draws" }
+        }
+    }
 }

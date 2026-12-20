@@ -101,6 +101,11 @@ impl Face {
     }
 }
 
+pub(crate) enum Event {
+    Edit(Edit),
+    Submit(Field, u64, u64),
+}
+
 pub(crate) struct Entry {
     face: Face,
     accepted: u64,
@@ -168,20 +173,32 @@ impl Entry {
         host.focus() == Some(self.face.field.node)
     }
 
-    pub(crate) fn edit<C: Sources>(
+    pub(crate) fn deliver<C: Sources>(
         &mut self,
         host: &mut Host<C>,
-        edit: Edit,
+        event: Event,
         shown: u64,
     ) -> Result<(), String> {
-        let field = self.face.field;
-        if edit.field != field
-            || edit.displayed == 0
-            || edit.displayed > shown
+        let (field, displayed) = match &event {
+            Event::Edit(edit) => (edit.field, edit.displayed),
+            Event::Submit(field, displayed, _) => (*field, *displayed),
+        };
+        if field != self.face.field
+            || displayed == 0
+            || displayed > shown
             || !self.matches(host, field.node)
         {
             return Ok(());
         }
+        let edit = match event {
+            Event::Edit(edit) => edit,
+            Event::Submit(_, _, revision) => {
+                if self.face.submit && self.focused(host) && revision == self.accepted {
+                    host.submit(field.node)?;
+                }
+                return Ok(());
+            }
+        };
         if edit.revision != self.accepted + 1 {
             return Err("out of order input edit".into());
         }
@@ -207,7 +224,14 @@ impl Targets {
     /// Capture an edit on its owning window. The live field supplies the frame it saw.
     pub fn edit(&self, edit: Edit) -> Message {
         let mut message = self.capture(Input::Tick);
-        message.edit = Some(edit);
+        message.field = Some(Event::Edit(edit));
+        message
+    }
+
+    /// Capture Enter after flushing edits through this draft revision.
+    pub fn submit(&self, field: Field, displayed: u64, revision: u64) -> Message {
+        let mut message = self.capture(Input::Tick);
+        message.field = Some(Event::Submit(field, displayed, revision));
         message
     }
 }

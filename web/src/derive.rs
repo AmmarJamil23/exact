@@ -109,12 +109,24 @@ pub(crate) fn length_input(
     Some(loaded_view(plan, ops[0].op, ops[0].args[0] as u32)?.0)
 }
 
-pub(crate) fn resource_input(plan: &Plan, id: u32) -> String {
+fn resource_input(plan: &Plan, id: u32) -> String {
     if plan.pagination(exact_plan::ResourcesId(id)).is_some() {
         format!("resources[{id}].version")
     } else {
         format!("resources[{id}].value")
     }
+}
+
+pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> {
+    Some(match op {
+        Opcode::LoadResource => resource_input(plan, id),
+        Opcode::PendingResource => format!("resources[{id}].pending"),
+        Opcode::FailedResource => format!("resources[{id}].failed"),
+        Opcode::FailureResource => format!("resources[{id}].failure"),
+        Opcode::PendingMutation => format!("mutations[{id}].pending"),
+        Opcode::FailedMutation | Opcode::FailureMutation => format!("mutations[{id}].failure"),
+        _ => return crate::expr::page_read(plan, op, id),
+    })
 }
 
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
@@ -164,15 +176,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     }
                     continue;
                 }
-                Opcode::LoadResource => resource_input(plan, id),
-                Opcode::PendingResource => format!("resources[{id}].pending"),
-                Opcode::FailedResource => format!("resources[{id}].failed"),
-                Opcode::FailureResource => format!("resources[{id}].failure"),
-                Opcode::PendingMutation => format!("mutations[{id}].pending"),
-                Opcode::FailedMutation | Opcode::FailureMutation => {
-                    format!("mutations[{id}].failure")
-                }
-                op => match crate::expr::page_read(plan, op, id) {
+                op => match request_input(plan, op, id) {
                     Some(value) => value,
                     None => continue,
                 },

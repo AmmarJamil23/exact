@@ -21,6 +21,40 @@ pub(in crate::desktop) fn plain(c: &Control) -> bool {
 }
 
 impl Mounts {
+    pub(super) fn button(&self) -> Button {
+        let button: Button = glib::Object::new::<Pressable>().upcast();
+        button.set_has_frame(false);
+        let style = self.focus.get_or_init(|| {
+            let style = gtk4::CssProvider::new();
+            style.load_from_string(
+                "* { padding: 0; min-width: 0; min-height: 0; border-width: 0; }\n\
+                 *:focus-visible { outline: 2px solid alpha(@theme_selected_bg_color, 0.5); outline-offset: -2px; }",
+            );
+            style
+        });
+        #[allow(deprecated)]
+        button
+            .style_context()
+            .add_provider(style, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        button
+    }
+
+    pub(in crate::desktop) fn reveal(
+        &self,
+        title: &str,
+        width: i32,
+        height: i32,
+    ) -> (Fixed, Button) {
+        let row: Fixed = glib::Object::new::<Group>().upcast();
+        row.set_accessible_role(Ar::ListItem);
+        row.set_size_request(width, height);
+        let button = self.button();
+        button.update_property(&[Property::Label(title)]);
+        button.set_size_request(width, height);
+        button.set_parent(&row);
+        (row, button)
+    }
+
     pub(super) fn group(&self, c: &Control) -> Widget {
         if plain(c) {
             let mut rows = self.rows.borrow_mut();

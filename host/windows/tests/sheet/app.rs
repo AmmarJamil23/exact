@@ -10,8 +10,15 @@ fn open(text: &str) -> Display<Table> {
 }
 
 fn open_with_wake(text: &str) -> (Display<Table>, mpsc::Receiver<()>) {
+    open_snapshot(Source {
+        text: text.to_owned(),
+        csv: false,
+    })
+}
+
+fn open_snapshot(input: Source) -> (Display<Table>, mpsc::Receiver<()>) {
     let plan = plan().unwrap();
-    let calls = Table::new(&plan, text.to_owned()).unwrap();
+    let calls = Table::new(&plan, input).unwrap();
     let (tx, rx) = mpsc::channel();
     let mut display = Display::with_calls(plan, calls, (640, 480), 96, move || {
         let _ = tx.send(());
@@ -33,14 +40,21 @@ fn settle(display: &mut Display<Table>, rx: &mpsc::Receiver<()>) {
 
 #[test]
 fn seeded_retry_recalculates_the_edit_and_preserves_the_draft() {
-    let app = retry::run("2\t=A1*3", 2, |app| {
-        let (face, shown) = app.input_face().unwrap();
-        let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
-        let edit = draft.replace(0..0, "5").unwrap().unwrap();
-        app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
-        app.host.press(app.host.find("apply").unwrap()).unwrap();
-        app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
-    });
+    let app = retry::run(
+        Source {
+            text: "2\t=A1*3".into(),
+            csv: false,
+        },
+        2,
+        |app| {
+            let (face, shown) = app.input_face().unwrap();
+            let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+            let edit = draft.replace(0..0, "5").unwrap().unwrap();
+            app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+            app.host.press(app.host.find("apply").unwrap()).unwrap();
+            app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        },
+    );
     assert_eq!(app.host.text("value-B1").as_deref(), Some("15"));
     let (face, _) = app.input_face().unwrap();
     assert_eq!(app.host.field_text(face.field.node), "5");
@@ -157,7 +171,8 @@ fn seeded_sheet_retains_error_cells_and_rejects_invalid_tables() {
         );
     }
     for text in [
-        "a\tb\tc\td\te\tf\tg".into(),
+        "\t".repeat(26),
+        format!("{}\n{}", "\t".repeat(25), "a\n".repeat(118)),
         "a\n".repeat(513),
         "x".repeat(257),
         "hello\0world".into(),
@@ -169,11 +184,174 @@ fn seeded_sheet_retains_error_cells_and_rejects_invalid_tables() {
 }
 
 #[test]
+fn seeded_wide_sheet_keeps_global_addresses_and_ranges_while_browsing() {
+    let row = format!("1\t2\t3\t4\t5\t6\t=SUM(A1:F1){}=G1*2", "\t".repeat(19));
+    let (mut app, rx) = open_with_wake(&vec![row; 118].join("\n"));
+    let (copy, out) = mpsc::channel();
+    app.host
+        .on_copy(move |text| copy.send(text.to_owned()).unwrap());
+    let send = |app: &mut Display<Table>, key, shift| {
+        let held = Held {
+            shift,
+            ..Default::default()
+        };
+        app.dispatch(Input::Stroke(key, held, false), |f, _| Ok(f))
+            .unwrap();
+    };
+    assert_eq!(app.host.text("columns").as_deref(), Some("A–F"));
+    assert!(app.host.find("G1").is_none());
+    for _ in 0..6 {
+        send(&mut app, "ArrowRight", true);
+    }
+    assert_eq!(app.host.text("columns").as_deref(), Some("B–G"));
+    assert_eq!(app.host.text("value-G1").as_deref(), Some("21"));
+    assert!(app.host.find("A1").is_none());
+    for _ in 0..4 {
+        click(&mut app, "next-columns");
+    }
+    assert_eq!(app.host.text("columns").as_deref(), Some("U–Z"));
+    assert_eq!(app.host.text("value-Z1").as_deref(), Some("42"));
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:G1"));
+    click(&mut app, "copy");
+    assert_eq!(out.try_recv().unwrap(), "1\t2\t3\t4\t5\t6\t21");
+    click(&mut app, "show-active");
+    assert_eq!(app.host.text("columns").as_deref(), Some("G–L"));
+    click(&mut app, "G1");
+    assert_eq!(app.host.text("address").as_deref(), Some("G1"));
+    assert_eq!(app.host.unanswered(), 0);
+    send(&mut app, "Home", false);
+    click(&mut app, "next-columns");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "10").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-A1").as_deref(), Some("10"));
+    send(&mut app, "End", false);
+    assert_eq!(app.host.text("value-Z118").as_deref(), Some("60"));
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-Z118").as_deref(), Some("42"));
+    click(&mut app, "all");
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:Z118"));
+    assert_eq!(app.host.text("columns").as_deref(), Some("A–F"));
+    assert!(app.host.presented().unwrap().controls.len() < 192);
+}
+
+#[test]
+fn seeded_paste_across_visible_columns_preserves_hidden_sources() {
+    let (mut app, rx) = open_with_wake("=SUM(F1:G1)\t2\t3\t4\t5\t6\t7");
+    click(&mut app, "F1");
+    let (face, frame) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    let edit = draft.replace(0..0, "8\t=F1+1").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert_eq!(app.host.text("destination").as_deref(), Some("F1:G1"));
+    click(&mut app, "next-columns");
+    assert_eq!(app.host.field_text(face.field.node), "8\t=F1+1");
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-G1").as_deref(), Some("9"));
+    let (tx, saved) = mpsc::channel();
+    app.host
+        .on_text_export(move |_, text| tx.send(text.to_owned()).unwrap());
+    click(&mut app, "export");
+    let text = saved.try_recv().unwrap();
+    assert_eq!(text, "=SUM(F1:G1)\t2\t3\t4\t5\t8\t=F1+1");
+    let mut reopened = open(&text);
+    assert_eq!(reopened.host.text("value-A1").as_deref(), Some("17"));
+    click(&mut reopened, "next-columns");
+    click(&mut reopened, "G1");
+    assert_eq!(reopened.host.text("expression").as_deref(), Some("=F1+1"));
+    click(&mut reopened, "prev-columns");
+    assert_eq!(reopened.host.text("address").as_deref(), Some("G1"));
+}
+
+fn export(app: &mut Display<Table>) -> String {
+    let (tx, rx) = mpsc::channel();
+    app.host.on_text_export(move |name, text| {
+        assert_eq!(name, "Table.tsv");
+        tx.send(text.to_owned()).unwrap();
+    });
+    click(app, "export");
+    rx.try_recv().unwrap()
+}
+
+#[test]
+fn seeded_csv_preserves_decoded_sources_when_saved_as_tsv() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Sales.CsV");
+    let csv = "\u{feff}\"Doe, Jane\",\"a\"\"b\",,\"=1+2\",\r\n茶,  two ,+7,,end\r\n";
+    std::fs::write(&path, csv).unwrap();
+    let (mut app, _) = open_snapshot(read(&path).unwrap());
+    assert_eq!(app.host.text("value-A1").as_deref(), Some("Doe, Jane"));
+    assert_eq!(app.host.text("value-B1").as_deref(), Some("a\"b"));
+    assert_eq!(app.host.text("value-D1").as_deref(), Some("3"));
+    assert_eq!(app.host.text("value-E2").as_deref(), Some("end"));
+    let tsv = export(&mut app);
+    let (copy, out) = mpsc::channel();
+    app.host.on_copy(move |s| copy.send(s.to_owned()).unwrap());
+    let ctrl = Held {
+        control: true,
+        ..Default::default()
+    };
+    for input in [
+        Input::Stroke("F5", Held::default(), false),
+        Input::Stroke("a", ctrl, false),
+        Input::Stroke("c", ctrl, false),
+    ] {
+        app.dispatch(input, |f, _| Ok(f)).unwrap();
+    }
+    assert_eq!(out.try_recv().unwrap(), tsv);
+    assert_eq!(tsv, "Doe, Jane\ta\"b\t\t=1+2\t\n茶\t  two \t+7\t\tend");
+    let reopened = open(&tsv);
+    assert_eq!(reopened.host.text("value-D1").as_deref(), Some("3"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), csv);
+}
+
+#[test]
+fn seeded_csv_rejects_ambiguous_records_before_showing_a_grid() {
+    for (text, detail) in [
+        ("a,b\r1,\"a\tb\"".to_owned(), "B2"),
+        ("a,\"first\r\nsecond\"".to_owned(), "B1"),
+        ("\"unclosed".to_owned(), "A1"),
+        ("a,b\"c".to_owned(), "B1"),
+        ("\"closed\"oops,b".to_owned(), "A1"),
+        (format!("\"{}\"", "🦊".repeat(129)), "A1"),
+        (",".repeat(26), "26 columns"),
+        ("a\n".repeat(513), "512 rows"),
+        (
+            format!("{}\n{}", ",".repeat(25), "a\n".repeat(118)),
+            "3,072",
+        ),
+    ] {
+        let (app, _) = open_snapshot(Source { text, csv: true });
+        let error = app.host.text("error").unwrap();
+        assert!(error.contains(detail), "{error}");
+        assert!(app.host.find("grid").is_none());
+        assert!(app.host.find("export").is_none());
+    }
+    let (mut app, _) = open_snapshot(Source {
+        text: format!("\"{}\",🦊\r\"=bad\"", "\"\"".repeat(256)),
+        csv: true,
+    });
+    assert_eq!(app.host.text("value-A2").as_deref(), Some("#REF!"));
+    assert_eq!(
+        export(&mut app),
+        format!("{}\t🦊\n=bad\t", "\"".repeat(256))
+    );
+    assert_eq!(export(&mut open("a,b")), "a,b");
+}
+
+#[test]
 fn seeded_sheet_rejects_large_or_malformed_files() {
     let temp = tempfile::tempdir().unwrap();
     let table = temp.path().join("Sample.TSV");
     std::fs::write(&table, b"Tea\t4").unwrap();
-    assert_eq!(read(&table).unwrap(), "Tea\t4");
+    let source = read(&table).unwrap();
+    assert!(!source.csv);
+    assert_eq!(source.text, "Tea\t4");
     std::fs::write(&table, [0xff]).unwrap();
     assert!(read(&table).is_err());
     std::fs::write(&table, vec![b' '; 65537]).unwrap();
@@ -348,16 +526,6 @@ fn seeded_sheet_copies_rectangles_in_reading_order() {
 
 #[test]
 fn seeded_copy_reopens_applied_sources_with_the_same_grid() {
-    fn export(app: &mut Display<Table>) -> String {
-        let (tx, rx) = mpsc::channel();
-        app.host.on_text_export(move |name, text| {
-            assert_eq!(name, "Table.tsv");
-            tx.send(text.to_owned()).unwrap();
-        });
-        click(app, "export");
-        rx.try_recv().unwrap()
-    }
-
     let (mut app, rx) = open_with_wake("茶\t2\t=B1*3\t\n🦊\t\t\t");
     click(&mut app, "B1");
     let (face, frame) = app.input_face().unwrap();

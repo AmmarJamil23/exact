@@ -164,6 +164,55 @@ fn single_line_labels_shrink_next_to_an_icon() {
 }
 
 #[test]
+fn mounted_text_publishes_its_changed_test_id() {
+    let plan = compile_plan(
+        r#"component App:
+  state step = 0
+  action change:
+    step = step + 1
+  view:
+    column padding=80 gap=40:
+      text (step > 0 ? "New" : "Old") testId=(step == 0 ? "before" : step == 2 ? "" : "after")
+      button "Change" press=change testId="change" height=64
+"#,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let text = scene.by_test_id("before").unwrap();
+    let generation = scene.nodes[&text].generation;
+    assert_eq!(scene.nodes[&text].text, "Old");
+    let button = scene.by_test_id("change").unwrap();
+    let button_generation = scene.nodes[&button].generation;
+    for (time, expected) in [(1, "after"), (2, ""), (3, "after")] {
+        assert!(session.press(scene.revision, button, button_generation, time));
+        let bytes = session.take_delta().expect("identifier update");
+        let delta = scene.apply(bytes);
+        assert!(session.acknowledge_in_flight());
+        assert!(!delta.whole);
+        if time > 1 {
+            assert_eq!(delta.encoded, 1, "only the identifier changed");
+        }
+        let node = &scene.nodes[&text];
+        assert_eq!(node.generation, generation);
+        assert_eq!(node.text, "New");
+        assert_eq!(node.test_id, expected);
+    }
+    assert!(session.press(scene.revision, button, button_generation, 4));
+    assert!(
+        session.take_delta().is_none(),
+        "unchanged text and identifier"
+    );
+}
+
+#[test]
 fn boots_preloads_delivers_and_publishes_incremental_deltas() {
     let plan = compile_plan(LIST_APP);
     let urls = launch_urls(&plan, "/");

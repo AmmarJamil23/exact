@@ -261,7 +261,7 @@ pub(super) fn resolve_vector_paint(
     Ok(VectorPaintData {
         site: site.declaration,
         #[cfg(exact_vectors)]
-        metrics: paint.map_or([0.; 3], |p| p.vector_metrics),
+        metrics: paint.map_or([0.; 3], |p| core::array::from_fn(|i| p.vector_metrics[i])),
         current,
         fill,
         stroke,
@@ -284,10 +284,34 @@ pub(super) fn project_vector_paint(
     let path = if kind == exact_scene::Kind::SvgPart
         && exact_vector::lower::has_bound_path(_plan, site.declaration)
     {
-        vector_path(
-            _plan.node(exact_plan::NodesId(site.declaration)).node_type,
-            &row.properties,
-        )
+        use base64::Engine as _;
+        use exact_core::style_ir::StyleValue;
+        use exact_core_plan::paint::{field, PaintField};
+        use exact_schema::{NodeType, StyleId};
+        let ty = _plan.node(exact_plan::NodesId(site.declaration)).node_type;
+        let outline = match NodeType::from_wire(ty) {
+            Some(NodeType::SvgRect | NodeType::SvgCircle | NodeType::SvgEllipse) => {
+                exact_vector::lower::shape_wire(_plan, site.declaration, |key| {
+                    let id = StyleId::from_bit(key.into())?;
+                    if let Some(PaintField::VectorMetric(i)) = field(id.name()) {
+                        return Some(paint?.vector_metrics[i as usize]);
+                    }
+                    let style = core.computed_style(row.id)?;
+                    match if id == StyleId::Width {
+                        style.width
+                    } else {
+                        style.height
+                    } {
+                        StyleValue::Length(n) => Some(n as f32 / 64.),
+                        _ => None,
+                    }
+                })
+            }
+            _ => vector_path(ty, &row.properties),
+        };
+        outline
+            .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+            .unwrap_or_default()
     } else {
         String::new()
     };
@@ -407,16 +431,13 @@ mod tests;
 
 /// The path row transports a bounded, parsed record. Empty means no outline.
 #[cfg(all(exact_vectors, any(not(exact_core_product), exact_bound_path)))]
-fn vector_path(ty: u8, properties: &exact_core::scene_delta::Properties) -> String {
-    use base64::Engine as _;
+fn vector_path(ty: u8, properties: &exact_core::scene_delta::Properties) -> Option<Vec<u8>> {
     use exact_core::scene_delta::columns::Value;
-    let Some(set) = properties.carried() else {
-        return String::new();
-    };
+    let set = properties.carried()?;
     use exact_schema::{NodeType, PropId};
     use exact_vector::lower::{line_coordinate, line_wire, path_wire, points_wire};
     let get = |key: PropId| set.get(key as u16);
-    let outline = match NodeType::from_wire(ty) {
+    match NodeType::from_wire(ty) {
         Some(NodeType::SvgLine) => line_wire([PropId::X1, PropId::Y1, PropId::X2, PropId::Y2].map(
             |key| match get(key) {
                 Some(Value::Int(n)) => *n as f32,
@@ -433,8 +454,5 @@ fn vector_path(ty: u8, properties: &exact_core::scene_delta::Properties) -> Stri
             Some(Value::Str(d)) => d.with_str(path_wire),
             _ => None,
         },
-    };
-    outline
-        .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
-        .unwrap_or_default()
+    }
 }

@@ -5,7 +5,7 @@ type Cell = {
 type Row = { index: number, cells: Cell[] }
 type Sheet = { columns: string[], rows: Row[], formulas: number, error: string, tsv: string }
 
-const letters = "ABCDEF"
+const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
 
 const aggregates = ["SUM", "AVERAGE", "MIN", "MAX", "COUNT"]
@@ -123,7 +123,39 @@ function byteLength(text: string): number {
 
 type Edit = { row: number, column: number, text: string }
 
-export function calculate(input: string, edits: readonly Edit[]): Sheet {
+function csvRow(line: string, row: number): string[] {
+  const fields: string[] = []
+  let start = 0
+  while (true) {
+    if (fields.length === letters.length) throw `Row ${row} exceeds 26 columns (A–Z).`
+    const address = letters.charAt(fields.length) + row
+    let end = start
+    let text: string
+    if (line.charAt(start) === '"') {
+      end++
+      while (true) {
+        end = line.indexOf('"', end)
+        if (end < 0) throw `${address} needs a closing quote on the same line.`
+        if (line.charAt(end + 1) !== '"') break
+        end += 2
+      }
+      text = line.slice(start + 1, end).replace(/""/g, '"')
+      end++
+      if (end < line.length && line.charAt(end) !== ",") throw `Expected a comma after ${address}.`
+    } else {
+      end = line.indexOf(",", start)
+      if (end < 0) end = line.length
+      text = line.slice(start, end)
+      if (text.includes('"')) throw `Unexpected quote in ${address}.`
+    }
+    if (text.includes("\t")) throw `Remove the tab in ${address} before importing.`
+    fields.push(text)
+    if (end === line.length) return fields
+    start = end + 1
+  }
+}
+
+export function calculate(input: string, edits: readonly Edit[], csv: boolean): Sheet {
   const empty = (error: string): Sheet => ({ columns: [], rows: [], formulas: 0, error, tsv: "" })
   if (input.length > 65536) return empty("Open a smaller table (64 KiB maximum).")
   if (input.includes("\u0000")) return empty("Remove null characters before opening this table.")
@@ -131,14 +163,24 @@ export function calculate(input: string, edits: readonly Edit[]): Sheet {
   if (lines.at(-1) === "") lines.pop()
   if (lines.length === 0) return empty("This table is empty.")
   if (lines.length > 512) return empty("Open a table with at most 512 rows.")
-  const data = lines.map(line => line.split("\t"))
+  const data: string[][] = []
   let width = 1
-  for (const row of data) {
-    if (row.length > letters.length) return empty("Open a table with up to six columns.")
-    width = Math.max(width, row.length)
-    for (const cell of row) {
-      if (cell.length > 256) return empty("Keep each cell within 256 characters.")
+  for (const line of lines) {
+    let row: string[]
+    try {
+      row = csv ? csvRow(line, data.length + 1) : line.split("\t")
+    } catch (error) {
+      return empty(typeof error === "string" ? error : "Could not read this CSV file.")
     }
+    if (row.length > letters.length) return empty("Open a table with up to 26 columns (A–Z).")
+    width = Math.max(width, row.length)
+    for (let i = 0; i < row.length; i++) {
+      if (row[i].length > 256) return empty(`Keep ${letters.charAt(i)}${data.length + 1} within 256 characters.`)
+    }
+    data.push(row)
+  }
+  if (data.length * width > 3072) {
+    return empty(`This table has ${data.length} rows and ${width} columns. Open up to 3,072 cells including blanks.`)
   }
   for (const edit of edits) {
     const block = edit.text.split("\n").map(line => line.split("\t"))

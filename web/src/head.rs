@@ -330,11 +330,8 @@ pub(crate) fn cold_documents(
             let node = runner
                 .view_node(id)
                 .ok_or("A cold document lost its node")?;
-            if let Some(raw) = node.props.str(PropId::Href) {
-                let target = raw.split('#').next().unwrap();
-                if target.starts_with('/') && !target.starts_with("//") {
-                    targets.insert(crate::routes::href(plan, target)?);
-                }
+            if let Some(target) = crate::routes::local_target(plan, node.props.str(PropId::Href)) {
+                targets.insert(crate::routes::href(plan, target)?);
             }
         }
         drop(runner);

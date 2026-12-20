@@ -1038,3 +1038,18 @@ fn dataset_expression<const PRESENCE: bool>(
     }
     None
 }
+
+/// Keep native captions and precomputed rows on the same whitespace policy.
+pub fn append_caption(text: &mut String, raw: &str, space: u8) {
+    if matches!(space, 2 | 3) {
+        text.push_str(raw);
+        return;
+    }
+    for ch in raw.chars() {
+        if !ch.is_ascii_whitespace() || (ch == '\n' && space == 4) {
+            text.push(ch);
+        } else if !text.is_empty() && !text.ends_with([' ', '\n']) {
+            text.push(' ');
+        }
+    }
+}

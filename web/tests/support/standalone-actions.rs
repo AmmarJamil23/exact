@@ -1039,35 +1039,52 @@ macro_rules! browser_case {
 }
 
 #[test]
-#[ignore = "Chrome compares live decimal labels with the runner under a German browser locale."]
-fn standalone_action_live_decimal_counter() {
+#[ignore = "Chrome compares live number labels with the runner under a German browser locale."]
+fn standalone_action_live_number_counter() {
     use crate::{expr_tests::days::BUILD_ROUTE, regressions_tests::DECIMAL_COUNTER};
     let path = crate::expr_tests::repository().join("engine/core-eval/tests/format_locales.json");
     let oracle: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     let mut source = DECIMAL_COUNTER.to_owned();
     let mut ids = vec!["value".to_owned()];
     let mut expected = vec![json!("1,000")];
-    let mut label = |expression: &str, result: Value| {
+    let mut label = |expression: &str, style: &str, result: Value| {
         let id = format!("case{}", ids.len());
         source.push_str(&format!(
-            "      text formatNumber({expression}, \"decimal\") testId=\"{id}\"\n"
+            "      text formatNumber({expression}, {style}) testId=\"{id}\"\n"
         ));
         ids.push(id);
         expected.push(result);
     };
     for row in oracle["rows"].as_array().unwrap() {
         let args = &row[2];
-        if row[0] == "en" && row[1] == "formatNumber" && args[1] == "decimal" && args[2] == "" {
+        if row[0] == "en" && row[1] == "formatNumber" {
             let n = args[0]
                 .as_f64()
                 .map_or_else(|| args[0].as_str().unwrap().to_owned(), |n| n.to_string());
-            label(&format!("{n} * (count - 999)"), row[3].clone());
+            let style = match &args[2] {
+                Value::String(code) if code.is_empty() => format!("{}", args[1]),
+                code => format!("{}, {code}", args[1]),
+            };
+            label(&format!("{n} * (count - 999)"), &style, row[3].clone());
         }
     }
-    for n in ["1", "-1", "0"] {
-        label(&format!("{n} / (1000 - count)"), json!(""));
+    label(
+        "count - 999",
+        r#""decimal", 100"#,
+        json!(format!("1.{}", "0".repeat(100))),
+    );
+    for style in [
+        r#""decimal""#,
+        r#""compact""#,
+        r#""percent""#,
+        r#""currency", "USD""#,
+        r#""decimal", 2"#,
+    ] {
+        for n in ["1", "-1", "0"] {
+            label(&format!("{n} / (1000 - count)"), style, json!(""));
+        }
     }
-    assert_eq!(ids.len(), 1 + 19 + 3);
+    assert_eq!(ids.len(), 1 + 240 + 1 + 15);
     let reads = ids.iter().map(String::as_str).collect::<Vec<_>>();
     let scratch = tempfile::tempdir().unwrap();
     let records = [("standalone", ""), ("routed", BUILD_ROUTE)].map(|(name, route)| {

@@ -739,6 +739,8 @@ final class SessionView: UIView {
     let host = SessionView(frame: window.bounds)
     let scene = Snapshot()
     host.snapshot = scene
+    let root = UIViewController()
+    root.view = host
     window.addSubview(host)
     checkBarReturn(host, scene)
     // Bar groups are sibling popovers. A stale selection must not cross visits.
@@ -823,6 +825,30 @@ final class SessionView: UIView {
           && lift?.target.transform == strip.transform, "the menu lift lost the live card position")
     check(lift?.parameters.backgroundColor == .clear && card.superview === strip && strip.clipsToBounds,
           "the menu lift changed the card background or row")
+    // Move the live row into a child page after configuration. The card fits the
+    // row exactly. Its measured 3x lift adds 15 pixels above and below the row.
+    let page = UIViewController()
+    root.addChild(page)
+    page.view.frame = CGRect(x: 0, y: 60, width: 440, height: 830)
+    host.addSubview(page.view)
+    page.didMove(toParent: root)
+    page.view.addSubview(strip)
+    strip.transform = .identity
+    let height: CGFloat = 553 / 3
+    strip.frame = CGRect(x: 0, y: 430, width: 440, height: height)
+    strip.contentSize = CGSize(width: 900, height: height)
+    strip.contentOffset.x = 120
+    card.frame = CGRect(x: 148, y: 0, width: 258, height: height)
+    let target = highlight()?.target
+    check(target?.container === page.view && page.parent === root,
+          "the menu lift escaped the child controller")
+    let frame = card.convert(card.bounds, to: page.view)
+    check(target?.center == CGPoint(x: frame.midX, y: frame.midY) && target?.transform.isIdentity == true,
+          "the menu lift kept the previous row transform")
+    let lifted = frame.insetBy(dx: -7, dy: -5)
+    check(page.view.bounds.contains(lifted) && strip.clipsToBounds
+          && lifted.minY < strip.frame.minY && lifted.maxY > strip.frame.maxY,
+          "the lifted card must clear both edges inside its page")
     scene.destination = "/city"
     check(highlight() == nil, "a recycled link supplied the new destination for an old highlight")
     scene.destination = "/lake"
@@ -924,6 +950,12 @@ final class SessionView: UIView {
                 anchor: "let parameters = UIPreviewParameters()",
                 replacement: "if $active { return UITargetedPreview(view: view) }\n    let parameters = UIPreviewParameters()",
                 failure: "the menu lift was clipped to the scrolling row",
+            },
+            Mutation {
+                file: "LinkPreview.swift",
+                anchor: "while !(container.next is UIViewController)",
+                replacement: "while !(container.next is UIViewController) || ($active && (container.next as? UIViewController)?.parent != nil)",
+                failure: "the menu lift escaped the child controller",
             },
             Mutation {
                 file: "LinkMenu.swift",

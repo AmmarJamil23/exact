@@ -955,7 +955,7 @@ component App:
     assert!(CodecSpec::from_plan(&plan).reserve_literals);
     let params = super::super::location_params(&plan);
     let rows = super::super::location_rows(&plan, &params);
-    let table = exact_location::Routes::with_reserved_literals(&rows).unwrap();
+    let table = exact_location::Routes::with_reserved_literals(&rows, []).unwrap();
 
     assert_eq!(
         table.open("/items/new").unwrap().destination().route(),
@@ -1239,7 +1239,7 @@ async function check(patterns,rows,open,construct,cases){
         let routes = location_rows(&plan, &params);
         // All matches of a URL must be strictly ordered by their
         // capture bits. Reversals and equal shapes seed bad tables.
-        let table = Routes::with_reserved_literals(&routes);
+        let table = Routes::with_reserved_literals(&routes, []);
         let mut valid = true;
         let mut disjoint = true;
         let mut cases = Vec::new();
@@ -1342,4 +1342,51 @@ async function check(patterns,rows,open,construct,cases){
         "{accepted} accepted and {refused} refused tables, {} paths each",
         urls.len()
     );
+}
+
+#[test]
+fn a_reserved_literal_beside_static_pages_opens_directly_and_pages_stay_closed() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/" render=build
+  bookmarks "/shop/bookmarks" render=build
+  category "/shop/:category"
+  guide "/guide/:slug" render=build pages=["intro", "faq"]
+  empty "/empty/:slug" render=build pages=[]
+component App:
+  view:
+    text top(nav).name
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    read_options(&mut plan, &json!({"web_routes":{"reserved_literals":true}})).unwrap();
+    let mut js = emit_for_plan(&plan);
+    js.push_str(
+        r#"
+const category=routeRows.find(row=>row.name==='category');
+let refused;
+try{routePathname(category,{category:'bookmarks'});}catch(error){refused=error;}
+if(refused?.reason!=='UnknownRoute'||refused.detail!=='category')throw Error('shadowed destination');
+"#,
+    );
+    let cases = [
+        ("/shop/bookmarks", Some("bookmarks")),
+        ("/shop/figures", Some("category")),
+        ("/guide/intro", Some("guide")),
+        ("/guide/faq", Some("guide")),
+        ("/guide/other", None),
+        ("/empty/other", None),
+    ];
+    let results = eval_js_codec(&js, &cases.map(|(url, _)| (url, false)));
+    for ((url, route), result) in cases.into_iter().zip(results) {
+        let href = crate::routes::href(&plan, url);
+        if let Some(name) = route {
+            assert_eq!(href.unwrap(), url);
+            assert_eq!(result["route"], name, "{url}");
+        } else {
+            assert!(href.is_err(), "{url}");
+            assert_eq!(result["reason"], "UnknownRoute", "{url}");
+        }
+    }
 }

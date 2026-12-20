@@ -1316,43 +1316,38 @@ pub fn restored_token_value(design: &str, name: &str) -> Option<String> {
 /// Keep the compiler's repair. Only an unreadable input in a private copy
 /// gets the carrier's recovery instruction.
 pub fn compile_refusal(error: contract::CompileError, app: &Path, host: Option<&str>) -> Refusal {
-    let message = &error.message;
+    let message = error.message.as_str();
+    let file = error.file.as_deref();
     let input = match error.id.as_str() {
-        "contract-use-unreadable" | "contract-unreadable" => {
-            // An import has its range at the `use`; the read diagnostic names the target.
+        "contract-use-unreadable" | "contract-unreadable" | "data-unreadable" => {
+            // The primary range points to the declaration that names the unreadable file.
             let (prefix, reason) = message.rsplit_once(": ").unwrap_or(("", message));
-            let target = error
-                .related
-                .iter()
-                .find_map(|related| related.file.as_deref());
-            let path = prefix
-                .rsplit_once(": /")
-                .map_or(prefix, |(_, path)| &prefix[prefix.len() - path.len() - 1..]);
+            let target = error.related.iter().find_map(|r| r.file.as_deref());
+            let path = prefix.rfind(": /").map_or(prefix, |i| &prefix[i + 2..]);
             let path = Path::new(path);
-            if let Some(target) = target {
-                Some((target, reason))
-            } else if path.is_absolute() {
-                Some((path, reason))
-            } else {
-                error.file.as_deref().map(|path| (path, message.as_str()))
+            match target {
+                Some(target) => Some((target, reason)),
+                None if error.id == "data-unreadable" => None,
+                None if path.is_absolute() => Some((path, reason)),
+                None => file.map(|path| (path, message)),
             }
         }
-        "forma-unreadable" => error.file.as_deref().map(|path| {
+        "forma-unreadable" => file.map(|path| {
             let reason = message
                 .rsplit_once("`: ")
                 .map_or("cannot read the design", |(_, why)| why);
             (path, reason)
         }),
-        "lower-font-unreadable" => message.split_once('`').and_then(|(_, quoted)| {
-            let (path, reason) = quoted.split_once('`')?;
-            Some((
-                Path::new(path),
-                reason
-                    .trim_start()
-                    .strip_prefix("is unreadable: ")
-                    .unwrap_or("cannot read the font"),
-            ))
-        }),
+        "strings-unreadable" => file.map(|path| (path, message)),
+        "lower-font-unreadable" | "lower-sound-unreadable" => {
+            message.split_once('`').and_then(|(_, quoted)| {
+                let (path, reason) = quoted.rsplit_once('`')?;
+                let reason = reason
+                    .strip_prefix(" is unreadable: ")
+                    .unwrap_or("cannot read the asset");
+                Some((Path::new(path), reason))
+            })
+        }
         _ => None,
     };
     if let Some((path, reason)) = input {

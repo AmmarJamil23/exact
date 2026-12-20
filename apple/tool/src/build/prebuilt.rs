@@ -603,41 +603,28 @@ fn step(
 
 pub(super) fn stamp(session: &str, out: &Path, source: &Path) -> Result<Publication> {
     let data_app = source.parent().ok_or("app source needs a directory")?;
-    stamp_with(
-        session,
-        || Output::claim(out),
-        source,
-        data_app,
-        |_| Ok(()),
-        None,
-        None,
-    )
+    let claim = || Output::claim(out);
+    stamp_with(session, claim, source, data_app, |_| Ok(()), None)
 }
+
+pub(super) struct Edit<'a> {
+    pub previous: &'a Publication,
+    pub compiler: Option<&'a mut contract::CompileSession>,
+    pub input: Option<BuildInput>,
+}
+
 pub(super) fn stamp_with<'a>(
     session: &str,
     output: impl FnOnce() -> Result<Output<'a>>,
     source: &Path,
     data_app: &Path,
-    stage: impl FnMut(&str) -> Result<()>,
-    previous: Option<&Publication>,
-    input: Option<BuildInput>,
-) -> Result<Publication> {
-    stamp_with_session(
-        None, session, output, source, data_app, stage, previous, input,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn stamp_with_session<'a>(
-    compile_session: Option<&mut contract::CompileSession>,
-    session: &str,
-    output: impl FnOnce() -> Result<Output<'a>>,
-    source: &Path,
-    data_app: &Path,
     mut stage: impl FnMut(&str) -> Result<()>,
-    previous: Option<&Publication>,
-    input: Option<BuildInput>,
+    edit: Option<Edit<'_>>,
 ) -> Result<Publication> {
+    let (previous, compile_session, input) = match edit {
+        Some(edit) => (Some(edit.previous), edit.compiler, edit.input),
+        None => (None, None, None),
+    };
     let app = source.parent().ok_or("app source needs a directory")?;
     if previous.is_none() {
         resident::Resident::check(session, app)?;
@@ -649,21 +636,19 @@ pub(super) fn stamp_with_session<'a>(
         );
     }
     let plan_started = Instant::now();
-    let (plan, map) = origin::compile_in(
-        compile_session,
-        source,
-        origin::Target::Resident,
-        |errors| {
-            Failure::Admission(
-                errors
-                    .into_iter()
-                    .map(|error| {
-                        crate::failure::check_failed(error.to_string(), &["exact", "build", "ios"])
-                    })
-                    .collect(),
-            )
-        },
-    )?;
+    let editing = compile_session.is_some();
+    let failure = |mut errors: Vec<contract::CompileError>| {
+        // The edit host needs the input path to give a relative name and a repair.
+        if editing && errors.len() == 1 && errors[0].id.ends_with("-unreadable") {
+            return Failure::Compile(Box::new(errors.remove(0)));
+        }
+        let checks = errors
+            .into_iter()
+            .map(|e| crate::failure::check_failed(e.to_string(), &["exact", "build", "ios"]));
+        Failure::Admission(checks.collect())
+    };
+    let (plan, map) =
+        origin::compile_in(compile_session, source, origin::Target::Resident, failure)?;
     if previous.is_some() {
         resident::Resident::check(session, app)?;
     }

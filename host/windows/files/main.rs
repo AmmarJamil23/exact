@@ -42,6 +42,8 @@ struct Entry {
 struct Page {
     location: String,
     up: String,
+    term: String,
+    page: usize,
     total: usize,
     more: bool,
     entries: Vec<Entry>,
@@ -67,6 +69,8 @@ impl Page {
         Value::record(vec![
             self.location.into(),
             self.up.into(),
+            self.term.into(),
+            Value::Number(self.page as f64),
             Value::Number(self.total as f64),
             Value::Bool(self.more),
             Value::list(rows),
@@ -114,7 +118,7 @@ impl Folder {
         run_with_context(&context, op, "doc:/1", None, None).map_err(|e| e.to_string())
     }
 
-    fn read(&mut self, id: &str, page: usize) -> Result<Page, String> {
+    fn read(&mut self, id: &str, page: usize, term: &str) -> Result<Page, String> {
         let relative = if id.is_empty() {
             ""
         } else {
@@ -126,12 +130,14 @@ impl Folder {
         let FsResult::Names(mut names) = self.query(FsOp::ReadDir, relative, None)? else {
             return Err("Expected directory names.".into());
         };
+        if !term.is_empty() {
+            let needle = term.to_lowercase();
+            names.retain(|name| name.to_lowercase().contains(&needle));
+        }
         names.sort_by_cached_key(|s| s.to_lowercase());
         let total = names.len();
-        let start = page
-            .checked_mul(PAGE)
-            .filter(|&n| n < total || n == 0)
-            .ok_or("This page is no longer available.")?;
+        let page = page.min(total.saturating_sub(1) / PAGE);
+        let start = page * PAGE;
         let mut ids = HashMap::new();
         let mut files = HashMap::new();
         let prefix = getrandom::u64().map_err(|e| e.to_string())?;
@@ -178,6 +184,8 @@ impl Folder {
         Ok(Page {
             location,
             up,
+            term: term.to_owned(),
+            page,
             total,
             more: start + PAGE < total,
             entries,
@@ -223,7 +231,9 @@ impl Folder {
             .spawn(move || {
                 for (request, answer) in recv {
                     let result = match request {
-                        Request::Folder(key, page) => self.read(&key, page).map(Page::value),
+                        Request::Folder(key, page, term) => {
+                            self.read(&key, page, &term).map(Page::value)
+                        }
                         Request::Text(key) => self.text(&key).map(Value::from),
                         Request::Picture(key) => self.picture(&key, &preview),
                         Request::Thumbnails(keys) => {
@@ -239,7 +249,7 @@ impl Folder {
 }
 
 enum Request {
-    Folder(String, usize),
+    Folder(String, usize, String),
     Text(String),
     Picture(String),
     Thumbnails(Vec<String>),
@@ -277,10 +287,13 @@ impl Calls for DirectoryCalls {
     fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
         let key = args.first().and_then(Value::as_str);
         let request = match (name, key, args) {
-            ("folder", Some(key), [_, Value::Number(page), Value::Number(_)])
+            ("folder", Some(key), [_, Value::Number(page), term, Value::Number(_)])
                 if *page >= 0. && page.fract() == 0. =>
             {
-                Request::Folder(key.to_owned(), *page as usize)
+                let Some(term) = term.as_str().filter(|s| s.encode_utf16().count() <= 128) else {
+                    return answer.give(Err("Expected a folder search term.".into()));
+                };
+                Request::Folder(key.to_owned(), *page as usize, term.to_owned())
             }
             ("fileText", Some(key), [_]) => Request::Text(key.to_owned()),
             ("filePicture", Some(key), [_]) => Request::Picture(key.to_owned()),

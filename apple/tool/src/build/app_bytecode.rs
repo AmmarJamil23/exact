@@ -24,8 +24,8 @@ pub(super) fn admit_origin(plan: &Plan, map: &SourceMap) -> super::Result<()> {
             Range::in_text(file.to_string_lossy(), text, range.start, range.end)
         });
         findings.push(refusal(
-            format!("The app source `{name}` needs `app.ibc`. An iOS account collection needs app.ts beside app.contract."),
-            "Remove the call or build without an origin collection to use app sources.",
+            format!("The app source `{name}` needs `app.ibc`."),
+            &format!("For an iOS account collection, export `{name}` from `app.ts` beside `app.contract`. For a local collection, remove the call."),
             range,
         ));
     }

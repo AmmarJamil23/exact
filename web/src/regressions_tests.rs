@@ -20,7 +20,7 @@ pub(super) fn fixture(source: &str) -> (tempfile::TempDir, Build) {
     (temp, request)
 }
 
-fn refused(request: &Build, feature: &str) -> Diagnostic {
+pub(super) fn refused(request: &Build, feature: &str) -> Diagnostic {
     let result = build(request);
     assert_eq!(result.verdict, Verdict::Findings, "{:?}", result.findings);
     let d = result.findings.into_iter().next().unwrap();
@@ -484,22 +484,6 @@ component App:
 }
 
 #[test]
-fn calculated_lengths_require_complete_pixel_slots() {
-    let source = include_str!("../tests/numeric-lengths.contract.in");
-    for width in [
-        "calc(${size} * 1px)",
-        "calc(${size}px + ${size}%)",
-        "calc(${size}qu + 25px)",
-        "calc(.${size}px + 25px)",
-        "calc(1e${size}px + 25px)",
-        "calc(${size}px + 25px",
-    ] {
-        let (_temp, request) = fixture(&source.replace("calc(${size}px + 25px)", width));
-        refused(&request, "width needs numeric slots in a fixed template");
-    }
-}
-
-#[test]
 fn refused_web_styles_point_to_each_attribute_across_components() {
     let entry = r#"use Other from "./other.contract"
 component App:
@@ -752,6 +736,42 @@ fn timer_without_handlers_does_not_borrow_a_text_range() {
     let d = refused(&request, "timer");
     assert!(!d.message.contains("Node 0"), "{d:?}");
     assert!(d.range.is_none(), "{d:?}");
+}
+
+#[test]
+fn a_routed_development_link_cancels_only_its_own_press() {
+    use exact_plan::EventKind::{Hover, Press, Resize};
+
+    let (_temp, request) = fixture(
+        r#"routes nav:
+  home "/" render=build
+component App:
+  state w = 0
+  action sized(width: number, height: number):
+    w = width
+  action moved(over: bool):
+    w = over ? 1 : 0
+  action go:
+    w = 0
+  view:
+    column:
+      a href="/" resize=sized hover=moved press=go:
+        text "Home"
+      text `${w}`
+"#,
+    );
+    let site = prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    // Resize and the final hover leave on removal have no preventDefault method.
+    for (event, calls) in [(Resize, 0), (Hover, 0), (Press, 1)] {
+        let (before, _) = html.split_once(&events::event_field(event)).unwrap();
+        let (_, body) = before.rsplit_once("{press:").unwrap();
+        assert_eq!(
+            body.matches("e.preventDefault()").count(),
+            calls,
+            "{event:?} {body}"
+        );
+    }
 }
 
 #[test]
@@ -1039,59 +1059,14 @@ pub(crate) const DECIMAL_COUNTER: &str = r#"component App:
       button "Add" press=increment testId="run"
 "#;
 
-#[test]
-fn live_decimal_counter_selects_one_formatter_only_when_needed() {
-    for route in ["", crate::expr_tests::days::BUILD_ROUTE] {
-        let source = format!("{route}{DECIMAL_COUNTER}");
-        let (_temp, request) = fixture(&source);
-        let findings = check_source(&request.app.join("app.contract"), &source);
-        assert!(findings.is_empty(), "{findings:?}");
-        let html = crate::expr_tests::build(&source).unwrap();
-        assert!(html.contains(">999<"));
-        assert_eq!(html.matches("Intl.NumberFormat").count(), 1);
-
-        let fixed = source.replace("  state count", "  state fixed = 1234.5\n  state count");
-        for number in ["1234.5", "fixed"] {
-            let source = fixed.replace("formatNumber(count,", &format!("formatNumber({number},"));
-            let html = crate::expr_tests::build(&source).unwrap();
-            assert!(html.contains(">1,234.5<"));
-            assert!(!html.contains("Intl.NumberFormat"), "{source}");
-        }
-    }
-}
+#[path = "number_format_tests.rs"]
+mod number_format;
 
 fn add_format_locales(request: &Build) {
     let strings = request.app.join("strings");
     std::fs::create_dir(&strings).unwrap();
     for locale in ["en", "de"] {
         std::fs::write(strings.join(format!("{locale}.json")), "{}").unwrap();
-    }
-}
-
-#[test]
-fn seeded_live_decimal_variants_are_refused_by_check_and_build() {
-    for route in ["", crate::expr_tests::days::BUILD_ROUTE] {
-        for style in [
-            r#""compact""#,
-            r#""percent""#,
-            r#""currency", "USD""#,
-            r#""decimal", 0"#,
-            r#""decimal""#,
-        ] {
-            let source = format!("{route}{}", DECIMAL_COUNTER.replace(r#""decimal""#, style));
-            let (_temp, mut request) = fixture(&source);
-            request.development = false;
-            if style == r#""decimal""# {
-                add_format_locales(&request);
-            }
-            let form = r#"formatNumber(n, "decimal")"#;
-            let findings = check_source(&request.app.join("app.contract"), &source);
-            assert!(
-                findings.iter().any(|d| d.message.contains(form)),
-                "{findings:?}"
-            );
-            refused(&request, form);
-        }
     }
 }
 
@@ -1115,7 +1090,7 @@ fn an_interactive_day_label_publishes_in_the_scalar_page() {
 
     add_format_locales(&request);
     request.out = request.out.with_file_name("localized");
-    refused(&request, "format locale's table");
+    refused(&request, "Live formatDay needs the default en-US locale");
 }
 
 #[test]

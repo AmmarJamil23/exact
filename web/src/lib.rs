@@ -1092,6 +1092,20 @@ fn prepare_inner(
     if let Some(canonical) = delivery_canonical {
         delivery::attach_prepared(canonical, &mut files);
     }
+    // Include generated sidecars and assets in the final overlap check.
+    for prefix in &plan.facts.route_options.external_paths {
+        let mut names = files
+            .keys()
+            .chain(collected.fingerprints.values().map(|fp| &fp.published_path));
+        if let Some(file) = names.find(|f| contract_types::routes::under_prefix(f, &prefix[1..])) {
+            return Err(refusal(
+                INPUT,
+                format!("web_routes.external_paths covers /{file}"),
+                "Remove the overlapping prefix from app.json",
+            )
+            .into());
+        }
+    }
     let lowering_witness = Some(witness::build_witness_for_files(&compiled, &files, &hash));
     Ok(Prepared {
         regions: census.regions.clone(),

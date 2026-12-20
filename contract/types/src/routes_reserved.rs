@@ -102,6 +102,9 @@ pub fn conflict(
 ) -> Option<String> {
     use exact_route::loc::{check_reserved_path_patterns, PathPattern};
     let rows = &file.routes.as_ref()?.rows;
+    // A table-wide refusal with static pages concerns two captures. A
+    // literal and a later capture can still share the literal's URL.
+    let captures_only = later.is_none() && table.routes.iter().any(|r| r.allowed_values.is_some());
     let nonplain = rows
         .iter()
         .find(|r| !r.notfound && !plain_pattern(&r.pattern));
@@ -116,6 +119,9 @@ pub fn conflict(
             continue;
         }
         for (j, first) in rows[..i].iter().enumerate().filter(|(_, r)| !r.notfound) {
+            if captures_only && !(first.pattern.contains("/:") && row.pattern.contains("/:")) {
+                continue;
+            }
             let a = Pattern::route(first, pages(j));
             let b = Pattern::route(row, pages(i));
             if !a.overlaps(&b) {

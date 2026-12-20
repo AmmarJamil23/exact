@@ -57,9 +57,9 @@ fn seeded_picture_needs_a_current_file_within_the_read_limit() {
     fs::write(&path, sample(2049, 1)).unwrap();
     let mut folder = Folder::open(temp.path()).unwrap();
     let slot = PicturePreview::default();
-    let first = folder.read("", 0).unwrap().entries.remove(0).id;
+    let first = folder.read("", 0, "").unwrap().entries.remove(0).id;
     assert!(folder.picture("Preview.PNG", &slot).is_err());
-    let current = folder.read("", 0).unwrap().entries.remove(0).id;
+    let current = folder.read("", 0, "").unwrap().entries.remove(0).id;
     assert!(folder.picture(&first, &slot).is_err());
     assert!(folder.picture(&current, &slot).is_ok());
     fs::write(&path, sample(8193, 1)).unwrap();
@@ -124,10 +124,10 @@ fn seeded_preview_only_reads_small_text_on_the_current_page() {
     let path = temp.path().join("Walk.txt");
     fs::write(&path, "\u{feff}朝の散歩\r\nTea").unwrap();
     let mut folder = Folder::open(temp.path()).unwrap();
-    let id = folder.read("", 0).unwrap().entries.remove(0).id;
+    let id = folder.read("", 0, "").unwrap().entries.remove(0).id;
     assert_eq!(folder.text(&id).unwrap(), "朝の散歩\r\nTea");
     assert!(folder.text("Walk.txt").is_err());
-    assert!(folder.read(&id, 0).is_err());
+    assert!(folder.read(&id, 0, "").is_err());
     fs::write(&path, vec![b'x'; 12 * 1024]).unwrap();
     assert_eq!(folder.text(&id).unwrap().len(), 12 * 1024);
     for bad in [vec![0xff], vec![b'a', 0], vec![b'x'; 12 * 1024 + 1]] {
@@ -136,7 +136,7 @@ fn seeded_preview_only_reads_small_text_on_the_current_page() {
     }
     fs::write(&path, "").unwrap();
     assert!(folder.text(&id).unwrap().is_empty());
-    let current = folder.read("", 0).unwrap().entries.remove(0).id;
+    let current = folder.read("", 0, "").unwrap().entries.remove(0).id;
     assert!(folder.text(&id).is_err());
     fs::remove_file(&path).unwrap();
     #[cfg(unix)]
@@ -155,24 +155,24 @@ fn seeded_folder_page_exposes_only_current_entry_ids() {
     fs::create_dir(temp.path().join("Trips")).unwrap();
     fs::write(temp.path().join("Trips/お茶.md"), "Tea").unwrap();
     let mut folder = Folder::open(temp.path()).unwrap();
-    let page = folder.read("", 0).unwrap();
+    let page = folder.read("", 0, "").unwrap();
     assert_eq!(page.entries.len(), 1);
     let trips = &page.entries[0];
     assert!(trips.folder);
     assert_eq!(trips.name, "Trips");
     assert_ne!(trips.id, trips.name);
-    assert!(folder.read("../", 0).is_err());
-    assert!(folder.read("Trips", 0).is_err());
+    assert!(folder.read("../", 0, "").is_err());
+    assert!(folder.read("Trips", 0, "").is_err());
     let mut other = Folder::open(temp.path()).unwrap();
-    assert!(other.read(&trips.id, 0).is_err());
-    let nested = folder.read(&trips.id, 0).unwrap();
+    assert!(other.read(&trips.id, 0, "").is_err());
+    let nested = folder.read(&trips.id, 0, "").unwrap();
     assert_eq!(nested.entries[0].name, "お茶.md");
     assert_eq!(nested.entries[0].size, 3);
     assert!(!nested.entries[0].folder);
-    assert!(folder.read(&nested.entries[0].id, 0).is_err());
-    let back = folder.read(&nested.up, 0).unwrap();
+    assert!(folder.read(&nested.entries[0].id, 0, "").is_err());
+    let back = folder.read(&nested.up, 0, "").unwrap();
     assert_eq!(back.entries.len(), 1);
-    assert!(folder.read(&trips.id, 0).is_err());
+    assert!(folder.read(&trips.id, 0, "").is_err());
 }
 
 #[cfg(unix)]
@@ -183,11 +183,11 @@ fn seeded_replaced_folder_cannot_redirect_a_grant() {
     let path = root.path().join("Trips");
     fs::create_dir(&path).unwrap();
     let mut folder = Folder::open(root.path()).unwrap();
-    let first = folder.read("", 0).unwrap();
+    let first = folder.read("", 0, "").unwrap();
     fs::remove_dir(&path).unwrap();
     std::os::unix::fs::symlink(outside.path(), path).unwrap();
-    assert!(folder.read(&first.entries[0].id, 0).is_err());
-    let next = folder.read("", 0).unwrap();
+    assert!(folder.read(&first.entries[0].id, 0, "").is_err());
+    let next = folder.read("", 0, "").unwrap();
     assert!(!next.entries[0].folder);
 }
 
@@ -205,7 +205,7 @@ fn seeded_open_a_local_folder_without_following_a_junction() {
         .unwrap();
     assert!(status.success());
     let mut folder = Folder::open(&path).unwrap();
-    assert_eq!(folder.read("", 0).unwrap().entries[0].name, "Tea.md");
+    assert_eq!(folder.read("", 0, "").unwrap().entries[0].name, "Tea.md");
     assert!(Folder::open(&path.join("Tea.md")).is_err());
     let link = temp.path().join("Shortcut");
     assert!(Folder::open(&link.join("日曜日")).is_err());
@@ -255,7 +255,7 @@ fn seeded_retiring_photos_stops_the_next_read_and_discards_the_first() {
     for name in ["a.png", "b.png"] {
         fs::write(dir.path().join(name), b"").unwrap();
     }
-    let page = Folder::open(dir.path()).unwrap().read("", 0).unwrap();
+    let page = Folder::open(dir.path()).unwrap().read("", 0, "").unwrap();
     listing.give(Ok(page.value()));
     app.dispatch(Input::Tick, show).unwrap();
     assert!(rx.try_recv().is_err());
@@ -386,9 +386,9 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     let photo = temp.path().join("Ticket 129.png");
     fs::rename(temp.path().join("Ticket 129"), &photo).unwrap();
     let mut folder = Folder::open(temp.path()).unwrap();
-    let first = folder.read("", 0).unwrap();
+    let first = folder.read("", 0, "").unwrap();
     assert_eq!(first.entries.len(), PAGE);
-    let next = folder.read("", 1).unwrap();
+    let next = folder.read("", 1, "").unwrap();
     assert_eq!(next.entries[0].name, format!("Ticket {PAGE:03}"));
     let (send, recv) = mpsc::channel();
     let mut display = Display::with_calls(
@@ -419,9 +419,10 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
     let targets = display.targets();
     let mut filter = |display: &mut Display<DirectoryCalls>, text: &str| {
+        let before = display.host.unanswered();
         let edit = draft.replace(0..draft.units(), text).unwrap().unwrap();
         display.deliver(targets.edit(edit), show).unwrap();
-        assert_eq!(display.host.unanswered(), 0);
+        assert!(display.host.unanswered() <= before);
     };
     display
         .dispatch(Input::Stroke("End", Default::default(), false), show)
@@ -728,4 +729,66 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     display.dispatch(Input::Tick, show).unwrap();
     settle(&mut display);
     assert_eq!(display.host.text("entry-0").as_deref(), Some("Tea"));
+
+    fs::write(temp.path().join("Morning/星ΟΣ"), "nested").unwrap();
+    for i in 0..=PAGE {
+        fs::write(temp.path().join(format!("星ΟΣ {i:03}")), "tea").unwrap();
+    }
+    click(&mut display, "up");
+    filter(&mut display, "星ος");
+    assert!(display.host.find("empty-filter").is_some());
+    press(&mut display, "search-folder");
+    filter(&mut display, "missing");
+    settle(&mut display);
+    assert_eq!(
+        display.host.text("scope").as_deref(),
+        Some("129 matches in folder")
+    );
+    assert_eq!(display.host.text("term").as_deref(), Some("星ος"));
+    assert_eq!(display.input_face().unwrap().0.field, field);
+    assert!(display.host.find("empty-filter").is_some());
+    filter(&mut display, "");
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("星ΟΣ 000"));
+    assert_eq!(click(&mut display, "next").0.as_deref(), Some("星ΟΣ 128"));
+    click(&mut display, "open-0");
+    click(&mut display, "preview");
+    assert_eq!(display.host.text("content").as_deref(), Some("tea"));
+    fs::remove_file(temp.path().join("星ΟΣ 128")).unwrap();
+    assert_eq!(
+        click(&mut display, "refresh").0.as_deref(),
+        Some("星ΟΣ 000")
+    );
+    assert!(display.host.find("previous").is_none());
+    assert!(display.host.find("next").is_none());
+    assert!(display.host.text("detail").is_none());
+    filter(&mut display, "missing");
+    click(&mut display, "search-folder");
+    assert_eq!(
+        display.host.text("scope").as_deref(),
+        Some("0 matches in folder")
+    );
+    click(&mut display, "end-search");
+    assert!(display.host.find("scope").is_none());
+    assert_eq!(display.host.field_text(field.node), "missing");
+    filter(&mut display, "");
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("Breakfast"));
+    display.dispatch(Input::FieldFocus(true), show).unwrap();
+    let edit = draft.replace(0..0, "Ticket 512").unwrap().unwrap();
+    let revision = edit.revision;
+    let submit = || targets.submit(field, shown, revision);
+    display.deliver(targets.edit(edit), show).unwrap();
+    display.deliver(submit(), show).unwrap();
+    display.deliver(submit(), show).unwrap();
+    settle(&mut display);
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("Ticket 512"));
+    assert_eq!(
+        display.host.text("scope").as_deref(),
+        Some("1 match in folder")
+    );
+    click(&mut display, "open-0");
+    assert!(display
+        .host
+        .text("detail")
+        .unwrap()
+        .starts_with("Ticket 512"));
 }

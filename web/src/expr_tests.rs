@@ -901,7 +901,7 @@ fn seeded_wrong_lowerings_and_an_unused_helper_are_refused() {
     );
 }
 
-fn helper_rows() -> [(&'static str, &'static str); 12] {
+fn helper_rows() -> [(&'static str, &'static str); 13] {
     use super::expr::Helper::*;
     [
         ("equal", Equal),
@@ -910,6 +910,7 @@ fn helper_rows() -> [(&'static str, &'static str); 12] {
         ("$parsed", Parsed),
         ("$fixed", Fixed),
         ("$decimal", Decimal),
+        ("$styled", Styled),
         ("$range", Range),
         ("$time", Time),
         ("$date", Date),

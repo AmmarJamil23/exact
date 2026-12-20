@@ -542,11 +542,9 @@ fn build_at(
         sources.extend(swift_if(document_head, "Head"));
         hrefs |= crate::selection::hrefs(&plan);
         let mut owner = swift_hooks::owner_policy(&plan);
-        owner.document_regions |= reloadable;
-        owner.scroll_geometry |= reloadable && !canvas;
+        let fold_env = owner.select_geometry(&plan, resident.is_some(), dynamic_core, canvas);
         owner.scroll_drag_start |= reloadable && !canvas && origin.is_none();
         owner.element_scroll = (owner.element_scroll || reloadable) && !canvas && origin.is_none();
-        let fold_env = owner.enabled || resident.is_some() || crate::selection::fold_env(&plan);
         viewport |= crate::selection::viewport(&plan) || fold_env || owner.scroll_geometry;
         let search = reloadable || crate::selection::header_search(&plan);
         own.bar_menus |= reloadable;
@@ -702,7 +700,7 @@ fn build_at(
         };
         let navigation = router || dynamic_core;
         sources.extend(swift_if(owner.samples_bands(), "SessionChain"));
-        if owner.enabled && navigation {
+        if owner.reports_owners() && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
             sources.extend(swift_if(owner.bar_width, "AdjacentBar"));
             if owner.sidebar && paths::sdk_version(&sdk)? >= (27, 0) {
@@ -861,7 +859,7 @@ fn build_at(
             && !worker_engine
             && (reloadable || crate::selection::dialog_sheet(&plan));
         sources.extend(swift_if(dialog_sheet, "DialogOwner"));
-        if dialog_sheet || (owner.enabled && navigation) {
+        if dialog_sheet || (owner.reports_owners() && navigation) {
             sources.push(root().join("apple/swift/ControllerSample.swift"));
             sources.extend(swift_if(owner.samples_bands(), "NativeChain"));
         }
@@ -947,7 +945,9 @@ fn build_at(
             fs::write(bundle.join("fixtures.json"), list_fixtures(app_dir)?)
                 .map_err(|e| e.to_string())?;
         }
-        if images && development && app == "apple-images" {
+        let image_acceptance =
+            images && development && matches!(app, "apple-images" | "apple-image-mount");
+        if image_acceptance {
             sources.push(root().join("apple/tool/tests/images/ProductChecks.swift"));
         }
         if account_images {
@@ -1182,7 +1182,7 @@ fn build_at(
             appearance_acceptance,
             alerts_acceptance,
             fields_acceptance: check_fields,
-            image_acceptance: images && development && app == "apple-images",
+            image_acceptance,
             list_acceptance: list_checks,
             image_accessibility_acceptance,
             accessibility_acceptance,

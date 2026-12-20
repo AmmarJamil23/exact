@@ -212,7 +212,7 @@ component Row
     contract::compile_path(&app.write("app.contract", root)).unwrap();
     app.write(
         "row.contract",
-        "members Row\n  state shown = start + 1\n  action tick\n    shown = shown + 1\n  task t mount\n    every(1000, tick)\n",
+        "type Time = {\n  epochAtZero: number,\n}\nmembers Row\n  state shown = start + 1\n  resource now = exactTime() as shape Time\n",
     );
     let error = app.refuse(root);
     assert_eq!(error.id, "type-child-resource", "{error}");

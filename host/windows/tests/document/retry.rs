@@ -37,13 +37,13 @@ impl Calls for Interrupted {
 }
 
 pub fn run(
-    text: &str,
+    input: impl crate::file::Snapshot,
     fail_at: usize,
     prepare: impl FnOnce(&mut Display<Interrupted>),
 ) -> Display<Interrupted> {
     let plan = plan().unwrap();
     let calls = Interrupted {
-        app: App::new(&plan, text.into()).unwrap(),
+        app: App::new(&plan, input).unwrap(),
         fail_at,
     };
     let (tx, rx) = mpsc::channel();

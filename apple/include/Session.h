@@ -222,6 +222,7 @@ int32_t exact_session_keyboard_settled(void *, float);
 int32_t exact_session_resize_placed(void *, const ExactViewportSample *, float);
 int32_t exact_session_resize_placed_chain(void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t);
 size_t exact_session_column_rects(void *, ExactColumnRect *, size_t);
+bool exact_session_reads_native_hierarchy(void *, bool routed);
 bool exact_session_viewport_cover(void *);
 uint64_t exact_session_viewport_layout_pass(void *);
 bool exact_session_native(void *, const ExactSceneTarget *, uint32_t, uint64_t, const uint8_t *, size_t);

@@ -607,18 +607,21 @@ test('numeric styles reject unknown units and keep the last valid width', async 
   expect(result.stdout.toString() + result.stderr.toString()).toContain('grid-template-columns needs numeric slots');
   const unknown = build('bad-length-unit', source.replace('width=pct(size + delta)', 'width=\`\${size}qu\`'), false).result;
   expect(unknown.exitCode).toBe(1);
-  expect(unknown.stdout.toString()).toContain('numeric slot followed by px or %');
+  expect(unknown.stdout.toString()).toContain('numeric slot followed by px, %, em, rem or a viewport unit');
   await visit(publish('numeric-domain', source, false), async (page, url) => {
     await page.goto(url.href);
-    const widths = () => page.getByTestId(/^(box|percent|calc|remaining|choice|meter)$/)
+    const widths = () => page.getByTestId(/^(box|percent|calc|remaining|choice|columns|slider|meter)$/)
       .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width));
-    expect(await widths()).toEqual([25, 50, 50, 170, 50, 50, 100]);
-    for (const label of ['Invalid', 'Overflow', 'Invalid percentage', 'Invalid gap']) {
+    const initial = [25, 50, 50, 170, 50, 70, 48, 50, 100];
+    expect(await widths()).toEqual(initial);
+    for (const label of ['Invalid', 'Overflow', 'Invalid percentage', 'Invalid gap', 'Invalid span', 'No columns']) {
       await page.getByRole('button', { name: label, exact: true }).click();
-      expect(await widths()).toEqual([25, 50, 50, 170, 50, 50, 100]);
+      expect(await widths(), label).toEqual(initial);
     }
+    await page.getByText('Collapse').click();
+    expect(await page.getByTestId('columns').evaluate(node => node.getBoundingClientRect().width)).toBe(5);
     await page.getByText('Recover').click();
-    expect(await widths()).toEqual([75, 150, 100, 120, 150, 150, 100]);
+    expect(await widths()).toEqual([75, 150, 100, 120, 150, 151.25, 148, 150, 100]);
     expect(await page.getByTestId('root').evaluate(node => node.getBoundingClientRect().height / innerHeight)).toBeCloseTo(0.75, 3);
   });
 });

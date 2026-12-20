@@ -4,13 +4,15 @@
 //! measured height first: a row's height can follow either. After a change of body
 //! alone the mounted wrappers are then measured, since they stand at the new body.
 use super::*;
-use crate::lists::{index::Window, scroll_offset, WindowTarget};
+use crate::lists::{
+    directional_lead, index::Window, jumps_window, scroll_offset, WindowTarget, JUMP_THRESHOLD,
+    QUIET_MARGIN,
+};
 
 const APPKIT_OPENING_RESERVE: f64 = 0.125;
 // Two 600 point clip movements can arrive before the first reply (LLP 1270.005).
 const APPKIT_OPENING_TRAVEL: f64 = 1200.;
 const APPKIT_OPENING_ROWS: usize = 24;
-const JUMP_THRESHOLD: f64 = 0.45;
 
 #[derive(Clone, Copy)]
 pub(super) enum JumpBuffer {
@@ -580,7 +582,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn window_quiet_interval(&self, id: SlotId) -> Option<(f64, f64)> {
         let list = self.list(id)?;
         let margin = match list.jump_buffer {
-            None => 0.65,
+            None => QUIET_MARGIN,
             // Reserve the smaller side of the compact window for a reversal.
             Some(JumpBuffer::Reveal) => 0.25,
             Some(_) => return None,
@@ -732,7 +734,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         // Measure movement between row windows. The host can be farther
         // along than the last full window while resting in a trailing inset.
         let step = offset - (old.offset + before.0);
-        let is_teleport = old.port.is_some() && step.abs() > height * 3.0;
+        let is_teleport = old.port.is_some() && jumps_window(step, height);
         let same_landing = old.jump_buffer.is_some() && step == 0.;
         let free_edges = !handles_start && !handles_end && !next.options.follow_end;
         let shift_at_edges = cfg!(exact_host_appkit) && free_edges;
@@ -753,20 +755,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         } else {
             Some(JumpBuffer::Fixed)
         };
-        // A coalesced report can just cross the jump threshold. Grow the
-        // forward buffer continuously from one viewport to one and a half
-        // before switching to the fast-fling lead.
-        let threshold = height * JUMP_THRESHOLD;
         next.lead_mult = if old.port.is_none() || is_teleport || height <= 0.0 {
             [1.0, 1.0]
-        } else if step.abs() >= threshold {
-            let ramp = (step.abs() / threshold).min(1.5);
-            let lead = (step.abs() / height * 1.35).clamp(ramp, 3.2);
-            if step > 0.0 {
-                [1.0, lead]
-            } else {
-                [lead, 1.0]
-            }
+        } else if let Some(lead) = directional_lead(step, height) {
+            lead
         } else if step.abs() < 1.0 {
             match old.port {
                 // A stationary pane can hide a quarter of the list. Keep the settled

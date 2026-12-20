@@ -517,7 +517,7 @@ pub(super) fn check_source(
                 }
             }
         } else if host == "android" {
-            for issue in exact_core_link::android_style_refusals(&plan) {
+            for issue in exact_core_link::android_presenter_refusals(&plan) {
                 refuse(
                     issue.message,
                     Some(issue.key),

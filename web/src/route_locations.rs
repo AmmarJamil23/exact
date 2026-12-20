@@ -101,9 +101,6 @@ fn check_locations<'a>(
         let count = &_plan.facts.publication_work.location_checks;
         count.set(count.get() + 1);
     }
-    if _plan.facts.route_options.reserve_literals {
-        return exact_location::Routes::with_reserved_literals(rows).map_err(|e| e.to_string());
-    }
     let domains = _plan
         .routes
         .iter()
@@ -115,6 +112,10 @@ fn check_locations<'a>(
                 exact_location::StaticPages::new(_plan.route_static_pages(r)?),
             ))
         });
+    if _plan.facts.route_options.reserve_literals {
+        return exact_location::Routes::with_reserved_literals(rows, domains)
+            .map_err(|e| e.to_string());
+    }
     #[cfg(all(test, debug_assertions))]
     let table = if _plan.facts.publication_work.routing.is_some() {
         exact_location::Routes::observed_with_static_pages(rows, domains)

@@ -648,8 +648,9 @@ fn seeded_missing_account_app_sources_are_refused_before_linking() {
             panic!("{:?}", refusal.findings);
         };
         assert!(finding.message.contains("app.ibc") && finding.message.contains(name));
-        assert!(finding.message.contains("without an origin collection"));
-        assert!(finding.fixes[0].title.contains("Remove the call"));
+        let remedy = format!("export `{name}` from `app.ts`");
+        assert!(finding.message.contains(&remedy));
+        assert!(finding.fixes[0].title.contains(&remedy));
         let range = finding.range.as_ref().unwrap();
         assert_eq!(&source[range.start..range.end], name);
         std::fs::write(&entry, &source).unwrap();

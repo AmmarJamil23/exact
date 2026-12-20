@@ -143,6 +143,60 @@ unsafe fn check_formatting(window: &Window) -> Result<()> {
         assert_eq!(store.value()?, original);
         assert_eq!(store.selection(), 9..15);
     }
+    let chord = |key| reflow::press_key(window, note, key, true, true, 1);
+    store.select_span(0..19)?;
+    chord(VK_T)?;
+    let tasks = "- [ ] City 🌳\n\n- [ ] Tea 🍵 now";
+    assert_eq!(store.value()?, tasks);
+    assert_eq!(store.selection(), 6..31);
+    press(VK_Z)?;
+    assert_eq!(store.value()?, original);
+    assert_eq!(store.selection(), 0..19);
+    press(VK_Y)?;
+    store.select_span(21..27)?;
+    chord(VK_RETURN)?;
+    reflow::press_key(window, note, VK_RETURN, true, true, 0x40000002)?;
+    assert_eq!(store.value()?, "- [ ] City 🌳\n\n- [x] Tea 🍵 now");
+    assert_eq!(store.selected_text()?, "Tea 🍵");
+    press(VK_Z)?;
+    assert_eq!(store.value()?, tasks);
+    let choose = |shortcut: &str| {
+        note.menu_with(window, LPARAM(-1), |menu, _| {
+            (0..GetMenuItemCount(Some(menu)))
+                .find_map(|i| {
+                    let mut name = [0; 96];
+                    let n = GetMenuStringW(menu, i as u32, Some(&mut name), MF_BYPOSITION);
+                    String::from_utf16_lossy(&name[..n as usize])
+                        .ends_with(shortcut)
+                        .then(|| GetMenuItemID(menu, i))
+                })
+                .expect("missing task command")
+        })
+    };
+    choose("Ctrl+Shift+Enter")?;
+    let checked = "- [ ] City 🌳\n\n- [x] Tea 🍵 now";
+    assert_eq!(store.value()?, checked);
+    store.select_span(31..31)?;
+    let enter = |shift, flags| reflow::press_key(window, note, VK_RETURN, false, shift, flags);
+    enter(false, 1)?;
+    assert_eq!(store.value()?, format!("{checked}\n- [ ] "));
+    assert_eq!(store.selection(), 38..38);
+    enter(false, 1)?;
+    assert_eq!(store.value()?, format!("{checked}\n"));
+    assert_eq!(store.selection(), 32..32);
+    press(VK_Z)?;
+    assert_eq!(store.value()?, format!("{checked}\n- [ ] "));
+    press(VK_Z)?;
+    assert_eq!(store.value()?, checked);
+    assert_eq!(store.selection(), 31..31);
+    for (shift, flags) in [(true, 1), (false, 0x40000001)] {
+        enter(shift, flags)?;
+        assert_eq!(store.value()?, format!("{checked}\n"));
+        press(VK_Z)?;
+    }
+    store.select_span(0..31)?;
+    choose("Ctrl+Shift+T")?;
+    assert_eq!(store.value()?, original);
     store.select_span(19..19)?;
     press(VK_B)?;
     assert_eq!(store.selection(), 21..21);

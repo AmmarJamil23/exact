@@ -12,7 +12,7 @@ use super::*;
 /// them is a refusal, never a stack overflow. No app's deepest expression
 /// is a third of either (21 levels, 2026-09-22).
 const MAX_NESTING: u32 = 64;
-const MAX_TREE_DEPTH: usize = 100;
+pub(crate) const MAX_TREE_DEPTH: usize = 100;
 
 impl Parser<'_> {
     #[inline(never)]

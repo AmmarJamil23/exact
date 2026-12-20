@@ -1,7 +1,10 @@
 use super::*;
 use std::io::BufReader;
 
-fn check_list_mount(device: &mut Simulator) -> Result<()> {
+#[test]
+#[ignore = "checks whole and fractional image widths in a list on a 3x simulator"]
+fn image_product_compares_list_mount_requests() -> Result<()> {
+    crate::hourly::catalogue(true)?;
     let server = network::Server::start();
     let source = root().join("target/image-mount-source");
     fs::create_dir_all(&source).unwrap();
@@ -22,9 +25,10 @@ fn check_list_mount(device: &mut Simulator) -> Result<()> {
             development: true,
             reference: false,
         },
-        "apple-images",
+        "apple-image-mount",
         &source.join("app.contract"),
     )?;
+    let mut device = Simulator::named(&format!("image-mount-{}", std::process::id()))?;
     {
         device.install(&product)?;
         let report = device.documents(&product)?.join("image-mount.json");
@@ -34,7 +38,7 @@ fn check_list_mount(device: &mut Simulator) -> Result<()> {
                 &product,
                 &["--image-suite", "--image-mount", "--applier-seed", seed],
             )?;
-            let row = image_report(device, pid, &report, seed)?;
+            let row = image_report(&mut device, pid, &report, seed)?;
             let count = server.counts.lock().unwrap().clone();
             server.counts.lock().unwrap().clear();
             let evidence = root().join(format!("target/image-mount-{seed}.json"));
@@ -106,13 +110,14 @@ fn check_list_mount(device: &mut Simulator) -> Result<()> {
             development: false,
             reference: false,
         },
-        "apple-images",
+        "apple-image-mount",
         &source.join("app.contract"),
     )?;
     device.install(&release)?;
     let pid = device.start(&release, &[])?;
-    let result = release_mount(device, &server);
+    let result = release_mount(&device, &server);
     device.stop(pid)?;
+    device.delete()?;
     result
 }
 
@@ -367,7 +372,7 @@ fn image_product_compares_uikit_data_replacement_retirement_and_cached_revision(
             serde_json::to_vec_pretty(&observations).unwrap(),
         )
         .unwrap();
-        check_list_mount(&mut device)
+        Ok(())
     })();
     let deleted = device.delete();
     result?;

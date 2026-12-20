@@ -187,15 +187,17 @@ impl Publication {
         source: &Path,
         input: Option<BuildInput>,
     ) -> Result<Self> {
-        prebuilt::stamp_with_session(
-            compile_session,
+        prebuilt::stamp_with(
             session,
             || Output::claim(out),
             source,
             &self.data_app,
             |_| Ok(()),
-            Some(self),
-            input,
+            Some(prebuilt::Edit {
+                previous: self,
+                compiler: compile_session,
+                input,
+            }),
         )
     }
 }

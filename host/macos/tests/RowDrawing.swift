@@ -196,13 +196,26 @@ private func checkDrawing() {
 }
 
 extension SceneTextView {
-  fileprivate func usesSingleLine(_ ink: CGColor) -> Bool { singleLineFit(label!, ink) != nil }
+  fileprivate func usesSingleLine(_ ink: CGColor) -> Bool {
+    singleLineFit(label!, ink, ascii: false) != nil
+  }
 }
 
 @MainActor private func checkTextRasters() {
   var badgePaint = ExactScenePaint()
   badgePaint.background_light = 0xE0F2_FEFF
   badgePaint.background_dark = 0x0C4A_6EFF
+  let prefix = String(repeating: "Row ", count: 1024)
+  precondition(macSameUTF8(prefix, String(repeating: "Row ", count: 1024)))
+  precondition(!macSameUTF8(prefix + "é", prefix + "e\u{301}"))
+  precondition(!macSameUTF8(prefix + "x", prefix + "y"))
+  let spaced = collapseWhitespace(" \té  \r\n  日\t 本 \r", preservingLines: true)
+  precondition(spaced == "é\n日 本\n")
+  let black = CGColor(
+    colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!, components: [0, 0, 0, 1])!
+  precondition(!macCGColorMatchesRGBA(black, 0x0000_00FF))
+  precondition(macCGColorMatchesRGBA(packedCGColor(0x0000_00FF), 0x0000_00FF))
+  precondition(!macCGColorMatchesRGBA(packedCGColor(0x0000_00FF), 0x0000_00FE))
   for scale in [CGFloat(1.0), CGFloat(2.0)] {
     let win = DrawingWindow(
       contentRect: NSRect(x: 0, y: 0, width: 320, height: 80), styleMask: [.titled],

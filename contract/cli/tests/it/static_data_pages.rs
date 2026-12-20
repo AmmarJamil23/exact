@@ -1072,7 +1072,7 @@ component App:
 }
 
 #[test]
-fn reserved_literals_refuse_redirects_typed_parameters_and_static_pages() {
+fn reserved_literals_refuse_redirects_and_typed_parameters() {
     let app = TempApp::new("reserved-options");
     app.write(
         "app.json",
@@ -1085,7 +1085,6 @@ fn reserved_literals_refuse_redirects_typed_parameters_and_static_pages() {
     for row in [
         r#"redirect "/old/:id" -> item"#,
         r#"order "/orders/:number: uint""#,
-        r#"guide "/guide/:slug" render=build pages=[]"#,
     ] {
         let source = format!(
             r#"routes nav:
@@ -1109,6 +1108,48 @@ component App:
         let published = contract::compile_path_mapped_with_omissions(&path, false).map(drop);
         assert_eq!(published, Err(vec![error]), "{row}");
     }
+}
+
+#[test]
+fn reserved_literals_admit_static_pages_whose_slugs_name_no_literal() {
+    let app = TempApp::new("reserved-static");
+    app.write(
+        "app.json",
+        &serde_json::json!({
+            "app": {"id": "dev.exact.shop", "name": "Shop"},
+            "web_routes": {"reserved_literals": true}
+        })
+        .to_string(),
+    );
+    let source = r#"routes nav:
+  home "/" render=build
+  bookmarks "/shop/bookmarks" render=build
+  category "/shop/:category"
+  guide "/guide/:slug" render=build pages=["intro", "faq"]
+  index "/guide/index" render=build
+component App:
+  view:
+    link href=path("category", "figures"):
+      text top(nav).name
+"#;
+    let path = app.write("app.contract", source);
+    let publish = || contract::compile_path_mapped_with_omissions(&path, false).map(drop);
+    let report = contract::check_path(&path);
+    assert!(report.ok, "{:?}", report.diagnostics);
+    publish().unwrap();
+    let shadowed = source.replace("\"figures\"", "\"bookmarks\"");
+    app.write("app.contract", &shadowed);
+    let report = contract::check_path(&path);
+    assert_eq!(report.diagnostics[0].error.id, "route-unknown");
+    assert_eq!(publish().unwrap_err()[0].id, "route-unknown");
+    let claimed = source.replace(
+        r#"guide "/guide/:slug" render=build pages=["intro", "faq"]"#,
+        r#"guide "/shop/:slug" render=build pages=["bookmarks"]"#,
+    );
+    app.write("app.contract", &claimed);
+    let report = contract::check_path(&path);
+    assert_eq!(report.diagnostics[0].error.id, "route-pages-collision");
+    assert_eq!(publish().unwrap_err()[0].id, "route-pages-collision");
 }
 
 #[test]
@@ -1182,6 +1223,16 @@ component App:
     let searches = r#""/:ws/search" render=build pages=["studio"]"#;
     refuse(studio, page_list, "/studio/one");
     refuse(studio, searches, shared);
+    let with_literal = r#""/studio/:id"
+    create "/items/new"
+    item "/items/:id""#;
+    for pages in ["[]", r#"["intro"]"#] {
+        let mixed = format!(
+            r#"{search}
+    guide "/guide/:slug" render=build pages={pages}"#
+        );
+        check(with_literal, &mixed, true, Some(shared));
+    }
     let src = r#"routes nav:
   root "/"
   second "/:ws/search"
@@ -1265,5 +1316,110 @@ component App:
             .filter(|op| op.as_ref().unwrap().op == Opcode::JumpIfFalse)
             .count();
         assert_eq!(checks, usize::from(guarded), "{src}");
+    }
+}
+
+#[test]
+fn seeded_external_paths_cannot_claim_local_or_ambiguous_urls() {
+    let app = TempApp::new("external-paths");
+    let source = r#"routes nav:
+  home "/"
+  about "/about" render=build
+  item "/items/:id"
+  guide "/guide/:slug" render=build pages=["one"]
+  redirect "/old/:id" -> item
+component App:
+  view:
+    link href="/docs/start":
+      text "Start"
+"#;
+    let path = app.write("app.contract", source);
+    let declare = |paths: &[&str]| {
+        app.write(
+            "app.json",
+            &serde_json::json!({
+                "app":{"id":"dev.exact.paths","name":"Paths"},
+                "web_routes":{"external_paths": paths}
+            })
+            .to_string(),
+        );
+    };
+    let publish = || contract::compile_path_mapped_with_omissions(&path, false).map(drop);
+    declare(&["/docs", "/API/v1.0-a_~"]);
+    assert!(contract::check_path(&path).ok);
+    publish().unwrap();
+    for invalid in [
+        "/",
+        "docs",
+        "//host",
+        "/docs?key",
+        "/docs#id",
+        "/a//b",
+        "/a/.",
+        "/a/..",
+        "/a:b",
+        "/á",
+        "/foo bar",
+        "/a\\b",
+        "/d%6fcs",
+        "/api/%31",
+        "/a/%2e%2e",
+        "/a%2fb",
+        "/a%5Cb",
+        "/%FF",
+        "/%ZZ",
+        "/%61ssets",
+        "/__exact_dev",
+        "/routes.json",
+        "/.well-known/exact-agent.json",
+        "/assets/icon.png",
+        "/about",
+        "/about/index.html",
+        "/items",
+        "/items/one",
+        "/guide/one",
+        "/guide/one/index.html",
+        "/old/1",
+        "/docs",
+        "/%64ocs/",
+        "/docs/start",
+    ] {
+        declare(&["/docs", invalid]);
+        let report = contract::check_path(&path);
+        let error = report.diagnostics.into_iter().next().expect(invalid).error;
+        assert!(
+            error.message.contains("external_paths"),
+            "{invalid}: {error:?}"
+        );
+        let published = publish().unwrap_err();
+        assert!(error.message.ends_with(&published[0].message), "{invalid}");
+    }
+    declare(&["/docs"]);
+    app.write("app.contract", &source.replace("/about", "/d%6Fcs"));
+    let check = contract::check_path(&path);
+    assert_eq!(check.diagnostics[0].error.id, "app-manifest");
+    assert_eq!(publish().unwrap_err()[0].id, "app-manifest");
+    for (href, expected) in [
+        (r#""/d%6fcs/start""#, "type-link-href"),
+        (r#""/docs/a%20b""#, "type-link-href"),
+        (r#""/x:/../docs?q=1""#, "type-link-href"),
+        (r#""/docs/x:/../../typo""#, "type-link-href"),
+        (r#""/doc/start""#, "type-link-href"),
+        (r#""/docs2""#, "type-link-href"),
+        (r#""/docs%2Fstart""#, "type-link-href"),
+        (r#""/%2564ocs""#, "type-link-href"),
+        (r#""/docs/../typo""#, "type-link-href"),
+        ("`/doc${top(nav).name}`", "route-template"),
+        ("`/docs${top(nav).name}`", "route-template"),
+        (r"`/docs\\${top(nav).name}`", "route-template"),
+        ("`/docs/../${top(nav).name}`", "route-template"),
+    ] {
+        app.write("app.contract", &source.replace(r#""/docs/start""#, href));
+        assert_eq!(
+            contract::check_path(&path).diagnostics[0].error.id,
+            expected,
+            "{href}"
+        );
+        assert_eq!(publish().unwrap_err()[0].id, expected, "{href}");
     }
 }

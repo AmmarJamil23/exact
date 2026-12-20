@@ -374,6 +374,7 @@ impl Display {
             nav: &self.nav,
             media: self.media.as_deref(),
             engine: engine.engine(),
+            joins_press: false,
             presented: self.presented.as_ref(),
         }
     }

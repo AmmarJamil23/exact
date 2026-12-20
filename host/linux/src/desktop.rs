@@ -490,7 +490,8 @@ impl WindowState {
                     && !ordering
                     && !c.modal
                     && c.parent.is_none();
-                layer.project_rows(target, &mut controls, &self.input, allow, &mut old);
+                let program = c.port.as_ref().and_then(|p| p.program.as_ref());
+                layer.project_rows(target, &mut controls, &self.input, allow, program, &mut old);
             }
             #[cfg(feature = "providers")]
             if let Some(child) = &mut native.child {

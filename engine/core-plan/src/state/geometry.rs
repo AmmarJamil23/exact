@@ -127,6 +127,12 @@ fn measurement_fields(plan: &Plan, row: &ResourcesRow, family: &str) -> u8 {
     })
 }
 
+pub fn geometry_hierarchy(plan: &Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|row| plan.str(row.source) == "exactNativeChain")
+}
+
 pub fn geometry_view(plan: &Plan) -> bool {
     plan.resources
         .iter()
@@ -459,6 +465,7 @@ pub(super) struct Samples {
     safe: bool,
     keyboard: bool,
     chain: bool,
+    hierarchy: bool,
     entries: Vec<(usize, Entry)>,
     views: Vec<Request<ViewMeasurement>>,
     scrolls: Vec<Request<(SlotId, u32, ScrollValues)>>,
@@ -474,7 +481,7 @@ impl Samples {
         };
         let (mut entries, mut views, mut scrolls) = (Vec::new(), Vec::new(), Vec::new());
         let (mut requests, mut ports) = (BTreeMap::new(), BTreeMap::new());
-        let (mut safe, mut chain) = (false, false);
+        let (mut safe, mut chain, mut hierarchy) = (false, false, false);
         for (index, row) in plan.resources.iter().enumerate() {
             if !matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
                 continue;
@@ -484,7 +491,8 @@ impl Samples {
                 | u8::from(wants(plan, row, "chrome", "verticalBarEdge")) * WANTS_EDGE
                 | u8::from(wants(plan, row, "chrome", "sidebarAvailable")) * WANTS_SIDEBAR
                 | u8::from(wants(plan, row, "observations", "bar")) * WANTS_BAR;
-            chain |= plan.str(row.source) == "exactNativeChain" || flags & WANTS_CHAIN_FIELDS != 0;
+            hierarchy |= plan.str(row.source) == "exactNativeChain";
+            chain |= flags & WANTS_CHAIN_FIELDS != 0;
             safe |= plan.field_index(row.ty, "observations").is_some();
             let answer =
                 project(plan, row, Some(&Reading::default())).ok_or("invalid geometry shape")?;
@@ -510,7 +518,8 @@ impl Samples {
                 scroll_targets: BTreeMap::new(),
                 safe,
                 keyboard: geometry_keyboard(plan),
-                chain,
+                chain: hierarchy || chain,
+                hierarchy,
                 generation: 0,
             })
         }))
@@ -589,6 +598,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     pub fn reads_native_chain(&self) -> bool {
         DATA && self.geometry_samples().is_some_and(|g| g.chain)
+    }
+
+    pub fn reads_native_hierarchy(&self) -> bool {
+        DATA && self.geometry_samples().is_some_and(|g| g.hierarchy)
     }
 
     pub fn reads_keyboard_geometry(&self) -> bool {

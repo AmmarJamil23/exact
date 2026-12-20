@@ -905,12 +905,20 @@ impl Active {
 }
 
 pub(crate) fn reads_request_state(op: Opcode) -> bool {
+    reads_resource(op) || reads_mutation(op)
+}
+
+pub(crate) fn reads_mutation(op: Opcode) -> bool {
     matches!(
         op,
-        Opcode::PendingMutation
-            | Opcode::FailedMutation
-            | Opcode::FailureMutation
-            | Opcode::LoadResource
+        Opcode::PendingMutation | Opcode::FailedMutation | Opcode::FailureMutation
+    )
+}
+
+pub(crate) fn reads_resource(op: Opcode) -> bool {
+    matches!(
+        op,
+        Opcode::LoadResource
             | Opcode::PendingResource
             | Opcode::FailedResource
             | Opcode::FailureResource

@@ -318,7 +318,8 @@ where
             let field_event = matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
                 || cfg!(exact_selection_events)
                     && matches!(kind, E::SelectionChange | E::RangeReplacement);
-            let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
+            let chrome = kind == E::Activate
+                || kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
                 || field_event && node.kind == Kind::Field as u32;
             let refused = &self.receiver.refused;
             node.flags & exact_scene::flag::DISABLED == 0

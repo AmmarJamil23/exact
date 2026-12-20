@@ -114,6 +114,7 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
         std::fs::read(dir.0.join("port/app.json")).unwrap(),
         manifest
     );
+    assert!(steps.contains("auth.web.origin"), "{steps}");
     assert!(steps.contains("views/welcome.contract: ready"), "{steps}");
     assert!(steps.contains("broken.contract:1:"), "{steps}");
     assert!(steps.contains("copy.contract: ready"), "{steps}");

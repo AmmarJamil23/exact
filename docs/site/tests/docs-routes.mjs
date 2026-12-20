@@ -247,8 +247,8 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       await Promise.all(images.map(image => image.decode()));
       return images.map(image => ({ name: image.alt, loaded: image.naturalWidth > 0, local: new URL(image.currentSrc).origin === location.origin }));
     });
-    expect(icons).toEqual(['iOS', 'macOS', 'Android', 'Windows', 'Linux', 'Expo'].map(name => ({ name, loaded: true, local: true })));
-    for (const name of ['iOS', 'macOS', 'Android', 'Windows', 'Linux']) {
+    expect(icons).toEqual(['Web', 'iOS', 'macOS', 'Android', 'Windows', 'Linux', 'Terminal', 'Expo'].map(name => ({ name, loaded: true, local: true })));
+    for (const name of ['Web', 'iOS', 'macOS', 'Android', 'Windows', 'Linux', 'Terminal']) {
       const icon = page.getByRole('img', { name, exact: true });
       const target = await icon.getAttribute('aria-controls');
       expect(await page.locator(`#${target}`).getAttribute('role')).toBe('tooltip');

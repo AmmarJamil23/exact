@@ -2583,6 +2583,7 @@ seeded = "cargo test -p exact-vector seeds_change_what_they_name"
 interface = "vector/src/record.rs"
 ceiling = 1200
 grow = [
+  [46, "Share circle, ellipse and rectangle geometry between the static catalogue and live outline records (LLP 1177.019)."],
   [28, "Encode bound line and point geometry with the same limits as a bound SVG path on Apple hosts (LLP 1177.019)."],
   [250, "LLP 1210.000 S0.3 runtime vector bounds and dash expansion budget"],
   [80, "LLP 1210.000 S3a shared decode_runtime returning validated Record"],
@@ -3800,6 +3801,8 @@ grow = [
   [-1, "Share caret placement across Windows edits and explicit selections (LLP 1197 D2)."],
   [33, "Search live Windows text ranges in overlapping UTF-16 blocks (LLP 1197 D2)."],
   [71, "Apply shared Markdown commands as one reversible Windows edit with the intended selection (LLP 1197 D2)."],
+  [4, "Expose task list and completion edits in the Windows Markdown field (LLP 1197 D2)."],
+  [40, "Continue one short Markdown list item with a bounded parse and an atomic text store edit (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3870,6 +3873,11 @@ grow = [
   [49, "Bind a local form to a separate JSON submission path and a permanent native editor (LLP 1197 D1)."],
   [97, "Publish four thumbnails per window and retire their reads independently of the full preview (LLP 1197 D1)."],
   [270, "Present bounded video frames on the existing playback and picture paths (LLP 1197 D1)."],
+  [9, "Share task commands between the Windows field menu and keyboard (LLP 1197 D2)."],
+  [13, "Search immediate folder names before paging and report the applied term and available page (LLP 1197 D1)."],
+  [28, "Deliver native Enter with the accepted display draft and the same field identity checks as edits (LLP 1197 D2)."],
+  [20, "Give the document worker a typed snapshot so Sheet can distinguish CSV from TSV by extension (LLP 1197 D1)."],
+  [7, "Distinguish the first plain Enter from a repeat or composition commit in a multiline field (LLP 1197 D2)."],
 ]
 
 [[piece]]

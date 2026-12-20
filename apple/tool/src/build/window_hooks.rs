@@ -435,6 +435,7 @@ pub(crate) struct OwnerPolicy {
     pub keyboard_guide: bool,
     pub keyboard_tracking: bool,
     pub chain: bool,
+    pub live_chain: bool,
     pub vertical_bar: bool,
     pub sidebar: bool,
     pub bar_width: bool,
@@ -461,8 +462,32 @@ pub(crate) struct OwnerPolicy {
 }
 
 impl OwnerPolicy {
+    pub(crate) fn select_geometry(
+        &mut self,
+        plan: &exact_plan::Plan,
+        resident: bool,
+        dynamic_core: bool,
+        canvas: bool,
+    ) -> bool {
+        let reloadable = resident || dynamic_core;
+        self.document_regions |= reloadable;
+        // The starter plan has no readers. A later plan can measure a view or scroll port.
+        self.scroll_geometry |= reloadable && !canvas;
+        self.view_geometry |= reloadable && !canvas;
+        self.live_chain = reloadable && !canvas;
+        self.enabled || resident || self.view_geometry || crate::selection::fold_env(plan)
+    }
+
+    pub(crate) fn reports_owners(self) -> bool {
+        self.enabled || self.live_chain
+    }
+
     pub(crate) fn samples_bands(self) -> bool {
-        self.chain || self.bar_width || self.vertical_bar || self.sidebar || self.keyboard_guide
+        self.live_chain || self.chain || self.owner_band()
+    }
+
+    fn owner_band(self) -> bool {
+        self.bar_width || self.vertical_bar || self.sidebar || self.keyboard_guide
     }
 }
 
@@ -559,6 +584,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     let scroll_policy = crate::selection::native_property(plan, &safe_area::SCROLL_PROPERTIES);
     OwnerPolicy {
         chain,
+        live_chain: false,
         bar_width,
         vertical_bar,
         sidebar,
@@ -648,11 +674,27 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str("  }\n}\n");
     }
     if policy.samples_bands() {
-        out.push_str(&format!(
-            "let readsNativeHierarchy = {}\nlet readsVerticalBarEdge = {}\n",
-            policy.chain,
+        if policy.live_chain {
+            out.push_str(r#"@MainActor func readsNativeHierarchy(_ view: SessionView, routed: Bool = false) -> Bool {
+  guard let session = view.session else { return false }
+  return exact_session_reads_native_hierarchy(session, routed)
+}
+"#);
+        } else {
+            writeln!(
+                out,
+                "@MainActor func readsNativeHierarchy(_ view: SessionView) -> Bool {{ {} }}",
+                policy.chain
+            )
+            .unwrap();
+        }
+        writeln!(
+            out,
+            "let readsOwnerBand = {}\nlet readsVerticalBarEdge = {}",
+            policy.owner_band(),
             policy.vertical_bar || policy.bar_width
-        ));
+        )
+        .unwrap();
     }
     if !hooks.chrome_badges {
         no_chrome_badges(out);
@@ -688,7 +730,8 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         route_bar => [include_str!("../../../swift/RouteBar.swift")];
         arranged => [include_str!("../../../swift/ArrangementHost.swift")];
     }
-    let owner = policy.enabled;
+    let owner = policy.reports_owners();
+    let live_only = policy.live_chain && !policy.enabled;
     if !detail {
         out.push_str(r#"@MainActor @inline(__always) func bindSearchPanes(_ host: SessionView, _ scene: Snapshot, _ geometry: inout [UInt32]) {}
 @MainActor @inline(__always) func resultParent(_ host: SessionView, _ id: UInt32) -> UIView? { nil }
@@ -709,11 +752,15 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
             .unwrap();
         }
     };
-    flag(
-        out,
-        owner && hooks.window_host && policy.routed,
-        "usesOwnerViewport",
-    );
+    if hooks.window_host && policy.live_chain {
+        out.push_str("@MainActor func usesOwnerViewport(_ view: SessionView) -> Bool { readsNativeHierarchy(view, routed: true) }\n");
+    } else {
+        flag(
+            out,
+            owner && hooks.window_host && policy.routed,
+            "usesOwnerViewport",
+        );
+    }
     flag(
         out,
         hooks.fold_env && policy.document_regions,
@@ -722,6 +769,10 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     flag(out, policy.regions && mounted, "usesOwnerRegions");
     if owner && hooks.window_host {
         out.push_str("@MainActor func refreshMountedOwners(_ view: SessionView) {\n");
+        out.when(
+            live_only,
+            "  guard readsNativeHierarchy(view) else { return }\n",
+        );
         out.when(arranged, "  reportArrangedOwners(view)\n");
         out.push_str(
             r#"  reportSearchOwners(view)
@@ -803,12 +854,22 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         }
     }
     if owner && hooks.scroll {
-        out.push_str(r#"@MainActor func usesScrollTerms(_ view: SessionView) -> Bool { true }
-@MainActor func refreshScrollTerms(_ view: SessionView, within owner: UIView? = nil) {
+        let active = if live_only {
+            "readsNativeHierarchy(view)"
+        } else {
+            "true"
+        };
+        writeln!(
+            out,
+            "@MainActor func usesScrollTerms(_ view: SessionView) -> Bool {{ {active} }}"
+        )
+        .unwrap();
+        out.push_str(r#"@MainActor func refreshScrollTerms(_ view: SessionView, within owner: UIView? = nil) {
+  guard usesScrollTerms(view) else { return }
   view.applyReportedInsets(within: owner)
 }
 @MainActor func scrollTermsHook(_ view: SessionView, _ revision: UInt64, _ node: UInt32) -> ExactScrollTerms? {
-  guard let session = view.session else { return nil }
+  guard usesScrollTerms(view), let session = view.session else { return nil }
   var terms = ExactScrollTerms()
   return exact_session_scroll_terms(session, revision, node, &terms) ? terms : nil
 }
@@ -858,7 +919,14 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 }}"#
         );
     }
-    out.when(owner, "@MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool { route != 0 }\n");
+    if owner {
+        let active = if live_only {
+            " && readsNativeHierarchy(view)"
+        } else {
+            ""
+        };
+        writeln!(out, "@MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool {{ route != 0{active} }}").unwrap();
+    }
 }
 
 fn no_chrome_badges(out: &mut String) {

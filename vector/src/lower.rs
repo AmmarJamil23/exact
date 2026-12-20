@@ -136,15 +136,27 @@ fn path_attribute(ty: NodeType, prop: PropId) -> bool {
     }
 }
 
+fn live_length(ty: NodeType, id: StyleId) -> bool {
+    use StyleId::*;
+    match ty {
+        NodeType::SvgCircle => matches!(id, Cx | Cy),
+        NodeType::SvgEllipse => matches!(id, Cx | Cy | Rx | Ry),
+        NodeType::SvgRect => matches!(id, X | Y | Rx | Ry | Width | Height),
+        _ => false,
+    }
+}
+
 /// A literal outline stays only in the shared catalogue.
 pub fn has_bound_path(plan: &Plan, site: u32) -> bool {
     let node = plan.node(NodesId(site));
     let Some(ty) = NodeType::from_wire(node.node_type) else { return false };
     node.bindings.iter().any(|id| {
         let b = plan.binding(id);
-        b.kind == BindingKind::Prop
-            && PropId::from_wire(b.id).is_some_and(|p| path_attribute(ty, p))
-            && matches!(value(plan, b.expr), Value::Bound)
+        let outline = match b.kind {
+            BindingKind::Prop => PropId::from_wire(b.id).is_some_and(|p| path_attribute(ty, p)),
+            BindingKind::Style => StyleId::from_bit(b.id.into()).is_some_and(|s| live_length(ty, s)),
+        };
+        outline && matches!(value(plan, b.expr), Value::Bound)
     })
 }
 
@@ -176,26 +188,33 @@ pub fn line_wire([x1, y1, x2, y2]: [f32; 4]) -> Option<Vec<u8>> {
     outline_wire(svg::Path::polyline(&[(x1, y1), (x2, y2)], false))
 }
 
+// A unit viewBox and a single shape filled with currentColor.
+const OUTLINE_HEADER: [u8; 27] =
+    [1, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f, 0xff, 0xff, 0, 0, 1];
+
+fn outline_header(kind: u8, extra: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(OUTLINE_HEADER.len() + extra);
+    bytes.extend_from_slice(&OUTLINE_HEADER);
+    bytes[24] = kind;
+    bytes
+}
+
 fn outline_wire(path: svg::Path) -> Option<Vec<u8>> {
-    // The template has a unit viewBox and one root path filled with currentColor.
-    const HEADER: [u8; 27] =
-        [1, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f, 0xff, 0xff, 1, 0, 1];
     let n = path.0.len();
     if n > RUNTIME_MAX_SEGMENTS {
         return None;
     }
-    let mut total = HEADER.len() + 2 + n;
+    let mut total = 2 + n;
     for segment in &path.0 {
         if !segment.within(RUNTIME_MAX_COORD) {
             return None;
         }
         total += seg_coord_bytes(seg(segment));
     }
-    if total > RUNTIME_MAX_WIRE_BYTES {
+    if total + OUTLINE_HEADER.len() > RUNTIME_MAX_WIRE_BYTES {
         return None;
     }
-    let mut o = Vec::with_capacity(total);
-    o.extend_from_slice(&HEADER);
+    let mut o = outline_header(1, total);
     write_segs(&mut o, path.0.iter().map(seg));
     Some(o)
 }
@@ -578,6 +597,7 @@ impl<const META: bool> Lowering<'_, META> {
                     }
                 }
                 (g, v) if GEOMETRY.contains(&g) => match v {
+                    Value::Bound if metrics && live_length(ty, g) => live_path = true,
                     Value::Bound => self.dynamic_style(site, g, "Write the shape's geometry as a literal"),
                     v => match length(v) {
                         Some(n) => lengths[GEOMETRY.iter().position(|&k| k == g).unwrap()] = Some(n),
@@ -646,7 +666,7 @@ impl<const META: bool> Lowering<'_, META> {
         };
         for (on, what) in [
             (live_path, Dynamic::Path(index)),
-            (radius, Dynamic::Radius(index)),
+            (radius && !live_path, Dynamic::Radius(index)),
             (width, Dynamic::StrokeWidth(index)),
             (alpha, Dynamic::StrokeOpacity(index)),
         ] {
@@ -886,42 +906,67 @@ impl<const META: bool> Lowering<'_, META> {
                 Seg::Move(at(PropId::X1), at(PropId::Y1)),
                 Seg::Line(at(PropId::X2), at(PropId::Y2)),
             ])),
-            NodeType::SvgCircle | NodeType::SvgEllipse => {
-                let (rx, ry) = if ty == NodeType::SvgCircle {
-                    let r = len(StyleId::R).unwrap_or(0.0);
-                    (r, r)
-                } else {
-                    let (a, b) = (len(StyleId::Rx), len(StyleId::Ry));
-                    a.or(b).zip(b.or(a))?
-                };
-                (rx > 0.0 && ry > 0.0).then(|| Geometry::Ellipse {
-                    cx: len(StyleId::Cx).unwrap_or(0.0),
-                    cy: len(StyleId::Cy).unwrap_or(0.0),
-                    rx,
-                    ry,
-                })
-            }
-            NodeType::SvgRect => {
-                let (w, h) = (len(StyleId::Width).unwrap_or(0.0), len(StyleId::Height).unwrap_or(0.0));
-                if !(w > 0.0 && h > 0.0) {
-                    return None;
-                }
-                let (a, b) = (len(StyleId::Rx).filter(|v| *v >= 0.0), len(StyleId::Ry).filter(|v| *v >= 0.0));
-                let (rx, ry) = a.or(b).zip(b.or(a)).unwrap_or((0.0, 0.0));
-                let (rx, ry) = (rx.min(w / 2.0), ry.min(h / 2.0));
-                let (rx, ry) = if rx > 0.0 && ry > 0.0 { (rx, ry) } else { (0.0, 0.0) };
-                Some(Geometry::Rect {
-                    x: len(StyleId::X).unwrap_or(0.0),
-                    y: len(StyleId::Y).unwrap_or(0.0),
-                    w,
-                    h,
-                    rx,
-                    ry,
-                })
-            }
-            _ => None,
+            _ => basic_shape(ty, len),
         }
     }
+}
+
+fn basic_shape(ty: NodeType, len: impl Fn(StyleId) -> Option<f32>) -> Option<Geometry> {
+    match ty {
+        NodeType::SvgCircle | NodeType::SvgEllipse => {
+            let (rx, ry) = if ty == NodeType::SvgCircle {
+                let r = len(StyleId::R).unwrap_or(0.0);
+                (r, r)
+            } else {
+                let (a, b) = (len(StyleId::Rx), len(StyleId::Ry));
+                a.or(b).zip(b.or(a))?
+            };
+            (rx > 0.0 && ry > 0.0).then(|| Geometry::Ellipse {
+                cx: len(StyleId::Cx).unwrap_or(0.0),
+                cy: len(StyleId::Cy).unwrap_or(0.0),
+                rx,
+                ry,
+            })
+        }
+        NodeType::SvgRect => {
+            let (w, h) = (len(StyleId::Width).unwrap_or(0.0), len(StyleId::Height).unwrap_or(0.0));
+            if !(w > 0.0 && h > 0.0) {
+                return None;
+            }
+            let (a, b) = (len(StyleId::Rx).filter(|v| *v >= 0.0), len(StyleId::Ry).filter(|v| *v >= 0.0));
+            let (rx, ry) = a.or(b).zip(b.or(a)).unwrap_or((0.0, 0.0));
+            let (rx, ry) = (rx.min(w / 2.0), ry.min(h / 2.0));
+            let (rx, ry) = if rx > 0.0 && ry > 0.0 { (rx, ry) } else { (0.0, 0.0) };
+            Some(Geometry::Rect { x: len(StyleId::X).unwrap_or(0.0), y: len(StyleId::Y).unwrap_or(0.0), w, h, rx, ry })
+        }
+        _ => None,
+    }
+}
+
+/// Use the catalogue's geometry rules with the current values of bound lengths.
+pub fn shape_wire(plan: &Plan, site: u32, read: impl Fn(u16) -> Option<f32>) -> Option<Vec<u8>> {
+    let node = plan.node(NodesId(site));
+    let ty = NodeType::from_wire(node.node_type)?;
+    let mut lengths = [None; GEOMETRY.len()];
+    for id in node.bindings.iter() {
+        let b = plan.binding(id);
+        if b.kind != BindingKind::Style {
+            continue;
+        }
+        let Some(i) = GEOMETRY.iter().position(|&k| k as u16 == b.id) else { continue };
+        let n = match value(plan, b.expr) {
+            Value::Bound => read(b.id)?,
+            v => length(v)?,
+        };
+        if !n.is_finite() || n.abs() > RUNTIME_MAX_COORD {
+            return None;
+        }
+        lengths[i] = Some(n);
+    }
+    let geometry = basic_shape(ty, |s| lengths[GEOMETRY.iter().position(|&k| k == s)?])?;
+    let mut bytes = outline_header(geometry.wire_kind(), 24);
+    geometry.write(&mut bytes);
+    Some(bytes)
 }
 
 /// What of SVG this build refuses by name rather than draw wrong.

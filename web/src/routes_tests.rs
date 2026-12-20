@@ -56,6 +56,7 @@ fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
         "/*action*/",
         "/*owner*/",
         "/*native-link*/",
+        "/*external*/",
         "/*raw-hash*/",
         "/*stack-hash*/",
         "/*listener*/",
@@ -109,31 +110,30 @@ fn route_source_stays_within_its_ceiling() {
 #[test]
 fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
     use std::io::Write;
-    let links = contract::compile(include_str!(
-        "../../apps/web-fixture/routes/links/app.contract"
-    ))
-    .unwrap();
+    let source = include_str!("../../apps/web-fixture/routes/links/app.contract");
+    let links = contract::compile(source).unwrap();
     let navigate = contract::compile(include_str!(
         "../../apps/web-fixture/routes/navigate/app.contract"
     ))
     .unwrap();
     let (links, navigate) = (Plan::new(&links), Plan::new(&navigate));
-    let view = crate::resource::children(&links, None, None, &mut Census::default()).unwrap();
-    let ink = view
-        .split_once("((v)=>{if(v==='inherit')")
-        .map(|(_, tail)| {
-            [
-                "((v)=>{if(v==='inherit')",
-                tail.split_once("})(").unwrap().0,
-                "})",
-            ]
-            .concat()
-        })
-        .unwrap_or_default();
+    // A path() is never empty. Exercise the default tint with a removable destination.
+    let dynamic = contract::compile(&source.replace(
+        r#"href="/about""#,
+        r#"href=(choice == "a" ? "/about" : "")"#,
+    ))
+    .unwrap();
+    let view = crate::resource::children(&Plan::new(&dynamic), None, None, &mut Census::default())
+        .unwrap();
+    let start = view
+        .find("((v)=>{if(v==='inherit')")
+        .expect("live default link tint");
+    let ink = &view[start..];
+    let end = ink.find("})(").unwrap() + 2;
     let links_script = navigation_helpers(&links, false, false, false, false, false).unwrap();
     let navigate_script = navigation_helpers(&navigate, false, false, false, false, false).unwrap();
     let helpers = [
-        ("routed_link_ink", ink),
+        ("routed_link_ink", ink[..end].to_owned()),
         ("routed_link_input", links_script),
         ("navigate_input", navigate_script),
         (

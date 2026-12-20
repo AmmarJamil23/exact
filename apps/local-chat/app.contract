@@ -35,32 +35,47 @@ component LocalChat:
   state model = ""
   state draft = ""
   state reviewing = false
+  state includePrevious = false
   state question = ""
   state sent = false
   derive busy = pending(response)
   derive answer = match response { case some(a) => a.done && a.message.role == "assistant" ? a.message.content : "", case none => "" }
   derive editable = !busy && model != ""
   derive canReview = editable && draft.trim() != ""
+  derive complete = sent && !busy && !failed(response) && answer.trim() != ""
+  derive previousLength = question.length + answer.length
+  derive fits = previousLength + draft.length <= 10000
   action edit(value: string):
     draft = value
     reviewing = false
+    includePrevious = false
   action pick(name: string):
     if !busy:
       model = name
       reviewing = false
+      includePrevious = false
+      question = ""
       sent = false
   action review:
     if canReview:
+      includePrevious = false
       reviewing = true
+  action changeContext:
+    if reviewing && canReview && complete && fits:
+      includePrevious = !includePrevious
   action revise:
     reviewing = false
+    includePrevious = false
     focus("draft")
   action submit:
-    if reviewing && canReview:
+    if reviewing && canReview && (!includePrevious || (complete && fits)):
+      let message = Message(role="user", content=draft)
+      let messages = includePrevious ? [Message(role="user", content=question), Message(role="assistant", content=answer), message] : [message]
       question = draft
       reviewing = false
+      includePrevious = false
       sent = true
-      send response = ask(model, [Message(role="user", content=draft)], false)
+      send response = ask(model, messages, false)
   derive models = match result { case some(data) => data.models, case none => [] }
   derive waiting = pending(result)
   derive error = failed(result)
@@ -106,18 +121,31 @@ component LocalChat:
             if error:
               text "Couldn’t load models. Check that Ollama is running on this PC and try again." testId="failed" color="light-dark(#922c19, #ffb7ac)"
             else:
-              text "Connect to list the models on this PC. No conversation history is shared." testId="offline" color="light-dark(#454960, #c5c9df)"
+              text "Connect to list the models on this PC. Connecting sends no messages." testId="offline" color="light-dark(#454960, #c5c9df)"
       else:
         row gap=10 align-items="center" flex-shrink=0:
           text model flex=1 min-width=0 font-size=17 font-weight=700 testId="selected" color="light-dark(#202342, #eeedff)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           text "127.0.0.1:11434" font-size=14 color="light-dark(#545870, #c4c6dc)"
-        column flex=1 width="100%" min-height=0 padding=14 gap=10 box-sizing="border-box" background-color="light-dark(#ffffff, #242633)" border-radius=8:
+        column flex=1 width="100%" min-height=0 padding=14 gap=(reviewing ? 6 : 10) box-sizing="border-box" background-color="light-dark(#ffffff, #242633)" border-radius=8:
           if reviewing:
             row align-items="center" gap=10 flex-shrink=0:
-              text "Send only this message?" flex=1 font-weight=600 color="light-dark(#202342, #eeedff)"
+              text (includePrevious ? "Send all three messages?" : "Send only this message?") flex=1 font-weight=600 color="light-dark(#202342, #eeedff)"
               button "Send once" press=submit testId="send" width=110 height=36 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#514ab7, #bfb8ff)" color="light-dark(#ffffff, #282455)" border-radius=6
+            if complete:
+              if fits:
+                button (includePrevious ? "Remove previous exchange" : "Include previous exchange") press=changeContext testId="include" height=32 flex-shrink=0 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 color="light-dark(#4741a9, #ddd8ff)" background-color="light-dark(#eeedfc, #3b365d)" border-radius=6
+              else:
+                text "The previous exchange is too long to include. Only your draft will be sent." testId="context-limit" font-size=14 color="light-dark(#545870, #c4c6dc)"
             scroll flex=1 min-height=0 width="100%":
-              text draft font-size=16 white-space="pre-wrap" testId="outgoing" color="light-dark(#252942, #efeff5)"
+              column width="100%" gap=4:
+                text `Model: ${model}` testId="destination" font-size=14 white-space="pre-wrap" color="light-dark(#545870, #c4c6dc)"
+                if includePrevious:
+                  text "Your previous message" font-weight=700 font-size=14 color="light-dark(#913f26, #ffbdad)"
+                  text question font-size=16 white-space="pre-wrap" testId="previous" color="light-dark(#252942, #efeff5)"
+                  text "Previous reply" font-weight=700 font-size=14 color="light-dark(#4741a9, #cec7ff)"
+                  text answer font-size=16 white-space="pre-wrap" testId="context" color="light-dark(#252942, #efeff5)"
+                  text "Your new message" font-weight=700 font-size=14 color="light-dark(#913f26, #ffbdad)"
+                text draft font-size=16 white-space="pre-wrap" testId="outgoing" color="light-dark(#252942, #efeff5)"
           else:
             if sent:
               scroll flex=1 min-height=0 width="100%":
@@ -127,15 +155,15 @@ component LocalChat:
                   if busy:
                     text "Waiting for a reply…" testId="waiting" color="light-dark(#454960, #c5c9df)"
                   else:
-                    if failed(response) || answer.trim() == "":
+                    if !complete:
                       text "No complete reply. The service may have received your message." testId="uncertain" color="light-dark(#922c19, #ffb7ac)"
                     else:
                       text "Assistant" font-weight=700 font-size=14 color="light-dark(#4741a9, #cec7ff)"
                       text answer font-size=16 white-space="pre-wrap" testId="reply" color="light-dark(#252942, #efeff5)"
             else:
-              text "Ask a single question" font-size=18 font-weight=700 color="light-dark(#202342, #eeedff)"
-              text "Only your message and model choice go to the service. Any program listening on this port can receive them." color="light-dark(#454960, #c5c9df)"
-              text "Each question starts fresh. Closing this window discards the exchange." color="light-dark(#454960, #c5c9df)"
+              text "Ask a question" font-size=18 font-weight=700 color="light-dark(#202342, #eeedff)"
+              text "Any program listening on this port can receive and keep your messages and model choice." color="light-dark(#454960, #c5c9df)"
+              text "Each review starts with your draft alone. You can include the last exchange. Sending replaces it." color="light-dark(#454960, #c5c9df)"
       if model == "" && (!ready || models.length == 0):
         column flex=1 min-height=0
       row height=62 gap=10 align-items="center" flex-shrink=0:

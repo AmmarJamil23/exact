@@ -270,16 +270,96 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     );
     assert_eq!(app.host.text("reply").as_deref(), Some("Ocha"));
     assert_eq!(app.host.field_text(face.field.node), "another question");
+    press(&mut app, "review");
+    assert!(app.host.find("previous").is_none());
+    press(&mut app, "include");
+    assert_eq!(app.host.text("previous").as_deref(), Some(question));
+    assert_eq!(app.host.text("context").as_deref(), Some("Ocha"));
+    press(&mut app, "include");
+    assert!(app.host.find("previous").is_none());
+    assert!(app.host.find("context").is_none());
+    press(&mut app, "include");
+    let edit = draft
+        .replace(0..draft.units(), "Say more")
+        .unwrap()
+        .unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert!(app.host.find("send").is_none());
+    press(&mut app, "review");
+    assert!(app.host.find("previous").is_none());
+    press(&mut app, "include");
+    assert_eq!(app.host.text("outgoing").as_deref(), Some("Say more"));
+    assert_eq!(app.host.text("destination").as_deref(), Some("Model: tea"));
+    let review = &app.host.presented().unwrap().scrollers[0];
+    assert!(
+        review.content <= review.port.h as f32 + 1.,
+        "short follow-up needs {} pixels in a {} pixel review",
+        review.content,
+        review.port.h
+    );
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+    let button = app.host.find("send").unwrap();
+    press(&mut app, "send");
+    app.host.press(button).unwrap();
+    let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({
+            "model":"tea","stream":false,"messages":[
+                {"role":"user","content":question},
+                {"role":"assistant","content":"Ocha"},
+                {"role":"user","content":"Say more"}
+            ]
+        })
+    );
+    let edit = draft.replace(0..draft.units(), "Third").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    reply(
+        &mut app,
+        peer,
+        r#"{"done":true,"message":{"role":"assistant","content":"Green tea"}}"#,
+    );
+    press(&mut app, "review");
+    assert_eq!(app.host.text("outgoing").as_deref(), Some("Third"));
+    assert!(app.host.find("previous").is_none());
+    press(&mut app, "include");
+    assert_eq!(app.host.text("previous").as_deref(), Some("Say more"));
+    assert_eq!(app.host.text("context").as_deref(), Some("Green tea"));
+    press(&mut app, "back");
+    press(&mut app, "model-1");
+    press(&mut app, "review");
+    assert!(app.host.find("include").is_none());
+    press(&mut app, "send");
+    let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        json["messages"],
+        serde_json::json!([{"role":"user","content":"Third"}])
+    );
+    let long = "A".repeat(70000);
+    reply(
+        &mut app,
+        peer,
+        &format!(r#"{{"done":true,"message":{{"role":"assistant","content":"{long}"}}}}"#),
+    );
+    press(&mut app, "review");
+    assert!(app.host.find("context-limit").is_some());
+    assert!(app.host.find("include").is_none());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    press(&mut app, "revise");
     for invalid in [
         r#"{"done":false,"message":{"role":"assistant","content":"partial"}}"#,
         r#"{"done":true,"message":{"role":"user","content":"echo"}}"#,
         "not JSON",
     ] {
         press(&mut app, "review");
+        assert!(app.host.find("include").is_none());
         press(&mut app, "send");
         let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
         reply(&mut app, peer, invalid);

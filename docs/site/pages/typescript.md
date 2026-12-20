@@ -157,7 +157,7 @@ No host gives `app.ts` a timer or a `fetch` request to wait for. In ibex, any pr
 
 Each call to a named source starts with fresh module state in ibex. To share a store, pending writes or a token refresh across calls, keep the client in an instance property of an [app-owned Swift module](../../@main/modules/AUTHORING.md). Exact creates one instance per session on first use. A second session starts fresh, even in the same process.
 
-The [iOS account host](sign-in.md#keep-records-per-account) cannot run app bytecode. If your app uses `exactAccount()`, it cannot call the TypeScript function below.
+A standalone [iOS account app](sign-in.md#keep-records-per-account) can run TypeScript and display images. It starts a fresh runtime at each login. Keep private records in the account collection. The Swift counter below uses an app-owned module in an ordinary standalone app.
 
 Try it with a counter. Put these five files in a new app directory.
 

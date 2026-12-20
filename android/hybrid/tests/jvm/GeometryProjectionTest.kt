@@ -290,6 +290,48 @@ internal fun testNativeViewAndVideoGeometryProjectionParity() {
     )
 }
 
+internal fun testFieldPlacement() {
+    val scene = SceneState()
+    val outer = SceneNode(1).apply {
+        flags = FLAG_SCROLLS
+        y = 56f
+        width = 160f
+        height = 96f
+        scrollY = 32f
+    }
+    val inner = SceneNode(2).apply {
+        parentId = outer.id
+        flags = FLAG_SCROLLS
+        x = 80f
+        y = 16f
+        width = 100f
+        height = 100f
+        scrollX = 20.1f
+    }
+    val field = SceneNode(3).apply {
+        parentId = inner.id
+        kind = KIND_FIELD
+        x = 12f
+        y = 4f
+        width = 120f
+        height = 48f
+    }
+    for (node in listOf(outer, inner, field)) scene.nodes[node.id] = node
+    with(FieldPlacement()) {
+        check(resolve(scene, field, 0, 2.5f))
+        check(port == inner.id && portX == 12f && portY == 4f)
+        check(x == 72f && y == 44f)
+        check(left == 8f && top == 12f && right == 88f && bottom == 48f)
+        check(resolve(scene, field, inner.id, 2.5f))
+        check(x == -8f && y == 4f && left == 8f && top == 0f && right == 108f)
+        outer.scrollY = 96f
+        check(resolve(scene, field, 0, 2.5f) && top >= bottom)
+        field.parentId = 0
+        check(resolve(scene, field, 0, 2.5f))
+        check(port == 0 && left == 0f && top == 0f && right == field.width && bottom == field.height)
+    }
+}
+
 internal fun testFieldReveal() {
     val scene = SceneState()
     fun port(id: Int, height: Float) = SceneNode(id).also {

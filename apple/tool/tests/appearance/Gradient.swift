@@ -12,7 +12,7 @@ extension SessionView {
     let id: UInt32 = 89
     let initial = CGRect(x: 12, y: 8, width: 64, height: 80)
     let box = SceneBox(frame: .zero)
-    let stale = CommandLine.arguments.contains("--stale-gradient")
+    let stale = fault == "stale-gradient"
     s.add(id, parent: -1, kind: .box, flags: 0, frame: stale ? box.frame : initial)
     views[id] = box
     let parent = Parent(frame: initial)

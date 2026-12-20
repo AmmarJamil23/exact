@@ -417,6 +417,14 @@ macro_rules! viewport_entries {
         }
     };
     (@shared $prefix:literal, $session:ty, $export:meta) => {
+        /// # Safety
+        /// The caller owns the live session.
+        #[cfg(not(exact_apple_canvas))]
+        #[cfg_attr($export, export_name = concat!($prefix, "reads_native_hierarchy"))]
+        pub unsafe extern "C" fn exact_session_reads_native_hierarchy(raw: *mut c_void, routed: bool) -> bool {
+            (*raw.cast::<$session>()).engine().is_ok_and(|e| e.engine.reads_native_hierarchy(routed))
+        }
+
         $crate::document_chain_entry!(
             $session,
             cfg_attr($export, export_name = concat!($prefix, "resize_placed_chain"))

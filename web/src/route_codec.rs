@@ -59,6 +59,7 @@ pub(crate) struct CodecSpec {
 
 #[derive(Clone, Default)]
 pub(crate) struct Options {
+    pub(crate) external_paths: Vec<String>,
     pub(crate) client_shell: bool,
     preserve_query_order: bool,
     pub(crate) reserve_literals: bool,
@@ -68,6 +69,7 @@ pub(crate) struct Options {
 
 pub(crate) fn read_options(plan: &mut Plan, manifest: &Json) -> Result<(), String> {
     let opts = &manifest["web_routes"];
+    plan.facts.route_options.external_paths = contract::external_paths(manifest)?;
     plan.facts.route_options.preserve_query_order = opts["preserve_query_order"] == true;
     plan.facts.route_options.client_shell = opts["client_shell"] == true;
     if plan.facts.route_options.client_shell && plan.router.is_none() {
@@ -87,10 +89,7 @@ pub(crate) fn read_options(plan: &mut Plan, manifest: &Json) -> Result<(), Strin
             {
                 return Err(format!("Unknown or scoped numbered query {name}"));
             }
-            plan.facts
-                .route_options
-                .numbered_queries
-                .push(base.to_owned());
+            plan.facts.route_options.numbered_queries.push(base.into());
         }
     }
     Ok(())

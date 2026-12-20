@@ -970,6 +970,25 @@ impl Native {
         mounts: &Mounts,
         #[cfg(feature = "providers")] views: &views::Registry,
     ) -> Result<Self, String> {
+        Self::bind(
+            c,
+            tx,
+            serial,
+            mounts,
+            None,
+            #[cfg(feature = "providers")]
+            views,
+        )
+    }
+
+    pub(super) fn bind(
+        c: &Control,
+        tx: Sender<Action>,
+        serial: Rc<Cell<u64>>,
+        mounts: &Mounts,
+        revealed: Option<Widget>,
+        #[cfg(feature = "providers")] views: &views::Registry,
+    ) -> Result<Self, String> {
         let applying: LazyCell<Rc<Cell<bool>>> = LazyCell::default();
         let edit =
             (c.kind == Kind::Field).then(|| FieldEdit::new(c.target, serial.clone(), tx.clone()));
@@ -992,6 +1011,7 @@ impl Native {
         let select = (c.kind == Kind::Select).then(|| forms::Select::new(target, tx.clone()));
         #[cfg(feature = "providers")]
         let mut child = None;
+        let fresh = revealed.is_none();
         let widget: Widget = match c.kind {
             #[cfg(feature = "canvas-trial")]
             Kind::Canvas => {
@@ -1086,27 +1106,15 @@ impl Native {
                 spinner.start();
                 spinner.upcast()
             }
-            _ if c.group && !matches!(c.kind, Kind::Pressable | Kind::Button) => mounts.group(c),
+            _ if c.group && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
+                revealed.unwrap_or_else(|| mounts.group(c))
+            }
             _ if c.symbol.is_some() && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
             }
             _ => {
                 let button = if c.kind == Kind::Pressable && c.role == Role::Button && !c.group {
-                    let button: Button = glib::Object::new::<Pressable>().upcast();
-                    button.set_has_frame(false);
-                    let style = mounts.focus.get_or_init(|| {
-                        let style = gtk4::CssProvider::new();
-                        style.load_from_string(
-                            "* { padding: 0; min-width: 0; min-height: 0; border-width: 0; }\n\
-                             *:focus-visible { outline: 2px solid alpha(@theme_selected_bg_color, 0.5); outline-offset: -2px; }",
-                        );
-                        style
-                    });
-                    #[allow(deprecated)]
-                    button
-                        .style_context()
-                        .add_provider(style, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
-                    button
+                    revealed.map_or_else(|| mounts.button(), |w| w.downcast::<Button>().unwrap())
                 } else {
                     Button::builder().has_frame(c.kind == Kind::Button).build()
                 };
@@ -1152,7 +1160,7 @@ impl Native {
             });
             widget.add_controller(controller);
         }
-        if let Some(role) = role(c) {
+        if let Some(role) = role(c).filter(|_| fresh) {
             widget.set_accessible_role(role);
         }
         Ok(Self {

@@ -150,8 +150,8 @@ impl FieldHost for Port {
         self.post_field(self.targets.edit(edit))
     }
 
-    fn submit(&self, _: Field, _: u64, _: u64) -> Result<()> {
-        Err(E_UNEXPECTED.into())
+    fn submit(&self, field: Field, displayed: u64, revision: u64) -> Result<()> {
+        self.post_field(self.targets.submit(field, displayed, revision))
     }
 
     unsafe fn focused(&self, _: HWND) -> Result<()> {

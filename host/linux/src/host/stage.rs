@@ -18,6 +18,34 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    /// Refill a locally drawn list before resolving the press. Only the
+    /// final state is frozen. The list program excludes scroll handlers.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn press_after_scroll(
+        &mut self,
+        owner: u32,
+        generation: u32,
+        positions: [Option<ScrollPosition>; 2],
+        index: usize,
+        key: &str,
+    ) -> Result<Option<(u32, u32)>, String> {
+        if !self.has_scroller(owner) {
+            return Ok(None);
+        }
+        for position in positions.into_iter().flatten() {
+            if self.post_scroll(owner, position) {
+                self.drain_input();
+            }
+        }
+        let target = self.engine.list_press_target(owner, generation, index, key);
+        if let Some((node, _)) = target {
+            self.prevented = false;
+            self.engine.post(Event::Press { node });
+        }
+        self.settle_from(target.is_some())?;
+        Ok(target)
+    }
+
     fn palette(&self) -> crate::paint::Palette {
         crate::paint::Palette {
             dark: self.dark,

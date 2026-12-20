@@ -28,7 +28,6 @@ fn what_is_not_built_is_refused_by_name() {
         "<filter>",
         "<symbol>",
         "<svg> is not drawn",
-        "a dynamic rx",
         "transform-origin",
         "gradients and patterns",
         "has an error after its first 2 segments",
@@ -43,6 +42,7 @@ fn what_is_not_built_is_refused_by_name() {
         assert!(said.iter().any(|w| w.contains(name)), "{name} is refused by name: {said:#?}");
     }
     assert!(refusals.iter().all(|r| !r.fix.is_empty()), "every refusal carries its fix");
+    assert!(!said.iter().any(|w| w.contains("a dynamic rx")));
     assert!(!said.iter().any(|w| w.contains("Fill")), "a state-bound fill is a row, not a refusal");
 }
 
@@ -300,6 +300,11 @@ fn paint_only_catalogues_refuse_each_bound_shape_property() {
         ("polygon points=outline", "points"),
         ("line x1=2 y1=3 x2=value y2=5", "x2"),
         ("circle r=value", "r"),
+        ("circle cx=value cy=2 r=2", "cx"),
+        ("ellipse cx=2 cy=value rx=3 ry=2", "cy"),
+        ("ellipse rx=value ry=2", "rx"),
+        ("rect x=value y=2 width=20 height=10", "x"),
+        ("rect width=value height=10 rx=3", "width"),
         ("circle r=2 stroke=\"red\" stroke-width=value", "stroke-width"),
         ("circle r=2 stroke=\"red\" stroke-opacity=value", "stroke-opacity"),
     ] {

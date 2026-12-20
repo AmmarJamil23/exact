@@ -88,7 +88,9 @@ struct SessionBands {
 func documentBands(
   _ host: SessionView, insets: ExactSafeAreaInsets, matching previous: [ExactNativeBand]?
 ) -> [ExactNativeBand]? {
-  let bands = readsNativeHierarchy ? SessionBands(host, window: host.window, insets: insets) : nil
+  let hierarchy = readsNativeHierarchy(host)
+  guard hierarchy || readsOwnerBand else { return nil }
+  let bands = hierarchy ? SessionBands(host, window: host.window, insets: insets) : nil
   let owner = ownerBand(host, bands?.session)
   if let previous, let first = previous.first, sameBand(first, owner),
     bands?.matches(previous) ?? true

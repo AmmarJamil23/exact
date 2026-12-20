@@ -16,7 +16,7 @@ func watchOwnerEdge(_ content: UIView, changed: @escaping @MainActor () -> Void)
 @inline(__always) private func refreshPresentedDialog<T: UIViewController>(_: T) {}
 
 @MainActor func refreshDocumentPresentation(_ host: SessionView) {
-  guard readsNativeHierarchy, let root = host.window?.rootViewController else { return }
+  guard readsNativeHierarchy(host), let root = host.window?.rootViewController else { return }
   refreshPresentation(host, root)
 }
 
@@ -42,7 +42,7 @@ func reportController(
   _ raw: ExactSafeAreaInsets? = nil
 ) -> Int32 {
   let sidebar = sampleTabSidebar(host, controller)
-  guard readsNativeHierarchy else {
+  guard readsNativeHierarchy(host) else {
     var owner = ownerBand(controller.viewIfLoaded, sidebar: sidebar)
     readAdjacentBar(controller, &owner)
     return exact_session_update_controller_chain(

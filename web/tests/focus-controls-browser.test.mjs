@@ -8,7 +8,9 @@ import {basename, resolve} from 'node:path';
 import {brotliCompressSync, constants as compression} from 'node:zlib';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady, webPublisher} from './support/browser.mjs';
-import {byTestId, dialogCopySource, frameOfDialogs, openDialogs, registerDialogRegressions} from './support/dialog-regressions.mjs';
+import {
+  byTestId, dialogCopySource, duplicateDialog, frameOfDialogs, openDialogs, outsideDialog, registerDialogRegressions,
+} from './support/dialog-regressions.mjs';
 
 const modes = ['release', 'development'];
 const kinds = ['input', 'textarea', 'button', 'row', 'mounted', 'absent', 'disabled', 'hidden', 'aria-hidden'];
@@ -891,7 +893,7 @@ test('publications without focus helpers match the base publisher digests', asyn
     // This dialog has no mutations. Its release page omits the write queue.
     ['apps/web-fixture/dialog-command', {
       release: '316b20a34f9e4a227e2aac80b9bebdfbc79d9011c835cdf228ae116917c78a02',
-      development: '5d1cf987227377895e0b76596e2c245ab5830b78c86bf585d34c6d731dc6bccc',
+      development: '48c009dc6d1694cfd77d2f38383a3aafa0b44ef7b7fba1bf4c7115e4097ce9ff',
     }],
   ];
   for (const [fixture, expected] of fixtures) {
@@ -1231,14 +1233,10 @@ async function checkOwnDialog(p, prefix) {
 }
 
 const refusalCases = [
-  ['another component copy', '"right-confirmation"', 'dialog', 'left',
-    `browser Command showModal target "right-confirmation" is outside the handler's dialog copy. Put the dialog in the component that opens it.`],
-  ['another row', '"left-confirmation"', 'row', 'left',
-    `browser Command showModal target "left-confirmation" is outside the handler's dialog copy. Put the dialog in the component that opens it.`],
-  ['another arm', '"left-confirmation"', 'arm', 'left',
-    `browser Command showModal target "left-confirmation" is outside the handler's dialog copy. Put the dialog in the component that opens it.`],
-  ['two dialog declarations', '"left-confirmation"', 'duplicate', 'left',
-    'browser Command showModal target "left-confirmation" is declared by more than one dialog in this copy. Give each dialog a distinct id.'],
+  ['another component copy', '"right-confirmation"', 'dialog', 'left', outsideDialog('right-confirmation')],
+  ['another row', '"left-confirmation"', 'row', 'left', outsideDialog('left-confirmation')],
+  ['another arm', '"left-confirmation"', 'arm', 'left', outsideDialog('left-confirmation')],
+  ['two dialog declarations', '"left-confirmation"', 'duplicate', 'left', duplicateDialog('left-confirmation')],
   ['state argument', 'target', 'dialog', 'left',
     'browser Command showModal needs a constant target id. Pass a literal id or a component prop that expands to one.'],
   ['row argument', 'item', 'rowArgument', 'left',
