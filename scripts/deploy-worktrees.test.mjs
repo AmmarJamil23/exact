@@ -192,7 +192,11 @@ test('deploy captures app.contract.d.ts when the index or HEAD tracks it', () =>
   commit(root);
 
   git(root, 'add', '--force', 'app/app.contract.d.ts');
-  expect(capture).toThrow('A  app/app.contract.d.ts');
+  const key = 'GIT_INDEX_FILE', previous = process.env[key];
+  try {
+    process.env[key] = join(root, '.git/other-index');
+    expect(capture).toThrow('A  app/app.contract.d.ts');
+  } finally { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; }
   // Replacing an invalid byte with U+FFFD would hide the second declaration behind the first.
   write(join(dir, '\ufffd.contract.d.ts'), original);
   commit(root);
