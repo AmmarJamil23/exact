@@ -1,5 +1,5 @@
 from pathlib import Path
-from subprocess import run, check_output
+from subprocess import run, check_output, Popen, TimeoutExpired
 import hashlib,json,os,plistlib
 
 base = "d54a3bcaab7cd6da7b2ccc076ab16792098ce591"
@@ -64,7 +64,22 @@ def main():
         receipt = dict(kind=arm,inputs=digests,fixture=rev(recipe),product=rev(base))
         (results/(arm+"-identity.json")).write_text(json.dumps(receipt,indent=2))
         with log.open("xb") as f:
-            run([binary,source.parent],stdout=f,check=True,timeout=90)
+            # AppKit treats an unflagged path in argv as a file to open.
+            env = dict(os.environ,FILE_WINDOW_VISIT=str(source.parent))
+            with Popen([binary],stdout=f,env=env) as process:
+                try:
+                    assert process.wait(timeout=70)==0
+                except TimeoutExpired:
+                    trace = source.parent/"stall.txt"
+                    run(["/usr/bin/sample",str(process.pid),"1","-file",trace],
+                        timeout=7,capture_output=True)
+                    if trace.exists():
+                        calls = trace.read_text().partition("Call graph:")[2].partition("Binary Images:")[0]
+                        (results/(arm+"-calls.txt")).write_text(calls)
+                    raise
+                finally:
+                    if process.poll() is None:
+                        process.kill()
         trace = list(map(json.loads,log.read_text().splitlines()))
         assert trace[-1]["step"]=="finished"
 

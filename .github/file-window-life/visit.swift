@@ -34,6 +34,7 @@
 @MainActor final class Visit: NSObject, NSApplicationDelegate {
   func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
   func applicationDidFinishLaunching(_ notification: Notification) {
+    NSLog("Received applicationDidFinishLaunching")
     Task {
       do {
         try await visit()
@@ -47,7 +48,7 @@
   }
 
   private func read(_ name: String, display: Bool = true) async throws -> ExactTextDocument {
-    let url = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent(name + ".txt")
+    let url = URL(fileURLWithPath: ProcessInfo.processInfo.environment["FILE_WINDOW_VISIT"]!).appendingPathComponent(name + ".txt")
     let doc: ExactTextDocument = try await withCheckedThrowingContinuation { resume in
       NSDocumentController.shared.openDocument(withContentsOf: url, display: display) {
         document, wasOpen, error in
@@ -146,5 +147,6 @@
 MainActor.assumeIsolated {
   let app = NSApplication.shared, delegate = Visit()
   app.delegate = delegate
+  NSLog("Ready to open files")
   withExtendedLifetime(delegate) { app.run() }
 }
