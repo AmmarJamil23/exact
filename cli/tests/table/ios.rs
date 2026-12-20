@@ -49,6 +49,35 @@ fn intersect_refusal_points_to_an_admitted_list_edge() {
 }
 
 #[test]
+fn scroll_timeline_refusals_point_to_the_offset_handler() {
+    let source = br#"component App:
+  view:
+    scroll height=100 scroll-timeline="--swipe x":
+      text "Food" animation-timeline="--swipe" animation-range="0px 16px"
+"#;
+    let files: super::Files = &[("app.contract", source)];
+    let (out, _) = run("exact check ios", files);
+    let (plan, _) = run("exact build ios --plan --sdk simulator", files);
+    let reasons = plan.result["native_reasons"].as_array().unwrap();
+    for (key, line) in [
+        ("style.scroll_timeline_name", 3),
+        ("style.scroll_timeline_axis", 3),
+        ("style.animation_timeline", 4),
+        ("style.animation_range", 4),
+    ] {
+        assert_eq!(finding_sites(&out, key), [("app.contract", line)]);
+        let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
+        assert!(hint.contains("scroll="), "{key}: {hint}");
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r["detail"].as_str().unwrap().contains(hint)),
+            "{key}: {reasons:?}"
+        );
+    }
+}
+
+#[test]
 fn module_refusal_names_only_unlinked_calls_and_explains_the_repair() {
     let entry = br#"use PhotoAsset, pickMedia as attach from "@exact/photos"
 use scheduleLocal from "@exact/notifications"

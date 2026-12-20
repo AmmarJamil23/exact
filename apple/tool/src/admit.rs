@@ -1,7 +1,7 @@
 //! Pure iOS target admission check shared with `exact check ios` (`LLP 1258.003` D4.2/D4.3).
 
 use crate::build::native_views::local;
-use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
+use exact_apple_stamp::classify::{timeline_hint, touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
 use exact_diag::Range;
@@ -70,7 +70,10 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
             return (Some(key.into()), Some(hint.into()));
         }
     }
-    (None, None)
+    raw.strip_prefix("style.")
+        .and_then(timeline_hint)
+        .map(|hint| (raw.into(), hint.into()))
+        .unzip()
 }
 
 /// The iOS archive omits the scene colour table, even when the build host has one.
@@ -346,6 +349,8 @@ pub fn check_ios_plan(
             },
             guidance: Some(if touch_binding.is_some() {
                 TOUCH_ACTION_HINT.into()
+            } else if let Some(hint) = timeline_hint(name) {
+                hint.into()
             } else if name.ends_with("DragFor") {
                 format!("Give {name} one literal ancestor id and bind its release action on the handle. A photo also needs transformgeometry and a clipping parent.")
             } else if canvas && matches!(name, "rotate" | "rotate_axis" | "layout_transition") {

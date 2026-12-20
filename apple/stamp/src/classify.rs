@@ -617,6 +617,16 @@ fn contract_reason(out: &mut Vec<NativeReason>, kind: &str, detail: impl Into<St
     push(out, kind, detail, Some("app.contract"), None);
 }
 
+pub fn timeline_hint(style: &str) -> Option<&'static str> {
+    Some(match style {
+        "scroll_timeline_name" => "Remove `scroll-timeline` or `scroll-timeline-name`. Put `scroll=` on the scroller to read its offsets.",
+        "scroll_timeline_axis" => "Remove `scroll-timeline` or `scroll-timeline-axis`. A `scroll=` action receives x first and y second.",
+        "animation_timeline" => "Remove `animation-timeline`. For a scroll effect, replace the animation with a binding updated by `scroll=`. It may lag behind the scroll.",
+        "animation_range" => "Remove `animation-range`. For a scroll effect, clamp the offset from `scroll=` to the desired range.",
+        _ => return None,
+    })
+}
+
 pub const TOUCH_ACTION_HINT: &str = r#"Use a literal `touch-action` value. "auto" leaves scrolling to UIKit, "none" blocks it, "pan-x" allows left and right, and "pan-y" allows up and down."#;
 
 /// Keep the binding so a host refusal can replace the engine's generic computed-style error.
@@ -840,7 +850,11 @@ fn classify_plan(
                 detail
             }
         } else {
-            format!("UIKit cannot present style `{style}` on plan node {node}")
+            let reason = format!("UIKit cannot present style `{style}` on plan node {node}");
+            match timeline_hint(style) {
+                Some(hint) => format!("{reason}. {hint}"),
+                None => reason,
+            }
         };
         push(reasons, "uikit_style_unsupported", detail, Some(path), None);
     }
