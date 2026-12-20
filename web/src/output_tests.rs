@@ -413,3 +413,41 @@ if ({browser}) {{
     );
     println!("{}", String::from_utf8_lossy(&output.stdout));
 }
+
+#[test]
+fn seeded_captions_do_not_select_startup_or_navigation_handlers() {
+    let source = include_str!("../../apps/web-fixture/delivery-turn/startup/app.contract");
+    let mut failed = Vec::new();
+    for caption in [
+        "data-exact-route-requests",
+        "function regionRunLink( function regionEntryChange(",
+        "data-exact-viewport",
+        "data-exact-height-target",
+        "r._focus",
+        "document.currentScript",
+        "!startupBoundary(activate))activate();",
+    ] {
+        let source = source.replace(r#"text "Mark""#, &format!(r#"text "{caption}""#));
+        let (_temp, mut request) = crate::regressions_tests::fixture(&source);
+        request.development = false;
+        let built = crate::build_unmeasured(&request);
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let read = |path: &str| std::fs::read_to_string(request.out.join(path)).unwrap();
+        let root = read("index.html");
+        let arrival = read("routes/1.html");
+        let boot = arrival
+            .split_once(r#"<script defer src="/"#)
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(path, _)| read(path))
+            .unwrap_or_default();
+        if !root.contains("function startupBoundary(")
+            || !arrival.contains("<script data-exact-route-requests>")
+            || !boot.contains(&format!(r#""{caption}""#))
+            || !boot.contains("if(_s||!startupBoundary(activate))activate();")
+            || !boot.contains("return {nav(e){routeCapture(e);firstLink(e);},ec:firstEntry};")
+        {
+            failed.push(caption);
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}

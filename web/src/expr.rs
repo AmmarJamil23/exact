@@ -1095,7 +1095,7 @@ fn lower_checked(
                         }
                     }
                     let mut value = if join_choices {
-                        finite_eval::concat_choices(&args[0], &args[1])
+                        finite_eval::concat_choices(&args[0], &args[1], scope)?
                             .unwrap_or_else(|| entry(primitive(i.op, &args, true), true))
                     } else if scope.string_choices && i.op == Opcode::Not {
                         match &args[0].negates {

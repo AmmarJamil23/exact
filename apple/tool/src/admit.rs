@@ -125,10 +125,6 @@ pub fn inactive_site(plan: &Plan, node: NodesId) -> bool {
     })
 }
 
-pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
-    popovers::menu_nodes(plan, inactive_site)
-}
-
 pub(crate) fn product_menus(plan: &Plan) -> crate::Result<bool> {
     let admission = popovers::inspect(plan, inactive_site);
     if let Some(message) = admission.message() {

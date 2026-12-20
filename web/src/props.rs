@@ -843,8 +843,8 @@ fn expression(
                 }
                 crate::resource::quote(&crate::assets::url_for(plan, &source))
             }
-            Err(_) if printer == Printer::Image => format!("$image({value})"),
-            Err(_) => format!("$media({value})"),
+            Err(_) if printer == Printer::Image => plan.facts.live_rows.borrow_mut().image(value),
+            Err(_) => plan.facts.live_rows.borrow_mut().media(value),
         }
     } else if printer == Printer::Href {
         let sink = if namespace == super::nodes::SVG {
@@ -857,7 +857,7 @@ fn expression(
                 href_url_for(&target, sink)?;
                 crate::resource::quote(&target)
             }
-            Err(_) => format!("$href({value})"),
+            Err(_) => plan.facts.live_rows.borrow_mut().href(value),
         }
     } else {
         value.into()
@@ -1044,9 +1044,11 @@ pub(crate) fn expression_scoped(
         })?;
     }
     if id == PropId::ImageSource && artwork::dynamic(plan, code) {
+        plan.facts.live_rows.borrow_mut().symbols = true;
         return Ok(format!("src:$symbolSource({})", retained()?));
     }
     if id == PropId::ImageSource && tag == "svg" {
+        plan.facts.live_rows.borrow_mut().artwork = true;
         let attributes = |source: &str| artwork::live(plan, site, source);
         if let Ok(source) = serde_json::from_str::<String>(value) {
             return attributes(&source);
@@ -1425,9 +1427,6 @@ fn asset_runtime(plan: &Plan, base: String, name: &str) -> String {
         1,
     );
     format!("const {name}={table};{guard}")
-}
-pub(crate) fn href_runtime() -> String {
-    crate::sanitize::href_runtime_js(&[])
 }
 
 #[path = "symbol.rs"]

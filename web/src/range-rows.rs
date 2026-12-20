@@ -45,6 +45,9 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
             &format!("$ids.push(id+':'+ordinal);try{{{emit}}}finally{{$ids.pop();}}"),
         )?;
     }
+    if plan.facts.development && super::sources::platforms(plan) {
+        each = crate::turn_work::rows(&each)?;
+    }
     Ok(each)
 }
 

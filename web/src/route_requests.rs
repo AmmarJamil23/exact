@@ -34,7 +34,7 @@ pub(crate) fn join_constant_launch(
     census: &crate::census::Census,
 ) {
     if !page.request_head.constant
-        || page.startup_boundary
+        || page.boot.startup.is_some()
         || page.activation_module
         || census.split_regions
         || census.tx_split
@@ -558,7 +558,7 @@ pub(crate) fn startup_activation(
     cold_patch: bool,
     keep_hydration: bool,
     controls: &crate::control::Hooks,
-) {
+) -> usize {
     let (entry, show, wake, wait) = if restore_controls && !controls.ordinary {
         crate::control::admission::writer();
         (
@@ -656,6 +656,7 @@ pub(crate) fn startup_activation(
     if development {
         js.push_str("globalThis.exactSessionCold||");
     }
+    let call = js.len();
     js.push_str("!startupBoundary(activate))activate();");
     if scroll {
         js.push_str(concat!(
@@ -663,7 +664,9 @@ pub(crate) fn startup_activation(
             "startupScroll=()=>x!==scrollX||y!==scrollY||nodes.some(([n,left,top])=>n.scrollLeft!==left||n.scrollTop!==top);}",
         ));
     }
+    let suffix = js.len() - call;
     js.push_str("})();</script>");
+    suffix
 }
 
 fn startup_carrier(sender: &str, launch: bool, transport: Transport) -> String {

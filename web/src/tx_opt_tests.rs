@@ -242,7 +242,7 @@ fn seeded_tx_tx_wake_floor_interactive_vs_content() {
     assert!(
         crate::tx_wake::maybe_defer_boot(
             &plan,
-            true,
+            &crate::tx_lazy::fixture_boot(&pricing_html),
             &doc_interactive,
             &pricing_html,
             &integrity,
@@ -259,7 +259,7 @@ fn seeded_tx_tx_wake_floor_interactive_vs_content() {
     assert!(
         crate::tx_wake::maybe_defer_boot(
             &plan,
-            true,
+            &crate::tx_lazy::fixture_boot(&pricing_html),
             &doc_content,
             &pricing_html,
             &integrity,
@@ -276,7 +276,7 @@ fn seeded_tx_tx_wake_floor_interactive_vs_content() {
     assert!(
         crate::tx_wake::maybe_defer_boot(
             &plan,
-            true,
+            &crate::tx_lazy::fixture_boot(&large_html),
             &doc_interactive,
             &large_html,
             &integrity,

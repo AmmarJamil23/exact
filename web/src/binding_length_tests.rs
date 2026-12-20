@@ -197,3 +197,117 @@ fn a_changing_string_cannot_supply_a_numeric_style() {
         refused(&request, "needs finite constant alternatives");
     }
 }
+
+fn tone_fixture(view: &str) -> (tempfile::TempDir, crate::Build) {
+    fixture(&format!(
+        r#"component App:
+  state tone = "a"
+  action next:
+    tone = "b"
+  view:
+    column:
+      button "Next" press=next
+      {view}
+"#
+    ))
+}
+
+#[test]
+fn string_choices_fold_for_every_style() {
+    for (view, css) in [
+        (
+            r#"view color=`#${tone == "a" ? "ff0000" : "0000ff"}`"#,
+            "color:#0000ffff;",
+        ),
+        (
+            r#"view border-color=`#${tone == "a" ? "111111" : tone == "b" ? "222222" : "333333"}`"#,
+            "border-top-color:#333333ff;",
+        ),
+        (
+            r#"svg:
+        path d="M0 0" fill=`#${tone == "a" ? "ff0000" : "0000ff"}`"#,
+            "fill:#0000ffff;",
+        ),
+        (
+            r#"svg:
+        defs:
+          pattern id="tile" width=`${tone == "a" ? "10" : "20"}px` height=10 patternUnits="userSpaceOnUse":
+            rect width=5 height=5"#,
+            r#""20px""#,
+        ),
+        (
+            r##"view color=(match (tone == "a" ? some("#123456") : none) { case some(v) => v, case none => "#abcdef" })"##,
+            "color:#abcdefff;",
+        ),
+        (
+            r#"view cursor=`${tone == "a" ? "point" : "progress"}${tone == "a" ? "er" : ""}`"#,
+            "cursor:progress;",
+        ),
+        (
+            r#"button appearance="none" press=next:
+        :active:
+          color=`#${tone == "a" ? "ff0000" : "0000ff"}`
+        text "Pressed""#,
+            "color:#0000ffff!important",
+        ),
+    ] {
+        let (_temp, mut request) = tone_fixture(view);
+        for development in [true, false] {
+            request.development = development;
+            let site = crate::prepare(&request).unwrap();
+            let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+            assert!(html.contains(css), "{view}");
+        }
+    }
+}
+
+#[test]
+fn invalid_string_choices_refuse_publication() {
+    for (view, why) in [
+        (
+            r#"view color=`#${tone == "a" ? "ff0000" : "zzz"}`"#,
+            "BadColor",
+        ),
+        (
+            r#"view color=`#${tone}00000`"#,
+            "finite constant alternatives",
+        ),
+    ] {
+        let (_temp, mut request) = tone_fixture(view);
+        request.development = false;
+        refused(&request, why);
+    }
+}
+
+// Each half fits the budget. Joining them prints the prefix at every
+// level of the choice tree, even when the final expression fits.
+#[test]
+fn a_string_template_with_many_flags_exceeds_the_work_budget() {
+    let flags = 0..12;
+    let states: String = flags
+        .clone()
+        .map(|i| format!("  state b{i} = false\n"))
+        .collect();
+    let writes: String = flags.map(|i| format!("    b{i} = !b{i}\n")).collect();
+    let holes = |start| {
+        (start..start + 6)
+            .map(|i| format!(r#"${{b{i} ? " " : "  "}}"#))
+            .collect::<String>()
+    };
+    let source = format!(
+        r#"component App:
+{states}  derive left = `{}{}`
+  derive right = `{}#112233`
+  action next:
+{writes}  view:
+    column:
+      button "Next" press=next
+      view background-color=(left + right)
+"#,
+        " ".repeat(512),
+        holes(0),
+        holes(6),
+    );
+    let (_temp, request) = fixture(&source);
+    refused(&request, "expression probe exceeded its work budget");
+}

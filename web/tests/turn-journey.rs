@@ -20,6 +20,44 @@ fn delivery_startup_publications() {
     let shell = "      text `${range(marks).length}` testId=\"marked\"";
     let loaded = "resource loaded = inventory() when atCatalogue";
     let other = "      link href=\"/other\" testId=\"away\":";
+    let icon = "symbol:icon|data-exact-route-requests|0 0 24 24|M0 0H1V1Z|";
+    let caption = r#"text "Mark""#;
+    let row = edit(source, &[(caption, r#"text "$symbolRow(""#)]);
+    let state = edit(
+        &row,
+        &[(
+            component,
+            &format!("{component}  state sample = \"{icon}\"\n"),
+        )],
+    );
+    let failure = edit(
+        source,
+        &[
+            (
+                component,
+                &format!("{component}  state sample = \"{icon}\"\n"),
+            ),
+            (
+                shell,
+                &format!(
+                    r#"{shell}
+      text(match failure(loaded) {{ case some(f) => `${{f.code}}|${{f.reason}}`, case none => "$symbolRow(" }}, testId="why")"#
+                ),
+            ),
+        ],
+    );
+    let test_id = edit(
+        &row,
+        &[(r#"testId="marker-0""#, &format!(r#"testId="{icon}""#))],
+    );
+    let comparison = edit(
+        &row,
+        &[(
+            r#"text "Other pane""#,
+            &format!(r#"text (route.name == "{icon}" ? "Matched" : "Other pane")"#),
+        )],
+    );
+    let visible = edit(source, &[(caption, r#"text "data-exact-route-requests""#)]);
     let keyed = edit(source, &[
         (component, concat!(
             "source supplement(id: string) -> Catalogue:\n",
@@ -245,6 +283,11 @@ fn delivery_startup_publications() {
         ), count))])
     };
     for (name, source) in [
+        ("marker-state", state),
+        ("marker-id", test_id),
+        ("marker-failure", failure),
+        ("marker-comparison", comparison),
+        ("marker-caption", visible),
         ("keyed", keyed),
         ("pending", pending),
         ("gate", gate),

@@ -102,6 +102,32 @@ fn a_component_choosing_its_designs_tokens_and_modes_stays_compiled_once() {
 }
 
 #[test]
+fn optional_tints_can_choose_literal_colors_but_the_payload_needs_the_caller() {
+    let source = r##"type Viewport = { width: number }
+component App:
+  view:
+    column:
+      Label(tint=some("#123456"))
+      Label(tint=none)
+component Label(tint: string?, t: number = 1):
+  resource vp = exactViewport() as shape Viewport
+  derive fill = match tint { case some(t) => t, case none => "#abcdef" }
+  view:
+    column:
+      text `${vp.width}` color=fill
+"##;
+    let retained = |src: &str| kept(&contract_syntax::parse(src).unwrap()).0;
+    assert!(retained(source).is_empty());
+    let literal = source.replace("=> t,", "=> \"#123456\",");
+    assert_eq!(retained(&literal), ["Label"]);
+    let arm = literal.replace(
+        "      text `${vp.width}` color=fill",
+        "      match tint:\n        some(t):\n          text \"Label\" color=t\n        case none",
+    );
+    assert_eq!(retained(&arm), ["Label"]);
+}
+
+#[test]
 fn admission_reads_no_measures_an_earlier_design_left() {
     let source = "component App\n  view\n    column\n      Badge(on=true)\n      Badge(on=false)\ncomponent Badge\n  props\n    on: bool\n  view\n    text \"Badge\" margin-top=(on ? \"gap.big\" : \"4px\")\n";
     let file = designed(source, None);

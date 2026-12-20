@@ -49,3 +49,36 @@ fn interpolated_font_math_mounts_with_the_press() {
         .unwrap(),
     );
 }
+
+#[test]
+fn grid_min_tracks_the_root_font_under_a_fixed_font_parent() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/grid-rem.with.rs"));
+    const PIXELS: Links = include!(concat!(env!("OUT_DIR"), "/grid-rem.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/grid-rem.plan"))).unwrap();
+    fn check(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let card = find(&mut engine, "card");
+        assert_eq!(scene.item(card).unwrap().node.width, 85.);
+        for (font, width) in [(22., 100.), (16., 80.)] {
+            assert_eq!(
+                engine.resize(Viewport { font, ..VIEWPORT }),
+                Verdict::Accepted
+            );
+            drain_scene(&mut engine, &mut scene);
+            assert_eq!(scene.item(card).unwrap().node.width, width);
+        }
+    }
+    check(CoreEngine::new(&plan, 7, measured()).unwrap());
+    check(
+        CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, measured(), LINKS)
+        .unwrap(),
+    );
+    assert!(PIXELS.styles.unwrap().named.is_none());
+}
