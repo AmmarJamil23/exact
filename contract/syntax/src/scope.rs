@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+pub(crate) mod defaults;
 mod motion;
 mod summary;
 use motion::{literal_roles, split_top, Part};
@@ -213,12 +214,13 @@ impl Scope {
 /// [`resolve_clock_timelines_in`](crate::clock::resolve_clock_timelines_in),
 /// which knows the bindings that shadow it.
 pub fn rescope(file: &mut File, scope: &Scope) -> Result<(), SyntaxError> {
-    walk(file, scope, None)
+    walk(file, Rewriter::new(scope, None))
 }
 
 fn collect(file: &mut File) -> Seen {
     let mut seen = Seen::default();
-    walk(file, &Scope::default(), Some(&mut seen)).expect("an empty scope refuses nothing");
+    walk(file, Rewriter::new(&Scope::default(), Some(&mut seen)))
+        .expect("an empty scope refuses nothing");
     seen
 }
 
@@ -269,8 +271,7 @@ struct Seen {
     sources: HashMap<String, Span>,
 }
 
-fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), SyntaxError> {
-    let mut r = Rewriter::new(scope, seen);
+fn walk(file: &mut File, mut r: Rewriter<'_>) -> R {
     let File {
         names,
         routes,
@@ -450,6 +451,7 @@ struct Rewriter<'a> {
     /// Every binding seen, when collecting them.
     seen: Option<&'a mut Seen>,
     command: Option<&'a mut dyn FnMut(&str)>,
+    expression: Option<&'a dyn Fn(&mut Expr)>,
 }
 
 /// The written types no declaration can be (`types` reads them first).
@@ -466,6 +468,7 @@ impl<'a> Rewriter<'a> {
             callable: Vec::new(),
             seen,
             command: None,
+            expression: None,
         }
     }
 
@@ -604,15 +607,12 @@ impl<'a> Rewriter<'a> {
             }
         }
         for q in sequences {
-            let options = q.options.iter_mut().map(|o| &mut o.1);
-            for e in q
-                .gate
-                .iter_mut()
-                .chain(q.key.iter_mut())
-                .chain([&mut q.tracks])
-                .chain(options)
-            {
+            for e in q.gate.iter_mut().chain(&mut q.key) {
                 self.expr(e)?;
+            }
+            self.expr(&mut q.tracks)?;
+            for (_, value, _) in &mut q.options {
+                self.expr(value)?;
             }
         }
         self.nodes(view)?;
@@ -1377,6 +1377,10 @@ impl<'a> Rewriter<'a> {
     }
 
     fn expr(&mut self, e: &mut Expr) -> R {
+        if let Some(rewrite) = self.expression {
+            rewrite(e);
+            return Ok(());
+        }
         match e {
             Expr::Ident(name, span) => {
                 if !self.local(name) {
