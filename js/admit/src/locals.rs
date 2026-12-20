@@ -364,7 +364,10 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
             continue;
         };
         let scope = scopes.symbol_scope_id(symbol);
-        let mut record = |id| *uses.entry(id).or_insert(symbol) == symbol;
+        let mut record = |id| {
+            uses.entry(id).or_insert_with(Vec::new).push(symbol);
+            true
+        };
         let initializer = |init| numeric(init, &mut |r| numbers.contains(&r) && record(r), 0);
         if vars.declare
             || scopes.scope_flags(scope).is_ts_module_block()
@@ -399,18 +402,17 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
         }
     }
 
-    // Each read serves at most one initializer or store. Withdraw all
-    // dependents of an unknown value, even around a cycle of assignments.
+    // In i = j = n, both i and j depend on the same read of n.
     let mut pending: Vec<_> = uses
-        .iter()
-        .filter_map(|(r, &s)| (!numbers.contains(r)).then_some(s))
+        .extract_if(|r, _| !numbers.contains(r))
+        .flat_map(|(_, targets)| targets)
         .collect();
     let mut removed = HashSet::new();
     while let Some(symbol) = pending.pop() {
         if removed.insert(symbol) {
             for id in scopes.get_resolved_reference_ids(symbol) {
                 numbers.remove(id);
-                pending.extend(uses.remove(id));
+                pending.extend(uses.remove(id).into_iter().flatten());
             }
         }
     }

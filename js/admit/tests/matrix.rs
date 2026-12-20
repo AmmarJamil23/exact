@@ -764,6 +764,7 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
 #[test]
 fn seeded_numeric_indices() {
     let proven = [
+        "function f(a) { let i = 0, j = 0, n = 1; i = j = n; return a[i] + a[j]; }",
         "function origin(map, def) { return map[typeof def.value]; }",
         "function pad(s, dir) { return s[dir === 'right' ? 'padEnd' : 'padStart'](8, '0'); }",
         "function f(a, i) { const j = (i + 2) % 10; a[j] = a[(i + 4) % 10]; }",
@@ -800,6 +801,7 @@ fn seeded_numeric_indices() {
         "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
     ];
     let unknown = [
+        "function f(a, key) { let i = 0, j = 0, n = 1; n = key; i = j = n; return a[j]; }",
         "function f(a, x, y) { let j = x % y; j += x; return a[j]; }",
         "function f(a, x, y) { return a[a[x] * y]; }",
         "function f(a, i) { return a[typeof a[i]]; }",
