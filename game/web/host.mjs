@@ -111,7 +111,7 @@ export async function open(canvas, options = {}) {
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusout', event => { if (!(options.keyTarget ?? canvas).contains(event.relatedTarget)) release(event); }); else listen(canvas, 'blur', release); listen(window, 'blur', release);
   listen(canvas, 'lostpointercapture', e => cancel(e.pointerId, e));
   for (const [event, phase] of [['pointerdown', 'Down'], ['pointermove', 'Move'], ['pointerup', 'Up'], ['pointercancel', 'Cancel']]) listen(canvas, event, e => {
-    if (contacts.size && !contacts.has(e.pointerId)) return;
+    if (resting() || (contacts.size && !contacts.has(e.pointerId))) return;
     if (phase === 'Down') { canvas.focus(); canvas.setPointerCapture(e.pointerId); }
     else if (!contacts.size && (phase !== 'Move' || e.pointerType === 'touch')) return;
     const box = canvas.getBoundingClientRect();

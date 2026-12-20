@@ -731,6 +731,7 @@ export async function open(canvas, options = {}) {
   return shell.ready;
 }
 function bind({ canvas, options, keys, BRIDGE, held, contacts, buttons, listen, request, failure }) {
+  const resting = () => document.hidden;
   ${keys[1]}
   listen(document, 'visibilitychange', e => { if (document.hidden) release(e); });
 }`;

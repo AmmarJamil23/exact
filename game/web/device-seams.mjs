@@ -23,6 +23,7 @@ ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game
   const BUTTONS = [0, 2, 1, 3, 4], point = (at, phase, e) => { const box = canvas.getBoundingClientRect(); device({ name: 'Pointer', 0: [...at, box.left, box.top, phase] }, e); };
   for (const [name, phase] of [['pointerdown', 0], ['pointermove', 1], ['pointerup', 2], ['pointercancel', 3], ['lostpointercapture', 3]]) {
     const handle = event => {
+      if (resting()) return;
       ${game.touch ? 'if (options.touch && virtualTouch(event, phase)) return;\n      ' : ''}if (owner === null && !phase) { owner = event.pointerId; touch = event.pointerType === 'touch'; canvas.focus(); ${game.pointerLock ? 'if (!owns()) ' : ''}canvas.setPointerCapture(event.pointerId); }
       else if (owner !== event.pointerId) { if (${game.pointerLock ? '!owns() && ' : ''}owner === null && phase === 1 && event.pointerType !== 'touch') point([event.clientX, event.clientY], 1, event); return; }
       if (phase < 3) last = [event.clientX, event.clientY];
@@ -44,8 +45,7 @@ ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game
 // contact path for a game that already has a stick or a picking gesture.
 const TOUCH_PAGE = `  const virtualTouch = (event, phase) => {
     const id = event.pointerId, previous = contacts.get(id);
-    if (!previous && (owner === id || event.pointerType !== 'touch')) return false;
-    if (resting() || (!previous && phase)) return true;
+    if (!previous && (phase || owner === id || event.pointerType !== 'touch')) return false;
     const before = previous?.held ?? new Set();
     let next = new Set();
     if (phase > 1) contacts.delete(id);
