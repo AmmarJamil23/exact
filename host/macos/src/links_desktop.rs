@@ -618,6 +618,7 @@ fn emit_multi_window_and_host_command_links(
 }
 @inline(__always) func settleMacAccessory(_ host: SessionView) {}
 @inline(__always) func hideMacWindowIfKept(_ window: ExactWindow) -> Bool { false }
+@inline(__always) func refreshMacDock() {}
 @inline(__always) func clearMacReopen(_ window: ExactWindow) {}
 "#);
     let has_registry = selected.nav_chrome
@@ -644,11 +645,8 @@ func appLiveWindowCount(_ app: ExactMacAppDelegate?) -> Int {
 "#,
         );
     } else {
-        let install = if retains_window {
-            "win.delegate = app"
-        } else {
-            ""
-        };
+        let delegate = "win.delegate = app";
+        let install = if retains_window { delegate } else { "" };
         swift.push_str(&format!(
             "@inline(__always) func registerAppWindow(_ app: ExactMacAppDelegate, _ win: ExactWindow, sessionId: UInt64 = 1) {{ {install} }}\n"
         ));
@@ -749,7 +747,7 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
             "exact_session_take_window_intent"
         };
         swift.push_str(
-            r#"func drainAppWindowIntents(_ host: SessionView) {
+            r#"@MainActor func drainAppWindowIntents(_ host: SessionView) {
   guard let session = host.session, let app = NSApp.delegate as? ExactMacAppDelegate,
     let registry = app.windowRegistryStorage as? MacWindowRegistry,
     registry.checkOpening(host, epoch: exact_app_auth_epoch(host.appHandle))
