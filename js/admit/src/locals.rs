@@ -11,6 +11,7 @@ use oxc_parser::Parser;
 use oxc_semantic::{NodeId, ReferenceId, Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType};
 use std::collections::{HashMap, HashSet};
+use AstKind::{TSArrayType, TSIndexedAccessType, TSTypeAnnotation};
 
 #[derive(Default)]
 pub(crate) struct Locals {
@@ -73,10 +74,16 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     if parsed.program.source_type.is_typescript() {
         // A type-only declaration cannot establish a runtime binding.
         for node in built.semantic.nodes().iter() {
-            if let AstKind::TSTypeAnnotation(annotation) = node.kind() {
+            if matches!(
+                node.kind(),
+                TSTypeAnnotation(_) | TSArrayType(_) | TSIndexedAccessType(_)
+            ) {
+                // The outer type comes first when nested arrays share a start.
+                let span = node.span();
                 locals
                     .annotations
-                    .insert(annotation.span.start as usize, annotation.span.end as usize);
+                    .entry(span.start as usize)
+                    .or_insert(span.end as usize);
             }
         }
         return locals;

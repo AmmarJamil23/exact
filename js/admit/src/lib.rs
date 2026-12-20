@@ -171,19 +171,19 @@ fn inspect(
     };
 
     if src.len() == bundle.src.len()
-        && tokens.iter().any(|t| t.kind == TokKind::Other(':'))
+        && tokens.iter().any(|t| match &t.kind {
+            TokKind::Other(':' | '<') => true,
+            TokKind::Ident(id) => matches!(id.as_ref(), "as" | "satisfies" | "type"),
+            _ => false,
+        })
         && (bundle.locals.get().is_some() || !locals::parses_as_js(src))
     {
         let annotations = &bundle.locals().annotations;
-        if !annotations.is_empty() {
-            let mut end = 0;
-            tokens.retain(|tok| {
-                if let Some(&next) = annotations.get(&tok.start) {
-                    end = end.max(next);
-                }
-                tok.start >= end
-            });
-        }
+        let mut end = 0;
+        tokens.retain(|tok| {
+            end = end.max(annotations.get(&tok.start).copied().unwrap_or(0));
+            tok.start >= end
+        });
     }
 
     const BRACE_FN: u8 = 1 << 0;
