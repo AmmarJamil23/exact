@@ -348,11 +348,18 @@ fn initialized_at(semantic: &Semantic<'_>, id: NodeId) -> Option<(ScopeId, u32)>
             | ExpressionStatement(_)
             | ReturnStatement(_)
             | VariableDeclaration(_) => {}
+            IfStatement(s) if end <= s.test.span().end => {}
+            WhileStatement(s) if end <= s.test.span().end => {}
+            ConditionalExpression(e) if end <= e.test.span().end => {}
+            LogicalExpression(e) if end <= e.left.span().end => {}
             CallExpression(call) if !call.optional => {}
             ComputedMemberExpression(m) if !m.optional => {}
             StaticMemberExpression(m) if !m.optional => {}
             AssignmentExpression(a) if !a.operator.is_logical() || end <= a.left.span().end => {}
-            ForStatement(stmt) if end <= stmt.init.as_ref()?.span().end => {
+            ForStatement(stmt)
+                if stmt.test.as_ref().is_some_and(|t| end <= t.span().end)
+                    || stmt.init.as_ref().is_some_and(|i| end <= i.span().end) =>
+            {
                 let scope = match nodes.parent_kind(parent.id()) {
                     BlockStatement(_) | FunctionBody(_) => parent.scope_id(),
                     _ => stmt.scope_id.get()?,
@@ -454,16 +461,12 @@ fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<Ref
         }
         let mut starts = HashMap::new();
         if initialized && vars.kind.is_var() {
-            if let Some((block, start)) = initialized_at(semantic, decl_id) {
-                starts.insert(block, start);
-            }
+            starts.extend(initialized_at(semantic, decl_id));
         } else if vars.kind == Let && scopes.scope_flags(scope).is_function() {
-            for r in writes() {
-                if let Some((block, start)) = initialized_at(semantic, nodes.parent_id(r.node_id()))
-                {
-                    let first = starts.entry(block).or_insert(start);
-                    *first = (*first).min(start);
-                }
+            let conversions = writes().map(|r| nodes.parent_id(r.node_id()));
+            for (block, start) in conversions.filter_map(|id| initialized_at(semantic, id)) {
+                let first = starts.entry(block).or_insert(start);
+                *first = (*first).min(start);
             }
         }
         if starts.is_empty() {
