@@ -803,23 +803,18 @@ fn date_input_keeps_accepted_verdict_when_change_is_refused_or_skipped() {
 
 #[cfg(exact_select_control)]
 #[test]
-fn native_popup_follows_the_host_font_within_authored_heights() {
-    let plan = contract::compile(
+fn native_popup_follows_the_host_font_within_authored_sizes() {
+    let (mut engine, mut scene) = super::open_popup(
         r#"component App:
   view:
     column:
       select font-size="1rem" align-self="flex-start" min-height=44 aria-label="Size":
-        option "Tall" value="t"
-      select font-size="1rem" height=40 aria-label="Fixed":
-        option "Tall" value="t"
+        option "Alpha" value="t"
+      select font-size="1rem" width=164 height=40 aria-label="Fixed":
+        option "Alpha" value="t"
 "#,
-    )
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.set_native_button_sizing(true);
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    for (step, font) in [16., 52., 16.].into_iter().enumerate() {
+    );
+    for (step, font) in [16., 52., 53., 16.].into_iter().enumerate() {
         if step > 0 {
             assert_eq!(
                 engine.resize(exact_engine_api::Viewport { font, ..VIEWPORT }),
@@ -828,8 +823,14 @@ fn native_popup_follows_the_host_font_within_authored_heights() {
         }
         super::present(&mut engine, &mut scene);
         let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
-        assert_eq!(scene.item(controls[0]).unwrap().node.height, font.max(44.));
-        assert_eq!(scene.item(controls[1]).unwrap().node.height, 40.);
+        let face = scene.item(controls[0]).unwrap().node;
+        if font == 53. {
+            // The UIKit indicator and gap take 42 pt at the largest text size.
+            assert!(face.width >= 5. * font / 2. + 42.);
+        }
+        assert_eq!(face.height, font.max(44.));
+        let fixed = scene.item(controls[1]).unwrap().node;
+        assert_eq!((fixed.width, fixed.height), (164., 40.));
     }
 }
 

@@ -59,9 +59,9 @@ impl CoreLeaf {
         let Some((w, h)) = self.reservation_bounds(&self.measurer.borrow(), font)? else {
             return Ok(default);
         };
-        // UIKit can add title insets for some scripts even with zero configured insets.
+        // Reserve 42 pt for the largest UIKit indicator and gap, plus a point for rounding.
         let m = Measurement {
-            width: default[0].max(w.saturating_add(40 * 64)),
+            width: default[0].max(w.saturating_add(43 * 64)),
             height: default[1].max(h),
             ..Measurement::default()
         };
