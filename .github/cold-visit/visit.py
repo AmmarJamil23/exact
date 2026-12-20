@@ -1,7 +1,7 @@
 """Film #4213 on the reported phone and OS. This test never edits an Exact app."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-import hashlib, json, os, plistlib, shutil, signal, subprocess as sp, time, uuid
+import hashlib, json, os, plistlib, shutil, signal, subprocess as sp, time, traceback, uuid
 from pathlib import Path
 from threading import Event
 from receipts import live, logged, read, sha, write
@@ -10,7 +10,8 @@ SIM = ("xcrun", "simctl")
 HERE = Path(__file__).resolve().parent
 PHONE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
 ID = "org.example.glassvisit"
-VISITS = ["reported-base", "reported-fix", "main-base", "two-fix", "two-base"]
+GAUGE_ID = "org.example.measureturn"
+VISITS = ["reported-base", "reported-fix", "main-base", "main-fix", "two-fix", "two-base"]
 
 
 def tree(bundle):
@@ -70,7 +71,7 @@ def turn_app():
     app.mkdir()
     scene = dict(UISceneConfigurations=dict(UIWindowSceneSessionRoleApplication=[
         dict(UISceneConfigurationName="Default", UISceneDelegateClassName="Turn.Scene")]))
-    info = dict(CFBundleExecutable="Turn", CFBundleIdentifier="org.example.measureturn",
+    info = dict(CFBundleExecutable="Turn", CFBundleIdentifier=GAUGE_ID,
                 CFBundleName="Turn", CFBundlePackageType="APPL", CFBundleVersion="1", MinimumOSVersion="18.0",
                 CFBundleSupportedPlatforms=["iPhoneSimulator"], UIDeviceFamily=[1], LSRequiresIPhoneOS=True,
                 UILaunchScreen={}, UIApplicationSceneManifest=scene,
@@ -131,35 +132,53 @@ def record(udid, program, out):
     assert movie.stat().st_size > 0
 
 
-def film(app, gauge, runtime, common, out):
+def devices():
+    return json.loads(sp.check_output([*SIM, "list", "devices", "-j"], timeout=300))["devices"]
+
+
+@contextmanager
+def fresh_phone(out, runtime, used, template=None):
     out.mkdir()
-    udid = read(*SIM, "create", out.name, PHONE, runtime)
-    assert uuid.UUID(udid)
+    name = "Glass-" + uuid.uuid4().hex[:12] + "-" + out.name
+    args = ["clone", template, name] if template else ["create", name, PHONE, runtime]
+    udid = sp.check_output([*SIM, *args], timeout=300).decode().strip()
+    ident = uuid.UUID(udid)
+    if ident in used:
+        raise RuntimeError("simctl returned a device which already existed")
+    used.add(ident)
     try:
-        logged(out / "boot.log", *SIM, "bootstatus", udid, "-b", timeout=300)
-        read("open", "-g", "-a", Path(os.environ["DEVELOPER_DIR"]) / "Applications/Simulator.app",
-             "--args", "-CurrentDeviceUDID", udid)
-        info, = [d for d in json.loads(read(*SIM, "list", "devices", "-j"))["devices"][runtime]
-                 if d["udid"] == udid]
-        assert info["state"] == "Booted" and info["deviceTypeIdentifier"] == PHONE
-        for bundle in (gauge, app):
-            logged(out / f"install-{bundle.stem}.log", *SIM, "install", udid, bundle, timeout=180)
-        installed = Path(read(*SIM, "get_app_container", udid, ID, "app")).resolve()
-        expected, actual = tree(app), tree(installed)
-        write(out / "device.json", dict(device=info, installed=str(installed), expected=expected, got=actual))
-        assert expected == actual
-        result = HERE / (out.name + ".xcresult")
-        try:
-            with record(udid, installed / "FirstSave", out):
-                logged(out / "tests.log", *common, "-destination", f"id={udid}", "-resultBundlePath",
-                       result, "test-without-building", timeout=480)
-        finally:
-            if result.exists():
-                read("ditto", "-c", "-k", "--keepParent", result, out / "result.zip")
-                logged(out / "export.log", "xcrun", "xcresulttool", "export", "attachments",
-                       "--path", result, "--output-path", out / "pictures", timeout=120)
+        unit, = [d for d in devices()[runtime] if d["udid"] == udid]
+        write(out / "device.json", dict(device=unit, source=template))
+        assert unit["name"] == name and unit["state"] == "Shutdown"
+        assert unit["deviceTypeIdentifier"] == PHONE
+        # Let the official runtime finish migrating once. A clone of the
+        # shut-down template gives each product a fresh, bootable phone.
+        logged(out / "boot.log", *SIM, "bootstatus", udid, "-b",
+               timeout=1200 if template is None else 600)
+        yield udid
     finally:
-        logged(out / "delete.log", *SIM, "delete", udid, timeout=180)
+        logged(out / "delete.log", *SIM, "delete", udid, timeout=300)
+
+
+def film(udid, app, gauge, common, out):
+    checked = {}
+    for source, ident in ((gauge, GAUGE_ID), (app, ID)):
+        logged(out / f"install-{source.stem}.log", *SIM, "install", udid, source, timeout=180)
+        path = Path(read(*SIM, "get_app_container", udid, ident, "app")).resolve()
+        checked[ident] = dict(path=str(path), expected=tree(source), got=tree(path))
+    write(out / "installed.json", dict(simulator=udid, bundles=checked))
+    assert all(b["expected"] == b["got"] for b in checked.values()), checked
+    installed = Path(checked[ID]["path"])
+    result = HERE / (out.name + ".xcresult")
+    try:
+        with record(udid, installed / "FirstSave", out):
+            logged(out / "tests.log", *common, "-destination", f"id={udid}", "-resultBundlePath",
+                   result, "test-without-building", timeout=480)
+    finally:
+        if result.exists():
+            read("ditto", "-c", "-k", "--keepParent", result, out / "result.zip")
+            logged(out / "export.log", "xcrun", "xcresulttool", "export", "attachments",
+                   "--path", result, "--output-path", out / "pictures", timeout=120)
 
 
 def main():
@@ -178,14 +197,21 @@ def main():
     logged(out / "compile.log", *common, "-destination", "generic/platform=iOS Simulator",
            "build-for-testing", timeout=300)
     rid = runtime(out)
+    used = {uuid.UUID(d["udid"]) for group in devices().values() for d in group}
     failures = []
-    for name in VISITS:
-        print(name, flush=True)
-        try:
-            film(apps[name], gauge, rid, common, out / name)
-        except Exception as err:
-            print(repr(err), flush=True)
-            failures.append([name, repr(err)])
+    with fresh_phone(out / "template", rid, used) as template:
+        logged(out / "shutdown.log", *SIM, "shutdown", template, timeout=300)
+        for name in VISITS:
+            print(name, flush=True)
+            try:
+                folder = out / name
+                with fresh_phone(folder, rid, used, template) as udid:
+                    film(udid, apps[name], gauge, common, folder)
+            except Exception:
+                detail = traceback.format_exc()
+                print(detail, flush=True)
+                (out / (name + "-failed.txt")).write_text(detail)
+                failures.append(name)
     write(out / "failures.json", failures)
     assert not failures, failures
 
