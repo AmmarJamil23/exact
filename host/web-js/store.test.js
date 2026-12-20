@@ -939,28 +939,30 @@ test('the render fetch boundary defers effective credentials before the cache or
 test('the Supabase recipe reads the current session and retries only a lost refresh reply', async () => {
   const { runInNewContext } = await import('node:vm');
   const { transformSync } = await import('rolldown/utils');
-  const guide = await Bun.file(new URL('../../docs/contract-for-agents.md', import.meta.url)).text();
-  const source = guide.split('### Supabase session\n')[1].split('```ts\n').slice(1, 3)
+  const doc = path => Bun.file(new URL('../../docs/' + path, import.meta.url)).text();
+  const guide = (await doc('contract-for-agents.md')).split('### Supabase session\n')[1];
+  const source = [...guide.split('```ts\n').slice(1, 3), (await doc('recipes/supabase.md')).split('```ts\n')[1]]
     .map(block => block.split('\n```')[0]).join('\n').replace(/^import .*$/gm, '').replace(/^export /gm, '');
   const code = transformSync('supabase.ts', source, { define: { 'import.meta.env': '{}' } }).code;
   const requests = [];
-  let reply;
-  const fetch = async (_, init) => {
-    requests.push(init.body ? JSON.parse(init.body) : init.headers.Authorization);
-    if (reply) return reply();
-    throw Error('sent');
+  let reply = () => { throw Error('sent'); };
+  const fetch = async (_, { body, headers }) => {
+    requests.push(body ? JSON.parse(body) : headers.Authorization);
+    return reply();
   };
-  const { session, signOut, signInWithApple, supabase, PROJECT } = runInNewContext(code + '\n({ session, signOut, signInWithApple, supabase, PROJECT })', { fetch });
-  const kept = (token, is_anonymous = false) => JSON.stringify({ project: PROJECT, user: { id: 'a', is_anonymous }, access_token: token, refresh_token: 'old', expires_at: 3600, expires_in: 3600 });
+  const { session, signOut, signInWithApple, supabase, PROJECT, sources } = runInNewContext(code + '\n({ session, signOut, signInWithApple, supabase, PROJECT, sources })', { fetch });
+  const kept = (token, is_anonymous) => JSON.stringify({ project: PROJECT, user: { id: 'a', is_anonymous }, access_token: token, refresh_token: 'old', expires_at: 3600, expires_in: 3600 });
   let local = kept('old'), shared = null;
   const store = { get: () => local, set: (_, value) => { shared = value; }, forget: () => { shared = null; }, exclusive: (_, work) => { local = shared; return work(); } };
   expect(await session(store, 0)).toBeNull();
+  expect((await sources.currentSession([0], store)).anonymous).toBe(true);
   shared = kept('rotated');
   expect((await session(store)).access_token).toBe('rotated');
   await expect(supabase(store, 3600000, 'b')).rejects.toMatchObject({ code: 'signed_out' });
   const apple = (now, switching = false) => signInWithApple(store, 'apple', 'nonce', now, 'a', switching);
-  for (const flag of ['false', false]) {
+  for (const flag of [false, 'false', null, undefined]) {
     shared = kept('rotated', flag);
+    expect((await sources.currentSession([0], store)).anonymous).toBe(false);
     for (const now of [0, 3600000]) await expect(apple(now)).rejects.toMatchObject({ code: 'already_linked' });
   }
   expect(requests).toHaveLength(0);
@@ -972,6 +974,7 @@ test('the Supabase recipe reads the current session and retries only a lost refr
   expect([shared, requests.slice(1)]).toEqual([null, ['Bearer rotated']]);
   const fresh = { access_token: 'a.b_1-~/+=', refresh_token: 'next', expires_in: 3600, user: { id: 'a' } };
   shared = kept('expired', true);
+  expect((await sources.currentSession([0], store)).anonymous).toBe(true);
   for (const fields of [{ access_token: '\r\n' }, { access_token: 'a\nb' }, { access_token: 'a b' }, { refresh_token: '' }, { expires_in: '3600' }, { expires_in: 0.5 }, { user: { id: 'b' } }]) {
     reply = () => Response.json({ ...fresh, ...fields });
     for (const run of [() => session(store, 3600000), () => apple(0)]) {
