@@ -979,7 +979,7 @@ fn expand_a_full_chain_on_a_small_stack() {
         src += &format!("  action a{count}\n    {guard}n = 1\n  view\n    text n.toString()\n");
         let file = crate::parse(&src).unwrap();
         std::thread::Builder::new()
-            .stack_size(2 << 20)
+            .stack_size(1664 << 10)
             .spawn(move || {
                 let actions = &file.components[0].actions;
                 let records = super::record_constructors(&file);
