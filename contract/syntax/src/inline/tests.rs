@@ -849,17 +849,20 @@ fn gated_device_fact_is_lifted_per_instance_and_hoisted_refreshes_rewrite() {
 }
 
 #[test]
-fn lifting_an_only_component_reuses_its_expanded_action_body() {
-    let file = crate::parse(
-        "component App\n  state n = 0\n  action inc\n    n = n + 1\n  action tap\n    inc()\n  view\n    text n.toString()\n",
-    )
-    .unwrap();
-    let (called, errors) = super::calls::expand_file(&file);
-    assert!(errors.is_empty());
-    let body = called.components[0].actions[1].body.as_ptr();
-    let (expanded, errors) = super::calls::lift(called, true, Default::default());
-    assert!(errors.is_empty());
-    assert_eq!(expanded.root.actions[1].body.as_ptr(), body);
+fn lifting_reuses_the_roots_expanded_action_body() {
+    let app = "component App\n  state n = 0\n  action inc\n    n = n + 1\n  action tap\n    inc()\n  view\n    ";
+    for view in [
+        "text n.toString()",
+        "Child()\ncomponent Child\n  view\n    text \"child\"",
+    ] {
+        let file = crate::parse(&format!("{app}{view}\n")).unwrap();
+        let (called, errors) = super::calls::expand_file(&file);
+        assert!(errors.is_empty());
+        let body = called.components[0].actions[1].body.as_ptr();
+        let (expanded, errors) = super::calls::lift(called, true, Default::default());
+        assert!(errors.is_empty());
+        assert_eq!(expanded.root.actions[1].body.as_ptr(), body, "{view}");
+    }
 }
 
 #[test]
