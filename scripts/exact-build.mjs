@@ -168,7 +168,7 @@ export async function sdkSource(checkout, app, lookup) {
   try {
     step(['read-tree', head]);
     step(['add', '-A', ...paths]);
-    const diff = git(root, ['diff', '--cached', '--full-index', '--binary', '--no-renames', '--no-ext-diff', '--no-textconv', sdk.upstream, ...paths], env);
+    const diff = git(root, ['diff-index', '--cached', '--full-index', '--binary', '--no-renames', '--no-ext-diff', '--no-textconv', sdk.upstream, ...paths], env);
     if (diff.status !== 0) throw new Error(`git diff against the SDK snapshot failed: ${diff.stderr.toString().trim()}`);
     if (diff.stdout.length > MAX_PATCH) throw new Error(`this checkout's changes come to ${diff.stdout.length >> 10} KiB; the service takes ${MAX_PATCH >> 20} MiB at most`);
     return { commit, patch: diff.stdout.length ? diff.stdout : null };

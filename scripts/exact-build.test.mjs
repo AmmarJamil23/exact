@@ -157,18 +157,21 @@ test('a linked worktree sends both pending and committed changes to the Exact 2 
   try {
     const main = resolve(dir, 'main'), linked = resolve(dir, 'linked\u00a0'), app = resolve(linked, '..project');
     git(dir, 'init', '-q', main);
-    writeFileSync(resolve(main, 'sdk.txt'), 'one\n');
+    writeFileSync(resolve(main, 'sdk.txt'), 'left\none\nright\n');
     git(main, 'add', '.'); git(main, 'commit', '-qm', 'one');
     const head = git(main, 'rev-parse', 'HEAD');
     git(main, 'worktree', 'add', '-q', '--detach', linked);
     expect(statSync(resolve(linked, '.git')).isFile()).toBe(true);
-    writeFileSync(resolve(linked, 'sdk.txt'), 'two\n');
+    writeFileSync(resolve(linked, 'sdk.txt'), 'left\ntwo\nright\n');
     mkdirSync(app);
     writeFileSync(resolve(app, 'app.contract'), 'app only');
     const source = () => sdkSource(linked, app, async () => ({ upstream: head }));
     const pending = await source();
     expect(pending.commit).toBe(head);
     expect(pending.patch.toString().trim()).toBe(git(linked, 'diff', '--full-index', '--no-ext-diff', '--no-textconv', 'HEAD', '--', 'sdk.txt'));
+    git(main, 'config', 'color.ui', 'always');
+    git(main, 'config', 'diff.noPrefix', 'true');
+    git(main, 'config', 'diff.context', '0');
     git(main, 'update-ref', 'refs/remotes/origin/exact2-release', head);
     git(linked, 'commit', '-qam', 'two');
     expect(await source()).toEqual(pending);
