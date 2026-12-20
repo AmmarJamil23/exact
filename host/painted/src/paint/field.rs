@@ -693,7 +693,7 @@ impl Painter {
         editing: Rect4,
         outer: &Shape,
         ts: Transform,
-    ) {
+    ) -> Option<(f32, f32)> {
         // A tape keeps the field's text itself: the shell's view goes with
         // its node (`tape.rs`).
         let hosted = crate::fields::hosts(node) && self.backend.name() != "tape";
@@ -757,7 +757,7 @@ impl Painter {
             if ringed {
                 self.paint_focus_ring(node, ring_choice, edge, ts);
             }
-            return;
+            return None;
         }
         // Painted fields keep their unsnapped layout width so text wrapping
         // agrees with `scrollMetrics()`.
@@ -806,12 +806,6 @@ impl Painter {
             previous.filter(|_| multiline).map(|f| f.paragraph.as_ref()),
         );
         walk.text.insert(node.key, paragraph.clone());
-        let mut oy = content.1
-            + if multiline {
-                0.0
-            } else {
-                (content.3 - paragraph.height) / 2.0
-            };
         // The field names its inks by role: the placeholder's, and the grey
         // of a disabled one (the neutral look's, LLP 1115.000 D17, and
         // Material's `onSurfaceVariant` and `onSurface` at 38 %).
@@ -841,20 +835,6 @@ impl Painter {
         if native && disabled && !authored_ink {
             ink = look::role("GrayText", self.dark);
         }
-        // A single line is shaped unconstrained, so `text-align` places
-        // it here; a textarea's paragraph is laid out at the field's
-        // width and aligns its own lines.
-        let mut ox = content.0
-            + if multiline {
-                0.0
-            } else {
-                line_left(
-                    computed.text_align,
-                    computed.direction,
-                    content.2,
-                    paragraph.width,
-                )
-            };
         let base = RunPaint {
             color: ink,
             source: node.id,
@@ -886,9 +866,18 @@ impl Painter {
         );
         field.stamp = node.paragraph_stamp();
         field.set_scroll(walk.scene.scroll.get(&node.id).copied().unwrap_or_default());
-        let translation = field.scroll_translation(field.scroll);
-        ox += translation.0;
-        oy += translation.1;
+        let (mut ox, oy) = field.text_origin(field.scroll);
+        // An empty field aligns the caret independently of the placeholder's width.
+        if placeholder && !multiline {
+            ox = content.0
+                + line_left(
+                    computed.text_align,
+                    computed.direction,
+                    content.2,
+                    paragraph.width,
+                )
+                + field.scroll_translation(field.scroll).0;
+        }
         self.backend.push_clip(&padding, ts);
         let selection = walk.scene.selection.filter(|_| focused);
 
@@ -971,7 +960,11 @@ impl Painter {
                 }
                 field.windows_hosted = true;
                 walk.fields.insert(node.id, Rc::new(field));
-                return;
+                return if placeholder {
+                    paragraph.baseline_at((ox, oy))
+                } else {
+                    None
+                };
             }
         }
         if let Some(backgrounds) = backgrounds {
@@ -1121,6 +1114,7 @@ impl Painter {
             self.paint_focus_ring(node, ring_choice, edge, ts);
         }
         walk.fields.insert(node.id, Rc::new(field));
+        paragraph.baseline_at((ox, oy))
     }
 }
 

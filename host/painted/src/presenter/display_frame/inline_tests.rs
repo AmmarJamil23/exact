@@ -19,6 +19,7 @@ fn text_baselines_follow_the_row_and_the_acknowledged_padding() {
         text "Large" testId="large" font-size=32
         text "Small" testId="small" font-size=13
       text "Moving" testId="moving" padding-top=inset
+      input testId="words" value="Hi" font-size=24 font-weight=600 line-height=1.2 height=28.8 padding=0 border="none"
 "#;
     let (mut p, _, _) = boot_app(source);
     let first = submit(&mut p).unwrap();
@@ -32,12 +33,16 @@ fn text_baselines_follow_the_row_and_the_acknowledged_padding() {
     assert!((a - b).abs() <= 0.5, "{a} vs {b}");
     assert!(p.rect_of(large).unwrap().1 < p.rect_of(small).unwrap().1);
     assert_eq!(baseline_of(&mut p, grow), None);
+    let words = id(&p, "words");
+    let field = baseline_of(&mut p, words).unwrap();
     let y = baseline_of(&mut p, moving).unwrap();
     viewport_action(&mut p, "grow");
     let next = submit(&mut p).unwrap();
     assert_eq!(baseline_of(&mut p, moving), Some(y));
+    assert_eq!(baseline_of(&mut p, words), Some(field));
     assert!(complete(&mut p, &next));
     assert!((baseline_of(&mut p, moving).unwrap() - y - 28.).abs() <= 0.01);
+    assert!((baseline_of(&mut p, words).unwrap() - field - 28.).abs() <= 0.01);
 }
 
 #[test]

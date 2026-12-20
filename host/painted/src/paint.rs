@@ -1309,7 +1309,7 @@ impl Painter {
                 walk.boxes[owner].editing_fit = Some(Box::new(
                     self.field_editing_fit(walk, node, &paint, offset, ts),
                 ));
-                self.text_input(
+                walk.boxes[owner].baseline = self.text_input(
                     walk,
                     node,
                     rect,
