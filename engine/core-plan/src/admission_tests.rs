@@ -5,6 +5,20 @@ use exact_plan::{BindingKind, BindingsId, BindingsRow, NodesId, TypeKind};
 use exact_schema::{NodeType, PropId, StyleId};
 
 #[test]
+fn record_defaults_and_computed_delays_choose_independent_tables() {
+    use exact_plan::table_id::{DEFAULT_MASK, TIMER_MASK};
+    for delayed in [false, true] {
+        let decoder = Decoder::with_defaults(TIMERS, false, false, delayed);
+        let mask = Links { decoder, ..DYNAMIC }.admitted_tables_mask();
+        assert_eq!(mask & DEFAULT_MASK, DEFAULT_MASK);
+        assert_eq!(
+            mask & TIMER_MASK != 0,
+            delayed && !cfg!(exact_literal_timers)
+        );
+    }
+}
+
+#[test]
 fn indexed_repeated_bindings_keep_exact_counts_sites_and_fail_closed_verdicts() {
     let seed = hello();
     let style = |id: StyleId, expr: Code, written: bool| BindingsRow {
