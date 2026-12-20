@@ -288,6 +288,17 @@ test('a fresh debug compiler takes precedence for dev flags and over an allowed 
   } finally { built.done(); fetched.done(); }
 });
 
+test.each(['contract', 'exact-web-js'])('%s from another checkout cannot hide a matching fetched compiler', name => {
+  const m = machine([{ source: 'fetched', inputs: ours }], { rust: false, crates: [name] });
+  try {
+    const source = resolve(m.env.HOME, 'other checkout/src/main.rs');
+    mkdirSync(dirname(source), { recursive: true });
+    writeFileSync(resolve(dirname(source), '../Cargo.toml'), `[package]\nname="${name}"\n`);
+    const debug = debugCompiler(m.env.CARGO_TARGET_DIR, name, source);
+    assert.equal(compilerFrom(name, debug, m.env)?.path, m.bin(name));
+  } finally { m.done(); }
+});
+
 test('a set kept without build verification answers only in the absence of fresh debug', () => {
   const m = machine([{ source: 'built', inputs: ours, verifiedBuild: false }], { rust: true });
   try {

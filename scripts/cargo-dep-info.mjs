@@ -1047,7 +1047,7 @@ function manifestInputs(dirs, manifests) {
 /** Whether `product` is newer than everything Cargo's dep-info `dep` says
  * it was built from, its manifests and locks, and what the build scripts declared
  * (`cargo:rerun-if-changed`, beside each `out/` it read). */
-export function fresh(product, dep, also = []) {
+export function fresh(product, dep, also = [], packages = []) {
   try {
     const text = readFileSync(dep, 'utf8');
     const files = text.slice(text.indexOf(': ') + 2).trim().split(/(?<!\\)\s+/).map(f => f.replace(/\\ /g, ' '));
@@ -1068,6 +1068,10 @@ export function fresh(product, dep, also = []) {
     const newer = f => newerThan(f, built);
     if ([...also, ...manifestInputs(roots, packageManifests)].some(newer)) return false;
     const byName = Map.groupBy(roots, dir => packageManifests.get(dir).package.name);
+    // A copied compiler's dep-info can still name a different, unchanged checkout.
+    for (const [name, expected] of packages) {
+      if (byName.get(name)?.some(dir => dir !== expected && realpathSync(dir) !== realpathSync(expected))) return false;
+    }
     for (const o of new Set(files.map(buildScriptDir).filter(Boolean))) {
       const name = /[\\/]build[\\/]([^\\/]+?)(?:-[0-9a-f]{16}|[\\/][0-9a-f]{16})$/.exec(o)?.[1];
       const dirs = byName.get(name);
@@ -1199,10 +1203,11 @@ export function refreshWorkspaceBindings(workspace, target, profile, env) {
   return metadata;
 }
 
-/** `fresh`, for a compiler binary: also stale after an edit to the lockfile
- * or to the manifest of the workspace or of any crate it was built from. */
+const compilerPackages = [['contract', resolve(ROOT, 'contract/cli')], ['exact-web-js', resolve(ROOT, 'host/web-js')]];
+
+/** Check compiler sources against this checkout, including its workspace manifest and lockfile. */
 export function freshCompiler(product) {
-  return fresh(product, depInfoOf(product), [resolve(ROOT, 'Cargo.lock'), resolve(ROOT, 'Cargo.toml')]);
+  return fresh(product, depInfoOf(product), [resolve(ROOT, 'Cargo.lock'), resolve(ROOT, 'Cargo.toml')], compilerPackages);
 }
 
 function targetMatchesWasm32(target) {
