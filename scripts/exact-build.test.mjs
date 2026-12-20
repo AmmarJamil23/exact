@@ -162,10 +162,15 @@ test('a linked worktree sends both pending and committed changes to the Exact 2 
     const head = git(main, 'rev-parse', 'HEAD');
     git(main, 'worktree', 'add', '-q', '--detach', linked);
     expect(statSync(resolve(linked, '.git')).isFile()).toBe(true);
-    writeFileSync(resolve(linked, 'sdk.txt'), 'two\n');
     mkdirSync(app);
     writeFileSync(resolve(app, 'app.contract'), 'app only');
     const source = () => sdkSource(linked, app, async () => ({ upstream: head }));
+    git(main, 'config', 'status.showUntrackedFiles', 'no');
+    const added = resolve(linked, 'arm.swift');
+    writeFileSync(added, 'import Foundation\n');
+    expect((await source()).patch?.toString() ?? '').toContain('+import Foundation');
+    rmSync(added);
+    writeFileSync(resolve(linked, 'sdk.txt'), 'two\n');
     const pending = await source();
     expect(pending.commit).toBe(head);
     expect(pending.patch.toString().trim()).toBe(git(linked, 'diff', '--full-index', '--no-ext-diff', '--no-textconv', 'HEAD', '--', 'sdk.txt'));

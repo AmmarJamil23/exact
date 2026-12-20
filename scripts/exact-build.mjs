@@ -153,7 +153,11 @@ export async function sdkSource(checkout, app, lookup) {
   const commit = out(git(root, ['merge-base', head, release(remote)])) || head;
   const inside = relative(root, app), parts = inside.split(sep), paths = ['--', '.'];
   if (inside && !isAbsolute(inside) && parts[0] !== '..') paths.push(`:(exclude,literal)${parts.join('/')}`);
-  if (commit === head && !out(git(root, ['status', '--porcelain', ...paths]))) return { commit, patch: null };
+  if (commit === head) {
+    const status = git(root, ['status', '--porcelain', '--untracked-files=normal', ...paths]);
+    if (status.status !== 0) refuseGit('status', status);
+    if (!status.stdout.length) return { commit, patch: null };
+  }
   const sdk = await lookup(commit);
   if (!sdk) throw new Error('this Exact checkout has changes of its own, and the build service takes no SDK patch: share from an unchanged checkout');
   if (typeof sdk.upstream !== 'string' || !COMMIT.test(sdk.upstream)) throw new Error(`Exact Build returned an invalid SDK snapshot commit: ${String(sdk.upstream)}`);
