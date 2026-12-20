@@ -380,23 +380,44 @@ impl SubArenaTable {
         });
         if result.is_err() {
             self.rollback(&mut undo);
+            if let Some(entry) = self.arenas.get_mut(&arena) {
+                Self::trim_slots(&mut entry.slots);
+            }
+            self.trim_slot_usage(true);
         } else if !undo.is_empty() {
             undo.clear();
             let slots = &mut self.arenas.get_mut(&arena).unwrap().slots;
-            self.live_slots = self.live_slots - before + slots.len();
-            if slots.is_empty() && slots.capacity() > 16 {
-                *slots = Vec::new();
-            } else if slots.capacity() > 64 && slots.len() * 4 <= slots.capacity() {
-                slots.shrink_to(16);
-            }
-            if self.live_slots == 0 {
-                self.slot_usage = PagedColumn::default();
-            }
+            let after = slots.len();
+            self.live_slots = self.live_slots - before + after;
+            Self::trim_slots(slots);
+            self.trim_slot_usage(after < before);
         }
-        undo.shrink_to(64);
+        let undo_cap = if self.live_slots == 0 { 0 } else { 16 };
+        if undo.capacity() > undo_cap {
+            undo.shrink_to(undo_cap);
+        }
         self.undo_scratch = undo;
         self.debug_assert_ledger_consistent();
         result
+    }
+
+    fn trim_slots(slots: &mut Vec<SlotId>) {
+        if slots.is_empty() && slots.capacity() > 16 {
+            *slots = Vec::new();
+        } else if slots.capacity() > 64 && slots.len() * 4 <= slots.capacity() {
+            slots.shrink_to(16);
+        }
+    }
+
+    fn trim_slot_usage(&mut self, check_pages: bool) {
+        if self.live_slots == 0 {
+            self.slot_usage = PagedColumn::default();
+        } else if check_pages && self.slot_usage.rows.pages.len() > 2 {
+            for page in 0..self.slot_usage.rows.pages.len() {
+                self.slot_usage.drop_empty_page(page);
+            }
+            self.slot_usage.rows.trim();
+        }
     }
 
     /// Release ack-quarantined slot counts once the host acknowledges `epoch`.
@@ -423,7 +444,7 @@ impl SubArenaTable {
             }
         });
         if self.quarantined.is_empty() && self.quarantined.capacity() > 16 {
-            self.quarantined.shrink_to(16);
+            self.quarantined = Vec::new();
         }
     }
 

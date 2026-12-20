@@ -308,7 +308,7 @@ fn apply_labels<V>(
     }
     // Compare against the original receipt, including repeated IDs. A change
     // can become redundant after an earlier update to the same slot.
-    let mut changes = Vec::with_capacity(edits.len());
+    let mut changes = Vec::new();
     for edit in edits {
         let Placed::Update { id, node } = edit else {
             unreachable!()
@@ -542,7 +542,7 @@ pub fn place_prepared<V: Clone>(
         .count(|c| c.rows_reconciled += edits.len() as u64);
     let mut slots = Vec::new();
     if !apply_labels(turn, parent, &mut edits, text)? {
-        let mut keyed = Vec::with_capacity(edits.len());
+        let mut keyed = Vec::new();
         // Take only receipt fields. Keep the bindings and children in the
         // edits until the receipt has placed every row.
         for edit in &mut edits {

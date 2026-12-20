@@ -730,6 +730,7 @@ pub(crate) fn coalesce_splices_batches(
     };
     let mut order_rope = p.order.to_rope();
     let mut edits = edits().peekable();
+    let mut run = Vec::new();
     while let Some(edit) = edits.next() {
         if let SpliceEdit::Require { index, handle } = edit {
             let mut found = None;
@@ -762,7 +763,7 @@ pub(crate) fn coalesce_splices_batches(
             SpliceEdit::Replace { insert, .. } => {
                 // The insertions that follow where this one ends are one insertion with it:
                 // rows mounted in order are one span of the order, not a span a row.
-                let mut run = Vec::new();
+                run.clear();
                 let mut end = u64::from(index) + insert.len() as u64;
                 let mut joined = false;
                 while let Some(SpliceEdit::Replace {

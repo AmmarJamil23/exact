@@ -297,13 +297,47 @@ pub(crate) struct DemandTurn {
     changes: Vec<DemandChange>,
 }
 
+const TURN_SCRATCH_BYTES: usize = 2 * 1024;
+
+fn reuse_vec<T>(v: &mut Vec<T>) {
+    v.clear();
+    let keep = TURN_SCRATCH_BYTES / core::mem::size_of::<T>().max(1);
+    if v.capacity() > keep {
+        v.shrink_to(keep);
+    }
+}
+
 impl DemandTurn {
+    #[cfg(test)]
     pub(crate) fn new(revision: Revision, stamp: DedupStamp) -> Self {
         Self {
             revision,
             stamp,
             ..Default::default()
         }
+    }
+
+    pub(crate) fn begin(&mut self, revision: Revision, stamp: DedupStamp) {
+        self.phase = TurnPhase::ActionSnapshot;
+        self.revision = revision;
+        self.traversal = 0;
+        self.stamp = stamp;
+        debug_assert!(self.overlay.0.is_empty() && self.candidates.is_empty());
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.phase = TurnPhase::ActionSnapshot;
+        self.revision = Revision(0);
+        self.traversal = 0;
+        self.stamp = DedupStamp(0);
+        reuse_vec(&mut self.overlay.0);
+        reuse_vec(&mut self.candidates);
+        reuse_vec(&mut self.scoped);
+        reuse_vec(&mut self.new_roots);
+        reuse_vec(&mut self.released);
+        reuse_vec(&mut self.sources);
+        reuse_vec(&mut self.frontier);
+        reuse_vec(&mut self.changes);
     }
     fn index(&mut self, graph: &mut DemandGraph, id: CellId) -> Result<usize, CoreFault> {
         let cell = graph.cells.get_mut(id.0).ok_or(CoreFault::OutOfBounds)?;

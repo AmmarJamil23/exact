@@ -34,12 +34,46 @@ impl SelectorState {
         })
     }
 
+    pub(super) fn get(&self, input: Input) -> Option<u16> {
+        match input {
+            Input::Hover => (self.flags & FLAG_HOVER != 0).then_some(1),
+            Input::Focus => (self.flags & FLAG_FOCUS != 0).then_some(1),
+            Input::Last => (self.flags & FLAG_LAST != 0).then_some(1),
+            Input::Attribute(k) => self
+                .attrs
+                .as_deref()
+                .and_then(|[a]| a.iter().find_map(|&(key, val)| (key == k).then_some(val))),
+        }
+    }
+
+    pub(crate) fn changes(&self, change: super::StateChange) -> bool {
+        let (input, value) = change.into_input();
+        self.get(input) != value
+    }
+
     pub(super) fn matches(&self, s: Selector) -> bool {
         (!s.hover || self.flags & FLAG_HOVER != 0)
             && (!s.focus || self.flags & FLAG_FOCUS != 0)
             && (!s.last_child || self.flags & FLAG_LAST != 0)
             && s.attribute
                 .is_none_or(|pair| self.attrs.as_deref().is_some_and(|[a]| a.contains(&pair)))
+    }
+
+    pub(super) fn matches_with(&self, s: Selector, input: Input, value: Option<u16>) -> bool {
+        let flag = |bit, target| {
+            if input == target {
+                value.is_some()
+            } else {
+                self.flags & bit != 0
+            }
+        };
+        (!s.hover || flag(FLAG_HOVER, Input::Hover))
+            && (!s.focus || flag(FLAG_FOCUS, Input::Focus))
+            && (!s.last_child || flag(FLAG_LAST, Input::Last))
+            && s.attribute.is_none_or(|(k, v)| match input {
+                Input::Attribute(ik) if ik == k => value == Some(v),
+                _ => self.attrs.as_deref().is_some_and(|[a]| a.contains(&(k, v))),
+            })
     }
 
     pub(super) fn set(&mut self, input: Input, value: Option<u16>) -> Result<bool, CoreFault> {
@@ -190,7 +224,7 @@ impl InlineStyle {
             }
             (Err(i), Some(v)) => {
                 if let Self::Owned(entries) = self {
-                    entries.try_reserve_exact(1)?;
+                    entries.try_reserve(1)?;
                     entries.insert(i, (p.0, v));
                 } else {
                     let mut next = Vec::new();

@@ -463,11 +463,10 @@ impl Gradient {
     /// `wide` (a retained gradient's captured values, LLP 1121 stage 4);
     /// any other colour as ever.
     pub fn resolved_with(&self, dark: bool, wide: Lookup<'_>) -> Vec<(f32, Color)> {
-        if let Some(ramp) = self.interpolated_with(dark, wide) {
-            return ramp
-                .into_iter()
-                .map(|(at, c, a)| (at, Color::from_linear_srgb(c, a)))
-                .collect();
+        if let Some(ramp) =
+            self.collect_interpolated(dark, wide, |at, c, a| (at, Color::from_linear_srgb(c, a)))
+        {
+            return ramp;
         }
         let resolve_color = |color: ColorValue| match color {
             ColorValue::Wide(id) => {
@@ -539,6 +538,15 @@ impl Gradient {
         dark: bool,
         lookup: Lookup<'_>,
     ) -> Option<Vec<(f32, [f64; 3], f64)>> {
+        self.collect_interpolated(dark, lookup, |at, v, a| (at, v, a))
+    }
+
+    fn collect_interpolated<T>(
+        &self,
+        dark: bool,
+        lookup: Lookup<'_>,
+        mut map: impl FnMut(f32, [f64; 3], f64) -> T,
+    ) -> Option<Vec<T>> {
         let how = self.interpolation_with(dark, lookup)?;
         let wide = |c: ColorValue| match c {
             ColorValue::Wide(id) => lookup(id).map(|w| w.half(dark)),
@@ -552,32 +560,86 @@ impl Gradient {
                 })
             }
         };
-        let stops: Vec<(f32, exact_color::Wide)> = self
-            .stops
-            .iter()
-            .filter_map(|s| Some((s.at / 100.0, wide(s.color)?)))
-            .collect();
+        const DUMMY_WIDE: exact_color::Wide = exact_color::Wide {
+            space: exact_color::Space::Srgb,
+            c: [0.0; 3],
+            alpha: 0.0,
+            missing: [false; 4],
+        };
+        let mut inline_stops = [(0.0f32, DUMMY_WIDE); 8];
+        let mut inline_len = 0usize;
+        let mut heap_stops: Vec<(f32, exact_color::Wide)> = Vec::new();
+        for s in &self.stops {
+            let Some(w) = wide(s.color) else {
+                continue;
+            };
+            let entry = (s.at / 100.0, w);
+            if heap_stops.is_empty() && inline_len < inline_stops.len() {
+                inline_stops[inline_len] = entry;
+                inline_len += 1;
+            } else {
+                if heap_stops.is_empty() {
+                    heap_stops.reserve(self.stops.len());
+                    heap_stops.extend_from_slice(&inline_stops[..inline_len]);
+                }
+                heap_stops.push(entry);
+            }
+        }
+        let stops: &[(f32, exact_color::Wide)] = if heap_stops.is_empty() {
+            &inline_stops[..inline_len]
+        } else {
+            &heap_stops
+        };
         const STEPS: usize = 16;
-        let mut out = Vec::with_capacity(stops.len() * STEPS + 2);
-        // Each segment takes its ends as an interpolation does: a component
-        // missing at one end is the other end's (CSS Color 4 §12.4). So a stop
-        // with one is two colours, the end of the segment before it and the
-        // start of the one after.
         let missing = |w: &exact_color::Wide| w.missing.contains(&true);
+        let mut exact_len = 0usize;
+        for (i, &(at, c)) in stops.iter().enumerate() {
+            let has_prev = i > 0;
+            let next = stops.get(i + 1);
+            if has_prev && missing(&c) {
+                exact_len += 1;
+            }
+            if next.is_some() || !has_prev || !missing(&c) {
+                exact_len += 1;
+            }
+            if let Some(&(end, n)) = next {
+                if end > at && (c != n || how.hue == exact_color::HueMethod::Longer) {
+                    exact_len += STEPS - 1;
+                }
+            }
+        }
+        if stops.first().is_some_and(|s| s.0 > 0.0) {
+            exact_len += 1;
+        }
+        if stops.last().is_some_and(|s| s.0 < 1.0) {
+            exact_len += 1;
+        }
+        let mut out = Vec::with_capacity(exact_len);
+        // Before the first stop and after the last, the line is that stop's
+        // colour (CSS Images 4 §3.5.2): its colour in the segment it ends,
+        // a missing component already the other end's.
+        let mut last = (0.0f32, [0.0f64; 3], 0.0f64);
+        let mut push_stop = |at: f32, v: [f64; 3], a: f64| {
+            if out.is_empty() && at > 0.0 {
+                out.push(map(0.0, v, a));
+            }
+            last = (at, v, a);
+            out.push(map(at, v, a));
+        };
         for (i, &(at, c)) in stops.iter().enumerate() {
             let previous = i.checked_sub(1).map(|p| stops[p].1);
             let next = stops.get(i + 1).map(|s| s.1);
             if let Some(p) = previous.filter(|_| missing(&c)) {
                 let (v, a) = exact_color::mix(&p, &c, 1.0, how);
-                out.push((at, v, a));
+                push_stop(at, v, a);
             }
             match next {
                 Some(n) if missing(&c) => {
                     let (v, a) = exact_color::mix(&c, &n, 0.0, how);
-                    out.push((at, v, a));
+                    push_stop(at, v, a);
                 }
                 None if previous.is_some() && missing(&c) => {}
-                _ => out.push((at, c.linear_srgb(), c.alpha)),
+                _ => push_stop(at, c.linear_srgb(), c.alpha),
             }
             let Some(&(end, n)) = stops.get(i + 1) else {
                 continue;
@@ -588,17 +650,11 @@ impl Gradient {
             for k in 1..STEPS {
                 let t = k as f64 / STEPS as f64;
                 let (v, a) = exact_color::mix(&c, &n, t, how);
-                out.push((at + (end - at) * t as f32, v, a));
+                push_stop(at + (end - at) * t as f32, v, a);
             }
         }
-        // Before the first stop and after the last, the line is that stop's
-        // colour (CSS Images 4 §3.5.2): its colour in the segment it ends,
-        // a missing component already the other end's.
-        if let Some(&first) = out.first().filter(|s| s.0 > 0.0) {
-            out.insert(0, (0.0, first.1, first.2));
-        }
-        if let Some(&last) = out.last().filter(|s| s.0 < 1.0) {
-            out.push((1.0, last.1, last.2));
+        if !out.is_empty() && last.0 < 1.0 {
+            out.push(map(1.0, last.1, last.2));
         }
         Some(out)
     }
@@ -659,7 +715,25 @@ impl Gradient {
 pub fn premultiplied_ramp(stops: &[(f32, Color)]) -> Vec<(f32, Color)> {
     const STEPS: usize = 8;
     let rgb = |c: Color, a: u8| Color::rgba(c.r(), c.g(), c.b(), a);
-    let mut out = Vec::with_capacity(stops.len() * 2);
+    let mut exact_len = 0usize;
+    for (i, &(_, c)) in stops.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|p| stops[p].1);
+        let next = stops.get(i + 1).map(|n| n.1);
+        exact_len += 1;
+        if c.a() == 0 {
+            let left = prev.or(next).map_or(c, |n| rgb(n, 0));
+            let right = next.map_or(left, |n| rgb(n, 0));
+            if right != left {
+                exact_len += 1;
+            }
+        }
+        if let Some(n) = next {
+            if c.a() != 0 && n.a() != 0 && c.a() != n.a() && rgb(c, 0) != rgb(n, 0) {
+                exact_len += STEPS - 1;
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(exact_len);
     for (i, &(at, c)) in stops.iter().enumerate() {
         let prev = i.checked_sub(1).map(|p| stops[p].1);
         let next = stops.get(i + 1).map(|n| n.1);
@@ -1139,7 +1213,26 @@ fn stops<'a>(
         }
         conic.then(|| angle(w)).flatten().map(|deg| deg / 3.6)
     };
-    let mut stops: Vec<Stop> = Vec::with_capacity(4);
+    const DUMMY_STOP: Stop = Stop {
+        color: ColorValue::Fixed(Color::TRANSPARENT),
+        at: 0.0,
+        unit: StopUnit::Auto,
+    };
+    let mut inline = [DUMMY_STOP; 8];
+    let mut inline_len = 0usize;
+    let mut heap: Vec<Stop> = Vec::new();
+    let mut push_stop = |stop: Stop| {
+        if heap.is_empty() && inline_len < inline.len() {
+            inline[inline_len] = stop;
+            inline_len += 1;
+        } else {
+            if heap.is_empty() {
+                heap.reserve(inline_len + 4);
+                heap.extend_from_slice(&inline[..inline_len]);
+            }
+            heap.push(stop);
+        }
+    };
     let mut has_px = false;
     for arg in first_stop.into_iter().chain(rest) {
         let words_buf = collect_words(arg);
@@ -1173,7 +1266,7 @@ fn stops<'a>(
             return Err("a color in a profile's space (`color(--name …)`) is drawn by the platform and never mixed: not in a gradient");
         }
         if split == words.len() {
-            stops.push(Stop {
+            push_stop(Stop {
                 color,
                 at: 0.0,
                 unit: StopUnit::Auto,
@@ -1192,15 +1285,25 @@ fn stops<'a>(
             } else {
                 return Err("a conic stop's position is a percentage or an angle");
             };
-            stops.push(Stop { color, at: n, unit });
+            push_stop(Stop { color, at: n, unit });
         }
     }
-    if stops.len() < 2 {
+    let len = if heap.is_empty() {
+        inline_len
+    } else {
+        heap.len()
+    };
+    if len < 2 {
         return Err("a gradient needs at least two colour stops");
     }
-    if stops.len() > MAX_STOPS {
+    if len > MAX_STOPS {
         return Err("a gradient takes at most 64 colour stops");
     }
+    let mut stops = if heap.is_empty() {
+        inline[..inline_len].to_vec()
+    } else {
+        heap
+    };
     if !has_px {
         fix_up(&mut stops);
     }
