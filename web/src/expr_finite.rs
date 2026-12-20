@@ -10,12 +10,13 @@ use exact_plan::bytecode::instructions;
 use exact_plan::{Code, Opcode, TypeKind, Value};
 use std::collections::{BTreeMap, HashMap};
 
-pub(super) fn concat_choices(left: &Entry, right: &Entry) -> Option<Entry> {
+pub(super) fn concat_choices(left: &Entry, right: &Entry, scope: &Scope) -> Checked<Option<Entry>> {
     fn join<'a>(
         left: &'a Entry,
         right: &'a Entry,
         path: &mut BTreeMap<&'a str, bool>,
-    ) -> Option<Entry> {
+        scope: &Scope,
+    ) -> Checked<Option<Entry>> {
         let selected = |mut entry: &'a Entry| {
             while let Some((condition, yes, no)) = entry.choice.as_deref() {
                 entry = match path.get(condition.key()) {
@@ -31,24 +32,36 @@ pub(super) fn concat_choices(left: &Entry, right: &Entry) -> Option<Entry> {
         if let Some((condition, ..)) = choice {
             let mut branch = |taken| {
                 if condition.taken.is_some_and(|known| known != taken) {
-                    return Some(Entry::default());
+                    return Ok(Some(Entry::default()));
                 }
                 path.insert(condition.key(), taken);
-                let joined = join(left, right, path);
+                let joined = join(left, right, path, scope);
                 path.remove(condition.key());
                 joined
             };
-            let (yes, no) = (branch(true)?, branch(false)?);
+            let Some(yes) = branch(true)? else {
+                return Ok(None);
+            };
+            let Some(no) = branch(false)? else {
+                return Ok(None);
+            };
+            // Two small templates can produce a large cross product in a single opcode.
+            scope.spend(condition.printed_len() + yes.js.len() + no.js.len())?;
             let mut result = entry(condition.select(&yes.js, &no.js), true);
             result.choice = Some(std::rc::Rc::new((condition.clone(), yes, no)));
-            Some(result)
+            Ok(Some(result))
         } else {
-            let left = left.value.as_ref()?.as_str()?;
-            let right = right.value.as_ref()?.as_str()?;
-            known(Value::str(&format!("{left}{right}")))
+            let (Some(left), Some(right)) = (
+                left.value.as_ref().and_then(Value::as_str),
+                right.value.as_ref().and_then(Value::as_str),
+            ) else {
+                return Ok(None);
+            };
+            scope.spend(left.len() + right.len())?;
+            Ok(known(Value::str(&format!("{left}{right}"))))
         }
     }
-    join(left, right, &mut BTreeMap::new())
+    join(left, right, &mut BTreeMap::new(), scope)
 }
 
 /// Preserve the literal parts of interpolations. Only numeric holes may reach CSS.
@@ -444,6 +457,9 @@ pub(super) fn finite_lower(
 
     let mut scope = scope.clone();
     scope.alternatives = true;
+    if scope.string_choices {
+        scope.budget.get_or_insert_default();
+    }
     #[cfg(test)]
     let use_lazy = !plan.facts.inline_finite_conditions_seed.get();
     #[cfg(not(test))]

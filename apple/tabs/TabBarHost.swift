@@ -836,11 +836,14 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     }
     updating = true
     defer { updating = false }
-    // The initial slot must be mounted synchronously. Once visible, suppressing
-    // animations also prevents the glass highlight from moving between tabs.
     if #available(iOS 26.0, *), animate, tbc.viewIfLoaded?.window != nil,
       !UIAccessibility.isReduceMotionEnabled
     {
+      // The renderer disables animations while applying the revision. Let UIKit
+      // animate the glass highlight only for the selection itself.
+      let prior = UIView.areAnimationsEnabled
+      UIView.setAnimationsEnabled(true)
+      defer { UIView.setAnimationsEnabled(prior) }
       select()
     } else {
       UIView.performWithoutAnimation(select)

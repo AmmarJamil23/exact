@@ -684,6 +684,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         if split::has_route_modal(&selected) {
             let end = "})();</script>";
             if let Some(body) = script.strip_suffix(end) {
+                page.boot.extend_tail(split::MODAL_ESCAPE_JS.len());
                 script = format!("{body}{}{end}", split::MODAL_ESCAPE_JS);
             }
         }
@@ -692,19 +693,18 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             let body = script.strip_suffix(end).ok_or("route script wrapper")?;
             let scroll = !scroll_kinds(plan).is_empty();
             let fragments = census.list_windows.fragments;
-            let helpers =
-                if crate::tx_opt::defer_nav_eligible(&selected, census, page.startup_boundary) {
-                    crate::tx_opt::cold_nav_intercept(&selected)?
-                } else {
-                    navigation_helpers(
-                        &selected,
-                        scroll,
-                        false,
-                        page.startup_boundary,
-                        fragments,
-                        false,
-                    )?
-                };
+            let helpers = if page.boot.nav.is_some() {
+                crate::tx_opt::cold_nav_intercept(&selected)?
+            } else {
+                navigation_helpers(
+                    &selected,
+                    scroll,
+                    false,
+                    page.boot.startup.is_some(),
+                    fragments,
+                    false,
+                )?
+            };
             if census.split_regions {
                 let deferred = navigation_helpers(
                     &selected,
@@ -717,6 +717,8 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
                 page.region_edits
                     .push(crate::regions::Edit::at(body.len(), &helpers, deferred));
             }
+            page.boot.links = helpers.len();
+            page.boot.extend_tail(helpers.len());
             script = format!("{body}{helpers}{end}");
         }
         page.activation = script;
@@ -764,8 +766,10 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         .0;
     let runtime = format!("{helper}{runtime}").replace("node.onclick=row.press||null;", "");
     let runtime = crate::head::simple_patch(plan, &runtime, census)?;
-    js.push_str(&crate::resource::each_runtime(plan, &runtime, false)?);
+    let mut runtime = crate::resource::each_runtime(plan, &runtime, false)?;
     let view = crate::resource::children(plan, None, None, census)?;
+    crate::projection::nodes::specialize(plan, page, &mut runtime)?;
+    js.push_str(&runtime);
     crate::list_maximum::route_helpers(plan, &mut js);
     if plan.facts.route_href.get() {
         js.push_str(&href_helper(plan)?);
@@ -984,6 +988,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
                 item.then(|| format!("[data-k^='n{id}[']"))
             })
             .collect::<Vec<_>>();
+    let framed = !frames.is_empty();
     let pane = match frames.as_slice() {
         [] => root,
         [frame] => format!(r#"r.querySelector(`[data-k$=',"${{visit[0]}}:0"]]']{frame}`)||{root}"#),
@@ -1027,7 +1032,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     if !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
         source = checked_route_hooks(source, PLAIN_HEADING)?;
         // Preserve the shorter Brotli spelling for each existing pane selection.
-        let recurse = if frames.is_empty() {
+        let recurse = if !framed {
             "const first=routeHeading(child);if(first)return first;"
         } else if !plan.facts.development && place_scroll_in_task && !kinds.is_empty() {
             "const h=routeHeading(child);if(h)return h;"
@@ -1036,7 +1041,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
         };
         source = checked_route_hooks(source, &[(HEADING_CHILD, recurse)])?;
     }
-    let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
+    let embed = plan.facts.embed_non_doc.get();
+    let source = select_template(&source, "embed", embed);
     let waits = options.data_module && (redirects || !plan.route_guards.is_empty());
     let source = split_hooks(&source, waits);
     let reset_scroll = redirects && routed_input && !kinds.is_empty();
@@ -1132,23 +1138,15 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     // Boot opens an empty stack. Later live writes on a single stack preserve its root.
     let source = select_template(&source, "empty-stack", expanded || native);
     let source = select_template(&source, "development", plan.facts.development);
-    let source = select_template(
-        &source,
-        "frame-record",
-        plan.facts.development || !frames.is_empty(),
-    );
-    let source = select_template(&source, "visit-frame", !frames.is_empty());
+    let source = select_template(&source, "frame-record", plan.facts.development || framed);
+    let source = select_template(&source, "visit-frame", framed);
     // The templates use explicit statement boundaries. Authored strings enter after this step.
     let source: String = source.lines().map(str::trim).collect();
     const OVERLAY: &str = "||Array.from(r.querySelectorAll('dialog[open],:popover-open,[role=menu]:not([popover])')).some(routeVisible)";
     const EMBED_MODAL: &str = "||!!(typeof document==='object'&&document.querySelector?.('dialog:modal')&&!r.closest?.('dialog:modal'))";
     let arrival_overlay = [
-        overlay.then_some(OVERLAY).unwrap_or(""),
-        plan.facts
-            .embed_non_doc
-            .get()
-            .then_some(EMBED_MODAL)
-            .unwrap_or(""),
+        if overlay { OVERLAY } else { "" },
+        if embed { EMBED_MODAL } else { "" },
     ]
     .concat();
     // A navigationSplit push moves focus into the detail. Adaptive columns

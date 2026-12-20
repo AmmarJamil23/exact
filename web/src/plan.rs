@@ -143,6 +143,7 @@ pub(crate) struct Facts {
     #[cfg(test)]
     pub(crate) inline_finite_conditions_seed: Cell<bool>,
     pub(crate) shapes: OnceCell<crate::shapes::Shapes>,
+    pub(crate) live_rows: RefCell<crate::projection::nodes::LiveRows>,
     pub(crate) expr_helpers: Cell<crate::expr::Helpers>,
     pub(crate) expr_finite: Cell<bool>,
     pub(crate) list_maximum: Cell<bool>,

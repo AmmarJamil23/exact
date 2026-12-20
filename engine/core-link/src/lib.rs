@@ -884,7 +884,9 @@ fn style_entries(
         }
         if b.id == StyleId::GridTemplateColumns as u16 {
             for (_, word) in exact_core_plan::grid_templates::<true>(p, &b) {
-                let tracks = grid::tracks(word)?;
+                let template = exact_kernel_style::style::GridTracks::parse(word)?;
+                body |= template.reads_rem();
+                let tracks = grid::recipe(&template)?;
                 templates.insert(format!("{word:?} => Some(&{tracks:?}),"));
                 arms.insert((false, format!("{} if b.written == {} && v.as_str() == Some({word:?}) => exact_core_plan::grid_template_id::<{grid_choices}>(p, b, {word:?}).map(|id| Set(GridColumns(id))),", b.id, b.written)));
             }
@@ -1387,7 +1389,7 @@ fn style_entries(
         } else {
             "exact_core_layout::templates::install"
         };
-        out.push_str("Some({ const TRACKS: fn(&str) -> Option<&'static [exact_core_layout::templates::Track]> = |word| { use exact_core_layout::templates::{Breadth::*, Track::*}; match word {");
+        out.push_str("Some({ const TRACKS: fn(&str) -> Option<&'static [exact_core_layout::templates::Track]> = |word| { #[allow(unused_imports)] use exact_core_layout::templates::{Breadth::*, Length::*, Track::*}; match word {");
         for template in templates {
             out.push_str(&template);
         }

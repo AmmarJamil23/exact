@@ -206,6 +206,7 @@ fn nested(
             census.development,
             census.region_template,
         ) {
+            plan.facts.live_rows.borrow_mut().kept = true;
             rows.push((node.order, format!("{{key:'n{id}',keep:1}}")));
             continue;
         }
@@ -510,7 +511,7 @@ fn nested(
                         return Ok(());
                     }
                     if let Some(field) = head {
-                        let value = crate::head::expression(prop, value)?;
+                        let value = crate::head::expression(plan, prop, value)?;
                         attrs.push(format!("'data-head-{field}':{}", keep(census, value)?));
                     } else if inert_key {
                         if let Some(index) = crate::route_scroll::frame(plan, b.expr, scope) {
@@ -1462,7 +1463,8 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         &(page.cold.bind_action(plan, false) + "node.onclick=row.press||null;"),
     );
     let runtime = crate::number_rows::wire(plan, runtime, false)?;
-    let runtime = crate::active::events::wire(plan, &runtime, "node.onclick=row.press||null;")?;
+    let mut runtime = crate::active::events::wire(plan, &runtime, "node.onclick=row.press||null;")?;
+    crate::projection::nodes::specialize(plan, page, &mut runtime)?;
     let runtime = runtime.as_str();
     if plan
         .nodes

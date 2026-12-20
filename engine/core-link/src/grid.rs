@@ -1,10 +1,14 @@
 //! Lower the current engine's canonical grid syntax to the core solver's track recipes.
 use exact_core::layout_seam::{LayoutDriver, GRID_TRACK_LIMIT};
-use exact_core_layout::templates::{install, Breadth, Track};
+use exact_core_layout::templates::{install, Breadth, Length, Track};
+use exact_kernel_style::style::GridTracks;
 use exact_plan::Plan;
 
 pub fn tracks(text: &str) -> Option<Vec<Track>> {
-    let tracks = exact_kernel_style::style::GridTracks::parse(text)?;
+    recipe(&GridTracks::parse(text)?)
+}
+
+pub(super) fn recipe(tracks: &GridTracks) -> Option<Vec<Track>> {
     if tracks.css() == "none" {
         return Some(Vec::new());
     }
@@ -115,6 +119,20 @@ fn track(word: &str) -> Option<Track> {
 }
 
 fn breadth(word: &str) -> Option<Breadth> {
+    if let Some(args) = function(word, "min(") {
+        let (a, b) = split_top_comma(args)?;
+        let length = |w: &str| match simple_breadth(w.trim())? {
+            Breadth::Px(n) => Some(Length::LengthPx(n)),
+            Breadth::Rem(n) => Some(Length::LengthRem(n)),
+            Breadth::Percent(n) => Some(Length::LengthPercent(n)),
+            _ => None,
+        };
+        return Some(Breadth::Min(length(a)?, length(b)?));
+    }
+    simple_breadth(word)
+}
+
+fn simple_breadth(word: &str) -> Option<Breadth> {
     let word = function(word, "calc(").map_or(word, str::trim);
     let number = |word: &str| {
         word.parse::<f32>()
@@ -139,6 +157,20 @@ fn breadth(word: &str) -> Option<Breadth> {
         }
         _ => return None,
     })
+}
+
+#[test]
+fn grid_tracks_refuse_math_outside_two_length_min() {
+    for word in [
+        "min(100%, 140px, 5rem)",
+        "min(100%, max(25%, 140px))",
+        "calc(min(100%, 140px) + 1px)",
+        "max(100%, 140px)",
+        "clamp(80px, 100%, 140px)",
+    ] {
+        let template = GridTracks::parse(word).unwrap();
+        assert!(recipe(&template).is_none(), "{word}");
+    }
 }
 
 pub const LINK: super::GridLink = super::GridLink {

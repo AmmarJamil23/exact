@@ -572,7 +572,7 @@ fn seeded_native_bundle_limit_precedes_dependency_admission() {
         })
     };
     let limit = exact_js_ibex_compile::max_bundle_source_bytes();
-    let probe = r#"const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";"#;
+    let probe = "const ua = navigator.userAgent.toLowerCase().trim();";
     let large = format!(
         "{probe}\nfunction run() {{ return ua; }}\nexport {{ run }};\n/*{}*/",
         "x".repeat(limit)

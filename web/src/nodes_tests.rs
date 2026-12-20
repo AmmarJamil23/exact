@@ -529,11 +529,15 @@ fn seeded_property_hooks_refuse_missing_and_duplicate_anchors() {
         "<script>(()=>{{const source=$image(value);{}</script>",
         include_str!("resource.js")
     );
-    nodes::runtime(&plan, &mut html.clone()).unwrap();
+    nodes::insert_helpers(&mut html.clone(), &props::image_runtime(&plan)).unwrap();
     let anchor = "<script>(()=>{";
     assert_eq!(html.matches(anchor).count(), 1);
     for replacement in [String::new(), anchor.repeat(2)] {
-        assert!(nodes::runtime(&plan, &mut html.replacen(anchor, &replacement, 1)).is_err());
+        assert!(nodes::insert_helpers(
+            &mut html.replacen(anchor, &replacement, 1),
+            &props::image_runtime(&plan)
+        )
+        .is_err());
     }
     let each = crate::resource::RUNTIME
         .lines()
@@ -621,7 +625,8 @@ fn seeded_symbol_hook_refuses_absent_and_duplicate_contents() {
     ))
     .unwrap();
     let plan = crate::plan::Plan::new(&plan);
-    let html = format!("{}\n'data-symbol':", include_str!("resource.js"));
+    plan.facts.live_rows.borrow_mut().artwork = true;
+    let html = include_str!("resource.js").to_owned();
     nodes::runtime(&plan, &mut html.clone()).unwrap();
     let anchor = "else patch(node,row.children);";
     assert_eq!(html.matches(anchor).count(), 1);

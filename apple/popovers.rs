@@ -543,6 +543,19 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     accepted
 }
 
+/// Resolve targets only for views that declare a placement. The sets also include invokers.
+pub fn anchored(
+    plan: &Plan,
+    inactive_site: fn(&Plan, NodesId) -> bool,
+) -> impl Fn(NodesId) -> bool + '_ {
+    let menus = std::cell::LazyCell::new(move || menu_nodes(plan, inactive_site));
+    let panels = std::cell::LazyCell::new(move || panel_nodes(plan));
+    move |site| {
+        plan.node(site).node_type == NodeType::View as u8
+            && (menus.contains(&site) || panels.contains(&site))
+    }
+}
+
 /// The engine resolves ordinary invocations by id. A repeated route or a
 /// second matching name needs the visit-aware menu resolver instead.
 fn panel_nodes(plan: &Plan) -> BTreeSet<NodesId> {
