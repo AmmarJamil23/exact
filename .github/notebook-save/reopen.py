@@ -92,6 +92,12 @@ def verify(steps, pending, visit):
     assert elapsed == sorted(elapsed), elapsed
 
 
+def verify_phone(rows, unit, build):
+    os_row, = rows
+    assert uuid.UUID(os_row["phone"]) == uuid.UUID(unit)
+    assert os_row["version"] == "27.2.0" and os_row["system"].endswith(f"(Build {build})")
+
+
 def drive(unit, want, apps, visit, last, dest):
     print(dest.name, visit.name, visit.build, flush=True)
     cell = want["cases"][visit.build]
@@ -121,6 +127,8 @@ def drive(unit, want, apps, visit, last, dest):
         if raw.is_file():
             shutil.copyfile(raw.with_suffix(".step.json"), d / "run.json")
             log = raw.read_text(errors="replace")
+            phones = [json.loads(s) for s in re.findall(r"NOTES PHONE (.+)$", log, re.M)]
+            write(d/"on-phone.json", phones)
             matches = re.findall(r"(?:^|\s)NOTES DONE (\d+) (\d+) (\d+)\r?$", log, re.M)
             if matches:
                 (all_buttons, keyboard, editor), = matches
@@ -138,6 +146,7 @@ def drive(unit, want, apps, visit, last, dest):
                     write(d/"missing-images.json", dict(kind=type(err).__name__))
                     if not failing:
                         raise
+    verify_phone(phones, unit, json.loads((OUT/"runtime.json").read_bytes())["build"])
     verify(steps, pending, visit)
     assert (d/"screens.json").is_file()
     return visit.build
@@ -168,10 +177,13 @@ def main(suite, part="all"):
     logged(OUT / "compile.log", *COMMAND, "-destination", "generic/platform=iOS Simulator",
            "build-for-testing", timeout=300)
     candidates = json.loads(read(*SIM, "list", "runtimes", "-j"))["runtimes"]
-    ios, = [r for r in candidates if r["version"] == "27.2"
-            and r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-") and r["isAvailable"]
-            and "arm64" in r["supportedArchitectures"] and any(p["identifier"] == PHONE for p in r["supportedDeviceTypes"])]
-    write(OUT / "runtime.json", dict(simulator=ios, developer=read("xcodebuild", "-version"),
+    runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+    ready = [r for r in candidates if r["version"] == "27.2" and r["identifier"] == runtime
+             and r["isAvailable"] and "arm64" in r["supportedArchitectures"]
+             and any(p["identifier"] == PHONE for p in r["supportedDeviceTypes"])]
+    build, = {r["buildversion"] for r in ready}
+    write(OUT / "runtime.json", dict(runtime=runtime, phone=PHONE, build=build, simulators=ready,
+                                    developer=read("xcodebuild", "-version"),
                                     recipe=os.environ["GITHUB_SHA"], observe=sha(HERE / "Observe.swift")))
     used = {uuid.UUID(d["udid"]) for group in devices().values() for d in group}
     runs = {"titles": titles(suite == "account")}
@@ -180,7 +192,6 @@ def main(suite, part="all"):
     if part != "all":
         runs = {part: runs[part]}
     errors = {}
-    runtime = ios["identifier"]
     with fresh_phone(OUT/"template", runtime, used) as template:
         logged(OUT/"shutdown.log", *SIM, "shutdown", template, timeout=300)
         for name, story in runs.items():

@@ -15,7 +15,7 @@ class Visit(NamedTuple):
 
 
 ALL = dict.fromkeys([
-    "Monday", "New note", "Camp", "New notes", "New notes!",
+    "Monday", "Mondays", "New note", "Camp", "New notes", "New notes!",
     "One · 3", "One · 7", "Two · 3", "Two · 7"], 0)
 
 
@@ -40,17 +40,21 @@ def titles(account):
     yield Visit("before", "writer", [
         "activate", *(sign_in(a) if account else []),
         "wait Add note", check("empty"), "type New note=Monday", "tap Add note",
-        check("before", "Monday"), "quit",
-    ], login=a)
+        check("before", "Monday"), "open Monday", check("old-editor", editor="Monday"),
+        "append Title=s", check("old-edit", editor="Mondays"), "tap save", "finish",
+        check("old-saved", "Mondays"), "quit",
+    ], login=a, abrupt=True)
+    # The new build first sees the old store with the provider stopped.
+    yield Visit("upgrade-offline", "defaults", ["activate", check("first-read", "Mondays"), "quit"])
     yield Visit("twins", "defaults", [
-        "activate", check("upgrade", "Monday"), "type New note=Camp", "tap Add note",
-        check("first", "Monday", "New note"), "tap Add note",
-        check("twins", "Monday", "New note", "New note"), "quit",
+        "activate", check("upgrade", "Mondays"), "type New note=Camp", "tap Add note",
+        check("first", "Mondays", "New note"), "tap Add note",
+        check("twins", "Mondays", "New note", "New note"), "quit",
     ], film=True, login=a)
-    saved = ("Monday", "New note", "New notes")
+    saved = ("Mondays", "New note", "New notes")
     visible = () if account else saved
     yield Visit("edit", "defaults", [
-        "activate", check("reopened", "Monday", "New note", "New note"), "open New note",
+        "activate", check("reopened", "Mondays", "New note", "New note"), "open New note",
         check("opened", editor="New note"), "append Title=s",
         check("edit", editor="New notes"), "tap save",
         check("after-save", *visible, editor="New notes"), "finish",

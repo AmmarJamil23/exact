@@ -26,6 +26,9 @@ def prepare():
     hook = b"default: done = false"
     assert driver.count(hook) == 1
     observe = driver.replace(hook, b"default: done = try savedStep(app, verb, rest)")
+    entry = b"  func testScript() throws {"
+    assert observe.count(entry) == 1
+    observe = observe.replace(entry, entry + b"\n    try recordTestPhone()")
     create("Observe.swift", observe + b"\n" + (HERE/"Saved.swift").read_bytes())
 
 

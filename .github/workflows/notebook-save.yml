@@ -1,7 +1,7 @@
 name: Check saved notes after a restart
 on:
   push:
-    branches: [review/field-readers-check]
+    branches: [checks/old-text-on-phone-056e3a]
     paths: ['.github/notebook-save/**', '.github/workflows/notebook-save.yml']
 permissions:
   actions: read
@@ -10,7 +10,12 @@ jobs:
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
     timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        story: [titles, priorities]
     env:
+      STORY: ${{ matrix.story }}
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
       COLD: f7e517039fdcca3dd191d35fd12da85ccfa25192
@@ -32,28 +37,30 @@ jobs:
           python3 "$d/setup.py"
           xcodebuild -version
           xcrun --sdk macosx clang -Wall -Werror "$d/process.c" -o "$d/inspect_note_pid"
-      - name: Read local-notes-selected
+      - name: Read local-notes-stock
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          run-id: 50618008996
+          run-id: 50626480284
           github-token: ${{ github.token }}
-          name: local-notes-selected
-          path: ${{ runner.temp }}/packs/17364520857
-      - name: Read local-notes-builder
+          artifact-ids: 17369045872
+          merge-multiple: true
+          path: ${{ runner.temp }}/packs/17369045872
+      - name: Read local-notes-defaults
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          run-id: 50618008996
+          run-id: 50626480284
           github-token: ${{ github.token }}
-          name: local-notes-builder
-          path: ${{ runner.temp }}/packs/17364212665
+          artifact-ids: 17367550260
+          merge-multiple: true
+          path: ${{ runner.temp }}/packs/17367550260
       - name: Save a note, reopen it and install each upgrade
         id: drive
-        run: python3 -u "$RUNNER_TEMP/visit/reopen.py" local titles
+        run: python3 -u "$RUNNER_TEMP/visit/reopen.py" local "$STORY"
       - name: Keep the screens and process checks
         if: ${{ !cancelled() && (steps.drive.outcome == 'success' || steps.drive.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: saved-notes-local
+          name: saved-notes-local-${{ matrix.story }}
           path: ${{ runner.temp }}/saved
           if-no-files-found: error
           retention-days: 7

@@ -3,6 +3,16 @@ import Darwin
 // Extra commands for the repo's signed-app test. A single snapshot gives
 // each row count and the current value of the text field at the same instant.
 extension Observe {
+  func recordTestPhone() throws {
+    let p = ProcessInfo.processInfo
+    let v = p.operatingSystemVersion
+    let os = [
+      "phone": try XCTUnwrap(p.environment["SIMULATOR_UDID"]), "system": p.operatingSystemVersionString,
+      "version": "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)",
+    ]
+    print("NOTES PHONE", String(decoding: try JSONEncoder().encode(os), as: UTF8.self))
+  }
+
   private struct Check: Codable, Equatable {
     let name: String
     var rows: [String: Int]

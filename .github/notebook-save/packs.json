@@ -1,139 +1,120 @@
 {
   "suites": {
     "local": {
+      "id": "org.exact.skeleton.notebook-origin.release",
       "cases": {
-        "changed-default": {
+        "writer": {
           "archive": "Notebook.zip",
-          "artifact": 17364520857,
-          "bundle": "3d13ca7b5ed96af247c850b606ee0baa2afcbcf544921b00991027113ba19fca",
-          "cell": "changed-default",
+          "artifact": 17369045872,
+          "bundle": "07ac1cd29bef00a657c580769fc6e5d0940f756427b638f0fb10a57938e88558",
+          "cell": "plain",
           "hash": {
-            "Notebook.zip": "8dbd47dca5d655a424f8925da14bb7b64f77cf3faad01cd933019d7b6c3c75dc",
-            "app.contract": "9740eca5f3926b4c6d9c3017da85c4f918231186451d46d72760fe5175d36a70",
+            "Notebook.zip": "1c9b6ab364d07074e2d04d997028300cb18d7c54e5e949a3c613bbfec7fbb322",
+            "app.contract": "dbfdbdccb139e2ce1c7b573374ea1e88e0ad43bcb131a51eb975db5c51e97372",
             "app.json": "cfcab15a4c061fa3455c3529a7a06899dab7b1952523113f9439995ffdf34210",
-            "bundle.json": "9749540f257195ec9709ce273d530ed7d4822f3ac9f8e86d8b2f75f10526f52f",
-            "collection.plan": "79535024583a3cdef9409202d1114061ca32ffcc3e5f93b8afe6d06f8a3a072b"
+            "bundle.json": "e75f6374579017acb14cf48e45a49caa41f641379f6194aa9efc920ca107ee4f",
+            "collection.plan": "6518a4c3cecb96ff1627f80a9026d5590155549dc0a38d3d7ce1dec962ded0d8"
           },
-          "pack": "selected",
+          "pack": "stock",
           "program": "Notebook",
           "source": {
-            "revision": "7dfa20c2bcf87484f8e04f86d71ef2610ecbae1c",
-            "tree": "c6396a5e7ee368eb1b63bc7e133b3125800cd173"
+            "revision": "fbe1bb06fa92f03f7ac157ddaf05d36631901ad5",
+            "tree": "07e8940cdc0986f2a4857f124841a4d5737a7a3e"
           }
         },
         "defaults": {
           "archive": "Notebook.zip",
-          "artifact": 17364520857,
-          "bundle": "be314b10e45657920ff782c105eb52d3aa75d59820334a85b1439e903140b578",
+          "artifact": 17367550260,
+          "bundle": "ef77d5d90ca3711f3d3850c19d9c01032195dd16033596e074c5feffd92ac823",
           "cell": "defaults",
           "hash": {
-            "Notebook.zip": "e9436a49341a559b36a86ac6168df5e16d010d77ddccd3b6877db2fd9b28795c",
+            "Notebook.zip": "5b93a872b7a7b2394159f6607f80f711c85b463155a7f28d4fde5ebc899d5d51",
             "app.contract": "b68fcadb0512dd42240551868943021edc6d350d1e68180f96ef68e203466d48",
             "app.json": "cfcab15a4c061fa3455c3529a7a06899dab7b1952523113f9439995ffdf34210",
-            "bundle.json": "89a3371555d49db8194a1a3fb6c13933f56cadb383e0bc7f6668072f46bd1177",
+            "bundle.json": "fadeb34801a41ed416669b16b8ac6f65933caaf5f73d02ff4e2e9a922d64c3ec",
             "collection.plan": "e097836193f8eb6a896b987158a556d3b74680a902c637c018e352f0839df4a0"
           },
-          "pack": "selected",
+          "pack": "defaults",
           "program": "Notebook",
           "source": {
-            "revision": "7dfa20c2bcf87484f8e04f86d71ef2610ecbae1c",
-            "tree": "c6396a5e7ee368eb1b63bc7e133b3125800cd173"
+            "revision": "42bdb920ba5d7181d503732eb973544e0909c098",
+            "tree": "489773c613c52ec8ce34852fed4791406a323a97"
           }
         },
         "new-field": {
           "archive": "Notebook.zip",
-          "artifact": 17364520857,
-          "bundle": "40b5c4fcbe68e63c78b5a8243c8a370ba9812f2dd2000de3795811bb86e75d7c",
+          "artifact": 17367550260,
+          "bundle": "f355357443f55fca0cb818dba26e3f09dd313a0347681253ba75c3da1cd6ff40",
           "cell": "new-field",
           "hash": {
-            "Notebook.zip": "45db31bc154bff8cade333eabb670d855256145c98e5ffdd707fbbaae5f88af0",
+            "Notebook.zip": "b7634ae1fe4d519fe738254b000061a0862568effbaad36404d6689d93aad08f",
             "app.contract": "294803970ca74f8e1034b87a9f8fc42e51273841cd0be1bfee66920142348878",
             "app.json": "cfcab15a4c061fa3455c3529a7a06899dab7b1952523113f9439995ffdf34210",
-            "bundle.json": "7609fa09b6b826093c78082cedf1766030659c51d3152cdf451ea316baf50b16",
+            "bundle.json": "f40f1fc5ee103b81d29617182648d9ae9ae394ebbd3c0c6af854d75a0c83d74a",
             "collection.plan": "30bf182255e02c0fae53a4f8634a50d33d8791819bb19581c7b0d7548097ee38"
           },
-          "pack": "selected",
+          "pack": "defaults",
           "program": "Notebook",
           "source": {
-            "revision": "7dfa20c2bcf87484f8e04f86d71ef2610ecbae1c",
-            "tree": "c6396a5e7ee368eb1b63bc7e133b3125800cd173"
+            "revision": "42bdb920ba5d7181d503732eb973544e0909c098",
+            "tree": "489773c613c52ec8ce34852fed4791406a323a97"
           }
         },
-        "plain": {
+        "changed-default": {
           "archive": "Notebook.zip",
-          "artifact": 17364520857,
-          "bundle": "2cca5d39ce5fb5485f92b71b904f98111b007b4b23cbb69e0c27a3a00e685e34",
-          "cell": "plain",
+          "artifact": 17367550260,
+          "bundle": "ac231eac9742529a4f8b6ea02d03cde859ebd71c52ff17def724e95100612779",
+          "cell": "changed-default",
           "hash": {
-            "Notebook.zip": "fcb778a42bc2059b264335ad207fe22e49d273271717352cd2fe093effde9705",
-            "app.contract": "dbfdbdccb139e2ce1c7b573374ea1e88e0ad43bcb131a51eb975db5c51e97372",
+            "Notebook.zip": "0c3b3e4133e910fa937b3369ffaff8cb2d1b9eda6d9cd961a3b0ed4a88465d9b",
+            "app.contract": "9740eca5f3926b4c6d9c3017da85c4f918231186451d46d72760fe5175d36a70",
             "app.json": "cfcab15a4c061fa3455c3529a7a06899dab7b1952523113f9439995ffdf34210",
-            "bundle.json": "91fd64b03a1f9af462a60e666dbf99ad8b4ba426f2477499676409688fe0c074",
-            "collection.plan": "6518a4c3cecb96ff1627f80a9026d5590155549dc0a38d3d7ce1dec962ded0d8"
+            "bundle.json": "e54e88ee2af3ad0209aa0096bb1f0c93386c22fdfbd24d01a6aec36d2a8cc9b2",
+            "collection.plan": "79535024583a3cdef9409202d1114061ca32ffcc3e5f93b8afe6d06f8a3a072b"
           },
-          "pack": "selected",
+          "pack": "defaults",
           "program": "Notebook",
           "source": {
-            "revision": "7dfa20c2bcf87484f8e04f86d71ef2610ecbae1c",
-            "tree": "c6396a5e7ee368eb1b63bc7e133b3125800cd173"
+            "revision": "42bdb920ba5d7181d503732eb973544e0909c098",
+            "tree": "489773c613c52ec8ce34852fed4791406a323a97"
           }
         },
         "required-field": {
           "archive": "Notebook.zip",
-          "artifact": 17364520857,
-          "bundle": "d2baa4d3ab6435dde8a6cd85c3d60e7664987ad4037e85ac724112be03f818b3",
+          "artifact": 17369045872,
+          "bundle": "75d223d926e064ed42bdd40632f94dda07ffc7960b5c661c6717207010f61733",
           "cell": "required-field",
           "hash": {
-            "Notebook.zip": "2a1dc7bae994b1b5fde9f5b6a47d88f71d6b58d5a9f0869d500cba7b1672df86",
+            "Notebook.zip": "158477b403718e7b05b5c103e7600f625920458757cc8c0301f522049cedc757",
             "app.contract": "281efe1f57c0f589b8ea6a4490b07c2daca0c6f0106c10c14dd2383f6d456072",
             "app.json": "cfcab15a4c061fa3455c3529a7a06899dab7b1952523113f9439995ffdf34210",
-            "bundle.json": "373c834044330d5a56bf152c568ac09c598edef41eb869f20f779e41b818139f",
+            "bundle.json": "cc043bd41ad44ea8f72c688198fb9ef7ae563456eab91c6d6323394e51f09b77",
             "collection.plan": "9c690ac20d455e02f71e7aa8436d0328235d59e125a729e334a59dbddf3b6b2f"
           },
-          "pack": "selected",
+          "pack": "stock",
           "program": "Notebook",
           "source": {
-            "revision": "7dfa20c2bcf87484f8e04f86d71ef2610ecbae1c",
-            "tree": "c6396a5e7ee368eb1b63bc7e133b3125800cd173"
-          }
-        },
-        "writer": {
-          "archive": "Notebook.zip",
-          "artifact": 17364212665,
-          "bundle": "6d55ac2d7944186255c926bf3b88b4736bf4d667ed63d9c56b1629a99722139c",
-          "cell": "plain",
-          "hash": {
-            "Notebook.zip": "e22fac3680a097535563bbd7c64c395dae024d6467a867d0a1417a7eb5dcf562",
-            "app.contract": "dbfdbdccb139e2ce1c7b573374ea1e88e0ad43bcb131a51eb975db5c51e97372",
-            "app.json": "cfcab15a4c061fa3455c3529a7a06899dab7b1952523113f9439995ffdf34210",
-            "bundle.json": "c2b406f961a76076fdb44cfdd6c4a2ef130aa21a20964eb465d07e8b0a029afd",
-            "collection.plan": "6518a4c3cecb96ff1627f80a9026d5590155549dc0a38d3d7ce1dec962ded0d8"
-          },
-          "pack": "builder",
-          "program": "Notebook",
-          "source": {
-            "revision": "6706d9aaa8afcc6d24ff104a6f342dd07bcbeece",
-            "tree": "82bae161b6d9a6db7be37a9cc44da50bbb3603b8"
+            "revision": "fbe1bb06fa92f03f7ac157ddaf05d36631901ad5",
+            "tree": "07e8940cdc0986f2a4857f124841a4d5737a7a3e"
           }
         }
-      },
-      "id": "org.exact.skeleton.notebook-origin.release"
+      }
     }
   },
   "artifacts": {
-    "17364520857": {
-      "bytes": 27462741,
-      "head": "0da366bc906fee69e114b45337b8576d853a5e1f",
-      "name": "local-notes-selected",
-      "run": 50618008996,
-      "sha256": "571182dc7bc2120790a0852d7c010cafe520a2f403104644345d079e7fc87176"
+    "17369045872": {
+      "bytes": 11409402,
+      "head": "e44f3d3d387c9f4f4ec1ccfd72c33dd42d533ed7",
+      "name": "local-notes-stock",
+      "run": 50626480284,
+      "sha256": "69ee234054d084c3b095377002c4fea07424aa2a84244b7942f719370363d468"
     },
-    "17364212665": {
-      "bytes": 6048121,
-      "head": "0da366bc906fee69e114b45337b8576d853a5e1f",
-      "name": "local-notes-builder",
-      "run": 50618008996,
-      "sha256": "001c441fc2a62ae95747088dc73e4de869dbb84d05917a45377fd6ca58c04ea7"
+    "17367550260": {
+      "bytes": 27479957,
+      "head": "e44f3d3d387c9f4f4ec1ccfd72c33dd42d533ed7",
+      "name": "local-notes-defaults",
+      "run": 50626480284,
+      "sha256": "93225cfe2f9f45e75e551568583a4ce62ef477505cbf4713f03c10341405c106"
     }
   }
 }
