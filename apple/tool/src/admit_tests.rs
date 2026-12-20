@@ -1213,6 +1213,9 @@ fn page_button_opens_the_menu_beside_it() {
     let (dir, plan) = compile_ios_plan(source);
     admit_ios_plan(&plan, dir.path(), false).unwrap();
     for (from, to) in [
+        ("picker", ""),
+        (r#""picker""#, r#"(picked == "First" ? "picker" : "")"#),
+        ("      text picked", "        column id=picked"),
         ("press=pick(a) ", ""),
         ("action=\"hide\"", "action=\"show\""),
         ("aria-checked=(a == picked) ", ""),
