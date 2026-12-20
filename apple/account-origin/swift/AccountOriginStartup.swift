@@ -37,7 +37,7 @@ final class AccountOriginStartup: UIViewController, UIWindowSceneDelegate {
         create: false))?.path ?? ""
     let entries = AccountOriginEntries.linked(
       record: accountOriginRecord(), support: support, appId: Bundle.main.bundleIdentifier ?? "",
-      viewport: (Float(area.width), Float(area.height), bodyFont))
+      viewport: (Float(area.width), Float(area.height), bodyFont), measure: measureText)
     // The delivery manifests are read only as the origin begins, once the app is active.
     let plan = { [weak self] () -> String in
       let delivered = self.flatMap { originDeliveryPlan($0) }
@@ -150,38 +150,3 @@ private func lendOriginDelivery<T: UIViewController>(_: T, to _: SessionView) {}
 private func keepOriginDelivery<T: UIViewController>(_: T, from _: SessionView) {}
 @inline(__always)
 private func closeOriginDelivery<T: UIViewController>(_: T) {}
-
-extension AccountOriginEntries {
-  /// The linked origin's entries, with the build's sign-in record.
-  static func linked(
-    record: String, support: String, appId: String, viewport: (Float, Float, Float)
-  ) -> AccountOriginEntries {
-    AccountOriginEntries(
-      begin: { host, plan in
-        exact_account_origin_begin(
-          plan, record, support, appId, viewport.0, viewport.1, viewport.2, measureText, host)!
-      },
-      pump: { exact_account_origin_pump($0) },
-      mount: { exact_account_origin_mount($0) },
-      view: { exact_account_origin_view($0) },
-      refused: { origin in
-        var length = 0
-        guard let why = exact_account_origin_refused(origin, &length) else { return nil }
-        return String(decoding: UnsafeBufferPointer(start: why, count: length), as: UTF8.self)
-      },
-      protectedData: { exact_account_origin_protected_data($0) },
-      deadline: { exact_account_origin_deadline_ns($0) },
-      free: { exact_account_origin_free($0) },
-      authorized: { exact_account_origin_authorized($0, $1, $2, $3) },
-      answered: { done, status, headers, body in
-        headers.withUnsafeBytes { h in
-          body.withUnsafeBytes { b in
-            exact_account_origin_answered(
-              done, status, h.bindMemory(to: UInt8.self).baseAddress, h.count,
-              b.bindMemory(to: UInt8.self).baseAddress, b.count)
-          }
-        }
-      },
-      bodyCeiling: exact_account_origin_body_ceiling())
-  }
-}

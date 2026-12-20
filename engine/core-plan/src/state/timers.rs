@@ -164,7 +164,7 @@ pub(super) fn gate_step<const DATA: bool>(
                         };
                         if !ms.is_finite()
                             || !(1.0..=u32::MAX as f64).contains(&ms)
-                            || ms != floor_f64(ms)
+                            || ms != crate::vocab::float::floor(ms)
                         {
                             return Err(ActionError::TaskInterval);
                         }
@@ -208,17 +208,8 @@ pub(super) fn due(timers: &[TimerSlot], plan: &Plan, pending: bool) -> Option<(f
 }
 
 /// The first beat of a timer's phase (`beat + k * interval`) strictly after `t` and `beat`.
-#[cfg(not(exact_core_no_std))]
-fn floor_f64(x: f64) -> f64 {
-    x.floor()
-}
-#[cfg(exact_core_no_std)]
-fn floor_f64(x: f64) -> f64 {
-    libm::floor(x)
-}
-
 pub(super) fn beat_after(beat: f64, interval: f64, t: f64) -> f64 {
-    let mut k = (floor_f64((t - beat) / interval) + 1.0).max(1.0);
+    let mut k = (crate::vocab::float::floor((t - beat) / interval) + 1.0).max(1.0);
     while k > 1.0 && beat + (k - 1.0) * interval > t {
         k -= 1.0;
     }

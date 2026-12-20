@@ -1375,3 +1375,39 @@ test "a named editor takes priority and its handler can move focus"
     let outcome = exact_test(&dir.0, "app.test.contract");
     assert_eq!(outcome.text, "2 tests, 0 failed", "{:?}", outcome.findings);
 }
+
+#[test]
+fn authored_duo_postures_drive_segment_layout_across_rotation_and_reload() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(dir.0.join("app.contract"),r#"type Display = { devicePosture: string, horizontalViewportSegments: number, verticalViewportSegments: number }
+component App:
+  resource v = exactViewport() as shape Display
+  derive book = v.horizontalViewportSegments == 2
+  derive laptop = v.verticalViewportSegments == 2
+  view:
+    column:
+      text `${v.devicePosture} ${v.horizontalViewportSegments}x${v.verticalViewportSegments}` testId="status"
+      column testId="pane" position="absolute" left=(book ? "env(viewport-segment-left 1 0)" : "0px") top=(laptop ? "env(viewport-segment-top 0 1)" : "0px") right=0 bottom=0:
+        text "Reply"
+
+test "fold":
+  size 466x678
+  fold 0
+  expect text "status" == "continuous 1x1"
+  expect layout "pane" width == 466
+  resize 952x670
+  fold 130
+  expect text "status" == "folded 2x1"
+  expect layout "pane" left == 496
+  rotate portrait
+  expect text "status" == "folded 1x2"
+  expect layout "pane" top == 496
+  reload
+  expect layout "pane" height == 456
+  fold 180
+  expect text "status" == "continuous 1x1"
+  expect layout "pane" height == 952
+"#).unwrap();
+    let out = exact_test(&dir.0, "app.contract");
+    assert_eq!(out.text, "1 tests, 0 failed", "{:?}", out.findings);
+}

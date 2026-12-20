@@ -89,8 +89,7 @@ where
         if const { SELECT & exact_core_plan::WINDOWS == 0 } {
             return None;
         }
-        let session = self.session.as_ref()?;
-        let id = self.view.numbers.resolve(&session.reader(), node)?;
+        let (session, id) = self.mounted_node(node)?;
         session.list_rows(id)
     }
 
@@ -211,8 +210,7 @@ where
     /// list reports its vertical window even when a row overflows sideways.
     pub fn reports_scroll_x(&self, node: u32) -> bool {
         let listener = || {
-            let session = self.session.as_ref()?;
-            let id = self.view.numbers.resolve(&session.reader(), node)?;
+            let (session, id) = self.mounted_node(node)?;
             session.handler(id, Scroll)?;
             if SELECT & exact_core_plan::WINDOWS != 0 && session.window_position(id).is_some() {
                 return None;

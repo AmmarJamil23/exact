@@ -18,6 +18,7 @@ use crate::{
 };
 use exact_apple_tool::{
     build::{
+        account_origin::{Account, ACCOUNT_SIGNING_REMEDY},
         build_target_core_archive, build_target_dynamic_core_archive,
         build_target_origin_archive_with_options, build_target_world_archive_with_options,
         compile_macos_release, core_archive_recipe, delivery, link_swift_product,
@@ -53,7 +54,7 @@ pub const HOST_SOURCES: &[&str] = &[
 /// Compile `app_dir/app.contract`, returning either an ordinary plan or a local-first Origin
 /// collection envelope (`apps/notes/fixtures/local`, `LLP 1172.026.006`).
 pub fn compile_app_or_origin(app_dir: &Path) -> Result<(Plan, Vec<u8>, Option<Vec<u8>>), String> {
-    let (plan, _, envelope) = compile_mapped_app(app_dir, None)?;
+    let (plan, _, envelope, _) = compile_mapped_app(app_dir, None).map_err(|e| e.to_string())?;
     let bytes = plan.encode();
     Ok((plan, bytes, envelope))
 }
@@ -61,13 +62,13 @@ pub fn compile_app_or_origin(app_dir: &Path) -> Result<(Plan, Vec<u8>, Option<Ve
 fn compile_mapped_app(
     app_dir: &Path,
     inputs: Option<&mut Vec<PathBuf>>,
-) -> Result<(Plan, contract::SourceMap, Option<Vec<u8>>), String> {
+) -> Result<(Plan, contract::SourceMap, Option<Vec<u8>>, Option<Account>), BuildError> {
     let entry = app_dir.join("app.contract");
     if !entry.is_file() {
-        return Err(format!(
+        return Err(BuildError::Admission(format!(
             "missing {}; run `exact build macos` in a Contract app directory",
             entry.display()
-        ));
+        )));
     }
     let mut session = contract::CompileSession::new();
     let compile = |session: &mut contract::CompileSession| {
@@ -80,11 +81,25 @@ fn compile_mapped_app(
     } else {
         compile(&mut session)
     };
-    match result.map_err(|errors| contract::format_compile_errors(&errors))? {
-        contract::PortCompiled::Ordinary(plan, map) => Ok((plan, map, None)),
+    match result
+        .map_err(|errors| BuildError::Admission(contract::format_compile_errors(&errors)))?
+    {
+        contract::PortCompiled::Ordinary(plan, map) => Ok((plan, map, None, None)),
         contract::PortCompiled::Collection(coll) => {
-            crate::admit::admit_collection(&coll)?;
-            Ok((coll.plan.into_plan(), coll.map, Some(coll.envelope)))
+            let account = crate::admit::collection_product(&coll);
+            let plan = coll.plan.into_plan();
+            match account {
+                Ok(account) => Ok((plan, coll.map, Some(coll.envelope), account)),
+                Err(message) => Err(BuildError::Presentation(Box::new(PresentationFailure {
+                    plan,
+                    map: coll.map,
+                    refusals: vec![crate::MacosAdmissionRefusal {
+                        key: Some("host.macos.collection".into()),
+                        message,
+                        ..Default::default()
+                    }],
+                }))),
+            }
         }
     }
 }
@@ -181,7 +196,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (shadow, "BoxShadow"),
         (chrome, "Chrome"),
         (s.field, "DragDrop"),
-        (s.origin, "OriginStartup"),
+        (s.origin && s.account.is_none(), "OriginStartup"),
         (s.video, "VideoView"),
         (s.video_controls, "VideoControls"),
         (s.worlds, "WorldView"),
@@ -198,6 +213,9 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         if enabled {
             sources.push(dir.join(format!("{name}.swift")));
         }
+    }
+    if let Some(account) = &s.account {
+        account.appkit_sources(&mut sources);
     }
     for (enabled, path) in [
         (s.native_views, "apple/native-views/NativeViewHost.swift"),
@@ -360,11 +378,51 @@ struct PresentedApp {
     plan_bytes: Vec<u8>,
     plan_digest: String,
     origin_envelope: Option<Vec<u8>>,
+    account: Option<Account>,
     packages: local::Packages,
     resources: crate::resources::Resources,
 }
 
 impl PresentedApp {
+    fn select(&self, config: &mut MacosAppConfig, release: bool) -> SelectedPlan {
+        config.url_schemes = self.packages.url_schemes();
+        if let Some(account) = &self.account {
+            config.worker_engine = false;
+            config.url_schemes.push(account.callback_scheme().into());
+        }
+        let mut selected = select::select_with_modules(
+            &self.plan,
+            config,
+            release,
+            self.packages.local_views(),
+            self.packages.calls,
+        );
+        if self.origin_envelope.is_some() {
+            selected.origin = true;
+            selected.archive_plan.ibex_carrier = false;
+            selected.no_std = false;
+            selected.styled_measure = true;
+            selected.captured = None;
+            selected.archive_plan.piece = if let Some(account) = &self.account {
+                // The account door owns the carrier and supplies exactTime.
+                selected.account = Some(account.clone());
+                selected.transport = false;
+                selected.archive_plan.wall_clock = false;
+                "account-origin".into()
+            } else {
+                "origin".into()
+            };
+            // `exact-apple-origin` supports the full capability-selected scene catalogue
+            // (vectors, images, native hints, dialogs, typography, scene admission) on macOS,
+            // while keeping `tier2` and `custom_fonts` off until wired into Origin.
+            selected.archive_plan.tier2 = false;
+            selected.tier2 = false;
+            selected.custom_fonts = false;
+        }
+
+        selected
+    }
+
     fn framed(&self) -> bool {
         self.plan_bytes.starts_with(crate::bundle_plan::MAGIC)
     }
@@ -415,8 +473,7 @@ fn compile_presented_app(
     app_dir: &Path,
     inputs: Option<&mut Vec<PathBuf>>,
 ) -> Result<PresentedApp, BuildError> {
-    let (plan, map, envelope) =
-        compile_mapped_app(app_dir, inputs).map_err(BuildError::Admission)?;
+    let (plan, map, envelope, account) = compile_mapped_app(app_dir, inputs)?;
     let (refusals, _) = crate::admit::plan_refusals(&plan, app_dir, envelope.is_some());
     if !refusals.is_empty() {
         return Err(BuildError::Presentation(Box::new(PresentationFailure {
@@ -433,6 +490,7 @@ fn compile_presented_app(
         plan_digest,
         plan,
         origin_envelope: envelope,
+        account,
     })
 }
 
@@ -486,6 +544,11 @@ pub fn build_artifacts(
     config.validate()?;
 
     let compiled = compile_presented_app(&app_dir, None)?;
+    if compiled.account.is_some() && options.signing_identity.is_some() {
+        return Err(BuildError::Admission(format!(
+            "{ACCOUNT_SIGNING_REMEDY} Use --unsigned instead of --sign-identity, then embed the profile and sign the bundle."
+        )));
+    }
     let documents =
         crate::reader::documents(&compiled.plan, &app_dir, compiled.origin_envelope.is_some())
             .map_err(BuildError::Admission)?;
@@ -512,34 +575,12 @@ fn build_compiled(
     config.validate_workspace(plan)?;
     let launch_sources = crate::launch::sources(app_dir, &config.launch)?;
     let ibc = crate::calls::compile(plan, app_dir, &config, origin.is_some(), options.release)?;
-    config.url_schemes = packages.url_schemes();
-    let mut selected = select::select_with_modules(
-        plan,
-        &config,
-        options.release,
-        packages.local_views(),
-        packages.calls,
-    );
+    let mut selected = compiled.select(&mut config, options.release);
     if config.store {
         selected.archive_plan.mac_store = Some(app_dir.join("store.rs"));
         selected.archive_plan.mac_store_package =
             crate::calls::store_package(app_dir, &config, use_pack)?;
     }
-    if origin.is_some() {
-        selected.origin = true;
-        selected.archive_plan.ibex_carrier = false;
-        selected.no_std = false;
-        selected.styled_measure = true;
-        selected.captured = None;
-        selected.archive_plan.piece = "origin".to_owned();
-        // `exact-apple-origin` supports the full capability-selected scene catalogue
-        // (vectors, images, native hints, dialogs, typography, scene admission) on macOS,
-        // while keeping `tier2` and `custom_fonts` off until wired into Origin.
-        selected.archive_plan.tier2 = false;
-        selected.tier2 = false;
-        selected.custom_fonts = false;
-    }
-
     let linked = crate::links_optional::list_placement_prefix(&selected).is_some();
     crate::admit::check_list_placement(plan, linked).map_err(|r| r.message)?;
     let mut out_dir = options
@@ -817,7 +858,10 @@ fn build_compiled(
     swift_args.extend(strings(&["-Xlinker", "-dead_strip"]));
     for (enabled, symbol) in [
         (selected.worlds, "_exact_snapshot_admits_canvas"),
-        (selected.origin, "_exact_apple_origin_start"),
+        (
+            selected.origin && selected.account.is_none(),
+            "_exact_apple_origin_start",
+        ),
     ] {
         if enabled {
             swift_args.extend(strings(&["-Xlinker", "-u", "-Xlinker", symbol]));

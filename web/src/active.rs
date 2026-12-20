@@ -441,7 +441,7 @@ impl Active {
                 .derives
                 .iter()
                 .enumerate()
-                .filter(|(_, d)| d.owner.is_none() && !d.unsettled)
+                .filter(|(id, _)| crate::derive::may_need_root_guard(plan, *id))
                 .filter_map(|(id, d)| {
                     let body = parameters(plan, d.body, &[]).ok()?;
                     let numeric = numeric(plan, d.ty) && body.value.arithmetic();

@@ -571,14 +571,7 @@ component Row:
             r#"{"name":"Lazy","app":{"id":"dev.exact.lazy","name":"Lazy"}}"#,
         )
         .unwrap();
-        let env = crate::build(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(env.exit_code, 0, "build failed: {env:?}");
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let html = crate::tests::publish(&app, &out);
         assert!(
             html.contains("windowEach("),
             "emitted HTML must use lazy windowEach"

@@ -106,7 +106,9 @@ script-file = [
     "windows/Win32_UI_WindowsAndMessaging",
     "windows/Win32_Storage_FileSystem",
 ]
+folder-drop = ["windows/Win32_UI_Shell", "windows/Win32_UI_WindowsAndMessaging"]
 files = [
+    "folder-drop",
     "picture-preview",
     "system-theme",
     "fields",

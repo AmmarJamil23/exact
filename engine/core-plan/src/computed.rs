@@ -1,6 +1,7 @@
 //! Settlement selects a prepared declaration for closed alternatives. Only open
 //! bindings parse their evaluated values at runtime.
 use crate::code::guarded_values;
+use crate::sites::{node_bindings, BindingKey};
 use alloc::collections::BTreeMap;
 use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec::Vec};
 use exact_core::{
@@ -775,9 +776,9 @@ pub fn bind_painted_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option
     let is_border =
         property.border_width_side().is_some() || property.border_style_side().is_some();
     let is_gesture_height = property == P::HEIGHT
-        && p.bindings.iter().any(|x| {
-            x.kind == exact_plan::BindingKind::Prop && x.id == crate::vocab::PropId::Dataset as u16
-        });
+        && p.bindings
+            .iter()
+            .any(|x| x.is_prop(crate::vocab::PropId::Dataset));
     let tracked = (is_border || is_gesture_height).then_some((b.id, is_gesture_height));
     if let Some(table) = alternatives::<
         { crate::GUARD_CALLS | crate::DISPLAY_TOGGLE | crate::OPTIONAL_DISPLAY },
@@ -1044,7 +1045,7 @@ pub fn flex_columns(p: &Plan) -> bool {
     let kind = exact_plan::BindingKind::Style;
     crate::lists::uses_window(p)
         || p.nodes.iter().any(|node| {
-            let mut bindings = node.bindings.iter().map(|id| p.binding(id));
+            let mut bindings = node_bindings(p, &node);
             let mut flex = false;
             bindings.any(|b| {
                 b.kind == kind && b.id == direction && !crate::lists::every_value(p, &b, row)
@@ -1080,7 +1081,7 @@ fn node_display<const SELECT: u32>(
     word: &mut impl FnMut(&str),
 ) -> Option<()> {
     let display = crate::vocab::StyleId::Display as u16;
-    for b in node.bindings.iter().map(|id| p.binding(id)) {
+    for b in node_bindings(p, node) {
         if b.kind != exact_plan::BindingKind::Style || b.id != display {
             continue;
         }
@@ -1131,10 +1132,7 @@ pub(crate) fn control_ancestors(p: &Plan) -> Vec<bool> {
         let control = node.node_type == NodeType::Control as u8
             || node.node_type == NodeType::TextInput as u8
             || (node.node_type == NodeType::Pressable as u8
-                && !node.bindings.iter().any(|id| {
-                    let b = p.binding(id);
-                    b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Href as u16
-                }));
+                && !node_bindings(p, &node).any(|b| b.is_prop(PropId::Href)));
         if control {
             if ancestors.is_empty() {
                 ancestors.resize(p.nodes.len(), false);

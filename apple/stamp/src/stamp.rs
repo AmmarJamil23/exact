@@ -120,7 +120,9 @@ pub fn stamp(
     assemble(req, on_step, Tools::default())
 }
 
-pub type SignBundle<'a> = dyn Fn(&Path) -> Result<(), StampError> + 'a;
+pub type SignBundle = dyn Fn(&Path, &str) -> Result<(), StampError>;
+pub type PrepareSigner<'a> =
+    dyn Fn(&crate::plist::Entitlements) -> Result<Box<SignBundle>, StampError> + 'a;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SigningInputs {
@@ -131,24 +133,25 @@ pub struct SigningInputs {
 /// The module linker admits only sibling frameworks. Sign each before the app.
 pub fn nested_code(bundle: &Path) -> Result<Vec<PathBuf>, StampError> {
     let root = join_confined(bundle, Path::new("Frameworks"))?;
-    let mut code = Vec::new();
-    if root
+    if !root
         .try_exists()
         .map_err(|e| StampError::new("stamp.io", e.to_string()))?
     {
-        for entry in crate::fs_confined::sorted_entries(&root)? {
-            let path = entry.path();
-            if path.is_symlink()
-                || !path.is_dir()
-                || !path.extension().is_some_and(|e| e == "framework")
-            {
-                return Err(StampError::new(
-                    "stamp.unexpected-code",
-                    format!("unexpected embedded code {}", path.display()),
-                ));
-            }
-            code.push(Path::new("Frameworks").join(entry.file_name()));
+        return Ok(Vec::new());
+    }
+    let mut code = Vec::new();
+    for entry in crate::fs_confined::sorted_entries(&root)? {
+        let path = entry.path();
+        if path.is_symlink()
+            || !path.is_dir()
+            || !path.extension().is_some_and(|e| e == "framework")
+        {
+            return Err(StampError::new(
+                "stamp.unexpected-code",
+                "expected only Frameworks/*.framework",
+            ));
         }
+        code.push(Path::new("Frameworks").join(entry.file_name()));
     }
     Ok(code)
 }
@@ -169,7 +172,7 @@ pub type ArchiveBundle<'a> = dyn Fn(&Path, &Path) -> Result<(), StampError> + 'a
 #[derive(Default)]
 pub struct Tools<'a> {
     pub link: Option<&'a LinkModules<'a>>,
-    pub sign: Option<&'a SignBundle<'a>>,
+    pub prepare_signer: Option<&'a PrepareSigner<'a>>,
     pub archive: Option<&'a ArchiveBundle<'a>>,
 }
 
@@ -179,13 +182,6 @@ pub fn assemble(
     mut on_step: impl FnMut(StepEvent),
     tools: Tools<'_>,
 ) -> Result<StampResult, StampError> {
-    let signer = tools.sign;
-    if signer.is_some() && req.sdk == SdkTarget::Device {
-        return Err(StampError::new(
-            "stamp.signing",
-            "sign the device bundle externally",
-        ));
-    }
     let mut steps = Vec::with_capacity(4);
 
     on_step(StepEvent::start("verify-host"));
@@ -225,6 +221,10 @@ pub fn assemble(
             part_pin: req.part_pin,
         }),
     })?;
+    let signer = tools
+        .prepare_signer
+        .map(|prepare| prepare(&compiled.entitlements))
+        .transpose()?;
     let link = tools.link.filter(|_| compiled.classification.module_link);
     if link.is_none() && !compiled.classification.stampable {
         let summary = compiled
@@ -286,7 +286,8 @@ pub fn assemble(
 
     on_step(StepEvent::start("bundle-assembly"));
     let t3 = Instant::now();
-    let output = crate::publication::Staged::new(req.out_dir)?;
+    let private = signer.is_some() && req.sdk == SdkTarget::Device;
+    let output = crate::publication::Staged::new(req.out_dir, private)?;
     let stem = sanitize_bundle_stem(&compiled.manifest.name);
     let bundle_name = format!("{stem}.app");
     let bundle_path = output.path().join(&bundle_name);
@@ -397,16 +398,16 @@ pub fn assemble(
         ),
         t3,
     );
-    if let Some(sign) = signer {
+    if let Some(sign) = &signer {
         on_step(StepEvent::start("signing"));
         let started = Instant::now();
-        sign(&bundle_path)?;
+        sign(&bundle_path, &plist_opts.executable_name)?;
         record_step(
             &mut steps,
             &mut on_step,
             "signing",
             BuildStatus::Rebuilt,
-            "signed the Simulator bundle ad hoc",
+            format!("signed the {} bundle", req.sdk.as_str()),
             started,
         );
     }
@@ -493,7 +494,7 @@ pub fn assemble(
     };
     let build_record_path = req.out_dir.join("build-record.json");
     write_json(&output.path().join("build-record.json"), &build_record)?;
-    output.publish(req.out_dir)?;
+    output.publish(req.out_dir, &product)?;
     let cohort_path = req.out_dir.join("exact-cohort.json");
     let entitlements_path = req.out_dir.join("entitlements.plist");
 
@@ -598,29 +599,21 @@ fn copy_ios_resources(
     bundle: &Path,
 ) -> Result<(), StampError> {
     let ios = manifest.host("ios");
-    let Some(res) = ios.get("resources") else {
-        return Ok(());
-    };
-    let mut pairs: Vec<(String, String)> = match res {
-        serde_json::Value::Array(arr) => arr
+    let mut pairs: Vec<(&str, &str)> = match ios.get("resources") {
+        Some(serde_json::Value::Array(arr)) => arr
             .iter()
-            .filter_map(|i| {
-                Some((
-                    i.get("from")?.as_str()?.into(),
-                    i.get("to")?.as_str()?.into(),
-                ))
-            })
+            .filter_map(|i| Some((i.get("from")?.as_str()?, i.get("to")?.as_str()?)))
             .collect(),
-        serde_json::Value::Object(map) => map
+        Some(serde_json::Value::Object(map)) => map
             .iter()
-            .filter_map(|(to, from)| Some((from.as_str()?.into(), to.clone())))
+            .filter_map(|(to, from)| Some((from.as_str()?, to.as_str())))
             .collect(),
         _ => Vec::new(),
     };
     pairs.sort();
     for (from, to) in pairs {
-        let src = join_confined(app_dir, &clean_relative(&from)?)?;
-        let dst = join_confined(&bundle.join("Resources"), &clean_relative(&to)?)?;
+        let src = join_confined(app_dir, &clean_relative(from)?)?;
+        let dst = join_confined(&bundle.join("Resources"), &clean_relative(to)?)?;
         if src.is_dir() {
             copy_dir_confined(&src, &dst, false)?;
         } else {

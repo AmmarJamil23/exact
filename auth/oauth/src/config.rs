@@ -23,6 +23,15 @@ pub(crate) struct Endpoints {
     pub(crate) callback: Url,
 }
 
+impl Endpoints {
+    pub(crate) fn resource(&self) -> Option<(&'static str, String)> {
+        self.authorization
+            .query_pairs()
+            .find(|(name, _)| name == "resource")
+            .map(|(_, value)| ("resource", value.into_owned()))
+    }
+}
+
 fn ensure(ok: bool, help: &'static str) -> Result<(), AuthError> {
     ok.then_some(()).ok_or(AuthError::InvalidConfig(help))
 }
@@ -65,7 +74,7 @@ impl AuthConfig {
             "Use a valid token URL and omit OAuth parameters from its query.",
             |k| {
                 matches!(k, "grant_type" | "code" | "client_id" | "redirect_uri")
-                    || matches!(k, "code_verifier" | "refresh_token")
+                    || matches!(k, "code_verifier" | "refresh_token" | "resource")
             },
         )?;
         let callback = callback_url(&self.callback_uri)?;
@@ -110,7 +119,7 @@ fn callback_url(raw: &str) -> Result<Url, AuthError> {
     )
 }
 
-pub(crate) fn parse_endpoint(raw: &str) -> Option<Url> {
+pub fn parse_endpoint(raw: &str) -> Option<Url> {
     let (_, address) = raw.split_once(':')?;
     let authority = address.strip_prefix("//")?.split(['/', '?', '#']).next()?;
     let url = parse_url(raw)?;

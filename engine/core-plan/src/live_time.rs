@@ -1,20 +1,11 @@
 //! Live time and interval progress share a session's presentation clock (LLP 1190 C4).
-use crate::vocab::{f64_ceil, f64_round, PropId};
+use crate::vocab::{float, PropId};
 use alloc::borrow::{Cow, ToOwned};
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use exact_core::scene_delta::StringProperty;
 use exact_core::{CoreFault, Ordered, SlotId, TimeWrite, Turn};
 use exact_num::date::{civil, MONTHS, WEEKDAYS};
 use exact_schema::bars::TIME_FORMATS;
-
-#[cfg(not(exact_core_no_std))]
-fn f64_floor(x: f64) -> f64 {
-    x.floor()
-}
-#[cfg(exact_core_no_std)]
-fn f64_floor(x: f64) -> f64 {
-    libm::floor(x)
-}
 
 #[cfg(not(exact_core_no_std))]
 fn f64_rem_euclid(a: f64, b: f64) -> f64 {
@@ -46,14 +37,14 @@ pub(crate) fn instant(n: f64) -> bool {
 fn seconds(r: &TimeRequest<'_>) -> u64 {
     let delta = r.datetime - r.now;
     if r.format == "countdown" {
-        f64_ceil(delta.max(0.0) / 1000.0) as u64
+        float::ceil(delta.max(0.0) / 1000.0) as u64
     } else {
-        f64_floor(delta.abs() / 1000.0) as u64
+        float::floor(delta.abs() / 1000.0) as u64
     }
 }
 
 fn relative(delta: f64) -> (i64, &'static str) {
-    let minutes = f64_ceil(delta / 60_000.0);
+    let minutes = float::ceil(delta / 60_000.0);
     let (divisor, unit) = if minutes.abs() < 60.0 {
         (1.0, "minute")
     } else if minutes.abs() < 1440.0 {
@@ -65,7 +56,7 @@ fn relative(delta: f64) -> (i64, &'static str) {
     } else {
         (525_600.0, "year")
     };
-    (f64_round(minutes / divisor) as i64, unit)
+    (float::round(minutes / divisor) as i64, unit)
 }
 
 fn duration_shape(r: &TimeRequest<'_>) -> u32 {
@@ -78,7 +69,7 @@ fn duration_shape(r: &TimeRequest<'_>) -> u32 {
 }
 
 fn relative_delay(datetime: f64, now: f64) -> f64 {
-    let minutes = f64_ceil((datetime - now) / 60_000.0);
+    let minutes = float::ceil((datetime - now) / 60_000.0);
     let current = relative(datetime - now);
     let mut lo = 1;
     let mut hi = 525_600;
@@ -130,7 +121,7 @@ fn english(r: &TimeRequest<'_>) -> Option<String> {
         });
     }
     let wall = r.datetime + r.utc_offset * 60_000.0;
-    let days = f64_floor(wall / 86_400_000.0) as i64;
+    let days = float::floor(wall / 86_400_000.0) as i64;
     let (year, month, day) = civil(days);
     let name = MONTHS[month as usize - 1];
     Some(match r.format {

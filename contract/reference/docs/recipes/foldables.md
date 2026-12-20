@@ -6,22 +6,51 @@ Web pages need browser support for these signals; a feature flag alone does not
 establish availability. `env(viewport-segment-<left|top|width|height> <x> <y>)`
 places a box in segment `x, y`.
 
-```contract
-type Viewport = {
-  horizontalViewportSegments: number,
-}
+Use one viewport resource for the posture and both segment counts. Keep
+the outer column at the window origin. Inset the controls inside the
+chosen pane with `env(safe-area-inset-bottom)`. Inside a route or sheet,
+use `var(--exact-safe-area-inset-bottom)` for the remaining local inset.
 
-component Reply
-  resource viewport = exactViewport() as shape Viewport
-  derive book = viewport.horizontalViewportSegments == 2
-  state draft = ""
-  action write(value: string)
-    draft = value
-  view
-    main width="100%" height="100%" position="relative"
-      column position="absolute" top=0 bottom=0 left=(book ? "env(viewport-segment-left 1 0)" : "max(0px, calc((100% - 480px) / 2))") width=(book ? "env(viewport-segment-width 1 0)" : "min(100%, 480px)") box-sizing="border-box" padding=16 gap=12 testId="pane"
-        text "Reply" role="heading"
-        textarea value=draft input=write aria-label="Reply" testId="reply"
+```contract
+type Display = { devicePosture: string, horizontalViewportSegments: number, verticalViewportSegments: number }
+component Reply:
+  resource v = exactViewport() as shape Display
+  derive book = v.horizontalViewportSegments == 2
+  derive laptop = v.verticalViewportSegments == 2
+  view:
+    column:
+      text `${v.devicePosture} ${v.horizontalViewportSegments}x${v.verticalViewportSegments}` testId="status"
+      column testId="pane" position="absolute" left=(book ? "env(viewport-segment-left 1 0)" : "0px") top=(laptop ? "env(viewport-segment-top 0 1)" : "0px") right=0 bottom=0:
+        text "Reply" padding-bottom="env(safe-area-inset-bottom)"
+```
+
+Save the example as `app.contract` and the test below as `app.test.contract`.
+Run `exact test` in the directory. The hostless fixture uses the window
+size you supply. Use `resize` to move between the cover and inner displays.
+Angles between 0 and 180 split the long axis into equal panes around a
+40 point gap. Both endpoints have a continuous display. Rotation turns
+the safe edges with the window. This tests layout against supplied geometry.
+Check actual hinge readings and keyboard clearance in the simulator.
+
+```contract-test
+test "fold":
+  size 466x678
+  prefer safe-area "0 84 34 0"
+  fold 0
+  expect text "status" == "continuous 1x1"
+  expect layout "pane" width == 466
+  resize 952x670
+  fold 130
+  expect text "status" == "folded 2x1"
+  expect layout "pane" left == 496
+  rotate portrait
+  expect text "status" == "folded 1x2"
+  expect layout "pane" top == 496
+  reload
+  expect layout "pane" height == 456
+  fold 180
+  expect text "status" == "continuous 1x1"
+  expect layout "pane" height == 952
 ```
 
 On a fold ([HIG](https://developer.apple.com/design/human-interface-guidelines/designing-for-iphone-duo#Dynamic-layouts),

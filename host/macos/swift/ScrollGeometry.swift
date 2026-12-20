@@ -51,9 +51,10 @@
       let reading: Reading
       var sample = ExactScrollMeasurement()
       if port.window != nil {
-        func rect(_ r: CGRect) -> ExactSegmentRect {
+        func rect(_ r: CGRect, axes: UInt8) -> ExactSegmentRect {
           ExactSegmentRect(
-            x: Float(r.origin.x), y: Float(r.origin.y), width: Float(r.width),
+            x: axes & 1 == 0 ? 0 : Float(r.origin.x), y: axes & 2 == 0 ? 0 : Float(r.origin.y),
+            width: Float(r.width),
             height: Float(r.height))
         }
         if fields & 1 != 0 {
@@ -62,11 +63,11 @@
             top: Float(e.top), right: Float(e.right), bottom: Float(e.bottom), left: Float(e.left))
         }
         if fields & 2 != 0 {
-          sample.frame = rect(port.bounds)
-          if fields & 8 == 0 { sample.frame.x = 0 }
-          if fields & 16 == 0 { sample.frame.y = 0 }
+          sample.frame = rect(port.bounds, axes: fields >> 3)
         }
-        if fields & 4 != 0 { sample.content = rect(port.documentView?.frame ?? .zero) }
+        if fields & 4 != 0 {
+          sample.content = rect(port.documentView?.frame ?? .zero, axes: fields >> 5)
+        }
         reading = .mounted(sample)
       } else {
         reading = .detached

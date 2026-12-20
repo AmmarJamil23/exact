@@ -102,6 +102,7 @@ pub struct AccountOrigin<B: LeasedBackend + 'static, D: StoreDirectory + 'static
     active: bool,
     /// The manifest's callback, which every sheet returns to.
     callback: String,
+    profile: Option<(String, url::Url)>,
     carrier: Arc<dyn Carrier>,
     inbox: Arc<Inbox>,
     /// The door's generation and phase of the engine shown now.
@@ -171,6 +172,7 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
         Self {
             door: None,
             callback: String::new(),
+            profile: None,
             store: None,
             launch: None,
             starting: None,
@@ -243,7 +245,9 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
             config,
             product,
             directories,
+            user_info,
         } = launch;
+        self.profile = user_info.map(|url| (config.auth.issuer.clone(), url));
         let opened = store
             .backend()
             .trying(|| AccountDoor::launch_in(config, product, store, directories, wake));
@@ -376,7 +380,9 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
                     };
                     self.in_flight.insert(id, flight);
                     let inbox = self.inbox.clone();
-                    let transport = HostTransport::gated(self.carrier.clone(), id, gate);
+                    self.requests += u64::from(self.profile.is_some());
+                    let transport =
+                        HostTransport::gated(self.carrier.clone(), id, gate, self.profile.clone());
                     inbox.owe();
                     off_main(move || match work.exchange_with(&transport) {
                         Some(done) => inbox.push(Completion::Exchanged(id, ticket, done)),
@@ -397,7 +403,9 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
             };
             self.in_flight.insert(id, flight);
             let inbox = self.inbox.clone();
-            let transport = HostTransport::gated(self.carrier.clone(), id, gate);
+            self.requests += u64::from(self.profile.is_some());
+            let transport =
+                HostTransport::gated(self.carrier.clone(), id, gate, self.profile.clone());
             inbox.owe();
             off_main(move || {
                 let done = step.refresh_with(&transport);
@@ -507,9 +515,11 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
         for id in ids {
             let flight = self.in_flight.remove(&id);
             self.cancelled += 1;
-            let tell_carrier = flight.and_then(|f| f.gate).is_none_or(|gate| gate.cancel());
-            if tell_carrier {
-                self.carrier.cancel(id);
+            let request = flight
+                .and_then(|f| f.gate)
+                .map_or(Some(id), |gate| gate.cancel());
+            if let Some(request) = request {
+                self.carrier.cancel(request);
             }
         }
     }

@@ -13,6 +13,7 @@ use alloc::{
     rc::Rc,
 };
 use core::cell::{Cell, RefCell};
+use exact_core::layout_seam::driver::{ViewRegions, ViewReport};
 use exact_core::{
     layout_seam::{
         font_size, Constraints, DriverStats, LayoutDelta, LayoutDriver, LayoutFlush,
@@ -1287,13 +1288,11 @@ impl LayoutDriver for CoreLayoutDriver {
     ) {
         self.record_owner(id, owner, container)
     }
-    fn view_regions(
-        &self,
-    ) -> Option<&BTreeMap<SlotId, exact_core::layout_seam::driver::ViewRegions>> {
+    fn view_regions(&self) -> Option<&BTreeMap<SlotId, ViewRegions>> {
         Some(&self.observations.as_ref()?.views)
     }
-    fn set_view_regions(&mut self, id: SlotId, generation: u32, bands: Option<[[i32; 4]; 4]>) {
-        self.record_view_regions(id, generation, bands)
+    fn set_view_regions(&mut self, id: SlotId, report: ViewReport) {
+        self.record_view_regions(id, report)
     }
 
     fn set_covered(&mut self, id: SlotId, covered: bool) -> Result<(), CoreFault> {

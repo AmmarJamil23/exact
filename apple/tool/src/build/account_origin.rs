@@ -1,13 +1,6 @@
-//! The account-origin link unit (LLP 1172.026.006 §8, LLP 1172.009 E15). An app whose origin
-//! collection declares `partition account keep-sealed` and whose `app.json` signs in is an
-//! account product: it links `exact-apple-account-origin` in place of the origin archive and
-//! the sign-in archive, both of which it carries, so one archive holds the session's entries;
-//! it compiles the account origin's Swift host, and its `Links.swift` names the account scene
-//! and view entries, and no origin registry or origin view entry, with the manifest's sign-in
-//! record. An account partition without a sign-in is refused at its declaration, with the
-//! remedy, and so is an account app that uses what the account archive does not carry yet
-//! (gestures, drag to reorder, images, dialogs and the field readers beyond text): the build
-//! names each, so no account app fails at its link. Every other app gets none of it (P9).
+//! Both Apple hosts link one account archive in place of the installation origin and
+//! sign-in archives (LLP 1172.026.006 §8, LLP 1172.009 E15). The declaration selects
+//! the archive, the door's record and the view hooks together.
 use super::*;
 use exact_plan::collection::CollectionPlan;
 
@@ -37,7 +30,7 @@ func closeOriginDelivery(_ startup: AccountOriginStartup) { DeliveryHost.detach(
 
 /// The sign-in record an account product carries: the manifest's validated `auth` block, one
 /// field per line in the order the unit reads (`exact_apple_account_origin::RECORD`), the
-/// scopes separated by spaces, then each secret the app keeps, once: the `auth` block's, then
+/// scopes separated by spaces, an optional UserInfo URL, then each secret the app keeps, once: the `auth` block's, then
 /// every `secret.keep` grant's.
 pub(super) fn record(
     auth: &contract::AuthManifest,
@@ -47,7 +40,7 @@ pub(super) fn record(
     let mut grants = vec![&auth.secret];
     grants.extend(kept.iter().filter(|name| **name != auth.secret));
     grants.dedup();
-    let fields: Vec<&str> = [
+    let mut fields: Vec<&str> = vec![
         &auth.issuer,
         &auth.authorization_endpoint,
         &auth.token_endpoint,
@@ -55,15 +48,14 @@ pub(super) fn record(
         &auth.callback,
         &auth.secret,
         &scopes,
-    ]
-    .into_iter()
-    .chain(grants)
-    .map(String::as_str)
-    .collect();
-    if fields
-        .iter()
-        .any(|value| value.chars().any(|c| c.is_control()))
-    {
+    ];
+    let profile = auth
+        .user_info_endpoint
+        .as_ref()
+        .map(|url| format!("userinfo {url}"));
+    fields.extend(profile.as_deref());
+    fields.extend(grants.into_iter().map(String::as_str));
+    if fields.iter().any(|s| s.chars().any(char::is_control)) {
         return Err(
             "the sign-in record cannot contain control characters or newlines; fix app.json auth fields"
                 .into(),
@@ -114,37 +106,65 @@ pub(super) fn unsupported(plan: &exact_plan::Plan) -> Vec<&'static str> {
     .collect()
 }
 
-/// The record of an account product, from its admitted collection, its manifest and the
-/// secrets its grants keep: `None` for a collection without an account partition, and a
-/// refusal, naming the remedy, for an account partition whose app does not sign in, whose
-/// app.json does not read, or which uses what the account archive does not carry.
-pub(super) fn select(
-    dir: &Path,
-    plan: &CollectionPlan,
-) -> std::result::Result<Option<String>, String> {
+#[derive(Clone, Debug)]
+pub struct Account {
+    callback: String,
+    pub(super) record: String,
+}
+
+pub const ACCOUNT_SIGNING_REMEDY: &str =
+    "Sign-in unavailable. Sign the app with a provisioning profile for its own Keychain access group.";
+
+impl Account {
+    pub fn callback_scheme(&self) -> &str {
+        self.callback.split_once(':').expect("validated callback").0
+    }
+
+    pub fn appkit_sources(&self, sources: &mut Vec<PathBuf>) {
+        let unit = root().join("apple/account-origin/swift");
+        sources.push(unit.join("AccountStartup.swift"));
+        sources.push(unit.join("AccountOriginHost.swift"));
+        sources.push(root().join("apple/auth/swift/AuthHost.swift"));
+    }
+
+    pub(super) fn appkit_links(&self, header: &mut String, swift: &mut String) {
+        *header += C_HEADER;
+        *header += super::auth::C_HEADER;
+        *swift += &super::auth::hooks(&self.callback);
+        *swift += &hooks(&self.record);
+        *swift += include_str!("../../../auth/swift/AccountSigning.swift");
+        *swift += &format!("let macAccountSigningRemedy = {ACCOUNT_SIGNING_REMEDY:?}\n");
+        *swift += r#"let exact_session_identifiers = exact_account_view_identifiers
+let queryAppScrollQuiet = exact_account_view_scroll_quiet
+let setAppScrollInteractive = exact_account_view_scroll_interactive
+@MainActor func startAppOriginSession(_ host: SessionView) { MacAccountStartup.begin(in: host) }
+"#;
+    }
+}
+
+/// Both hosts refuse unsupported features at the account declaration before selecting an archive.
+pub fn select(dir: &Path, plan: &CollectionPlan) -> std::result::Result<Option<Account>, String> {
     let name = &plan.declaration().name;
     if plan.account_partition().is_none() {
         return Ok(None);
     }
-    let manifest = contract::Manifest::read(dir).map_err(|why| {
-        format!(
-            "The collection `{name}` declares `partition account keep-sealed`, but app.json does not read: {why}. Fix app.json so its `auth` block reads."
-        )
-    })?;
-    let unsigned = || {
-        format!(
-            "The collection `{name}` declares `partition account keep-sealed`, but app.json has no `auth` block. Add an `oauth2-pkce` `auth` block to app.json, or remove the account partition."
-        )
-    };
-    let auth = manifest.auth()?.ok_or_else(unsigned)?;
+    let partition = format!("The collection `{name}` declares `partition account keep-sealed`");
+    let manifest = contract::Manifest::read(dir)
+        .map_err(|why| format!("{partition}, but app.json does not read: {why}. Fix app.json."))?;
+    let auth = manifest.auth()?.ok_or_else(|| format!(
+        "{partition}, but app.json has no `auth` block. Add an `oauth2-pkce` `auth` block or remove the account partition."
+    ))?;
     let unsupported = unsupported(plan.plan());
     if !unsupported.is_empty() {
         return Err(format!(
-            "The collection `{name}` declares `partition account keep-sealed`, but the app uses {}, which the Apple account product does not carry yet. Remove it from the app, or remove the account partition.",
+            "{partition}, but the app uses {}, which the Apple account product does not carry yet. Remove it from the app, or remove the account partition.",
             unsupported.join(", ")
         ));
     }
-    record(&auth, &contract::kept_secret_names(dir)).map(Some)
+    Ok(Some(Account {
+        record: record(&auth, &contract::kept_secret_names(dir))?,
+        callback: auth.callback,
+    }))
 }
 
 /// What the build selects for the app at `dir` without building it: the sign-in record of an
@@ -200,6 +220,11 @@ pub(super) fn startup(
             line => line,
         })
         .fold(String::new(), |out, line| out + line + "\n");
+    *swift += r#"@inline(__always) func appSceneDelegate(_: SceneDelegate.Type) -> AnyClass {
+  AccountOriginStartup.self
+}
+@inline(__always) func defersAppSession(_: SessionView.Type) -> Bool { true }
+"#;
     *swift += &hooks(record);
     let unit = root().join("apple/account-origin/swift");
     sources.extend(SOURCES.map(|name| unit.join(format!("{name}.swift"))));

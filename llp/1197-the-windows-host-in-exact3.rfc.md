@@ -21,6 +21,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 `exact3`'s Windows UI host owns its Win32 window class, `CreateWindowExW`, `WndProc`, and message loop directly over `windows` / `windows-sys`. (`exact3`'s standalone `game/native` harness stays governed by `LLP 1183`.)
 
 - **Admission.** Derive capabilities from the selected links. Inspect the entire validated plan, including inactive routes, conditional bodies, application calls and the declared update envelope. Check at bake and again before creating a window or replacing a revision. Name the unsupported feature. The loose-plan preview checks at load and has no update channel.
+- **Keyboard focus.** Use the [two Windows focus borders](https://learn.microsoft.com/en-us/windows/apps/develop/input/guidelines-for-visualfeedback)
+  for authored faces on a DirectWrite display. Keep the inversion
+  of built-in button faces. Inset both strokes so a clipped row
+  keeps its outline. Draw a two-DIP outer stroke and a one-DIP
+  inner stroke. Use black over white in a light scope and reverse
+  them in a dark scope. Preserve the fill and label inside the
+  borders. [Check](../host/windows/tests/labels.rs) the rounded
+  corners, label pixels and focus change at 96, 120, 144 and 192 DPI.
 - **Window title.** Admit one permanent `head` with only a title
   directly under the root view of a display. Use the shared desktop
   title after a successful turn, including a track change while
@@ -49,8 +57,18 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   window threads. Deliver replies with the original request and window.
   [Check missing exports, invalid bytecode, the source partition and
   typed delivery](../host/windows/tests/window.rs).
+  In Chat and Sheet wait for the input request to succeed before
+  calling the script. On failure offer a manual retry against the
+  open snapshot. Preserve the draft and applied edits. Withhold
+  copy and export after failed recalculation so a previous result
+  cannot stand in for the current edits.
+  [Interrupt one request](../host/windows/tests/document/retry.rs)
+  and check recovery in both packaged plans.
 - **Folder access.** [Files](../apps/files/app.contract) uses an
-  embedded plan. Give a worker the directory handle selected at
+  embedded plan. [Open the selected directory](../fs/src/documents.rs)
+  from a local drive, one component per held parent. Reject reparse
+  points throughout the path, including a junction above the selected
+  directory. Give a worker the directory handle selected at
   launch and a read grant for one [document](../host/windows/files/main.rs).
   Keep paths and handles in the worker. Return display names, sizes,
   kinds and opaque navigation keys. Resolve only the root, current
@@ -75,6 +93,22 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   the packaged clipboard grant, copy only the selected display name.
   [Check navigation,
   virtualization, shortcuts and stale keys](../host/windows/tests/files/folder.rs).
+- **Open a dropped folder.** An embedding with `folder-drop` and
+  `Sources::OPEN_FOLDER` can receive a
+  [shell drop](https://learn.microsoft.com/en-us/windows/win32/shell/wm-dropfiles).
+  Treat a drop as an offer, even from a process on the same desktop.
+  [Copy](../host/windows/src/win32/incoming.rs) one absolute drive
+  path of up to 512 UTF-16 units. Reject malformed text, controls and
+  directional overrides. Release the shell data before asking for
+  confirmation. Default to No. Admit one offer per window through
+  launch. Leave the loose viewer closed to drops.
+
+  After confirmation, the Files worker opens a local folder through
+  the same directory walk as the picker. Pass that directory as the
+  standard input handle of a new instance. Use its name only for
+  display. Give the new instance its own document grant and entry
+  keys. The original session never sees the dropped path. This
+  gesture opens a window. It cannot copy, move or delete entries.
 - **Secondary press.** Deliver [WM_CONTEXTMENU](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-contextmenu)
   to the displayed control's `contextmenu` handler. Convert signed
   screen coordinates to client pixels. Leave the caption to Windows.
@@ -166,7 +200,11 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   selection, full-message search and reply filtering in Contract.
   Key the results pane by query so the first match stays visible
   on a new search and after clearing the field. Retain the original
-  message number and body for each match. Allow clipboard writing
+  message number and body for each match. Let the reader open
+  a match in the full thread by its original number. Keep the
+  result position, query and reply filter while the reader moves
+  through the thread. Return to the same match. A new query ends
+  that visit and selects the first result. Allow clipboard writing
   and text export. Save only the selected body to a new Markdown
   file. Use the original message number in the suggested name.
   Opening history cannot issue a network request.
@@ -238,6 +276,16 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Contract sources. Limit the grid to 512 rows and six columns.
   A formula can read numbers and cell references, never executable
   code or host services. Selection and formula display stay in Contract.
+  - Evaluate `SUM`, `AVERAGE`, `COUNT`, `MIN` and `MAX` over one
+    rectangle. Check both corners against the grid before reading.
+    Count each visit against the calculation limit. Include zeroes,
+    skip labels and blanks and propagate formula errors. With no
+    numbers return zero except for `AVERAGE`, which reports division
+    by zero. In direct arithmetic an empty cell contributes zero and
+    a text cell gives a value error. Align finite decimal entries
+    and numeric results to the right. Keep labels, errors and
+    formula sources on the left. Switching views changes neither
+    the source nor the exported text.
   - Keep a replacement draft in a native textarea. Start at one
     selected cell. Separate columns with tabs and rows with LF.
     Ignore one final LF. Show the destination of a rectangular paste

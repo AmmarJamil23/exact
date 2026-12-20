@@ -1217,3 +1217,27 @@ pub fn verify_host_executable(bytes: &[u8], target: &str, path: &str) -> Result<
         Target::WindowsX64 => verify_windows_image(bytes, path, false),
     }
 }
+
+/// Check every file in an iOS signing inventory. A resource may not
+/// hide native code just by dropping its execute bit.
+pub fn unsigned_ios_file(path: &Path, code: bool) -> bool {
+    if code {
+        return fs::read(path)
+            .is_ok_and(|b| verify_ios_unsigned_binary(&b, "bundle", false).is_ok());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !path
+            .metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 == 0)
+        {
+            return false;
+        }
+    }
+    read_prefix::<8>(path, "bundle").is_ok_and(|(b, n)| {
+        !has_native_magic(&b[..n])
+            && !matches!(u32_be(&b, 0), Some(0xFEED_FACE | 0xCEFA_EDFE))
+            && !b.starts_with(b"#!")
+    })
+}

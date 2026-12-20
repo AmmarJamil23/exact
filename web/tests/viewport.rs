@@ -407,15 +407,32 @@ component App:
         emit(&format!("adopt-nested-{size}"), &nested, false);
         emit(&format!("adopt-nested-{size}-dev"), &nested, true);
 
-        let source=include_str!("fixtures/viewport/data.contract").replace("      text `${viewport.width},${viewport.height}` testId=\"size\"\n", "")
-            .replace("      button press=add:", &format!("      text (viewport.width >= 800 ? \"Large\" : \"Small\") testId=\"second\"\n      for i in range({size}) key=i:\n        text `${{count}}` testId=\"retained\"\n      button press=add:"));
+        let insert = |source: &str, button: &str, rows: &str| {
+            let (before, after) = source.split_once(button).expect("missing viewport button");
+            format!("{before}{rows}{button}{after}")
+        };
+        let add = "      button press=add";
+        let source = include_str!("fixtures/viewport/data.contract").replace(
+            "      text `${viewport.width},${viewport.height}` testId=\"size\"\n",
+            "",
+        );
+        let source = insert(&source, add, &format!("      text (viewport.width >= 800 ? \"Large\" : \"Small\") testId=\"second\"\n      for i in range({size}) key=i:\n        text `${{count}}` testId=\"retained\"\n"));
         emit(&format!("work-{size}"), &source, true);
         emit(&format!("work-{size}-release"), &source, false);
-        let leaf=source.replace("text `${count}` testId=\"retained\"", "text label testId=\"retained\"").replace("  state count", "  state label = \"Before\"\n  action edit:\n    label = \"After\"\n  state count")
-            .replace("      button press=add:", "      text label testId=\"label\"\n      button press=edit testId=\"edit\":\n        text \"Edit\"\n      button press=add:");
+        let leaf = source
+            .replace(
+                "text `${count}` testId=\"retained\"",
+                "text label testId=\"retained\"",
+            )
+            .replace(
+                "  state count",
+                "  state label = \"Before\"\n  action edit:\n    label = \"After\"\n  state count",
+            );
+        let leaf = insert(&leaf, add, "      text label testId=\"label\"\n      button press=edit testId=\"edit\":\n        text \"Edit\"\n");
         emit(&format!("leaf-{size}"), &leaf, false);
         emit(&format!("leaf-{size}-dev"), &leaf, true);
-        let refused=include_str!("fixtures/viewport/refused.contract").replace("      button press=fix:", &format!("      for i in range({size}) key=i:\n        text \"Stable\" testId=\"retained\"\n      button press=fix:"));
+        let refused = insert(include_str!("fixtures/viewport/refused.contract"), "      button press=fix",
+            &format!("      for i in range({size}) key=i:\n        text \"Stable\" testId=\"retained\"\n"));
         emit(&format!("refused-list-{size}"), &refused, true);
         emit(&format!("refused-list-{size}-release"), &refused, false);
         let repair = refused

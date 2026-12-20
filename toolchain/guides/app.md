@@ -61,8 +61,61 @@ Omit credentials, query strings and fragments from the URL.
 - The Android hybrid builder (`exact build android` and
   `toolchain/mobile_worker.py`) does not bundle `delivery.json` yet.
 
-The release operator generates the keys and trust root and signs the
-update metadata. The CLI verifies those signatures.
+### Create a trust root
+
+The [reference signer](../../tools/signer.rs) runs from a
+source checkout. For a new stream, save the build inputs in
+`config.json`. Replace the example domain, origin and binary values with
+those of the app. Include any installed `grants` and `linked_capabilities`.
+
+```json
+{
+  "domain": "com.example.notes",
+  "channel": "stable",
+  "origin": "https://updates.example.com/notes",
+  "target": "ios-arm64",
+  "runtime_abi": 1,
+  "plan_format": 7,
+  "schema_version": 1
+}
+```
+
+On an offline machine, choose a new directory under a private parent.
+The signer saves unencrypted Ed25519 PKCS#8 keys. Keep the entire
+directory outside the checkout and any published files.
+
+```sh
+cargo run --locked -p exact-delivery --example signer -- keys ../private/notes config.json
+cp ../private/notes/delivery.json ../my-app/delivery.json
+```
+
+Only `delivery.json` goes into the app. It contains the signed public
+root, valid for 90 days. Keep `root.pk8` offline. Transfer the
+`release` directory privately to one signing machine and preserve its
+sequence file between updates. Use one directory per target and channel.
+This example creates the initial root only. Plan a root rotation or
+a replacement binary before expiry.
+
+### Sign an update
+
+Prepare the manifest and blobs described below. Sign an initial recovery
+snapshot of the embedded generation with sequence 1. For a successor,
+use the digest approved by `exact push --check` and a higher sequence.
+Supply the source revision that produced the manifest. Run from the
+checkout, with `delivery.json` from the build.
+
+```sh
+cargo run --locked -p exact-delivery --example signer -- sign \
+  ../private/notes/release delivery.json next/manifest.json \
+  "$approved_sha256" 2 "$revision"
+```
+
+The signer checks the exact manifest bytes, signs targets and a timestamp
+valid for up to 24 hours, verifies the result against the build and
+writes `next/update.json` beside the manifest. It refuses to overwrite a
+file. If writing fails after reserving a sequence, use a higher one.
+Keep the private keys and sequence file together on the signing machine.
+Stage the update to check its blobs and compatibility before publishing.
 
 ## Check one pair of updates
 

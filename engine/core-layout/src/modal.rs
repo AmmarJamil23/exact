@@ -32,6 +32,18 @@ impl CoreLayoutDriver {
         } else if out.position == Position::Static {
             out.position = Position::Relative;
         }
+        // Pin both edges so an absolute Android sheet fills its viewport before
+        // measuring its children. The solver still applies margins and max-width.
+        #[cfg(exact_dialogs)]
+        if dialog
+            && out.position == Position::Absolute
+            && out.size[0] == LengthValue::Auto
+            && out.inset[1] == LengthValue::Auto
+            && out.inset[3] == LengthValue::Auto
+        {
+            out.inset[1] = LengthValue::Px(0.);
+            out.inset[3] = LengthValue::Px(0.);
+        }
         let resolve = |value, basis, fallback| match value {
             LengthValue::Px(n) => n,
             LengthValue::AuthoredPercent(p) => p.fraction() as f32 * basis,

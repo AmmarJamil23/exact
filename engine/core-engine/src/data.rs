@@ -662,10 +662,7 @@ where
             let done = pre_sampled_live.or_else(|| self.read_live_now());
             if let Some(done) = done {
                 if let Some(session) = self.session.as_mut() {
-                    let rem = (done - session.now()).max(0.);
-                    if rem > 0. {
-                        let _ = session.advance(rem);
-                    }
+                    clock_arm::advance_to(session, done);
                     for &(pos, due, at) in &live_fired {
                         session.reschedule_live_due(due, at, done, cutoff);
                         if let Some(turn) = self.log.turns.get_mut(pos) {
@@ -708,10 +705,7 @@ where
         if scheduled.map(|(at, _)| at) != step.scheduled_ms {
             return Verdict::StaleGeneration;
         }
-        let advance_by = (start_now - session.now()).max(0.);
-        if advance_by > 0. {
-            let _ = session.advance(advance_by);
-        }
+        clock_arm::advance_to(session, start_now);
         let mut windows = WindowCommit::default();
         let (verdict, writes) = match scheduled {
             Some((_, due)) => self.run_firing(due, live, cutoff, &mut windows),
@@ -719,10 +713,7 @@ where
         };
         if live && verdict == Verdict::Accepted {
             let session = self.session.as_mut().unwrap();
-            let rem = (end_now - session.now()).max(0.);
-            if rem > 0. {
-                let _ = session.advance(rem);
-            }
+            clock_arm::advance_to(session, end_now);
             if let Some((at, due)) = scheduled {
                 session.reschedule_live_due(due, at, end_now, cutoff);
             }
@@ -796,94 +787,45 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     pub(super) fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
-        let ticket = cap.record.ticket();
         #[cfg(not(exact_core_no_std))]
-        let live_reply = cap.info.session == self.view.scene.session()
+        let now = if cap.info.session == self.view.scene.session()
             && self
                 .session
                 .as_ref()
-                .is_some_and(|session| matches!(session.work_state(cap.record), TicketState::Live));
-        #[cfg(not(exact_core_no_std))]
-        let live_now = if live_reply {
+                .is_some_and(|s| matches!(s.work_state(cap.record), TicketState::Live))
+        {
             self.read_live_now()
         } else {
             None
         };
         #[cfg(exact_core_no_std)]
-        let live_now = None;
+        let now = None;
+        let arrival = now.and_then(|t| Arrival::try_from(t).ok()?.with_observation(t).ok());
         #[cfg(not(exact_core_no_std))]
-        let arrival = live_now.and_then(|t| {
-            Arrival::try_from(t)
-                .ok()
-                .and_then(|a| a.with_observation(t).ok())
-        });
-        #[cfg(not(exact_core_no_std))]
-        let has_timer_or_poll_due = |engine: &Self, cutoff: f64| {
-            engine
-                .session
-                .as_ref()
-                .and_then(|s| s.due_for_clock(true))
-                .is_some_and(|(at, due)| at <= cutoff && !due.is_mutation())
-        };
-        #[cfg(not(exact_core_no_std))]
-        if let Some(now) = live_now {
-            if has_timer_or_poll_due(self, now) {
-                if let Some(arm) = self.internal_arm() {
-                    let _ = self.drive_due_with_live(now, Some((&arm, arrival)), Some(now));
-                    self.timing.arm.retire();
-                }
-            }
+        if let Some(now) = now {
+            self.fire_around_reply(now, arrival);
             if let Some(session) = self.session.as_mut() {
-                let by = (now - session.now()).max(0.);
-                if by > 0. {
-                    let _ = session.advance(by);
-                }
+                clock_arm::advance_to(session, now);
                 session.set_change_key(Some(now));
             }
         }
-        #[cfg(all(feature = "development", not(exact_core_product)))]
-        let old_slots = self.dev_snapshot_slots();
-        let (verdict, writes) = self.land_reply(cap, reply, live_now);
+        let verdict = self.record_reply(cap, reply, now, arrival, false);
         #[cfg(not(exact_core_no_std))]
-        if let Some(session) = self.session.as_mut() {
-            session.set_change_key(None);
+        if let Some(now) = now.filter(|_| verdict == Verdict::Accepted) {
+            self.fire_around_reply(now, arrival);
         }
-        #[cfg(test)]
-        if verdict == Verdict::CommitRefused
-            && self.tests.seed == crate::Seed::RefusalDropsProjection
-        {
-            self.view.last = None;
-        }
-        #[cfg(all(test, not(exact_native)))]
-        match (self.tests.seed, verdict, &mut self.view.last) {
-            (crate::Seed::RefusalForgetsRoot, Verdict::CommitRefused, Some(last)) => {
-                last.rows.remove(self.view.sites.roots[0]);
+        verdict
+    }
+
+    #[cfg(not(exact_core_no_std))]
+    fn fire_around_reply(&mut self, now: f64, arrival: Option<Arrival>) {
+        let due = self.session.as_ref().and_then(|s| s.due_for_clock(true));
+        if due.is_some_and(|(at, due)| at <= now && !due.is_mutation()) {
+            if let Some(arm) = self.internal_arm() {
+                self.drive_due_with_live(now, Some((&arm, arrival)), Some(now));
+                self.timing.arm.retire();
             }
-            (crate::Seed::SpentDropsProjection, Verdict::Consumed, last) => *last = None,
-            _ => {}
         }
-        #[cfg(not(exact_core_no_std))]
-        {
-            let verdict =
-                self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
-            #[cfg(exact_engine_development)]
-            if let Some(old_slots) = old_slots {
-                self.describe_last_turn(None, None, old_slots, false);
-            }
-            if verdict == Verdict::Accepted {
-                if let Some(now) = live_now {
-                    if has_timer_or_poll_due(self, now) {
-                        if let Some(arm) = self.internal_arm() {
-                            let _ = self.drive_due_with_live(now, Some((&arm, arrival)), Some(now));
-                            self.timing.arm.retire();
-                        }
-                    }
-                }
-            }
-            verdict
-        }
-        #[cfg(exact_core_no_std)]
-        self.record(Cause::Deliver(ticket), verdict, writes)
     }
 
     #[cfg(not(exact_core_no_std))]
@@ -893,24 +835,53 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         reply: Reply,
         arrival: Option<Arrival>,
     ) -> Verdict {
-        let ticket = cap.record.ticket();
         let target = arrival.map(|a| a.observed_ms().unwrap_or(a.ms()));
         if let Some(session) = self.session.as_mut() {
             if let Some(now) = target {
-                let by = (now - session.now()).max(0.);
-                if by > 0. {
-                    let _ = session.advance(by);
-                }
+                clock_arm::advance_to(session, now);
             }
             session.set_change_key(arrival.map(|a| a.ms()));
         }
+        self.record_reply(cap, reply, target, arrival, true)
+    }
+
+    fn record_reply(
+        &mut self,
+        cap: &Capability,
+        reply: Reply,
+        now: Option<f64>,
+        arrival: Option<Arrival>,
+        _replay: bool,
+    ) -> Verdict {
         #[cfg(exact_engine_development)]
         let old_slots = self.dev_snapshot_slots();
-        let (verdict, writes) = self.land_reply(cap, reply, target);
+        let (verdict, writes) = self.land_reply(cap, reply, now);
+        #[cfg(not(exact_core_no_std))]
         if let Some(session) = self.session.as_mut() {
             session.set_change_key(None);
         }
-        let verdict = self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
+        #[cfg(test)]
+        if !_replay {
+            if verdict == Verdict::CommitRefused
+                && self.tests.seed == crate::Seed::RefusalDropsProjection
+            {
+                self.view.last = None;
+            }
+            #[cfg(not(exact_native))]
+            match (self.tests.seed, verdict, &mut self.view.last) {
+                (crate::Seed::RefusalForgetsRoot, Verdict::CommitRefused, Some(last)) => {
+                    last.rows.remove(self.view.sites.roots[0]);
+                }
+                (crate::Seed::SpentDropsProjection, Verdict::Consumed, last) => *last = None,
+                _ => {}
+            }
+        }
+        let verdict = self.record_with_arrival(
+            Cause::Deliver(cap.record.ticket()),
+            verdict,
+            writes,
+            arrival,
+        );
         #[cfg(exact_engine_development)]
         if let Some(old_slots) = old_slots {
             self.describe_last_turn(None, None, old_slots, false);

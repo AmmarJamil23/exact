@@ -664,6 +664,22 @@ internal class CanvasAccessibility(
         }
     }
 
+    fun focusSheetStart() {
+        if (!isTouchExplorationActive() || !isRestoreSurfaceReady() || focusedTarget() != 0L) return
+        refresh()
+        fun first(parent: Int): SceneNode? {
+            for (id in childIds[parent].orEmpty()) {
+                val node = scene.nodes[id] ?: continue
+                if (node.isPressable || node.label.isNotEmpty() || node.kind == KIND_TEXT && node.text.isNotBlank()) {
+                    return node
+                }
+                first(id)?.let { return it }
+            }
+            return null
+        }
+        first(HOST_VIEW_ID)?.let { restoreFocusTarget(packTarget(it.id, it.generation)) }
+    }
+
     fun focusedTarget(): Long {
         val id = axFocusedId
         if (id != HOST_VIEW_ID) {

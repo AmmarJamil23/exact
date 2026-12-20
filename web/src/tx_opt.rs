@@ -91,11 +91,10 @@ pub(crate) fn prune_dead_mutation_runtime(
     plan: &Plan,
     development: bool,
     delivery: bool,
-    drop_adopt: bool,
+    cold_patch: bool,
     mut runtime: String,
 ) -> String {
-    if drop_adopt {
-        strip_adopt_fn(&mut runtime);
+    if cold_patch {
         // Skip expensive `snapshot()` (structuredClone of large state tables) during settled
         // cold boot (`coldPatch === true`) where `body` is a no-op and rollback is unreachable.
         runtime = runtime.replace(
@@ -247,46 +246,6 @@ pub(crate) fn prune_dead_mutation_runtime(
     runtime
 }
 
-/// Remove the unused `function adopt(parent,rows){...}` declaration when `coldPatch`
-/// handles cold boot without an early-press fallback path.
-fn strip_adopt_fn(runtime: &mut String) {
-    const HEAD: &str = "function adopt(parent,rows){";
-    let Some(start) = runtime.find(HEAD) else {
-        return;
-    };
-    let bytes = runtime.as_bytes();
-    let mut depth = 0i32;
-    let mut in_str: Option<u8> = None;
-    let mut escape = false;
-    let mut i = start + HEAD.len() - 1;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = in_str {
-            if escape {
-                escape = false;
-            } else if b == b'\\' {
-                escape = true;
-            } else if b == q {
-                in_str = None;
-            }
-        } else {
-            match b {
-                b'\'' | b'"' | b'`' => in_str = Some(b),
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        runtime.replace_range(start..=i, "");
-                        return;
-                    }
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-}
-
 /// Slot writes invalidate pending work only when the plan declares mutations.
 pub(crate) fn apply_write(plan: &Plan, development: bool) -> &'static str {
     if plan.mutations.is_empty() {
@@ -362,21 +321,21 @@ pub(crate) fn has_virtualized_list(plan: &Plan) -> bool {
     })
 }
 
-/// True when single-pass `coldPatch` activation applies to this cold transactional document.
-/// Covers release `tx_split` documents as well as non-tabbed single-session release
-/// documents large enough to amortize the positional adoption preamble.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn cold_patch_eligible(
-    plan: &Plan,
-    development: bool,
-    restore_readers: bool,
-    census: &crate::census::Census,
-    focus: bool,
-    retire: bool,
-    split: bool,
-    mode_sheet: bool,
-    viewport_lists: bool,
-) -> bool {
+/// Both cold paths require a complete document with the ordinary row lifecycle.
+pub(crate) fn cold_rows(plan: &Plan, census: &crate::census::Census) -> bool {
+    !plan.facts.route_options.client_shell
+        && !census.list_windows.enabled()
+        && !has_virtualized_list(plan)
+        && !census.mode_children
+        && !plan.facts.drawings.enabled()
+        && !plan.facts.worlds.enabled()
+        && !plan.facts.modules.enabled()
+        && !plan.facts.motion.enabled()
+        && !plan.facts.media.enabled()
+}
+
+/// The transactional cold patch skips binding the original readers and references.
+pub(crate) fn cold_patch_eligible(plan: &Plan, census: &crate::census::Census) -> bool {
     let scope_ok = plan.facts.tx_split || !census.split_regions && fast_scopes(plan);
     // A parameter shell or a path shared by several queries can open
     // with different row values from the ones in its static markup.
@@ -387,28 +346,8 @@ pub(crate) fn cold_patch_eligible(
             .as_ref()
             .is_some_and(|cold| cold.has_url);
     scope_ok
-        && !plan.facts.route_options.client_shell
-        && !development
         && !reads_url
-        // Restored readers and queued gestures bind to the original nodes during adoption.
-        && !restore_readers
-        && !crate::resource::sources::platforms(plan)
-        && !focus
-        // Repeated controls need the runtime instance IDs and references before
-        // a dialog command can address them. Cold adoption skips those writes.
         && !crate::projection::nodes::scoped_ids(plan)
-        && !retire
-        && !census.list_windows.enabled()
-        && !has_virtualized_list(plan)
-        && !census.mode_children
-        && !split
-        && !plan.facts.drawings.enabled()
-        && !plan.facts.worlds.enabled()
-        && !plan.facts.modules.enabled()
-        && !plan.facts.motion.enabled()
-        && !plan.facts.media.enabled()
-        && !mode_sheet
-        && !viewport_lists
         && !crate::web_persist::has_persisted_slots(plan)
         && !crate::leaf_updates::enabled(plan)
 }

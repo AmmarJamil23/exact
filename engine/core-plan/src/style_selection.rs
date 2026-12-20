@@ -1,3 +1,4 @@
+use crate::sites::{node_bindings, BindingKey};
 use crate::vocab::{NodeType, PropId, StyleId};
 use crate::{support, AdmissionHost};
 use alloc::{format, string::String, vec, vec::Vec};
@@ -28,14 +29,6 @@ pub fn unread_style(id: StyleId) -> bool {
 pub fn unread_rows(p: &Plan) -> u32 {
     let styles = p.bindings.iter().filter(|b| b.kind == BindingKind::Style);
     styles.fold(0, |rows, b| rows | support::unread_row(b.id).unwrap_or(0))
-}
-
-fn node_bindings<'a>(p: &'a Plan, node: &NodesRow) -> impl Iterator<Item = BindingsRow> + 'a {
-    node.bindings.iter().map(|id| p.binding(id))
-}
-
-fn style_is(b: &BindingsRow, key: StyleId) -> bool {
-    b.kind == BindingKind::Style && b.id == key as u16
 }
 
 fn str_literal<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
@@ -119,7 +112,7 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
             && !node
                 .bindings
                 .iter()
-                .any(|o| o != id && style_is(&p.binding(o), StyleId::Display))
+                .any(|o| o != id && p.binding(o).is_style(StyleId::Display))
             && local_display::<OPTIONAL>(p, &p.binding(id), column)
             && flow_box(p, &node);
         panels.push((exact_plan::NodesId(index as u32), id, safe));
@@ -230,7 +223,7 @@ fn passive(p: &Plan, node: &NodesRow) -> bool {
 }
 
 pub fn selection_binding(p: &Plan, b: &BindingsRow) -> bool {
-    style_is(b, StyleId::UserSelect) && str_literal(p, b) == Some("text")
+    b.is_style(StyleId::UserSelect) && str_literal(p, b) == Some("text")
 }
 
 fn requests_text_selection(p: &Plan, node: &NodesRow) -> bool {
@@ -283,7 +276,7 @@ pub fn selectable_group(p: &Plan, id: exact_plan::NodesId, b: &BindingsRow) -> b
 /// paragraph already has its own native presenter.
 pub(super) fn selection_boundary(p: &Plan, node: &NodesRow) -> Option<bool> {
     node_bindings(p, node).find_map(|b| {
-        if !style_is(&b, StyleId::UserSelect) {
+        if !b.is_style(StyleId::UserSelect) {
             return None;
         }
         match str_literal(p, &b) {
@@ -309,7 +302,7 @@ fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
 }
 
 pub(super) fn outline_binding(b: &BindingsRow) -> bool {
-    style_is(b, StyleId::OutlineStyle)
+    b.is_style(StyleId::OutlineStyle)
 }
 
 fn unthemed_none(p: &Plan) -> bool {
@@ -334,7 +327,7 @@ pub fn suppress_focus_ring<const SELECT: u32>(p: &Plan, node: &NodesRow) -> bool
 }
 
 fn grid_binding(b: &BindingsRow) -> bool {
-    style_is(b, StyleId::GridTemplateColumns)
+    b.is_style(StyleId::GridTemplateColumns)
 }
 
 /// Whether a grid or list binding can read the frame that owns its guard.
@@ -423,7 +416,7 @@ pub(super) fn centered_caption<'a>(
         && caption
             .bindings
             .iter()
-            .filter(|&id| style_is(&p.binding(id), StyleId::TextAlign))
+            .filter(|&id| p.binding(id).is_style(StyleId::TextAlign))
             .last()
             .is_some_and(|id| {
                 p.binding(id).written
@@ -500,7 +493,7 @@ pub(super) fn percent_block_offset<const SELECT: u32>(
     style: Option<&crate::StyleUnit>,
 ) -> bool {
     use exact_core::style_ir::StyleValue;
-    if !(style_is(b, StyleId::Top) || style_is(b, StyleId::Bottom)) {
+    if !(b.is_style(StyleId::Top) || b.is_style(StyleId::Bottom)) {
         return false;
     }
     let mut percent = false;
@@ -697,8 +690,7 @@ pub(super) fn ordinal(kind: &str, rows: &[(u16, &'static str)], id: u16) -> Stri
 fn is_terminal_dialog(p: &Plan, links: crate::Links, declaration: exact_plan::NodesId) -> bool {
     links.style_column == Some(crate::StyleColumn::Terminal)
         && node_bindings(p, &p.node(declaration)).any(|b| {
-            b.kind == BindingKind::Prop
-                && b.id == PropId::SemanticTag as u16
+            b.is_prop(PropId::SemanticTag)
                 && matches!(
                     crate::code::Scan::default().literal(&p.code_at(b.expr)).ok(),
                     Some(crate::code::Value::Str(s)) if p.str(s) == "dialog"

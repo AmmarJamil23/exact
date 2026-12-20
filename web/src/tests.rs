@@ -5,13 +5,48 @@ use std::path::Path;
 #[path = "../tests/support/bun.rs"]
 pub(crate) mod bun;
 
-fn options(app: &Path, out: &Path) -> Build {
+pub(crate) fn options(app: &Path, out: &Path) -> Build {
     Build {
         app: app.into(),
         out: out.into(),
         development: false,
         fragment: None,
     }
+}
+
+#[track_caller]
+pub(crate) fn publish(app: &Path, out: &Path) -> String {
+    let result = build(&options(app, out));
+    assert_eq!(result.exit_code, 0, "{app:?}: {:?}", result.findings);
+    assert_eq!(
+        result.verdict,
+        Verdict::Pass,
+        "{app:?}: {:?}",
+        result.findings
+    );
+    std::fs::read_to_string(out.join("index.html")).unwrap()
+}
+
+pub(crate) fn app_index(name: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../apps")
+        .join(name);
+    publish(&app, &dir.path().join("site"))
+}
+
+pub(crate) fn build_app(
+    manifest: &str,
+    source: &str,
+    development: bool,
+) -> (tempfile::TempDir, Envelope) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = options(dir.path(), &dir.path().join("out"));
+    request.development = development;
+    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let result = build_unmeasured(&request);
+    (dir, result)
 }
 
 fn hello() -> PathBuf {

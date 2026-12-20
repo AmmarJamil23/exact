@@ -28,6 +28,6 @@ function putBack(saved){restore(saved.slots);/*control.late-restore*//*guard.res
 /*delivery{*/function land(){/*scheduled{*/if(hidden)return verdict='Accepted';pumping=true;let result='Accepted';while(true){const due=mutations.flatMap((m,i)=>[{m,i,at:m.due,kind:0},{m,i,at:m.next,kind:1}]).filter(t=>Number.isFinite(t.at)&&t.at<=sample()).sort((a,b)=>a.at-b.at||a.kind-b.kind||a.i-b.i)[0];if(!due)break;const {m,i,kind}=due;if(kind===0){m.due=Infinity;result=turn(m.then);}else{m.next=Infinity;result=turn(()=>{const head=m.waiting.shift();m.failure=null;head.request=requestFor(head.source,head.args);m.active.push(head);});if(result==='CommitRefused'){m.next=Infinity;m.stalled=basis();}}if(result==='CommitRefused')break;}pumping=false;schedule();return verdict=result;/*}else{*/return verdict='Accepted';/*}scheduled*/}/*}else{*//*}delivery*/
 addEventListener('pagehide',event=>{if(event.persisted)return;hidden=true;/*clock.retire*//*delivery{*//*writes{*/if(wake!==null)clearTimeout(wake);wake=null;for(const m of mutations){m.waiting=[];m.due=m.next=Infinity;}/*}else{*//*}writes*/for(const entry of book.values())if(entry.status==='Pending'){entry.status='OwnerGone';cancelled.push(entry.capability.ticket);entry.controller/*request.retire*/.abort();}/*}else{*//*}delivery*/verdict='Accepted';});
 
-function adopt(parent,rows){/*control.adopt-rows*/node.dataset.k=row.key;/*control.adopt-site*/if(row.children/*control.window-adopt*/)adopt(node,row.children);});}
+/*control.adoption*/
 
 /*turn.equality*/

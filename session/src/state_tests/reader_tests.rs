@@ -59,7 +59,7 @@ fn a_test_viewport_cannot_change_a_live_session() {
     let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
     let before = state.checkpoint();
     let sample = state.engine.viewport_sample();
-    let op = Op::TestViewport(sample.viewport(), Some([47., 0., 34., 0.]));
+    let op = Op::TestViewport(sample.viewport(), Some([47., 0., 34., 0.]), false);
     assert_eq!(wired_verdict(&mut state, op), Verdict::AppRefused);
     assert_eq!(state.checkpoint(), before);
     assert_eq!(state.engine.viewport_sample(), sample);
@@ -171,7 +171,7 @@ component App:
         height: 800.,
         ..state.engine.viewport_sample().viewport()
     };
-    for op in [prefer.clone(), Op::TestViewport(size, None)] {
+    for op in [prefer.clone(), Op::TestViewport(size, None, false)] {
         assert_eq!(wired_verdict(&mut state, op), Verdict::AppRefused);
     }
     assert_eq!(state.checkpoint(), initial);

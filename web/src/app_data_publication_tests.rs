@@ -752,3 +752,52 @@ fn seeded_app_sources_reject_unchecked_inputs_before_publication() {
         entry
     );
 }
+
+#[test]
+fn entry_grants_cover_direct_clock_and_uuid_calls_in_imported_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    copy_fixture(&app, RESOURCE);
+    let source = |grants: &str| {
+        format!(
+            r#"import {{ stamp }} from "./time"
+export const grants = "{grants}"
+export function countLetters(value: string) {{ return stamp() + value.length }}
+"#
+        )
+    };
+    let helper = "export function stamp() { return new Date(Date.now()).getTime() + crypto.randomUUID().length; }";
+    fs::write(app.join("time.ts"), helper).unwrap();
+    for grant in ["clock", "crypto.random"] {
+        fs::write(app.join("app.ts"), source(grant)).unwrap();
+        let out = temp.path().join("refused");
+        refused(
+            &publish(&app, &out, false),
+            "web.static-required",
+            SPECIALIZATION,
+            &out,
+        );
+    }
+    fs::write(app.join("app.ts"), source("clock\\ncrypto.random")).unwrap();
+    for invalid in [
+        "const c = crypto; return c.randomUUID().length",
+        "return crypto.subtle",
+        "return Date.now = () => 1",
+    ] {
+        fs::write(
+            app.join("time.ts"),
+            format!("export function stamp() {{ {invalid} }}"),
+        )
+        .unwrap();
+        let out = temp.path().join("refused");
+        refused(
+            &publish(&app, &out, false),
+            "web.static-required",
+            SPECIALIZATION,
+            &out,
+        );
+    }
+    fs::write(app.join("time.ts"), helper).unwrap();
+    let result = publish(&app, &temp.path().join("accepted"), false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+}

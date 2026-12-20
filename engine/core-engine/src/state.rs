@@ -507,6 +507,25 @@ pub(super) struct PublicationState<const SELECT: u32> {
 }
 
 impl<const SELECT: u32> PublicationState<SELECT> {
+    /// A full walk assigns fresh node numbers on a copy. Only a successful publication
+    /// installs the numbers, and readers must resolve against the copy they walked.
+    pub(super) fn project<const EDITS: bool>(
+        &self,
+        core: &exact_core_plan::paint::Reader<'_>,
+    ) -> Result<
+        (
+            publication::Projection,
+            exact_core::scene_names::NodeNumbers,
+        ),
+        String,
+    > {
+        let mut numbers = self.numbers.clone();
+        let projection = self
+            .sites
+            .project::<EDITS>(core, &self.entries, &mut numbers)?;
+        Ok((projection, numbers))
+    }
+
     pub(super) fn new(scene: Scene, generation: u32, sites: publication::Sites<SELECT>) -> Self {
         Self {
             scene,

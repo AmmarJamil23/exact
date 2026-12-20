@@ -17,7 +17,7 @@ const routeUrlInputJs = readFileSync(resolve(root, 'web/src/route-url-input.js')
 const routeUrlEncodeJs = readFileSync(resolve(root, 'web/src/route-url-encode.js'), 'utf8');
 
 function instantiateHover() {
-  const frames = [];
+  const frames = [], log = [];
   const r = {
     isConnected: true,
     contains: (node) => !node._detached,
@@ -28,7 +28,7 @@ function instantiateHover() {
     'requestAnimationFrame',
     'cancelAnimationFrame',
     `${hoverJs}
-     return { hover, queueHover, retireHover, releaseHover };`
+     return { queueHover, retireHover, releaseHover, restoreHover };`
   );
   const env = fn(
     r,
@@ -41,7 +41,11 @@ function instantiateHover() {
   );
   return {
     ...env,
-    r,
+    log,
+    frames,
+    send(node, type, pointerType = 'mouse') {
+      env.queueHover(node, event => log.push([node.id, event.type]), { type, pointerType });
+    },
     flush() {
       while (frames.length) {
         const cb = frames.shift();
@@ -90,16 +94,51 @@ test('a row reveal jumps to the signed offset and preserves smooth scrolling for
   expect(cssSmooth(null, null)).toEqual({ top: 0, pending: 2000 });
 });
 
-test('leaving a nested hover also closes the child', () => {
-  const { queueHover, flush } = instantiateHover();
-  const child = {}, parent = {}, log = [];
-  const send = (node, type) => queueHover(node, e => log.push([node, e.type]), { type });
+for (const exit of ['pointer', 'removal', 'cache return']) {
+  test(`nested hover enters outside in and leaves inside out on ${exit}`, () => {
+    const { send, flush, log, frames, retireHover, releaseHover, restoreHover } = instantiateHover();
+    const parent = { id: 'outer' }, child = { id: 'inner' };
+    send(parent, 'pointerenter');
+    if (exit !== 'pointer') flush();
+    send(child, 'pointerenter');
+    expect(frames).toHaveLength(1);
+    flush();
+    if (exit === 'pointer') {
+      send(child, 'pointerleave');
+      send(parent, 'pointerleave');
+    } else if (exit === 'removal') {
+      releaseHover();
+      expect(frames).toHaveLength(0);
+      retireHover(parent);
+      retireHover(child);
+      releaseHover();
+      releaseHover();
+    } else {
+      send({ id: 'pending' }, 'pointerenter');
+      restoreHover({ persisted: true });
+    }
+    flush();
+    expect(log).toEqual([
+      ['outer', 'pointerenter'], ['inner', 'pointerenter'],
+      ['inner', 'pointerleave'], ['outer', 'pointerleave'],
+    ]);
+  });
+}
+
+test('a touch leave can clear the parent after the child retires', () => {
+  const { send, flush, log, retireHover, releaseHover } = instantiateHover();
+  const parent = { id: 'outer' }, child = { id: 'inner' };
+  send(parent, 'pointerenter');
+  flush();
   send(child, 'pointerenter');
   flush();
-  send(child, 'pointerleave');
-  send(parent, 'pointerleave');
+  retireHover(child);
+  releaseHover();
   flush();
-  expect(log).toEqual([[child,'pointerenter'],[child,'pointerleave'],[parent,'pointerleave']]);
+  expect(log.slice(2)).toEqual([['inner', 'pointerleave']]);
+  send(parent, 'pointerleave', 'touch');
+  flush();
+  expect(log[3]).toEqual(['outer', 'pointerleave']);
 });
 
 test('hover.js queueHover ignores touch pointerenter and unhovered touch pointerleave (REQ-L3-15.1)', () => {

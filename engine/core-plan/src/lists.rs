@@ -1,4 +1,5 @@
 //! List constructs selected by the product mask.
+use crate::sites::BindingKey;
 use alloc::{format, string::String, vec, vec::Vec};
 pub(crate) mod cells;
 use super::support::{Lower, LIST_SUPPORT};
@@ -72,7 +73,7 @@ pub fn starts_at_end(p: &Plan) -> bool {
 }
 
 fn option(b: &BindingsRow, id: PropId) -> bool {
-    b.kind == BindingKind::Prop && b.id == id as u16
+    b.is_prop(id)
 }
 
 /// Only a host with a placement consumer can open a list at its end (LLP 1172.002.001).
@@ -92,7 +93,7 @@ fn window_policy_gap(p: &Plan, b: &BindingsRow, end: bool) -> Option<&'static st
         Ok(Literal::Str(id)) => Some(p.str(id)),
         _ => None,
     };
-    if b.kind == BindingKind::Style && b.id == StyleId::Display as u16 {
+    if b.is_style(StyleId::Display) {
         return (word() != Some("block")).then_some("list.window-axis");
     }
     if option(b, PropId::ScrollStart) {
@@ -304,7 +305,7 @@ impl Options {
             }
         }
         opt.initial = initial.unwrap_or_else(|| {
-            crate::vocab::f64_ceil(512.0 / opt.estimate).clamp(1.0, 16.0) as usize
+            crate::vocab::float::ceil(512.0 / opt.estimate).clamp(1.0, 16.0) as usize
         });
         Ok(opt)
     }
@@ -318,7 +319,7 @@ pub(crate) fn every_value(p: &Plan, b: &BindingsRow, allows: impl Fn(&Value) -> 
 }
 
 fn style(p: &Plan, id: NodesId, key: StyleId) -> Option<BindingsRow> {
-    bindings(p, id).find(|b| b.kind == BindingKind::Style && b.id == key as u16)
+    bindings(p, id).find(|b| b.is_style(key))
 }
 
 fn fixed(v: &Value) -> Option<f64> {
@@ -850,8 +851,7 @@ fn full_strip_height(
     use exact_core::style_ir::StyleValue;
     let plain = |s: &str| crate::theme::any_token(p, s).is_none();
     let unique = |node, key: StyleId| {
-        let mut values =
-            bindings(p, node).filter(|b| b.kind == BindingKind::Style && b.id == key as u16);
+        let mut values = bindings(p, node).filter(|b| b.is_style(key));
         let first = values.next()?;
         values.next().is_none().then_some(first)
     };

@@ -29,6 +29,11 @@ impl Lowerer<'_> {
                 continue;
             }
             for a in &s.attrs {
+                // The expanded element supplies the owner for part validation.
+                if a.name.starts_with("::backdrop ") && crate::dataset::part_key(&a.name).is_some()
+                {
+                    continue;
+                }
                 // A state part's row is checked as the row it is; `:active`
                 // targets resolve directly, and which rows a state takes is the
                 // fold's (`states`, LLP 1121 D8).

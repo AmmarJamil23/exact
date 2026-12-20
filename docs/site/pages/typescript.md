@@ -275,8 +275,10 @@ The web and ibex give `app.ts` different sets of globals. This table lists what 
 | --- | --- | --- |
 | Strings, arrays, `RegExp`, `TextEncoder` | Yes | Yes |
 | `Intl` | Yes | No |
-| `Date` | No | With the `clock` grant |
-| `crypto.randomUUID()`, `crypto.getRandomValues()`, `crypto.subtle.digest()` | No | With the `crypto.random` grant |
+| `Date.now()`, `new Date()` | With the `clock` grant | With the `clock` grant |
+| `Date.parse()`, `Date.UTC()` | Yes | Yes |
+| `crypto.randomUUID()` | With `crypto.random` in a secure context | With `crypto.random` |
+| `crypto.getRandomValues()`, `crypto.subtle.digest()` | No | With the `crypto.random` grant |
 | `Math.random()` | No | No |
 | `fetch` and `setTimeout` | No | No |
 | `window`, `document`, `navigator`, `self` | No | No |
@@ -292,7 +294,9 @@ crypto.random`;
 
 Named sources receive no `Storage` object. Native builds and the hostless runner refuse `sqlite.open` in `grants`. For [data kept on the device](data.md), check which hosts support `persist` and `collection`. If your iOS app needs SQLite, [keep the connection on a Swift module](#keep-a-client-for-one-ios-session) and expose each transaction as one async operation.
 
-The web also refuses state outside a function: a top-level `let` or `var`, a top-level statement, and a top-level `const` whose value can change, unless it is wrapped in `Object.freeze`. Write functions that use only their arguments and constants, so they behave the same on every host.
+On the web, call the clock and UUID functions directly inside a function. The grants in `app.ts` apply to its imports too. Avoid generating IDs inside a resource that may refresh.
+
+The web also refuses state outside a function, including a top-level `let` or `var`, a top-level statement, and a top-level `const` whose value can change, unless it is wrapped in `Object.freeze`. Write functions that use only their arguments and constants, so they behave the same on every host.
 
 ibex gives a call two seconds to run, with a [fresh deadline after a local operation](#keep-a-client-for-one-ios-session). Each runtime has 64 MiB of memory and 1 MiB of stack. ibex refuses `eval` and `Function`.
 
