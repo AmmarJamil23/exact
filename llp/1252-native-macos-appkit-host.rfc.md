@@ -2037,13 +2037,15 @@ The four dimensions in `host.macos.window` measure content in points.
 `width` and `height` set the main window's opening size. Apply `minWidth`
 and `minHeight` to the main window and every named window with
 [`NSWindow.contentMinSize`](https://developer.apple.com/documentation/appkit/nswindow/contentminsize)
-so the title bar leaves the layout its full minimum height. Clamp inherited
+so the title bar leaves the layout its full minimum height. A secondary
+window listed under `host.macos.window.named` takes all four dimensions
+from its own entry at creation. Reuse keeps the live size. Clamp inherited
 and restored frames to the resulting frame minimum before starting the session.
 
 `menus::settings_link_opens_and_reuses_its_own_window` checks clicks,
 menu commands, keys, pane titles, reopening and distinct names at one URL.
-At the minimum frame it checks for 820 by 540 points of content with and
-without a title bar and after reopening Settings.
+It checks an 820 by 540 minimum with and without a title bar and a
+540 by 560 Settings window with a 540 by 520 minimum after reopening.
 `mail::list_windows_on_appkit` and `mail::list_windows_on_main` check page
 names, navigation of an existing window and sign-out on both engine paths.
 
@@ -2066,6 +2068,13 @@ sets `LSUIElement` and starts without a Dock tile or a main menu. Refuse
 `navigate-new` as the selected launch mode because document windows need
 a Dock tile. Read the bundle setting in the reusable development host on
 each launch. Offscreen runs of regular apps keep the regular menu policy.
+
+With `regularWhenOpen`, launch as an accessory with the same restrictions.
+While the app has a document or Settings window, switch to regular
+activation. Count registered sessions, including minimized windows,
+except the hidden primary. Status popovers and panels do not register.
+Return to accessory without activating a window when the count reaches
+zero. Offscreen runs keep their launch policy.
 
 An accessory waits for its primary session to place status items in the
 first accepted frame. With an enabled item, keep the window hidden until
