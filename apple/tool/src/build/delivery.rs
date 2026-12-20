@@ -258,10 +258,8 @@ pub(super) fn build_archive(
     if let Some(account) = account {
         origin_product::select_code(&mut cargo, account.paged);
     }
-    let output = catalogue::run_recipe_command(&root, cargo, "cargo", &args)
-        .map_err(|e| format!("{package} build failed for {target}: {e}"))?;
-    core_product::artifact_archive(&output, &library)
-        .ok_or_else(|| format!("Cargo did not report the {package} archive").into())
+    core_product::compile_archive(&library, (cargo, args))
+        .map_err(|e| format!("{package} build failed for {target}: {e}").into())
 }
 
 #[cfg(test)]

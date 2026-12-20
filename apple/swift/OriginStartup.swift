@@ -128,7 +128,7 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
       deadline?.cancel()
       var session: UnsafeMutableRawPointer?
       let fromParked = pendingReadySession != nil
-      let status: ExactOriginStatus
+      let status: ExactOriginProgress
       if let parked = pendingReadySession {
         pendingReadySession = nil
         openingViewport = pendingReadyViewport
