@@ -45,12 +45,13 @@ function attachPointer(node,type,run){
     node.addEventListener(event,samplePointer);
 }
 // A touch click can land on the row now under the finger.
-r.addEventListener('pointerdown',()=>endedPointer=null,true);
-r.addEventListener('click',e=>{
-  if(!e.detail||!endedPointer||endedPointer.id!==e.pointerId)return;
+function checkPointerClick(e){
+  if(!endedPointer||endedPointer.id!==e.pointerId)return;
   const {node,cancelled}=endedPointer;
   endedPointer=null;
-  if(!cancelled&&node?.contains(e.target))return;
+  if(e.type==='pointerdown'||!e.detail||(!cancelled&&node?.contains(e.target)))return;
   e.preventDefault();
   e.stopImmediatePropagation();
-},true);
+}
+r.addEventListener('pointerdown',checkPointerClick,true);
+r.addEventListener('click',checkPointerClick,true);

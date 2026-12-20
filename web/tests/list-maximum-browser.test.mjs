@@ -979,7 +979,8 @@ test('captured pointers stay on the pressed row and finish once', async () => {
     await row.press('Space');
     expect(await read(page, 'counts')).toBe('3/3/2');
     await page.mouse.down();
-    await row.evaluate(n => n.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })));
+    await row.dispatchEvent('pointercancel', { pointerId: 1 });
+    await page.getByTestId('counts').dispatchEvent('pointerdown', { pointerId: 2, pointerType: 'touch', isPrimary: true });
     await page.mouse.up();
     expect(await read(page, 'counts')).toBe('4/4/2');
     await page.mouse.down();
@@ -988,7 +989,6 @@ test('captured pointers stay on the pressed row and finish once', async () => {
     expect(await row.evaluate(n => n.isConnected)).toBe(false);
     await page.getByRole('button').last().click();
     expect(await read(page, 'counts')).toBe('6/5/3');
-
     await page.evaluate(() => document.body.attachShadow({ mode: 'open' }).append(...document.querySelectorAll('style,main')));
     await page.evaluate(() => document.body.addEventListener('pointerup', e => e.stopPropagation()));
     const cdp = await page.context().newCDPSession(page);
