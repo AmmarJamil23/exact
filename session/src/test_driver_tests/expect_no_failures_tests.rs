@@ -185,8 +185,9 @@ const ITEMS: crate::cli::AppBuilder = crate::cli::AppBuilder {
     rust: |_, _| Ok(None),
 };
 
-fn items(app: &Path, _: &str, _: &[String]) -> Result<Vec<u8>, String> {
-    let source = std::fs::read_to_string(app.join("items.ts")).map_err(|_| "missing items.ts")?;
+fn items(input: crate::cli::TypeScriptInput) -> Result<Vec<u8>, String> {
+    let source =
+        std::fs::read_to_string(input.app.join("items.ts")).map_err(|_| "missing items.ts")?;
     Ok(exact_js_ibex_compile::compile_module("items.ts", &source)
         .unwrap()
         .bytes)

@@ -642,7 +642,17 @@ fn engine<C: crate::Sources>(
         let playback = audio.map(|files| {
             let slot = targets.playback.clone();
             let publish = move |paused| transport::publish(handle, slot.as_deref(), paused);
-            let playback = playback::Playback::start(scope, files, C::MEDIA_TIME, wake, publish);
+            let playback = playback::Playback::start(
+                scope,
+                files,
+                C::MEDIA_TIME,
+                C::MEDIA_SEEK,
+                wake,
+                publish,
+            );
+            if C::MEDIA_SEEK {
+                display.host.on_media_seek(playback.seeker());
+            }
             if C::VIDEO {
                 display.host.pictures_with(playback.pictures());
             }

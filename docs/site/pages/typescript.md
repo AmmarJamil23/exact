@@ -308,7 +308,13 @@ ibex gives a call two seconds to run, with a [fresh deadline after a local opera
 
 [Install the TypeScript tools](start.md#typescript-tools) in the cache. Exact looks for `exact/ts-tools/esbuild-0.28.2-tsc-7.0.2` under `$XDG_CACHE_HOME` and then `$HOME/.cache`. If you set `EXACT_TS_TOOLS_DIR`, Exact looks only there for esbuild and TypeScript. Android then needs `bin/exact-ts-build` in the same directory.
 
-Without the tools, the web still builds the Words example and reports `web.ts-check-skipped`. Both `exact check macos` and `exact check linux` fail with `contract-ts-tools-missing` for any `app.ts`. The `exact test` command runs a single-file `app.ts` inline but reports the same error when it imports other files.
+Without the tools, the web still builds the Words example and reports `web.ts-check-skipped`. Both `exact check macos` and `exact check linux` fail with `contract-ts-tools-missing` for any `app.ts`. The `exact test` command needs the tools for imports and for public settings. It runs a single-file `app.ts` inline when the app uses neither.
+
+## Read a public setting
+
+On iOS, Android, macOS, Linux and in [trusted browser sources](../../@main/web/DATA.md#trusted-browser-sources), add `"env": ["API_BASE"]` to `app.json` and read `import.meta.env.API_BASE` in TypeScript. Use the name directly. You cannot copy the `env` object or look up a key with brackets.
+
+The build uses the first value it finds in the process environment, `.env.local` or `.env` beside `app.json`. A missing value is `undefined`. The value ships in the bundle, so keep secrets out of it. Each declared name must be read in TypeScript or used as a [Contract API base](contract.md).
 
 ## Choose where logic goes
 

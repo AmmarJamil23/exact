@@ -224,7 +224,7 @@ impl Modules {
                 let files = exact_js_ts_build::bundle_app_sources(
                     app,
                     &plan.app_id,
-                    &map.web_settings()?,
+                    &map.app_settings()?,
                     map.api_bases(),
                     &text,
                     &names,

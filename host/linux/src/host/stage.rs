@@ -106,6 +106,63 @@ where
         }
     }
 
+    pub(super) fn command(&mut self, name: &str, arguments: &[Value]) {
+        #[cfg(feature = "commands")]
+        if let Some((id, edit)) = exact_core_engine::EditorCommand::read(name, arguments) {
+            self.aimed.push(Aim::Element(Aimed::Edit(edit), id));
+            return;
+        }
+        let word = |at: usize| arguments.get(at).and_then(Value::as_str);
+        match (name, word(0)) {
+            #[cfg(all(target_os = "linux", feature = "signed-live"))]
+            ("deliveryCheck", _) if arguments.is_empty() => self.delivery = Some(Request::Check),
+            #[cfg(all(target_os = "linux", feature = "signed-live"))]
+            ("deliveryActivate", _) if arguments.is_empty() => {
+                self.delivery = Some(Request::Activate)
+            }
+            #[cfg(feature = "desktop-audio")]
+            ("fastSeek", Some(id)) => {
+                if let (Some(seek), [_, Value::Number(seconds)]) = (&self.seek, arguments) {
+                    if seconds.is_finite() {
+                        if let Some(track) = editor_node(&self.companion, id)
+                            .and_then(|node| self.companion.audio.get(&node))
+                        {
+                            seek(track, *seconds);
+                        }
+                    }
+                }
+            }
+            ("preventDefault", _) => self.prevented = true,
+            ("close", None | Some("")) => self.closed = true,
+            ("close", Some(dialog)) => {
+                self.engine.close_terminal_modal_silently(dialog);
+            }
+            ("blur", _) => {
+                self.blur = self.editor.as_ref().map(|e| e.field);
+                self.stale |= self.blur.is_some();
+            }
+            ("focus", Some(target)) => self
+                .aimed
+                .push(Aim::Element(Aimed::Focus, target.to_string())),
+            #[cfg(feature = "list-seek")]
+            ("scrollIntoView", Some(_)) if arguments.len() == 7 && self.native_aim.is_none() => {
+                self.aimed.push(Aim::Row(arguments.to_vec()));
+            }
+            ("scrollIntoView", Some(target)) => {
+                self.aimed
+                    .push(Aim::Element(Aimed::Reveal, target.to_string()));
+            }
+            _ => {}
+        }
+    }
+
+    /// A seek names a unique element in the committed action's input frame.
+    /// The presenter must still verify the decoder load before seeking.
+    #[cfg(feature = "desktop-audio")]
+    pub fn on_media_seek(&mut self, seek: impl Fn(&crate::AudioTrack, f64) + 'static) {
+        self.seek = Some(Box::new(seek));
+    }
+
     pub(super) fn apply_aims(&mut self) {
         for aim in std::mem::take(&mut self.aimed) {
             let (name, target) = match aim {

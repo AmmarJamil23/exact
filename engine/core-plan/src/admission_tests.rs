@@ -599,6 +599,33 @@ fn seeded_desktop_audio_requires_its_own_presenter() {
         native: Some(&const { native_tables::NativeTables::DESKTOP_VIDEO.with_media_time(true) }),
         ..DYNAMIC
     };
+    let seek = contract::compile(
+        r#"component App:
+  action jump:
+    fastSeek("track", 10)
+  view:
+    column:
+      audio "music" id="track"
+      button "Jump" press=jump
+"#,
+    )
+    .unwrap();
+    let seeking = Links {
+        native: Some(
+            &const {
+                native_tables::NativeTables::DESKTOP_AUDIO
+                    .with_media_time(true)
+                    .with_media_seek(true)
+            },
+        ),
+        ..DYNAMIC
+    };
+    for (presenter, allowed) in [(links, false), (timed, false), (seeking, true)] {
+        let checked = presenter
+            .admit_on(AdmissionHost::Portable, &seek, |_, _| {})
+            .unwrap();
+        assert_eq!(checked.missing.contains_key("command.fastSeek"), !allowed);
+    }
     for handler in ["timeupdate", "durationchange"] {
         for leaf in [audio, &video] {
             let element = format!("{leaf} {handler}=clock");

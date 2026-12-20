@@ -588,21 +588,33 @@ fn compile_module(
     if !app.join("app.ts").is_file() || app.join("data/Cargo.toml").is_file() {
         return Ok(Module::Process);
     }
-    let source =
-        std::fs::read_to_string(app.join("app.ts")).map_err(|e| format!("read app.ts: {e}"))?;
-    let bytes = match compile_app_entry(&source).map_err(|e| format!("compile app.ts: {e}"))? {
-        AppEntry::Standalone(bytes) => bytes,
-        AppEntry::NeedsBundle(import) => {
-            let build = build.ok_or_else(|| format!("compile app.ts importing {import:?}: run exact test with the TypeScript build tools"))?;
-            let declarations = map
-                .publication_declarations(plan, true, false)?
-                .ok_or("missing TypeScript declarations for app.ts")?;
-            let expected =
-                exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
-            (build.typescript)(app, &declarations.text, &expected)
-                .map_err(|e| format!("compile app.ts importing {import:?}: {e}"))?
+    let settings = map.app_settings()?;
+    let reason = if settings.is_empty() {
+        let source =
+            std::fs::read_to_string(app.join("app.ts")).map_err(|e| format!("read app.ts: {e}"))?;
+        match compile_app_entry(&source).map_err(|e| format!("compile app.ts: {e}"))? {
+            AppEntry::Standalone(bytes) => return Ok(Module::TypeScript(bytes)),
+            AppEntry::NeedsBundle(import) => format!("importing {import:?}"),
         }
+    } else {
+        "with public settings".into()
     };
+    let build = build.ok_or_else(|| {
+        format!("compile app.ts {reason}: run exact test with the TypeScript build tools")
+    })?;
+    let declarations = map
+        .publication_declarations(plan, true, false)?
+        .ok_or("missing TypeScript declarations for app.ts")?;
+    let sources =
+        exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
+    let bytes = (build.typescript)(crate::cli::TypeScriptInput {
+        app,
+        declarations: &declarations.text,
+        sources: &sources,
+        settings,
+        api_bases: map.api_bases(),
+    })
+    .map_err(|e| format!("compile app.ts {reason}: {e}"))?;
     Ok(Module::TypeScript(bytes))
 }
 

@@ -175,7 +175,7 @@ pub enum Aimed {
     Edit(exact_core_engine::EditorCommand),
 }
 
-#[cfg(feature = "commands")]
+#[cfg(any(feature = "commands", feature = "desktop-audio"))]
 pub(crate) fn editor_node(scene: &TerminalCompanion, id: &str) -> Option<u32> {
     let mut nodes = scene
         .nodes
@@ -227,6 +227,8 @@ pub struct Host<
     copy: Option<Box<dyn Fn(&str)>>,
     #[cfg(feature = "text-export")]
     export: Option<Box<dyn Fn(&str, &str)>>,
+    #[cfg(feature = "desktop-audio")]
+    seek: Option<Box<dyn Fn(&crate::AudioTrack, f64)>>,
     http: H,
     #[cfg(feature = "loopback")]
     loopback: Option<Box<crate::Loopback>>,
@@ -704,44 +706,6 @@ where
 
     /// A command a committed action gave the host. One that names a node waits until the
     /// revision that may hold the node is applied ([`Host::take`]).
-    fn command(&mut self, name: &str, arguments: &[Value]) {
-        #[cfg(feature = "commands")]
-        if let Some((id, edit)) = exact_core_engine::EditorCommand::read(name, arguments) {
-            self.aimed.push(Aim::Element(Aimed::Edit(edit), id));
-            return;
-        }
-        let word = |at: usize| arguments.get(at).and_then(Value::as_str);
-        match (name, word(0)) {
-            #[cfg(all(target_os = "linux", feature = "signed-live"))]
-            ("deliveryCheck", _) if arguments.is_empty() => self.delivery = Some(Request::Check),
-            #[cfg(all(target_os = "linux", feature = "signed-live"))]
-            ("deliveryActivate", _) if arguments.is_empty() => {
-                self.delivery = Some(Request::Activate)
-            }
-            ("preventDefault", _) => self.prevented = true,
-            ("close", None | Some("")) => self.closed = true,
-            ("close", Some(dialog)) => {
-                self.engine.close_terminal_modal_silently(dialog);
-            }
-            ("blur", _) => {
-                self.blur = self.editor.as_ref().map(|e| e.field);
-                self.stale |= self.blur.is_some();
-            }
-            ("focus", Some(target)) => self
-                .aimed
-                .push(Aim::Element(Aimed::Focus, target.to_string())),
-            #[cfg(feature = "list-seek")]
-            ("scrollIntoView", Some(_)) if arguments.len() == 7 && self.native_aim.is_none() => {
-                self.aimed.push(Aim::Row(arguments.to_vec()));
-            }
-            ("scrollIntoView", Some(target)) => {
-                self.aimed
-                    .push(Aim::Element(Aimed::Reveal, target.to_string()));
-            }
-            _ => {}
-        }
-    }
-
     /// A key of a keypad, against the frame presented. A shown button whose
     /// `aria-keyshortcuts` names the key takes it first, and is pressed unless it is
     /// disabled. Otherwise the page's `keydown` handlers hear it, at the focus and up

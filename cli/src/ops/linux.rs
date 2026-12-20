@@ -7,6 +7,7 @@ mod tests;
 mod updates;
 use super::dev::watch::InputWatch;
 use exact_diag::{ids, Diagnostic};
+use exact_js_ts_build::{calls, PublicEnv};
 use exact_linux_api as api;
 use exact_op::{Outcome, Request};
 use exact_toolchain_api::{plan_host_target, HostEnvironment, ReleasePlatform, Target, TARGET};
@@ -63,12 +64,13 @@ impl Product {
 }
 
 pub(super) fn collection(
-    root: &Path,
+    map: &contract::SourceMap,
     bytes: Vec<u8>,
     plan: &exact_plan::collection::CollectionPlan,
     dev: bool,
     release: bool,
 ) -> Result<(api::App, exact_plan::Plan), String> {
+    let root = map.compiled_app_root();
     if drawing::setting(root)?.is_some() {
         return Err("Linux drawings need an ordinary Contract app.".into());
     }
@@ -93,7 +95,7 @@ pub(super) fn collection(
         if !contract::kept_secret_names(root).is_empty() {
             return Err("Use app.ts without secrets in a Linux device collection.".into());
         }
-        let module = compile_script(root, plan.plan(), &[], release)?;
+        let module = compile_script(map, plan.plan(), &[], release)?;
         return api::origin::describe_script(root, bytes, dev, module);
     }
     let auth = contract::Manifest::read(root)?
@@ -116,25 +118,29 @@ pub(super) fn collection(
         access_secret: auth.secret,
     };
     let module = script
-        .then(|| compile_script(root, plan.plan(), &[], release))
+        .then(|| compile_script(map, plan.plan(), &[], release))
         .transpose()?;
     api::account::prepare(root, bytes, config, dev, module)
 }
 
-pub(super) fn check(root: &Path, plan: &exact_plan::Plan) -> Result<api::App, String> {
-    if let Some(setting) = updates::setting(root)? {
-        return setting.prepare(root, plan, None).map(|(app, _)| app);
+pub(super) fn check(
+    map: &contract::SourceMap,
+    plan: &exact_plan::Plan,
+) -> Result<api::App, String> {
+    if let Some(setting) = updates::setting(map.compiled_app_root())? {
+        return setting.prepare(map, plan, None).map(|(app, _)| app);
     }
-    ordinary(root, plan, false, None).map(|(app, _)| app)
+    ordinary(map, plan, false, None).map(|(app, _)| app)
 }
 
 fn ordinary(
-    root: &Path,
+    map: &contract::SourceMap,
     plan: &exact_plan::Plan,
     dev: bool,
     release: Option<api::delivery::Release<'_>>,
 ) -> Result<(api::App, Option<exact_plan::Plan>), String> {
     use exact_static_web::rust_snapshot;
+    let root = map.compiled_app_root();
     let package = rust_snapshot::package(root).map_err(|e| e.detail)?;
     if let Some(drawing) = drawing::setting(root)? {
         let name = package
@@ -195,22 +201,29 @@ fn ordinary(
     }
     let store = api::documents::read(root, plan)?;
     let native = store.as_ref().map_or(&[][..], |s| s.sources.as_slice());
-    let bytes = compile_script(root, plan, native, release.is_some())?;
+    let bytes = compile_script(map, plan, native, release.is_some())?;
     Ok((api::script::prepared(root, plan, dev, bytes, store)?, None))
 }
 
 fn compile_script(
-    root: &Path,
+    map: &contract::SourceMap,
     plan: &exact_plan::Plan,
     native: &[String],
     release: bool,
 ) -> Result<Vec<u8>, String> {
-    let sources = exact_js_ts_build::calls::partition(exact_core_plan::app_sources(plan), native)?;
+    let sources = calls::partition(exact_core_plan::app_sources(plan), native)?;
     if sources.is_empty() {
         return Err("Linux app.ts needs declared app sources".into());
     }
     let declarations = contract::typescript_exporting(plan, None, native)?;
-    exact_js_ts_build::calls::compile(root, &declarations, &sources, release)
+    let env = PublicEnv::for_app(map.app_settings()?, map.api_bases().keys().cloned());
+    calls::compile(
+        map.compiled_app_root(),
+        &declarations,
+        &sources,
+        release,
+        &env,
+    )
 }
 
 fn compile(
@@ -222,19 +235,19 @@ fn compile(
         .compile_path_ported_for_target(&root.join("app.contract"), "linux")
         .map_err(|errors| contract::format_compile_errors(&errors))?;
     match compiled {
-        contract::PortCompiled::Ordinary(plan, _) => {
+        contract::PortCompiled::Ordinary(plan, map) => {
             if let Some(setting) = updates::setting(root)? {
                 if release.is_none() {
                     return Err("Use exact build linux --release for an update-enabled app. Use a test channel for rehearsal.".into());
                 }
-                let (app, package) = setting.prepare(root, &plan, release)?;
+                let (app, package) = setting.prepare(&map, &plan, release)?;
                 return Ok((app, plan, Some(package)));
             }
-            let (app, folded) = ordinary(root, &plan, dev, release)?;
+            let (app, folded) = ordinary(&map, &plan, dev, release)?;
             Ok((app, folded.unwrap_or(plan), None))
         }
         contract::PortCompiled::Collection(c) => {
-            collection(root, c.envelope, &c.plan, dev, release.is_some())
+            collection(&c.map, c.envelope, &c.plan, dev, release.is_some())
                 .map(|(app, plan)| (app, plan, None))
         }
     }

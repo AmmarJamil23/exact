@@ -200,6 +200,15 @@ fn seeded_wide_sheet_keeps_global_addresses_and_ranges_while_browsing() {
     };
     assert_eq!(app.host.text("columns").as_deref(), Some("A–F"));
     assert!(app.host.find("G1").is_none());
+    let bounds = |name: &str| {
+        let node = app.host.find(name).unwrap();
+        let frame = app.host.presented().unwrap();
+        let rect = frame.controls.iter().find(|c| c.node == node).unwrap().rect;
+        (rect.x, rect.w)
+    };
+    assert_eq!(bounds("all"), bounds("row-1"));
+    assert_eq!(bounds("column-A"), bounds("A1"));
+    assert_eq!(bounds("column-F"), bounds("F1"));
     for _ in 0..6 {
         send(&mut app, "ArrowRight", true);
     }
@@ -233,6 +242,21 @@ fn seeded_wide_sheet_keeps_global_addresses_and_ranges_while_browsing() {
     click(&mut app, "undo");
     settle(&mut app, &rx);
     assert_eq!(app.host.text("value-Z118").as_deref(), Some("42"));
+    click(&mut app, "column-Z");
+    assert_eq!(app.host.text("range").as_deref(), Some("Z1:Z118"));
+    assert_eq!(app.host.text("address").as_deref(), Some("Z118"));
+    assert_eq!(app.host.field_text(face.field.node), "10");
+    click(&mut app, "copy");
+    assert_eq!(out.try_recv().unwrap(), vec!["42"; 118].join("\n"));
+    click(&mut app, "row-118");
+    assert_eq!(app.host.text("range").as_deref(), Some("A118:Z118"));
+    assert_eq!(app.host.text("columns").as_deref(), Some("U–Z"));
+    click(&mut app, "copy");
+    assert_eq!(
+        out.try_recv().unwrap(),
+        format!("1\t2\t3\t4\t5\t6\t21{}42", "\t".repeat(19))
+    );
+    assert_eq!(app.host.unanswered(), 0);
     click(&mut app, "all");
     assert_eq!(app.host.text("range").as_deref(), Some("A1:Z118"));
     assert_eq!(app.host.text("columns").as_deref(), Some("A–F"));
@@ -502,6 +526,11 @@ fn seeded_sheet_copies_rectangles_in_reading_order() {
             .unwrap();
     };
     click(&mut app, "C2");
+    send(&mut app, " ", ctrl);
+    assert_eq!(app.host.text("range").as_deref(), Some("C1:C3"));
+    assert_eq!(app.host.text("address").as_deref(), Some("C2"));
+    send(&mut app, " ", shift);
+    assert_eq!(app.host.text("range").as_deref(), Some("A2:C2"));
     send(&mut app, "ArrowLeft", shift);
     send(&mut app, "ArrowUp", shift);
     send(&mut app, "c", ctrl);
@@ -601,12 +630,39 @@ fn seeded_select_all_copies_unmounted_rows_without_mounting_them() {
     let (copy, out) = mpsc::channel();
     app.host
         .on_copy(move |text| copy.send(text.to_owned()).unwrap());
+    click(&mut app, "column-F");
+    assert_eq!(app.host.text("range").as_deref(), Some("F1:F512"));
+    assert!(app.host.find("paste-limit").is_some());
+    click(&mut app, "copy");
+    assert_eq!(out.try_recv().unwrap(), vec!["🦊"; 512].join("\n"));
     click(&mut app, "all");
     assert_eq!(app.host.text("range").as_deref(), Some("A1:F512"));
     assert!(app.host.presented().unwrap().controls.len() < 192);
     click(&mut app, "copy");
     assert!(out.try_recv().unwrap() == input);
     assert!(app.host.presented().unwrap().controls.len() < 192);
+}
+
+#[test]
+fn seeded_even_a_one_cell_column_bounds_the_paste_until_escape() {
+    let (mut app, rx) = open_with_wake("Tea\t4\t5");
+    click(&mut app, "column-B");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "6\t7").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert!(app.host.find("shape-error").is_some());
+    click(&mut app, "apply");
+    assert_eq!(app.host.unanswered(), 0);
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("5"));
+    app.dispatch(Input::Stroke("Escape", Held::default(), false), |f, _| {
+        Ok(f)
+    })
+    .unwrap();
+    assert_eq!(app.host.text("destination").as_deref(), Some("B1:C1"));
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("7"));
 }
 
 #[test]

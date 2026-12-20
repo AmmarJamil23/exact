@@ -534,6 +534,7 @@ impl Links {
             if host == AdmissionHost::Portable
                 && self.native.is_some_and(|tables| match key {
                     "handlers.event.ended" | "handlers.event.error" => tables.desktop_audio,
+                    "command.fastSeek" => tables.media_seek,
                     "handlers.event.timeupdate" | "handlers.event.durationchange" => {
                         tables.media_time
                     }

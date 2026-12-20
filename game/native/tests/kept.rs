@@ -1,6 +1,8 @@
-use exact_game_core::{Identity, Player};
+use exact_game_core::{self as core, Game, Identity, Player};
 use exact_game_durable::Store;
-use exact_game_native::{held, Bindings, Command, DirectoryStore, Event, Options, Start, World};
+use exact_game_native::{
+    held, Bindings, Command, DirectoryStore, Event, Note, Options, Start, World,
+};
 use exact_game_session::PlayerSettings;
 use exact_game_web_fixture::{Args, Drift, IDENTITY};
 use std::path::{Path, PathBuf};
@@ -44,10 +46,21 @@ fn store(path: &Path) -> DirectoryStore {
     DirectoryStore::open(path).unwrap()
 }
 
+fn spawned<G: Game<Args: Send>>(build: Options<G>, command: &Command) -> Vec<Note> {
+    use std::sync::mpsc;
+
+    let (events, rx) = mpsc::channel();
+    let (notes, result) = mpsc::channel();
+    events.send(Event::Close).unwrap();
+    let display = |_| Ok(Box::new(()) as Box<dyn exact_game_native::Display>);
+    let tell = move |note| notes.send(note).unwrap();
+    let world = exact_game_native::spawn(build, command, display, rx, None, tell).unwrap();
+    world.join().unwrap();
+    result.try_iter().collect()
+}
+
 #[test]
 fn a_refused_final_save_reports_the_cause_and_fix() {
-    use exact_game_native::Note;
-
     // Capture the host's stderr without redirecting the other tests' diagnostics.
     const CHILD: &str = "EXACT_GAME_FINAL_SAVE_CHILD";
     if std::env::var_os(CHILD).is_none() {
@@ -80,9 +93,6 @@ fn a_refused_final_save_reports_the_cause_and_fix() {
 
 #[test]
 fn timed_input_refuses_a_store_before_restore_can_change_it() {
-    use exact_game_native::{spawn, Note};
-    use std::sync::mpsc;
-
     let directory = Directory::new("timed");
     // Restoring an unreadable save would discard it.
     store(&directory.0).put("whole-save", b"truncated").unwrap();
@@ -93,19 +103,12 @@ fn timed_input_refuses_a_store_before_restore_can_change_it() {
         input: Some(input),
         ..Command::default()
     };
-    let (events, rx) = mpsc::channel();
-    let (notes, result) = mpsc::channel();
-    events.send(Event::Close).unwrap();
-    let display = |_| Ok(Box::new(()) as Box<dyn exact_game_native::Display>);
-    let tell = move |note| notes.send(note).unwrap();
-    let world = spawn(options(&directory.0), &command, display, rx, None, tell).unwrap();
-    world.join().unwrap();
+    let notes = spawned(options(&directory.0), &command);
     let saved = store(&directory.0).get("whole-save").unwrap();
     assert_eq!(saved.as_deref(), Some(b"truncated".as_slice()));
-    let note = result.recv().unwrap();
     assert!(
-        matches!(&note, Note::Stopped(why) if why.contains("persistent save")),
-        "{note:?}"
+        matches!(&notes[..], [Note::Stopped(why)] if why.contains("persistent save")),
+        "{notes:?}"
     );
 }
 
@@ -222,18 +225,251 @@ fn a_truncated_save_is_dropped_and_a_fresh_game_starts() {
     assert!(store(&directory.0).names().unwrap().is_empty());
 }
 
-#[test]
-fn another_identity_is_dropped_and_a_fresh_game_starts() {
-    let directory = Directory::new("identity");
-    let (mut world, _) = held::run(&options(&directory.0), &Command::default()).unwrap();
-    world.persist().unwrap();
-    drop(world);
-    let other = Identity {
+fn other() -> Identity {
+    Identity {
         logic: IDENTITY.logic.wrapping_add(1),
         ..IDENTITY
+    }
+}
+
+fn stopping(path: &Path, identity: Identity) -> Options<Drift> {
+    let mut options = options_for(path, identity);
+    options.start = options.start.stop_on_refused_save();
+    options
+}
+
+const KEPT_FIX: &str = "; the stored save is kept; fix: open it with a build that reads it, or \
+                        start without Start::stop_on_refused_save to discard it with its settings";
+
+fn refused(options: &Options<Drift>, command: &Command) -> String {
+    let Err(why) = held::run(options, command) else {
+        panic!("the start opened a world");
     };
-    held::run(&options_for(&directory.0, other), &Command::default()).unwrap();
+    assert!(why.ends_with(KEPT_FIX), "{why}");
+    assert_eq!(why.matches("; fix: ").count(), 1, "{why}");
+    why
+}
+
+fn refused_identity(options: &Options<Drift>, command: &Command) {
+    let why = refused(options, command);
+    assert!(why.starts_with("E0116: "), "{why}");
+}
+
+/// Save two ticks with a rebound key and a volume level. Return the world hash and stored bytes.
+fn keep(path: &Path) -> (u64, Vec<u8>) {
+    let command = Command {
+        held: true,
+        ticks: 2,
+        ..Command::default()
+    };
+    let (mut world, _) = held::run(&options(path), &command).unwrap();
+    world.apply(Event::Rebind(rebound())).unwrap();
+    world.volume(7, 425).unwrap();
+    world.persist().unwrap();
+    (world.session.hash().unwrap(), stored_blob(path))
+}
+
+fn stored_blob(path: &Path) -> Vec<u8> {
+    let store = store(path);
+    assert_eq!(store.names().unwrap(), ["whole-save"]);
+    store.get("whole-save").unwrap().unwrap()
+}
+
+/// A build of another identity that stops on a refused save opens the
+/// directory three times, the last with a save file to load. The build that
+/// wrote the kept world still opens it with its settings, and keeps it again.
+#[test]
+fn another_identity_leaves_the_kept_world_for_the_build_that_wrote_it() {
+    another_identity(true);
+}
+
+fn another_identity(stops: bool) {
+    let directory = Directory::new(if stops {
+        "identity-kept"
+    } else {
+        "seeded-kept"
+    });
+    let (hash, blob) = keep(&directory.0);
+    let build = match stops {
+        true => stopping(&directory.0, other()),
+        false => options_for(&directory.0, other()),
+    };
+    refused_identity(&build, &Command::default());
+    let build = Options {
+        start: build.start.clone(),
+        ..build
+    };
+    refused_identity(&build, &Command::default());
+    // A save file this build can load does not let it past the stored one.
+    let mut session = Start::<Drift>::new(other(), Args::default())
+        .session(None)
+        .unwrap();
+    let path = directory.0.join("save");
+    std::fs::write(&path, session.save().unwrap()).unwrap();
+    let load = Command {
+        held: true,
+        load: Some(path),
+        ..Command::default()
+    };
+    refused_identity(&build, &load);
+    assert_eq!(stored_blob(&directory.0), blob);
+
+    let writer = stopping(&directory.0, IDENTITY);
+    let (mut world, _) = held::run(&writer, &Command::default()).unwrap();
+    assert_eq!(
+        (world.sim().tick().0, world.session.hash().unwrap()),
+        (2, hash)
+    );
+    assert_eq!(
+        world.session.settings().bindings().unwrap().to_text(),
+        rebound().to_text()
+    );
+    assert_eq!(world.session.settings().volumes()[0].level, 425);
+    world.session.advance(1).unwrap();
+    world.persist().unwrap();
+    let (world, _) = held::run(&writer, &Command::default()).unwrap();
+    assert_eq!(world.sim().tick().0, 3);
+}
+
+/// A start that does not stop on a refused save discards the kept world, which
+/// the check above refuses.
+#[test]
+#[should_panic(expected = "the start opened a world")]
+fn seeded_another_identity_discarding_the_kept_world_is_refused() {
+    another_identity(false);
+}
+
+/// Every stored blob this build cannot open is kept whole: one of another
+/// envelope, one whose world does not load and one whose settings are invalid.
+#[test]
+fn a_blob_that_cannot_be_opened_is_kept_whole() {
+    let directory = Directory::new("unopened-kept");
+    let (_, blob) = keep(&directory.0);
+    let save_len = u64::from_le_bytes(blob[9..17].try_into().unwrap()) as usize;
+    let build = stopping(&directory.0, IDENTITY);
+    for (at, cause) in [
+        (8, "E0743: the durable save has another format"),
+        (25, "E0114: the bytes are not a save of this engine"),
+        (25 + 8, "E0114: the save's format is version 255"),
+        (25 + save_len, "E0184: player settings are invalid"),
+    ] {
+        let mut changed = blob.clone();
+        changed[at] = 0xff;
+        store(&directory.0).put("whole-save", &changed).unwrap();
+        let why = refused(&build, &Command::default());
+        assert_eq!(stored_blob(&directory.0), changed);
+        assert!(why.starts_with(cause), "{why}");
+    }
+}
+
+/// Drift as a newer build whose registration continues the saves of `IDENTITY`.
+struct Continued;
+impl Game for Continued {
+    type Args = Args;
+    fn registration() -> core::Registration {
+        Drift::registration().continues(other(), IDENTITY, vec![])
+    }
+    fn setup(w: &mut core::World, args: &Args) {
+        Drift::setup(w, args);
+    }
+    fn tick(w: &mut core::World, input: &core::Input, args: &Args) {
+        Drift::tick(w, input, args);
+    }
+    fn present(w: &core::Read, p: &mut core::Present, settings: &core::Settings) {
+        Drift::present(w, p, settings);
+    }
+    fn view(w: &core::Read, v: &mut core::ViewTick) {
+        Drift::view(w, v);
+    }
+}
+
+fn continued(path: &Path) -> Options<Continued> {
+    let mut bindings = exact_game_drift::bindings();
+    bindings.bind_action(Player(0), "gear", "KeyI").unwrap();
+    Options {
+        title: "kept",
+        start: Start::new(other(), Args::default())
+            .store(path)
+            .stop_on_refused_save(),
+        bindings: Some(bindings),
+        size: [64.0; 2],
+    }
+}
+
+#[test]
+fn a_continued_save_opens_and_the_older_build_leaves_what_the_newer_kept() {
+    let directory = Directory::new("continued");
+    let (_, original) = keep(&directory.0);
+    let (mut world, _) = held::run(&continued(&directory.0), &Command::default()).unwrap();
+    assert_eq!(world.sim().tick().0, 2);
+    let mut merged = rebound();
+    merged.bind_action(Player(0), "gear", "KeyI").unwrap();
+    assert_eq!(world.session.settings().bindings(), Some(&merged));
+    assert_eq!(world.session.settings().volumes()[0].level, 425);
+    assert_eq!(stored_blob(&directory.0), original);
+
+    world.persist().unwrap();
+    let kept = stored_blob(&directory.0);
+    refused_identity(&stopping(&directory.0, IDENTITY), &Command::default());
+    assert_eq!(stored_blob(&directory.0), kept);
+}
+
+/// A start that stops on a refused save starts as any other where nothing is
+/// refused: with no store, with an empty one and with a save it wrote.
+#[test]
+fn a_start_that_stops_on_a_refused_save_opens_what_it_can() {
+    let directory = Directory::new("stopping-opens");
+    let storeless = Options {
+        start: Start::new(IDENTITY, Args::default()).stop_on_refused_save(),
+        ..options(&directory.0)
+    };
+    held::run(&storeless, &Command::default()).unwrap();
     assert!(store(&directory.0).names().unwrap().is_empty());
+    let build = stopping(&directory.0, IDENTITY);
+    let (mut world, _) = held::run(&build, &Command::default()).unwrap();
+    world.session.advance(2).unwrap();
+    world.persist().unwrap();
+    let (world, _) = held::run(&build, &Command::default()).unwrap();
+    assert_eq!(world.sim().tick().0, 2);
+}
+
+/// The reset is a start that does not stop: it discards a save of another
+/// identity, the world and the settings together, and starts from the defaults.
+#[test]
+fn a_start_that_does_not_stop_resets_a_refused_save_and_its_settings() {
+    let directory = Directory::new("reset");
+    keep(&directory.0);
+    refused_identity(&stopping(&directory.0, other()), &Command::default());
+    let fresh = Directory::new("reset-fresh");
+    let (reset, _) = held::run(&options_for(&directory.0, other()), &Command::default()).unwrap();
+    assert!(store(&directory.0).names().unwrap().is_empty());
+    let (fresh, _) = held::run(&options_for(&fresh.0, other()), &Command::default()).unwrap();
+    assert_eq!(reset.session.settings(), fresh.session.settings());
+    assert_eq!(reset.sim().tick().0, 0);
+}
+
+#[test]
+fn a_spawned_world_stops_on_a_refused_save_and_keeps_one_it_opens() {
+    let directory = Directory::new("spawned-kept");
+    let (_, blob) = keep(&directory.0);
+    let command = Command::default();
+    let told = spawned(stopping(&directory.0, other()), &command);
+    let kept = |why: &String| why.starts_with("E0116: ") && why.ends_with(KEPT_FIX);
+    assert!(
+        matches!(&told[..], [Note::Stopped(why)] if kept(why)),
+        "{told:?}"
+    );
+    assert_eq!(stored_blob(&directory.0), blob);
+
+    // Only the close writes the new identity, even if no tick runs.
+    let told = spawned(continued(&directory.0), &command);
+    let Some(Note::Closed(summary)) = told.last() else {
+        panic!("{told:?}");
+    };
+    let (world, _) = held::run(&stopping(&directory.0, other()), &command).unwrap();
+    assert!(summary.ticks >= 2, "{summary:?}");
+    assert_eq!(world.sim().tick().0, summary.ticks);
+    assert_eq!(world.session.settings().volumes()[0].level, 425);
 }
 
 #[test]

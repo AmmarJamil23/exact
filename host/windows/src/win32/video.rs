@@ -50,9 +50,12 @@ pub(super) fn attach(
             let Ok(mut slot) = reader.try_lock() else {
                 return Ok(());
             };
-            if !mailbox.lock().unwrap().wants_frame(load) {
+            let state = mailbox.lock().unwrap();
+            if !state.wants_frame(load) {
                 return Ok(());
             }
+            let epoch = state.epoch();
+            drop(state);
             let mut copy = || -> Result<Picture> {
                 if slot.is_none() {
                     *slot = Some(Readback::open(dimensions(player)?)?);
@@ -61,13 +64,21 @@ pub(super) fn attach(
             };
             let result = copy();
             drop(slot);
+            let mut state = mailbox.lock().unwrap();
+            if epoch != state.epoch() || !state.wants_frame(load) {
+                return Ok(());
+            }
             match result {
                 Ok(frame) => {
-                    if mailbox.lock().unwrap().frame(load, frame) {
+                    if state.frame(load, frame) {
+                        drop(state);
                         wake();
                     }
                 }
-                Err(_) => finish(AudioEvent::Error),
+                Err(_) => {
+                    drop(state);
+                    finish(AudioEvent::Error)
+                }
             }
             Ok(())
         },

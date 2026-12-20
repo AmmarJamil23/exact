@@ -1266,3 +1266,40 @@ fn authored_request_stays_on_the_selected_loopback_server() {
         .contains("authorization: bearer fixture-shopper\r\n"));
     assert_eq!(&body, br#"{"title":"Bread"}"#);
 }
+
+#[cfg(unix)]
+#[test]
+fn native_checks_and_authored_tests_bundle_single_file_settings() {
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        return;
+    }
+    let app = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(app.path().join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.settings","name":"Settings"},"env":["TEST_BASE"]}"#,
+    );
+    write("app.contract", "component App:\n  resource url = base() as shape string\n  view:\n    text url testId=\"url\"\n");
+    write(
+        "app.ts",
+        "export function base() { return import.meta.env.TEST_BASE ?? 'unset'; }",
+    );
+    write(".env", "TEST_BASE=file");
+    write(
+        "app.test.contract",
+        "test \"setting\"\n  clock settle\n  expect text \"url\" == \"process\"\n",
+    );
+    for args in [
+        ["test", "app.test.contract"],
+        ["check", "macos"],
+        ["check", "linux"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(app.path())
+            .env("TEST_BASE", "process")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+}

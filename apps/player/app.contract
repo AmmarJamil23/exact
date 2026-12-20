@@ -33,6 +33,10 @@ component Player:
     elapsed = floor(seconds)
   action onDuration(seconds: number):
     duration = max(1, floor(seconds + 0.5))
+  derive seekable = duration > 0 && notice != "Finished"
+  action skip(delta: number):
+    if seekable:
+      fastSeek(track.format == "MP4" ? "clip" : "song", max(0, min(elapsed + delta, duration - 1)))
   action prepare(index: number):
     if index != position || notice == "Finished":
       elapsed = 0
@@ -77,13 +81,13 @@ component Player:
       if track.id != "":
         if track.format == "MP4":
           column height=222 flex-shrink=0 width="100%" background-color="#101819":
-            video track.id paused=paused timeupdate=progress durationchange=onDuration ended=finish error=reject testId="video" width="100%" height=190 object-fit="contain"
+            video track.id id="clip" paused=paused timeupdate=progress durationchange=onDuration ended=finish error=reject testId="video" width="100%" height=190 object-fit="contain"
             row align-items="center" height=32 padding-left=12 padding-right=12 gap=10:
               text track.title color="#ffffff" font-size=16 font-weight=600 white-space="nowrap" text-overflow="ellipsis" overflow="hidden" flex=1 min-width=0 testId="title"
               text (paused ? notice : "Now playing") color="#99e0ce" font-size=14 testId="status"
               text time color="#ffffff" font-size=14 testId="time"
         else:
-          audio track.id paused=paused timeupdate=progress durationchange=onDuration ended=finish error=reject testId="audio"
+          audio track.id id="song" paused=paused timeupdate=progress durationchange=onDuration ended=finish error=reject testId="audio"
           row align-items="center" gap=16 height=140 flex-shrink=0 padding=18 box-sizing="border-box" border-radius=12 background-color="#153431":
             row height=94 width=94 flex-shrink=0 align-items="center" justify-content="center" gap=4 background-color="#f2ab70" border-radius=6:
               column height=16 width=6 border-radius=3 background-color="#642b3d"
@@ -100,9 +104,13 @@ component Player:
                 text `${track.format}    /    Track ${position + 1} of ${queue.tracks.length}` color="#c2d8d3" font-size=14 flex=1 min-width=0
                 text time color="#ffffff" font-size=15 font-weight=600 testId="time"
         row align-items="center" justify-content="center" gap=12 height=44 flex-shrink=0:
+          if seekable:
+            button "−10 s" press=skip(-10) aria-label="Back ten seconds" aria-keyshortcuts="ArrowLeft" testId="back10" width=72 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
           button "Previous" press=previous aria-keyshortcuts="Control+ArrowLeft MediaTrackPrevious" testId="previous" width=96 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
           button (paused ? "Play" : "Pause") press=toggle aria-keyshortcuts="Space MediaPlayPause" testId="toggle" width=110 height=44 appearance="none" display="flex" justify-content="center" align-items="center" font-size=16 font-weight=700 border-radius=22 color="light-dark(#ffffff, #102b28)" background-color="light-dark(#066755, #8ce2c7)"
           button "Next" press=next aria-keyshortcuts="Control+ArrowRight MediaTrackNext" testId="next" width=96 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+          if seekable:
+            button "+10 s" press=skip(10) aria-label="Forward ten seconds" aria-keyshortcuts="ArrowRight" testId="ahead10" width=72 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
         row align-items="center" height=28 flex-shrink=0:
           text "Play queue" font-weight=700 font-size=19 color="light-dark(#202f31, #ecf3f2)" flex=1
           text "Space to play or pause" font-size=13 color="light-dark(#4d605f, #b1bebb)"

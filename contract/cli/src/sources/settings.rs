@@ -1,4 +1,4 @@
-//! Public build settings shared by Contract and trusted web sources (LLP 1218.000 D4).
+//! Public build settings shared by Contract and bundled TypeScript (LLP 1218.000 D4).
 use super::{name_error, Loader};
 use crate::workspace_policy::{read_bounded_under, ActivePolicy};
 use crate::CompileError;
@@ -77,9 +77,16 @@ impl crate::SourceMap {
         &self.parts().1.api_bases
     }
 
-    /// Reuse Contract's values for settings also read by trusted web sources.
-    pub fn web_settings(&self) -> Result<BTreeMap<String, Option<String>>, String> {
-        let (manifest, _) = self.admitted_manifest().ok_or("Missing app manifest")?;
+    /// Share the API bases captured by Contract with the app's TypeScript bundle.
+    pub fn app_settings(&self) -> Result<BTreeMap<String, Option<String>>, String> {
+        let fallback;
+        let manifest = match self.admitted_manifest() {
+            Some((manifest, _)) => manifest,
+            None => {
+                fallback = crate::Manifest::read(self.compiled_app_root())?;
+                &fallback
+            }
+        };
         let keys = declared(&manifest.json)?;
         let bases = self.api_bases();
         let mut values = resolve(

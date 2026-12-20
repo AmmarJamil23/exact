@@ -1,5 +1,6 @@
 //! Only the latest track and the first completion of its current load matter.
 use display::{AudioEvent, AudioTrack};
+use std::{collections::VecDeque, time::Instant};
 
 #[cfg(windows)]
 pub fn button(value: windows::Media::SystemMediaTransportControlsButton) -> Option<&'static str> {
@@ -62,12 +63,20 @@ pub enum Sample {
 const SECOND: i64 = 10_000_000;
 
 #[derive(Default)]
+struct Seeks {
+    targets: VecDeque<i64>,
+    started: Option<Instant>,
+    epoch: u64,
+}
+
+#[derive(Default)]
 pub struct State {
     pub track: Option<AudioTrack>,
     pub load: u64,
     event: Option<AudioEvent>,
     latest: Clock,
     sent: Clock,
+    seeks: Seeks,
     pub video: bool,
     pub minimized: bool,
     picture: Option<display::Picture>,
@@ -92,6 +101,7 @@ impl State {
             self.event = None;
             self.latest = Clock::default();
             self.sent = Clock::default();
+            self.seeks = Seeks::default();
             self.picture = None;
         }
         self.track = next.cloned();
@@ -105,6 +115,7 @@ impl State {
             && !self.minimized
             && self.track.is_some()
             && self.picture.is_none()
+            && self.seeks.started.is_none()
     }
 
     pub fn frame(&mut self, load: u64, picture: display::Picture) -> bool {
@@ -129,14 +140,68 @@ impl State {
         self.live.then_some(track.paused)
     }
 
-    /// Coalesce WinRT ticks before waking the window. Playback has no backward seek.
+    pub fn seek(&mut self, track: &AudioTrack, seconds: f64) {
+        if self.track.as_ref() != Some(track)
+            || self.finished
+            || !seconds.is_finite()
+            || self.latest.duration == 0
+        {
+            return;
+        }
+        if self.seeks.targets.len() == 16 {
+            self.complete(self.load, AudioEvent::Error);
+            return;
+        }
+        let ticks = (seconds * SECOND as f64) as i64;
+        self.seeks
+            .targets
+            .push_back(ticks.clamp(0, self.latest.duration));
+    }
+
+    pub fn ready(&self) -> bool {
+        self.seeks.started.is_none() && !self.seeks.targets.is_empty()
+    }
+
+    pub fn seeking(&self) -> Option<Instant> {
+        self.seeks.started
+    }
+
+    pub fn begin_seek(&mut self, load: u64) -> Option<i64> {
+        if self.load != load || self.finished || !self.ready() {
+            return None;
+        }
+        self.seeks.started = Some(Instant::now());
+        self.seeks.epoch += 1;
+        self.picture = None;
+        self.latest.position = self.sent.position;
+        self.seeks.targets.pop_front()
+    }
+
+    /// Position reads and frame copies can straddle a seek. Never hold the
+    /// mailbox across either native call.
+    pub fn epoch(&self) -> Option<u64> {
+        self.seeks.started.is_none().then_some(self.seeks.epoch)
+    }
+
+    pub fn landed(&mut self, load: u64, ticks: i64) -> bool {
+        if self.load != load || self.finished || self.seeks.started.take().is_none() {
+            return false;
+        }
+        self.latest.position = ticks.max(0) / SECOND;
+        true
+    }
+
+    /// Coalesce WinRT ticks before waking the window. Position increases
+    /// monotonically between seeks.
     pub fn sample(&mut self, load: u64, sample: Sample) -> bool {
         if self.load != load || self.finished || self.track.is_none() {
             return false;
         }
         let idle = self.latest == self.sent;
         match sample {
-            Sample::Position(t) => self.latest.position = self.latest.position.max(t / SECOND),
+            Sample::Position(t) if self.epoch().is_some() => {
+                self.latest.position = self.latest.position.max(t / SECOND)
+            }
             Sample::Duration(t) if t > 0 => self.latest.duration = t,
             _ => (),
         }
@@ -168,6 +233,7 @@ impl State {
             return false;
         }
         self.finished = true;
+        self.seeks = Seeks::default();
         self.event = Some(event);
         true
     }

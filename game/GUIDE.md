@@ -897,6 +897,8 @@ pub fn window() -> Options<GuideGame> {
 }
 ```
 
+`Start::store(directory)` keeps the world, key bindings and volume levels in one file. `Start::store_default(application)` uses the platform's application data directory. The window saves the world on close. By default, if the next launch cannot restore the save, the host prints the reason, discards the world and settings, and starts a new game. Call `start.stop_on_refused_save()` to leave the file in place and exit with a failure status and the reason on standard error. This protects a newer build's save when a player returns to an older build. It also preserves damaged saves. A held run checks the store before `--load FILE`. To let a player reset a refused save, offer a launch without this option. Registered continuations (section 12) still load normally.
+
 To time the same route, run `--seconds 20 --input FILE` in a window or add `--offscreen`. Use a start without a persistent store and a script of device events only. The script replaces physical input. Each event reaches its tick even when one frame spans several ticks. Allow time to run past the last event. To check the final simulation hash, repeat with `--held --input FILE --ticks N --hash`, using the reported tick for `N` and the printed `--size` and `--scale`. Keep the window size fixed because pointer positions are in pixels.
 
 ## 16. When it is slow or large

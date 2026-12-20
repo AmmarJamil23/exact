@@ -32,6 +32,17 @@ pub fn compile(
     origin: bool,
     release: bool,
 ) -> Result<Option<Vec<u8>>, String> {
+    compile_mapped(plan, dir, None, config, origin, release)
+}
+
+pub(crate) fn compile_mapped(
+    plan: &Plan,
+    dir: &Path,
+    map: Option<&contract::SourceMap>,
+    config: &MacosAppConfig,
+    origin: bool,
+    release: bool,
+) -> Result<Option<Vec<u8>>, String> {
     let has_ts = dir.join("app.ts").is_file();
     if origin && exact_apple_tool::build::native_views::local::has_calls(plan) {
         return Err("macOS Origin collections cannot run app-owned Swift calls yet".into());
@@ -67,7 +78,14 @@ pub fn compile(
         ));
     }
     let declarations = contract::typescript_exporting(plan, None, &config.store_sources)?;
-    let bytes = calls::compile(dir, &declarations, &sources, release)?;
+    let env = match map {
+        Some(map) => exact_js_ts_build::PublicEnv::for_app(
+            map.app_settings()?,
+            map.api_bases().keys().cloned(),
+        ),
+        None => Default::default(),
+    };
+    let bytes = calls::compile(dir, &declarations, &sources, release, &env)?;
     Ok((!sources.is_empty()).then_some(bytes))
 }
 

@@ -356,6 +356,8 @@ macro_rules! native_readers {
             pub(crate) desktop_video: bool,
             #[cfg(feature = "desktop-audio")]
             pub(crate) media_time: bool,
+            #[cfg(feature = "desktop-audio")]
+            pub(crate) media_seek: bool,
             #[cfg(feature = "text-export")]
             pub(crate) text_export: bool,
             #[cfg(feature = "gtk-live")]
@@ -387,6 +389,8 @@ macro_rules! native_readers {
                     desktop_video: false,
                     #[cfg(feature = "desktop-audio")]
                     media_time: false,
+                    #[cfg(feature = "desktop-audio")]
+                    media_seek: false,
                     #[cfg(feature = "text-export")]
                     text_export: false,
                     #[cfg(feature = "gtk-live")]
@@ -491,6 +495,14 @@ impl NativeTables {
     #[cfg(feature = "desktop-audio")]
     pub const fn with_media_time(mut self, enabled: bool) -> Self {
         self.media_time = enabled && self.desktop_audio;
+        self.media_seek &= self.media_time;
+        self
+    }
+
+    /// The timed presenter accepts fastSeek on the current media element.
+    #[cfg(feature = "desktop-audio")]
+    pub const fn with_media_seek(mut self, enabled: bool) -> Self {
+        self.media_seek = enabled && self.media_time;
         self
     }
 
