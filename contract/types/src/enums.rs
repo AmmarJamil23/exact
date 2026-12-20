@@ -210,7 +210,7 @@ pub(super) fn compare_literal(ty: &Ty, expr: &Expr, shapes: &Shapes) -> Result<(
 /// judged when it was checked alone.
 pub(super) fn check_authored_root(
     file: &contract_syntax::File,
-    expanded: &contract_syntax::Expanded,
+    expanded: &mut contract_syntax::Expanded,
     types: &mut super::Types,
     sink: &mut super::Sink,
 ) {
@@ -222,6 +222,9 @@ pub(super) fn check_authored_root(
         if file.routes.is_some() {
             root.states.insert(0, expanded.root.states[0].clone());
         }
+        // Check the root's local calls before hygiene, without the lifted children.
+        let actions = &mut expanded.root.actions[..root.actions.len()];
+        root.actions.swap_with_slice(actions);
         let mut authored = super::Sink::default();
         super::component::check_component_with(
             &root,
@@ -230,6 +233,7 @@ pub(super) fn check_authored_root(
             &types.components[0].actions,
             &mut authored,
         );
+        root.actions.swap_with_slice(actions);
         let scope = types.component_scope(&expanded.root, &types.components[0]);
         let index = super::uses::component_index(file);
         super::uses::walk_uses(&root.view, &scope, types, file, &index, true, &mut authored);

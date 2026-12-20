@@ -122,6 +122,29 @@ fn assert_small_stack(cases: Vec<(String, Option<&'static str>)>) {
 }
 
 #[test]
+fn expanded_action_calls_fit_a_small_stack() {
+    let chain = |last: usize, guard: &str| {
+        let mut source = String::from("component App\n  state n = 0\n  action a0\n    n = n + 1\n");
+        for i in 1..=last {
+            source.push_str(&format!("  action a{i}\n    {guard}a{}()\n", i - 1));
+        }
+        source.push_str(&format!("  view\n    button \"Go\" press=a{last}\n"));
+        (source, None)
+    };
+    // Reserve room for the CLI. Run first to avoid reusing a larger worker stack.
+    let option = "match some(n)\n      case none\n        n = 0\n      case some(x)\n        ";
+    check_stack_pass(chain(340, option).0, "lower".into(), 1536);
+    for guard in ["if n < 1\n      ", "match \"go\"\n      case _\n        "] {
+        check_stack_pass(chain(510, guard).0, "lower".into(), 2048);
+    }
+    assert_small_stack(vec![
+        chain(159, ""),
+        chain(127, "if n < 1\n      "),
+        chain(127, "match \"go\"\n      case _\n        "),
+    ]);
+}
+
+#[test]
 fn deep_columns_fit_a_small_stack() {
     assert_small_stack(vec![
         (nested_view_source(256), None),
@@ -333,6 +356,10 @@ fn probe_view_pass_on_a_small_stack() {
         Ok("slot") => deep_slot_fill_source(),
         _ => nested_view_source(sites),
     };
+    check_stack_pass(source, pass, stack_kib);
+}
+
+fn check_stack_pass(source: String, pass: String, stack_kib: usize) {
     std::thread::Builder::new()
         .stack_size(8 << 20)
         .spawn(move || {
@@ -383,29 +410,12 @@ fn probe_view_pass_on_a_small_stack() {
             let analysis = contract_analyze::check_all(&checked).unwrap();
             if pass == "lower" {
                 small(&mut || {
-                    contract_lower::lower_all(
-                        &checked,
-                        &analysis,
-                        None,
-                        false,
-                        contract_lower::Profile::Web,
-                        None,
-                    )
-                    .unwrap();
+                    contract_lower::lower(&checked, &analysis, None).unwrap();
                 });
                 return;
             }
             if pass == "plan" {
-                let plan = contract_lower::lower_all(
-                    &checked,
-                    &analysis,
-                    None,
-                    false,
-                    contract_lower::Profile::Web,
-                    None,
-                )
-                .unwrap()
-                .0;
+                let plan = contract_lower::lower(&checked, &analysis, None).unwrap();
                 small(&mut || {
                     exact_plan::builder::PlanBuilder::from_plan(plan.clone())
                         .finish()

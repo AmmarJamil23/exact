@@ -425,7 +425,7 @@ fn prepare_use<'a>(
     // curried with, captured as the props above are (they are
     // the parent's), and where it was bound.
     let mut captures = captures;
-    let mut called: BTreeMap<String, (String, Vec<Expr>, crate::Span)> = BTreeMap::new();
+    let mut called = BTreeMap::new();
     for (pi, prop) in c.props.iter().chain(&c.injects).enumerate() {
         let is_action = prop.ty.as_ref().is_some_and(|ty| {
             matches!(ty, TypeExpr::Action(Some(_), _))
@@ -726,7 +726,7 @@ fn prepare_use<'a>(
         let mut shared = Subst::new(&scope, records)
             .with_value_only(&value_names)
             .with_resources(&lifted_resources)
-            .into_calls(&scope);
+            .into_calls(&scope, &called);
         let mut held = BTreeMap::new();
         for a in &c.actions {
             // A parameter hides a component name only in the caller.
@@ -738,14 +738,11 @@ fn prepare_use<'a>(
                 let mut caller = Subst::new(&local, records)
                     .with_value_only(&value_names)
                     .with_resources(&lifted_resources)
-                    .into_calls(&scope);
+                    .into_calls(&scope, &called);
                 subst_stmts(&a.body, &mut caller, &names)
             } else {
                 subst_stmts(&a.body, &mut shared, &names)
             };
-            // Derives and sibling calls are expanded. Marking prop calls
-            // exposes their curried arguments to the same scan.
-            let body = call_marked(body, &called);
             let mut reads = BTreeSet::new();
             if !captures.is_empty() {
                 derives::stmt_reads(&body, &mut reads);

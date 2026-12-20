@@ -7,7 +7,7 @@
 use super::sends::{exclusive, forget_where, scoped_facts, Guard};
 use super::{AnalyzeError, Related};
 use contract_syntax::inline::{calls::shown, Expanded};
-use contract_syntax::{BinOp, Component, Expr, File, Span, Stmt};
+use contract_syntax::{BinOp, Component, Expr, File, Span, Stmt, StmtMatchArm};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,34 +75,8 @@ impl<'a> Walk<'a> {
                     bound.push(name);
                     self.binders.push((name, *span));
                 }
-                Stmt::Assign { target, expr, span } => {
-                    #[cfg(test)]
-                    if self.fault == Fault::BeforeWrite {
-                        written.entry(target).or_default().push(Write {
-                            span: *span,
-                            guard: guard.clone(),
-                            calls: self.calls.clone(),
-                            fields: None,
-                        });
-                    }
-                    self.reads(expr, guard, written, bound, None, &[], None);
-                    // Assigning the snapshot value to itself cannot change any read.
-                    if matches!(expr, Expr::Ident(n, _) if n == target && !bound.contains(&n.as_str()))
-                    {
-                        continue;
-                    }
-                    // Changed discriminators cannot prove exclusion under both rules.
-                    let changed = |name: &str| name == target || self.derives.contains_key(name);
-                    forget_where(guard, changed);
-                    for w in written.values_mut().flatten() {
-                        forget_where(&mut w.guard, changed);
-                    }
-                    written.entry(target).or_default().push(Write {
-                        span: *span,
-                        guard: guard.clone(),
-                        calls: self.calls.clone(),
-                        fields: copied(target, expr, bound),
-                    });
+                Stmt::Assign { target, expr, .. } => {
+                    self.assign(target, expr, guard, written, bound);
                 }
                 Stmt::Command { args, .. } | Stmt::Send { args, .. } => {
                     for e in args {
@@ -171,38 +145,79 @@ impl<'a> Walk<'a> {
                             self.reads(g, guard, written, bound, None, &[], None);
                         }
                     }
-                    let base_written = written.clone();
-                    let mut common_guard = guard.clone();
-                    for (idx, arm) in arms.iter().enumerate() {
-                        let mut arm_guard = guard.clone();
-                        let mut arm_written = if idx == 0 {
-                            std::mem::take(written)
-                        } else {
-                            base_written.clone()
-                        };
-                        let bd = bound.len();
-                        let bnd = self.binders.len();
-                        for b in arm.pattern.bindings().iter().filter(|b| b.as_str() != "_") {
-                            self.binders.push((b.as_str(), arm.span));
-                            bound.push(b.as_str());
-                        }
-                        self.block(&arm.body, &mut arm_guard, &mut arm_written, bound);
-                        bound.truncate(bd);
-                        self.binders.truncate(bnd);
-                        if idx == 0 {
-                            *written = arm_written;
-                            common_guard = arm_guard;
-                        } else {
-                            merge(written, arm_written);
-                            common_guard.retain(|f| arm_guard.contains(f));
-                        }
-                    }
-                    *guard = common_guard;
+                    self.match_arms(arms, guard, written, bound);
                 }
             }
         }
         bound.truncate(depth);
         self.binders.truncate(bind_depth);
+    }
+
+    fn match_arms(
+        &mut self,
+        arms: &'a [StmtMatchArm],
+        guard: &mut Guard,
+        written: &mut Written<'a>,
+        bound: &mut Vec<&'a str>,
+    ) {
+        let Some((first, rest)) = arms.split_first() else {
+            return;
+        };
+        let mut visit = |arm: &'a StmtMatchArm, g: &mut Guard, w: &mut Written<'a>| {
+            let depth = bound.len();
+            let bind_depth = self.binders.len();
+            for b in arm.pattern.bindings().iter().filter(|b| b.as_str() != "_") {
+                self.binders.push((b, arm.span));
+                bound.push(b);
+            }
+            self.block(&arm.body, g, w, bound);
+            bound.truncate(depth);
+            self.binders.truncate(bind_depth);
+        };
+        let initial = (guard.clone(), written.clone());
+        visit(first, guard, written);
+        for arm in rest {
+            let (mut held, mut writes) = initial.clone();
+            visit(arm, &mut held, &mut writes);
+            merge(written, writes);
+            guard.retain(|f| held.contains(f));
+        }
+    }
+
+    fn assign(
+        &mut self,
+        target: &'a str,
+        expr: &'a Expr,
+        guard: &mut Guard,
+        written: &mut Written<'a>,
+        bound: &mut Vec<&'a str>,
+    ) {
+        #[cfg(test)]
+        if self.fault == Fault::BeforeWrite {
+            written.entry(target).or_default().push(Write {
+                span: self.statement,
+                guard: guard.clone(),
+                calls: self.calls.clone(),
+                fields: None,
+            });
+        }
+        self.reads(expr, guard, written, bound, None, &[], None);
+        // Assigning the snapshot value to itself cannot change any read.
+        if matches!(expr, Expr::Ident(n, _) if n == target && !bound.contains(&n.as_str())) {
+            return;
+        }
+        // Changed discriminators cannot prove exclusion under both rules.
+        let changed = |name: &str| name == target || self.derives.contains_key(name);
+        forget_where(guard, changed);
+        for w in written.values_mut().flatten() {
+            forget_where(&mut w.guard, changed);
+        }
+        written.entry(target).or_default().push(Write {
+            span: self.statement,
+            guard: guard.clone(),
+            calls: self.calls.clone(),
+            fields: copied(target, expr, bound),
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -638,6 +653,36 @@ enum Fault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_read_at_the_call_limit_names_every_caller() {
+        use contract_syntax::inline::calls::LIMIT;
+        let src = "component App\n  state n = 0\n  action go\n    n = 1\n    let old = n\n  view\n    text n.toString()\n";
+        let file = contract_syntax::parse(src).unwrap();
+        let mut expanded = contract_syntax::expand(&file).unwrap();
+        let body = &mut expanded.root.actions[0].body;
+        for line in 2..LIMIT {
+            *body = vec![Stmt::Call {
+                action: format!("step{line}"),
+                body: std::mem::take(body),
+                args: vec![],
+                authored: 0,
+                curried: 0,
+                binding: None,
+                span: Span::point(line as u32 + 10, 1),
+            }];
+        }
+        // Leave room for the compiler driver on a 2 MiB worker.
+        let errors = std::thread::Builder::new()
+            .stack_size(1536 * 1024)
+            .spawn(move || check(&file, &expanded))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].id, "analyze-read-after-assign");
+        assert_eq!(errors[0].related.len(), LIMIT - 1);
+    }
+
     #[test]
     fn fixtures_refuse_each_seeded_analysis_fault() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
