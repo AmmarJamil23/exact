@@ -64,6 +64,7 @@ component App:
         r#"export const grants = "net.fetch https://api.example.test";
 export function probe() { return typeof fetch; }"#,
     );
+    app.write("app.tsx", "");
     let fetch_warnings = || {
         let report = contract::check_path(&path);
         assert!(report.ok, "{:?}", report.diagnostics);
@@ -89,8 +90,15 @@ export function probe() { return typeof fetch; }"#,
         );
         assert_eq!(fetch_warnings(), warnings, "{name}");
     }
-    app.write("data.mjs/index.ts", "export const fetch = 0;");
-    for file in ["client.ts", "data.mts", "query.cts"] {
+    for file in [
+        "data.mjs/index.ts",
+        "data.mjs.mts",
+        "lib.mts",
+        "lib/index.ts",
+    ] {
+        app.write(file, "export const fetch = 0;");
+    }
+    for file in ["client.ts", "data.mts", "query.cts", "lib/index.tsx"] {
         app.write(file, r#"export {fetch} from "exact:http";"#);
     }
     for module in [
@@ -99,6 +107,7 @@ export function probe() { return typeof fetch; }"#,
         "./data.mjs",
         "./query.cjs",
         "./client.jsx",
+        "./lib",
     ] {
         let source = format!(
             r#"export const grants = "net.fetch https://api.example.test";

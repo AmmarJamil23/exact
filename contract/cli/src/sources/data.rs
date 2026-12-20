@@ -104,7 +104,9 @@ impl Loader<'_, '_> {
                     self.sources.manifest = Some(manifest);
                     self.sources.manifest_bytes = bytes;
                 }
-                if let Some(module) = ts_file(&self.app_root.join("app")) {
+                let entry = self.app_root.join("app");
+                let files = ["ts", "tsx", "mts", "js", "mjs"];
+                if let Some(module) = ts_file(&entry, &files, &["ts", "js"]) {
                     self.load_data_packages(&module)?;
                 }
             }
@@ -416,7 +418,9 @@ fn imported(
             if spec == "exact:http" {
                 *grants = None;
             } else if spec.starts_with('.') {
-                next.extend(ts_file(&lexical(&dir.join(&spec))));
+                let base = lexical(&dir.join(&spec));
+                let files = ["tsx", "ts", "jsx", "js"];
+                next.extend(ts_file(&base, &files, &files));
             } else if !spec.starts_with("exact:") && !spec.starts_with("node:") {
                 let package = names.entry((dir.to_path_buf(), spec)).or_default();
                 package.all |= bindings.all;
@@ -452,22 +456,17 @@ fn imported(
 }
 
 /// Follow emitted names to the sources staged by `js/ts-build/src/snapshot.rs`.
-fn ts_file(base: &Path) -> Option<PathBuf> {
+fn ts_file(base: &Path, files: &[&str], indexes: &[&str]) -> Option<PathBuf> {
     let sources: &[&str] = match base.extension().and_then(|ext| ext.to_str()) {
         Some("js" | "jsx") => &["ts", "tsx"],
         Some("mjs") => &["mts"],
         Some("cjs") => &["cts"],
         _ => &[],
     };
-    ["", "ts", "tsx", "mts", "js", "mjs"]
-        .into_iter()
-        .map(|ext| base.with_added_extension(ext))
+    std::iter::once(base.to_owned())
+        .chain(files.iter().map(|ext| base.with_added_extension(ext)))
         .chain(sources.iter().map(|ext| base.with_extension(ext)))
-        .chain(
-            ["index.ts", "index.js"]
-                .into_iter()
-                .map(|name| base.join(name)),
-        )
+        .chain(indexes.iter().map(|ext| base.join(format!("index.{ext}"))))
         .find(|path| path.is_file())
 }
 
