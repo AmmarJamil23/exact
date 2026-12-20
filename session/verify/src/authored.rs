@@ -2,7 +2,7 @@
 use crate::api::{Claim, Evidence, Merge, Outcome, Replayed, Walked};
 use crate::child::Journal;
 use contract_syntax::TestDecl;
-use exact_session::api::{Handler, Input};
+use exact_session::api::Input;
 use exact_session::test_driver::{self, CompileMode, TestApp};
 use std::path::Path;
 use std::time::Instant;
@@ -27,7 +27,6 @@ pub fn check(
         if supplied_answers {
             return Err("the walk's supplied app answers cannot start a fresh test session".into());
         }
-        let requests = test_driver::checks_requests(&test.steps);
         let run = || {
             let (result, _) = app.authored(test)?;
             let checkpoint = result.checkpoint.ok_or("the test has no checkpoint")?;
@@ -35,20 +34,8 @@ pub fn check(
             if !result.failures.is_empty() {
                 return Err(result.failures.join("; "));
             }
-            // A tap with no handler can otherwise satisfy a negative request assertion.
-            if requests {
-                for turn in &turns {
-                    if matches!(
-                        turn.input,
-                        Input::Press { .. }
-                            | Input::Type { .. }
-                            | Input::Paste { .. }
-                            | Input::Enter { .. }
-                    ) && !matches!(turn.handler, Handler::Action { .. })
-                    {
-                        return Err(format!("{} did not run its input handler", turn.input));
-                    }
-                }
+            if let Some(reason) = test_driver::missed_input(test, &turns) {
+                return Err(reason);
             }
             let Some(Input::Open { url }) = turns.first().map(|turn| &turn.input) else {
                 return Err("the test did not record its launch".into());

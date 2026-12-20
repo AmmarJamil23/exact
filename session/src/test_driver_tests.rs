@@ -77,13 +77,9 @@ fn verification_replay_opens_the_origin_notes_collection() {
     let app = dir.0.join("app");
     crate::copy_app(&fixture, &app).unwrap();
     let replay = dir.0.join("replay");
-    let started = start_replay(
-        &replay,
-        &app,
-        crate::built_carrier(),
-        CompileMode::Verification,
-    )
-    .unwrap();
+    let started = TestApp::new(&app, &crate::built_carrier())
+        .start_replay(&replay, CompileMode::Verification)
+        .unwrap();
     let Started::New(handle) = started else {
         panic!("verification must start a fresh session");
     };
@@ -385,21 +381,18 @@ test "ordinary release"
     let tests = parse(&dir.0, script, CompileMode::Development).unwrap();
     let suite = crate::startup::SuitePlan::new(true, None);
     for (index, test) in tests.iter().enumerate() {
-        run_case(
-            (&dir.0, &dir.0),
-            crate::built_carrier(),
-            test,
-            CompileMode::Development,
-            Some(&suite),
-            |_, run| {
-                assert!(run.hits.is_empty() && run.assertions.is_empty(), "{run:?}");
-                assert_eq!(run.failures.len(), usize::from(index == 0), "{run:?}");
-                if index == 0 {
-                    assert!(run.failures[0].contains("matched no release"), "{run:?}");
-                }
-                Ok(())
-            },
-        )
+        TestApp {
+            suite: Some(&suite),
+            ..TestApp::new(&dir.0, &crate::built_carrier())
+        }
+        .run(test, CompileMode::Development, |_, run| {
+            assert!(run.hits.is_empty() && run.assertions.is_empty(), "{run:?}");
+            assert_eq!(run.failures.len(), usize::from(index == 0), "{run:?}");
+            if index == 0 {
+                assert!(run.failures[0].contains("matched no release"), "{run:?}");
+            }
+            Ok(())
+        })
         .unwrap();
         // An edit between cases belongs to the next invocation, not this suite.
         std::fs::write(dir.0.join("app.contract"), "invalid").unwrap();
@@ -1224,21 +1217,18 @@ test "second"
     let tests = parse(&dir.0, source, mode).unwrap();
     assert_eq!(tests.len(), 2);
     for (index, test) in tests.iter().enumerate() {
-        run_case(
-            (&dir.0, &dir.0),
-            crate::built_carrier(),
-            test,
-            mode,
-            Some(&suite),
-            |_, result| {
-                assert!(
-                    result.failures.is_empty() && result.assertions.is_empty(),
-                    "{result:?}"
-                );
-                assert_eq!(result.carrier_asks, 1);
-                Ok(())
-            },
-        )
+        TestApp {
+            suite: Some(&suite),
+            ..TestApp::new(&dir.0, &crate::built_carrier())
+        }
+        .run(test, mode, |_, result| {
+            assert!(
+                result.failures.is_empty() && result.assertions.is_empty(),
+                "{result:?}"
+            );
+            assert_eq!(result.carrier_asks, 1);
+            Ok(())
+        })
         .unwrap();
         if index == 0 {
             std::fs::remove_file(dir.0.join("app.ts")).unwrap();

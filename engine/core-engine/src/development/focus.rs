@@ -32,10 +32,7 @@ where
         let row = session.reader().get(id)?;
         let props = &row.properties;
         let mut flags = kind.flags();
-        if props
-            .string(StringProperty::Href)
-            .is_some_and(|s| !s.with_str(str::is_empty))
-        {
+        if props.has_href() {
             flags |= FOCUSABLE;
         }
         if let Some(columns) = self.links.columns {
