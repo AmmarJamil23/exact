@@ -47,9 +47,9 @@ export function registerPublications(build, visit, read, cli) {
     const {result, out} = build('tooltip-popovers', source, false);
     expect(result.exitCode, result.stdout.toString()).toBe(0);
     await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
-      await page.goto(url.href);
       await page.clock.install();
       await page.clock.pauseAt(new Date(Date.now() + 1000));
+      await page.goto(url.href);
       const open = () => page.locator(':popover-open').allTextContents();
       const showMenu = () => page.locator('#menu').evaluate(menu => {
         menu.showPopover();
@@ -57,7 +57,10 @@ export function registerPublications(build, visit, read, cli) {
       });
       const help = page.getByRole('button', {name:'Help'});
       await help.hover();
-      await page.clock.runFor(380);
+      await page.clock.runFor(379);
+      expect(await open()).toEqual([]);
+      await page.clock.runFor(1);
+      expect(await open()).toEqual(['Learn more']);
       const toast = page.locator('#toast');
       await toast.evaluate(node => node.showPopover());
       expect(await open()).toEqual(['Learn more', 'Saved']);
