@@ -7,10 +7,12 @@ theme:
 component App:
   state fill = "ocean"
   state ink = "sky"
+  state role = "-exact-system-green"
   state active = false
   action change:
     fill = active ? "ocean" : "sky"
     ink = active ? "sky" : "ocean"
+    role = active ? "-exact-system-green" : "-exact-system-yellow"
     active = !active
   view:
     column:
@@ -19,4 +21,5 @@ component App:
       Badge(label="State", tint=some(fill), ink=some(ink))
       Badge(label="Token", tint=(active ? some("sky") : none))
       Badge(label="Hex", tint=(active ? none : some("#123456")))
+      Badge(label="Role", tint=some(role), ink=some(ink))
       Badge(label="Default", tint=none)

@@ -1,6 +1,5 @@
 //! Collect the literal strings that can reach a colour through state.
 use crate::plan::Plan;
-use exact_kernel_style::style::theme::Kind;
 use exact_plan::bytecode::instructions;
 use exact_plan::{Opcode, StrId, TypeKind};
 use std::{collections::BTreeSet, rc::Rc};
@@ -15,15 +14,6 @@ pub(crate) fn payload<'a>(plan: &'a Plan, id: u32) -> Option<&'a str> {
     }
     let names = literals(plan, id).filter(|names| names.len() == 1)?;
     names.first().map(|&name| plan.str(name))
-}
-
-pub(crate) fn tokens<'a>(plan: &'a Plan, id: u32) -> impl Iterator<Item = &'a str> {
-    let names = literals(plan, id);
-    plan.theme.iter().filter_map(move |row| {
-        (Kind::of(row.kind) == Some(Kind::Color)
-            && names.as_ref().is_none_or(|set| set.contains(&row.name)))
-        .then(|| plan.str(row.name))
-    })
 }
 
 pub(crate) fn literals(plan: &Plan, id: u32) -> Literals {

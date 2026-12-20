@@ -6,6 +6,7 @@
 
 use super::{capture_thunk, entry, known, lower_checked, Checked, Entry, Scope};
 use crate::plan::Plan;
+use exact_kernel_style::style::{roles, theme::Kind};
 use exact_plan::bytecode::instructions;
 use exact_plan::{Code, Opcode, TypeKind, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -423,28 +424,31 @@ pub(super) fn finite_lower(
             *cx.traps = true;
             numeric_css(id, value, dimension, map)
         } else {
-            let plan = cx.plan;
+            let (plan, scope) = (cx.plan, cx.scope);
             let mut tokens = String::new();
-            let mut add = |token: &str| -> Checked<()> {
+            let names = value
+                .slot
+                .and_then(|id| crate::option_color::literals(plan, id));
+            let literal = names.iter().flat_map(|set| set.iter()).filter_map(|&id| {
+                let name = plan.str(id);
+                (scope.label_ink || roles::role(name).is_some()).then_some(name)
+            });
+            let swatch = scope.swatch.is_some() && value.slot.is_some();
+            let themed = plan.theme.iter().filter_map(|row| {
+                (swatch
+                    && Kind::of(row.kind) == Some(Kind::Color)
+                    && names.as_ref().is_none_or(|set| set.contains(&row.name)))
+                .then(|| plan.str(row.name))
+            });
+            for token in literal.chain(themed) {
                 let css = map(&Value::str(token))?;
                 let key = crate::resource::quote(token);
                 tokens.push_str(&format!("if(v==={key})return {css};"));
-                Ok(())
-            };
-            let fallback = if let Some((id, reset)) = &cx.scope.swatch {
-                if let Some(slot) = value.slot.filter(|_| !plan.theme.is_empty()) {
-                    crate::option_color::tokens(plan, slot).try_for_each(add)?;
-                }
+            }
+            let fallback = if let Some((id, reset)) = &scope.swatch {
                 let name = crate::projection::styles::css_name(*id);
                 format!("if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB');return '{name}:'+v+';{reset}'")
-            } else if let Some(names) = value
-                .slot
-                .filter(|_| cx.scope.label_ink)
-                .and_then(|id| crate::option_color::literals(plan, id))
-            {
-                for &name in names.iter() {
-                    add(plan.str(name))?;
-                }
+            } else if scope.label_ink && names.is_some() {
                 "throw Error('Expected a declared label colour')".into()
             } else {
                 return Err("value needs finite constant alternatives; replace the unbounded result with literal arms".into());

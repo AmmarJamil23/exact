@@ -65,22 +65,22 @@ test('Forma state and optional Badge tints agree before and after activation', a
     const badge = t => labels.find(n => n.textContent === t);
     const fill = n => getComputedStyle(n).backgroundColor;
     return [fill(document.querySelector('[data-testid=swatch]')),
-      ...['State','Token','Hex','Default'].map(t => fill(badge(t).parentElement)), ...['State','Default'].map(t => getComputedStyle(badge(t)).color)];
+      ...['State','Token','Hex','Default','Role'].map(t => fill(badge(t).parentElement)), ...['State','Default'].map(t => getComputedStyle(badge(t)).color)];
   })()`;
   const ocean = 'rgb(18, 52, 86)', sky = 'rgb(171, 205, 239)', black = 'rgb(0, 0, 0)';
   const neutral = 'rgba(118, 118, 128, 0.12)', dark = 'rgba(118, 118, 128, 0.24)';
   for (const name of ['tints', 'tints-dev']) {
     const snapshot = await onePage(name, 800, evaluate => evaluate(colors), undefined, {scriptDisabled:true});
-    expect(snapshot).toEqual([ocean, ocean, neutral, ocean, neutral, sky, black]);
+    expect(snapshot).toEqual([ocean, ocean, neutral, ocean, neutral, 'rgb(52, 199, 89)', sky, black]);
     await onePage(name, 800, async (evaluate, send) => {
       expect(await evaluate('viewportErrors')).toEqual([]);
       expect(await evaluate(colors)).toEqual(snapshot);
-      for (const expected of [[sky, sky, sky, neutral, neutral, ocean, black], snapshot]) {
+      for (const expected of [[sky, sky, sky, neutral, neutral, 'rgb(255, 204, 0)', ocean, black], snapshot]) {
         await evaluate('document.querySelector("button").click()');
         expect(await evaluate(colors)).toEqual(expected);
       }
       await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
-      expect(await evaluate(colors)).toEqual([ocean, ocean, dark, ocean, dark, sky, 'rgb(255, 255, 255)']);
+      expect(await evaluate(colors)).toEqual([ocean, ocean, dark, ocean, dark, 'rgb(48, 209, 88)', sky, 'rgb(255, 255, 255)']);
       expect(await evaluate('viewportErrors')).toEqual([]);
     });
   }
