@@ -344,6 +344,7 @@ fn initialized_at(semantic: &Semantic<'_>, id: NodeId) -> Option<(ScopeId, u32)>
             | SequenceExpression(_)
             | VariableDeclarator(_)
             | ArrayExpression(_)
+            | SpreadElement(_)
             | ExpressionStatement(_)
             | ReturnStatement(_)
             | VariableDeclaration(_) => {}
