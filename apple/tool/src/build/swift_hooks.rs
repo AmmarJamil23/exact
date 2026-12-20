@@ -650,10 +650,8 @@ impl SwiftHooks {
                 out,
                 "  @inline(__always) func reorderPaintLayer(_ id: UInt32) -> CALayer? {{ {paint} }}"
             );
-            if self.row_recycle {
-                out.push_str("  @MainActor func reorderEnqueueScroll(_ scroll: UIScrollView, interactive: Bool) { enqueueReorderAutoScroll(scroll, interactive: interactive) }\n");
-            } else {
-                out.push_str("  @inline(__always) func reorderEnqueueScroll(_ scroll: UIScrollView, interactive: Bool) {}\n");
+            if !self.row_recycle {
+                out.push_str("  @inline(__always) func reorderEnqueueScroll(_ scroll: UIScrollView, autoScroll: Bool? = nil) {}\n");
             }
             if self.gesture_commits {
                 out.push_str(
