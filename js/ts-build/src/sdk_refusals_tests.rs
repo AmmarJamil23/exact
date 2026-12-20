@@ -2,7 +2,7 @@
 //! SDK_MATRIX points to the directory containing package.json and node_modules.
 use crate::admit::decode_line_origins;
 use crate::{build_with_output, BuildMode, BuildRequest, Tools};
-use exact_js_admit::admit_source;
+use exact_js_admit::Bundle;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -153,17 +153,25 @@ fn node_errors(message: &str) -> String {
 
 fn census(name: &str, raw: &str, map: &str, inputs: &[&str]) -> String {
     let lines: Vec<_> = raw.split_inclusive('\n').collect();
-    let (origins, locs) = decode_line_origins(map, &lines, inputs).unwrap();
+    let map = serde_json::from_str(map).unwrap();
+    let (origins, locs) = decode_line_origins(&map, &lines, inputs).unwrap();
     let mut groups = BTreeMap::new();
-    let mut base = 0;
+    let bundle = Bundle::new(raw);
+    let (mut next, mut end) = (0, 0);
     for group in origins.chunk_by(|a, b| a == b) {
-        let seg = lines[base..base + group.len()].concat();
-        let report = admit_source(&seg, group[0], Default::default());
+        let (base, start) = (next, end);
+        next += group.len();
+        end += lines[base..next].iter().map(|s| s.len()).sum::<usize>();
+        let Err(report) = bundle.admit_segment(start..end, group[0], Default::default()) else {
+            continue;
+        };
+        let seg = &raw[start..end];
         for f in report.findings {
             let line = base + f.line;
             let col = seg[..f.byte_start].rsplit('\n').next().unwrap().len() + 1;
-            let (file, src) = match &locs[line - 1] {
-                Some(loc) => (loc.file.to_str().unwrap(), loc.line.to_string()),
+            let row = locs[line - 1].as_ref();
+            let (file, src) = match row.and_then(|row| row.location(&map, seg, &f)) {
+                Some((file, line, _)) => (file, line.to_string()),
                 None => ("generated", "-".into()),
             };
             let key = (f.symbol, file);
@@ -172,7 +180,6 @@ fn census(name: &str, raw: &str, map: &str, inputs: &[&str]) -> String {
                 .or_insert_with(Vec::new)
                 .push(format!("{src}@{line}:{col}"));
         }
-        base += group.len();
     }
     let mut rows = String::new();
     for ((symbol, file), sites) in groups {
@@ -196,14 +203,10 @@ fn fallback(symbol: &str, path: &str) -> &'static str {
         ("Function", "zod/v4/core/util.js") => "yes, allowsEval catches the probe",
         ("Function", "zod/v4/core/doc.js") => "yes, allowsEval gates fast parsing",
         ("Function", "zod/v4/core/compile.js") => "default compile falls back, strict rethrows",
-        ("crypto", "@noble/hashes/esm/crypto.js") => "n/a, local binding shadows crypto",
         ("globalThis.crypto", _) => "no, presence check only",
-        ("process", "@noble/hashes/esm/sha2.js" | "zod/v4/core/json-schema-generator.js")
-        | ("with", "zod/v4/classic/schemas.js") => "n/a, method name",
         (".constructor", "@noble/hashes/esm/utils.js") => "no, isView check only",
         (".constructor", "date-fns/constructFrom.js") => "no, instanceof Date only",
         ("[<dynamic>]", "date-fns/constructFrom.js") => "no, symbol presence only",
-        ("[<dynamic>]", "viem/_esm/utils/data/pad.js") => "no, key limited to padStart or padEnd",
         ("[<dynamic>]", "viem/_esm/utils/encoding/toBytes.js") => "no, range check only",
         ("[<dynamic>]", "generated") => "no, __export reads all[name]",
         ("[<dynamic>]" | ".constructor" | "globalThis", _) => "no",
@@ -214,7 +217,8 @@ fn fallback(symbol: &str, path: &str) -> &'static str {
 
 #[test]
 fn seeded_census_keeps_later_segments_and_repeated_sites() {
-    let raw = "all[name];\nfunction f(x, k) { return x[k] + x[k] + x.constructor + window; }\n";
+    let raw = "all[name]; var tag = '~memo';\n\
+               function f(x, k) { return x[k] + x[k] + x.constructor + window + x[tag]; }\n";
     let map = r#"{"version":3,"sources":["node_modules/dep.js"],"mappings":";AAAA"}"#;
     let rows = census("seed", raw, map, &["node_modules/dep.js"]);
     assert_eq!(
