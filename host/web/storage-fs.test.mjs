@@ -224,7 +224,7 @@ test('putBlob falls back to ArrayBuffer when IndexedDB refuses Blob puts, keepin
 // WebKit's own refusal: `put` returns, then its request fails and the transaction
 // aborts. It refuses only in an ephemeral session, which a Playwright context is
 // and a private window in Safari is too.
-webkit('a picked File is stored in a WebKit session that refuses a Blob', async () => {
+webkit('picked Files are stored together in a WebKit session that refuses a Blob', async () => {
   const result = await inPage(async () => {
     const { createFileStore } = await import('/storage-fs.js');
     const refusal = await new Promise((done, failed) => {
@@ -241,8 +241,10 @@ webkit('a picked File is stored in a WebKit session that refuses a Blob', async 
     const store = createFileStore('webkit-ephemeral');
     try {
       const nine = new Uint8Array(9).fill(7);
-      await store.putBlob('app:/cache/picked.png', new File([new Uint8Array([1, 2, 3, 4])], 'picked.png', { type: 'image/png' }));
-      await store.putBlob('app:/cache/picked-large.bin', new File([nine], 'big.bin', { type: 'application/octet-stream' }));
+      await store.putBlobs([
+        { path: 'app:/cache/picked.png', blob: new File([new Uint8Array([1, 2, 3, 4])], 'picked.png', { type: 'image/png' }) },
+        { path: 'app:/cache/picked-large.bin', blob: new File([nine], 'big.bin', { type: 'application/octet-stream' }) },
+      ]);
       await store.writeFile('app:/cache/written-large.bin', nine);
       const { blob } = await store.blob('app:/cache/picked.png', 'application/octet-stream');
       const pickedBody = (await store.blob('app:/cache/picked-large.bin', '', 8, 'exactBodyFrom', true)).blob.size;

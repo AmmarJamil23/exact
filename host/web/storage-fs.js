@@ -319,12 +319,16 @@ export function createFileStore(appId, timers = ownTimers) {
         const results = group => group.flatMap(request => request.result ?? []);
         const records = path.keyOnly ? new Map([[path.keyOnly, requests[0].result]])
           : new Map(results(requests).map(value => [value.path, value]));
+        const attempt = work => {
+          try { work(); } catch (cause) { error = cause; transaction.abort(); }
+        };
         const changes = {
+          after(request, work) { request.onsuccess = () => attempt(work); },
           put(value, keepVersion = false) {
             const previous = records.get(value.path);
             if (previous?.kind === 'sqlite-opfs' && previous.pool !== value.pool) this.remove(guard(value.path, previous.pool));
             if (!keepVersion && (value.kind === 'file' || value.kind === 'sqlite-opfs')) value = { ...value, version: fileVersion() };
-            records.set(value.path, value); store.put(value);
+            records.set(value.path, value); return store.put(value);
           },
           remove(path, moving = false) {
             if (!moving) {
@@ -342,7 +346,7 @@ export function createFileStore(appId, timers = ownTimers) {
           },
           touch(path) { const value = directory(records, path); this.put({ ...value, modifiedMs: now() }); },
         };
-        try {
+        attempt(() => {
           result = operation(records, changes, results(keys));
           for (const reservation of results(staged)) {
             store.delete(reservation.path);
@@ -350,7 +354,7 @@ export function createFileStore(appId, timers = ownTimers) {
             store.put({ path: key });
             trash.add(key);
           }
-        } catch (cause) { error = cause; transaction.abort(); }
+        });
       };
       for (const request of [...requests, ...keys, ...staged]) request.onsuccess = ready;
     });
@@ -401,12 +405,17 @@ export function createFileStore(appId, timers = ownTimers) {
       return run(true, (records, changes) => {
         const refused = refusal();
         if (refused) { refusedByCaller = true; throw refused; }
-        for (const { path, contents, type, blob } of items) {
+        const put = ({ path, contents, type, blob }) => {
           directory(records, parentOf(path));
           const previous = records.has(path) && file(records, path);
-          changes.put(fileRec(path, contents, type, blob));
+          const request = changes.put(fileRec(path, contents, type, blob));
           if (!previous) changes.touch(parentOf(path));
-        }
+          return request;
+        };
+        // Private WebKit can leave a transaction pending when two File puts fail.
+        // Let the first reach the store before submitting the rest in that transaction.
+        const first = put(items[0]);
+        if (items.length > 1) changes.after(first, () => items.slice(1).forEach(put));
       }, keys, undefined, undefined, false, discard).catch(error => {
         if (refusedByCaller) error = Object.assign(error, { __exactRefused: true });
         throw error;
