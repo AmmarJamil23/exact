@@ -15,6 +15,10 @@ import { linkCheckout } from './paths.mjs';
 const ROOT = realpathSync(resolve(import.meta.dir, '..'));
 const fixtureEnv = { ...process.env, EXACT: ROOT, EXACT_FEEDBACK: '0' };
 
+function runApp(dir, args, env = fixtureEnv) {
+  return spawnSync(process.execPath, [resolve(dir, 'exact.mjs'), ...args], { cwd: dir, env, encoding: 'utf8' });
+}
+
 function workspaceMember(dir, member, workspace) {
   const crate = resolve(dir, member);
   mkdirSync(crate, { recursive: true });
@@ -44,13 +48,18 @@ test('pure TypeScript apps report no own Rust crates and skip rustVerify', async
     const app = resolveApp(dir);
     const run = rustVerify(app, { strict: true });
     assert.equal(await run.done, null);
-    const cli = spawnSync(process.execPath, [resolve(dir, 'exact.mjs'), 'test', 'rust'], {
-      cwd: dir,
-      env: fixtureEnv,
-      encoding: 'utf8',
-    });
+    const cli = runApp(dir, ['test', 'rust']);
     assert.equal(cli.status, 2, cli.stdout + cli.stderr);
     assert.match(cli.stderr, /no authored Rust crates/);
+
+    // Without a device leg only the semantics check needs Cargo.
+    writeFileSync(resolve(dir, 'app.json'), JSON.stringify({ ...app.manifest, deploy: undefined, host: { macos: {} } }));
+    const verify = runApp(dir, ['verify', '--json'], { ...fixtureEnv, PATH: dir, CARGO_HOME: parent });
+    assert.equal(verify.status, 1, verify.stdout + verify.stderr);
+    const { host, semantics } = JSON.parse(verify.stdout);
+    assert.equal(host, null);
+    assert.equal(semantics.exit, 1);
+    assert.match(semantics.output, /cargo/i);
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
@@ -73,18 +82,14 @@ test('Rust checks settle generated locks and report failures across workspaces (
     const index = resolve(env.CARGO_HOME ?? resolve(homedir(), '.cargo'), 'registry/index');
     mkdirSync(resolve(cargoHome, 'registry'), { recursive: true });
     symlinkSync(index, resolve(cargoHome, 'registry/index'), 'junction');
-    const cli = spawnSync(process.execPath, ['exact.mjs', 'test', 'rust'], {
-      cwd: dir, env: { ...env, CARGO_HOME: cargoHome, CARGO_NET_OFFLINE: 'true' }, encoding: 'utf8',
-    });
+    const cli = runApp(dir, ['test', 'rust'], { ...env, CARGO_HOME: cargoHome, CARGO_NET_OFFLINE: 'true' });
     assert.equal(cli.status, 0, cli.stdout + cli.stderr);
     assert.equal(readFileSync(shellLock, 'utf8'), derived);
 
     const appleManifest = resolve(workspace, 'apple/Cargo.toml');
     const current = readFileSync(appleManifest, 'utf8');
     writeFileSync(appleManifest, current + '\n# stale generated manifest\n');
-    const cold = spawnSync(process.execPath, ['exact.mjs', 'test', 'rust'], {
-      cwd: dir, env: { ...env, CARGO_HOME: resolve(parent, 'empty-cargo-home'), CARGO_NET_OFFLINE: 'true' }, encoding: 'utf8',
-    });
+    const cold = runApp(dir, ['test', 'rust'], { ...env, CARGO_HOME: resolve(parent, 'empty-cargo-home'), CARGO_NET_OFFLINE: 'true' });
     assert.equal(cold.status, 1, cold.stdout + cold.stderr);
     assert.match(cold.stderr, /no matching package named/);
     assert.equal(readFileSync(appleManifest, 'utf8'), current);
@@ -101,7 +106,7 @@ test('Rust checks settle generated locks and report failures across workspaces (
     assert.match(lines, /data test failed/);
     assert.match(lines, /cannot update the lock file .*\.exact[/\\]gpu[/\\]Cargo\.lock/);
 
-    const failedCli = spawnSync(process.execPath, ['exact.mjs', 'test', 'rust'], { cwd: dir, env, encoding: 'utf8' });
+    const failedCli = runApp(dir, ['test', 'rust'], env);
     assert.equal(failedCli.status, 1, failedCli.stdout + failedCli.stderr);
     assert.match(failedCli.stderr, /formatting differs/);
     assert.match(failedCli.stdout, /data test failed/);
@@ -122,7 +127,7 @@ test('Rust checks settle generated locks and report failures across workspaces (
     assert.match(setup.fmt.output, /fn runs\( \)\{\}/);
     assert.equal(setup.clippy.ok, false);
     assert.match(setup.clippy.output, /blocked for rustapp-gpu/);
-    const blockedCli = spawnSync(process.execPath, ['exact.mjs', 'test', 'rust'], { cwd: dir, env, encoding: 'utf8' });
+    const blockedCli = runApp(dir, ['test', 'rust'], env);
     assert.equal(blockedCli.status, 1, blockedCli.stdout + blockedCli.stderr);
     assert.match(blockedCli.stderr, /test rust \(rustapp-gpu\): formatting differs[^]*cargo update --workspace/);
   } finally { rmSync(parent, { recursive: true, force: true }); }
@@ -205,11 +210,7 @@ mod tests {
     writeFileSync(libPath, cleanSource);
 
     // 1. Clean pass under both `test rust` and `rustVerify`.
-    const cleanCli = spawnSync(process.execPath, [resolve(dir, 'exact.mjs'), 'test', 'rust'], {
-      cwd: dir,
-      env: fixtureEnv,
-      encoding: 'utf8',
-    });
+    const cleanCli = runApp(dir, ['test', 'rust']);
     assert.equal(cleanCli.status, 0, cleanCli.stdout + cleanCli.stderr);
 
     const app = resolveApp(dir);
@@ -235,11 +236,7 @@ mod tests {
     const strictRes = await rustVerify(app, { strict: true }).done;
     assert.equal(strictRes.exit, 1);
 
-    const messyCli = spawnSync(process.execPath, [resolve(dir, 'exact.mjs'), 'test', 'rust'], {
-      cwd: dir,
-      env: fixtureEnv,
-      encoding: 'utf8',
-    });
+    const messyCli = runApp(dir, ['test', 'rust']);
     assert.equal(messyCli.status, 1);
 
     // 3. Failing unit test: fails both non-strict verify and `test rust`.
