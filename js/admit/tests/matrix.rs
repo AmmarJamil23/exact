@@ -700,6 +700,7 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
     let src = r#"
         export function collect(key: number, first: string[], ...args: unknown[]): unknown[] {
             const result: unknown[] = [first, ...args];
+            for (let i = 0; i < first.length; i++) result[i] = first[i];
             return result;
         }
     "#;
@@ -715,6 +716,7 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
     assert_eq!(key.symbol, "[<dynamic>]");
     assert_eq!(&indexed[key.byte_start..key.byte_end], "[key]");
     assert!(!check("function f(args) { return args[]; }").passed());
+    assert!(!check("declare const i = 0; function f(a: Uint8Array) { return a[i]; }").passed());
 }
 
 #[test]

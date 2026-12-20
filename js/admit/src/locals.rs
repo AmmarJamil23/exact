@@ -1,9 +1,8 @@
 use oxc_allocator::Allocator;
 use oxc_ast::{
     ast::{
-        AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression,
-        ForStatementInit, SimpleAssignmentTarget, Statement, UnaryOperator,
-        VariableDeclarationKind,
+        AssignmentOperator, AssignmentTarget, BinaryOperator, Expression, ForStatementInit,
+        SimpleAssignmentTarget, Statement, UnaryOperator, VariableDeclarationKind,
     },
     AstKind,
 };
@@ -70,17 +69,6 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     if matches!(scope, Scope::Module) {
         intl_usage(src, &built.semantic, &mut locals);
     }
-    if parsed.program.source_type.is_typescript() {
-        // A type-only declaration cannot establish a runtime binding.
-        for node in built.semantic.nodes().iter() {
-            if let AstKind::TSTypeAnnotation(annotation) = node.kind() {
-                locals
-                    .annotations
-                    .insert(annotation.span.start as usize, annotation.span.end as usize);
-            }
-        }
-        return locals;
-    }
     let scoping = built.semantic.scoping();
     let numbers = numeric_references(&built.semantic);
     let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
@@ -92,6 +80,14 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
                 }
                 continue;
             }
+            AstKind::TSTypeAnnotation(a) => {
+                locals
+                    .annotations
+                    .insert(a.span.start as usize, a.span.end as usize);
+                continue;
+            }
+            // A type-only declaration cannot shadow a global at runtime.
+            _ if parsed.program.source_type.is_typescript() => continue,
             AstKind::ExportSpecifier(spec) if spec.exported.name() == "crypto" => {
                 spec.exported.span()
             }
@@ -260,13 +256,10 @@ fn initialized_until(semantic: &Semantic<'_>, declaration: NodeId) -> Option<u32
     match nodes.kind(statement) {
         AstKind::FunctionBody(body) => Some(body.span.end),
         AstKind::ForStatement(stmt) => {
-            let Some(ForStatementInit::VariableDeclaration(init)) = &stmt.init else {
+            let ForStatementInit::VariableDeclaration(init) = stmt.init.as_ref()? else {
                 return None;
             };
-            if init.node_id.get() != declaration {
-                return None;
-            }
-            Some(match nodes.parent_kind(statement) {
+            (init.node_id.get() == declaration).then(|| match nodes.parent_kind(statement) {
                 AstKind::FunctionBody(body) => body.span.end,
                 _ => stmt.span.end,
             })
@@ -281,15 +274,16 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
     let mut numbers = HashSet::new();
     for symbol in scopes.symbol_ids() {
         let decl_id = scopes.symbol_declaration(symbol);
-        let AstKind::VariableDeclarator(decl) = nodes.kind(decl_id) else {
-            continue;
-        };
         let parent = nodes.parent_id(decl_id);
-        let AstKind::VariableDeclaration(vars) = nodes.kind(parent) else {
+        let (AstKind::VariableDeclarator(decl), AstKind::VariableDeclaration(vars)) =
+            (nodes.kind(decl_id), nodes.kind(parent))
+        else {
             continue;
         };
         let scope = scopes.symbol_scope_id(symbol);
-        if !matches!(decl.id, BindingPattern::BindingIdentifier(_))
+        if vars.declare
+            || scopes.scope_flags(scope).is_ts_module_block()
+            || !decl.id.is_binding_identifier()
             || !scopes.symbol_redeclarations(symbol).is_empty()
             || !decl.init.as_ref().is_some_and(independent_number)
             // Other segments can write a mutable module binding.
