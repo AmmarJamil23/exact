@@ -68,13 +68,16 @@ struct ExactSceneNode {
 final class Snapshot {
   var policy: ExactSceneScrollPolicy?
   var nodes: [UInt32: ExactSceneNode] = [:]
+  var clipReads = 0
   var clips: [UInt32: ExactSceneClipRect] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
     case .scrollpolicy: return policy as? T
-    case .cliprect: return clips[id] as? T
+    case .cliprect:
+      clipReads += 1
+      return clips[id] as? T
     case .paint: return paints[id] as? T
     default: return nil
     }
@@ -118,8 +121,6 @@ struct StyleCornerClipMain {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
     let s = host.snapshot!
 
-    // 1. SceneScroll with uniform border-radius=20 and full-bounds ClipRect (no border):
-    //    uses native cornerRadius=20 + clipsToBounds=true (zero CAShapeLayer mask overhead).
     let scroll = SceneScroll(frame: CGRect(x: 0, y: 0, width: 120, height: 80))
     scroll.host = host
     scroll.tag = 1
@@ -127,65 +128,48 @@ struct StyleCornerClipMain {
     host.addSubview(scroll)
     s.nodes[1] = ExactSceneNode(node: 1, flags: 0, frame: scroll.frame)
     s.clips[1] = ExactSceneClipRect(x: 0, y: 0, width: 120, height: 80)
-    var uniformPaint = ExactScenePaint()
-    uniformPaint.background_light = 0x153f_6aff
-    uniformPaint.background_dark = 0x153f_6aff
-    uniformPaint.top_left_x = 20
-    uniformPaint.top_left_y = 20
-    uniformPaint.top_right_x = 20
-    uniformPaint.top_right_y = 20
-    uniformPaint.bottom_right_x = 20
-    uniformPaint.bottom_right_y = 20
-    uniformPaint.bottom_left_x = 20
-    uniformPaint.bottom_left_y = 20
+    let uniformPaint = ExactScenePaint(
+      background_light: 0x153f_6aff, background_dark: 0x153f_6aff,
+      top_left_x: 20, top_left_y: 20, top_right_x: 20, top_right_y: 20,
+      bottom_right_x: 20, bottom_right_y: 20, bottom_left_x: 20, bottom_left_y: 20)
     s.paints[1] = uniformPaint
     host.style(1)
-
-    check(scroll.clipsToBounds == true, "rounded SceneScroll must have clipsToBounds=true")
-    check(
-      scroll.layer.cornerRadius == 20,
-      "uniform rounded SceneScroll must apply cornerRadius=20; got \(scroll.layer.cornerRadius)"
-    )
-    check(
-      scroll.layer.mask == nil,
-      "uniform rounded SceneScroll should use native cornerRadius without CAShapeLayer mask")
-
-    // Removing paint clears cornerRadius back to 0 cleanly!
+    check(scroll.clipsToBounds, "rounded scroll must clip")
+    check(scroll.layer.cornerRadius == 20, "expected radius 20, got \(scroll.layer.cornerRadius)")
+    check(scroll.layer.mask == nil, "uniform corners should use a native radius")
     s.paints[1] = nil
     host.style(1)
-    check(
-      scroll.layer.cornerRadius == 0,
-      "removing paint must clear SceneScroll cornerRadius; got \(scroll.layer.cornerRadius)")
+    check(scroll.layer.cornerRadius == 0, "removing paint left radius \(scroll.layer.cornerRadius)")
 
-    // 2. SceneScroll with unequal per-corner radii (elliptical 24x12 + 0 on other corners):
-    //    applies rounded CAShapeLayer mask whose path excludes the clipped outer corner (1, 1)!
-    var elliptical = ExactScenePaint()
-    elliptical.background_light = 0x153f_6aff
-    elliptical.background_dark = 0x153f_6aff
-    elliptical.top_left_x = 24
-    elliptical.top_left_y = 16
+    let elliptical = ExactScenePaint(
+      background_light: 0x153f_6aff, background_dark: 0x153f_6aff, top_left_x: 24, top_left_y: 16)
     s.paints[1] = elliptical
     host.style(1)
-    guard let scrollMask = scroll.layer.mask as? CAShapeLayer, let scrollPath = scrollMask.path
-    else {
-      check(false, "elliptical rounded SceneScroll must install a CAShapeLayer clip mask")
+    guard let path = (scroll.layer.mask as? CAShapeLayer)?.path else {
+      check(false, "missing elliptical clip")
       return
     }
-    check(
-      !scrollPath.contains(CGPoint(x: 1, y: 1)),
-      "elliptical rounded SceneScroll mask must exclude top-left outer corner (1,1)"
-    )
-    check(
-      scrollPath.contains(CGPoint(x: 60, y: 40)),
-      "elliptical rounded SceneScroll mask must include interior center (60,40)"
-    )
-    check(
-      scrollPath.boundingBoxOfPath == CGRect(x: 0, y: 0, width: 120, height: 80),
-      "rounded mask boundingBoxOfPath must still match ClipRect for SceneChecks; got \(scrollPath.boundingBoxOfPath)"
-    )
+    check(!path.contains(CGPoint(x: 1, y: 1)), "ellipse includes its outer corner")
+    check(path.contains(CGPoint(x: 60, y: 40)), "ellipse excludes its center")
+    check(path.boundingBoxOfPath == scroll.bounds, "wrong clip extent \(path.boundingBoxOfPath)")
 
-    // 3. SceneBox with ClipRect and border-radius=20:
-    //    applies rounded CAShapeLayer mask excluding outer corner (1, 1) and rejecting hitTest at corner!
+    scroll.contentSize = CGSize(width: 120, height: 240)
+    s.clips[1] = ExactSceneClipRect(x: 1, y: 1, width: 118, height: 78)
+    for paint in [ExactScenePaint(), uniformPaint] {
+      s.paints[1] = paint
+      host.clip(1, scroll)
+      let reads = s.clipReads
+      for y: CGFloat in [-8, 12, 0] {
+        scroll.bounds.origin.y = y
+        scroll.layoutIfNeeded()
+        check(scroll.layer.mask?.frame == scroll.bounds, "inset clip moved with the rows")
+      }
+      check(s.clipReads == reads, "scrolling rebuilt a stationary clip")
+    }
+    let beforeResize = s.clipReads
+    scroll.bounds.size.width = 140
+    check(s.clipReads > beforeResize, "resize skipped the clip")
+
     let box = SceneBox(frame: CGRect(x: 0, y: 100, width: 120, height: 80))
     box.host = host
     box.tag = 2
@@ -241,7 +225,6 @@ struct StyleCornerClipMain {
       check(mask?.path?.contains(CGPoint(x: width - 1, y: 40)) == true, "control lost its edge")
     }
 
-    // 4. Plain SceneScroll with ClipRect and NO border-radius keeps zero masks & zero cornerRadius!
     let plainScroll = SceneScroll(frame: CGRect(x: 150, y: 0, width: 100, height: 48))
     plainScroll.host = host
     plainScroll.tag = 4

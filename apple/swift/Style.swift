@@ -20,13 +20,21 @@ final class SceneScroll: SceneScrollBase {
   var hasFocusableChildren = false
   override var bounds: CGRect {
     didSet {
-      if hasClipMask || bounds.size != oldValue.size { host?.clip(UInt32(tag), self) }
+      if hasClipMask || bounds.size != oldValue.size { fitClip() }
       if bounds.origin != oldValue.origin, let host { notifyScrollRebalanceImages(host) }
     }
   }
   override func layoutSubviews() {
     super.layoutSubviews()
-    if hasClipMask { host?.clip(UInt32(tag), self) }
+    if hasClipMask { fitClip() }
+  }
+  private func fitClip() {
+    // A press can open the clip for glass. Close that opening before moving the mask.
+    if clipsToBounds, let mask = layer.mask, mask.bounds.size == bounds.size {
+      host?.alignMask(mask, to: bounds)
+    } else {
+      host?.clip(UInt32(tag), self)
+    }
   }
   // A pop can place UIKit's edge below the retained rows. Move only scene layers,
   // keeping their order, including backgrounds on wrappers without a view.
@@ -183,16 +191,6 @@ extension SessionView {
       red: CGFloat(n >> 24 & 255) / 255, green: CGFloat(n >> 16 & 255) / 255,
       blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
   }
-  private func applyNativeCornerClip(_ scroll: SceneScroll, _ layer: CALayer) -> Bool {
-    guard layer.mask == nil, layer.cornerRadius > 0 else { return false }
-    let target = scroll.layer
-    if target.mask != nil { target.mask = nil }
-    scroll.hasClipMask = false
-    if target.cornerRadius != layer.cornerRadius { target.cornerRadius = layer.cornerRadius }
-    if target.cornerCurve != layer.cornerCurve { target.cornerCurve = layer.cornerCurve }
-    if target.maskedCorners != layer.maskedCorners { target.maskedCorners = layer.maskedCorners }
-    return true
-  }
   func paintBounds(_ id: UInt32, _ view: UIView) -> CGRect {
     // Style can precede placement. Take the size from the same publication as the clip and paint.
     var bounds = view.bounds
@@ -273,26 +271,36 @@ extension SessionView {
     }
   #endif
 
+  fileprivate func alignMask(_ mask: CALayer, to bounds: CGRect) {
+    if mask.frame != bounds {
+      mask.frame = bounds
+    }
+  }
   func clip(_ id: UInt32, _ view: UIView) {
     let (r, scroll): (ExactSceneClipRect?, SceneScroll?) = (
       snapshot?.row(id, .cliprect), view as? SceneScroll
     )
     let clipToBounds = r != nil && !hasGlassRoom(scroll)
     if let scroll, scroll.clipsToBounds != clipToBounds { scroll.clipsToBounds = clipToBounds }
-    func clearClip() {
-      if view.layer.mask != nil { view.layer.mask = nil }
-      if view.layer.cornerRadius != 0 { view.layer.cornerRadius = 0 }
+    func nativeClip(_ layer: CALayer? = nil) {
+      let target = view.layer
+      if target.mask != nil { target.mask = nil }
       scroll?.hasClipMask = false
+      let radius = layer?.cornerRadius ?? 0
+      if target.cornerRadius != radius { target.cornerRadius = radius }
+      guard let layer else { return }
+      if target.cornerCurve != layer.cornerCurve { target.cornerCurve = layer.cornerCurve }
+      if target.maskedCorners != layer.maskedCorners { target.maskedCorners = layer.maskedCorners }
     }
     guard var r else {
-      if !isVideoViewHook(self, view) { clearClip() }
+      if !isVideoViewHook(self, view) { nativeClip() }
       return
     }
     let painted: ExactScenePaint? = snapshot?.row(id, .paint)
     let rounded = painted.map { hasCornerRadii($0) } ?? false
     #if NAV_CHROME && VIEWPORT && SCROLL
       if !rounded, scroll?.superview is SceneContent, fullListClip(id, r) {
-        if clipToBounds { return clearClip() }
+        if clipToBounds { return nativeClip() }
         // The backing scroll view extends under the navigation bar.
         r.width = Float(view.bounds.width)
         r.height = Float(view.bounds.height)
@@ -304,14 +312,16 @@ extension SessionView {
           && CGFloat(r.width) == stripClipWidth(view, view.bounds.width)
           && CGFloat(r.height) == view.bounds.height
       {
-        if !rounded { return clearClip() }
-        if let layer = layers[id], applyNativeCornerClip(scroll, layer) { return }
+        if !rounded { return nativeClip() }
+        if let layer = layers[id], layer.mask == nil, layer.cornerRadius > 0 {
+          return nativeClip(layer)
+        }
       }
     #endif
     let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
     suppressLayerActions(mask)
     let bounds = paintBounds(id, view)
-    mask.frame = bounds
+    alignMask(mask, to: bounds)
     let rect = CGRect(
       x: CGFloat(r.x), y: CGFloat(r.y), width: CGFloat(r.width), height: CGFloat(r.height))
     if rounded, let p = painted {
