@@ -136,6 +136,8 @@ pub struct VNextSyntax {
     pub media_viewport: Option<String>,
     /// Default prop expressions keyed by `(component_name, prop_name)`.
     pub prop_defaults: BTreeMap<(String, String), Expr>,
+    /// Default shape field expressions keyed by `(shape_name, field_name)`.
+    pub field_defaults: BTreeMap<(String, String), Expr>,
     /// Shorthand string-vocabulary enums (`enum Sort = *"featured" | "price-asc"`).
     pub enum_vocabs: BTreeMap<String, EnumVocab>,
     /// Inline bounded scalar refinements (`number where lo..hi`, `string where !isEmpty`).
@@ -173,6 +175,7 @@ impl VNextSyntax {
     pub fn extend(&mut self, other: Self) {
         self.element_media |= other.element_media;
         self.prop_defaults.extend(other.prop_defaults);
+        self.field_defaults.extend(other.field_defaults);
         self.enum_vocabs.extend(other.enum_vocabs);
         self.refinements.extend(other.refinements);
         self.fragments.extend(other.fragments);
@@ -522,6 +525,13 @@ impl crate::File {
         self.vnext()?
             .prop_defaults
             .get(&(component.to_string(), prop.to_string()))
+    }
+
+    /// Default expression for a shape field, when declared.
+    pub fn field_default(&self, shape: &str, field: &str) -> Option<&Expr> {
+        self.vnext()?
+            .field_defaults
+            .get(&(shape.to_string(), field.to_string()))
     }
 
     /// Build-time static `data` declarations in this file (`LLP 1234`).

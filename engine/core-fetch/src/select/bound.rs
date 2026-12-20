@@ -4,6 +4,7 @@
 use super::{Got, Reader, Selection};
 use exact_core::CoreFault;
 use exact_js_value::Shape;
+use exact_num::{Fixed, Shortest};
 use exact_plan::{Plan, TypeKind, TypesId, Value};
 
 /// One number lexeme read into the reader's scratch string under the JSON number
@@ -63,8 +64,39 @@ pub(crate) trait Numbers: Copy {
         self
     }
 
-    /// The number at the cursor as `shape` selects it.
-    fn number(reader: &mut Reader<'_, Self>, shape: &Shape) -> Result<Got, CoreFault>;
+    const AS_TEXT: bool = false;
+
+    /// A collection needs the original token, even when it exceeds f64's range.
+    #[inline(always)]
+    fn number(reader: &mut Reader<'_, Self>, shape: &Shape) -> Result<Got, CoreFault> {
+        if Self::AS_TEXT && matches!(shape, Shape::Number) {
+            lexeme!(reader);
+            let text = Value::str(&reader.lexeme);
+            #[cfg(debug_assertions)]
+            {
+                reader.counts.copied += reader.lexeme.len() as u64;
+            }
+            return Ok(Some(reader.built(text)));
+        }
+        let n = reader.number()?;
+        Ok((matches!(shape, Shape::Number) && n.is_finite()).then_some(Value::Number(n)))
+    }
+
+    /// The store checks every integer digit. Shortest decimals can round large integers.
+    fn literal(self, mut value: Value) -> Result<Value, CoreFault> {
+        let scalar = match &mut value {
+            Value::Option(Some(inner)) => std::rc::Rc::make_mut(inner),
+            v => v,
+        };
+        match scalar {
+            Value::Number(n) if Self::AS_TEXT && n.abs() >= 9_007_199_254_740_992.0 => {
+                *scalar = Fixed(*n, 0).to_string().into();
+            }
+            Value::Number(n) if Self::AS_TEXT => *scalar = Shortest(*n).to_string().into(),
+            _ => self.charge(0, scalar.text_len())?,
+        }
+        Ok(value)
+    }
 
     /// An ignored number at the cursor, converted so that one no `f64` holds is refused.
     #[inline(always)]
@@ -140,53 +172,16 @@ impl Numbers for Page<'_> {
         };
         Self { ty, ..self }
     }
-
-    fn number(reader: &mut Reader<'_, Self>, shape: &Shape) -> Result<Got, CoreFault> {
-        converted(reader, shape)
-    }
 }
 
 impl Numbers for Converted {
     type Errors = Converted;
-
-    #[inline(always)]
-    fn number(reader: &mut Reader<'_, Self>, shape: &Shape) -> Result<Got, CoreFault> {
-        converted(reader, shape)
-    }
-}
-
-#[inline(always)]
-fn converted<P: Numbers>(reader: &mut Reader<'_, P>, shape: &Shape) -> Result<Got, CoreFault> {
-    let n = reader.number()?;
-    Ok((matches!(shape, Shape::Number) && n.is_finite()).then_some(Value::Number(n)))
 }
 
 impl Numbers for Spelled {
     type Errors = Checked;
     const FLAT_FAILURE: bool = true;
-
-    /// The lexeme has passed the JSON number grammar and nothing more: one no `f64`
-    /// holds (`1e400`) is handed over too, and the converter decides. A number where the
-    /// type is not `number` is converted and refused as [`Converted`] refuses it.
-    #[inline(always)]
-    fn number(reader: &mut Reader<'_, Self>, shape: &Shape) -> Result<Got, CoreFault> {
-        spelled_number(reader, shape)
-    }
-}
-
-#[inline(always)]
-fn spelled_number<P: Numbers>(reader: &mut Reader<'_, P>, shape: &Shape) -> Result<Got, CoreFault> {
-    if !matches!(shape, Shape::Number) {
-        reader.number()?;
-        return Ok(None);
-    }
-    lexeme!(reader);
-    let text = Value::str(&reader.lexeme);
-    #[cfg(debug_assertions)]
-    {
-        reader.counts.copied += reader.lexeme.len() as u64;
-    }
-    Ok(Some(reader.built(text)))
+    const AS_TEXT: bool = true;
 }
 
 impl Numbers for Checked {

@@ -210,42 +210,26 @@ fn a_reply_that_fails_keeps_nothing_and_the_next_decodes_in_full() {
         })
         .collect();
     let text = reply(&rows, None);
-    reply_reusing(&text, &shape, &kept).unwrap();
-    assert_eq!(kept.borrow().len(), 20);
-    // Malformed after a row the cache holds: the decode's error is the full decode's.
+    // A malformed suffix and a truncated row must both release every saved row.
     let broken = text.replacen(r#"],"firstId""#, r#",]"firstId""#, 1);
-    let cached = reply_reusing(&broken, &shape, &kept)
-        .err()
-        .map(|e| e.to_string());
-    let full = reply_from_json_text(&broken, &shape)
-        .err()
-        .map(|e| e.to_string());
-    assert!(cached.is_some());
-    assert_eq!(cached, full);
-    assert_eq!(kept.borrow().len(), 0, "a failed reply drops what was kept");
-    // A row whose bytes end early (no closing brace) is the full decode's error too.
-    let cut = &text[..text.len() - 40];
-    let kept_again = RefCell::new(Rows::default());
-    reply_reusing(&text, &shape, &kept_again).unwrap();
-    assert_eq!(
-        reply_reusing(cut, &shape, &kept_again)
-            .err()
-            .map(|e| e.to_string()),
-        reply_from_json_text(cut, &shape)
-            .err()
-            .map(|e| e.to_string())
-    );
+    for bad in [broken.as_str(), &text[..text.len() - 40]] {
+        reply_reusing(&text, &shape, &kept).unwrap();
+        assert_eq!(kept.borrow().len(), 20);
+        let err = reply_reusing(bad, &shape, &kept).err().unwrap();
+        let full = reply_from_json_text(bad, &shape).err().unwrap();
+        assert_eq!(err.to_string(), full.to_string());
+        assert!(kept.borrow().is_empty());
+    }
     // A row of the wrong shape is that shape error, not a reused value.
     let wrong = text.replacen(r#""at":1"#, r#""at":"one""#, 1);
-    let kept_third = RefCell::new(Rows::default());
-    reply_reusing(&text, &shape, &kept_third).unwrap();
-    let cached = reply_reusing(&wrong, &shape, &kept_third).unwrap();
+    reply_reusing(&text, &shape, &kept).unwrap();
+    let cached = reply_reusing(&wrong, &shape, &kept).unwrap();
     let full = reply_from_json_text(&wrong, &shape).unwrap();
     equal(&cached, &full, "a wrong-shaped row");
     assert!(cached.value.is_err());
     // Its well-shaped rows are kept (each decoded whole), and the next good reply decodes as in full.
-    assert_eq!(kept_third.borrow().len(), 19);
-    let again = reply_reusing(&text, &shape, &kept_third).unwrap();
+    assert_eq!(kept.borrow().len(), 19);
+    let again = reply_reusing(&text, &shape, &kept).unwrap();
     equal(
         &again,
         &reply_from_json_text(&text, &shape).unwrap(),
@@ -332,22 +316,29 @@ fn elements_alike_in_bytes_under_two_shapes_negative_zero_escapes_and_repeated_k
 }
 
 #[test]
-fn an_element_under_64_bytes_is_not_kept() {
-    let row = Shape::record(vec![("id".into(), Shape::String)]);
-    let shape = Shape::list(row);
+fn only_long_rows_with_the_same_field_defaults_can_be_reused() {
+    use exact_js_value::DefaultValue;
+    let row = |pin| {
+        let default = DefaultValue::from_value(&Value::Bool(pin));
+        Shape::record(vec![
+            ("id".into(), Shape::String),
+            ("pinned".into(), Shape::default(Shape::Bool, default)),
+        ])
+    };
+    let mut shape = Shape::list(row(false));
     let kept = RefCell::new(Rows::default());
-    let short: Vec<String> = (0..20).map(|i| format!(r#"{{"id":"{i}"}}"#)).collect();
-    let long: Vec<String> = (0..20)
-        .map(|i| format!(r#"{{"id":"{i} {}"}}"#, "x".repeat(64)))
-        .collect();
-    for (rows, expected) in [(&short, 0), (&long, 20)] {
+    for (width, pin, expected) in [(0, false, 0), (64, false, 20), (64, true, 20)] {
+        let Shape::List(item) = &mut shape else {
+            unreachable!()
+        };
+        *std::sync::Arc::make_mut(item) = row(pin);
+        let rows: Vec<_> = (0..20)
+            .map(|i| format!(r#"{{"id":"{i}{}"}}"#, "x".repeat(width)))
+            .collect();
         let text = format!(r#"{{"tag":0,"value":[{}]}}"#, rows.join(","));
         let cached = reply_reusing(&text, &shape, &kept).unwrap();
-        equal(
-            &cached,
-            &reply_from_json_text(&text, &shape).unwrap(),
-            "decoded",
-        );
+        let full = reply_from_json_text(&text, &shape).unwrap();
+        equal(&cached, &full, "current default");
         assert_eq!(kept.borrow().len(), expected);
     }
 }

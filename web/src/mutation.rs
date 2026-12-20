@@ -461,6 +461,7 @@ pub(crate) fn script(
         mutations: !plan.mutations.is_empty(),
         direct,
         app_mutations,
+        defaults: !plan.field_defaults.is_empty(),
         modules: !plan.modules.is_empty(),
     };
     if transport.mutations {
