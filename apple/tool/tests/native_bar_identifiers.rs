@@ -766,6 +766,7 @@ final class SessionView: UIView {
     host.snapshot = scene
     window.addSubview(host)
     defer { host.removeFromSuperview() }
+    host.bounds.origin = CGPoint(x: 9, y: 13)
     let card = UIView(frame: CGRect(x: 20, y: 80, width: 300, height: 180))
     let row = UIView(frame: CGRect(x: 0, y: 60, width: 300, height: 60))
     let control = UIButton(frame: CGRect(x: 44, y: 0, width: 256, height: 60))
@@ -811,7 +812,9 @@ final class SessionView: UIView {
           "the lift lost the row's dark fill")
     row.overrideUserInterfaceStyle = .light
     row.updateTraitsIfNeeded()
+    host.bounds = CGRect(x: 4, y: 6, width: 410, height: 620)
     card.frame.origin.y += 20
+    host.layoutIfNeeded()
     let drop = dismiss()
     check(drop?.view === row && drop?.target.container === target.container &&
           target.container.convert(drop!.target.center, to: host) == CGPoint(x: 170, y: 190), "dismissal missed the moved row")
@@ -1038,7 +1041,7 @@ final class SessionView: UIView {
             Mutation {
                 file: "LinkMenu.swift",
                 anchor: "CGFloat(Float(UInt32.max).nextUp)",
-                replacement: "($active ? 0 : CGFloat(Float(UInt32.max).nextUp))",
+                replacement: "($active ? 0 : $anchor)",
                 failure: "the page covered the lifting row",
             },
             Mutation {

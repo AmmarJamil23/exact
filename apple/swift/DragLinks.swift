@@ -81,8 +81,9 @@ extension SessionView: UIDragInteractionDelegate {
 
   func linkPreview(_ interaction: UIDragInteraction, _ item: UIDragItem) -> UITargetedDragPreview? {
     guard let drag = interaction as? LinkDrag, let scene = snapshot, drag.carries(item, scene),
-      let view = drag.view, views[drag.id] === view, let window = view.window,
-      let target = linkPreviewTarget(view),
+      let view = drag.view, views[drag.id] === view,
+      let (owner, window) = linkPreviewOwner(view),
+      let target = linkPreviewTarget(view, in: owner),
       let offer: ExactSceneDragOffer = scene.row(drag.id, .dragoffer)
     else { return nil }
     let parameters = UIDragPreviewParameters()

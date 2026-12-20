@@ -1,19 +1,21 @@
 import UIKit
 
 @MainActor
-func linkPreviewTarget(
-  _ view: UIView, containerInOwner: @MainActor (UIView) -> UIView = { $0 }
-) -> UIDragPreviewTarget? {
+func linkPreviewOwner(_ view: UIView) -> (UIView, UIWindow)? {
   guard !view.bounds.isEmpty, !view.isHidden, let window = view.window,
     var container = view.superview
   else { return nil }
   // Anchor above the scrolling strip, inside its own sheet or route.
-  // UIKit can ask again after scrolling, so convert the live center and axes.
   while !(container.next is UIViewController), let next = container.superview {
     if next === window { break }
     container = next
   }
-  container = containerInOwner(container)
+  return (container, window)
+}
+
+@MainActor
+func linkPreviewTarget(_ view: UIView, in container: UIView) -> UIDragPreviewTarget? {
+  // UIKit can ask again after scrolling, so convert the live center and axes.
   let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
   let center = view.convert(middle, to: container)
   let x = view.convert(CGPoint(x: middle.x + 1, y: middle.y), to: container)

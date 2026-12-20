@@ -170,7 +170,8 @@ extension SessionView: UIContextMenuInteractionDelegate {
         }
       }
     }
-    guard let target = linkPreviewTarget(view, containerInOwner: LinkMenuContainer.abovePage)
+    guard let (owner, _) = linkPreviewOwner(view),
+      let target = linkPreviewTarget(view, in: LinkMenuContainer.abovePage(owner))
     else { return nil }
     return UITargetedPreview(view: view, parameters: parameters, target: target)
   }
