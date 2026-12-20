@@ -10,7 +10,7 @@ import sys
 import time
 import traceback
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -121,30 +121,37 @@ def prepare_gestures():
     return True
 
 
-def gestures(device, flags=()):
-    result = HERE / "Preview.xcresult"
-    log = RESULTS / "gestures.txt"
-    video = RESULTS / "press.mp4"
+@contextmanager
+def movie(device, flags, video):
+    with sp.Popen([*CTL, "io", device, "recordVideo", *flags, video]) as recording:
+        try:
+            yield
+        finally:
+            recording.send_signal(signal.SIGINT)
+            recording.wait(timeout=60)
+    if video.stat().st_size == 0:
+        raise ValueError("Missing continuous recording")
+
+
+def gestures(device, flags=(), *, folder=RESULTS, first=False, film=True, drive=run):
+    result = HERE / (folder.name + ".xcresult")
+    log = folder / "gestures.txt"
+    selection = ["-only-testing:Observe/Preview/testActive"] if first else []
+    recording = movie(device, flags, folder / "press.mp4") if film else nullcontext()
     try:
-        with sp.Popen([*CTL, "io", device, "recordVideo", *flags, video]) as recording, log.open("w") as f:
-            try:
-                run(*XCODE, "-destination", f"id={device}", "-resultBundlePath", result,
-                    "test-without-building", stdout=f, stderr=sp.STDOUT)
-            finally:
-                recording.send_signal(signal.SIGINT)
-                recording.wait(timeout=60)
+        with recording, log.open("w") as f:
+            drive(*XCODE, "-destination", f"id={device}", "-resultBundlePath", result,
+                  *selection, "test-without-building", stdout=f, stderr=sp.STDOUT)
     finally:
         if result.exists():
             run("xcrun", "xcresulttool", "export", "attachments", "--path", result,
-                "--output-path", RESULTS / "presses")
-    if video.stat().st_size == 0:
-        raise ValueError("Missing continuous recording")
-    check_visits(log.read_text())
+                "--output-path", folder / "presses")
+    check_visits(log.read_text(), first)
 
 
-def check_visits(log):
-    for prefix in ("", "Flat"):
-        for row in ("Active", "Opacity", "Plain"):
+def check_visits(log, first=False):
+    for prefix in ("",) if first else ("", "Flat"):
+        for row in ("Active",) if first else ("Active", "Opacity", "Plain"):
             marker = f".Preview test{prefix}{row}]' passed ("
             if not any(line.startswith("Test Case '-[") and marker in line for line in log.splitlines()):
                 raise ValueError(f"Missing {prefix}{row} test")

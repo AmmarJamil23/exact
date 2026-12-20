@@ -1,5 +1,5 @@
 # One-off test for #6819. Keep the workflow out of the merge.
-name: Long press and dismiss on iOS 27.1
+name: Read the screen while the row lifts on iOS 27.1
 
 on:
   push:
@@ -15,33 +15,22 @@ jobs:
       actions: read
     runs-on: xcode-27
     timeout-minutes: 35
-    strategy:
-      max-parallel: 1
-      fail-fast: false
-      matrix:
-        include:
-          - product: fix
-            artifact: 17343262992
-            digest: febdd5a04d7db941f04a0d5fa9f14ba28e7d65c2f74ed786999ed8c972b78b75
-          - product: base
-            artifact: 17344556605
-            digest: 11cfbbd7df67058b2fe81cb96d32f4d6e5f7a4d4cf5c91cfa3a3d68011c72c00
     defaults:
       run:
         shell: bash
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      PRODUCT: ${{ matrix.product }}
-      DIGEST: ${{ matrix.digest }}
+      BASE_SHA: 11cfbbd7df67058b2fe81cb96d32f4d6e5f7a4d4cf5c91cfa3a3d68011c72c00
+      FIX_SHA: febdd5a04d7db941f04a0d5fa9f14ba28e7d65c2f74ed786999ed8c972b78b75
     steps:
       - name: Read the release apps from run 50569237906
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT: ${{ matrix.artifact }}
         run: |
           cd "$RUNNER_TEMP"
-          gh api "repos/expo/exact/actions/artifacts/$ARTIFACT/zip" >products.zip
-          echo "$DIGEST  products.zip" | shasum -a256 -c
+          gh api "repos/expo/exact/actions/artifacts/17344556605/zip" >base.zip
+          gh api "repos/expo/exact/actions/artifacts/17343262992/zip" >fix.zip
+          printf '%s  %s\n' "$BASE_SHA" base.zip "$FIX_SHA" fix.zip | shasum -a256 -c
       - name: Read the script and the hinge driver
         run: |
           git clone --quiet --no-checkout --single-branch --filter=blob:none --no-tags \
@@ -62,13 +51,13 @@ jobs:
           cd "$RUNNER_TEMP/exact2"
           bun install --frozen-lockfile
           bun -e 'import "./scripts/duo/hinge.mjs"'
-      - name: Film lift, cancel, action and link for each row
-        run: python3 "$RUNNER_TEMP/checks/phone/watch.py" "$PRODUCT" "$DIGEST"
+      - name: Read the cover display in both apps
+        run: python3 "$RUNNER_TEMP/checks/phone/display.py"
       - name: Keep the full video and each step’s frame
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: lifted-${{ matrix.product }}
+          name: row-on-screen
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3

@@ -81,6 +81,28 @@ def cover_flags(stderr):
     return [min(screens)[1]]
 
 
+def fold_cover(device, out):
+    release = os.environ["RUNNER_TEMP"] + "/exact2"
+    hinge = """
+    import { hingeHelper } from './scripts/duo/hinge.mjs';
+    import assert from 'node:assert/strict';
+    const h = hingeHelper(process.argv.at(-1));
+    h('fold', 0);
+    h.orient('portrait');
+    const read = h('angle');
+    console.log(read);
+    assert(read && Math.abs(Number(read)) < 1);
+    """
+    (out / "degrees.txt").write_bytes(sp.check_output(["bun", "-e", hinge, device], cwd=release))
+    probe = sp.run([*CTL, "io", device, "screenshot", out / "cover.png"], capture_output=True, text=True)
+    flags = cover_flags(probe.stderr) if probe.returncode else []
+    if flags:
+        run(*CTL, "io", device, "screenshot", *flags, out / "cover.png")
+    write(out / "screens.json", {"response": probe.stderr, "chosen": flags, "runtimes":
+          json.loads(sp.check_output([*CTL, "list", "runtimes", "-j"]))})
+    return flags
+
+
 def visit(label, digest):
     RESULTS.mkdir()
     apps = products(Path(os.environ["RUNNER_TEMP"]) / "products.zip", digest, label, RESULTS)
@@ -90,24 +112,7 @@ def visit(label, digest):
     with iphone("rows", "27.1", "iPhone-Duo") as device:
         for case in ("rows", "flat"):
             run(*CTL, "install", device, apps[case])
-        release = os.environ["RUNNER_TEMP"] + "/exact2"
-        hinge = """
-        import { hingeHelper } from './scripts/duo/hinge.mjs';
-        import assert from 'node:assert/strict';
-        const h = hingeHelper(process.argv.at(-1));
-        h('fold', 0);
-        h.orient('portrait');
-        const read = h('angle');
-        console.log(read);
-        assert(read && Math.abs(Number(read)) < 1);
-        """
-        (RESULTS / "degrees.txt").write_bytes(sp.check_output(["bun", "-e", hinge, device], cwd=release))
-        probe = sp.run([*CTL, "io", device, "screenshot", RESULTS / "cover.png"], capture_output=True, text=True)
-        flags = cover_flags(probe.stderr) if probe.returncode else []
-        if flags:
-            run(*CTL, "io", device, "screenshot", *flags, RESULTS / "cover.png")
-        write(RESULTS / "screens.json", {"response": probe.stderr, "chosen": flags, "runtimes":
-              json.loads(sp.check_output([*CTL, "list", "runtimes", "-j"]))})
+        flags = fold_cover(device, RESULTS)
         gestures(device, flags)
 
 
