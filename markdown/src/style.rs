@@ -148,17 +148,6 @@ pub(crate) struct Analysis {
     pub atoms: Vec<atoms::Found>,
 }
 
-fn touches(reveal: &Option<B>, construct: &B) -> bool {
-    reveal.as_ref().is_some_and(|r| {
-        r.start <= construct.end
-            && (if r.is_empty() {
-                construct.start <= r.end
-            } else {
-                construct.start < r.end
-            })
-    })
-}
-
 /// Marks into sorted spans that never overlap: flags joined, the innermost
 /// link's target kept, and nothing over a hidden marker. One sweep over the
 /// range boundaries, so a paragraph of many marks stays linear.
@@ -217,6 +206,11 @@ pub(crate) fn analyze(source: &str, reveal: Option<B>) -> Analysis {
 /// The analysis with `atoms` recognized: inside an atom no marker is hidden,
 /// revealed or replaced, so the atom is one run a host draws as its pill.
 pub(crate) fn analyze_with(source: &str, reveal: Option<B>, atoms: &Atoms) -> Analysis {
+    // Count the caret itself and treat both halves of CRLF as one paragraph break.
+    let reveal = reveal.map(|r| {
+        let crlf = source[..r.start].ends_with('\r') && source[r.start..].starts_with('\n');
+        (r.start - usize::from(crlf), r.end.max(r.start + 1))
+    });
     let blocks = block::scan(source);
     let mut analysis = Analysis {
         blocks: Vec::new(),
@@ -282,7 +276,8 @@ pub(crate) fn analyze_with(source: &str, reveal: Option<B>, atoms: &Atoms) -> An
     let mut figures = Vec::new();
     for (n, block) in blocks.iter().enumerate() {
         let mut out = inline::Out::default();
-        let revealed = touches(&reveal, &block.group);
+        let revealed =
+            reveal.is_some_and(|(start, end)| start <= block.group.end && block.group.start < end);
         let first_hidden = analysis.hidden.len();
         for (range, kind) in &block.markers {
             let dim = || Mark {

@@ -121,6 +121,12 @@ fn the_selection_reveals_its_paragraph_and_no_other() {
     assert_eq!(hidden(source, Some(Range::caret(12))), ["**", "**"]);
     // A selection ending at the next paragraph start leaves that paragraph hidden.
     assert_eq!(hidden(source, Some(Range::new(5, 24))), ["**", "**"]);
+
+    let source = "# 🌊\r\n**x**";
+    for selection in [Range::caret(4), Range::caret(5), Range::new(5, 6)] {
+        assert_eq!(hidden(source, Some(selection)), ["**", "**"]);
+    }
+    assert_eq!(hidden(source, Some(Range::caret(6))), ["# "]);
 }
 
 #[test]
