@@ -79,7 +79,8 @@ export function createAudioMediaSession(context = {}) {
     null;
   const MediaRecorderCtor = context?.MediaRecorder ?? globalThis.MediaRecorder ?? null;
   const BlobCtor = context?.Blob ?? globalThis.Blob;
-  const nowFn = typeof context?.nowMs === "function" ? context.nowMs : () => Date.now();
+  const clock = context?.now ?? context?.nowMs;
+  const nowFn = typeof clock === "function" ? clock : () => performance.now();
   const maxDurationMs =
     typeof context?.maxRecordingDurationMs === "number"
       ? context.maxRecordingDurationMs
@@ -242,7 +243,7 @@ export function createAudioMediaSession(context = {}) {
       }
       const fragmentedMp4 = await hasMovieFragment(blob);
       ensureAlive();
-      const output = { durationMs: elapsed, fragmentedMp4 };
+      const output = { durationMs: Math.trunc(elapsed), fragmentedMp4 };
       if (context.temporaryFile) output.path = context.temporaryFile(blob);
       return output;
     },
