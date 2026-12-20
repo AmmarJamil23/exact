@@ -3,6 +3,11 @@
 use crate::MacosAppConfig;
 use exact_apple_tool::build::xml_escape;
 
+fn string_entry(key: &str, value: &str) -> String {
+    let (key, value) = (xml_escape(key), xml_escape(value));
+    format!("  <key>{key}</key>\n  <string>{value}</string>\n")
+}
+
 /// Render a well-formed Apple XML `Info.plist` for `config`.
 pub fn render_info_plist(config: &MacosAppConfig) -> Result<String, String> {
     render_info_plist_with_fonts(config, false)
@@ -41,11 +46,7 @@ pub(crate) fn render_plan_plist(
         menus.push_str("  </array>\n");
     }
     for (name, value) in &packages.purposes {
-        menus.push_str(&format!(
-            "  <key>{}</key>\n  <string>{}</string>\n",
-            xml_escape(name),
-            xml_escape(value)
-        ));
+        menus.push_str(&string_entry(name, value));
     }
     for binding in plan.bindings.iter() {
         if binding.kind != exact_plan::BindingKind::Prop {
@@ -59,10 +60,7 @@ pub(crate) fn render_plan_plist(
         let value = exact_apple_tool::selection::literal_string(plan, binding.expr)
             .ok_or_else(|| format!("{key} requires a literal"))?;
         if !value.is_empty() {
-            menus.push_str(&format!(
-                "  <key>{key}</key>\n  <string>{}</string>\n",
-                xml_escape(value)
-            ));
+            menus.push_str(&string_entry(key, value));
         }
     }
     render(config, has_bundled_fonts, &menus)
@@ -83,12 +81,9 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
         ("CFBundleVersion", &config.build_number),
         ("LSMinimumSystemVersion", &config.minimum_os),
     ] {
-        metadata.push_str(&format!(
-            "  <key>{key}</key>\n  <string>{}</string>\n",
-            xml_escape(value)
-        ));
+        metadata.push_str(&string_entry(key, value));
     }
-    let start_url = xml_escape(&config.start_url);
+    let start_url = string_entry("ExactStartURL", &config.start_url);
     let flag = |key: &str, enabled: bool, pad: &str| {
         if enabled {
             format!("{pad}<key>{key}</key>\n{pad}<true/>\n")
@@ -154,11 +149,8 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
         String::new()
     } else {
         let mut schemes = String::new();
-        for scheme in &config.url_schemes {
-            schemes.push_str(&format!(
-                "        <string>{}</string>\n",
-                xml_escape(scheme)
-            ));
+        for scheme in config.url_schemes.iter().map(|s| xml_escape(s)) {
+            schemes.push_str(&format!("        <string>{scheme}</string>\n"));
         }
         let id = xml_escape(&config.bundle_id);
         format!("  <key>CFBundleURLTypes</key>\n  <array>\n    <dict>\n      <key>CFBundleURLName</key>\n      <string>{id}</string>\n      <key>CFBundleURLSchemes</key>\n      <array>\n{schemes}      </array>\n    </dict>\n  </array>\n")
@@ -172,9 +164,7 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
   <true/>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
-{accessory}{otp}{fonts}{workspace}{url_types}{menus}  <key>ExactStartURL</key>
-  <string>{start_url}</string>
-  <key>ExactWindow</key>
+{accessory}{otp}{fonts}{workspace}{url_types}{menus}{start_url}  <key>ExactWindow</key>
   <dict>
 {keep}{compact}{sizes}  </dict>
 </dict>
