@@ -473,3 +473,71 @@ fn moving_edge_applies_bar_settings_and_moves_the_first_row_once() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "present and dismiss the full-screen Duo Lab route on an iOS simulator"]
+fn duo_fullscreen_clears_the_window_and_restores_the_presenter() -> Result<()> {
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "duo-lab",
+    )?;
+    let route = "/safe-areas/fullscreen";
+    let open = "Open full screen";
+    let steps = [json!({"press": open}), json!({"press": "Done"})];
+    let mut device = Simulator::named(&format!("duo-fullscreen-{}", std::process::id()))?;
+    let record = super::walk(&mut device, &product, route, &steps, "");
+    device.delete()?;
+    let record = record?;
+    let states = record["walk"].as_array().unwrap();
+    assert_eq!(states.len(), 3);
+    let presenter = &states[0]["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|label| label["text"] == "Content edges")
+        .unwrap()["node"];
+    for (index, state) in states.iter().enumerate() {
+        let covered = index == 1;
+        let labels = state["labels"].as_array().unwrap();
+        assert!(labels.iter().any(|label| &label["node"] == presenter
+            && label["text"] == "Content edges"
+            && label["shown"] == !covered));
+        let verdicts = labels
+            .iter()
+            .filter(|label| label["shown"] == true && label["text"] == "holds")
+            .count();
+        assert_eq!(verdicts, if covered { 8 } else { 4 }, "step {index}");
+        let (scroll, guide) = if covered {
+            assert_eq!(state["url"], "/safe-areas/fullscreen/cover");
+            assert_eq!(state["hits"]["Done"], "Done");
+            assert_ne!(state["hits"][open], open);
+            (&state["sheetScrollFrame"], &state["sheetContentFrame"])
+        } else {
+            assert_eq!(state["url"], route);
+            assert_eq!(state["hits"][open], open);
+            (
+                &state["contentScroll"]["frame"],
+                &state["stack"]["contentFrame"],
+            )
+        };
+        let actual: [f64; 4] = serde_json::from_value(scroll.clone()).unwrap();
+        let expected: [f64; 4] = serde_json::from_value(guide.clone()).unwrap();
+        assert!(actual[2] > 0. && actual[3] > 0.);
+        assert!(
+            actual
+                .into_iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() <= 0.5),
+            "step {index}: {scroll} vs {guide}"
+        );
+    }
+    assert_eq!(
+        states[0]["contentScroll"]["frame"],
+        states[2]["contentScroll"]["frame"]
+    );
+    Ok(())
+}

@@ -31,11 +31,8 @@ extension SessionView {
   #endif
 
   func take() {
-    #if FIELD
-      // A trait change can synchronously resize the keyboard during apply.
-      // The acknowledgement will take that resize after the field value is current.
-      guard !applyingFieldRevision else { return }
-    #endif
+    // A field's acknowledgement takes a keyboard resize after the edit is current.
+    guard !applyingFieldRevision else { return }
     #if VIEWPORT && DEVELOPMENT
       operationWork["viewport-takes", default: 0] += 1
     #endif

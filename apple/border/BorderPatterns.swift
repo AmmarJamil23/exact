@@ -86,7 +86,7 @@ private func midline(_ p: ExactScenePaint, _ size: CGSize, _ widths: [CGFloat], 
 func borderPatternsHook(_ host: SessionView, _ p: ExactScenePaint) -> UInt32 {
   guard p.top > 0 || p.right > 0 || p.bottom > 0 || p.left > 0 else { return 0 }
   let row: ExactSceneBorderPattern? = host.snapshot?.row(p.node, .borderpattern)
-  return row?.styles ?? 0
+  return row?.patterns ?? 0
 }
 
 @MainActor

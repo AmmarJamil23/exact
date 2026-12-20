@@ -67,16 +67,10 @@ pub(super) fn inline_element(
     ctx: &mut Ctx<'_>,
     out: &mut Vec<Node>,
 ) -> Result<(), SyntaxError> {
-    let attrs: Vec<Attr> = attrs
-        .iter()
-        .map(|a| Attr {
-            name: a.name.clone(),
-            value: map_attr_value(a, |e| subst_expr(e, subst)),
-            span: a.span,
-            written: a.written,
-        })
-        .collect();
-    let has = |name: &str| attrs.iter().any(|a| a.name == name);
+    let mut out_attrs = Vec::with_capacity(attrs.len());
+    let mut has_nav_key = false;
+    let mut has_tabpanel_role = false;
+    let mut has_virtualized = false;
     // A literal through the type ascriptions typed expansion
     // puts on a prop's argument (`expand_typed`), so both
     // expansions make the same arm.
@@ -104,22 +98,40 @@ pub(super) fn inline_element(
             _ => None,
         }
     }
+    let check_panel = ctx.tabs && !children.is_empty();
+    for a in attrs {
+        let value = map_attr_value(a, |e| subst_expr(e, subst));
+        if a.name == "navigationKey" {
+            has_nav_key = true;
+        } else if check_panel {
+            if !has_tabpanel_role
+                && a.name == "role"
+                && strip_literal(&value, "tabpanel") == Some("")
+            {
+                has_tabpanel_role = true;
+            } else if !has_virtualized
+                && a.name == "virtualized"
+                && !matches!(literal(&value), Expr::Bool(false, _))
+            {
+                has_virtualized = true;
+            }
+        }
+        out_attrs.push(Attr {
+            name: a.name.clone(),
+            value,
+            span: a.span,
+            written: a.written,
+        });
+    }
     // A virtualized list that is a panel waits whole
     // (`exact_runner::instance::panel_sites`); its one `for`
     // already owns its rows' state, and must stay its one child.
-    let panel = ctx.tabs
-        && !children.is_empty()
-        && attrs
-            .iter()
-            .any(|a| a.name == "role" && strip_literal(&a.value, "tabpanel") == Some(""))
-        && attrs
-            .iter()
-            .all(|a| a.name != "virtualized" || matches!(literal(&a.value), Expr::Bool(false, _)));
+    let panel = check_panel && has_tabpanel_role && !has_virtualized;
     let tabs = ctx.tabs;
     // Lowering supplies the root's Back binding even when it names no control.
     if std::mem::take(&mut ctx.first_root) {
-        ctx.tabs = has("navigationKey") || ctx.declared_router.is_some();
-    } else if has("navigationKey") {
+        ctx.tabs = has_nav_key || ctx.declared_router.is_some();
+    } else if has_nav_key {
         ctx.tabs = false;
     }
     // @ref LLP 1075.003 §9.14 — a tab panel's contents are made
@@ -142,13 +154,18 @@ pub(super) fn inline_element(
         inline_nodes(children, subst, ctx)
     };
     ctx.tabs = tabs;
-    out.push(Node::Element {
-        tag: tag.to_owned(),
-        positional: positional
+    let positional = if positional.is_empty() {
+        Vec::new()
+    } else {
+        positional
             .iter()
             .map(|e| map_positional(tag, e, |e| subst_expr(e, subst)))
-            .collect(),
-        attrs,
+            .collect()
+    };
+    out.push(Node::Element {
+        tag: tag.to_owned(),
+        positional,
+        attrs: out_attrs,
         children: children?,
         span,
         instance: ctx.instance,

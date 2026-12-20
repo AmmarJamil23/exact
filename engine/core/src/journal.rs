@@ -490,6 +490,9 @@ impl crate::CoreSession {
                     let (slot_text, _) = self.nodes.get_mut(id).ok_or(CoreFault::StaleSlot)?;
                     *slot_text = text.clone();
                 }
+                Write::Property(..) | Write::Remove(_) if cfg!(exact_text_root) => {
+                    return Err(CoreFault::InvalidPlan);
+                }
                 Write::Property(..) => {
                     let (_, fields) = self.nodes.get_mut(id).ok_or(CoreFault::StaleSlot)?;
                     let changes = run.iter().map(|w| {

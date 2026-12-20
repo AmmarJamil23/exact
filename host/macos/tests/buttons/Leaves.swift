@@ -228,7 +228,19 @@ extension ExactMacAppDelegate {
     }
     let held = autoreleasepool { retired.allObjects.count }
     precondition(held == 128, "box retention limit: \(held)")
+    let pending = host.idleTrim!
+    precondition(pending.isValid)
+    pending.fire()
+    precondition(retired.allObjects.isEmpty && host.retiredViews.isEmpty, "idle retained boxes")
+    autoreleasepool {
+      show(4)
+      for (key, view) in host.views where !base.contains(key) { retired.add(view) }
+      show(0)
+    }
+    let closing = host.idleTrim!
+    precondition(closing.isValid && !host.retiredViews.isEmpty)
     host.teardownForTermination()
+    precondition(!closing.isValid, "closed session kept an idle timer")
     precondition(retired.allObjects.isEmpty, "closed session retained boxes")
   }
 }

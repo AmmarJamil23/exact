@@ -374,26 +374,12 @@ impl LineOutput {
             [Z, self.line.height]
         };
         let start = top + extent[0];
-        let padding = f
-            .scroll_content()
-            .is_some()
-            .then_some(f.metrics.padding.bottom)
-            .unwrap_or(Z);
-        let end = top + extent[1].max(self.line.height + padding);
         let [left, right] = self.inline_extent;
-        if f.scroll_content().is_none() {
-            f.include_overflow(
-                LayoutRect {
-                    x: left,
-                    y: start,
-                    width: right - left,
-                    height: end - start,
-                },
-                LayoutPoint::default(),
-            );
-        }
         let parent_padding = f.metrics.padding;
         if let Some(scroll) = f.scroll_content_mut() {
+            let writing = ctx.tree.style(ctx.node).writing;
+            let padding = logical::flow_sides(writing, parent_padding);
+            let end = top + extent[1].max(self.line.height + padding.bottom);
             scroll.include_flow(
                 point(left, start),
                 LayoutSize {
@@ -403,9 +389,19 @@ impl LineOutput {
                 LayoutSides::default(),
                 LayoutSides {
                     bottom: Z,
-                    ..parent_padding
+                    ..padding
                 },
-                ctx.tree.style(ctx.node).writing.reversed_physical_axes(),
+                logical::flow_reverse(writing),
+            );
+        } else {
+            f.include_overflow(
+                LayoutRect {
+                    x: left,
+                    y: start,
+                    width: right - left,
+                    height: top + extent[1] - start,
+                },
+                LayoutPoint::default(),
             );
         }
     }

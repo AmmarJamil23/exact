@@ -50,6 +50,15 @@ impl VelocityTracker {
         self.samples.push((time, value));
     }
 
+    /// Move every sample by `offset` when the origin they are measured from
+    /// changes, so the next one continues them.
+    pub(crate) fn shift(&mut self, offset: Value) {
+        for (_, value) in &mut self.samples {
+            value.x += offset.x;
+            value.y += offset.y;
+        }
+    }
+
     /// Velocity at `now` in value units per second; zero with fewer than two
     /// samples inside the window.
     pub fn estimate(&self, now: f64) -> Value {

@@ -1002,14 +1002,15 @@ fn mounted_source_errors_name_the_authored_file() {
 }
 
 #[test]
-fn driver_without_a_dependency_root_resolves_workspace_packages() {
+fn driver_and_web_sources_resolve_workspace_packages() {
     use std::fs;
 
-    let Some(_) = resolve_tools_or_skip("driver_workspace_packages") else {
+    let Some(_) = resolve_tools_or_skip("driver_and_web_sources_resolve_workspace_packages") else {
         return;
     };
     let tmp = tempfile::tempdir().unwrap();
-    let workspace = tmp.path();
+    let dir = tmp.path().canonicalize().unwrap();
+    let workspace = dir.as_path();
     let app = workspace.join("apps/demo");
     for (root, name, word) in [
         (workspace, "shared-word", "workspace-word"),
@@ -1038,6 +1039,42 @@ export function countLetters(text: string) { return text.length + word.length + 
                 assert!(module.contains("workspace-word"), "{module}");
                 assert!(module.contains(expected), "{module}");
             }
+
+            let mut observed = std::collections::BTreeSet::new();
+            let files = exact_js_ts_build::bundle_app_sources(
+                &app,
+                &Default::default(),
+                &Default::default(),
+                req.contract_dts,
+                req.expected_sources,
+                false,
+                false,
+                None,
+                |path| {
+                    observed.insert(path.to_owned());
+                },
+            )
+            .unwrap();
+            let index = std::str::from_utf8(&files["index.mjs"]).unwrap();
+            assert!(
+                index.contains("workspace-word") && index.contains("app-suffix"),
+                "{index}"
+            );
+            assert!(observed.contains(&workspace.join("node_modules/shared-word/index.ts")));
+            assert!(observed.contains(&app.join("node_modules/shared-word")));
+
+            // An explicit root selects the workspace suffix even when the app has a copy.
+            let suffix = "node_modules/suffix/index.ts";
+            for root in [workspace, app.as_path()] {
+                fs::write(root.join(suffix), "export const word: string = 42;").unwrap();
+            }
+            let explicit = BuildRequest {
+                dep_root: Some(workspace),
+                ..req
+            };
+            let err = exact_js_ts_build::bundle_local_esm(&explicit, &[]).unwrap_err();
+            assert_eq!(err.code(), "contract-ts-typecheck", "{err}");
+            assert_eq!(err.location.unwrap().file, workspace.join(suffix));
         },
     );
 }

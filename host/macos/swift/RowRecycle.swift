@@ -43,10 +43,13 @@ extension SessionView {
     var rows: [UInt32: ExactSceneNode] = [:]
     rows.reserveCapacity(nodes.count)
     for n in nodes where rows.updateValue(n, forKey: n.node) != nil { return [] }
+    let cap = min(gone.count, rows.count)
     var seenOld = Set<UInt32>()
+    seenOld.reserveCapacity(cap)
     var seenNew = Set<UInt32>()
+    seenNew.reserveCapacity(cap)
     var result: MacRowRecyclePlan = []
-    result.reserveCapacity(min(gone.count, rows.count))
+    result.reserveCapacity(cap)
 
     func departing(_ id: UInt32) -> MacRowShape? {
       guard gone.contains(id), !seenOld.contains(id), let n = node(id) else { return nil }

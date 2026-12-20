@@ -378,6 +378,20 @@ The selected provider reserves those schemes for outstanding requests.
 If a Mac app uses this grant and omits `host.macos.urlSchemes`, its
 custom protocol handlers serve as callbacks for compatibility.
 
+To find out why `authenticate` rejected a response, catch
+`ModuleCallError.declaredRefusal(let reason)` in your Swift provider.
+If the host gets no URL it can read, the reason is
+`Missing authorization response`. For a URL that fails validation,
+the host returns a fixed code without the URL or any parameter values.
+
+- `CallbackFragment` means the URL contains a fragment, even if the
+  service put `state` there. Exact expects `state` in the query.
+- `StateMismatch` means the query has a missing or incorrect `state`.
+  `DuplicateState` means it has more than one `state` parameter.
+- After removing the query, the host requires the exact callback URL.
+  A difference of one trailing slash gives `CallbackTrailingSlashMismatch`.
+  Other address differences give `CallbackMismatch`.
+
 On Android, `context.present(intent)` returns an `ExactActivityResult`
 with a result code and optional data. Use `context.onStop` to release
 observers. For a widget with a separate drawing surface, declare

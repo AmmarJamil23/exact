@@ -326,11 +326,14 @@ macro_rules! native_readers {
     ($( $(#[$attr:meta])* $field:ident: $ty:ty = $bit:ident => $reader:path; )*) => {
         #[derive(Clone, Copy)]
         pub struct NativeTables {
+            #[cfg(feature = "desktop-audio")]
+            pub(crate) desktop_audio: bool,
             #[cfg(feature = "gtk-live")]
             pub(crate) live_delivery: bool,
             mask: u8,
             pub(crate) sheet_headers: Option<crate::tags::PrepareHeaders>,
             pub(crate) style_snapshot: bool,
+            pub(crate) preview: bool,
             pub selectable_paragraphs: bool,
             /// Transitions can link the presentation reader without the UIKit interaction.
             pub selection_groups: bool,
@@ -348,11 +351,14 @@ macro_rules! native_readers {
         impl NativeTables {
             pub const fn select<const MASK: u8>() -> Self {
                 Self {
+                    #[cfg(feature = "desktop-audio")]
+                    desktop_audio: false,
                     #[cfg(feature = "gtk-live")]
                     live_delivery: false,
                     mask: MASK,
                     sheet_headers: None,
                     style_snapshot: false,
+                    preview: false,
                     selectable_paragraphs: false,
                     selection_groups: false,
                     #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
@@ -414,6 +420,12 @@ impl NativeTables {
         ..Self::DYNAMIC
     };
 
+    /// A portable development session records commands without a presenter.
+    pub const PREVIEW: Self = Self {
+        preview: true,
+        ..Self::DYNAMIC
+    };
+
     pub const fn with_sheet_headers(mut self) -> Self {
         self.sheet_headers = Some(crate::tags::prepare_headers);
         self
@@ -424,6 +436,13 @@ impl NativeTables {
         self.selection_groups = groups;
         self
     }
+
+    /// A portable listener for the audio element's source and pause state.
+    #[cfg(feature = "desktop-audio")]
+    pub const DESKTOP_AUDIO: Self = Self {
+        desktop_audio: true,
+        ..Self::select::<0>()
+    };
 
     /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
     pub const GTK: Self = Self {
@@ -562,7 +581,11 @@ impl CommandTargets {
 #[cfg(exact_native)]
 mod rows {
     use exact_core::scene_delta::{columns::Value, Properties};
-    use exact_scene::{FieldHints, Side, Sides};
+    use exact_core_eval::native_props::string_property;
+    use exact_scene::{
+        field_capitalization as capitalization, field_keyboard as keyboard,
+        field_returnkey as return_key, FieldHints, Side, Sides,
+    };
     use exact_schema::{NodeType, PropId};
 
     pub(super) fn check<const MASK: u8, const AUTHORED: bool>(
@@ -631,27 +654,18 @@ mod rows {
                     {
                         continue;
                     }
-                    Some(PropId::InputMode) => {
-                        |s| exact_scene::field_keyboard(&s.to_ascii_lowercase()).is_ok()
-                    }
-                    Some(PropId::EnterKeyHint) => {
-                        |s| exact_scene::field_returnkey(&s.to_ascii_lowercase()).is_ok()
-                    }
+                    Some(PropId::InputMode) => |s| keyboard(&s.to_ascii_lowercase()).is_ok(),
+                    Some(PropId::EnterKeyHint) => |s| return_key(&s.to_ascii_lowercase()).is_ok(),
                     Some(PropId::Autocapitalize)
                         if crate::sites::literal_prop(plan, &node, PropId::Type).is_some_and(
-                            |id| {
-                                matches!(
-                                    plan.str(id).to_ascii_lowercase().as_str(),
-                                    "email" | "url" | "password"
-                                )
-                            },
+                            |id| ignores_capitalization(&plan.str(id).to_ascii_lowercase()),
                         ) =>
                     {
                         // Special fields ignore the spelling, but numbers are not keywords.
                         |_| true
                     }
                     Some(PropId::Autocapitalize) => {
-                        |s| exact_scene::field_capitalization(&s.to_ascii_lowercase()).is_ok()
+                        |s| capitalization(&s.to_ascii_lowercase()).is_ok()
                     }
                     Some(PropId::Autocomplete) => |s| autocomplete(s).is_ok(),
                     _ => continue,
@@ -773,33 +787,37 @@ mod rows {
         }
     }
 
+    fn ignores_capitalization(ty: &str) -> bool {
+        matches!(ty, "email" | "url" | "password")
+    }
+
     pub(super) fn field(props: &Properties, ty: &str, row: &mut FieldHints) -> Result<(), String> {
-        row.markdown = u32::from(word(props, PropId::Markup)?.as_deref() == Some("markdown"));
+        let read = |id| word(props, id);
+        row.markdown = if read(PropId::Markup)?.as_deref() == Some("markdown") {
+            let data = read(PropId::Dataset)?.unwrap_or_default();
+            let paragraphs = string_property(&data, "markdown-paragraphs");
+            1 + u32::from(paragraphs.as_deref() == Some("true"))
+        } else {
+            0
+        };
         row.multiple =
             u32::from(ty == "email" && props.flag(PropId::Multiple as u16) == Some(true));
-        let special = matches!(ty, "email" | "url" | "password");
-        if !special {
-            if let Some(cap) = word(props, PropId::Autocapitalize)? {
-                row.capitalization = exact_scene::field_capitalization(&cap.to_ascii_lowercase())?;
-            }
+        let hint = |id, current, parse: fn(&str) -> Result<u32, String>| {
+            read(id)?.map_or(Ok(current), |s| parse(&s.to_ascii_lowercase()))
+        };
+        if !ignores_capitalization(ty) {
+            row.capitalization = hint(PropId::Autocapitalize, row.capitalization, capitalization)?;
         }
-        if let Some(mode) = word(props, PropId::InputMode)? {
-            row.keyboard = exact_scene::field_keyboard(&mode.to_ascii_lowercase())?;
-        }
-        if let Some(hint) = word(props, PropId::EnterKeyHint)? {
-            row.returnkey = exact_scene::field_returnkey(&hint.to_ascii_lowercase())?;
-        }
-        if let Some(value) = word(props, PropId::Autocomplete)? {
+        row.keyboard = hint(PropId::InputMode, row.keyboard, keyboard)?;
+        row.returnkey = hint(PropId::EnterKeyHint, row.returnkey, return_key)?;
+        if let Some(value) = read(PropId::Autocomplete)? {
             let (content, off) = autocomplete(&value)?;
-            if let Some(content) = content {
-                row.content = content;
-            }
+            row.content = content.unwrap_or(row.content);
             row.spelling_off = off.into();
             row.correction_off |= u32::from(off);
         }
-        row.correction_off |=
-            u32::from(word(props, PropId::Autocorrect)?.as_deref() == Some("off"));
-        row.spelling_off |= u32::from(word(props, PropId::Spellcheck)?.as_deref() == Some("false"));
+        row.correction_off |= u32::from(read(PropId::Autocorrect)?.as_deref() == Some("off"));
+        row.spelling_off |= u32::from(read(PropId::Spellcheck)?.as_deref() == Some("false"));
         let off = |prop: PropId| u32::from(props.flag(prop as u16) == Some(false));
         row.substitutions_off = off(PropId::SmartQuotes)
             | off(PropId::SmartDashes) << 1
@@ -1136,6 +1154,26 @@ pub fn is_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 
 pub fn uses_audio(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| is_audio(plan, &node))
+}
+
+#[cfg(feature = "desktop-audio")]
+pub(crate) fn desktop_audio(plan: &Plan, n: &exact_plan::NodesRow) -> bool {
+    use crate::vocab::PropId::*;
+    is_audio(plan, n)
+        && n.bindings.iter().all(|id| {
+            let b = plan.binding(id);
+            b.kind != BindingKind::Prop
+                || matches!(
+                    crate::vocab::PropId::from_wire(b.id),
+                    Some(SemanticTag | Src | Paused | Id | TestId)
+                )
+        })
+        && n.handlers.iter().all(|id| {
+            matches!(
+                plan.handler(id).event,
+                exact_plan::EventKind::Ended | exact_plan::EventKind::Error
+            )
+        })
 }
 
 pub fn requests_playback_controls(plan: &Plan, binding: &BindingsRow) -> bool {

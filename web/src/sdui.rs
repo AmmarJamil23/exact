@@ -204,6 +204,7 @@ import { WidgetCellGraph, formatNumber } from "./web/src/sdui/cell-graph.mjs";
 const cases = [
   [NaN, 4, "\u2014"],
   [Infinity, 8, "\u2014"],
+  [Number.MAX_VALUE, 8, "\u2014%"],
   [-0.0, 4, "$0.00"],
   [2528.272, 4, "$2,528.27"],
   [0.065, 7, "6.5%"],
@@ -266,6 +267,7 @@ console.log("OK");
     #[test]
     fn seeded_web_chart_enforces_hardened_svg_defs_namespacing_and_scrub() {
         let script = r#"
+import assert from "node:assert/strict";
 import { createSafeSvg, mountChart, svgDefId, svgLocalRef } from "./web/src/sdui/chart.mjs";
 
 function makeMockDoc() {
@@ -306,6 +308,21 @@ if (mounted.targets.length !== 30) throw new Error("Expected 30 scrub targets");
 const hit = mounted.scrubAt(160);
 if (!hit || hit.i < 10 || hit.i > 20) throw new Error(`Unexpected scrub target: ${JSON.stringify(hit)}`);
 if (!mounted.callout.textContent) throw new Error("Scrub callout did not update native text node");
+
+const pie = mountChart(doc, doc.createElement("div"), { arenaId: 43, mark: 4, width: 200, height: 100 });
+const paths = (n) => n.tag === "path" ? [n.attrs.d] : n.children.flatMap(paths);
+const topToBottom = "M100 50L100.00 8.00A42.00 42.00 0 0 1 100.00 92.00";
+const bottomToTop = "A42.00 42.00 0 0 1 100.00 8.00";
+// At radius 42, adding 0.001 beside 100 moves the end of the larger slice
+// by less than 0.005. It rounds back to the start.
+for (const other of [0, 0.001]) {
+  pie.update([{ x: 1, y: 100 }, { x: 2, y: other }]);
+  const slices = paths(pie.svg);
+  assert.equal(slices.length, other === 0 ? 1 : 2);
+  assert.equal(slices[0], topToBottom + bottomToTop + "Z");
+}
+pie.update([{ x: 1, y: 100 }, { x: 2, y: 100 }]);
+assert.equal(paths(pie.svg)[0], topToBottom + "Z");
 console.log("OK");
 "#;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -827,6 +844,7 @@ const backoffs = [];
 const pushErrs = [];
 const sentHeaders = [];
 let attempt = 0;
+let badFrameSignal = null;
 
 const mockPushFetch = async (_url, init) => {
   attempt++;
@@ -852,6 +870,7 @@ const mockPushFetch = async (_url, init) => {
     };
   }
   if (attempt === 2) {
+    badFrameSignal = init.signal;
     let sent = false;
     return {
       ok: true,
@@ -932,6 +951,7 @@ sub.cancel();
 if (backoffs[0] !== 250 || backoffs[1] !== 500 || backoffs[2] !== 1000 || backoffs[3] !== 250) {
   throw new Error(`unexpected backoff schedule: ${JSON.stringify(backoffs)}`);
 }
+if (!badFrameSignal?.aborted) throw new Error("refused push frame left its connection open");
 if (!pushErrs.includes("StreamTimeout")) throw new Error(`expected StreamTimeout in ${JSON.stringify(pushErrs)}`);
 if (!pushHost._x3state?.hasSkeleton || pushHost._x3state.lastSeq !== 5n || pushHost._x3state.pushEpoch !== 9001n) {
   throw new Error("complete Done-delimited cold checkpoint did not commit");

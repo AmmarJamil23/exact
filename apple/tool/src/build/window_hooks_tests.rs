@@ -271,8 +271,17 @@ component Huge
     assert_eq!(specs[1].0, 3);
     assert_eq!(specs[1].1, ["240", "60%", "fit-content", "large"]);
     assert_eq!(specs[2], (4, vec!["1e70".into()]));
-    let mut out = String::new();
-    emit_session_hooks(&mut out, true, false, false, false, false, &[], &specs);
+    let session_hooks = |route_detents| {
+        let hooks = super::super::SwiftHooks {
+            window_host: true,
+            route_detents,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        emit_session_hooks(&mut out, &hooks);
+        out
+    };
+    let out = session_hooks(specs);
     assert!(
         out.contains("case 2: return [.medium(), .large()]"),
         "{out}"
@@ -288,18 +297,8 @@ component Huge
         "{out}"
     );
     // Zero-cost inline stub when no route declares valid detents (P9).
-    for empty_specs in [&[][..], &[(9, vec!["bogus".into()])][..]] {
-        let mut plain = String::new();
-        emit_session_hooks(
-            &mut plain,
-            true,
-            false,
-            false,
-            false,
-            false,
-            &[],
-            empty_specs,
-        );
+    for empty_specs in [vec![], vec![(9, vec!["bogus".into()])]] {
+        let plain = session_hooks(empty_specs);
         assert!(
             plain.contains("@inline(__always) func declaredRouteDetents"),
             "{plain}"
@@ -321,17 +320,7 @@ component Huge
         (9, vec!["20%".into(), "500".into()]),
         (10, vec!["240".into(), "fit-content".into()]),
     ];
-    let mut sorted_out = String::new();
-    emit_session_hooks(
-        &mut sorted_out,
-        true,
-        false,
-        false,
-        false,
-        false,
-        &[],
-        &descending,
-    );
+    let sorted_out = session_hooks(descending.clone());
     assert!(
         sorted_out.contains("case 1: return [.medium(), .large()]"),
         "{sorted_out}"
@@ -496,6 +485,7 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
 "#).unwrap();
     let files = [
         "SelectableParagraph.swift",
+        "ParagraphLinks.swift",
         "TextSelection.swift",
         "TextSelectionLayout.swift",
         "NativeGradient.swift",
@@ -504,6 +494,7 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
         "BoxShadowHost.swift",
         "TransformHost.swift",
         "TransitionTiming.swift",
+        "AccentPaint.swift",
     ];
     let readers = |plan: &exact_plan::Plan, canvas, resident, dynamic_core| {
         let mut sources = Vec::new();
@@ -538,13 +529,54 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
         );
     }
     assert!(readers(&plain, false, false, false).is_empty());
-    assert_eq!(
-        readers(&selectable, false, false, false),
-        ["SelectableParagraph.swift"]
-    );
-    assert_eq!(readers(&grouped, false, false, false), files[1..3]);
+    let linked = contract::compile(
+        r#"component App:
+  state on = true
+  view:
+    text "Read" markup="markdown" user-select="text" data-markdown-links=(on ? "true" : "false")
+"#,
+    )
+    .unwrap();
+    assert_eq!(readers(&selectable, false, false, false), files[..1]);
+    assert_eq!(readers(&linked, false, false, false), files[..2]);
+    assert_eq!(readers(&grouped, false, false, false), files[2..4]);
     assert!(readers(&grouped, true, false, false).is_empty());
-    assert_eq!(readers(&painted, false, false, false), files[3..]);
+    assert_eq!(readers(&painted, false, false, false), files[4..10]);
+    // A role drawn in the accent links the reader. The same pair as a literal links nothing.
+    for (colour, expected) in [
+        (r##"background-color="AccentColor""##, true),
+        (r##"border="2px solid AccentColor""##, true),
+        (
+            r##"background-color=(on ? "AccentColor" : "#ffffff")"##,
+            true,
+        ),
+        (
+            r##"background-color="light-dark(#0088ff, #0091ff)""##,
+            false,
+        ),
+        (r##"border="2px solid #0088ff""##, false),
+        (r##"background-color="Canvas""##, false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state on = false\n  view:\n    column:\n      dialog id=\"sheet\":\n        text \"Details\"\n      view {colour}\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            readers(&plan, false, false, false).contains(&"AccentPaint.swift"),
+            expected,
+            "{colour}"
+        );
+        assert!(!readers(&plan, true, false, false).contains(&"AccentPaint.swift"));
+        let plain = contract::compile(&format!(
+            "component App:\n  state on = false\n  view:\n    view {colour}\n"
+        ))
+        .unwrap();
+        assert!(!readers(&plain, false, false, false).contains(&"AccentPaint.swift"));
+        assert!(!crate::selection::native_hints(&plain), "{colour}");
+        if expected {
+            assert!(crate::selection::native_hints(&plan), "{colour}");
+        }
+    }
     assert_eq!(readers(&plain, false, true, false), files);
     assert_eq!(readers(&plain, false, false, true), files);
     let inset = contract::compile(

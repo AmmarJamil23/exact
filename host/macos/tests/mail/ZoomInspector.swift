@@ -77,6 +77,29 @@ extension ExactMacAppDelegate {
     verify(1)
     press("larger")
     verify(1.25)
+    // Pick a row exactly one backing pixel beyond the taller window's limit.
+    func resize(_ height: CGFloat, at distance: CGFloat) {
+      window.setContentSize(NSSize(width: 1440, height: height))
+      until({ abs(port.bounds.height * 1.25 - height) < 1 }, "waiting for inspector height")
+      verify(1.25, at: distance)
+    }
+    resize(880, at: 0)
+    let limit = clipView.scrollRange.height
+    let pixel = 1 / (window.backingScaleFactor * 1.25)
+    resize(780, at: 0)
+    move(limit + pixel)
+    let chosen = clipView.scrollPosition.y
+    precondition(abs(chosen - limit - pixel) < pixel / 2)
+    verify(1.25, at: chosen)
+    resize(880, at: chosen)
+    let clamped = clipView.scrollPosition.y
+    precondition(abs(clamped - limit) < pixel / 2)
+    resize(780, at: chosen)
+    until(
+      { abs(clipView.scrollPosition.y - chosen) < pixel / 2 },
+      "inspector moved from \(chosen) to \(clamped) and returned to \(clipView.scrollPosition.y)")
+    move(0)
+    verify(1.25)
     // One display pixel spans two thirds of a page point at 75% on a 2x display.
     move(2400)
     verify(1.25, at: 2400)

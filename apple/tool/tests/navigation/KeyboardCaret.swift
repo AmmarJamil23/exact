@@ -426,6 +426,34 @@
       check(
         outer.contentOffset == anchor,
         "the parent tried to fix a caret hidden inside a fixed clip")
+      // The inner list can scroll beyond the keyboard edge to clear the
+      // clipped band. Place the caret just outside each edge in turn.
+      list.isScrollEnabled = true
+      mask.bounds.origin = .zero
+      mask.frame = outer.bounds.insetBy(dx: 100, dy: 90)
+      list.frame = mask.bounds.insetBy(dx: -80, dy: -80)
+      list.contentSize = CGSize(width: 900, height: 1200)
+      note.frame.origin.x = 400
+      let opening = mask.convert(mask.bounds, to: panel)
+      for (dx, dy): (CGFloat, CGFloat) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+        let target = CGPoint(
+          x: opening.midX + dx * (opening.width - hidden.width) / 2,
+          y: opening.midY + dy * (opening.height - hidden.height) / 2)
+        let start = cursor()
+        list.contentOffset = CGPoint(
+          x: list.contentOffset.x + start.midX - target.x - dx * 50,
+          y: list.contentOffset.y + start.midY - target.y - dy * 50)
+        let covered = cursor()
+        let floating = CGRect(
+          x: covered.midX - 100 + dx * 75, y: covered.midY - 56 + dy * 30,
+          width: 200, height: 112)
+        check(floating.contains(covered) && !opening.intersects(floating), "invalid clipped band")
+        floatKeys(floating)
+        check(
+          opening.contains(cursor()) && abs(cursor().midX - target.x) < 1
+            && abs(cursor().midY - target.y) < 1 && outer.contentOffset == anchor,
+          "the caret stopped inside the clipped band")
+      }
       phone.isHidden = true
       phone.rootViewController = nil
     }

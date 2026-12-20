@@ -280,24 +280,18 @@ pub(super) fn uses_router_value(plan: &Plan, ops: &[exact_plan::bytecode::Instru
 }
 
 fn router_operation(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
-    changes_router(plan, op) || op.op == Opcode::Call && op.args[0] == Stdlib::Stack as u64
+    changes_router(plan, op)
+        || op.op == Opcode::Call
+            && matches!(
+                Stdlib::from_wire(op.args[0] as u8),
+                Some(Stdlib::Stack | Stdlib::Depth)
+            )
 }
 
 pub(crate) fn changes_router(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
     writes_router(plan, op)
         || op.op == Opcode::Call
-            && matches!(
-                Stdlib::from_wire(op.args[0] as u8),
-                Some(
-                    Stdlib::Push
-                        | Stdlib::Replace
-                        | Stdlib::Go
-                        | Stdlib::Open
-                        | Stdlib::Select
-                        | Stdlib::Back
-                        | Stdlib::Reset
-                )
-            )
+            && Stdlib::from_wire(op.args[0] as u8).is_some_and(crate::routes::moves_router)
 }
 
 pub(super) fn writes_router(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {

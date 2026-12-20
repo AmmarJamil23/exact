@@ -25,7 +25,7 @@ mod fragments;
 mod moves;
 use fragments::fragment_href;
 pub(crate) use fragments::fragment_link;
-pub(crate) use moves::{operations, Operations};
+pub(crate) use moves::{moves_router, operations, Operations};
 #[path = "route_requests.rs"]
 pub(crate) mod requests;
 #[path = "route_split.rs"]
@@ -578,6 +578,7 @@ pub(crate) fn stateful(plan: &Plan) -> bool {
         || crate::drawing::Drawings::any_surface(plan)
         || crate::window_mode::enabled(plan)
         || crate::app_data::esm::enabled(plan)
+        || enabled(plan) && operations(plan).depth && operations(plan).needs_stack
         || (plan.router.is_some()
             && !expanded(plan)
             && !plan.resources.is_empty()
@@ -621,13 +622,7 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
         )
         .into());
     }
-    if plan
-        .routes
-        .iter()
-        .filter(|r| !r.notfound && r.parent.is_none())
-        .count()
-        == 0
-    {
+    if first_root(plan).is_none() {
         return Err(refusal(
             STATIC,
             "URL shells need a route root",
@@ -671,6 +666,7 @@ pub(crate) fn lowered_inputs(plan: &Plan, development: bool) -> BTreeSet<usize> 
     }
     route_inputs
 }
+const ROUTE_ANCESTOR: &str = include_str!("route-ancestor.js");
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Result<(), String> {
     if !census.development {
         admit(plan).map_err(|d| d.message.clone())?;
@@ -742,7 +738,19 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         crate::expr::SCRIPT_START,
         prelude(plan, page.covered, split::active(plan, census),)
     );
-    js.push_str("let nav;const routeTop=()=>nav;try{const d=routeURL(location.pathname+location.search,true);let depth=0,row=d.row;while(row.parent!==null){depth++;row=routeRows[row.parent];}nav=[d.row.notfound?1:depth,d.row.name,d.url,routeRows.find(r=>!r.notfound&&r.parent===null).name,paramNames.map(n=>d.params[n]),location.hash.slice(1)];if(location.pathname+location.search!==d.url)history.replaceState(history.state,'',d.url+location.hash);}catch(refusal){r.textContent=JSON.stringify(refusal);return;}const k='';");
+    let reads_depth = operations(plan).depth;
+    js.push_str("let nav;const routeTop=()=>nav;try{const d=routeURL(location.pathname+location.search,true);let depth=0,row=d.row;");
+    if reads_depth && plan.facts.route_options.reserve_literals {
+        js.push_str(ROUTE_ANCESTOR);
+        js.push_str("while(row.parent!==null){row=routeRows[row.parent];if(routeAncestor(row,d.params))depth++;}");
+    } else {
+        js.push_str("while(row.parent!==null){depth++;row=routeRows[row.parent];}");
+    }
+    js.push_str("nav=[d.row.notfound?1:depth,d.row.name,d.url,routeRows.find(r=>!r.notfound&&r.parent===null).name,paramNames.map(n=>d.params[n]),location.hash.slice(1)];");
+    if reads_depth {
+        js.push_str("var visitCount=d.row.notfound||d.ctx?2:depth+1;");
+    }
+    js.push_str("if(location.pathname+location.search!==d.url)history.replaceState(history.state,'',d.url+location.hash);}catch(refusal){r.textContent=JSON.stringify(refusal);return;}const k='';");
     if expanded(plan) {
         js=js.replace("let nav;", "const roots=routeRows.filter(r=>!r.notfound&&r.parent===null);let nav;")
             .replace("d.row.notfound?1:depth", "d.row.notfound?roots.length:depth?roots.length+depth-1:roots.findIndex(r=>r.name===row.name)")
@@ -757,7 +765,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     } else {
         "function patch("
     };
-    let template = select_template(crate::resource::RUNTIME, "reask", true);
+    let template = crate::resource::runtime(false, false, true);
     let runtime = template
         .split_once(helper)
         .unwrap()
@@ -806,12 +814,13 @@ pub(crate) fn call(
         }
         Back => format!("routeMove('back',{},'')", pop(stack)?),
         Stack => format!("{}.stack", pop(stack)?),
-        Top => {
+        Depth | Top => {
             let router = pop(stack)?;
-            if router == "nav" {
-                "routeTop()".into()
-            } else {
-                format!("{router}.stack.at(-1)")
+            match f {
+                Depth if !plan.facts.development && !stateful(plan) => "visitCount".into(),
+                Depth => format!("{router}.stack.length"),
+                _ if router == "nav" => "routeTop()".into(),
+                _ => format!("{router}.stack.at(-1)"),
             }
         }
         SearchParam => {
@@ -822,21 +831,17 @@ pub(crate) fn call(
         Push | Replace | Go | Open | Reset => {
             let url = pop(stack)?;
             let nav = pop(stack)?;
-            format!(
-                "routeMove({}, {nav}, {url})",
-                crate::resource::quote(match f {
-                    Push => "push",
-                    Replace => "replace",
-                    Go => "go",
-                    Reset => "reset",
-                    _ => "open",
-                })
-            )
+            let verb = match f {
+                Push => "push",
+                Replace => "replace",
+                Go => "go",
+                Reset => "reset",
+                _ => "open",
+            };
+            format!(r#"routeMove("{verb}", {nav}, {url})"#)
         }
         Fragment => format!("{}[5]", pop(stack)?),
-        _ => {
-            return Err(format!("route {f:?} standard function"));
-        }
+        _ => return Err(format!("route {f:?} standard function")),
     })
 }
 
@@ -872,6 +877,10 @@ pub(crate) fn expanded(plan: &Plan) -> bool {
         || multiple_roots(plan)
         || crate::route_scroll::back_or_select(plan)
 }
+fn first_root(plan: &Plan) -> Option<usize> {
+    let root = plan.routes.iter().position(|r| r.tab).unwrap_or(0);
+    plan.routes.get(root).filter(|r| !r.notfound).map(|_| root)
+}
 pub(crate) fn multiple_roots(plan: &Plan) -> bool {
     let routes = plan.routes.iter();
     let mut roots = routes.filter(|r| !r.notfound && r.parent.is_none());
@@ -904,10 +913,19 @@ const PLAIN_HEADING: &[(&str, &str)] = &[
     ("routeHeading()||routeHeading(r,true)", "routeHeading(r)"),
 ];
 
+// A top-level destination opens above the first tab, implicit when none is declared.
+fn stack_parent(plan: &Plan) -> impl Fn(&exact_plan::RoutesRow) -> Option<u32> {
+    let root = first_root(plan).map(|i| (plan.routes[i].name, i as u32));
+    move |r| {
+        let implicit = root.filter(|&(name, _)| !r.tab && !r.notfound && r.name != name);
+        r.parent.map(|p| p.0).or(implicit.map(|(_, i)| i))
+    }
+}
+
 fn record_key(plan: &Plan) -> serde_json::Value {
     use exact_plan::RoutesRow;
     let text = |id| plan.str(id);
-    let parent = |r: &RoutesRow| r.parent.map(|p| p.0);
+    let parent = stack_parent(plan);
     let row = |r: &RoutesRow| (text(r.name), text(r.pattern), parent(r), r.tab, r.notfound);
     let routes: Vec<_> = plan.routes.iter().map(row).collect();
     let query: Vec<_> = plan.query_params.iter().map(|q| text(q.name)).collect();
@@ -992,16 +1010,13 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let authored = crate::regions::redirects(plan);
     let blur = crate::active::focused_field(plan, redirects && authored);
     let blurs = !blur.is_empty();
-    let parameters = |r: &RoutesRow| plan.str(r.pattern).split('/').any(|p| p.starts_with(':'));
+    let parameters = |r: &RoutesRow| codec::parameterized(plan.str(r.pattern));
     let captured_parent = plan.routes.iter().any(|row| {
         row.parent
             .is_some_and(|id| parameters(&plan.routes[id.0 as usize]))
     });
-    let captured_root = plan
-        .routes
-        .iter()
-        .find(|row| !row.notfound && row.parent.is_none())
-        .is_some_and(parameters);
+    let root = first_root(plan);
+    let captured_root = root.is_some_and(|i| parameters(&plan.routes[i]));
     let parameterized = plan.routes.iter().any(parameters);
     let fallback = plan.routes.iter().any(|r| r.notfound);
     let redo = plan.routes.len() > 1 || fallback || parameterized || !plan.query_params.is_empty();
@@ -1099,10 +1114,6 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "tabs", expanded);
     let other_tabs = multiple_roots(plan);
     let source = select_template(&source, "other-tabs", other_tabs);
-    let root = plan
-        .routes
-        .iter()
-        .position(|row| !row.notfound && row.parent.is_none());
     let fixed_root = fallback && !other_tabs && !parameterized;
     let source = select_template(&source, "fixed-root", fixed_root && root.is_some());
     let source = if fallback || !expanded {
@@ -1201,10 +1212,7 @@ pub(crate) fn session_template() -> Result<String, String> {
     let hooks = [
         ("/*route.path*/", include_str!("route-path.js").trim()),
         ("/*route.valid*/", include_str!("route-valid.js").trim()),
-        (
-            "/*route.ancestor*/",
-            include_str!("route-ancestor.js").trim(),
-        ),
+        ("/*route.ancestor*/", ROUTE_ANCESTOR.trim()),
     ];
     checked_route_hooks(include_str!("route-session.js").into(), &hooks)
 }

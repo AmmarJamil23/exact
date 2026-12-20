@@ -9,6 +9,188 @@ for the build, tests and file transfers. Wait on Windows. Interactive
 tests need the signed-in desktop and run one at a time. Record
 [private desktop and foreground results separately](../../llp/1197-the-windows-host-in-exact3.rfc.md#d7-native-windows-msvc-ci-by-capability-class-and-m3-platform-order).
 
+## Answer a Contract resource in a packaged app
+
+Embed the trusted plan in the product. Give each window an implementation
+of [Calls](../linux/src/host.rs) and declare the function names it answers
+in [Sources](src/lib.rs). Pass both the plan and the provider to
+`exact_windows::run_with_calls`. The loose-plan runner has no provider.
+
+Copy the arguments a worker needs before returning from `call`.
+Move the `Answer` to the worker and call `give` once with the result
+or an error. The window wakes when the answer arrives. The provider
+owns any permission to access files. A string in a plan cannot grant
+that permission. Keep the provider separate from any plan loader.
+
+[Test without a window](tests/window.rs) with `Display::with_calls`.
+Deliver `Input::Tick` when the wake callback fires.
+
+## Use a TypeScript function
+
+Enable `script` for a trusted product with bundled TypeScript. Compile
+and type-check `app.ts` at build time against the Contract declarations
+(LLP 1208). On Windows, put LLVM's `clang-cl` on the build path. The
+interpreter needs Clang. The installed product needs no compiler.
+
+Make one `Script::verified(&plan, bytecode, &[])` per window. Keep it
+in the window's provider. List the function names in `Sources::NAMES`
+and forward the call, arguments and answer to `script.call`. Verification
+rejects a missing export before launch. See the [typed example](tests/window.rs).
+
+If your product also has native bindings, pass their exact source names
+as the last argument and handle those names yourself. Keep application
+state in Contract. A call can start in a fresh interpreter. Closing a
+window retires pending replies.
+
+## Play local audio
+
+Build [Player](../../apps/player/app.contract) on Windows.
+
+```powershell
+cargo build --release -p exact-windows --features player --bin exact-player
+.\target\release\exact-player.exe
+```
+
+Select one or more WAV or MP3 files in the dialog, or pass the paths
+on the command line. Player reads up to 32 files totaling at most
+64 MiB at launch. Later edits take effect the next time you open them.
+
+Press Space to play or pause. Ctrl+Left and Ctrl+Right move through the
+queue. Select a row to play it. Playback continues while minimized
+and stops at the end of the queue. If Windows cannot decode a track,
+choose another row or press Play to retry.
+
+To add playback to a packaged app, implement [Sources::audio](src/lib.rs)
+with a map of private IDs to audio bytes. Bind one audio element's source
+to an ID and set `paused` explicitly. Handle `ended` and `error` in Contract.
+The preview has no video, seek bar or system media controls.
+
+## Read a conversation offline
+
+Build [Chat history](../../apps/chat/app.contract) with the same TypeScript
+tools as [Sheet](#calculate-a-table).
+
+```powershell
+cargo build --release -p exact-windows --features chat --bin exact-chat
+.\target\release\exact-chat.exe
+```
+
+Choose one local JSON file or pass its path at launch. The reader uses
+the text subset of the [chat request format](https://docs.ollama.com/api/chat).
+For example, save this conversation as UTF-8.
+
+```json
+{"messages":[{"role":"user","content":"What is 6 × 7?"},{"role":"assistant","content":"42"}]}
+```
+
+Use system, user and assistant messages. The file can hold up to 4,096
+messages in 1 MiB, with up to 16,384 UTF-16 units per message. Images,
+tool calls and separate reasoning fields are unsupported.
+
+Use Up and Down to move between messages. Home and End jump to the
+first and last message. F5 switches between all messages and assistant
+replies. Ctrl+C copies the full selected text. This preview cannot send
+messages or contact a service.
+
+The list keeps stable message numbers across filters. Enable
+`list-seek` and call `scrollIntoView("timeline", key, block="nearest")`
+to bring an offscreen row into view. Use a fixed row height for exact
+placement. The host uses estimates until it measures other rows.
+
+## Calculate a table
+
+[Sheet](../../apps/sheet/app.contract) displays a local tab-separated
+table. [TypeScript](../../apps/sheet/app.ts) calculates numeric cells,
+references such as `=B2*C2`, and sums such as `=SUM(D2:D7)`. Arithmetic
+supports parentheses, addition, subtraction, multiplication and division.
+Formulas use floating-point numbers and show up to 12 significant digits.
+
+Use the [pinned TypeScript tools](../../llp/1252-native-macos-appkit-host.rfc.md)
+for this build. In PowerShell on Windows x64, prepare a local tools
+directory with the following commands.
+
+```powershell
+$env:EXACT_TS_TOOLS_DIR = Join-Path $PWD "target/ts-tools"
+$tools = $env:EXACT_TS_TOOLS_DIR
+npm.cmd install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact "@esbuild/win32-x64@0.28.2" "@typescript/typescript-win32-x64@7.0.2"
+New-Item -ItemType Directory -Force "$tools/bin" | Out-Null
+Copy-Item "$tools/node_modules/@esbuild/win32-x64/esbuild.exe" "$tools/bin/"
+$env:CC_x86_64_pc_windows_msvc = "clang-cl"
+cargo build --release -p exact-windows --features sheet --bin exact-sheet
+.\target\release\exact-sheet.exe
+```
+
+Open the [market sample](../../apps/sheet/Market.tsv) with no arguments.
+Select D8 to inspect the total. Use the arrows, Home and End to move.
+Use **Copy cell** or Ctrl+C to copy what the cell displays. Tab moves
+between the current address, Copy cell and the formula toggle.
+F5 switches between values and formulas. Drop a UTF-8 `.tsv` file onto
+the executable to open your own table. Each tab starts a cell and each
+line break starts a row. The preview opens up to 64 KiB, 512 rows and
+six columns. It cannot edit or save a table.
+
+For a packaged app that needs to copy text, enable `copy-text` and
+embed [app.json](../../apps/sheet/app.json) in `Sources::MANIFEST`.
+List `clipboard.write` in its grants. Use `copyText(text)` in a
+button's press action. A result that arrives later cannot copy text.
+The window must keep focus until the write completes. The display
+accepts plain text up to 64 KiB of UTF-8 without embedded nulls.
+It cannot read the clipboard.
+
+## Browse a folder
+
+Build [Files](../../apps/files/app.contract) on Windows.
+
+```powershell
+cargo build --release -p exact-windows --features files --bin exact-files
+.\target\release\exact-files.exe
+```
+
+Choose a local folder at launch or pass its path as the only argument.
+Select a folder to enter it or a file to see its byte count. Up returns
+to the parent. Home returns to the folder you chose. Refresh reads the
+directory again. Files cannot change the directory or open file contents.
+
+Press Tab to move between buttons and rows, then Enter to activate one.
+Alt+Up opens the parent folder. Ctrl+Home returns to the starting folder.
+F5 refreshes the listing. Ctrl+Page Down and Ctrl+Page Up change pages.
+
+The [host](files/main.rs) embeds the Contract and holds the chosen
+directory open. A worker reads and sorts the names for each request,
+then requests metadata for at most 128 entries. The Contract renders
+the visible rows and handles selection and paging.
+
+## Open a Markdown note
+
+Build the [Notes document](../../apps/notes/document/app.contract) on Windows.
+
+```powershell
+cargo build --release -p exact-windows-form --features documents
+Copy-Item target/release/exact-windows-form.exe target/release/Notes.exe
+cargo run -p contract --bin contract -- build apps/notes/document/app.contract --target windows -o target/release/Notes.plan
+.\target\release\Notes.exe
+```
+
+Keep the executable and plan together. Choose a local `.md` file or
+type a new name. You can also drop a file onto the executable. Use
+test copies. The editor saves automatically, including on close.
+A dot before the file name means a save is pending. Closing another
+window lets you reopen the same file. The empty `.exact-lock` file
+can stay beside the note.
+
+Select text and press Ctrl+B or Ctrl+I to toggle bold or italic.
+Right-click for inline code and strikethrough. Markdown markers stay
+visible. Ctrl+Z undoes the formatting in one step.
+
+Press Ctrl+F to find text in the active note. Select a short phrase
+first to put it in the Find box. F3 repeats the search and Shift+F3
+searches backward. Both wrap at the end of the note.
+
+If another program changes your file, copy the draft before closing.
+The editor retries on close and asks before discarding unsaved text.
+An interruption can lose changes since the last save. The document
+preview works offline and independently of the Notes account.
+
 ## Open a form and a routed app with one executable
 
 Build the private preview with `apps` to open both kinds of plan.
@@ -675,6 +857,11 @@ lines. Only “Report” should be italic. Change `order_id` to `_id` on
 one line and to `order_` several lines below. The words between the
 underscores become italic. Undo the second edit to remove that span.
 
+Try `*Report* at C:\reports\order_id if 0 < count && price > 2`.
+The path and comparisons should stay plain as you edit them. Change
+`Report` to `Update` and undo. Both words should appear in italics.
+A `>` at the start of a line can still introduce a quote.
+
 In a long checklist, try two consecutive tasks. Type `- [ ] *Visit`
 on one line and `the museum*` on the next. The words on both lines
 are italic. Start the second line with `- [ ] ` to make a separate
@@ -712,6 +899,13 @@ paragraph, at the end of a note and above a line that crosses the
 edited columns. The tests also check each row of the highlight as
 the selection grows over color emoji and right-to-left text, shrinks,
 crosses the anchor and switches ends of the paragraph.
+
+To check a replacement, select the digit in `Plan 0` above several
+lines of emoji. Type `1`. The digit should change without leaving a
+highlight on the text below. Press Ctrl+Z to restore the digit and
+its selection. The repaint tests also change the selection just
+before typing, while the old highlight is still on screen.
+
 Compare software and hardware pixels, selection and accessibility
 geometry in plain and Markdown fields. Time local editing through the
 window copy in a single line, a five-line note and an italic phrase.

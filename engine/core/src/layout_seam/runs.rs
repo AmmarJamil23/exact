@@ -164,6 +164,9 @@ impl LayoutSeam {
         was_child_of: Option<SlotId>,
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
+        if cfg!(exact_text_root) {
+            return Ok(());
+        }
         let Some(para) = was_child_of
             .and_then(|p| self.paragraph_root(p))
             .or_else(|| self.paragraph_root(slot))

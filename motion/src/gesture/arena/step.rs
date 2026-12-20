@@ -520,11 +520,13 @@ impl GestureArena {
                                             if let SpecState::Pan {
                                                 accumulated,
                                                 anchor_centroid,
+                                                tracker,
                                                 ..
                                             } = &mut rec.spec_state
                                             {
                                                 *accumulated = [0.0, 0.0];
                                                 *anchor_centroid = centroid;
+                                                tracker.shift(Value::new(-tr_x, -tr_y));
                                             }
                                         }
                                         newly_qualified.push(id);
@@ -800,6 +802,8 @@ impl GestureArena {
                         }
                     } else if remaining_len == 0 {
                         self.fail_recognizer(id, &mut newly_failed);
+                    } else {
+                        self.reanchor_pan(id, sample.time_s);
                     }
                 }
                 GestureSpec::Pinch { .. } | GestureSpec::Rotate { .. } => {
@@ -963,7 +967,7 @@ impl GestureArena {
             })
             .collect();
         for second in to_unlock {
-            self.reanchor_sequence_second(second, now_s);
+            self.reanchor_pan(second, now_s);
         }
 
         if is_tap {
@@ -1165,12 +1169,13 @@ impl GestureArena {
         }
     }
 
-    fn reanchor_sequence_second(&mut self, second: GestureId, now_s: f64) {
-        let Some(bound) = self.recognizers.get(&second).map(|r| r.bound.clone()) else {
+    /// Measures a pan that has not begun from where its contacts are now.
+    fn reanchor_pan(&mut self, id: GestureId, now_s: f64) {
+        let Some(bound) = self.recognizers.get(&id).map(|r| r.bound.clone()) else {
             return;
         };
         let centroid = self.centroid_of(&bound);
-        let Some(rec) = self.recognizers.get_mut(&second) else {
+        let Some(rec) = self.recognizers.get_mut(&id) else {
             return;
         };
         if let (

@@ -28,7 +28,7 @@ struct ExactSceneScrollPlacement {
   var node, sequence, input_epoch, kind, run: UInt32
   var total: Float
 }
-func packedNSColor(_ rgba: UInt32) -> NSColor { .clear }
+func macViewIsDark(_ view: NSView) -> Bool { false }
 struct PixelGrid {
   func snap(_ v: CGFloat) -> CGFloat { v.rounded() }
 }
@@ -275,8 +275,9 @@ func snapMacScrollTarget(_ host: SessionView, _ id: UInt32, _ view: NSView, _ po
   precondition(hit(4, 3) && !hit(1, 32))
   scroll.applyRoundedClip(radius: 2, border: NSEdgeInsets())
   precondition(hit(1, 32))
+  scroll.fill = (0xff00_00ff, 0xff00_00ff)
   scroll.resetForRecycle(oldId: 101, newId: 102, host: nil)
-  precondition(scroll.layer?.mask == nil && hit(1, 1))
+  precondition(scroll.layer?.mask == nil && scroll.fill == (0, 0) && hit(1, 1))
 }
 
 @MainActor private func checkNestedWheels(in root: NSView) {

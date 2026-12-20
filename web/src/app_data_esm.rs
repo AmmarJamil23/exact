@@ -1043,7 +1043,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
         let operations = providers.join(",");
         // Native adapters can report a refusal as an error record.
         dispatch = format!(
-            "function answer(v){{if(typeof v?.error==='string')throw Error(v.error);return v}}\
+            "function answer(v){{if(typeof v?.error==='string')throw Object.assign(Error(v.error),{{code:v.error}});return v}}\
              const $packageCalls={{{operations}}};"
         );
         let package = "$modReady.then(()=>$packageCalls)";

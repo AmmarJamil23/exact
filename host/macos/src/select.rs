@@ -232,6 +232,7 @@ selection_flags! {
         box_shadow: true,
         gradient: true,
         text_selection: true,
+        paragraph_links: true,
         inline_paragraphs: true,
         transform: true,
         fades: true,
@@ -447,7 +448,7 @@ pub(crate) fn select_with_modules(
         || s.focus_ring_override
         || markdown_reader
         || s.markdown_editor
-        || selection::native_hints(plan)
+        || selection::shared_native_hints(plan)
         || text_input_has(PropId::Type)
         || s.menus
         || s.tooltips
@@ -629,6 +630,8 @@ pub(crate) fn select_with_modules(
     s.local_drops = selection::local_drops(plan);
     s.spring_links = has_prop(PropId::Springload);
     s.gradient = exact_core_link::plan_uses_gradient(plan);
+    s.paragraph_links =
+        markdown_reader && exact_core_plan::presentation::uses_paragraph_links(plan);
     s.inline_paragraphs = markdown_reader || selection::inline_paragraphs(plan);
     s.prewarm_reader = s.webview && config.prewarm_reader;
     s.reader_messages = crate::reader::listeners(plan, exact_plan::EventKind::Message);

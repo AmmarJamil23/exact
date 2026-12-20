@@ -1,3 +1,4 @@
+use super::swift_if;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug)]
@@ -165,7 +166,7 @@ impl CapturedInputs {
             (direct, session, "resize_placed_chain", "int32_t", "void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t"),
             (direct, session, "column_rects", "size_t", "void *, ExactColumnRect *, size_t"),
             (direct, session, "next_view_geometry", "uint8_t", geometry),
-            (direct, session, "next_scroll_geometry", "uint8_t", geometry),
+            (direct, session, "next_scroll_sample", "int32_t", "void *, size_t *, ExactContentOwnerId *, uint8_t *, ExactScrollMeasurement *"),
             (direct, session, "scroll_terms", "bool", &scroll("ExactScrollTerms")),
             (direct, session, "scroll_padding", "bool", &scroll("ExactSafeAreaInsets")),
             (direct, session, "scroll_clearance", "bool", &scroll("ExactScrollClearance")),
@@ -284,12 +285,11 @@ pub(super) fn add_event_sources(
         && (all_events
             || crate::selection::field_handles(plan, Focus)
             || crate::selection::field_handles(plan, Blur));
-    if observe {
-        sources.push(crate::root().join("apple/swift/FieldEvents.swift"));
-    }
-    if observe || other_native || crate::selection::scroll_drag_start(plan) {
-        sources.push(crate::root().join("apple/swift/NativeInput.swift"));
-    }
+    sources.extend(swift_if(observe, "FieldEvents"));
+    sources.extend(swift_if(
+        observe || other_native || crate::selection::scroll_drag_start(plan),
+        "NativeInput",
+    ));
 }
 
 impl super::swift_hooks::SwiftHooks {
@@ -316,9 +316,7 @@ impl super::swift_hooks::SwiftHooks {
             (self.search_field, "SearchField"),
             (search_insets, "InsetSearchTextField"),
         ] {
-            if selected {
-                sources.push(crate::root().join(format!("apple/swift/{name}.swift")));
-            }
+            sources.extend(swift_if(selected, name));
         }
     }
 }
@@ -354,21 +352,15 @@ pub(super) fn emit_field_entries(
 ) {
     let root = crate::root();
     sources.push(root.join("apple/swift/Field.swift"));
-    if submit {
-        sources.push(root.join("apple/swift/FieldSubmit.swift"));
-    }
+    sources.extend(swift_if(submit, "FieldSubmit"));
     let prefix = if let Some(origin) = origin {
         origin
     } else if canvas {
         "exact_canvas_"
     } else {
         let inputs = selected.expect("a UIKit field selects the shown-input session");
-        if commands || autofocus {
-            sources.push(root.join("apple/swift/FieldFocus.swift"));
-        }
-        if autofocus {
-            sources.push(root.join("apple/swift/FieldAutofocus.swift"));
-        }
+        sources.extend(swift_if(commands || autofocus, "FieldFocus"));
+        sources.extend(swift_if(autofocus, "FieldAutofocus"));
         if commands {
             super::sharing::emit_drain(Some(inputs), companion, sources, header, swift);
         }
@@ -395,9 +387,7 @@ pub(super) fn emit_field_entries(
     if completion && !canvas && !companion {
         assert!(shown);
         sources.push(root.join("apple/swift/FieldCompletion.swift"));
-        if !submit {
-            sources.push(root.join("apple/swift/FieldCompletionReturn.swift"));
-        }
+        sources.extend(swift_if(!submit, "FieldCompletionReturn"));
         emit_field_completion_entries(header, swift, selected.is_some_and(|inputs| inputs.clock));
     }
     *swift += "extension SessionView { @inline(__always) func discardFieldDraft<T>(_ id: T, retainingCapture: Bool) {} }\n";

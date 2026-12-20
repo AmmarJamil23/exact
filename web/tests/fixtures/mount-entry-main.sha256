@@ -9,7 +9,8 @@
 # Format-7 development site metadata (LLP 1248), development console.error logging for unobserved resource failures,
 # bounded release resource.js history, and auth.js peer-leave TTL + CommitRefused backoff (LLP 1184).
 # Cookie sessions confirm Exact-Login before accepting a same-origin answer (LLP 1172.009 E5 and E15).
-6f0e5e3ddb2762ca44637ed335a203aca637325bbdb51f674353f7a465dc9d56  root-false
+# The root release page emits fixed GET URLs and evaluates independent gates once per update.
+d2bd3f6bc2c71618bdb79b19edc247b9c6a886bb0c241c507b0ef39fd62d7071  root-false
 743a52b69979d1a810425281fea3534fdc014f9533b5ed02bf4f7449c241f4cc  root-true
 4e787c48f9113eec8669176c20db13047b6ba53e5934880e00ade2ddbc38d139  keyed-false
 51945eb0d48ad6a1c5374c9ca0db90724e9b0e8c0d48e09cad49fedcf90d9310  keyed-true

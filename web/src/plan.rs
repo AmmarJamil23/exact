@@ -191,6 +191,7 @@ pub(crate) struct Facts {
     pub(crate) live_style_choice: bool,
     pub(crate) live_length: bool,
     pub(crate) dead_length_arms: Rc<OnceCell<BTreeSet<exact_plan::ArmsId>>>,
+    pub(crate) native_route: OnceCell<crate::native_route::Invariants>,
     pub(crate) height_drag: OnceCell<crate::height_drag::Checked>,
     pub(crate) has_press_haptic: OnceCell<bool>,
     pub(crate) emitted_press_haptic: Cell<bool>,

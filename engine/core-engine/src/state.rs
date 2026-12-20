@@ -118,6 +118,8 @@ pub(super) type PendingHostCommand = HostCommand<String, RevealTarget>;
 #[derive(Default)]
 pub(super) struct WindowState {
     pub(super) viewport: Constraints,
+    #[cfg(feature = "display-list-seek")]
+    pub(super) display_list_seek: bool,
     pub(super) env: Option<Box<BoxedEnv>>,
     pub(super) rooted: bool,
     pub(super) back_to_first_tab: bool,
@@ -556,10 +558,9 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         #[cfg(test)]
         let allowed = allowed && seed != Seed::FullProjection;
         #[cfg(exact_native)]
-        if self.sites.snap || self.sites.reorder {
-            return false;
-        }
-        allowed && !self.status.recovering()
+        let allowed = allowed && !self.sites.snap && !self.sites.reorder;
+        // A one-node projection already visits only the affected leaf.
+        !cfg!(exact_text_root) && allowed && !self.status.recovering()
     }
 
     // Every routed product keeps the published node-to-visit index. The

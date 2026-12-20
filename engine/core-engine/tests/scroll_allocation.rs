@@ -134,6 +134,10 @@ fn a_clean_scroll_allocates_nothing_for_what_was_visited() {
 }
 
 fn rows(count: u32) -> Tables {
+    row_window(1..=count)
+}
+
+fn row_window(range: core::ops::RangeInclusive<u32>) -> Tables {
     let mut tables = Tables {
         roots: vec![1],
         ..Tables::default()
@@ -148,8 +152,8 @@ fn rows(count: u32) -> Tables {
             children,
         })
     };
-    add(1, (1..=count).map(|i| i * 2).collect());
-    for i in 1..=count {
+    add(1, range.clone().map(|i| i * 2).collect());
+    for i in range {
         let node = i * 2 + 1;
         add(node - 1, vec![node]);
         add(node, vec![]);
@@ -528,4 +532,34 @@ fn replacements_without_listitem_roles_skip_pairing_allocations() {
     let allocated = ALLOCATIONS.with(|c| c.replace(None)).unwrap();
     assert!(pairs.is_empty());
     assert_eq!(allocated, 0);
+}
+
+#[test]
+fn pairing_two_rows_allocates_only_the_result() {
+    use exact_scene::{row_pairs::collect_from_revision, Authored, Replace, Role};
+    let mut held = row_window(1..=32);
+    let mut next = row_window(3..=34);
+    for (scene, start) in [(&mut held, 2u32), (&mut next, 66)] {
+        for id in [start, start + 2] {
+            scene.sides.roles.insert(
+                id.into(),
+                (
+                    Authored::new(id, Role::Listitem as u32, 0, 0),
+                    String::new(),
+                ),
+            );
+        }
+    }
+    let mut producer = Producer::new(1, 1).unwrap();
+    producer.next(held.clone()).unwrap().unwrap();
+    producer
+        .acknowledge(&Acknowledgement::new(1, 1, 1))
+        .unwrap();
+    let delta = producer.next(next).unwrap().unwrap();
+    let positions = [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4)];
+    ALLOCATIONS.with(|c| c.set(Some(0)));
+    let pairs = collect_from_revision(&held, &delta, &[1], Some(&positions));
+    let allocated = ALLOCATIONS.with(|c| c.replace(None)).unwrap();
+    assert_eq!(pairs, [Replace::new(66, 2), Replace::new(68, 4)]);
+    assert_eq!(allocated, 1);
 }

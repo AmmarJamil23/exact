@@ -368,6 +368,13 @@ fn prj1_delta_full_and_same_rev_roundtrip_and_remote_fallbacks_hold() {
     let (is_delta_full, dec_full) = ProjectedScene::from_prj1_bytes(&full).unwrap();
     assert!(!is_delta_full);
     assert_eq!(dec_full.nodes.len(), scene2.nodes.len());
+    // The first node's kind precedes its style and flags.
+    let mut invalid = full[..25 + 9].to_vec();
+    invalid[25 + 8] = u8::MAX;
+    assert_eq!(
+        ProjectedScene::from_prj1_bytes(&invalid),
+        Err(WireError::InvalidTag)
+    );
 
     // Replace one slot at quota while both projections are out of index order.
     let mut replacement = scene1.nodes.clone();
@@ -492,4 +499,26 @@ fn wire_pre_sized_encode_and_duplicate_assignment_check_match() {
     let mut ok_budget = CumulativeBudget::sandboxed_widget();
     let decoded = decode_x3wd(&ok_raw, &mut ok_budget).unwrap();
     assert_eq!(decoded, ok_frame);
+}
+
+#[test]
+fn sdv1_rejects_excess_runs_before_reading_the_vector() {
+    use exact_sdui_host::{encode_sdv1, LeafTextRun, LeafVectorScene, MAX_SDV1_RUNS};
+
+    let run = LeafTextRun {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        font_size_pt: 12.0,
+        flags: 0,
+        text: String::new(),
+    };
+    let scene = LeafVectorScene {
+        width: 1.0,
+        height: 1.0,
+        vector_wire: Vec::new(),
+        runs: vec![run; MAX_SDV1_RUNS + 1],
+    };
+    assert_eq!(encode_sdv1(&scene), Err(WireError::BudgetExceeded));
 }

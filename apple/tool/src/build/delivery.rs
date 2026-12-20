@@ -203,8 +203,8 @@ pub(super) fn link(args: &mut Vec<String>, delivery: bool, simulator: bool) -> R
 }
 
 /// Build the same delivery runtime on a non-UIKit Apple target.
-pub fn target_archive(target: &str) -> Result<PathBuf> {
-    build_archive(target, "delivery", None, false)
+pub fn target_archive(plan: &CoreArchivePlan) -> Result<PathBuf> {
+    build_archive(&plan.target, "delivery", None, plan.development)
 }
 
 /// Builds the opt-in link unit `exact-apple-<unit>` (`delivery`, `auth` or `account-origin`)
@@ -230,8 +230,10 @@ pub(super) fn build_archive(
         .unwrap_or_else(|| root.join("target/skelios").join(&name));
     let directory = target_dir.to_str().ok_or("the archive path is not UTF-8")?;
     let mut args = rust_archive_in(target, directory, &package);
-    if development {
+    if development && !target.ends_with("-darwin") {
         push_rustflags(&mut args, &["--cfg", IOS_DEVELOPMENT]);
+    } else {
+        push_rustflags(&mut args, macos_release_flags(target, development));
     }
     args.push("--message-format=json".into());
     let mut cargo = catalogue::device_cargo(&root, &target_dir, &mut args)?;

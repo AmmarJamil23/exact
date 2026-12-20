@@ -526,7 +526,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         if let Some(region) = self.position() {
             let skip = self.unnamed_windows();
-            let omit = |id| skip.is_some_and(|w| w.total_count(id).is_some());
+            let omit = |id| {
+                SELECT & crate::WINDOWS != 0 && skip.is_some_and(|w| w.total_count(id).is_some())
+            };
             for (id, name, _) in named_except(&self.core, region.parent, omit) {
                 f(id, name);
             }

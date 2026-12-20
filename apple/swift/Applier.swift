@@ -220,6 +220,8 @@ final class SessionView: UIView {
       var changeDrafts: [UInt32: FieldChangeDraft] = [:]
     #endif
     var composingFields: [UInt32: FieldComposition] = [:], postedRuns = 0
+  #else
+    @inline(__always) var applyingFieldRevision: Bool { false }
   #endif
   #if FIELD_KEYS
     var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]
@@ -893,17 +895,21 @@ final class SessionView: UIView {
         resize(scroll, id, size)
       }
     }
-    // Fit a short document to the pixel-aligned port; authored margins still extend travel.
+    // Fit a short document to the pixel-aligned port. Authored margins
+    // extend travel even when the document fits before applying them.
     func fitScrollWidth(
-      _ s: UIScrollView, _ id: UInt32, _ width: CGFloat?, _ snap: Snapshot, shrink: Bool = false
+      _ scroll: UIScrollView, _ id: UInt32, _ width: CGFloat, _ rowWidth: Float,
+      _ snapshot: Snapshot
     ) -> CGFloat? {
-      let i = s.adjustedContentInset
-      let fit = s.bounds.width - i.left - i.right + appliedScrollMarginWidth(self, id)
-      guard !shrink || s.contentSize.width > fit, s.maximumZoomScale == 1, s.bounds.width > 0,
-        let owner = snap.node(id)
+      guard scroll.maximumZoomScale == 1, let owner = snapshot.node(id), width <= owner.frame.width
       else { return nil }
-      let raw = width ?? snap.scrollExtent(id).width
-      return raw <= owner.frame.width ? min(raw, max(0, fit)) : nil
+      var port = scroll.bounds.width
+      // A clipped axis publishes the owner's width and takes no side inset.
+      if rowWidth == 0 {
+        let inset = scroll.adjustedContentInset
+        port -= inset.left + inset.right - appliedScrollMarginWidth(self, id)
+      }
+      return min(width, max(0, port))
     }
     func syncScrollExtents<S: Sequence>(
       _ scrolls: inout Set<UInt32>, removals: S, snapshot: Snapshot,
@@ -927,7 +933,9 @@ final class SessionView: UIView {
           if scroll.alwaysBounceVertical != bounce { scroll.alwaysBounceVertical = bounce }
         }
         var size = snapshot.scrollExtent(id)
-        if let width = fitScrollWidth(scroll, id, size.width, snapshot) { size.width = width }
+        if let width = fitScrollWidth(scroll, id, size.width, scrollRow?.width ?? 0, snapshot) {
+          size.width = width
+        }
         // With no declared vertical travel, full-height cards and their
         // strip share one edge. Use its mounted height after pixel alignment.
         if scroll.maximumZoomScale == 1, let scrollRow, scrollRow.height == 0,
@@ -945,14 +953,13 @@ final class SessionView: UIView {
   #endif
 }
 #if SCROLL && VIEWPORT
-  @MainActor func refitScrollWidth(
-    _ view: SessionView, _ scroll: UIScrollView, _ id: UInt32, shrinkOnly: Bool
-  ) {
+  @MainActor func refitScrollWidth(_ view: SessionView, _ scroll: UIScrollView, _ id: UInt32) {
     guard let snap = view.snapshot,
-      let w = view.fitScrollWidth(scroll, id, nil, snap, shrink: shrinkOnly),
-      shrinkOnly ? scroll.contentSize.width > w : scroll.contentSize.width != w
+      (snap.row(id, .scrollextent) as ExactSceneScrollExtent?)?.width ?? 0 == 0,
+      let width = view.fitScrollWidth(scroll, id, snap.scrollExtent(id).width, 0, snap),
+      scroll.contentSize.width != width
     else { return }
-    scroll.contentSize.width = w
+    scroll.contentSize.width = width
   }
 #endif
 private func appliedScrollMarginWidth(_: some UIView, _: UInt32) -> CGFloat { 0 }

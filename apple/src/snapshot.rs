@@ -133,6 +133,9 @@ impl Held {
         }
     }
     fn ensure_order(&self) -> &[u32] {
+        if cfg!(exact_text_root) {
+            return self.scene.roots();
+        }
         // Safety: Held is single-threaded and only mutated through exclusive FFI calls.
         let order = unsafe { &mut *self.order.get() };
         if !self.order_ready.get() {
@@ -142,6 +145,9 @@ impl Held {
         order
     }
     fn ensure_all(&self) -> &[u32] {
+        if cfg!(exact_text_root) {
+            return self.scene.roots();
+        }
         if !self.all_ready.get() {
             self.collect_all(|| {});
         }
@@ -197,6 +203,10 @@ pub unsafe extern "C" fn exact_snapshot_apply(raw: *mut c_void, revision: *const
     }
     match h.scene.apply(r) {
         Ok(()) => {
+            // A fixed text leaf has no siblings, modals or navigation entries.
+            if cfg!(exact_text_root) {
+                return true;
+            }
             h.order_ready.set(false);
             h.all_ready.set(false);
             if r.header.whole != 0 {
@@ -268,6 +278,9 @@ pub unsafe extern "C" fn exact_snapshot_name(
     node: u32,
     len: *mut usize,
 ) -> *const u8 {
+    if cfg!(exact_text_root) {
+        return exact_snapshot_text(raw, node, len);
+    }
     let h = &mut *raw.cast::<Held>();
     h.name = h.scene.name(node).unwrap_or_default();
     *len = h.name.len();
@@ -587,6 +600,7 @@ pub unsafe extern "C" fn exact_snapshot_side_text(
                 .get(&node)
                 .map(|(_, s)| s.as_str()),
             Table::Href => read::<exact_scene::Href>(scene, node),
+            Table::ParagraphLinks => read::<exact_scene::ParagraphLinks>(scene, node),
             Table::Gesture => read::<exact_scene::Gesture>(scene, node),
             Table::Reorder => read::<exact_scene::Reorder>(scene, node),
             Table::Chrome => read::<exact_scene::Chrome>(scene, node),

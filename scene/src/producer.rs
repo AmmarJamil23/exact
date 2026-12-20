@@ -365,6 +365,12 @@ impl Revision {
     /// its roots, even when a reorder leaves all node records in place.
     #[doc(hidden)]
     pub fn compared(header: Header, last: &Tables, tables: &Tables) -> Refused<Option<Self>> {
+        if cfg!(exact_text_root) {
+            // Only the frame can change after publishing a literal leaf.
+            return (last.items != tables.items)
+                .then(|| encode_nodes_only(header, &tables.roots, tables.items.iter(), Vec::new()))
+                .transpose();
+        }
         if last == tables {
             return Ok(None);
         }

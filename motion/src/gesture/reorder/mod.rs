@@ -840,17 +840,20 @@ impl ReorderSession {
         }
 
         if self.phase() == ReorderPhase::Settling {
+            // How close to its target each property rests, in its own unit.
             let overlay_busy = engine.settle_time().is_some()
-                && [Property::Translate, Property::Scale, Property::Opacity]
-                    .iter()
-                    .any(|p| {
-                        engine
-                            .value(REORDER_OVERLAY_NODE, *p)
-                            .zip(engine.target(REORDER_OVERLAY_NODE, *p))
-                            .is_some_and(|(v, t)| {
-                                (v.x - t.x).abs() > 0.25 || (v.y - t.y).abs() > 0.25
-                            })
-                    });
+                && [
+                    (Property::Translate, 0.25),
+                    (Property::Scale, 0.001),
+                    (Property::Opacity, 0.01),
+                ]
+                .iter()
+                .any(|&(p, rest)| {
+                    engine
+                        .value(REORDER_OVERLAY_NODE, p)
+                        .zip(engine.target(REORDER_OVERLAY_NODE, p))
+                        .is_some_and(|(v, t)| (v.x - t.x).abs() > rest || (v.y - t.y).abs() > rest)
+                });
             if !overlay_busy {
                 self.finish_to_idle(engine);
             }

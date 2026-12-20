@@ -217,7 +217,7 @@ for(const mode of ['release','development']){
  test(`${mode} an untidied number reader fails Range sanitize`,async()=>{await expect(page('range-decimal',mode,decimalRange,s=>exposeNumber(once(s,readFileSync(resolve(import.meta.dir,'../src/range-number.js'),'utf8'),'function controlNumber(value,step,min,max){return Number(value)}')))).rejects.toThrow('0.85')});
  test(`${mode} published step any clamps bounds and preserves precision`,()=>page('range-any',mode,anyRange));
  test(`${mode} step any without the clamp commits the out-of-bounds input`,async()=>{
-  await expect(page('range-any',mode,anyRange,s=>once(s,"if(step?.toLowerCase()==='any')return clamped;","if(step?.toLowerCase()==='any')return Number(value);"))).rejects.toThrow('-3.25');
+  await expect(page('range-any',mode,anyRange,s=>once(s,"if(/^any$/i.test(step))return clamped;","if(/^any$/i.test(step))return Number(value);"))).rejects.toThrow('-3.25');
  });
 }
 
@@ -370,27 +370,28 @@ test('the unread input listener is omitted when every controlled node has a read
  }
 });
 async function endpoints(e,send,i){const expected=JSON.parse(readFileSync(resolve(temp,'endpoint-oracle.json'),'utf8'))[i];await e(`document.querySelector('input').focus()`);for(const [at,name,number] of [[0,'Home',36],[1,'End',35]]){await key(send,name,name,number);expect(await e(`Number(document.querySelector('[data-testid=accepted]').textContent)`)).toBe(expected[at])}}
-for(const mode of ['release','development'])test(`${mode} regression subnanodecimal range endpoints agree with the runner`,async()=>{for(const i of [0,1,2])await page(`endpoint-${i}`,mode,(e,send)=>endpoints(e,send,i))});
+for(const mode of ['release','development'])test(`${mode} stepped range endpoints agree with the runner`,async()=>{for(const i of [0,1,2,3])await page(`endpoint-${i}`,mode,(e,send)=>endpoints(e,send,i))});
 
 async function endpointHome(e,send){const expected=JSON.parse(readFileSync(resolve(temp,'endpoint-oracle.json'),'utf8'))[0][0];await e(`document.querySelector('input').focus()`);await key(send,'Home','Home',36);expect(await e(`Number(document.querySelector('[data-testid=accepted]').textContent)`)).toBe(expected)}
 for(const mode of ['release','development'])test(`${mode} regression Home retains the subnanodecimal minimum`,()=>page('endpoint-0',mode,endpointHome));
 
-async function numericOracle(e){const rows=JSON.parse(readFileSync(resolve(temp,'numeric-oracle.json'),'utf8'));expect(rows.length).toBeGreaterThanOrEqual(49);expect(await e(`(${JSON.stringify(rows)}).map(row=>controlNumberProbe(...row.slice(0,4)))`)).toEqual(rows.map(row=>row[4]))}
-for(const mode of ['release','development'])test(`${mode} complete range reader operation agrees with 49 runner cases`,()=>page('range-decimal',mode,numericOracle,exposeNumber));
+async function numericOracle(e){const rows=JSON.parse(readFileSync(resolve(temp,'numeric-oracle.json'),'utf8'));expect(rows.length).toBe(55);expect(await e(`(${JSON.stringify(rows)}).map(row=>controlNumberProbe(...row.slice(0,4)))`)).toEqual(rows.map(row=>row[4]))}
+for(const mode of ['release','development'])test(`${mode} complete range reader operation agrees with 55 cases`,()=>page('range-decimal',mode,numericOracle,exposeNumber));
 
 const numericSeeds=[
  ['initial clamp','clamped=Math.min(hi,Math.max(lo,Number(value)))','clamped=Number(value)'],
- ['step snapping','let snapped=lo+Math.floor((clamped-lo)/size+0.5)*size;','let snapped=clamped;'],
- ['upper step','if(snapped>hi)snapped-=size;',''],
- ['decimal rounding','const tidy=Math.round(Math.abs(snapped)*1e9)/1e9*Math.sign(snapped);','const tidy=snapped;'],
- ['final clamp','return Math.min(hi,Math.max(lo,tidy));','return tidy;'],
- ['any precision',"if(step?.toLowerCase()==='any')return clamped;",'']
+ ['step snapping','let x=lo+Math.floor((clamped-lo)/size+0.5)*size;','let x=clamped;'],
+ ['upper step','if(x>hi&&(round(x)!==hi||round(lo)!==lo||round(size)!==size))x-=size;',''],
+ ['endpoint rounding','&&(round(x)!==hi||round(lo)!==lo||round(size)!==size)',''],
+ ['decimal rounding','const round=x=>Math.round(Math.abs(x)*1e9)/1e9*Math.sign(x);','const round=x=>x;'],
+ ['final clamp','return Math.min(hi,Math.max(lo,round(x)));','return round(x);'],
+ ['any precision',"if(/^any$/i.test(step))return clamped;",'']
 ];
 for(const mode of ['release','development'])for(const [name,anchor,replacement] of numericSeeds)test(`${mode} missing range ${name} fails the runner comparison`,async()=>{await expect(page('range-decimal',mode,numericOracle,s=>exposeNumber(once(s,anchor,replacement)))).rejects.toThrow('toEqual')});
-function numberWorkProbe(s,excess=false){s=once(s,'function controlNumber(value,step,min,max){','function controlNumber(value,step,min,max){if(globalThis.numberWork)numberWork.conversions++;');s=once(s,'function controlRead(n){','function controlRead(n){if(globalThis.numberWork)numberWork.reads++;');s=once(s,'function turn(body){','function turn(body){if(globalThis.numberWork)numberWork.turns++;');if(excess)s=once(s,'return Math.min(hi,Math.max(lo,tidy));','if(!globalThis.numberSeed){globalThis.numberSeed=true;try{controlNumber(value,step,min,max)}finally{globalThis.numberSeed=false}}return Math.min(hi,Math.max(lo,tidy));');return s}
+function numberWorkProbe(s,excess=false){s=once(s,'function controlNumber(value,step,min,max){','function controlNumber(value,step,min,max){if(globalThis.numberWork)numberWork.conversions++;');s=once(s,'function controlRead(n){','function controlRead(n){if(globalThis.numberWork)numberWork.reads++;');s=once(s,'function turn(body){','function turn(body){if(globalThis.numberWork)numberWork.turns++;');if(excess)s=once(s,'return Math.min(hi,Math.max(lo,round(x)));','if(!globalThis.numberSeed){globalThis.numberSeed=true;try{controlNumber(value,step,min,max)}finally{globalThis.numberSeed=false}}return Math.min(hi,Math.max(lo,round(x)));');return s}
 function numberFails(r){return r.conversions!==2||r.reads!==2||r.turns!==2}
 for(const mode of ['release','development'])test(`${mode} range endpoints convert once per reader beside 8 and 64 controls`,async()=>{for(const n of [8,64])for(const seed of [false,true]){const result=await page(`endpoint-0-${n}`,mode,async(e,send)=>{await e(`globalThis.numberWork={conversions:0,reads:0,turns:0};globalThis.numberStart=performance.now()`);await endpoints(e,send,0);return e(`({...numberWork,ms:performance.now()-numberStart})`)},s=>numberWorkProbe(s,seed));expect(numberFails(result),JSON.stringify(result)).toBe(seed);if(!seed)console.info(`NUMBER_WORK_${mode}_${n}=`+JSON.stringify(result))}});
-for(const mode of ['release','development'])test(`${mode} range endpoints agree live and rebuilt before and after activation`,async()=>{const read=e=>e(`({value:document.querySelector('input').value,model:document.querySelector('[data-testid=accepted]').textContent})`);for(const i of [0,1,2]){const live=await page(`endpoint-${i}`,mode,async(e,send)=>{await endpoints(e,send,i);return read(e)});for(const cold of [false,true])expect(live).toEqual(await page(`endpoint-rebuilt-${i}`,mode,read,s=>cold?s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,''):s))}});
+for(const mode of ['release','development'])test(`${mode} range endpoints agree live and rebuilt before and after activation`,async()=>{const read=e=>e(`({value:document.querySelector('input').value,model:document.querySelector('[data-testid=accepted]').textContent})`);for(const i of [0,1,2,3]){const live=await page(`endpoint-${i}`,mode,async(e,send)=>{await endpoints(e,send,i);return read(e)});for(const cold of [false,true])expect(live).toEqual(await page(`endpoint-rebuilt-${i}`,mode,read,s=>cold?s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,''):s))}});
 
 for(const mode of ['release','development'])test(`${mode} missing observed range bounds fails the native Home regression`,async()=>{await expect(page('endpoint-0',mode,endpointHome,s=>once(s,'step:n.step,min:n.min,max:n.max','step:n.step'))).rejects.toThrow('1e-10')});
 
@@ -478,8 +479,8 @@ const rangeState=e=>e(`({
  value:document.querySelector('input').value
 })`);
 const legacyNumber=s=>once(s,
- "const number=(s,f)=>/^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?$/i.test(s)&&Number.isFinite(+s)?+s:f;",
- "const number=(s,f)=>s&&Number.isFinite(+s)?+s:f;");
+ "const number=(s,f)=>/^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?$/i.test(s)&&isFinite(s)?+s:f;",
+ "const number=(s,f)=>s&&isFinite(s)?+s:f;");
 for(const mode of ['release','development']){
  test(`${mode} native range with hexadecimal step advances by one and agrees with a rebuild`,async()=>{
   const live=await page('range-hex',mode,hexStep);

@@ -229,6 +229,10 @@ extension SessionView {
   }
 
   func apply(_ revision: Revision) throws {
+    try autoreleasepool { try applyRevisionBody(revision) }
+  }
+
+  private func applyRevisionBody(_ revision: Revision) throws {
     let whole = revision.header.whole != 0
     let removed = revision.removals.compactMap {
       $0.table == SceneTable.node.rawValue ? UInt32(truncatingIfNeeded: $0.key) : nil
@@ -412,7 +416,7 @@ extension SessionView {
     let recycle = (!retiring.isEmpty || !retiredViews.isEmpty) && rowRecycleAllowed
     if !recycle && !retiredViews.isEmpty { retiredViews = MacRetiredViews() }
     let batchRetire = retiring.count > 1
-    let canPool = batchRetire && recycle
+    let canPool = batchRetire && recycle && !revision.nodes.isEmpty
     var pool = MacRetirePool()
     var lockedViews = Set<ObjectIdentifier>()
     if canPool {
@@ -710,7 +714,9 @@ extension SessionView {
     pool.detachUnclaimed { self.detachView($0, recycle: recycle, unlink: $1) }
     detachDemotedViews()
     placementScale = grid.scale
-    if whole || snapshot.hasTable(.site) { applyMacGroupedLines(self, snapshot, placementIds) }
+    if (whole && !firstMount) || snapshot.hasTable(.site) {
+      applyMacGroupedLines(self, snapshot, placementIds)
+    }
     applyMacSectionHeaders(
       self, snapshot, placementIds, changed: whole || newScale ? nil : touched)
     lastApplyPlacementCount = placedCount
@@ -757,6 +763,46 @@ extension SessionView {
       let title = snapshotDocumentTitle(self, snapshot)
       if !title.isEmpty, window.title != title { window.title = title }
     }
+    if retiring.count >= 64 { compactSessionTables(floor: 128) }
+    if idleTrim != nil || retiring.count >= 32 || !retiredViews.isEmpty { scheduleMacIdleTrim() }
+  }
+
+  private func compactSessionTables(floor: Int) {
+    compactMacDict(&views, floor: floor)
+    compactMacSet(&hiddenByScene, floor: floor)
+    compactMacDict(&testIds, floor: floor)
+    compactMacDict(&testIdSlots, floor: floor)
+    fieldMaterials.compact(floor: floor)
+    fades.compact(floor: floor)
+  }
+
+  private func scheduleMacIdleTrim() {
+    let delay = 2.0
+    if let idleTrim {
+      idleTrim.fireDate = Date(timeIntervalSinceNow: delay)
+      return
+    }
+    idleTrim = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated { self?.performMacIdleTrim() }
+    }
+  }
+
+  private func performMacIdleTrim() {
+    idleTrim = nil
+    guard !retired else { return }
+    guard trimMacScrollReports(self) else { return scheduleMacIdleTrim() }
+    autoreleasepool {
+      retiredViews = MacRetiredViews()
+      updateFonts = MacUpdateFonts()
+      compactSessionTables(floor: 64)
+      trimMacImageCaches(self)
+      trimMacFontCaches(self)
+      trimMacDialogCaches(self)
+      trimMacWorkspaceCaches(self)
+      trimMacMaterialCaches(self)
+    }
+    // Worker windows already return allocator pages after three quiet seconds.
+    if !macCoreOffMain { releaseMacAllocatorPages() }
   }
 
   @discardableResult
@@ -1116,7 +1162,9 @@ extension SessionView {
         role: mapAppKitRole(snapshot.role(id), pressable: true).0,
         label: name.isEmpty ? rawText : name, identifier: identifier ?? "",
         enabled: !disabled && !inert, hidden: axHidden)
-      linkText.onPress = { [weak self] in _ = self?.performAccessiblePress(id, mouse: $0) }
+      if linkText.onPress == nil {
+        linkText.onPress = { [weak self] in _ = self?.performAccessiblePress(id, mouse: $0) }
+      }
       return z
     }
 
@@ -1163,7 +1211,9 @@ extension SessionView {
         bindDragLink(control, node, snapshot)
         bindSpringLink(control, node, snapshot)
         syncMacChoice(control, snapshot)
-        control.onPress = { [weak self] in _ = self?.performAccessiblePress(id, mouse: $0) }
+        if control.onPress == nil {
+          control.onPress = { [weak self] in _ = self?.performAccessiblePress(id, mouse: $0) }
+        }
         if let caption {
           let owner = caption.owner
           let size = CGFloat(snapshot.font(owner) ?? Float(NSFont.systemFontSize))
@@ -1334,20 +1384,20 @@ extension SessionView {
     let ap = window?.appearance ?? appearance
     var fonts = MacUpdateFonts()
     for id in ids {
-      guard let view = views[id] else { continue }
-      if let box = view as? SceneBoxView, !(box is SceneLinkTextView) {
-        box.invalidateLayer()
-        box.needsDisplay = true
-        applyAppBoxShadow(box, id, snapshot, self)
-        refreshAppMaterialAppearance(box, ap)
-      } else if let node = snapshot.node(id) {
-        do {
-          try configureView(view, id: id, node: node, snapshot: snapshot, fonts: &fonts)
-        } catch {
-          presentRefusal(String(describing: error))
+      autoreleasepool {
+        guard let view = views[id] else { return }
+        if let box = view as? SceneBoxView, !(box is SceneLinkTextView) {
+          box.invalidateLayer()
+          box.needsDisplay = true
+          applyAppBoxShadow(box, id, snapshot, self)
+          refreshAppMaterialAppearance(box, ap)
+        } else if let node = snapshot.node(id) {
+          do {
+            try configureView(view, id: id, node: node, snapshot: snapshot, fonts: &fonts)
+          } catch { presentRefusal(String(describing: error)) }
+          (view as? SceneLinkTextView)?.textView.needsDisplay = true
+          view.needsDisplay = true
         }
-        (view as? SceneLinkTextView)?.textView.needsDisplay = true
-        view.needsDisplay = true
       }
     }
   }

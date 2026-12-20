@@ -417,11 +417,16 @@ class ScreenController: LaunchScreen {
       #if ALERTS
         if dialogues.coversAccessibility(of: dialogues.hostController()) { return [] }
       #endif
-      return appendTabBarAccessibility(self, rootAccessibilityCore(content))
+      guard let elements = rootAccessibilityCore(content) else { return [] }
+      return appendTabBarAccessibility(self, elements)
     }
     @inline(__always)
-    private func rootAccessibilityCore(_ content: () -> [Any]) -> [Any] {
+    private func rootAccessibilityCore(_ content: () -> [Any]) -> [Any]? {
       #if NAVIGATION
+        // UIKit reads the presented stack separately. Omit the presenter's tabs too.
+        for nav in modals.navigation.values where !nav.isBeingDismissed {
+          if nav.presentingViewController?.presentedViewController === nav { return nil }
+        }
         if !navigation.isEmpty, let snapshot {
           let controllers =
             mountOrder(snapshot.all).compactMap { navigation[$0] } + splitColumnNavs()
@@ -433,13 +438,7 @@ class ScreenController: LaunchScreen {
             !view.isHidden && !view.accessibilityElementsHidden && view.alpha > 0.01
           }
           func mounted(_ view: UIView) -> Bool {
-            var current: UIView? = view
-            while let ancestor = current {
-              if ancestor === self { return true }
-              if !visible(ancestor) { return false }
-              current = ancestor.superview
-            }
-            return false
+            sequence(first: view, next: \.superview).first { $0 === self || !visible($0) } === self
           }
           for controller in controllers {
             guard let root = controller.viewIfLoaded, mounted(root) else { continue }

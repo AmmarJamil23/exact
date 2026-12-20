@@ -11,25 +11,13 @@ pub const fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
 
 /// Parse CSS hex notation: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`.
 pub fn parse_hex(text: &str) -> Option<u32> {
-    let hex = text.strip_prefix('#')?;
-    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    let bytes = hex.as_bytes();
-    let (r, g, b, a) = match bytes.len() {
-        3 | 4 => {
-            let mut v = [0u8; 4];
-            for (i, c) in bytes.iter().enumerate() {
-                let d = digit(*c)?;
-                v[i] = d * 17;
-            }
-            (v[0], v[1], v[2], if bytes.len() == 4 { v[3] } else { 255 })
-        }
-        6 | 8 => {
-            let mut v = [0u8; 4];
-            for (i, pair) in bytes.chunks(2).enumerate() {
-                v[i] = digit(pair[0])? * 16 + digit(pair[1])?;
-            }
-            (v[0], v[1], v[2], if bytes.len() == 8 { v[3] } else { 255 })
-        }
+    let d = |b: u8| (b as char).to_digit(16).map(|n| n as u8);
+    let p = |hi, lo| Some((d(hi)? << 4) | d(lo)?);
+    let (r, g, b, a) = match *text.strip_prefix('#')?.as_bytes() {
+        [r, g, b] => (d(r)? * 17, d(g)? * 17, d(b)? * 17, 255),
+        [r, g, b, a] => (d(r)? * 17, d(g)? * 17, d(b)? * 17, d(a)? * 17),
+        [r0, r1, g0, g1, b0, b1] => (p(r0, r1)?, p(g0, g1)?, p(b0, b1)?, 255),
+        [r0, r1, g0, g1, b0, b1, a0, a1] => (p(r0, r1)?, p(g0, g1)?, p(b0, b1)?, p(a0, a1)?),
         _ => return None,
     };
     Some(pack_rgba(r, g, b, a))
@@ -38,29 +26,22 @@ pub fn parse_hex(text: &str) -> Option<u32> {
 /// Parse a legacy 8-bit sRGB CSS colour: hex, `rgb()`, `hsl()`, `hwb()`,
 /// named colours, or `transparent`.
 pub fn parse_srgb(text: &str) -> Option<u32> {
-    let text = text.trim();
-    if text.eq_ignore_ascii_case("transparent") {
-        return Some(0);
-    }
-    parse_hex(text).or_else(|| match exact_color::parse(text)? {
-        exact_color::Parsed::Legacy(c, _) => {
-            Some(pack_rgba(c.r, c.g, c.b, (c.a * 255.0).round() as u8))
-        }
+    match classify_branch(text)? {
+        ParsedColor::Fixed(color) => Some(color),
         _ => None,
-    })
+    }
 }
 
 /// The comma between two colours, not one inside an `rgb(...)`.
 pub fn top_level_comma(inner: &str) -> Option<usize> {
     let mut depth = 0usize;
     inner.find(|c| {
-        match c {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return true,
-            _ => {}
+        if c == '(' {
+            depth += 1;
+        } else if c == ')' {
+            depth = depth.saturating_sub(1);
         }
-        false
+        c == ',' && depth == 0
     })
 }
 
@@ -86,7 +67,7 @@ pub fn parse_color_value(text: &str) -> Option<ParsedColor> {
     if trimmed.starts_with('#') {
         return parse_hex(trimmed).map(ParsedColor::Fixed);
     }
-    if COLOR_ROLES.iter().any(|role| *role == trimmed) {
+    if COLOR_ROLES.contains(&trimmed) {
         return Some(ParsedColor::Unsupported("role"));
     }
     if trimmed.starts_with("-exact-platform-color(") && trimmed.ends_with(')') {
@@ -104,23 +85,33 @@ pub fn parse_color_value(text: &str) -> Option<ParsedColor> {
         .and_then(|s| s.strip_suffix(')'))
     {
         let comma = top_level_comma(inner)?;
-        let light = &inner[..comma];
-        let dark = &inner[comma + 1..];
-        if let (Some(a), Some(b)) = (parse_srgb(light), parse_srgb(dark)) {
-            return Some(ParsedColor::LightDark(a, b));
+        return Some(
+            match (
+                classify_branch(&inner[..comma])?,
+                classify_branch(&inner[comma + 1..])?,
+            ) {
+                (ParsedColor::Fixed(a), ParsedColor::Fixed(b)) => ParsedColor::LightDark(a, b),
+                _ => ParsedColor::Unsupported("wide-gamut"),
+            },
+        );
+    }
+    classify_branch(trimmed)
+}
+
+fn classify_branch(text: &str) -> Option<ParsedColor> {
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("transparent") {
+        return Some(ParsedColor::Fixed(0));
+    }
+    if let Some(hex) = parse_hex(text) {
+        return Some(ParsedColor::Fixed(hex));
+    }
+    Some(match exact_color::parse(text)? {
+        exact_color::Parsed::Legacy(c, _) => {
+            ParsedColor::Fixed(pack_rgba(c.r, c.g, c.b, (c.a * 255.0).round() as u8))
         }
-        if exact_color::parse(light.trim()).is_some() && exact_color::parse(dark.trim()).is_some() {
-            return Some(ParsedColor::Unsupported("wide-gamut"));
-        }
-        return None;
-    }
-    if let Some(c) = parse_srgb(trimmed) {
-        return Some(ParsedColor::Fixed(c));
-    }
-    if exact_color::parse(trimmed).is_some() {
-        return Some(ParsedColor::Unsupported("wide-gamut"));
-    }
-    None
+        _ => ParsedColor::Unsupported("wide-gamut"),
+    })
 }
 
 /// SVG paint syntax (`none`, `currentColor`, `url(#id)`, or a colour).
@@ -151,11 +142,11 @@ impl SvgPaint {
 
     fn parse_non_url(t: &str) -> Option<SvgPaint> {
         if t.eq_ignore_ascii_case("none") {
-            return Some(SvgPaint::None);
+            Some(SvgPaint::None)
+        } else if t.eq_ignore_ascii_case("currentcolor") {
+            Some(SvgPaint::CurrentColor)
+        } else {
+            parse_color_value(t).map(SvgPaint::Color)
         }
-        if t.eq_ignore_ascii_case("currentcolor") {
-            return Some(SvgPaint::CurrentColor);
-        }
-        parse_color_value(t).map(SvgPaint::Color)
     }
 }

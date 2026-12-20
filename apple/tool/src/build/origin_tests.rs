@@ -843,3 +843,26 @@ fn arrangement_controllers_only_link_for_the_routed_panes_hatch() {
         );
     }
 }
+
+#[test]
+fn search_and_arrangement_share_one_pane_controller_when_needed() {
+    for search in [false, true] {
+        for arranged in [false, true] {
+            let mut hooks = super::swift_hooks::SwiftHooks {
+                window_host: true,
+                scroll: true,
+                header_search: search,
+                ..Default::default()
+            };
+            hooks.owner.search_detail = true;
+            hooks.owner.arrangement = arranged;
+            let mut links = String::new();
+            hooks.emit(&mut links);
+            assert_eq!(
+                links.matches("class ContentPane:").count(),
+                usize::from(search || arranged),
+                "search={search}, arranged={arranged}"
+            );
+        }
+    }
+}

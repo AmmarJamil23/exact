@@ -6761,6 +6761,96 @@
    "same": true,
    "absent": true,
    "inherited": true
+  },
+  "text_shadow=\"none\"": {
+   "generated": "position:relative;display:flex;text-shadow:none;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "text_shadow=\"1px 2px 3px #555555\"": {
+   "generated": "position:relative;display:flex;text-shadow:1px 2px 3px #555555ff;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "text_shadow=\"0px 0px 4px red\"": {
+   "generated": "position:relative;display:flex;text-shadow:0px 0px 4px #ff0000ff;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "text_shadow=\"-1px 2px\"": {
+   "generated": "position:relative;display:flex;text-shadow:-1px 2px 0px currentcolor;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "text_shadow=\"1px 2px 3px light-dark(#555555, #aaaaaa)\"": {
+   "generated": "position:relative;display:flex;text-shadow:1px 2px 3px light-dark(#555555ff, #aaaaaaff);",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "text_shadow=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": true
+  },
+  "font_variation_settings=\"normal\"": {
+   "generated": "position:relative;display:flex;font-variation-settings:normal;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "font_variation_settings=\"'wght' 500\"": {
+   "generated": "position:relative;display:flex;font-variation-settings:\"wght\" 500;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "font_variation_settings=\"'a\\\"bc' 25\"": {
+   "generated": "position:relative;display:flex;font-variation-settings:\"a\\\"bc\" 25;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "font_variation_settings=\"'wdth' 80, 'wght' 300\"": {
+   "generated": "position:relative;display:flex;font-variation-settings:\"wdth\" 80, \"wght\" 300;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "font_variation_settings=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": true
+  },
+  "font_feature_settings=\"normal\"": {
+   "generated": "position:relative;display:flex;font-feature-settings:normal;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "font_feature_settings=\"'liga' 0\"": {
+   "generated": "position:relative;display:flex;font-feature-settings:\"liga\" 0;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "font_feature_settings=\"'tnum', 'smcp'\"": {
+   "generated": "position:relative;display:flex;font-feature-settings:\"tnum\", \"smcp\";",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "font_feature_settings=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": true
   }
  }
 }

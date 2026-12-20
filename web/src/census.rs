@@ -38,6 +38,9 @@ pub(crate) struct PublicationWork {
     pub(crate) restrict_kept_documents: bool,
     pub(crate) count_publication_handlers: bool,
     pub(crate) route_candidates: std::cell::Cell<usize>,
+    pub(crate) native_route_invariants: std::cell::Cell<usize>,
+    pub(crate) native_route_actions: std::cell::Cell<usize>,
+    pub(crate) native_route_timer_checks: std::cell::Cell<usize>,
     pub(crate) inline_timer_tables: bool,
     pub(crate) name_guard_evaluations: std::cell::Cell<usize>,
     pub(crate) name_guard_selections: std::cell::Cell<usize>,
@@ -192,6 +195,7 @@ pub(crate) struct Census {
     pub paint: Option<crate::paint_edit::Preparation>,
     pub edit_scripts: Option<crate::tokens::EditScripts>,
     pub asset_cache: Option<std::sync::Arc<crate::assets::Cache>>,
+    pub app_bundle: Option<exact_js_ts_build::AppBundleCache>,
     #[cfg(test)]
     pub asset_work: (usize, usize),
     /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.

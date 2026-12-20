@@ -326,26 +326,28 @@ fn ranges_for_key(
     }
     if let Some(name) = key.strip_prefix("command.") {
         let command = |ins: Instruction, id| {
+            let called = ctx.plan.str(id);
             ins.op == Opcode::Command
-                && ctx.plan.str(id) == name
-                && (ctx.host != "android"
-                    || name != "scrollIntoView"
-                    || element_reveal(name, ins.args[1]))
+                && match name {
+                    "openURL.reply" => called == "openURL" && ins.args[1] == 2,
+                    "scrollIntoView" if ctx.host == "android" => {
+                        element_reveal(called, ins.args[1])
+                    }
+                    _ => called == name,
+                }
         };
-        let sites =
-            if name == "copyText" && ctx.host != "preview" && ctx.plan.module_named(name).is_none()
-            {
-                call_sites(
-                    ctx,
-                    exact_core_plan::native_action_entries(ctx.plan),
-                    |ins, id| {
-                        ins.op == Opcode::Command
-                            && exact_core_plan::clipboard_command(ctx.plan, ctx.plan.str(id))
-                    },
-                )
-            } else {
-                call_sites(ctx, all_actions(ctx.plan), command)
-            };
+        let sites = if name == "copyText" && ctx.plan.module_named(name).is_none() {
+            call_sites(
+                ctx,
+                exact_core_plan::native_action_entries(ctx.plan),
+                |ins, id| {
+                    ins.op == Opcode::Command
+                        && exact_core_plan::clipboard_command(ctx.plan, ctx.plan.str(id))
+                },
+            )
+        } else {
+            call_sites(ctx, all_actions(ctx.plan), command)
+        };
         return sites.into_iter().filter_map(to_range).collect();
     }
     let style = key

@@ -206,6 +206,30 @@ fn routes_spelled_and_router_cache_match_fresh_reads_and_reject_malformed_values
 }
 
 #[test]
+fn visit_ids_stay_unique_across_tabs_and_large_stacks() {
+    let routes = Routes::new(&parity_plan()).unwrap();
+    let mut router = routes.table.launch("/", false).0;
+    let first = router.tabs[0].stack[0].id;
+    let last = router.tabs.last_mut().unwrap();
+    let entry = last.stack[0].clone();
+    for _ in 0..32 {
+        let mut visit = entry.clone();
+        visit.id = router.next;
+        router.next += 1;
+        last.stack.push(visit);
+    }
+    assert_eq!(
+        routes.router(&routes.value(&router)).as_ref(),
+        Some(&router)
+    );
+    for index in [0, 31, 32] {
+        let mut duplicate = router.clone();
+        duplicate.tabs.last_mut().unwrap().stack[index].id = first;
+        assert!(routes.router(&routes.value(&duplicate)).is_none());
+    }
+}
+
+#[test]
 fn escaped_page_slug_keeps_the_declared_window_policy() {
     let plan = contract::compile(
         r#"routes nav:

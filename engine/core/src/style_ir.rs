@@ -13,7 +13,7 @@ mod tokens;
 mod typography;
 mod wire;
 use crate::CoreFault::{self, MalformedStyle};
-use alloc::{rc::Rc, vec::Vec};
+use alloc::{rc::Rc, sync::Arc, vec::Vec};
 pub use typography::{apply_text_transform, TypographyRows};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -901,6 +901,16 @@ impl TextPresentation {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Tokens(Option<Arc<Vec<(u16, Option<StyleValue>)>>>);
+
+impl core::ops::Deref for Tokens {
+    type Target = [(u16, Option<StyleValue>)];
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComputedStyle {
     pub text: TextPresentation,
@@ -941,7 +951,7 @@ pub struct ComputedStyle {
     /// Named styles and root-relative lengths read the body even under a fixed font.
     pub(crate) named: bool,
     inset_hidden: bool,
-    tokens: Vec<(u16, Option<StyleValue>)>,
+    tokens: Tokens,
 }
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(core::mem::size_of::<ComputedStyle>() <= 384);
@@ -983,7 +993,7 @@ impl Default for ComputedStyle {
             inherits: 4095,
             named: false,
             inset_hidden: false,
-            tokens: Vec::new(),
+            tokens: Tokens::default(),
         }
     }
 }
@@ -1070,12 +1080,6 @@ impl ComputedStyle {
     }
     pub fn written(&self, property: StylePropId) -> bool {
         (1..=64).contains(&property.0) && self.written & (1 << (property.0 - 1)) != 0
-    }
-    pub(crate) fn try_copy(&self) -> Result<Self, CoreFault> {
-        Ok(Self {
-            tokens: copy_slice(&self.tokens)?,
-            ..*self
-        })
     }
     pub(crate) fn layout_equal(&self, other: &Self) -> bool {
         // Properties whose authored-vs-implied presence changes default box sizing or
@@ -1194,11 +1198,16 @@ impl ComputedStyle {
 
     fn set_extension(&mut self, property: StylePropId, value: StyleValue) -> Result<(), CoreFault> {
         let id = property.0 | 0x8000;
-        match self.tokens.binary_search_by_key(&id, |(id, _)| *id) {
-            Ok(at) => self.tokens[at].1 = Some(value),
+        let shared = self.tokens.0.get_or_insert_with(Arc::default);
+        if Arc::get_mut(shared).is_none() {
+            *shared = Arc::new(copy_slice(shared)?);
+        }
+        let tokens = Arc::get_mut(shared).unwrap();
+        match tokens.binary_search_by_key(&id, |entry| entry.0) {
+            Ok(at) => tokens[at].1 = Some(value),
             Err(at) => {
-                self.tokens.try_reserve(1)?;
-                self.tokens.insert(at, (id, Some(value)));
+                tokens.try_reserve(1)?;
+                tokens.insert(at, (id, Some(value)));
             }
         }
         Ok(())

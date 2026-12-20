@@ -2396,9 +2396,9 @@
           "u32",
           [
             0,
-            1
+            2
           ],
-          "LLP 1253.000 D5. Style the source of a Markdown text area."
+          "LLP 1253.000 D5. 0 for plain source, 1 for Markdown, 2 for Markdown with paragraph breaks on Return."
         ],
         [
           "selection_change",
@@ -4408,6 +4408,7 @@
     {
       "name": "BorderPattern",
       "rows": "border_patterns",
+      "accent_shift": 27,
       "presented": true,
       "key": [
         "node"
@@ -4424,7 +4425,7 @@
         ]
       ],
       "rules": {
-        "styles": "Low to high bytes carry the top, right, bottom and left kernel border style tags. Zero for a solid or absent side. Omit the row when all four are zero."
+        "styles": "Each byte starts with the pattern tag for one side in top, right, bottom, left order. Zero means solid or absent. Native layouts reserve bits 27 through 31 for the accent on the background and those four sides. Omit a zero word."
       }
     },
     {
@@ -4754,6 +4755,28 @@
         "appkit": "View",
         "painted": "Nothing",
         "android": "Nothing"
+      }
+    },
+    {
+      "name": "ParagraphLinks",
+      "rows": "paragraph_links",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "links",
+          "str"
+        ]
+      ],
+      "rules": {
+        "links": "One line per visible HTTP or HTTPS link, with its UTF-16 start, length and destination separated by colons. Only the first two colons delimit fields."
       }
     },
     {
@@ -5513,8 +5536,8 @@
   },
   "audio_version_bit": 65536,
   "hatches_version_bit": 131072,
-  "native_version": 279,
-  "admission_version": 280,
+  "native_version": 287,
+  "admission_version": 288,
   "field_traits": {
     "content": [
       [
@@ -6171,8 +6194,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 281,
-  "admission_vector_version": 282,
+  "native_vector_version": 289,
+  "admission_vector_version": 290,
   "vector_kinds": [
     {
       "name": "Svg",

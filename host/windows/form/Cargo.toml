@@ -16,6 +16,7 @@ bench = false
 
 [features]
 apps = []
+documents = ["markdown", "dep:tempfile", "windows/Win32_UI_Controls_Dialogs", "windows/Win32_Storage_FileSystem"]
 markdown = ["exact-windows-editor/markdown"]
 gpu-fields = ["exact-windows-editor/gpu-fields", "windows/Win32_System_RemoteDesktop"]
 
@@ -26,6 +27,7 @@ contract = { path = "../../../contract/cli" }
 contract = { path = "../../../contract/cli" }
 
 [dependencies]
+tempfile = { version = "3", optional = true }
 exact-plan = { path = "../../../plan" }
 exact-core-plan = { path = "../../../engine/core-plan" }
 exact-core-link = { path = "../../../engine/core-link" }
@@ -36,7 +38,7 @@ exact-windows-editor = { path = "../editor" }
 exact-windows = { path = ".." }
 
 [target.'cfg(windows)'.dependencies]
-exact-windows = { path = "..", features = ["directwrite"] }
+exact-windows = { path = "..", features = ["directwrite", "clipboard-paste"] }
 exact-windows-password = { path = "../password" }
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [

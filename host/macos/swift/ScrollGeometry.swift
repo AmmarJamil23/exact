@@ -53,7 +53,7 @@
       guard let port = host.views[id.node] as? SceneScrollView,
         host.snapshot?.node(id.node)?.generation == id.generation
       else { continue }
-      if macCoreOffMain && reported[id.node] == nil {
+      if reported[id.node] == nil {
         reported[id.node] = target == 2 ? .mounted(prior) : .detached
       }
       let reading: Reading

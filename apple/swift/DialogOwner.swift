@@ -21,7 +21,7 @@ import UIKit
       controller.updateFitHeight(CGFloat(node.height))
       guard
         let change = host.submitControllerSample(
-          controller, content, id, generation, session, safe: content.safeAreaInsets, cover: false)
+          controller, content, id, generation, session, cover: false)
       else { return }
       controller.measured = true
       result = change

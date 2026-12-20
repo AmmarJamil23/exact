@@ -33,7 +33,7 @@ import UIKit
 
 // Simulator acceptance calls the handlers below URL delivery and touch dispatch.
 extension FrameObserver {
-  func navigationWalk(_ controller: ScreenController) -> Bool {
+  @MainActor func navigationWalk(_ controller: ScreenController) -> Bool {
     guard let file = argument("--navigation-walk"), let name = argument("--tree"),
       let h = controller.sessions.first
     else { return false }
@@ -42,7 +42,9 @@ extension FrameObserver {
       guard let steps = try JSONSerialization.jsonObject(with: bytes) as? [[String: String]] else {
         throw NSError(domain: "navigation walk needs steps with string values", code: 1)
       }
-      guard let window = h.window else { return true }
+      // A full-screen presentation can detach its presenter from the window.
+      guard let window = h.window ?? h.modals.presentedWindow
+      else { return true }
       #if REPORTS
         if walk.isEmpty, steps.contains(where: { $0["rotate"] != nil }),
           h.viewport.width > h.viewport.height
@@ -268,6 +270,9 @@ extension FrameObserver {
         {
           reading["sheetContentFrame"] = rect(
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
+          if let port = stack.topViewController?.contentScrollView(for: .top) {
+            reading["sheetScrollFrame"] = rect(port.convert(port.bounds, to: window))
+          }
         }
       }
       reading["url"] = h.session.map { session in stringBytes { exact_session_url(session, $0) } }
@@ -945,16 +950,7 @@ extension FrameObserver {
       else { throw NSError(domain: "walk cannot focus \(name)", code: 1) }
     }
     #if CLOCK
-      func wakeClock() {
-        #if CAPTURED_CLOCK
-          if let arm = h.wake.arm { h.wake.fire(h, arm, now: hostNow() + 60_000) }
-        #else
-          guard let session = h.session else { return }
-          if !exact_session_wake(session, hostNow() + 60_000) { h.refuse(h.sessionError()) }
-          h.take()
-        #endif
-      }
-      if step["wake-before-edit"] != nil { wakeClock() }
+      if step["wake-before-edit"] != nil { try wakeFieldClock(h, advance: true) }
     #endif
     #if NATIVE_HINTS && CAPTURED_SESSION && !CAPTURED_SHOWN
       if step["fill"].flatMap(Int.init) != nil {
@@ -962,12 +958,12 @@ extension FrameObserver {
       }
     #elseif NATIVE_HINTS
       if let count = step["fill"].flatMap(Int.init) {
-        let useLabel = h.seeded("field-fills-label")
-        guard
-          let control = h.views.values.first(where: {
-            $0.accessibilityLabel == "Fill queue" && (useLabel ? $0 is UILabel : $0 is UIButton)
-          }),
-          let snapshot = h.snapshot, let node = snapshot.node(control.tag), let session = h.session
+        let control =
+          h.seeded("field-fills-label")
+          ? h.views.values.first { ($0 as? UILabel)?.text == "Fill queue" }
+          : h.views.values.first { ($0 as? UIButton)?.accessibilityLabel == "Fill queue" }
+        guard let control, let snapshot = h.snapshot, let node = snapshot.node(control.tag),
+          let session = h.session
         else {
           throw NSError(domain: "queue fill control is absent", code: 1)
         }
@@ -1262,10 +1258,10 @@ extension FrameObserver {
         field.text = secret
         field.sendActions(for: .editingChanged)
       }
-      if let name = step["keyboard-return"] { try walkFieldReturn(name, step, h) }
+      try walkFieldKeys(step, h)
     #endif
     #if CLOCK
-      if step["wake"] != nil { wakeClock() }
+      if let wake = step["wake"] { try wakeFieldClock(h, advance: wake == "now") }
     #endif
     #if ALERTS
       if let name = step["show-dialog"] {

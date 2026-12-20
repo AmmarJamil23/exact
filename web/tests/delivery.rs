@@ -572,6 +572,48 @@ const SEEDS: &[(&str, &[(&str, &str)], &str)] = &[
         "blob collection",
     ),
     (
+        "repeated root treated as a successor",
+        &[
+            ("const held = chain.indexOf(rootText);", "const held = -1;"),
+        ],
+        "a static origin repeats its root chain",
+    ),
+    (
+        "held root sought at the first entry only",
+        &[
+            ("let skip = held + 1;", "let skip = held === 0 ? 1 : 0;"),
+        ],
+        "one published root chain serves every install",
+    ),
+    (
+        "held root matched by version",
+        &[
+            ("const held = chain.indexOf(rootText);", "const held = (await Promise.all(chain.map((text) => parseRoot(text).then((r) => r.version, () => 0)))).indexOf(root.version);"),
+        ],
+        "one published root chain serves every install",
+    ),
+    (
+        "earlier roots skipped whatever their versions",
+        &[
+            ("const expected = earlier?.version === root.version - held + i;", "const expected = earlier !== null;"),
+        ],
+        "one published root chain serves every install",
+    ),
+    (
+        "earlier roots skipped whatever their owner",
+        &[
+            ("if (!expected || earlier.domain !== root.domain || earlier.channel !== root.channel) skip = 0;", "if (!expected) skip = 0;"),
+        ],
+        "one published root chain serves every install",
+    ),
+    (
+        "unparsed earlier entries skipped",
+        &[
+            ("const earlier = await parseRoot(chain[i]).catch(() => null);", "const earlier = await parseRoot(chain[i]).catch(() => ({ ...root, version: root.version - held + i }));"),
+        ],
+        "one published root chain serves every install",
+    ),
+    (
         "upgrade resets timestamp floor",
         &[
             ("      st.rootText = bootstrap.root_text;\n      st.timestampFloorKeys", "      st.rootText = bootstrap.root_text;\n      st.timestampSeqFloor = 0;\n      st.timestampSha256 = null;\n      st.timestampFloorKeys"),

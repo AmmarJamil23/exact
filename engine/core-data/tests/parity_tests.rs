@@ -202,6 +202,11 @@ fn kept_request_key_and_image_roundtrip_match_reference() {
     let sec_res = b.resource("sec_res", "sec_src", &[s_expr], leaf_ty, None);
     b.set_resource_keep(sec_res);
 
+    let extra = ["one", "two", "three", "four"].map(|name| {
+        let id = b.resource(name, "pub_src", &[s_expr, n_expr, s_expr], node_ty, None);
+        b.set_resource_keep(id);
+        id.0 as usize
+    });
     let plan = b.finish().expect("valid plan");
     let leaf = Value::record(vec![Value::str("l1"), Value::Number(42.5)]);
     let args_pub = [Value::str("alpha"), Value::Number(7.0), leaf.clone()];
@@ -249,6 +254,14 @@ fn kept_request_key_and_image_roundtrip_match_reference() {
         Some(" \"etag-1\" ".into()),
         Some("Wed, 21 Oct 2026 07:28:00 GMT".into()),
     ));
+    // Exercise both sides of the switch from direct to indexed lookup.
+    let mut many = img.clone();
+    for i in extra {
+        assert!(many.record(&plan, i, pub_key, node_val.clone()));
+        let wire = many.encode();
+        assert_eq!(KeptImage::decode(&plan, &wire).as_ref(), Some(&many));
+        assert!(KeptImage::decode(&plan, &wire[..wire.len() - 1]).is_none());
+    }
     let encoded = img.encode();
     let decoded = KeptImage::decode(&plan, &encoded).expect("valid decode");
     assert_eq!(decoded, img);

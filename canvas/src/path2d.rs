@@ -108,9 +108,9 @@ impl PathData {
 
     #[allow(clippy::too_many_arguments)]
     fn ellipse(&mut self, x: f64, y: f64, rx: f64, ry: f64, rot: f64, s: f64, e: f64, ac: bool) {
-        let (first, segs) = geom::ellipse(x, y, rx, ry, rot, s, e, ac);
+        let (first, segs, len) = geom::ellipse_stack(x, y, rx, ry, rot, s, e, ac);
         self.line_to(first.0, first.1);
-        self.segments(&segs);
+        self.segments(&segs[..len]);
     }
 }
 
@@ -154,6 +154,7 @@ impl Path2d {
         p
     }
 
+    #[cfg(test)]
     pub(crate) fn segs(&self) -> Vec<PathSeg> {
         let segments = self.d().segs.clone();
         #[cfg(test)]
@@ -178,31 +179,46 @@ impl Path2d {
         if !m.operands().iter().all(|v| v.is_finite()) {
             return throw("TypeError", "The matrix has non-finite entries.");
         }
-        let (segs, mut added) = (path.segs(), path.d().outline);
-        let mut d = self.d();
-        // An empty path takes the added one's points through the matrix,
-        // in single precision as the browser maps them.
-        added.through(*m);
-        let outline = match d.outline {
-            Outline::Empty => added,
-            _ => Outline::Other,
-        };
-        for s in segs {
-            let t = transform(s, *m);
-            match t {
-                PathSeg::Move(x, y) => d.move_to(x, y),
-                PathSeg::Close => d.close(),
-                PathSeg::Line(x, y) => {
-                    d.segs.push(t);
-                    d.last((x, y))
-                }
-                PathSeg::Quad(_, _, x, y) | PathSeg::Cubic(_, _, _, _, x, y) => {
-                    d.segs.push(t);
-                    d.last((x, y))
+        let apply = |d: &mut PathData, src_segs: &[PathSeg], mut added: Outline| {
+            // An empty path takes the added one's points through the matrix,
+            // in single precision as the browser maps them.
+            added.through(*m);
+            let outline = match d.outline {
+                Outline::Empty => added,
+                _ => Outline::Other,
+            };
+            d.segs.reserve(src_segs.len());
+            for &s in src_segs {
+                let t = transform(s, *m);
+                match t {
+                    PathSeg::Move(x, y) => d.move_to(x, y),
+                    PathSeg::Close => d.close(),
+                    PathSeg::Line(x, y) => {
+                        d.segs.push(t);
+                        d.last((x, y))
+                    }
+                    PathSeg::Quad(_, _, x, y) | PathSeg::Cubic(_, _, _, _, x, y) => {
+                        d.segs.push(t);
+                        d.last((x, y))
+                    }
                 }
             }
+            d.outline = outline;
+        };
+        if std::ptr::eq(self, path) {
+            let mut d = self.d();
+            let segs = d.segs.clone();
+            let added = d.outline;
+            apply(&mut d, &segs, added);
+        } else if (self as *const Path2d as usize) < (path as *const Path2d as usize) {
+            let mut d = self.d();
+            let src = path.d();
+            apply(&mut d, &src.segs, src.outline);
+        } else {
+            let src = path.d();
+            let mut d = self.d();
+            apply(&mut d, &src.segs, src.outline);
         }
-        d.outline = outline;
         Ok(())
     }
 
@@ -281,7 +297,7 @@ impl Path2d {
                 return throw("RangeError", format!("Radius value {v} is negative."));
             }
         }
-        let (start, segs) = geom::round_rect(x, y, w, h, radii);
+        let (start, segs) = geom::round_rect_stack(x, y, w, h, radii);
         let mut d = self.d();
         d.move_to(start.0, start.1);
         d.segments(&segs);
@@ -354,11 +370,11 @@ impl Path2d {
             );
         }
         let p0 = d.subpath.map(|s| s.1).unwrap_or((0.0, 0.0));
-        match geom::arc_to(p0, (x1, y1), (x2, y2), r) {
+        match geom::arc_to_stack(p0, (x1, y1), (x2, y2), r) {
             None => d.line_to(x1, y1),
-            Some((t1, segs)) => {
+            Some((t1, segs, len)) => {
                 d.line_to(t1.0, t1.1);
-                d.segments(&segs);
+                d.segments(&segs[..len]);
             }
         }
         Ok(())
@@ -405,7 +421,7 @@ impl Context2d {
                 PathSeg::Close => g.op(Op::PathClose, &[]),
             }
         }
-        if matches!(op, Op::StrokePath) && !g.state.dash.is_empty() && data.outline.rectangle() {
+        if matches!(op, Op::StrokePath) && g.state.dash.is_some() && data.outline.rectangle() {
             g.op(Op::AxisRectangle, &[1.0]);
         }
         g.op(op, operands);
@@ -607,7 +623,8 @@ fn svg_arc(
     } else if sweep && dt < 0.0 {
         dt += std::f64::consts::TAU;
     }
-    let (_, segs) = geom::ellipse(cx, cy, rx, ry, phi, t1, t1 + dt, dt < 0.0);
+    let (_, segs, len) = geom::ellipse_stack(cx, cy, rx, ry, phi, t1, t1 + dt, dt < 0.0);
+    let segs = &segs[..len];
     if !segs.iter().all(seg_finite) {
         return false;
     }
@@ -616,7 +633,7 @@ fn svg_arc(
         d.line_to(p.0, p.1);
         return true;
     }
-    d.segments(&segs);
+    d.segments(segs);
     // End exactly at the endpoint.
     if let Some(PathSeg::Cubic(.., x, y)) = d.segs.last_mut() {
         (*x, *y) = p;
@@ -768,7 +785,12 @@ mod tests {
         ctx.fill_with_path_2d(&path);
         ctx.stroke_with_path(&path);
         ctx.clip_with_path_2d(&path);
+        let copy = Path2d::new();
+        copy.add_path(&path);
         assert_eq!(path.d().copied_segments, 0);
+        assert_eq!(copy.segs(), path.segs());
+        copy.add_path(&copy);
+        assert_eq!(copy.segs(), path.segs().repeat(2));
     }
 
     #[test]

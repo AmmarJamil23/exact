@@ -85,6 +85,8 @@ where
             activities: None,
             calls,
             http,
+            #[cfg(feature = "copy-output")]
+            copy: None,
             mailbox: Arc::default(),
             asked: HashMap::new(),
             calls_asked: 0,

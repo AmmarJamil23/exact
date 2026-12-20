@@ -732,6 +732,36 @@ func measureSingleLineCoreText(_ raw: UnsafeBufferPointer<UInt8>, _ font: UIFont
     );
 }
 
+#[test]
+fn variable_font_weights_match_in_the_label_and_worker() {
+    let root = repo_root();
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("weights");
+    fs::copy(
+        root.join("web/tests/fixtures/InterVariable.ttf"),
+        tmp.path().join("InterVariable.ttf"),
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("font-stacks.json"),
+        r#"{
+          "stacks":{"8":["Brand"],"9":["Brand","system-ui"],"10":["Pinned"],"11":["Georgia"]},
+          "faces":{
+            "Brand":[{"source":"InterVariable.ttf","weight":350,"weightMax":650}],
+            "Pinned":[{"source":"InterVariable.ttf","weight":525}]
+          }
+        }"#,
+    )
+    .unwrap();
+    let source = root.join("apple/fonts/FontsHost.swift");
+    let probe = root.join("apple/tool/tests/typography/VariableWeight.swift");
+    compile_swift(&[&source, &probe], &[], &bin);
+    let sim = acquire_simulator().expect("an iOS simulator for font resolution");
+    let result = run_on_sim(&sim, &bin);
+    assert!(result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Variable weights passed"));
+}
+
 // ---------------------------------------------------------------------------
 // 4. Style.swift: rounded corner clipping on SceneScroll and SceneBox
 // ---------------------------------------------------------------------------
@@ -758,7 +788,7 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
             "let rounded = false",
             1,
         )
-        .replacen("clipBoxCorners(id, layer)", "let _ = layer", 1);
+        .replacen("clipBoxCorners(id)", "", 1);
     assert_ne!(
         seeded_style, style_src,
         "W1 Style rounded clip anchor must exist"
@@ -1018,28 +1048,28 @@ extension SessionView {{
     );
     // Exercise the mounted child without requiring the arrangement container SDK.
     let arrangement = include_str!("../../swift/ArrangementHost.swift");
-    let pane = arrangement
-        .find("private final class MeasuredPane:")
-        .unwrap();
+    let pane = arrangement.find("func reportArrangedOwners(").unwrap();
     let end = arrangement[pane..].find("@available(iOS 27.1, *)").unwrap() + pane;
     let sidebar = include_str!("../../swift/TabSidebar.swift");
     let report = sidebar.find("@MainActor func reportTabOwners(").unwrap();
     let text = format!(
         r#"{text}
+{}
 @MainActor
 {}
 @MainActor func arrangedPane(_ host: SessionView) -> UIViewController {{
-  MeasuredPane(host, 30, 1)
+  ContentPane(host, 30, 1, mounted: arrangedParent)
 }}
 @MainActor private struct Arrangements {{
-  let roots: [UInt32: MeasuredPane]
+  let roots: [UInt32: ContentPane]
   static func installed(_ host: SessionView) -> Arrangements? {{
-    guard let pane = host.views[30]?.next as? MeasuredPane else {{ return nil }}
+    guard let pane = host.views[30]?.next as? ContentPane else {{ return nil }}
     return Arrangements(roots: [30: pane])
   }}
 }}
 {}
 "#,
+        include_str!("../../swift/ContentPane.swift"),
         &arrangement[pane..end],
         &sidebar[report..]
     );
@@ -1076,13 +1106,33 @@ extension SessionView {{
     }
     for (from, to, failure) in [
         (
-            "view.isHidden = true\n    watchOwnerEdge(view) { [weak self] in self?.report() }",
-            "view.isHidden = true",
+            "self.mounted(host, self.root) === self.view",
+            "true",
+            "a replaced pane reported its old safe area",
+        ),
+        (
+            "mounted(host, id.node) == nil",
+            "true",
+            "a remount lost its safe area",
+        ),
+        (
+            "host.snapshot?.node(id.node)?.generation == id.generation,",
+            "",
+            "a retired generation cleared a new owner",
+        ),
+        (
+            "    releaseOwner()",
+            "",
+            "retiring a live result must withdraw its safe area once",
+        ),
+        (
+            "watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "if !(self is ResultPane) { watchOwnerEdge(view) { [weak self] in self?.report() } }",
             "missed or repeated pane bar edge",
         ),
         (
-            "view.backgroundColor = .systemBackground\n    watchOwnerEdge(view) { [weak self] in self?.report() }",
-            "view.backgroundColor = .systemBackground",
+            "watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "if self is ResultPane { watchOwnerEdge(view) { [weak self] in self?.report() } }",
             "missed or repeated pane bar edge",
         ),
         (
@@ -1175,6 +1225,7 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let source = root.join("apple/swift/SpringLinks.swift");
     let hit = root.join("apple/swift/LinkHit.swift");
     let offer = root.join("apple/swift/LinkOffer.swift");
+    let preview = root.join("apple/swift/LinkPreview.swift");
     let lift = root.join("apple/swift/DragLinks.swift");
     let probe = root.join("apple/tool/tests/navigation/SpringLinkProbe.swift");
     let tmp = tempfile::tempdir().unwrap();
@@ -1182,7 +1233,7 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let path = root.join("apple/swift/LocalDrop.swift");
     let drop = root.join("apple/swift/DropLinks.swift");
     compile_swift(
-        &[&source, &hit, &offer, &lift, &path, &drop, &probe],
+        &[&source, &hit, &offer, &preview, &lift, &path, &drop, &probe],
         &["REPORTS"],
         &bin,
     );

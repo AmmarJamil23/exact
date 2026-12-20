@@ -28,7 +28,7 @@ struct Grammars {
 }
 
 const GRAMMARS: Grammars = Grammars {
-    animations: Animations::grammar,
+    animations: Animations::grammar::<false>,
     keyframes: Keyframes::grammar,
 };
 
@@ -70,7 +70,13 @@ impl Animations {
         parse_linked(text, |g| g.animations)
     }
 
-    fn grammar(text: &str) -> Result<Animations, ParseError> {
+    /// Keep each shorthand position until the compiler has applied the
+    /// longhands. Even an unnamed entry can supply a duration to a new name.
+    pub fn parse_for_longhands(text: &str) -> Result<Animations, ParseError> {
+        Self::grammar::<true>(text)
+    }
+
+    fn grammar<const KEEP_UNNAMED: bool>(text: &str) -> Result<Animations, ParseError> {
         let text = text.trim();
         if text.is_empty() || text.eq_ignore_ascii_case("none") {
             return Ok(Animations::NONE);
@@ -93,7 +99,7 @@ impl Animations {
                 )));
             }
             let mut a = Animation::default();
-            let (mut slots, mut named) = (Slots::default(), false);
+            let mut slots = Slots::default();
             for &part in &parts[..nparts] {
                 let delay = slots.times > 0;
                 match slots.take(part) {
@@ -104,10 +110,7 @@ impl Animations {
                     Some(Role::Direction) => a.direction = direction(part).unwrap(),
                     Some(Role::Fill) => a.fill = fill(part).unwrap(),
                     Some(Role::Play) => a.paused = play_state(part).unwrap(),
-                    Some(Role::Name) => {
-                        a.name = held_name(part);
-                        named = true;
-                    }
+                    Some(Role::Name) => a.name = held_name(part),
                     None if time(part).is_ok() => {
                         return Err(ParseError::BadShape(format!(
                         "`{decl}` has a third time: an animation takes a duration, then a delay"
@@ -120,9 +123,13 @@ impl Animations {
                 }
             }
             a.validate().map_err(ParseError::InvalidAnimation)?;
-            if named && a.name != "none" {
-                out.push(a);
+            if !slots.named || a.name == "none" {
+                if !KEEP_UNNAMED {
+                    continue;
+                }
+                a.name = "none".into();
             }
+            out.push(a);
         }
         if out.len() > super::MAX_ANIMATIONS {
             return Err(ParseError::InvalidAnimation(AnimationError::TooMany));

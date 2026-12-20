@@ -282,27 +282,50 @@ view_geometry_entries!(
     cfg_attr(not(feature = "captured-archive"), no_mangle)
 );
 
+/// # Safety
+/// The caller supplies three writable outputs for one mounted scroll target.
+#[doc(hidden)]
+pub unsafe fn write_scroll_target(
+    (id, mask, sample): (ContentOwnerId, u8, Option<ScrollMeasurement>),
+    out: *mut ContentOwnerId,
+    fields: *mut u8,
+    prior: *mut ScrollMeasurement,
+) -> i32 {
+    out.write(id);
+    fields.write(mask);
+    if let Some(value) = sample {
+        prior.write(value);
+        2
+    } else {
+        1
+    }
+}
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! scroll_geometry_entries {
     ($session:ty, $next:meta, $update:meta) => {
         /// # Safety
-        /// The session is exclusive, cursor is initialized and both outputs are writable.
+        /// The session is exclusive, cursor is initialized and all outputs are writable.
         #[$next]
-        pub unsafe extern "C" fn exact_session_next_scroll_geometry(
+        pub unsafe extern "C" fn exact_session_next_scroll_sample(
             raw: *mut c_void,
             cursor: *mut usize,
             out: *mut $crate::ContentOwnerId,
-        ) -> u8 {
+            fields: *mut u8,
+            prior: *mut $crate::ScrollMeasurement,
+        ) -> i32 {
             let s = &mut *raw.cast::<$session>();
             let Ok(loaded) = s.engine() else {
                 return 0;
             };
-            let Some((id, fields)) = loaded.engine.next_scroll_geometry(&mut *cursor) else {
+            let Some(target) = loaded
+                .engine
+                .next_acknowledged_scroll_geometry(&mut *cursor)
+            else {
                 return 0;
             };
-            out.write(id);
-            fields
+            $crate::write_scroll_target(target, out, fields, prior)
         }
 
         /// # Safety
@@ -376,7 +399,7 @@ macro_rules! viewport_entries {
         );
         $crate::scroll_geometry_entries!(
             $crate::captured_session::Session<$engine>,
-            export_name = concat!($prefix, "next_scroll_geometry"),
+            export_name = concat!($prefix, "next_scroll_sample"),
             export_name = concat!($prefix, "update_scroll_geometry")
         );
         #[cfg(exact_host_appkit)]

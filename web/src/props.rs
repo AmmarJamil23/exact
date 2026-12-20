@@ -272,7 +272,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::MenuKeys => Behaviour("menuKeys needs a menu keyboard controller; use authored dialog buttons"),
         P::MenuOrder => Inert("the browser keeps authored menu rows in document order"),
         P::MenuPlacement => Inert("desktop menu placement retains the ordinary button on the web"),
-        P::RetainFocus => Attribute("data-exact-retain-focus", Printer::Presence, Target::HtmlButton),
+        P::RetainFocus => Attribute("data-exact-retain-focus", Printer::Presence, Target::Any),
         P::HeightDragFor => Inert("the validated target site supplies the drag attachment"),
         P::TransformDragFor => Attribute("data-transformdragfor", Printer::Reference, Target::Any),
         P::ReorderFor => Attribute("data-reorderfor", Printer::String, Target::Any),

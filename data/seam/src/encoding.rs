@@ -161,34 +161,13 @@ pub fn field_str(json: &str, key: &str) -> Option<String> {
                 'r' => out.push('\r'),
                 'b' => out.push('\u{8}'),
                 'f' => out.push('\u{c}'),
-                'u' => {
-                    let mut unit = hex4(&mut chars)?;
-                    if (0xD800..0xDC00).contains(&unit) {
-                        if chars.next()? != '\\' || chars.next()? != 'u' {
-                            return None;
-                        }
-                        let low = hex4(&mut chars)?;
-                        if !(0xDC00..0xE000).contains(&low) {
-                            return None;
-                        }
-                        unit = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
-                    }
-                    out.push(char::from_u32(unit)?);
-                }
+                'u' => out.push(exact_plan::value::json_unicode_escape(&mut chars)?),
                 other => out.push(other),
             },
             c => out.push(c),
         }
     }
     None
-}
-
-fn hex4(chars: &mut std::str::Chars<'_>) -> Option<u32> {
-    let mut v = 0u32;
-    for _ in 0..4 {
-        v = (v << 4) | chars.next()?.to_digit(16)?;
-    }
-    Some(v)
 }
 
 /// The numeric value of a top-level `"key":N` field.

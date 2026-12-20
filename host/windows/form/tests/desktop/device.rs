@@ -678,6 +678,13 @@ fn seeded_markdown_edit_keeps_distant_styles_and_rebuilds_one_line() -> Result<(
 #[cfg(feature = "markdown")]
 #[test]
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_windows_paths_keep_markdown_edits_local() -> Result<()> {
+    markdown_edit(r"*Report* at C:\reports\order_id if 0 < count && price > 2")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_identifiers_keep_markdown_edits_local() -> Result<()> {
     markdown_edit("*Report* for order_id: count * price ~20")
 }
@@ -1168,6 +1175,31 @@ fn compare_text_sizes(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
 fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     compare_text_sizes(hwnd, &line, &full)?;
     compare_selections(hwnd, &line, &full)?;
+    // The last painted highlight can be wider than the replacement.
+    // A new selection can arrive before the next paint.
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let open = |text| Store::multiline(hwnd, Document::new(field, 1, text).unwrap());
+    for dpi in [96, 120, 144, 192] {
+        for painted in [5..6, 0..20] {
+            let store = open("Plan 0\nKeep this row\n불🔥떡🍡");
+            store.select_span(painted)?;
+            line.paint(&store, AREA, dpi)?;
+            store.select_span(5..6)?;
+            store.insert("1")?;
+            let expected = open("Plan 1\nKeep this row\n불🔥떡🍡");
+            expected.select_span(6..6)?;
+            let changed = sample(hwnd, &store, &line, dpi)?;
+            let fresh = sample(hwnd, &expected, &full, dpi)?;
+            assert!(
+                changed == fresh,
+                "stale highlight after replacement at {dpi} DPI"
+            );
+        }
+    }
     let mixed = "👍👍🏾👍🏻❤️🎶🤝 אבג e\u{301}\u{323} 👩🏾‍🔬 불🔥떡🍡 ".repeat(15);
     compare_scroll(hwnd, &line, &full, AREA, &mixed)?;
     // A three-row turn can expose ink from both neighbouring rows.

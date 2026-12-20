@@ -1081,14 +1081,9 @@ component App:
             .chain(d.related.iter().map(|r| &r.range))
             .map(|r| (r.file.as_str(), r.start, r.end))
             .collect();
-        // Preview checks every compiled action. Native grants follow callable entry points.
-        let wanted = if host == "--strict" {
-            &expected[..]
-        } else {
-            &expected[1..]
-        };
-        assert_eq!(ranges, wanted, "{host}");
-        if matches!(host, "macos" | "android") {
+        // Only calls reachable from action entry points require a writer.
+        assert_eq!(ranges, &expected[1..], "{host}");
+        if host != "ios" {
             assert!(d.message.contains("clipboard.write"), "{}", d.message);
         }
     }
@@ -1097,7 +1092,7 @@ component App:
         "app.json",
         br#"{"app":{"id":"org.example.copy","name":"Copy"},"grants":["clipboard.write"]}"#,
     ));
-    for host in ["macos", "ios", "android"] {
+    for host in ["--strict", "macos", "ios", "android"] {
         let (out, _) = run(&format!("exact check {host} app.contract"), &granted);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }

@@ -22,9 +22,8 @@ final class CustomFontsHost {
   private let stacks: [UInt32: [String]]
   private let declaredFaces: [String: [DeclaredFace]]
   private let lock = NSLock()
-  private var registeredFonts = false
-  private var sourcePostScript: [String: String] = [:]
-  private var familyPostScript: [String: String] = [:]
+  private let sourcePostScript: [String: String]
+  private let familyPostScript: [String: String]
   private var uiFontCache: [FontKey: UIFont] = [:]
   private var ctFontCache: [FontKey: CTFont] = [:]
 
@@ -38,7 +37,7 @@ final class CustomFontsHost {
   private init(stacks: [UInt32: [String]], declaredFaces: [String: [DeclaredFace]]) {
     self.stacks = stacks
     self.declaredFaces = declaredFaces
-    registerBundledFontsIfNeeded()
+    (sourcePostScript, familyPostScript) = Self.registerBundledFonts(declaredFaces)
   }
 
   /// Session-scoped instance attached to a `SessionView` (or lazily loaded from `Bundle.main`
@@ -75,11 +74,11 @@ final class CustomFontsHost {
     return CustomFontsHost(stacks: parsedStacks, declaredFaces: parsedFaces)
   }
 
-  private func registerBundledFontsIfNeeded() {
-    lock.lock()
-    defer { lock.unlock() }
-    if registeredFonts { return }
-    registeredFonts = true
+  private static func registerBundledFonts(
+    _ declaredFaces: [String: [DeclaredFace]]
+  ) -> ([String: String], [String: String]) {
+    var sourcePostScript: [String: String] = [:]
+    var familyPostScript: [String: String] = [:]
     var entries: [(String, URL)] = []
     var seen = Set<URL>()
     if let plistFonts = Bundle.main.object(forInfoDictionaryKey: "UIAppFonts") as? [String] {
@@ -137,6 +136,7 @@ final class CustomFontsHost {
         }
       }
     }
+    return (sourcePostScript, familyPostScript)
   }
 
   private static func normalize(_ s: String) -> String {
@@ -159,8 +159,6 @@ final class CustomFontsHost {
       lock.unlock()
       return hit
     }
-    let psMap = familyPostScript
-    let srcMap = sourcePostScript
     lock.unlock()
 
     let resolved: UIFont?
@@ -168,7 +166,7 @@ final class CustomFontsHost {
       resolved = resolveGenericUIFont(family: family, size: size, weight: weight, slant: slant)
     } else if let members = stacks[family] {
       resolved = resolveStackUIFont(
-        members: members, size: size, weight: weight, slant: slant, psMap: psMap, srcMap: srcMap)
+        members: members, size: size, weight: weight, slant: slant)
     } else {
       resolved = nil
     }
@@ -190,15 +188,13 @@ final class CustomFontsHost {
       lock.unlock()
       return hit
     }
-    let psMap = familyPostScript
-    let srcMap = sourcePostScript
     lock.unlock()
     let resolved: CTFont?
     if family < 8 {
       resolved = Self.resolveGenericCTFont(family: family, size: size, weight: weight, slant: slant)
     } else if let members = stacks[family] {
       resolved = resolveStackCTFont(
-        members: members, size: size, weight: weight, slant: slant, psMap: psMap, srcMap: srcMap)
+        members: members, size: size, weight: weight, slant: slant)
     } else {
       resolved = nil
     }
@@ -244,8 +240,7 @@ final class CustomFontsHost {
   }
 
   private func resolveStackCTFont(
-    members: [String], size: CGFloat, weight: UInt32, slant: UInt32, psMap: [String: String],
-    srcMap: [String: String]
+    members: [String], size: CGFloat, weight: UInt32, slant: UInt32
   ) -> CTFont? {
     var resolved: [CTFont] = []
     for member in members {
@@ -261,7 +256,7 @@ final class CustomFontsHost {
         font = Self.resolveGenericCTFont(family: 7, size: size, weight: weight, slant: slant)
       default:
         font = resolveNamedCTFont(
-          member, size: size, weight: weight, slant: slant, psMap: psMap, srcMap: srcMap)
+          member, size: size, weight: weight, slant: slant)
       }
       if let font { resolved.append(font) }
     }
@@ -274,22 +269,14 @@ final class CustomFontsHost {
   }
 
   private func resolveNamedCTFont(
-    _ name: String, size: CGFloat, weight: UInt32, slant: UInt32, psMap: [String: String],
-    srcMap: [String: String]
+    _ name: String, size: CGFloat, weight: UInt32, slant: UInt32
   ) -> CTFont? {
     let norm = Self.normalize(name)
-    if let faces = declaredFaces[norm], !faces.isEmpty {
-      let wantWeight = weight == 0 ? 400 : weight
-      let wantItalic = slant == 1
-      if let best = faces.min(by: {
-        faceScore($0, wantWeight: wantWeight, wantItalic: wantItalic)
-          < faceScore($1, wantWeight: wantWeight, wantItalic: wantItalic)
-      }), let ps = srcMap[best.source] {
-        return applyCTTraits(
-          CTFontCreateWithName(ps as CFString, size, nil), size: size, weight: weight, slant: slant)
-      }
+    if let (ps, axis) = declaredFace(norm, weight, slant) {
+      let base = CTFontCreateWithName(ps as CFString, size, nil)
+      return applyCTTraits(base, size: size, weight: weight, slant: slant, axis: axis)
     }
-    if let ps = psMap[norm] {
+    if let ps = familyPostScript[norm] {
       return applyCTTraits(
         CTFontCreateWithName(ps as CFString, size, nil), size: size, weight: weight, slant: slant)
     }
@@ -302,11 +289,43 @@ final class CustomFontsHost {
     return nil
   }
 
-  private func applyCTTraits(_ font: CTFont, size: CGFloat, weight: UInt32, slant: UInt32) -> CTFont
-  {
+  private func declaredFace(
+    _ name: String, _ weight: UInt32, _ slant: UInt32
+  ) -> (String, UInt32)? {
+    let requested = weight == 0 ? 400 : weight
+    func axis(_ face: DeclaredFace) -> UInt32 {
+      min(face.weightMax, max(face.weight, requested))
+    }
+    func score(_ face: DeclaredFace) -> Int {
+      let penalty = face.italic == (slant == 1) ? 0 : 1000
+      return penalty + abs(Int(requested) - Int(axis(face)))
+    }
+    guard let best = declaredFaces[name]?.min(by: { score($0) < score($1) }),
+      let ps = sourcePostScript[best.source]
+    else { return nil }
+    return (ps, axis(best))
+  }
+
+  private static func weightAxis(_ font: CTFont, size: CGFloat, weight: UInt32) -> CTFont? {
+    let tag = NSNumber(value: UInt32(0x7767_6874))  // 'wght'
+    let axes = CTFontCopyVariationAxes(font) as? [[CFString: Any]] ?? []
+    guard axes.contains(where: { $0[kCTFontVariationAxisIdentifierKey] as? NSNumber == tag })
+    else { return nil }
+    // Copying a named instance can keep its weight when the requested axis is the default.
+    let base = CTFontDescriptorCreateWithNameAndSize(CTFontCopyPostScriptName(font), size)
+    let desc = CTFontDescriptorCreateCopyWithVariation(
+      base, tag, CGFloat(weight == 0 ? 400 : weight))
+    return CTFontCreateWithFontDescriptor(desc, size, nil)
+  }
+
+  private func applyCTTraits(
+    _ font: CTFont, size: CGFloat, weight: UInt32, slant: UInt32, axis: UInt32? = nil
+  ) -> CTFont {
+    let varied = Self.weightAxis(font, size: size, weight: axis ?? weight)
+    let font = varied ?? font
     var mask: CTFontSymbolicTraits = []
     if slant == 1 { mask.insert(.traitItalic) }
-    if weight >= 600 { mask.insert(.traitBold) }
+    if weight >= 600 && varied == nil { mask.insert(.traitBold) }
     guard !mask.isEmpty else { return font }
     return CTFontCreateCopyWithSymbolicTraits(font, size, nil, mask, mask) ?? font
   }
@@ -347,8 +366,7 @@ final class CustomFontsHost {
   }
 
   private func resolveStackUIFont(
-    members: [String], size: CGFloat, weight: UInt32, slant: UInt32, psMap: [String: String],
-    srcMap: [String: String]
+    members: [String], size: CGFloat, weight: UInt32, slant: UInt32
   ) -> UIFont? {
     var resolved: [UIFont] = []
     for member in members {
@@ -364,7 +382,7 @@ final class CustomFontsHost {
         font = resolveGenericUIFont(family: 7, size: size, weight: weight, slant: slant)
       default:
         font = resolveNamedUIFont(
-          member, size: size, weight: weight, slant: slant, psMap: psMap, srcMap: srcMap)
+          member, size: size, weight: weight, slant: slant)
       }
       if let font {
         resolved.append(font)
@@ -378,22 +396,13 @@ final class CustomFontsHost {
   }
 
   private func resolveNamedUIFont(
-    _ name: String, size: CGFloat, weight: UInt32, slant: UInt32, psMap: [String: String],
-    srcMap: [String: String]
+    _ name: String, size: CGFloat, weight: UInt32, slant: UInt32
   ) -> UIFont? {
     let norm = Self.normalize(name)
-    // 1. Author-declared `font "Brand" = "assets/fonts/body.otf"` face records take priority.
-    if let faces = declaredFaces[norm], !faces.isEmpty {
-      let wantWeight = weight == 0 ? 400 : weight
-      let wantItalic = slant == 1
-      let best = faces.min { a, b in
-        let aScore = faceScore(a, wantWeight: wantWeight, wantItalic: wantItalic)
-        let bScore = faceScore(b, wantWeight: wantWeight, wantItalic: wantItalic)
-        return aScore < bScore
-      }
-      if let best, let ps = srcMap[best.source], let bundled = UIFont(name: ps, size: size) {
-        return applyTraits(to: bundled, size: size, weight: weight, slant: slant)
-      }
+    if let (ps, axis) = declaredFace(norm, weight, slant),
+      let bundled = UIFont(name: ps, size: size)
+    {
+      return applyTraits(to: bundled, size: size, weight: weight, slant: slant, axis: axis)
     }
     if let direct = UIFont(name: name, size: size), UIFont.fontNames(forFamilyName: name).count <= 1
     {
@@ -412,10 +421,10 @@ final class CustomFontsHost {
         return (penalty, candidate)
       }
       if let best = scored.min(by: { $0.0 < $1.0 })?.1 {
-        return best
+        return Self.weightAxis(best, size: size, weight: weight) as UIFont? ?? best
       }
     }
-    if let ps = psMap[norm], let bundled = UIFont(name: ps, size: size) {
+    if let ps = familyPostScript[norm], let bundled = UIFont(name: ps, size: size) {
       return applyTraits(to: bundled, size: size, weight: weight, slant: slant)
     }
     let desc = UIFontDescriptor(fontAttributes: [.family: name])
@@ -426,24 +435,14 @@ final class CustomFontsHost {
     return nil
   }
 
-  private func faceScore(_ face: DeclaredFace, wantWeight: UInt32, wantItalic: Bool) -> Int {
-    let slantPenalty = face.italic == wantItalic ? 0 : 1000
-    let dist: Int
-    if wantWeight >= face.weight && wantWeight <= face.weightMax {
-      dist = 0
-    } else if wantWeight < face.weight {
-      dist = Int(face.weight - wantWeight)
-    } else {
-      dist = Int(wantWeight - face.weightMax)
-    }
-    return slantPenalty + dist
-  }
-
-  private func applyTraits(to font: UIFont, size: CGFloat, weight: UInt32, slant: UInt32) -> UIFont
-  {
+  private func applyTraits(
+    to font: UIFont, size: CGFloat, weight: UInt32, slant: UInt32, axis: UInt32? = nil
+  ) -> UIFont {
+    let varied = Self.weightAxis(font, size: size, weight: axis ?? weight) as UIFont?
+    let font = varied ?? font
     var traits = font.fontDescriptor.symbolicTraits
     if slant == 1 { traits.insert(.traitItalic) }
-    if weight >= 600 { traits.insert(.traitBold) }
+    if weight >= 600 && varied == nil { traits.insert(.traitBold) }
     if traits != font.fontDescriptor.symbolicTraits,
       let desc = font.fontDescriptor.withSymbolicTraits(traits)
     {

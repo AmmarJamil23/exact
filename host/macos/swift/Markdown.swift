@@ -44,6 +44,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
   private weak var area: SceneTextAreaView?
   private var font: NSFont
   private var color: NSColor
+  private var paragraphs = false
   private var pending = false
   private var generation = 0
   private var paragraph: NSRange?
@@ -56,7 +57,8 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
   }
 
   static func configure(
-    _ area: SceneTextAreaView, _ font: NSFont, _ color: NSColor, enabled: Bool
+    _ area: SceneTextAreaView, _ font: NSFont, _ color: NSColor, enabled: Bool,
+    paragraphs: Bool = false
   ) {
     // A binding can change the editor mode without moving the first responder.
     defer {
@@ -66,6 +68,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     }
     let current = area.formatting as? MacMarkdownEditor
     if enabled, let current {
+      current.paragraphs = paragraphs
       if current.font != font || current.color != color {
         current.font = font
         current.color = color
@@ -94,6 +97,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     if area.textColor != color { area.textColor = color }
     if enabled {
       let editor = MacMarkdownEditor(area, font, color)
+      editor.paragraphs = paragraphs
       area.formatting = editor
       (area as? MacMarkdownArea)?.collapseImages()
       area.delegate = editor
@@ -213,7 +217,11 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
   }
 
   func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-    selector == #selector(NSResponder.insertNewline(_:)) && edit("newline")
+    let key = (textView as? MacMarkdownArea)?.editingKey
+    guard selector == #selector(NSResponder.insertNewline(_:)), key?.marked != true else {
+      return false
+    }
+    return edit(paragraphs && key?.shifted != true ? "paragraph" : "newline")
   }
 
   func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at index: Int) -> NSMenu? {

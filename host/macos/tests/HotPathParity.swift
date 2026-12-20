@@ -464,11 +464,6 @@ struct MacTransitions {
   func apply(_ h: SessionView, _ s: Snapshot) {}
 }
 
-struct MacFades {
-  func retire(_ h: SessionView, _ s: Snapshot, _ r: [UInt32], _ w: Bool, _ c: (UInt32) -> Bool) {}
-  func apply(_ h: SessionView, _ s: Snapshot, _ u: [UInt32]) {}
-}
-
 struct ExactSceneEntry {
   var node: UInt32
   var back_withheld: UInt32 = 0
@@ -521,12 +516,6 @@ struct MacRouteOwners {
   func pane(_ id: UInt32, _ gen: UInt32) -> NSView? { mount?.node == id ? mount?.pane : nil }
   func retainMounted(_ snapshot: Snapshot) {}
   func localOrigin(_ id: UInt32, _ gen: UInt32, _ o: CGPoint) -> CGPoint { o }
-}
-
-struct MacFieldMaterials {
-  subscript(_ id: UInt32) -> NSView? { nil }
-  func place(_ v: NSView, _ n: ExactSceneNode, _ s: Snapshot) {}
-  func remove(_ id: UInt32) {}
 }
 
 struct MacInlineRuns {
@@ -615,6 +604,7 @@ final class SessionView: NSView {
   var scrollReportsStorage: AnyObject?
   var deferredWrites = MacDeferredWrites()
   var retiredViews = MacRetiredViews()
+  var idleTrim: Timer?
   var updateFonts = MacUpdateFonts()
   var batchRecycleAllowed: Bool?
   var editorIdle = MacEditorIdle()
@@ -1494,5 +1484,6 @@ MainActor.assumeIsolated {
   checkBoxLayerPixelParity()
   checkKeyListenersFocusPlacementAndScrollExtent()
   checkLiveRecycleAndRetiredSubtreeLeaves()
+  checkIdleTrim()
   checkOuterShadows()
 }

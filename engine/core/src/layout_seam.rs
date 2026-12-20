@@ -535,7 +535,7 @@ pub struct LayoutSeam {
     #[cfg(test)]
     recomputed: usize,
     #[cfg(test)]
-    mount_cascades: usize,
+    pub(crate) mount_cascades: usize,
     token_work: crate::style_ir::TokenWork,
     /// The session's column of the kernel's text-style table, by its index.
     column: u8,
@@ -915,12 +915,7 @@ impl LayoutSeam {
                 self.insets.as_deref(),
                 self.border_grid,
             )?;
-            let cacheable = (inline.is_empty()
-                && !style.has_custom_tokens()
-                && parent_style
-                    .as_deref()
-                    .is_none_or(|p| !p.has_custom_tokens()))
-            .then_some(mount_key);
+            let cacheable = inline.is_empty().then_some(mount_key);
             drop(parent_style);
             let (named, inherits) = (style.named, style.inherits);
             if let Some(insets) = &mut self.insets {

@@ -278,6 +278,38 @@ fn a_template_literal_ends_on_its_own_line() {
 }
 
 #[test]
+fn a_template_expression_takes_no_line_comment() {
+    let text = |template: &str| {
+        let src = format!("component A:\n  state n = 4\n  view:\n    text `{template}`\n");
+        contract_syntax::parse_source(&src, 7)
+    };
+    for (template, start, end) in [
+        ("${n // 2}", 15, 19),
+        ("${// n}", 13, 17),
+        ("é ${n} ${`nested ${  n// 2  }`}", 34, 40),
+    ] {
+        let error = text(template).unwrap_err();
+        assert_eq!(error.id, "syntax-template-expr", "{template}: {error}");
+        assert_eq!(
+            error.span,
+            Span::at(4, start, end, 7),
+            "{template}: {error}"
+        );
+    }
+    // `//` in a string or in a template's own text is text.
+    for template in [
+        "${n / 2}",
+        "${n  }",
+        "${\"//\"}",
+        "${\"https://x.test/\"}",
+        "https://x.test/${n}",
+        "${`https://x.test/${n}`}",
+    ] {
+        text(template).unwrap_or_else(|e| panic!("{template}: {e}"));
+    }
+}
+
+#[test]
 fn if_when_and_their_explicit_else_need_non_empty_blocks() {
     let cases = [
         (

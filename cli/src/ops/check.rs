@@ -343,17 +343,17 @@ pub(super) fn check_source(
                 exact_core_plan::StyleColumn::Web
             };
             let links = if preview {
-                exact_core_link::development(
-                    &plan,
-                    column,
-                    is_origin && plan.needs_account_classification(),
-                )
+                let accounts = is_origin && plan.needs_account_classification();
+                exact_core_plan::Links {
+                    native: Some(&exact_core_plan::native_tables::NativeTables::PREVIEW),
+                    ..exact_core_link::development(&plan, column, accounts)
+                }
             } else {
                 exact_core_link::dynamic_images(column)
-                    .with_clipboard_writer(exact_core_plan::clipboard_writer_required(&plan))
                     .with_wakelock(matches!(host, "ios" | "macos" | "android"))
                     .with_orientationlock(host == "ios")
-            };
+            }
+            .with_clipboard_writer(exact_core_plan::clipboard_writer_required(&plan));
             let admission_host = match host {
                 "macos" => AdmissionHost::AppKit,
                 "ios" => AdmissionHost::UIKit,
@@ -407,6 +407,9 @@ pub(super) fn check_source(
                 &missing,
                 &sites,
                 |k| match (preview, host, k) {
+                    (true, _, "command.openURL.reply") => Some(
+                        "The preview cannot report whether a URL opened. Call openURL(url).".into(),
+                    ),
                     (true, _, _) => None,
                     (_, "android", "command.openURL.reply") => {
                         android_url.as_ref().map(|(_, message)| message.clone())
@@ -503,6 +506,16 @@ pub(super) fn check_source(
                     refuse(message, Some(key.into()), None, Default::default());
                 }
             }
+        } else if host == "macos" {
+            if let Err(refusals) =
+                exact_macos::admit::check_macos_plan(&plan, app_dir, is_origin, engine_admitted)
+            {
+                for r in refusals {
+                    refuse(r.message, r.key, r.guidance, r.sites);
+                }
+            }
+        }
+        if preview || host == "android" {
             if let Err(message) =
                 exact_core_link::app_clipboard_writer(&plan, &app_dir.join("app.json"))
             {
@@ -512,14 +525,6 @@ pub(super) fn check_source(
                     None,
                     Default::default(),
                 );
-            }
-        } else if host == "macos" {
-            if let Err(refusals) =
-                exact_macos::admit::check_macos_plan(&plan, app_dir, is_origin, engine_admitted)
-            {
-                for r in refusals {
-                    refuse(r.message, r.key, r.guidance, r.sites);
-                }
             }
         }
         for r in ios_refusals {
