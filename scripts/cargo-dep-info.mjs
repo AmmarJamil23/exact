@@ -337,8 +337,8 @@ function digestWatches(paths, roots, { inventory = false, since = Infinity, snap
     try {
       info = lstatSync(path);
       if (top || info.isSymbolicLink()) {
-        // lstat already tells us whether the last component is a link.
-        const parent = parents && !info.isSymbolicLink() ? dirname(path) : null;
+        // A trailing slash can make lstat follow a directory link. Only share parents of regular files.
+        const parent = parents && info.isFile() ? dirname(path) : null;
         if (parent && !parents.has(parent)) parents.set(parent, watchLinkTrace(parent));
         const via = parent ? parents.get(parent) : watchLinkTrace(path);
         if (via) { entry.via = via; row(path, 'links', via); }
