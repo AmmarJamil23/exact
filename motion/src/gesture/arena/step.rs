@@ -84,21 +84,27 @@ impl GestureArena {
         let mut newly_qualified = Vec::new();
 
         for &id in &candidates {
-            let blocked_by_seq = self.first_latched_by_sequence(id);
-            if blocked_by_seq {
+            if self.first_latched_by_sequence(id) {
                 continue;
             }
-            let Some(rec) = self.recognizers.get(&id) else {
+            let rec = self.recognizers.get_mut(&id).expect("candidate");
+            if rec.single_contact && (!rec.bound.is_empty() || !rec.retired.is_empty()) {
+                // Every overlapping replacement keeps the page turn disqualified.
+                rec.retired.insert(key);
+                if rec.state.is_active() {
+                    self.cancel_or_fail_recognizer(id, sample.time_s, &mut out);
+                } else {
+                    self.fail_recognizer(id, &mut newly_failed);
+                }
                 continue;
-            };
-            if rec.state.is_terminal() || rec.retired.contains(&key) {
+            }
+            if rec.state.is_terminal() {
                 continue;
             }
             match rec.spec.clone() {
                 GestureSpec::Tap {
                     max_tap_distance, ..
                 } => {
-                    let rec = self.recognizers.get_mut(&id).unwrap();
                     if rec.bound.is_empty() {
                         let too_far = match &rec.spec_state {
                             SpecState::Tap {
@@ -136,7 +142,6 @@ impl GestureArena {
                     }
                 }
                 GestureSpec::LongPress { min_duration_s, .. } => {
-                    let rec = self.recognizers.get_mut(&id).unwrap();
                     if rec.bound.is_empty() {
                         rec.bound.insert(key);
                         if let SpecState::LongPress {
@@ -175,7 +180,6 @@ impl GestureArena {
                                     || sample.edge.trailing <= trailing_inset
                             }
                         };
-                    let rec = self.recognizers.get_mut(&id).unwrap();
                     if edge_blocked && rec.state == RecState::Possible && rec.bound.is_empty() {
                         rec.bound.insert(key);
                         self.fail_recognizer(id, &mut newly_failed);
@@ -219,7 +223,6 @@ impl GestureArena {
                     }
                 }
                 GestureSpec::Pinch { .. } => {
-                    let rec = self.recognizers.get_mut(&id).unwrap();
                     if rec.bound.len() >= 2 {
                         continue; // Ignore 3rd finger while pinned pair lives.
                     }
@@ -252,7 +255,6 @@ impl GestureArena {
                     }
                 }
                 GestureSpec::Rotate { .. } => {
-                    let rec = self.recognizers.get_mut(&id).unwrap();
                     if rec.bound.len() >= 2 {
                         continue; // Ignore 3rd finger while pinned pair lives.
                     }

@@ -288,6 +288,7 @@ struct Recognizer {
     ended_with_survivor: bool,
     /// This recognizer belongs to a clipped photo handle.
     photo_handle: bool,
+    single_contact: bool,
 }
 
 impl Recognizer {
@@ -430,9 +431,22 @@ impl GestureArena {
                 last_payload: None,
                 ended_with_survivor: false,
                 photo_handle: false,
+                single_contact: false,
             },
         );
         Ok(id)
+    }
+
+    pub(super) fn observe_photo(&mut self, id: GestureId) -> bool {
+        let rec = self
+            .recognizers
+            .get_mut(&id)
+            .expect("registered recognizer");
+        let GestureSpec::Pan { max_pointers, .. } = rec.spec else {
+            return false;
+        };
+        rec.single_contact = max_pointers == 1;
+        true
     }
 
     pub(super) fn pinch_anchor(&self, id: GestureId) -> Option<[f64; 2]> {

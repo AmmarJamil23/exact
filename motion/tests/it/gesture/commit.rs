@@ -8,27 +8,25 @@ use exact_motion::gesture::{
 use exact_motion::{Change, Engine, Property, Value};
 
 fn seed_all(engine: &mut Engine, node: u64, height: Option<f64>) {
-    for (p, v) in [
-        (Property::Translate, Value::new(0.0, 0.0)),
-        (Property::Scale, Value::new(1.0, 0.0)),
-        (Property::Rotate, Value::new(0.0, 0.0)),
-        (Property::Opacity, Value::new(1.0, 0.0)),
-    ] {
+    seed_offset(engine, node, height, Value::ZERO);
+}
+
+fn seed_offset(engine: &mut Engine, node: u64, height: Option<f64>, offset: Value) {
+    let slots = [
+        (Property::Translate, offset),
+        (Property::Scale, Value::scalar(1.)),
+        (Property::Rotate, Value::ZERO),
+        (Property::Opacity, Value::scalar(1.)),
+    ];
+    for (property, value) in slots
+        .into_iter()
+        .chain(height.map(|h| (Property::Height, Value::scalar(h))))
+    {
         engine
             .observe(Change {
                 node,
-                property: p,
-                value: v,
-                velocity: None,
-            })
-            .unwrap();
-    }
-    if let Some(h) = height {
-        engine
-            .observe(Change {
-                node,
-                property: Property::Height,
-                value: Value::scalar(h),
+                property,
+                value,
                 velocity: None,
             })
             .unwrap();
@@ -295,43 +293,20 @@ fn seeded_gesture_commit_projection_and_cancel_refusal() {
     seed_all(&mut engine, 4, None);
     rt.register_dsl(4, "photo-transform(min-scale=0.6, max-scale=3.0)")
         .unwrap();
-    rt.step_down(
-        PointerSample::new(10, PointerPhase::Down, -40.0, 0.0, 4.00),
-        &[4],
+    use PointerPhase::{Down, Move, Up};
+    let (tc, _) = photo_trace(
+        &mut rt,
         &mut engine,
-    )
-    .unwrap();
-    rt.step_down(
-        PointerSample::new(11, PointerPhase::Down, 40.0, 0.0, 4.005),
-        &[4],
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(10, PointerPhase::Move, -70.0, 10.0, 4.03),
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(11, PointerPhase::Move, 90.0, 10.0, 4.035),
-        &mut engine,
-    )
-    .unwrap();
-    let mut tc = Vec::new();
-    tc.extend(commits(
-        &rt.step(
-            PointerSample::new(10, PointerPhase::Up, -70.0, 10.0, 4.05),
-            &mut engine,
-        )
-        .unwrap(),
-    ));
-    tc.extend(commits(
-        &rt.step(
-            PointerSample::new(11, PointerPhase::Up, 90.0, 10.0, 4.06),
-            &mut engine,
-        )
-        .unwrap(),
-    ));
+        4,
+        &[
+            (10, Down, -40., 0., 4.00),
+            (11, Down, 40., 0., 4.005),
+            (10, Move, -70., 10., 4.03),
+            (11, Move, 90., 10., 4.035),
+            (10, Up, -70., 10., 4.05),
+            (11, Up, 90., 10., 4.06),
+        ],
+    );
     assert_eq!(
         tc.len(),
         1,
@@ -386,17 +361,8 @@ fn a_pan_moves_the_node_from_where_it_catches_it() {
 
     let mut engine = Engine::new();
     let mut rt = GestureRuntime::new();
-    seed_all(&mut engine, 8, None);
     let authored = Value::four(40.0, -12.0, 10.0, -5.0);
-    engine
-        .observe(Change {
-            node: 8,
-            property: Property::Translate,
-            value: authored,
-            velocity: None,
-        })
-        .unwrap();
-    engine.frame();
+    seed_offset(&mut engine, 8, None, authored);
     rt.register_dsl(8, "pan(any)").unwrap();
 
     let sample = |phase, x, y, time| PointerSample::new(1, phase, x, y, time);
@@ -447,33 +413,15 @@ fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
         "photo-transform(min-scale=0.6, max-scale=3.0); tap(taps=2); simultaneous(0, 1)",
     )
     .unwrap();
-    rt.step_down(
-        PointerSample::new(1, PointerPhase::Down, 50.0, 50.0, 1.00),
-        &[5],
-        &mut engine,
-    )
-    .unwrap();
-    let one_tap = commits(
-        &rt.step(
-            PointerSample::new(1, PointerPhase::Up, 50.0, 50.0, 1.04),
-            &mut engine,
-        )
-        .unwrap(),
-    );
-    assert!(one_tap.is_empty(), "single tap must not commit DoubleTap");
-    rt.step_down(
-        PointerSample::new(2, PointerPhase::Down, 51.0, 50.0, 1.12),
-        &[5],
-        &mut engine,
-    )
-    .unwrap();
-    let two_tap = commits(
-        &rt.step(
-            PointerSample::new(2, PointerPhase::Up, 51.0, 50.0, 1.16),
-            &mut engine,
-        )
-        .unwrap(),
-    );
+    let mut tap = |id, x, t| {
+        let trace = [
+            (id, PointerPhase::Down, x, 50., t),
+            (id, PointerPhase::Up, x, 50., t + 0.04),
+        ];
+        photo_trace(&mut rt, &mut engine, 5, &trace).0
+    };
+    assert!(tap(1, 50., 1.00).is_empty(), "single tap committed");
+    let two_tap = tap(2, 51., 1.12);
     assert_eq!(two_tap.len(), 1);
     assert_eq!(two_tap[0].kind, GestureCommitKind::DoubleTap);
 
@@ -546,4 +494,82 @@ fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
         "{:?}",
         rel[0].kind
     );
+}
+
+fn photo_trace(
+    rt: &mut GestureRuntime,
+    engine: &mut Engine,
+    node: u64,
+    trace: &[(u32, PointerPhase, f64, f64, f64)],
+) -> (Vec<GestureCommit>, f64) {
+    let mut releases = Vec::new();
+    let mut peak = 1_f64;
+    for &(id, phase, x, y, time) in trace {
+        let sample = PointerSample::new(id, phase, x, y, time);
+        let events = if phase == PointerPhase::Down {
+            rt.step_down(sample, &[node], engine)
+        } else {
+            rt.step(sample, engine)
+        }
+        .unwrap();
+        releases.extend(commits(&events));
+        peak = peak.max(engine.value(node, Property::Scale).unwrap().x);
+    }
+    (releases, peak)
+}
+
+#[test]
+fn photo_paging_reports_a_single_finger_before_the_transform() {
+    use GestureCommitKind::{PanRelease, TransformRelease};
+    use PointerPhase::{Cancel, Down, LostCapture, Move, Up};
+
+    for end in [Up, Cancel, LostCapture] {
+        let mut engine = Engine::new();
+        let mut rt = GestureRuntime::new();
+        seed_offset(&mut engine, 1, None, Value::new(-25., 12.));
+        rt.register_dsl(1, "pan(x); photo-transform(); simultaneous(0,1)")
+            .unwrap();
+        let mut run = |trace: &[_]| {
+            let (events, peak) = photo_trace(&mut rt, &mut engine, 1, trace);
+            (events.into_iter().map(|c| c.kind).collect::<Vec<_>>(), peak)
+        };
+        let drag = |t: f64| {
+            [
+                (1, Down, 150., 50., t),
+                (1, Move, 144., 50., t + 0.05),
+                (1, Move, 48., 50., t + 0.10),
+                (1, Up, 48., 50., t + 0.15),
+            ]
+        };
+        let (first, _) = run(&drag(0.));
+        let [PanRelease { .. }, TransformRelease { x, y, scale, .. }] = first.as_slice() else {
+            panic!("{first:?}");
+        };
+        assert_eq!((*x, *y, *scale), (-121., 12., 1.));
+        let (mut releases, peak) = run(&[
+            (1, Down, 150., 50., 1.),
+            (1, Move, 130., 50., 1.05),
+            (2, Down, 210., 50., 1.10),
+            (2, Move, 306., 50., 1.15),
+            (2, Move, 210., 50., 1.20),
+            (1, end, 130., 50., 1.25),
+        ]);
+        assert!((peak - 2.2).abs() < 1e-6, "{peak}");
+        // Both original fingers leave before the last replacement arrives.
+        let (replacements, _) = run(&[
+            (3, Down, 224., 50., 1.30),
+            (2, Up, 210., 50., 1.35),
+            (4, Down, 224., 50., 1.40),
+            (4, Move, 210., 50., 1.45),
+            (4, Move, 120., 50., 1.50),
+            (4, Up, 120., 50., 1.55),
+            (3, Up, 224., 50., 1.60),
+        ]);
+        releases.extend(replacements);
+        assert!(!releases.iter().any(|c| matches!(c, PanRelease { .. })));
+        assert!(matches!(
+            run(&drag(2.)).0.as_slice(),
+            [PanRelease { .. }, TransformRelease { .. }]
+        ));
+    }
 }
