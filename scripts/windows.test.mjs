@@ -1013,7 +1013,7 @@ test('private Windows tests share input reads across sessions and reloads only w
       EXACT_WINDOWS_BIN: undefined, EXACT_PROOF_PRODUCTS: undefined, EXACT_NO_CACHE: '0',
     };
     const build = {
-      version: 1, trust: 'development', compat: { inputs: { platform: 'windows' }, embedded: { assets: [] } },
+      version: 1, trust: 'development', compat: { inputs: { app: 'test.probe', platform: 'windows' }, embedded: { assets: [] } },
       binary: { inputs: [{ path: input, name: 'helper.rs', sha256: digest(input) }], missing: [], directories: [] },
       sourceInputs: bakeSourceInputs({ dir, manifest: {} }, [source], [target]),
       settings: { dir, env: { PROBE_ENDPOINT: { source: 'environment', value: 'built', launch: true } } },
@@ -1048,7 +1048,10 @@ test('private Windows tests share input reads across sessions and reloads only w
     save();
     await expect(run(() => writePackagedReceipt(app, build, output))).rejects.toThrow(/package receipt/);
     save();
-    await expect(run(() => write(receipt, '{}'))).rejects.toThrow(/invalid compiler build receipt/);
+    for (const invalid of ['{}', 'null', '{']) {
+      await expect(run(() => write(receipt, invalid))).rejects.toThrow(/invalid compiler build receipt/);
+      write(receipt, JSON.stringify(build));
+    }
     write(receipt, JSON.stringify({ ...build, trust: 'production' }));
     reads.mockClear();
     expect(await run()).toMatchObject({ passed: 2, failed: 0 });
@@ -1061,10 +1064,10 @@ test('private Windows tests share input reads across sessions and reloads only w
 test('packaged native freshness rejects changed sources, binaries and static files', () => {
   const root=mkdtempSync(resolve(tmpdir(),'exact-package-receipt-'));
   // Cargo's executable is the crate's; the package names it for the app, as Visual Studio would.
-  const app={id:'com.exact.game',displayName:'Game: Two',crate:()=>'game-windows'};
+  const app={dir:root,id:'com.exact.game',displayName:'Game: Two',crate:()=>'game-windows'};
   const receipt=resolve(root,'build.json'), copy=resolve(root,'compat.json'), source=resolve(root,'source.rs'), built=resolve(root,'cargo/game-windows.exe'), binary=resolve(root,'Game- Two.exe'), gpu=resolve(root,'game.dll');
   const digest=path=>createHash('sha256').update(readFileSync(path)).digest('hex');
-  const hashes = new Map(), changes = () => packagedBuildChanges(receipt, root, app, { hashes });
+  const hashes = new Map(), changes = (selected = app) => packagedBuildChanges(receipt, root, selected, { hashes });
   try {
     expect(changes()).toEqual(['missing compiler build receipt']);
     mkdirSync(resolve(root,'cargo')); writeFileSync(built,'exe');
@@ -1081,10 +1084,12 @@ test('packaged native freshness rejects changed sources, binaries and static fil
       writeFileSync(path, 'copy');
     }
     const assets = files.map(name => ({ name, bytes: 4, sha256: digest(resolve(root, name)) }));
-    build.compat = { inputs: { platform: 'windows' }, embedded: { assets } };
+    build.compat = { inputs: { app: app.id, platform: 'windows' }, embedded: { assets } };
     writePackagedReceipt(app, build, root, libraries.map(path => ({ path, sha256: digest(path) })));
     writeFileSync(receipt, JSON.stringify(build));
     expect(changes()).toEqual([]);
+    expect(changes({ ...app, dir: dirname(built) })).toEqual(['invalid compiler build receipt']);
+    expect(changes({ ...app, id: 'com.exact.other' })).toEqual(['invalid compiler build receipt']);
     for (const path of paths) {
       writeFileSync(copy, JSON.stringify(build.compat));
       writeFileSync(path, 'edit');

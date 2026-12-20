@@ -301,13 +301,13 @@ export function assertNoVcRuntimeImports(path, bytes = readFileSync(path)) {
   }
 }
 
-/** Read the packaged build from `output/receipt.json`, or `null` if absent or unreadable. */
+export function readWindowsReceipt(path) {
+  try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; }
+}
+
 export function readPackagedBuild(output) {
-  try {
-    const parsed = JSON.parse(readFileSync(resolve(output, 'receipt.json'), 'utf8'));
-    return Array.isArray(parsed?.build?.products) && parsed.build.products.every(p => typeof p?.path === 'string' && typeof p.sha256 === 'string')
-      ? parsed.build : null;
-  } catch { return null; }
+  const build = readWindowsReceipt(resolve(output, 'receipt.json'))?.build;
+  return Array.isArray(build?.products) && build.products.every(p => typeof p?.path === 'string' && typeof p.sha256 === 'string') ? build : null;
 }
 
 export const readPackagedProducts = output => readPackagedBuild(output)?.products ?? null;
