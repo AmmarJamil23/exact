@@ -2,9 +2,9 @@
 // draws each entry's authored branches in the `else` of its screen. The item route reads its
 // resource and draws in two separate branches.
 routes nav:
-  home "/":
-    about "/about"
-    item "/items/:id"
+  home "/"
+  about "/about"
+  item "/items/:id"
 
 type Item = {
   id: string,

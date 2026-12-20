@@ -185,7 +185,7 @@ pub(super) fn attach_stack(
     }
 
     code.push_str("regionState.stack=[routeTop()];");
-    let parents = ancestors(plan, index);
+    let parents: Vec<_> = ancestors(plan, index).collect();
     let contexts = tab_contexts(plan);
     if contexts {
         code.push_str("if(d.ctx)regionState.stack.unshift([0,d.ctx.row.name,d.ctx.url,'',regionState.stack[0][4].map(()=>''),'']);else{");
@@ -219,13 +219,17 @@ pub(super) fn attach_stack(
     Ok(())
 }
 
-fn ancestors(plan: &Plan, index: usize) -> Vec<usize> {
-    if plan.routes[index].notfound {
-        return crate::routes::first_root(plan).into_iter().collect();
-    }
+pub(super) fn ancestors<'p>(plan: &'p Plan<'p>, index: usize) -> impl Iterator<Item = usize> + 'p {
     let parent = crate::routes::stack_parent(plan);
-    let next = |i: usize| parent(&plan.routes[i]).map(|id| id as usize);
-    std::iter::successors(next(index), |&i| next(i)).collect()
+    std::iter::successors(Some(index), move |&at| {
+        let row = &plan.routes[at];
+        if row.notfound {
+            crate::routes::first_root(plan)
+        } else {
+            parent(row).map(|id| id as usize)
+        }
+    })
+    .skip(1)
 }
 
 fn captured(plan: &Plan, index: usize) -> bool {
@@ -414,7 +418,7 @@ pub(super) fn dynamic(
         local
             && !module_url
             && !tab_contexts(plan)
-            && !ancestors(plan, i).iter().any(|&a| captured(plan, a))
+            && !ancestors(plan, i).any(|a| captured(plan, a))
     });
     #[cfg(test)]
     let local_url = local_url.filter(|_| !plan.facts.publication_work.inline_timer_tables);

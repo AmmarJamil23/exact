@@ -123,17 +123,6 @@ fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
     )
 }
 
-/// A cold route's parents, starting at the root for a not-found route.
-fn parents<'p>(plan: &'p Plan<'p>, route: usize) -> impl Iterator<Item = &'p str> {
-    let row = &plan.routes[route];
-    let parent = match row.notfound {
-        true => (route != 0).then_some(0),
-        false => row.parent.map(|p| p.0 as usize),
-    };
-    std::iter::successors(parent, |&at| plan.routes[at].parent.map(|p| p.0 as usize))
-        .map(|at| plan.str(plan.routes[at].name))
-}
-
 /// Whether a routed app's documents share modules: the data rule admits it, and they serve
 /// more than one authored route, so that a split has something to share. The compiler says
 /// whether it wrote the `notfound` route, having merged every file the app loads.
@@ -356,7 +345,8 @@ pub(crate) fn split(
         };
         // Its own module, and the module of each route below it that holds a view of its own.
         let mut routes = vec![(route, template.as_str())];
-        for name in parents(plan, index) {
+        for at in cold::ancestors(plan, index) {
+            let name = plan.str(plan.routes[at].name);
             if let Some(path) = templates.get(name).filter(|_| views.contains_key(name)) {
                 routes.push((name, path));
             }
