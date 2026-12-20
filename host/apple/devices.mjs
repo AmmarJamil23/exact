@@ -1089,15 +1089,14 @@ export function phones() {
   return list;
 }
 
-// A drive pins its choice by UDID for the launch. A device name must never redirect that lookup.
-// Prefer a physical phone by name. A simulator needs an explicit pick and is never a TV target.
+// A drive passes the phone whose store it locked. If it disappears, never try its UDID as a name.
 export function phone(pick = process.env.EXACT_PHONE, { tv = false } = {}) {
   const candidates = phones().filter(d => !tv || (!d.simulated && /Apple TV/.test(d.model)));
   const physical = candidates.filter(d => !d.simulated);
-  const dev = pick
+  const dev = pick?.udid ? candidates.find(d => d.udid === pick.udid) : pick
     ? candidates.find(d => d.udid === pick || d.id === pick) ?? physical.find(d => d.name === pick) ?? candidates.find(d => d.name === pick)
     : physical.find(d => d.reachable) ?? (physical.length === 1 ? physical[0] : null);
-  if (!dev) throw new Error(pick ? `no phone ${pick} (xcrun devicectl list devices)` : `no phone is known to this Mac (${physical.length ? physical.map((d) => `${d.name}, not connected`).join('; ') : 'xcrun devicectl list devices shows none'}): plug one in, unlock it, and trust this Mac`);
+  if (!dev?.udid) throw new Error(pick ? `no phone ${pick.udid ?? pick} (xcrun devicectl list devices)` : `no phone is known to this Mac (${physical.length ? physical.map((d) => `${d.name}, not connected`).join('; ') : 'xcrun devicectl list devices shows none'}): plug one in, unlock it, and trust this Mac`);
   return dev;
 }
 

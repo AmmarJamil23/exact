@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { decodePng, encodePng } from '../../scripts/png.mjs';
 import { need, notApplicable } from '../../scripts/coverage.mjs';
-import { chooseSimulator, crashReports, crashSummary, crashWatch, developerDir, displayAsIs, forwardedEnv, phoneLaunch, installedAlready, simulator, simulatorAsync, forgetSimulator, simulatorTempDirectory, withDisplay, withMaterials, phoneBridge, phoneStartupFailure, softwareKeyboard, replacedNote, keepInstalledRelease } from './devices.mjs';
+import { chooseSimulator, crashReports, crashSummary, crashWatch, developerDir, displayAsIs, forwardedEnv, phoneLaunch, installedAlready, simulator, simulatorAsync, forgetSimulator, simulatorTempDirectory, withDisplay, withMaterials, phone, phoneBridge, phoneStartupFailure, softwareKeyboard, replacedNote, keepInstalledRelease } from './devices.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createConnection } from 'node:net';
 import { EventEmitter, once } from 'node:events';
@@ -170,15 +170,19 @@ async function keepingToolchain(body) {
 }
 
 test('a phone drive keeps its target when a simulator shares its name or another device is named after its UDID', () => keepingToolchain(async () => {
-  const { phone } = await import('./devices.mjs');
+  const { resolveDevice } = await import('../../scripts/agent-launch.mjs');
   const dir = mkdtempSync(resolve(tmpdir(), 'phone-pick-'));
   try {
     const device = (udid, name, reality = 'physical') => ({ hardwareProperties: { udid, reality }, deviceProperties: { name } });
-    const devices = [device('S', 'Lab', 'simulated'), device('B', 'A'), device('A', 'Lab')];
-    writeFileSync(resolve(dir, 'xcrun'), `#!/bin/sh\necho '${JSON.stringify({ result: { devices } })}' > "$5"\n`, { mode: 0o755 });
+    const list = (...devices) => writeFileSync(resolve(dir, 'xcrun'), `#!/bin/sh\necho '${JSON.stringify({ result: { devices } })}' > "$5"\n`, { mode: 0o755 });
     process.env.PATH = `${dir}:${process.env.PATH}`;
-    const target = phone('Lab');
-    expect([target.udid, phone('A').udid, phone('S').udid]).toEqual(['A', 'A', 'S']);
+    const flags = { device: true, phone: 'Lab' };
+    list(device('S', 'Lab', 'simulated'), device('B', 'A'), device('A', 'Lab'));
+    expect(resolveDevice('ios', flags)).toBe('phone A');
+    expect([phone(flags.phone).udid, phone('A').udid, phone('S').udid]).toEqual(['A', 'A', 'S']);
+    list(device('B', 'A'));
+    expect(() => phone(flags.phone)).toThrow('no phone A');
+    expect(phone('A').udid).toBe('B');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }));
 
