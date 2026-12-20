@@ -1140,19 +1140,18 @@ function assembleApk(app, env, profile, writeLocks, bundle, abis, dirs, androidP
   const extensions = JSON.parse(readFileSync(resolve(out, 'artifacts.json'), 'utf8')).extensions;
   const compat = JSON.parse(readFileSync(resolve(out, 'compat.json'), 'utf8')), development = compat.embedded?.trust !== 'production';
   const appFunctions = appFunctionsArgs(resolve(dirs.app, 'appfunctions'), compat, app.manifest.intents?.entities);
-  const { bound } = androidBindings(app.dir, extensions, compat);
+  const { bound, firebasePackage } = androidBindings(app.dir, extensions, compat);
   const maven = mavenCoordinates(app, bound), repos = mavenRepositories(app, bound, maven);
   if (!writeLocks && !mavenLocksPresent(app, maven)) return null;
   let config; const release = ANDROID_RELEASE_PROFILES.includes(profile) || !development;
   try { config = packageConfigs(app.dir, 'android', { extensions, release, development, env, warn: (m) => console.warn(`${app.name}: ${m}`) }); configMetaData(config); } catch (error) { console.error(`${app.name}: ${error.message}`); return null; }
   // Firebase's options for an app that pushes or receives incoming-call FCM wakes (LLP 1133.004.000 D6, LLP 1133.033 D12).
   let firebase = null;
-  const wantsPush = bound.some((b) => b.extension === 'push'), wantsCallsPush = bound.some((b) => b.callsPush);
-  if (wantsPush || wantsCallsPush) {
-    const id = androidPackageId(app.manifest), pkgName = wantsPush ? '@exact/push' : '@exact/calls';
-    firebase = googleServices(app.dir, id, config.find((c) => c.extension === 'push')?.values.googleServices ?? config.find((c) => c.extension === 'calls')?.values.googleServices);
-    const missing = `google-services.json from Firebase with a client whose package_name is ${id}, beside app.json or at the path app.json "packages": {"${pkgName}": {"android": {"googleServices": "<path>"}}} names`;
-    if (!firebase && release) { console.error(`${app.name}: ${wantsPush ? 'push' : 'calls-push'}-google-services-missing: a release build that pushes needs a ${missing}`); return null; }
+  if (firebasePackage) {
+    const id = androidPackageId(app.manifest);
+    firebase = googleServices(app.dir, id, config.find(c => c.name === '@exact/push')?.values.googleServices ?? config.find(c => c.name === '@exact/calls')?.values.googleServices);
+    const missing = `google-services.json from Firebase with a client whose package_name is ${id}, beside app.json or at the path app.json "packages": {"${firebasePackage}": {"android": {"googleServices": "<path>"}}} names`;
+    if (!firebase && release) { console.error(`${app.name}: ${firebasePackage === '@exact/push' ? 'push' : 'calls-push'}-google-services-missing: a release build that pushes needs a ${missing}`); return null; }
     if (!firebase) console.warn(`${app.name}: push is unavailable in this development build, which finds no ${missing} (a release build refuses it)`);
   }
   try { for (const abi of abis.slice(1)) bake(abi); }

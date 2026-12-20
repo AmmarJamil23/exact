@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { configMetaData, fragmentPermissions, manifestFragment } from './android-manifest.mjs';
+import { CALLS_PUSH_MAVEN, callsRosterOverrides, withCallsPush, configMetaData, fragmentPermissions, manifestFragment } from './android-manifest.mjs';
 import { androidImplementations, appleImplementations, webImplementations } from '../js/bake/src/typescript.mjs';
 import { composedModule } from '../host/apple/compose.mjs';
 import { nativePackageConfig, packageConfig, packageConfigs } from '../js/bake/src/package-config.mjs';
@@ -139,14 +139,19 @@ test("push's Android configuration is the path of google-services.json, never re
     assert.deepEqual(packageConfig(app, 'android', { extensions, release: true }).get('push'), { googleServices: 'ci/firebase.json' });
 }));
 
+function installSwatch(app, scope, name) {
+  const dir = resolve(app, 'node_modules', scope, name);
+  cpSync(resolve(import.meta.dir, '../packages/fixtures/swatch'), dir, { recursive: true });
+  for (const file of ['package.json', 'exact.json', 'apple/exact.json', 'android/exact.json', 'web/exact.json']) {
+    const path = resolve(dir, file);
+    writeFileSync(path, readFileSync(path, 'utf8').replaceAll('@fixture/swatch', `${scope}/${name}`).replaceAll('swatch-box', `${scope.slice(1)}-box`));
+  }
+  return dir;
+}
+
 test('only the selected interface supplies an implementation and configuration when basenames match', withPackages([], app => {
-    for (const scope of ['a', 'b']) {
-      const dir = resolve(app, `node_modules/@${scope}/swatch`);
-      cpSync(resolve(import.meta.dir, '../packages/fixtures/swatch'), dir, { recursive: true });
-      for (const file of ['package.json', 'exact.json', 'apple/exact.json', 'android/exact.json', 'web/exact.json']) {
-        const path = resolve(dir, file);
-        writeFileSync(path, readFileSync(path, 'utf8').replaceAll('@fixture/swatch', `@${scope}/swatch`).replaceAll('swatch-box', `${scope}-box`));
-      }
+    for (const scope of ['@a', '@b']) {
+      const dir = installSwatch(app, scope, 'swatch');
       const path = resolve(dir, 'exact.json'), json = JSON.parse(readFileSync(path, 'utf8'));
       json.config = { web: { key: { type: 'string', required: true } } };
       writeFileSync(path, JSON.stringify(json));
@@ -463,26 +468,19 @@ test("Firebase's messaging service is unexported for its own receiver, and its s
   assert.doesNotMatch(push({ services: [{ name: 'exact.push.Other' }] }), /provider/);
 });
 
-test('withCallsPush wires standalone FCM without @exact/push and shares PushService when @exact/push is bound (LLP 1133.033 D12)', async () => {
-  const { CALLS_PUSH_MAVEN, callsRosterOverrides, withCallsPush } = await import('./android-manifest.mjs');
-  const callsPkg = JSON.parse(readFileSync(resolve(import.meta.dir, '../packages/calls/android/exact.json'), 'utf8'));
-  const pushPkg = JSON.parse(readFileSync(resolve(import.meta.dir, '../packages/push/android/exact.json'), 'utf8'));
-  const callsImpl = {
-    extension: 'calls',
-    className: callsPkg.class,
-    dirs: [resolve(import.meta.dir, '../packages/calls/android')],
-    maven: callsPkg.maven,
-    manifest: callsPkg.manifest,
-  };
-  const pushImpl = {
-    extension: 'push',
-    className: pushPkg.class,
-    dirs: [resolve(import.meta.dir, '../packages/push/android')],
-    maven: pushPkg.maven,
-    manifest: pushPkg.manifest,
-  };
+test('withCallsPush wires standalone FCM without @exact/push and shares PushService when @exact/push is bound (LLP 1133.033 D12)', withPackages(['calls', 'push'], (app, extensions) => {
+  const [callsImpl, pushImpl] = androidImplementations(app, extensions).sort((a, b) => a.extension.localeCompare(b.extension));
+  const callsPkg = JSON.parse(readFileSync(callsImpl.mavenSource, 'utf8'));
+  installSwatch(app, '@other', 'push');
+  installSwatch(app, '@third', 'calls');
+  const other = { push: '@other/push', calls: '@third/calls' };
+  const manifest = { implementations: { '@exact/push': { android: null }, '@exact/calls': { android: null } } };
+  writeFileSync(resolve(app, 'app.json'), JSON.stringify(manifest));
+  const unrelated = androidImplementations(app, other);
+  assert.equal(unrelated.length, 2);
+  assert.deepEqual(callsRosterOverrides(unrelated), []);
+  assert.ok(!androidHostInputs(app, { dir: app, id: 'dev.test.app', manifest }, { extensions: other }).optional.includes(resolve(app, 'google-services.json')));
 
-  // Without `device.calls-push`: no Firebase coordinates or messaging service added.
   const withoutPush = withCallsPush([callsImpl], false);
   assert.deepEqual(withoutPush[0].maven, callsPkg.maven);
   assert.equal(withoutPush[0].dirs.length, 1);
@@ -490,9 +488,9 @@ test('withCallsPush wires standalone FCM without @exact/push and shares PushServ
     '    override val callsCarrier: dev.exact.canvas.CallsPushCarrier = exact.calls.CallsCarrier',
   ]);
 
-  // With `device.calls-push` and NO `@exact/push`: adds android-push/, Firebase Maven, CallsPushService, and dev.exact.calls_push.
   const standalone = withCallsPush([callsImpl], true);
-  assert.ok(standalone[0].dirs.some(d => d.endsWith('/packages/calls/android-push')));
+  assert.ok(standalone[0].dirs.includes(resolve(app, 'node_modules/@exact/calls/android-push')));
+  assert.deepEqual(withCallsPush([callsImpl, ...unrelated.filter(b => b.extension === 'push')], true)[0], standalone[0]);
   for (const coord of CALLS_PUSH_MAVEN) assert.ok(standalone[0].maven.includes(coord));
   const standaloneXml = manifestFragment(standalone);
   assert.match(standaloneXml, /<service android:name="exact\.calls\.CallsPushService" android:exported="false">/);
@@ -504,14 +502,13 @@ test('withCallsPush wires standalone FCM without @exact/push and shares PushServ
     '    override val callsPushToken: dev.exact.canvas.CallsPushTokenProvider = exact.calls.CallsFcm',
   ]);
 
-  // With BOTH `@exact/push` AND `device.calls-push`: keeps PushService as the sole MESSAGING_EVENT service.
   const shared = withCallsPush([callsImpl, pushImpl], true);
   const sharedXml = manifestFragment(shared);
   assert.equal(sharedXml.match(/com\.google\.firebase\.MESSAGING_EVENT/g)?.length, 1);
   assert.match(sharedXml, /exact\.push\.PushService/);
   assert.doesNotMatch(sharedXml, /exact\.calls\.CallsPushService/);
   assert.match(sharedXml, /<meta-data android:name="dev\.exact\.calls_push" android:value="true" \/>/);
-});
+}));
 
 test('app and package Maven coordinates share validation and refuse conflicting versions by owner', async () => {
   const { mavenCoordinates } = await import('./agent-android.mjs');
