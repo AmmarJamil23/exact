@@ -1,6 +1,6 @@
 //! Sandboxed preview frames for standalone web documents (LLP 1241).
 use crate::plan::Plan;
-use crate::projection::props;
+use crate::projection::{props, Page};
 use exact_kernel_style::{NodeType, PropId};
 use exact_plan::{BindingKind, EventKind, NodesRow};
 use std::{
@@ -11,8 +11,9 @@ use url::Url;
 
 pub(crate) const BLOCK: &str = "display:grid;";
 
+#[derive(Default)]
 pub struct Previews {
-    origins: BTreeSet<String>,
+    head: String,
     live: bool,
 }
 
@@ -137,6 +138,7 @@ impl Previews {
         map: &contract::SourceMap,
         app: &Path,
         standalone: bool,
+        assets: &mut BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, Box<exact_diag::Diagnostic>> {
         let declared = manifest
             .get("web_previews")
@@ -156,10 +158,8 @@ impl Previews {
                 Box::new(error)
             })?;
         let mut has_bound_src = false;
-        let mut frames = Self {
-            origins: BTreeSet::new(),
-            live: false,
-        };
+        let mut origins = BTreeSet::new();
+        let mut live = false;
         for (site, node) in plan
             .view_nodes()
             .filter(|(_, n)| n.node_type == NodeType::WebView as u8)
@@ -174,38 +174,38 @@ impl Previews {
                 error.range = crate::provenance::range(map, site, app).ok();
                 Box::new(error)
             })?;
-            match origin {
-                Some(origin) => {
-                    frames.origins.insert(origin);
-                }
-                None => has_bound_src = true,
-            }
-            frames.live |= managed(plan, &node);
+            has_bound_src |= origin.is_none();
+            origins.extend(origin);
+            live |= managed(plan, &node);
         }
         if has_bound_src {
-            frames.origins.extend(declared.into_iter().flatten());
+            origins.extend(declared.into_iter().flatten());
         }
-        Ok(frames)
-    }
-
-    pub fn document_head(&self, assets: &mut BTreeMap<String, Vec<u8>>) -> String {
-        if self.origins.is_empty() {
-            return String::new();
+        if origins.is_empty() {
+            return Ok(Self::default());
         }
-        let origins = self
-            .origins
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" ");
+        let origins = origins.into_iter().collect::<Vec<_>>().join(" ");
         let mut head =
             format!(r#"<meta http-equiv="Content-Security-Policy" content="frame-src {origins}">"#);
-        if self.live {
-            // Firefox refuses a later route import map once any module starts loading.
+        if live {
             let script = include_bytes!("preview.js");
             assets.insert("exact-preview.mjs".into(), script.to_vec());
-            head.push_str(&format!(r#"<style>:where(exact-preview[data-exact-preview]){{display:inline-block}}</style><script defer src="/exact-preview.mjs" data-preview-origins="{origins}"></script>"#));
+            head.push_str(&format!(r#"<style>:where(exact-preview[data-exact-preview]){{display:inline-block}}</style><script data-preview-origins="{origins}""#));
         }
-        head
+        Ok(Self { head, live })
+    }
+
+    pub fn publish(&self, page: &mut Page, routed: bool) {
+        page.host_head.push_str(&self.head);
+        if self.live {
+            // Firefox needs the route import map before the first module request.
+            page.host_head.push_str(if routed && !page.managed_preview {
+                ">addEventListener('DOMContentLoaded',()=>customElements.define('exact-preview',class extends HTMLElement{
+connectedCallback(){import('/exact-preview.mjs')}
+}))</script>"
+            } else {
+                r#" defer src="/exact-preview.mjs"></script>"#
+            });
+        }
     }
 }

@@ -654,8 +654,7 @@ fn prepare_inner(
     let literal_mode =
         !options.development && options.fragment.is_none() && window_mode::bare(&plan).is_some();
     let style_candidate = resource::has_live_style(&plan);
-    let previews = preview::Previews::admit(&plan, manifest, map, &app, standalone)?;
-    let preview_head = previews.document_head(&mut assets);
+    let previews = preview::Previews::admit(&plan, manifest, map, &app, standalone, &mut assets)?;
     let drag = height_drag::admit(&plan, map, &app, snapshot.is_some())?;
     admission::admit(
         &plan,
@@ -936,7 +935,7 @@ fn prepare_inner(
         all_tabs: &all_tabs,
         control_mode_css: &control_mode_css,
         viewport_meta: &viewport_meta,
-        preview_head: &preview_head,
+        previews: &previews,
         app_head: &collected.head,
         fonts: &fonts,
         title,
