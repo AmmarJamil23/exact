@@ -133,13 +133,9 @@ for (const name of ['DataCloneError', 'NotSupportedError', 'UnknownError']) test
   const result = await inPage(async name => {
     const { createFileStore } = await import('/storage-fs.js');
     const originalPut = IDBObjectStore.prototype.put;
-    let blobPutAttempts = 0;
     let refusal = new DOMException('Blob unavailable', name);
     IDBObjectStore.prototype.put = function (value, ...rest) {
-      if (value?.contents instanceof Blob) {
-        blobPutAttempts++;
-        if (refusal) throw refusal;
-      }
+      if (refusal && value?.contents instanceof Blob) throw refusal;
       return originalPut.call(this, value, ...rest);
     };
     const store = createFileStore('webkit-private-fallback');
@@ -162,28 +158,22 @@ for (const name of ['DataCloneError', 'NotSupportedError', 'UnknownError']) test
       const pickedImage = await store.blob('app:/cache/picked-large.bin', '', 8).catch(e => e.code);
       const writtenBody = await store.blob('app:/cache/written-large.bin', '', 8, 'exactBodyFrom', true).catch(e => e.code);
       const refused = await store.putBlob('app:/cache/refused.png', new Blob([payload]), () => new Error('stopped')).then(() => 'ok', e => e.message);
-      // QuotaExceededError must never trigger fallback on a fresh store.
-      refusal = new DOMException('Quota exceeded', 'QuotaExceededError');
-      const quotaStore = createFileStore('webkit-quota-check');
-      let quotaErr;
-      try {
-        await quotaStore.putBlob('app:/cache/q.png', new Blob([payload]));
-      } catch (e) { quotaErr = e.message; }
-      finally { quotaStore.close(); }
-      // A transient AbortError must neither fall back to bytes nor latch `noBlobs` for later puts.
-      refusal = new DOMException('transient abort', 'AbortError');
-      const abortStore = createFileStore('webkit-abort-check');
-      let abortErr, attemptsAfterAbort = 0;
-      try {
-        const before = blobPutAttempts;
-        try { await abortStore.putBlob('app:/cache/a.png', new Blob([payload])); }
-        catch (e) { abortErr = e.message; }
-        refusal = null;
-        await abortStore.putBlob('app:/cache/a.png', new Blob([payload]));
-        attemptsAfterAbort = blobPutAttempts - before;
-      } finally { abortStore.close(); }
+      // A temporary refusal must not force the next video through a byte record.
+      refusal = null;
+      const video = new File([nine], 'clip.mp4');
+      video.arrayBuffer = () => { throw new Error('read the whole video'); };
+      await store.putBlob('app:/cache/clip.mp4', video);
+      const failures = [];
+      for (const name of ['QuotaExceededError', 'AbortError']) {
+        refusal = new DOMException(name, name);
+        failures.push(await store.putBlob('app:/cache/clip.mp4', new Blob([payload])).then(() => 'ok', e => e.message));
+      }
+      refusal = null;
+      await store.putBlob('app:/cache/retry.mp4', video);
+      const saved = await store.blob('app:/cache/clip.mp4', '');
       return {
-        blobPutAttempts,
+        failures,
+        videoBytes: saved.blob.size,
         typedBytes: Array.from(new Uint8Array(await typed.blob.arrayBuffer())),
         typedType: typed.blob.type,
         untypedType: untyped.blob.type,
@@ -193,9 +183,6 @@ for (const name of ['DataCloneError', 'NotSupportedError', 'UnknownError']) test
         pickedImage,
         writtenBody,
         refused,
-        quotaErr,
-        abortErr,
-        attemptsAfterAbort,
       };
     } finally {
       IDBObjectStore.prototype.put = originalPut;
@@ -203,7 +190,8 @@ for (const name of ['DataCloneError', 'NotSupportedError', 'UnknownError']) test
     }
   }, name);
   expect(result).toEqual({
-    blobPutAttempts: 4,
+    failures: ['QuotaExceededError', 'AbortError'],
+    videoBytes: 9,
     typedBytes: [1, 2, 3, 4, 5],
     typedType: 'image/png',
     untypedType: 'image/webp',
@@ -213,9 +201,6 @@ for (const name of ['DataCloneError', 'NotSupportedError', 'UnknownError']) test
     pickedImage: 'too-large',
     writtenBody: 'too-large',
     refused: 'stopped',
-    quotaErr: 'Quota exceeded',
-    abortErr: 'transient abort',
-    attemptsAfterAbort: 2,
   });
 }, 60_000);
 
