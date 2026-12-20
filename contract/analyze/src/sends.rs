@@ -395,47 +395,32 @@ impl<'a> Both<'a> {
             self.frame = frame;
             match stmt {
                 Stmt::Send { target, span, .. } | Stmt::Assign { target, span, .. } => {
-                    if self.newest_wins(target) {
-                        let here = (*span, guard.clone(), self.frame);
-                        if matches!(stmt, Stmt::Send { .. }) {
-                            self.meet(target, *span, guard, assigned, "sends", "assigns");
-                            sent.entry(target).or_default().push(here);
-                        } else {
-                            self.meet(target, *span, guard, sent, "assigns", "sends");
-                            assigned.entry(target).or_default().push(here);
-                        }
-                    }
-                    moved(target, guard, sent);
-                    moved(target, guard, assigned);
+                    let sending = matches!(stmt, Stmt::Send { .. });
+                    self.record(target, *span, sending, guard, sent, assigned);
                 }
                 Stmt::If {
-                    cond,
-                    then,
-                    otherwise,
+                    then, otherwise, ..
+                }
+                | Stmt::Match {
+                    some: (_, then),
+                    none: otherwise,
                     ..
                 } => {
                     let mut inner = guard.clone();
-                    inner.extend(scoped_facts(cond, &self.binders));
+                    let depth = self.binders.len();
+                    if let Stmt::If { cond, .. } = stmt {
+                        inner.extend(scoped_facts(cond, &self.binders));
+                    } else if let Stmt::Match { some, span, .. } = stmt {
+                        self.binders.push((&some.0, *span));
+                    }
                     let (mut other_sent, mut other_assigned) = (sent.clone(), assigned.clone());
                     let mut outer = guard.clone();
                     self.block(then, &mut inner, sent, assigned);
+                    self.binders.truncate(depth);
                     self.block(otherwise, &mut outer, &mut other_sent, &mut other_assigned);
                     union(sent, other_sent);
                     union(assigned, other_assigned);
                     guard.retain(|f| inner.contains(f) && outer.contains(f));
-                }
-                Stmt::Match {
-                    some, none, span, ..
-                } => {
-                    let (mut other_sent, mut other_assigned) = (sent.clone(), assigned.clone());
-                    let (mut a, mut b) = (guard.clone(), guard.clone());
-                    self.binders.push((&some.0, *span));
-                    self.block(&some.1, &mut a, sent, assigned);
-                    self.binders.pop();
-                    self.block(none, &mut b, &mut other_sent, &mut other_assigned);
-                    union(sent, other_sent);
-                    union(assigned, other_assigned);
-                    guard.retain(|f| a.contains(f) && b.contains(f));
                 }
                 Stmt::MatchArms { arms, .. } => {
                     let base_sent = sent.clone();
@@ -482,26 +467,38 @@ impl<'a> Both<'a> {
         self.frame = outer;
     }
 
-    /// A newest-wins mutation: an assignment forgets its request in flight.
-    fn newest_wins(&self, name: &str) -> bool {
-        (self.c.mutations.iter()).any(|m| m.name == name && m.mode == MutationMode::Newest)
-    }
-
-    /// `target` is sent (or assigned) here, after being assigned (or sent)
-    /// on a path here: say what the runner does with both, once an action.
-    fn meet(
+    // Record this write before invalidating guards that read its target.
+    fn record(
         &mut self,
         target: &'a str,
         at: Span,
-        guard: &Guard,
-        earlier: &Made<'a>,
-        this: &str,
-        that: &str,
+        sending: bool,
+        guard: &mut Guard,
+        sent: &mut Made<'a>,
+        assigned: &mut Made<'a>,
     ) {
-        let Some((first, _, frame)) = earlier
+        let (same, other, this, that) = if sending {
+            (sent, assigned, "sends", "assigns")
+        } else {
+            (assigned, sent, "assigns", "sends")
+        };
+        if self
+            .c
+            .mutations
+            .iter()
+            .any(|m| m.name == target && m.mode == MutationMode::Newest)
+        {
+            same.entry(target)
+                .or_default()
+                .push((at, guard.clone(), self.frame));
+        }
+        let previous = other
             .get(target)
             .and_then(|v| v.iter().find(|(_, g, _)| !exclusive(g, guard)))
-        else {
+            .map(|(span, _, frame)| (*span, *frame));
+        moved(target, guard, same);
+        moved(target, guard, other);
+        let Some((first, frame)) = previous else {
             return;
         };
         if !self.said.insert(target) {
@@ -509,7 +506,7 @@ impl<'a> Both<'a> {
         }
         let action = contract_syntax::inline::calls::shown(self.action);
         let (first_where, this_where) = (
-            made_in(action, *frame, *first),
+            made_in(action, frame, first),
             made_in(action, self.frame, at),
         );
         self.out.push(AnalyzeError {
@@ -519,7 +516,7 @@ impl<'a> Both<'a> {
             ),
             span: at,
             related: vec![Related {
-                span: *first,
+                span: first,
                 note: format!("`{target}` is {} here", if that == "sends" { "sent" } else { "assigned" }),
             }],
         });
@@ -572,7 +569,7 @@ pub(super) fn send_assigned(c: &Component) -> Vec<AnalyzeError> {
 
 #[test]
 fn check_sends_through_a_full_chain() {
-    for (depth, guarded) in [(1021, false), (510, true)] {
+    for (depth, guards) in [(1021, 0), (510, 1), (340, 2), (255, 3)] {
         let src = "component App\n  mutation saved as shape string\n  action save\n    send saved = update()\n    send saved = update()\n    saved = none\n  view\n    text \"ok\"\n";
         let mut file = contract_syntax::parse(src).unwrap();
         let root = &mut file.components[0];
@@ -587,16 +584,15 @@ fn check_sends_through_a_full_chain() {
                 binding: None,
                 span: action.span,
             };
-            action.body = if guarded {
-                vec![Stmt::If {
+            action.body = vec![call];
+            for _ in 0..guards {
+                action.body = vec![Stmt::If {
                     cond: Expr::Bool(true, action.span),
-                    then: vec![call],
+                    then: std::mem::take(&mut action.body),
                     otherwise: vec![],
                     span: action.span,
-                }]
-            } else {
-                vec![call]
-            };
+                }];
+            }
         }
         let errors = check(root);
         assert_eq!(errors.len(), 1);
