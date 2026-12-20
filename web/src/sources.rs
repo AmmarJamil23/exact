@@ -131,11 +131,10 @@ fn decode_reply(
                     .join(",");
                 format!("(v=>{{if(![{words}].includes(v))throw Error('expected an enum member');return v}})({value})")
             }
-            Form::Scalar(t) => format!(
-                "{}({value},'{}')",
-                if strict { "$scalar" } else { "scalar" },
-                t
-            ),
+            Form::Scalar(t) => {
+                let scalar = if strict { "$scalar" } else { "scalar" };
+                format!("{scalar}({value},'{t}')")
+            }
             Form::Option => {
                 let elem = row.elem.ok_or("option element")?;
                 if plan.type_(elem).kind == TypeKind::Option {
@@ -162,12 +161,8 @@ fn decode_reply(
             Form::Record => {
                 let structured =
                     transactional(plan) || plan.facts.development || crate::routes::enabled(plan);
-                if !strict && row.fields.is_empty() {
-                    return Ok(if structured {
-                        format!("(v=>{{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+(Array.isArray(v)?'an array':v===null?'null':typeof v));return []}})({value})")
-                    } else {
-                        format!("record({value},[])")
-                    });
+                if !strict && structured && row.fields.is_empty() {
+                    return Ok(format!("(v=>{{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+(Array.isArray(v)?'an array':v===null?'null':typeof v));return []}})({value})"));
                 }
                 let fields = row
                     .fields
@@ -215,15 +210,8 @@ fn decode_reply(
             decoded
         })
     }
-    at(
-        plan,
-        ty,
-        value,
-        (!plan.list_maxima.is_empty()).then_some(path).flatten(),
-        0,
-        extended(plan),
-        page,
-    )
+    let path = path.filter(|_| !plan.list_maxima.is_empty());
+    at(plan, ty, value, path, 0, extended(plan), page)
 }
 pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> String {
     let pointer = plan.str(pointer);
@@ -1240,20 +1228,11 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
         )
     };
     let gate = crate::mutation::keyed_gate(&gates(plan, row)?);
+    let each = !row.each.is_empty();
+    let value = if each { "[]" } else { &initial };
+    let decode = decode(plan, member.ty, &input, Some(plan.str(row.name)))?;
     Ok(format!(
-        "{{each:{},entries:()=>{entries},members:[],initial:()=>{initial},value:{},pending:false,failed:false,failure:null,gate:{gate},args:p0=>[{args}],{carrier},decode:v=>{},source:{}{origin}}}",
-        !row.each.is_empty(),
-        if row.each.is_empty() {
-            initial.as_str()
-        } else {
-            "[]"
-        },
-        decode(
-            plan,
-            member.ty,
-            &input,
-            Some(plan.str(row.name))
-        )?,
+        "{{each:{each},entries:()=>{entries},members:[],initial:()=>{initial},value:{value},pending:false,failed:false,failure:null,gate:{gate},args:p0=>[{args}],{carrier},decode:v=>{decode},source:{}{origin}}}",
         quote(plan.str(row.source))
     ))
 }
