@@ -425,3 +425,14 @@ fn optional_bool_aria_props_advertise_option_bool_and_absence_in_vocab() {
         assert!(doc["attribute"].get("accepts").is_none(), "{attr}: {doc}");
     }
 }
+
+#[test]
+fn frame_navigation_reports_the_destination_without_a_veto() {
+    for name in ["navigate", "FrameNavigation"] {
+        let out = stdout(&vocab(&[name]));
+        for term in ["partition", "sandbox", "destination", "preventDefault()"] {
+            assert!(out.contains(term), "{name} lacks {term}: {out}");
+        }
+    }
+    assert!(stdout(&vocab(&["newwindow"])).contains("allow-popups"));
+}
