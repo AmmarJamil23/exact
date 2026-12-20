@@ -564,7 +564,7 @@ final class SessionView: UIView {
       if let label = view as? UILabel {
         label.font = platformFont(id)
         #if TYPOGRAPHY
-          styleText(label, id)
+          styleText(label, id, text: snapshot?.text(id))
         #endif
       }
       controlFace(id)

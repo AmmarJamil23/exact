@@ -186,6 +186,30 @@ fn seeded_muted_projection_leaves_mounted_references_untouched() {
 }
 
 #[test]
+fn stroked_icon_uses_the_published_svg_as_its_mask() {
+    use std::fs;
+    let source = r#"component App:
+  view:
+    image("symbol:icon.mark",width=20,height=20,aria-hidden=true)
+"#;
+    let (_temp, mut request) = fixture(source);
+    request.development = false;
+    let forma = "forma trial\nicons\n  icon.mark = icon(svg \"icons/mark.svg\")\n";
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#333333" stroke-width="2" d="M2 2 L22 22 L2 22 Z"/></svg>"##;
+    fs::write(request.app.join("app.forma"), forma).unwrap();
+    fs::create_dir_all(request.app.join("assets/icons")).unwrap();
+    fs::write(request.app.join("assets/icons/mark.svg"), svg).unwrap();
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let digest = format!("{:x}", Sha256::digest(svg));
+    let file = format!("assets/icons/mark.{}.svg", &digest[..12]);
+    assert_eq!(fs::read_to_string(request.out.join(&file)).unwrap(), svg);
+    let html = fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert!(html.contains(&format!("mask=\"url(/{file}) center/contain no-repeat\"")));
+    assert!(html.contains("aria-hidden=\"true\"") && !html.contains("<script"));
+}
+
+#[test]
 fn svg_references_publish_ids_that_css_escapes() {
     let html = crate::expr_tests::build(
         r#"component References:

@@ -701,6 +701,17 @@ component App:
     ("flex", "component App\n  view\n    view display=\"flex\" width=80\n      view height=4\n", "flex", "block"),
     ("grid", "component App\n  view\n    view display=\"grid\" width=80\n      view height=4\n", "grid", "block"),
     (
+        "grid-rem",
+        r#"component App:
+  view:
+    column font-size=10:
+      view display="grid" width=200 grid-template-columns="min(5rem, 50%)":
+        view height=20 testId="card"
+"#,
+        "5rem",
+        "85px",
+    ),
+    (
         "adaptive-grid",
         r#"component App
   state centered = true

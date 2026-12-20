@@ -33,6 +33,49 @@ export function checkConfinement() {
     );
 }
 
+/// Admission passes a read of a foreign host global behind its own `typeof` guard
+/// (LLP 1192 D3) because the guard is false in every native realm. A realm that
+/// defined one of these names would run the read.
+#[test]
+fn seeded_no_native_realm_defines_a_foreign_host_global() {
+    // The names `js/admit` classifies as foreign host globals, then one that exists.
+    let names = [
+        "window",
+        "document",
+        "process",
+        "global",
+        "self",
+        "top",
+        "parent",
+        "frames",
+        "opener",
+        "content",
+        "navigator",
+        "localStorage",
+        "Array",
+    ];
+    let probes = names.map(|n| format!(r#"typeof {n} !== "undefined" ? {n}.length : "absent""#));
+    let source = format!(
+        "export function read() {{ return [{}].join(); }}",
+        probes.join(", ")
+    );
+    let module = compile_module("guards.js", &source).unwrap();
+    let expected = Value::str(&format!("{}1", "absent,".repeat(12)));
+
+    let mut engine = IbexEngine::new(EngineConfig::default()).unwrap();
+    let stateless = engine.call_stateless(&module, "read", &[], None).unwrap();
+    assert_eq!(Value::from_bytes(&stateless.value_bytes).unwrap(), expected);
+
+    let mut actor =
+        IbexActorRuntime::new(EngineConfig::default(), 1, ExecutionMode::StatefulActor, [])
+            .unwrap();
+    let instance = actor.instance();
+    let (_, turn) = actor
+        .call_turn(&instance, &module, "read", &[], None)
+        .unwrap();
+    assert_eq!(Value::from_bytes(&turn.value_bytes).unwrap(), expected);
+}
+
 #[test]
 fn ibex3_beta_sdk_pkce_sha256_and_validation_run_deterministically() {
     let module = compile_module(

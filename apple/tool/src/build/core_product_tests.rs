@@ -308,13 +308,9 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         }
     }
     let dev = dynamic_recipe("out", "aarch64-apple-ios", "rust-typography", "inputs", &[]);
-    assert!(dev.iter().any(|a| a.contains(SELECTS)), "{dev:?}");
-    assert!(dev.iter().any(|a| a.contains(DYNAMIC)), "{dev:?}");
-    assert!(dev.iter().any(|a| a.contains("exact_ios_development")));
-    assert!(
-        dev.iter().any(|a| a.contains("exact_typography")),
-        "{dev:?}"
-    );
+    for cfg in [SELECTS, DYNAMIC, IOS_DEVELOPMENT, "exact_typography"] {
+        assert!(dev.iter().any(|a| a.contains(cfg)), "{cfg} in {dev:?}");
+    }
     assert!(!dev.iter().any(|a| a.contains(NO_STD)), "{dev:?}");
     assert!(dev.iter().any(|a| a == "exact-apple-inputs"), "{dev:?}");
     let dev_img = dynamic_recipe(
@@ -332,6 +328,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_typography",
         "exact_native",
         "exact_scene_admission",
+        "exact_apple_markdown",
         "exact_vectors",
         "exact_vector_images",
         "exact_canvas_images",
@@ -475,16 +472,14 @@ fn neither_publisher_of_prebuilt_archives_builds_the_core_product() {
         assert!(text.iter().any(|arg| arg.contains("exact_text_root")));
         assert!(fixed.next().is_none());
     }
-    let resident = [
-        ResidentKind::Core,
-        ResidentKind::Calls,
-        ResidentKind::Canvas,
-        ResidentKind::CanvasCalls,
-    ];
-    for kind in resident {
+    use ResidentKind::{Calls, Canvas, CanvasCalls, Core};
+    for kind in [Core, Calls, Canvas, CanvasCalls] {
         let recipe = prebuilt::Recipe::new(kind);
         for development in [false, true] {
-            let flags = [recipe.rust_flags(development), recipe.archive().to_owned()];
+            let flags = [
+                recipe.rust_flags(development, true),
+                recipe.archive().to_owned(),
+            ];
             assert!(!names(&flags), "{flags:?}");
         }
     }
@@ -1083,39 +1078,41 @@ component App:
 }
 
 #[test]
-fn ios_products_link_only_the_control_measurements_they_use() {
+fn ios_products_link_control_measurements_and_markdown_runs_independently() {
     let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
-    let select = contract::compile(
-        r#"component App:
-  view:
-    select aria-label="Mood":
-      option "Calm" value="c"
-"#,
-    )
-    .unwrap();
-    let toggle = contract::compile(
-        "component App:\n  view:\n    input type=\"checkbox\" switch aria-label=\"On\"\n",
-    )
-    .unwrap();
-    let list = contract::compile(
-        "component App:\n  view:\n    list listStyle=\"inset-grouped\":\n      section:\n        row:\n          text \"Map\"\n",
-    ).unwrap();
-    for (app, options, switches, rows) in [
-        (&hello, false, false, false),
-        (&select, true, false, false),
-        (&toggle, false, true, false),
-        (&list, false, false, true),
-    ] {
+    let app =
+        |view: &str| contract::compile(&format!("component App:\n  view:\n    {view}\n")).unwrap();
+    let select = app("select aria-label=\"Mood\":\n      option \"Calm\" value=\"c\"");
+    let toggle = app(r#"input type="checkbox" switch aria-label="On""#);
+    let list = app(
+        "list listStyle=\"inset-grouped\":\n      section:\n        row:\n          text \"Map\"",
+    );
+    let markdown = app(r#"text "**bold**" markup="markdown""#);
+    let cases = [
+        (select, "exact_select_control"),
+        (toggle, "exact_switch_control"),
+        (list, "exact_grouped_rows"),
+        (markdown, "exact_apple_markdown"),
+    ];
+    let plain = native_archive_args(&hello, true);
+    for (app, expected) in &cases {
         let args = native_archive_args(app, true);
-        let has = |flag: &str| args.iter().any(|arg| arg.contains(flag));
-        assert_eq!(has("exact_select_control"), options);
-        assert_eq!(has("exact_switch_control"), switches);
-        assert_eq!(has("exact_grouped_rows"), rows);
+        for &(_, flag) in &cases {
+            assert_eq!(
+                args.iter().any(|arg| arg.contains(flag)),
+                flag == *expected,
+                "{flag} in {args:?}"
+            );
+        }
+        assert!(!plain.iter().any(|arg| arg.contains(expected)));
     }
     let dev = dynamic_recipe("out", "aarch64-apple-ios", "rust-native", "inputs", &[]);
-    assert!(dev.iter().any(|a| a.contains("exact_select_control")));
-    assert!(dev.iter().any(|a| a.contains("exact_switch_control")));
-    assert!(dev.iter().any(|a| a.contains("exact_grouped_rows")));
+    for (_, flag) in cases {
+        assert!(
+            dev.iter().any(|arg| arg.contains(flag)),
+            "{flag} in {dev:?}"
+        );
+    }
 }
 
 fn button_plan(attributes: &str) -> exact_plan::Plan {

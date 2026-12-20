@@ -847,69 +847,48 @@ fn mac_host_packs_require_one_pinned_operation() {
 }
 
 #[test]
-fn locale_admission_points_to_the_translation_calls_and_catalog_files() {
-    let source = r#"use Caption from "./ui/caption.contract"
-component App:
-  view:
-    column:
-      text t("note")
-      text "t is a translation function"
-      Caption()
-      Caption()
-"#;
-    let child = "component Caption:\n  view:\n    text t(\"save\")\n";
-    let scratch = Scratch::new(&[
-        ("app.contract", source.as_bytes()),
-        ("ui/caption.contract", child.as_bytes()),
-        ("strings/en.json", br#"{"note":"Note","save":"Save"}"#),
-        (
-            "strings/fr.json",
-            br#"{"note":"Note","save":"Enregistrer"}"#,
-        ),
-    ]);
-    let check = || exact_cli::run(&["check".into(), "--strict".into()], &scratch.0);
-    let result = check();
-    let sites = |key: &str| {
-        let finding = result
-            .findings
-            .iter()
-            .find(|d| d.actual.as_deref() == Some(key))
-            .unwrap();
-        finding
-            .range
-            .iter()
-            .chain(finding.related.iter().map(|r| &r.range))
-            .map(|r| (r.file.as_str(), r.line, r.column))
-            .collect::<Vec<_>>()
+fn translated_text_guide_distinguishes_launch_from_switching() {
+    let guide = include_str!("../../docs/site/pages/contract.md");
+    let (_, section) = guide.split_once("### Translated text\n").unwrap();
+    let block = |text: &'static str, tag: &str| {
+        let (_, code) = text.split_once(&format!("```{tag}\n")).expect(tag);
+        code.split_once("\n```").unwrap().0.as_bytes()
     };
-    for key in ["stdlib.t", "table.texts"] {
-        assert_eq!(
-            sites(key),
-            [("app.contract", 5, 12), ("ui/caption.contract", 3, 10)],
-            "{key}"
-        );
+    let app = Scratch::new(&[
+        ("app.json", block(guide, "json app.json")),
+        ("app.contract", block(section, "contract")),
+        ("strings/en.json", block(section, "json strings/en.json")),
+        ("strings/de.json", block(section, "json strings/de.json")),
+    ]);
+    let check = |host: &str| exact_cli::run(&["check".into(), host.into()], &app.0);
+    let runtime = ["ios", "android", "macos", "linux", "--strict"];
+    for host in runtime {
+        let out = check(host);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
-    for key in ["header.locale", "table.locales"] {
-        assert_eq!(
-            sites(key),
-            [("strings/en.json", 1, 1), ("strings/fr.json", 1, 1)],
-            "{key}"
-        );
-    }
-    std::fs::write(
-        scratch.0.join("app.contract"),
-        "component App:\n  view:\n    text \"Hello\"\n",
-    )
-    .unwrap();
-    let data_only = check();
-    assert!(data_only
+    let web = check("web");
+    assert_eq!(web.exit_code, 1);
+    assert!(web
         .findings
         .iter()
-        .any(|d| d.actual.as_deref() == Some("table.locales") && d.related.len() == 1));
-    assert!(!data_only
-        .findings
-        .iter()
-        .any(|d| matches!(d.actual.as_deref(), Some("stdlib.t" | "table.texts"))));
+        .any(|d| d.id == "web.static-required" && d.message.contains("Call lowering (T)")));
+
+    let switch = r#"component App:
+  action change:
+    setLocale("de")
+  view:
+    button("Switch", press=change)
+"#;
+    std::fs::write(app.0.join("app.contract"), switch).unwrap();
+    for host in runtime.into_iter().chain(["web"]) {
+        let out = check(host);
+        assert_eq!(out.exit_code, 1, "{host}");
+        assert!(
+            out.findings.iter().any(|d| d.message.contains("setLocale")),
+            "{host}: {:?}",
+            out.findings
+        );
+    }
 }
 
 #[test]

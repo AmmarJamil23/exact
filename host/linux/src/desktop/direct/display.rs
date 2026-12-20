@@ -19,6 +19,31 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 /// The pointer's first button (`BTN_LEFT` in `linux/input-event-codes.h`).
 const BUTTON: u32 = 0x110;
 
+// Wait for the worker or one frame callback, whichever comes first.
+// Only combine focus with activation when the entire click arrived together.
+fn defer_focus(click: bool, waiting: usize, immediate: bool, reply: bool) -> bool {
+    click && waiting == 0 && !immediate && !reply
+}
+
+fn ready(waiting: usize, wheel: bool, feedback: bool, reply: bool) -> bool {
+    waiting == 0 || waiting == 1 && (wheel || feedback && reply)
+}
+
+#[test]
+fn seeded_click_combines_focus_and_reply_without_stalling() {
+    assert!(defer_focus(true, 0, false, false));
+    assert!(!defer_focus(false, 0, false, false));
+    assert!(!defer_focus(true, 1, false, false));
+    assert!(!defer_focus(true, 0, true, false));
+    assert!(!defer_focus(true, 0, false, true));
+    assert!(ready(1, false, true, true));
+    assert!(!ready(1, false, false, true));
+    assert!(!ready(1, false, true, false));
+    assert!(ready(1, true, false, false));
+    assert!(ready(0, false, true, false));
+    assert!(!ready(2, true, true, true));
+}
+
 /// What the seat reported, in the order it did, until the loop gives it to the session.
 pub(super) enum Input {
     Resize(u32, u32),
@@ -58,6 +83,7 @@ struct Surface {
     /// A frame is with the compositor, which has not yet asked for the next.
     waiting: usize,
     urgent: bool,
+    feedback: bool,
     input: Vec<Input>,
     /// The seat's devices, each while the seat has one.
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -116,6 +142,7 @@ pub(super) fn run(connection: Connection, host: &mut Model, name: &str) -> Resul
         pending_configure: false,
         waiting: 0,
         urgent: false,
+        feedback: false,
         input: Vec::new(),
         keyboard: None,
         mouse: None,
@@ -132,7 +159,13 @@ pub(super) fn run(connection: Connection, host: &mut Model, name: &str) -> Resul
     loop {
         host.receive()?;
         if state.configured
-            && (state.waiting == 0 || state.pending_configure || state.urgent && state.waiting == 1)
+            && (state.pending_configure
+                || ready(
+                    state.waiting,
+                    state.urgent,
+                    state.feedback,
+                    host.ack.is_some(),
+                ))
         {
             if host.dirty {
                 state.show(host, &handle)?;
@@ -188,6 +221,8 @@ pub(super) fn run(connection: Connection, host: &mut Model, name: &str) -> Resul
             host.delayed.append(&mut state.input);
             std::mem::swap(&mut state.input, &mut host.delayed);
         }
+        let mut pressed = false;
+        let mut click = false;
         for event in state.input.drain(..) {
             if host.first.is_some() && !matches!(event, Input::Resize(..) | Input::Scale(_)) {
                 if host.delayed.len() >= 512 {
@@ -199,8 +234,15 @@ pub(super) fn run(connection: Connection, host: &mut Model, name: &str) -> Resul
             match event {
                 Input::Resize(w, h) => host.resize(w, h, host.scale)?,
                 Input::Scale(scale) => host.resize(0, 0, scale)?,
-                Input::PointerDown(x, y) => host.press(x, y, true),
-                Input::PointerUp(x, y) => host.press(x, y, false),
+                Input::PointerDown(x, y) => {
+                    pressed = !host.dirty;
+                    host.press(x, y, true);
+                }
+                Input::PointerUp(x, y) => {
+                    click = pressed && host.held.is_some() && host.editor.is_none();
+                    pressed = false;
+                    host.press(x, y, false);
+                }
                 Input::Wheel(x, y, dy) => {
                     host.wheel(x, y, dy);
                     state.urgent = host.dirty;
@@ -242,6 +284,21 @@ pub(super) fn run(connection: Connection, host: &mut Model, name: &str) -> Resul
                 }
                 _ => {}
             }
+        }
+        if host.dirty
+            && defer_focus(
+                click,
+                state.waiting,
+                state.pending_configure || state.urgent,
+                host.ack.is_some(),
+            )
+        {
+            // Request a callback without attaching a second full-size buffer.
+            // Even a no-op action must leave focus visible.
+            state.surface.frame(&handle, ());
+            state.waiting = 1;
+            state.feedback = true;
+            state.surface.commit();
         }
         if let (Some((code, at)), Some((_, period))) = (state.held, state.repeat) {
             if Instant::now() >= at {
@@ -307,6 +364,7 @@ impl Surface {
         self.surface.commit();
         self.pending_configure = false;
         self.urgent = false;
+        self.feedback = false;
         host.present()
     }
 }

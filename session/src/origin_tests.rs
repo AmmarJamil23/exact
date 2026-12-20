@@ -71,6 +71,7 @@ impl Door for Counting {
         &self,
         work: Posted<CollectionCapability>,
     ) -> Result<(), Box<NotPosted<CollectionCapability>>> {
+        assert_ne!(self.1.get().pumps, 0, "arm the session wake before posting");
         bump(&self.1, |c| c.posts += 1);
         Door::post(&self.0, work)
     }

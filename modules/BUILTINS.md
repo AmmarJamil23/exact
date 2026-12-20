@@ -20,7 +20,7 @@ nothing.
 | `openURL` | Yes | Yes | Standalone only | Yes | No |
 | `share` | Yes | Yes | No | Yes | No |
 | `copyText` | Yes | Yes | Yes | Yes | Yes |
-| `haptic` | No | Yes | Accepted | Accepted | Accepted |
+| `haptic` | Yes | Yes | Accepted | Accepted | Accepted |
 | `wakelock` attribute | No | Yes | Yes | Yes | No |
 | `orientationlock` attribute | No | Yes | No | No | No |
 | `video` element | Yes | Yes | Yes | Yes | No |
@@ -207,9 +207,15 @@ component App:
 
 ## Play a haptic
 
-`haptic(kind)` plays a haptic. `kind` is `"selection"`, `"impact"` (same as
-`"impact-medium"`), `"impact-light"`, `"impact-medium"`, `"impact-heavy"`,
-`"impact-soft"`, `"impact-rigid"`, `"success"`, `"warning"` or `"error"`.
+`haptic(kind)` requests haptic feedback after the action commits. `kind` is
+`"selection"`, `"impact"` (same as `"impact-medium"`), `"impact-light"`,
+`"impact-medium"`, `"impact-heavy"`, `"impact-soft"`, `"impact-rigid"`,
+`"success"`, `"warning"` or `"error"`.
+
+On the web, the command calls `navigator.vibrate` if the browser has it.
+Selection and impacts request one pulse, success and warning request two,
+and error requests three. The browser and device decide whether to
+vibrate.
 
 ```contract
 component App:

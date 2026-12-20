@@ -47,6 +47,9 @@ impl crate::Turn<'_> {
                 return Ok(());
             }
             s.layout.edit(id, &mut s.scratch.journal)?.markdown = enabled;
+            if let Some(driver) = s.layout_links.driver.as_mut() {
+                driver.set_markdown(id, enabled)?;
+            }
             if enabled || s.layout.paragraph_root(id) != Some(id) {
                 s.layout
                     .sync_paragraph_runs(id, None, &mut s.layout_links.driver)?;

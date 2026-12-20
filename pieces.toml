@@ -4122,6 +4122,7 @@ grow = [
   [-4, "Share the desktop cancellation key with packaged application workers (LLP 1197 D1)."],
   [1968, "Present ordinary Linux lists and local collections on a direct Wayland surface with keyboard input, accessible controls and a compiled opening frame (LLP 1231.000 D3)."],
   [20, "Resolve the named media element for an opted-in desktop fastSeek command (LLP 1197 D1)."],
+  [51, "Combine focus feedback with a button action in one frame and bound the wait with a compositor callback (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

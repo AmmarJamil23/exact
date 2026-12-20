@@ -477,6 +477,7 @@ pub fn shared_native_hints(plan: &exact_plan::Plan) -> bool {
         .nth(1)
         .is_some()
         || field_insets(plan)
+        || markdown_labels(plan)
         || textarea_selection(plan)
         || fields::search_field(plan)
         || exact_core_plan::uses_text_selection(plan)
@@ -944,17 +945,22 @@ pub fn requires_label_breaks(plan: &exact_plan::Plan) -> bool {
     })
 }
 
+pub fn markdown_labels(plan: &exact_plan::Plan) -> bool {
+    plan.nodes.iter().any(|n| {
+        n.node_type == NodeType::Text as u8
+            && crate::admit::last_prop(plan, &n, PropId::Markup).is_some_and(|b| {
+                literal_string(plan, b.expr).is_none_or(|s| s.eq_ignore_ascii_case("markdown"))
+            })
+    })
+}
+
 /// Optional typography fields select a separate catalogue; unused styles change no core records.
 pub fn typography(plan: &exact_plan::Plan) -> bool {
+    if markdown_labels(plan) {
+        return true;
+    }
     plan.nodes.iter().any(|n| {
         n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-            if n.node_type == NodeType::Text as u8
-                && b.kind == exact_plan::BindingKind::Prop
-                && b.id == PropId::Markup as u16
-            {
-                return literal_string(plan, b.expr)
-                    .is_none_or(|s| s.eq_ignore_ascii_case("markdown"));
-            }
             b.kind == exact_plan::BindingKind::Style
                 && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
                     !(r.2 && !b.written && has_heading(plan, &n))
@@ -1139,28 +1145,10 @@ pub fn spring_links(plan: &exact_plan::Plan) -> bool {
 pub fn hrefs(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::Href])
 }
-pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool) -> bool {
-    plan.resources.iter().any(|row| {
-        plan.str(row.source) == "exactGeometry"
-            && plan.type_(row.ty).fields.iter().any(|field| {
-                let field = plan.field(field);
-                plan.str(field.name) == "observations"
-                    && (!regions_only
-                        || plan.type_(field.ty).elem.is_some_and(|ty| {
-                            plan.type_(ty).fields.iter().any(|id| {
-                                matches!(
-                                    plan.str(plan.field(id).name),
-                                    "safeAreaCorners"
-                                        | "layoutMargins"
-                                        | "layoutMarginsCorners"
-                                        | "readableContent"
-                                        | "readableContentCorners"
-                                )
-                            })
-                        }))
-            })
-    })
-}
+#[path = "../../inset_readers.rs"]
+pub(crate) mod inset_readers;
+pub(crate) use inset_readers::style_reads;
+use inset_readers::{geometry_observations, reads_local_safe_area, reads_window_safe_area};
 
 pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
     reads_resource(plan, "exactGeometry", &["scroll"])
@@ -1178,20 +1166,6 @@ pub fn viewport(plan: &exact_plan::Plan) -> bool {
                 "safeAreaLeft",
             ],
         )
-}
-
-pub(crate) fn reads_local_safe_area(text: &str) -> bool {
-    text.contains(exact_kernel_style::style::env::LOCAL_PREFIX)
-}
-
-pub(crate) fn reads_window_safe_area(text: &str) -> bool {
-    text.split("env(").skip(1).any(|body| {
-        let name = body.trim_start();
-        name.starts_with("safe-area-inset-")
-            || exact_kernel_style::style::env::Region::ALL
-                .iter()
-                .any(|region| name.starts_with(region.prefix()))
-    })
 }
 
 // A local region adds one leading dash to the document name.
@@ -1274,23 +1248,6 @@ pub fn fold_env(plan: &exact_plan::Plan) -> bool {
             || text.contains("env(-exact-")
             || reads_layout_region(text)
     })
-}
-
-pub(crate) fn style_reads(
-    plan: &exact_plan::Plan,
-    reads: impl Fn(u16, exact_plan::Code, &str) -> bool,
-) -> bool {
-    use exact_plan::{BindingKind, Operand, StrId};
-    plan.bindings
-        .iter()
-        .filter(|b| b.kind == BindingKind::Style)
-        .any(|b| {
-            instructions_of(plan.code_at(b.expr)).flatten().any(|i| {
-                i.op.operands().iter().zip(i.args).any(|(kind, arg)| {
-                    matches!(kind, Operand::Str) && reads(b.id, b.expr, plan.str(StrId(arg as u32)))
-                })
-            })
-        })
 }
 
 /// SVG admission belongs to the build-time lowering, including every descendant's bindings.

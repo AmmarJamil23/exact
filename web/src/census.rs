@@ -12,6 +12,7 @@ pub(crate) struct RouterWork {
     pub(crate) table_checks: std::sync::atomic::AtomicUsize,
     pub(crate) launch_visits: std::sync::atomic::AtomicUsize,
     pub(crate) indexes: std::sync::atomic::AtomicUsize,
+    pub(crate) guard_scans: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(all(test, debug_assertions))]
@@ -158,6 +159,7 @@ pub(crate) struct Census {
     pub(crate) defer_route_links: bool,
     pub(crate) deferred_route_hrefs: BTreeSet<exact_plan::NodesId>,
     pub route_launch: bool,
+    pub boots: BTreeMap<String, crate::tx_lazy::Boot>,
     pub defer_cover: bool,
     pub pattern_cover: bool,
     pub development: bool,
@@ -227,6 +229,7 @@ pub(crate) struct Census {
 
 /// `Send` accumulated output of one parallel worker's `Census`.
 pub(crate) struct WorkerCensusDelta {
+    boots: BTreeMap<String, crate::tx_lazy::Boot>,
     css_sheet: crate::css_sheet::Sheet,
     mixed: bool,
     emitted_live: bool,
@@ -345,6 +348,7 @@ impl Census {
                 (c.hits, c.misses)
             });
         WorkerCensusDelta {
+            boots: self.boots,
             css_sheet: self.css_sheet,
             mixed: self.mixed,
             emitted_live: self.emitted_live,
@@ -373,6 +377,7 @@ impl Census {
 
     /// Merge a completed worker delta back into the publication `Census` in route order.
     pub(crate) fn merge_worker(&mut self, other: WorkerCensusDelta, offset: usize) {
+        self.boots.extend(other.boots);
         self.css_sheet.merge(other.css_sheet, offset);
         self.mixed |= other.mixed;
         self.emitted_live |= other.emitted_live;

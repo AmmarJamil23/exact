@@ -158,12 +158,9 @@ function observe({hold, preAdopt, dropTap, throwPath, journal, historyGap, fakeC
   };
 }
 function checkOrSeed(check, seed, failure) {
-  if (seed) {
-    expect(check).toThrow(failure);
-    console.log('COLD_SHELL_SEED ' + failure);
-  } else {
-    check();
-  }
+  if (!seed) return check();
+  expect(check).toThrow(failure);
+  console.log('COLD_SHELL_SEED ' + failure);
 }
 const pause = 'cold=startupBoundary();';
 const current = "if(!startupAccepts(entry))return;";
@@ -1083,10 +1080,13 @@ describe('cold shell', () => {
       }
     }, 25000);
 
-    test(`${mode} queues first transport after a page task with live shell controls`, async () => {
-      for (const [seed, size] of [[undefined, 3], [undefined, 24], ['inline', 3]]) {
-        await journey(mode, {seed}, async ({page, receipt, wait, received}) => {
+    const markers = ['marker-state', 'marker-id', 'marker-comparison', 'marker-caption'];
+    const cases = [{size:3}, {size:24}, {seed:'inline'}, ...markers.map(variant => ({variant}))];
+    for (const {seed, size = 3, variant} of cases) {
+      test(`${mode} queues first transport after a page task with live shell controls (${variant || seed || size})`, async () => {
+        await journey(mode, {seed, variant}, async ({page, receipt, wait, received}) => {
           const request = await receipt(0);
+          expect(request.path).toBe('/reply/inventory');
           await wait('page task', "startup.order.some(([kind])=>kind==='between')");
           const order = await page.evaluate('startup.order');
           expect(await page.evaluate('startup.cold')).toEqual(['0', false, false]);
@@ -1099,11 +1099,11 @@ describe('cold shell', () => {
           expect(await page.evaluate('document.querySelectorAll(\'[data-testid^="row-"]\').length')).toBe(size);
           expect(await page.evaluate('startup.decodes')).toBe(1);
           expect(received).toHaveLength(1);
-          if (!seed) console.log(`COLD_SHELL_LAW ${mode} entries=1 timers=2 starts=1 decodes=1 rows=${size} ms=${
+          if (!seed && !variant) console.log(`COLD_SHELL_LAW ${mode} entries=1 timers=2 starts=1 decodes=1 rows=${size} ms=${
             (await page.evaluate('performance.now()-startup.activationAt')).toFixed(1)}`);
         });
-      }
-    }, 25000);
+      }, 25000);
+    }
 
     test(`${mode} answers a trusted press once while the transport task is held`, async () => {
       for (const seed of [undefined, 'tap']) {
@@ -1478,9 +1478,9 @@ describe('cold shell', () => {
     }, 25000);
 
     test(`${mode} mounts retry on HTTP refusal and commits the retry once`, async () => {
-      for (const seed of [undefined, 'http']) {
-        await journey(mode, {seed}, async ({page, received, click, receipt, wait, settle}) => {
-          (await receipt(0)).reply(503);
+      for (const [seed, variant] of [[], ['http'], [undefined, 'marker-failure']]) {
+        await journey(mode, {seed, variant}, async ({page, received, click, receipt, wait, settle}) => {
+          (await receipt(0)).reply(variant ? 404 : 503);
           await wait('HTTP refusal settled', `!!${read('retry')} || !!${read('row-0')}`);
           const refused = await page.evaluate(`[!!${read('retry')}, !!${read('row-0')}]`);
           checkOrSeed(() => expect(refused, 'HTTP refusal shows retry').toEqual([true, false]),

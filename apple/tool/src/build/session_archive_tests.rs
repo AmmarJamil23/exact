@@ -37,10 +37,11 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         }
     }
     let mut directories = std::collections::BTreeSet::new();
-    for mask in 1..256 {
+    for mask in 1..1024 {
         let selected = SessionArchive {
             bundle_version: mask & 128 != 0,
-            development: mask & 64 != 0,
+            development: mask & 256 != 0,
+            markdown_runs: mask & 512 != 0,
             gestures: mask & 1 != 0,
             ibex_carrier: mask & 2 != 0,
             select_control: mask & 4 != 0,
@@ -86,6 +87,10 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             selected.switch_control
         );
         assert_eq!(flags.contains("exact_grouped_rows"), selected.grouped_rows);
+        assert_eq!(
+            flags.contains("exact_apple_markdown"),
+            selected.markdown_runs
+        );
         assert_eq!(flags.contains("exact_key_routes"), selected.key_routes);
         assert_eq!(flags.contains("exact_wall_clock"), selected.wall_clock);
         assert_eq!(
@@ -154,7 +159,8 @@ fn resident_rust_flags_match_the_uikit_host() {
     ] {
         let recipe = Recipe::new(kind);
         for development in [false, true] {
-            let flags = recipe.rust_flags(development);
+            let flags = recipe.rust_flags(development, true);
+            assert!(flags.contains("exact_apple_markdown"));
             assert_eq!(flags.contains("exact_ios_development"), development);
             assert_eq!(flags.contains("'exact_app_calls'"), kind.calls());
             assert_eq!(
@@ -266,5 +272,38 @@ component App:
         let archive = SessionArchive::for_plan(&plan, false, development).expect("version reader");
         let (_, _, args) = archive.recipe("aarch64-apple-ios", "rust-native", "session");
         assert!(args.iter().any(|arg| arg.contains("exact_bundle_version")));
+    }
+}
+
+#[test]
+fn markdown_labels_select_native_run_records_and_the_reader() {
+    for (markup, expected) in [
+        (r#"markup="markdown""#, true),
+        (r#"markup=(formatted ? "markdown" : "none")"#, true),
+        (r#"markup="none""#, false),
+        ("", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state formatted = true\n  view:\n    text \"**bold**\" {markup}\n"
+        ))
+        .unwrap();
+        let archive = SessionArchive::for_plan(&plan, false, None);
+        assert_eq!(archive.is_some(), expected, "{markup}");
+        assert_eq!(crate::selection::native_hints(&plan), expected, "{markup}");
+        for reloadable in [false, true] {
+            let mut sources = Vec::new();
+            crate::build::swift_link::text_sources(&mut sources, true, true, &plan, reloadable);
+            for file in ["MarkdownWire.swift", "MarkdownText.swift"] {
+                assert_eq!(
+                    sources.iter().any(|p| p.ends_with(file)),
+                    expected || reloadable,
+                    "{file} with {markup}"
+                );
+            }
+        }
+        if let Some(archive) = archive {
+            let (_, _, args) = archive.recipe("aarch64-apple-ios", "rust-native", "session");
+            assert!(args.iter().any(|arg| arg.contains("exact_apple_markdown")));
+        }
     }
 }

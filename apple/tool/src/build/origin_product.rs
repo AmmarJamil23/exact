@@ -90,7 +90,7 @@ pub fn build_target_origin_archive_with_options(
     if plan.appkit_host {
         flags.extend(["--cfg", "exact_host_appkit"]);
         if flags.contains(&"exact_native") {
-            flags.extend(["--cfg", "exact_mac_markdown"]);
+            flags.extend(["--cfg", "exact_apple_markdown"]);
         }
     }
     if plan.geometry_observers {

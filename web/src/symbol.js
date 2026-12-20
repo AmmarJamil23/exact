@@ -16,6 +16,6 @@ function $symbolRow(row,tinted){
     attrs['aria-label']=alt;
     if(!attrs.role&&attrs['aria-hidden']==null)attrs['aria-hidden']=alt==='';
   }
-  row.attrs={viewBox:src[0],width:'1em',height:'1em',role:'img',...attrs,'data-symbol':src[1]};
+  row.attrs={viewBox:src[0],width:'1em',height:'1em',role:'img',/*mask*/...attrs,'data-symbol':src[1]};
   return row;
 }

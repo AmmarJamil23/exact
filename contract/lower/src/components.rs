@@ -8,8 +8,8 @@ use crate::{err, LowerError, Lowerer};
 use contract_syntax::{Attr, Component, Expr, Node, Span};
 use exact_plan::{
     ActionsId, ActionsRange, ArgsRange, ArmsId, ComponentDefsId, ComponentSlotsRow,
-    ComponentUsesRow, DerivesId, DerivesRange, NodesId, RegionKind, SlotsId, SlotsRange, TypesId,
-    Value,
+    ComponentUsesRow, DerivesId, DerivesRange, NodesId, RegionKind, ResourcesId, SlotsId,
+    SlotsRange, TypesId, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,6 +66,7 @@ pub(crate) struct Mappings<'a> {
     slots: Vec<SlotsId>,
     derives: Vec<DerivesId>,
     actions: Vec<ActionsId>,
+    resources: Vec<ResourcesId>,
     slot_names: std::collections::HashMap<&'a str, Result<usize, usize>>,
     action_names: std::collections::HashMap<&'a str, usize>,
     action_prop_types: BTreeMap<usize, usize>,
@@ -80,6 +81,7 @@ impl<'a> Mappings<'a> {
             slots: Vec::new(),
             derives: Vec::new(),
             actions: Vec::new(),
+            resources: Vec::new(),
             slot_names: std::collections::HashMap::new(),
             action_names: std::collections::HashMap::new(),
             action_prop_types: BTreeMap::new(),
@@ -114,6 +116,15 @@ fn expr_reads<'a>(value: &'a Expr, names: &mut BTreeSet<&'a str>, bound: &mut Ve
         expr_reads(child, names, bound);
         bound.truncate(start);
     }
+}
+
+pub(crate) fn reads_resource(c: &Component, expr: &Expr) -> bool {
+    if c.resources.is_empty() {
+        return false;
+    }
+    let mut names = BTreeSet::new();
+    expr_reads(expr, &mut names, &mut Vec::new());
+    c.resources.iter().any(|r| names.contains(r.name.as_str()))
 }
 
 pub(crate) fn component_reads(component: &Component) -> (BTreeSet<&str>, Vec<usize>) {
@@ -388,14 +399,14 @@ impl<'a> Lowerer<'a> {
         let mut root = Mappings::new(self.root);
         self.swap_mappings(&mut root);
         let flags = (self.menu_parent, self.button_context);
-        let lowered = self.lower_bodies();
+        let lowered = self.lower_bodies(&root.resources);
         (self.menu_parent, self.button_context) = flags;
         self.components.active_def = None;
         self.swap_mappings(&mut root);
         lowered
     }
 
-    fn lower_bodies(&mut self) -> Result<(), LowerError> {
+    fn lower_bodies(&mut self, root_resources: &[ResourcesId]) -> Result<(), LowerError> {
         let unit = self.b.constant(&Value::Unit);
         let mut child_templates = None;
         for def in self.components.defs.values().cloned().collect::<Vec<_>>() {
@@ -421,6 +432,19 @@ impl<'a> Lowerer<'a> {
             tables.action_names = action_names;
             tables.action_prop_types = action_prop_types;
             tables.active = (def.ci, def.props, Some(def.instance));
+            for r in &c.resources {
+                let name = contract_syntax::inline::hoisted(&c.name, &r.name);
+                let Some((contract_types::Ref::Resource(i), _)) =
+                    self.sharing.root_scope.lookup(&name)
+                else {
+                    return err(
+                        "lower-uninlined-use",
+                        format!("missing hoisted device fact `{name}`"),
+                        r.span,
+                    );
+                };
+                tables.resources.push(root_resources[i as usize]);
+            }
             self.swap_mappings(&mut tables);
             self.derives = vec![DerivesId(0); c.derives.len()];
             for &di in &def.derives {
@@ -502,6 +526,7 @@ impl<'a> Lowerer<'a> {
         swap(&mut self.slots, &mut m.slots);
         swap(&mut self.derives, &mut m.derives);
         swap(&mut self.actions, &mut m.actions);
+        swap(&mut self.resources, &mut m.resources);
         swap(&mut self.slot_names, &mut m.slot_names);
         swap(&mut self.action_names, &mut m.action_names);
         let c = &mut self.components;

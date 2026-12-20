@@ -1,7 +1,7 @@
 //! Admission and selective site-retention fixpoint for compiled-once components
 //! (`LLP 1191` S4a, `LLP 1243.002` D4).
 
-use crate::components::{component_reads, ContextKey};
+use crate::components::{component_reads, reads_resource, ContextKey};
 use crate::components_frames::{bundled_family, style_prop_reads, style_results, SVG_INNER_TAGS};
 use contract_syntax::{Attr, Component, Expr, Node, Span, VisitSpans};
 #[cfg(test)]
@@ -27,8 +27,12 @@ const BODY_TAGS: &[&str] = &[
     "view", "column", "row", "text", "image", "hr", "progress", "svg", "g", "path", "circle",
     "rect", "line", "polyline", "polygon",
 ];
-/// What each use's nearest enclosing element must be (including bare `button`).
-const PLAIN: &[&str] = &["view", "column", "row", "button"];
+/// A use can share a body under these parents. Section containers lower to
+/// a `view` whose semantic tag leaves child lowering unchanged.
+const PLAIN: &[&str] = &[
+    "view", "column", "row", "button", "main", "header", "section", "nav", "article", "aside",
+    "footer",
+];
 /// What a body's root may be: its own lowering then reads `parent_tag` only to ask
 /// whether it is a paragraph, which no use under a [`PLAIN`] container is in.
 const ROOTS: &[&str] = &["view", "column", "row", "text", "svg", "progress"];
@@ -199,21 +203,20 @@ fn literal_inputs<'a>(
                 _ => continue,
             }
             let syntax = values::style_syntax(&target);
-            if syntax != values::StyleSyntax::Value
+            if (syntax != values::StyleSyntax::Value || !props.is_empty())
                 && operands().any(|e| matches!(e, Expr::Ident(..)))
             {
-                let numeric_sides = syntax == values::StyleSyntax::Sides
-                    && crate::components_frames::is_numeric_only_sides_expr(
-                        &a.value,
-                        &props,
-                        &style_prop_reads(&a.value, &derives),
-                    );
-                if !numeric_sides {
+                let Some(read) = style_prop_reads(&a.value, &derives) else {
+                    return true;
+                };
+                if syntax != values::StyleSyntax::Value
+                    && !(syntax == values::StyleSyntax::Sides
+                        && crate::components_frames::is_numeric_only_sides_expr(
+                            &a.value, &props, &read,
+                        ))
+                {
                     return true;
                 }
-            }
-            if !props.is_empty() && operands().any(|e| matches!(e, Expr::Ident(..))) {
-                let read = style_prop_reads(&a.value, &derives);
                 if read
                     .iter()
                     .filter_map(|name| props.get(name))
@@ -630,9 +633,11 @@ pub(crate) fn prepare_with_expanded_tier(
             }
             continue;
         };
-        let own = c.states.is_empty()
-            && c.actions.is_empty()
-            && c.resources.is_empty()
+        // Both tiers can read facts that expansion hoists to the root.
+        let shareable = c
+            .resources
+            .iter()
+            .all(contract_syntax::inline::reads_device)
             && c.mutations.is_empty()
             && c.tasks.is_empty()
             && c.sequences.is_empty()
@@ -641,15 +646,18 @@ pub(crate) fn prepare_with_expanded_tier(
             && c.injects.is_empty()
             && c.params.list.is_empty()
             && c.anatomy.is_empty();
+        let stateless = c.states.is_empty() && c.actions.is_empty();
         let typed = (ct.props.iter())
             .all(|t| !matches!(t, contract_types::Ty::Action(_)) && t.is_complete())
             && ct.derives.iter().all(contract_types::Ty::is_complete);
-        let candidate = if own && typed && display_only(c, classes) {
+        let candidate = if !allow_frames && (!shareable || !stateless) {
+            Err("has-state-action-or-host-decls")
+        } else if !shareable {
+            Err("has-host-or-ambient-decls")
+        } else if stateless && typed && display_only(c, classes) {
             Ok(false)
         } else if allow_frames {
             crate::components_frames::framed_candidate(c, ct, classes)
-        } else if !own {
-            Err("has-state-action-or-host-decls")
         } else if !typed {
             Err("incomplete-or-action-prop-types")
         } else {
@@ -724,8 +732,12 @@ pub(crate) fn prepare_with_expanded_tier(
     // `a11y-merge=true` can compile once when extraction succeeds cleanly.
     let mut a11y_templates: BTreeMap<String, Option<Expr>> = BTreeMap::new();
     for c in file.components.iter().skip(1) {
-        if keep.contains(&c.name) && !framed_set.contains(&c.name) {
-            if let Ok(tmpl) = crate::a11y_merge::component_template(c) {
+        if !keep.contains(&c.name) || framed_set.contains(&c.name) {
+            continue;
+        }
+        if let Ok(tmpl) = crate::a11y_merge::component_template(c) {
+            // The caller that builds the merged label cannot see a child's resource names.
+            if !tmpl.as_ref().is_some_and(|e| reads_resource(c, e)) {
                 a11y_templates.insert(c.name.clone(), tmpl);
             }
         }

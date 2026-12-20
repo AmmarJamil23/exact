@@ -240,7 +240,7 @@ fn window_appearance_repaints_inherited_layers_and_respects_a_pinned_scope() -> 
 fn inline_runs_keep_spacing_weight_and_ink_on_the_owning_label() -> Result<()> {
     fn check(row: &Value) {
         assert_eq!(row["failures"], serde_json::json!([]), "{row}");
-        assert_eq!(row["comparisons"], 156, "{row}");
+        assert_eq!(row["comparisons"], 166, "{row}");
     }
     let source = include_str!("inline.contract");
     check_paint_colours(source, "--paint-runs", check)?;
@@ -302,7 +302,10 @@ fn shaped_search_match_loses_its_highlight_when_only_the_background_changes() ->
 
 fn check_paint_colours(fixture: &str, mode: &str, check: impl Fn(&Value)) -> Result<()> {
     let _lease = super::appearance_lease()?;
-    super::hourly::catalogue(true)?;
+    // The Markdown fixture builds its own session archive in both configurations.
+    if mode != "--paint-runs" {
+        super::hourly::catalogue(true)?;
+    }
     let source = paint_source(fixture)?;
     let mut device =
         Simulator::named_for_automation(&format!("paint-colours-{}", std::process::id()))?;

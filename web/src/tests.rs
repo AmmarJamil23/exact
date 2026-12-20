@@ -214,6 +214,25 @@ fn refusal_precedes_existing_output_and_invalid_mount_changes() {
 }
 
 #[test]
+fn shared_components_on_a_static_page_ship_no_script() {
+    let source = r#"component App:
+  view:
+    main:
+      Badge(label="First")
+      section:
+        Badge(label="Second")
+component Badge(label: string):
+  view:
+    text label
+"#;
+    let (_temp, request) = crate::regressions_tests::fixture(source);
+    let html = publish(&request.app, &request.out);
+    assert!(html.contains(">First</div>"));
+    assert!(html.contains(">Second</div>"));
+    assert!(!html.contains("<script"));
+}
+
+#[test]
 fn literal_static_routes_have_their_own_documents() {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");

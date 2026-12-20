@@ -83,7 +83,7 @@ others are called as functions.
 | `searchParam(entry, name)` | String | `searchParam(top(push(nav, "/item/7?tab=notes")), "tab")` is `"notes"` |
 | `fragment(entry)` | String: what the entry's location had after `#`, fragment-encoded as the browser's `hash` is, `""` when none. It is no part of the screen: `/item/7#moves` is the visit to `/item/7`, and a `push`, `replace` or `go` that changes only the fragment changes it on that visit. Written as `path("item", id) + "#moves"`, or `href="#moves"` on a `link` to the screen shown. Once the route's content has arrived, each host scrolls to the element with that `id` in the entry's route, as a browser scrolls to a fragment (`top`, or no such element: the route's top) | `fragment(top(push(nav, "/item/7#moves")))` is `"moves"` |
 | `sharedFiles(entry, name)` | `SharedFiles`: `{files: Picked[], dropped, pending}`, the files a received share carried, by the token in the entry's `name` parameter; `pending` counts those still being copied, and a token the host did not set this launch answers no files | `sharedFiles(top(nav), "files").files.length` is the count of shared files that have landed |
-| `t("key", name=value, …)` | Localized string; validates tables/placeholders | `t("greeting", name=user.name)` is the `greeting` string of the app's locale with `{name}` filled |
+| `t("key", name=value, …)` | Looks up text using the launch locale on iOS, Android, macOS and Linux. The web build refuses runtime lookups. | `t("greeting", name=user.name)` is the `greeting` string of the app's locale with `{name}` filled |
 | `frame(id)` | `Geometry`, actions only; last layout where the viewer sees it, as `getBoundingClientRect`: in the viewport, every scroll offset and transform applied | `frame("card").height`, in an action, is the card's height as drawn |
 | `rangeFrame(id, start, end)` | `Geometry` (actions only). The web host reads `start` and `end` as UTF-16 offsets in a text control such as a `textarea` and returns the range's bounding rectangle. Equal offsets give the caret's rectangle. A missing control or a range past the text sets `unavailable`. Browsers without `createValueRange` measure a temporary text node and set `provisional`. | `rangeFrame("composer", caret, caret)`, in an action, is where a mention popover goes |
 | `measure("id")` | `Geometry`, actions only; literal id, the border box as if `height` were `auto`, other styles kept (padding, border, `min-height`, `max-height`, insets): 0 for a bare box whose children are all absolutely positioned (a navigation root); `frame` is the laid-out box | `measure("note").height`, in an action, is the note's natural height |
@@ -231,7 +231,7 @@ The Contract compiler accepts every function in the table above, while individua
 Exact 3 runtimes do not yet execute all of them:
 
 - **Native core evaluator (`engine/core-eval/` and `engine/core-plan/`):**
-  `t`, `rangeFrame`, `elementFromPoint`, `elementsFromPoint`, `querySelectorAll`,
+  `rangeFrame`, `elementFromPoint`, `elementsFromPoint`, `querySelectorAll`,
   and `sharedFiles` are not yet wired into the core evaluator; geometry hooks
   currently implement `frame` and `measure` only, and `formatTime`, `formatDate`,
   `formatNumber`, and `formatDay` currently accept the default `en-US` locale only.
@@ -245,10 +245,13 @@ Exact 3 runtimes do not yet execute all of them:
 
 ### Formatting by locale
 
-`formatTime`, `formatDate`, `formatDay` and `formatNumber` format in the locale of the
-strings table the app shows (`exactTime().resolvedLocale`, so `setLocale` moves them
-too), as `Intl` (ICU 78.1, CLDR 48) formats that locale: with a
-`de` table, `26.09.2026`, `September 2026`, `13:02`, `1.234,5`, `26 %`, `1.234,50 €`,
+`exactTime().resolvedLocale` names the strings table that `t` reads. All five
+`exact check` targets reject `setLocale` for switching languages at runtime.
+
+The compiler prepares locale data for `formatTime`, `formatDate`, `formatDay` and
+`formatNumber` (ICU 78.1, CLDR 48). The runtime limits above still apply.
+For example, the formats for a `de` table include
+`26.09.2026`, `September 2026`, `13:02`, `1.234,5`, `26 %`, `1.234,50 €`,
 `1,2 Mio.` and `Heute, 13:02`. An app with no tables, or with only `en` and `en-US`
 tables, prints the en-US forms above. The compiler bakes each table's data into the
 plan; a host carries none.

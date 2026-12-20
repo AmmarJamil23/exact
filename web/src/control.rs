@@ -479,6 +479,8 @@ pub(crate) fn activate(plan: &Plan, page: &mut crate::projection::Page) -> Resul
     } else if crate::projection::nodes::controlled(plan) {
         return Err("Controlled inputs need a row writer; restore the control hooks".into());
     }
+    page.shift_activation_view(page.row_helpers.len());
+    crate::projection::nodes::insert_helpers(&mut page.activation, &page.row_helpers)?;
     Ok(())
 }
 

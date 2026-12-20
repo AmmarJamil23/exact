@@ -560,11 +560,8 @@ pub(crate) fn launch_prepared<D: Door>(
         let left = starting
             .deadline()
             .saturating_duration_since(Instant::now());
-        match inbox.recv_timeout(left) {
-            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(format!("the collection `{name}`'s writer did not launch"))
-            }
+        if let Err(mpsc::RecvTimeoutError::Disconnected) = inbox.recv_timeout(left) {
+            return Err(format!("the collection `{name}`'s writer did not launch"));
         }
         starting = match starting.pump() {
             Progress::Waiting(starting) => starting,
@@ -581,7 +578,8 @@ pub(crate) fn launch_prepared<D: Door>(
         let wake = Box::new(move || drop(told.send(Msg::Collected)));
         engine.door().0.answers(engine.answers(), wake);
     }
-    engine.post_released();
+    // The open can answer inside the launch pump. Re-arm its coalesced wake on the live inbox.
+    engine.pump();
     Ok(engine)
 }
 

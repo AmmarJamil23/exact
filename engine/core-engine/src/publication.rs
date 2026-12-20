@@ -1318,10 +1318,10 @@ impl<const SELECT: u32> Sites<SELECT> {
                             &pieces,
                         );
                     }
-                    #[cfg(exact_mac_markdown)]
+                    #[cfg(exact_apple_markdown)]
                     let displayed =
                         crate::carried::markdown::publish(pieces, core, row.id, node, sides)?;
-                    #[cfg(not(exact_mac_markdown))]
+                    #[cfg(not(exact_apple_markdown))]
                     let displayed = pieces.into_iter().map(|piece| piece.text).collect();
                     text = displayed;
                 }

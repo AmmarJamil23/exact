@@ -58,19 +58,6 @@ pub(crate) fn framed_candidate(
     ct: &ComponentTypes,
     classes: bool,
 ) -> Result<bool, &'static str> {
-    // Disallow constructs that require root-lifted host infrastructure or ambient context.
-    let own = c.resources.is_empty()
-        && c.mutations.is_empty()
-        && c.tasks.is_empty()
-        && c.sequences.is_empty()
-        && c.tools.is_empty()
-        && c.provides.is_empty()
-        && c.injects.is_empty()
-        && c.params.list.is_empty()
-        && c.anatomy.is_empty();
-    if !own {
-        return Err("has-host-or-ambient-decls");
-    }
     // Check that all value props, action prop parameters, local states, derives, and local
     // action parameters have complete types.
     let props_ok = ct.props.iter().all(|t| match t {
@@ -685,21 +672,32 @@ pub(crate) fn is_numeric_only_sides_expr(
 }
 
 pub(crate) fn style_results(value: &Expr) -> impl Iterator<Item = &Expr> {
-    let mut pending = vec![value];
+    scoped_style_results(value).map(|(result, _)| result)
+}
+
+/// Only the result arms supply a style value. Keep their local bindings
+/// separate from props and derives with the same name.
+fn scoped_style_results(value: &Expr) -> impl Iterator<Item = (&Expr, Vec<&str>)> {
+    let mut pending = vec![(value, Vec::new())];
     std::iter::from_fn(move || {
-        while let Some(value) = pending.pop() {
+        while let Some((value, mut bound)) = pending.pop() {
             match value {
-                Expr::Ternary(_, yes, no, _)
-                | Expr::Match {
-                    some: yes,
-                    none: no,
-                    ..
-                } => {
-                    pending.push(no);
-                    pending.push(yes);
+                Expr::Ternary(_, yes, no, _) => {
+                    pending.push((no, bound.clone()));
+                    pending.push((yes, bound));
                 }
-                Expr::Let { body, .. } => pending.push(body),
-                _ => return Some(value),
+                Expr::Match {
+                    var, some, none, ..
+                } => {
+                    pending.push((none, bound.clone()));
+                    bound.push(var.as_str());
+                    pending.push((some, bound));
+                }
+                Expr::Let { name, body, .. } => {
+                    bound.push(name.as_str());
+                    pending.push((body, bound));
+                }
+                _ => return Some((value, bound)),
             }
         }
         None
@@ -709,16 +707,21 @@ pub(crate) fn style_results(value: &Expr) -> impl Iterator<Item = &Expr> {
 pub(crate) fn style_prop_reads<'a>(
     value: &'a Expr,
     derives: &BTreeMap<&str, &'a Expr>,
-) -> BTreeSet<&'a str> {
+) -> Option<BTreeSet<&'a str>> {
     let mut names = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut pending = vec![value];
     while let Some(value) = pending.pop() {
-        for result in style_results(value) {
+        for (result, bound) in scoped_style_results(value) {
             for operand in result.walk() {
                 let Expr::Ident(name, _) = operand else {
                     continue;
                 };
+                // A matched payload can carry a caller's string. Web publication
+                // needs the call to resolve its possible colors.
+                if bound.contains(&name.as_str()) {
+                    return None;
+                }
                 if let Some(&derive) = derives.get(name.as_str()) {
                     if seen.insert(name.as_str()) {
                         pending.push(derive);
@@ -729,7 +732,7 @@ pub(crate) fn style_prop_reads<'a>(
             }
         }
     }
-    names
+    Some(names)
 }
 
 pub(crate) fn bundled_family(

@@ -649,13 +649,5 @@ fn read_bounded_stdin<R: std::io::Read>(reader: R, limit: usize) -> std::io::Res
 }
 
 #[cfg(test)]
-mod stdin_bound_tests {
-    use super::*;
-
-    #[test]
-    fn read_bounded_stdin_enforces_limit() {
-        assert_eq!(read_bounded_stdin(&b"ok"[..], 2).unwrap(), "ok");
-        let err = read_bounded_stdin(&b"too"[..], 2).expect_err("must reject oversized stdin");
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    }
-}
+#[path = "check_tests.rs"]
+mod tests;

@@ -44,7 +44,8 @@ pub(crate) struct Page {
     pub(crate) region_draft: Option<crate::regions::Draft>,
     pub request_head: crate::routes::requests::Launch,
     pub initial_read: bool,
-    pub startup_boundary: bool,
+    pub boot: crate::tx_lazy::Boot,
+    pub row_helpers: String,
     pub shape_data: String,
     pub control_needs: crate::control::Needs,
     pub(crate) cold_control: Option<bool>,
@@ -90,6 +91,7 @@ impl Page {
     }
 
     pub(crate) fn shift_activation_view(&mut self, prefix: usize) {
+        self.boot.root += prefix;
         if let Some(view) = &mut self.activation_view {
             *view = view.start + prefix..view.end + prefix;
         }
@@ -476,18 +478,6 @@ pub(crate) fn project_plan<'p>(
                 crate::viewport_list::finish(plan, std::mem::take(&mut page.activation))
                     .map_err(unsupported)?;
             crate::control::activate(plan, &mut page).map_err(unsupported)?;
-            let before = page.activation.len();
-            let prefix = nodes::runtime(plan, &mut page.activation).map_err(unsupported)?;
-            page.shift_activation_view(prefix);
-            if let Some(view) = &page.activation_view {
-                let suffix = page.activation.len() - before - prefix;
-                for edit in &mut page.region_edits {
-                    edit.shift(view.end, suffix);
-                }
-            }
-            if plan.facts.development && crate::resource::sources::platforms(plan) {
-                page.activation = crate::turn_work::rows(&page.activation).map_err(unsupported)?;
-            }
             crate::markup::row::finish(context.census, &mut page);
         }
     } else if literal_mode.is_none() {
@@ -791,7 +781,7 @@ fn emit_checked(
     } else if let Some(custom_tag) = native_view {
         (custom_tag, nodes::HTML)
     } else {
-        nodes::element(plan, kind, node.props).map_err(needs)?
+        nodes::element(kind, node.props).map_err(needs)?
     };
     let tag = match node.is_inline_run() {
         true => nodes::inline_run(tag, node.props.str(PropId::Href).is_some()),
@@ -1024,6 +1014,12 @@ fn emit_checked(
         (NodeType::Control, _) => Some("button"),
         _ => None,
     };
+    let symbol = if node.node_type == NodeType::Image && tag == "svg" {
+        let source = node.props.str(PropId::ImageSource).unwrap_or_default();
+        Some(props::symbol(plan, source).map_err(needs)?)
+    } else {
+        None
+    };
     let mut region_link = None;
     let mut img_src_at = None;
     for (id, value) in node.props.iter() {
@@ -1033,6 +1029,9 @@ fn emit_checked(
             continue;
         }
         let attribute = || {
+            if let (PropId::ImageSource, Some(art)) = (id, &symbol) {
+                return Ok(art.attributes(plan, site.0 as usize, node.props));
+            }
             props::attribute_at(plan, runner, node, id, value, (tag, namespace), ids).map_err(needs)
         };
         let result = (|| -> Result<(), Box<Diagnostic>> {
@@ -1318,15 +1317,8 @@ fn emit_checked(
             if chosen.is_none() { " selected" } else { "" }
         ));
     }
-    if node.node_type == NodeType::Image {
-        if let Some(source) = node
-            .props
-            .str(PropId::ImageSource)
-            .filter(|s| s.starts_with("symbol:"))
-        {
-            page.html
-                .push_str(&props::symbol(plan, source).map_err(unsupported)?.1);
-        }
+    if let Some(art) = symbol {
+        page.html.push_str(&art.content);
     }
     if nodes::is_void(tag) {
         if form {

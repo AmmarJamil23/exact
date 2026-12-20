@@ -719,7 +719,7 @@ impl Sheet {
     }
 
     /// Resolve all placeholder tokens in `text`, recording any hoisted class IDs used
-    /// and, for region scripts only, breakpoints for remapping byte offsets.
+    /// and, for scripts with recorded edits, breakpoints for remapping byte offsets.
     fn resolve_mapped(
         &self,
         text: &str,
@@ -835,7 +835,13 @@ impl Sheet {
         files: &mut BTreeMap<String, Vec<u8>>,
         region_scripts: &mut BTreeMap<String, crate::regions::Document>,
         activations: &mut BTreeMap<String, std::ops::Range<usize>>,
+        boots: &mut BTreeMap<String, crate::tx_lazy::Boot>,
     ) {
+        fn offset(map: &[(usize, usize)], old: usize) -> usize {
+            let i = map.partition_point(|&(end, _)| end <= old);
+            let (before, after) = map[..i].last().copied().unwrap_or_default();
+            after + (old - before)
+        }
         self.finalize();
         // A later document can disable sharing after earlier documents emitted tokens.
         let Some(first) = self.slot.as_bytes().first() else {
@@ -858,16 +864,14 @@ impl Sheet {
                 let (act, act_map) =
                     self.resolve_mapped(&html[act_start..act_end], &allowed, &mut used, true);
                 let tail = self.resolve(&html[act_end..], &allowed, &mut used);
-                let offset = |old| {
-                    let i = act_map.partition_point(|&(end, _)| end <= old);
-                    let (before, after) = act_map[..i].last().copied().unwrap_or_default();
-                    after + (old - before)
-                };
-                doc.remap_ranges(offset, |text| {
-                    if text.contains(self.mark) {
-                        *text = self.resolve(text, &allowed, &mut used);
-                    }
-                });
+                doc.remap_ranges(
+                    |old| offset(&act_map, old),
+                    |text| {
+                        if text.contains(self.mark) {
+                            *text = self.resolve(text, &allowed, &mut used);
+                        }
+                    },
+                );
                 let head_and_markup = self.install(head_and_markup, &used);
                 let new_act_start = head_and_markup.len() + shape.len();
                 let new_act_end = new_act_start + act.len();
@@ -884,6 +888,16 @@ impl Sheet {
                 let new_act_start = head_and_markup.len();
                 *range = new_act_start..new_act_start + act.len();
                 format!("{head_and_markup}{act}{tail}")
+            } else if let Some(boot) = boots.get_mut(file).filter(|b| b.cold) {
+                let (resolved, map) = self.resolve_mapped(html, &allowed, &mut used, true);
+                if let Some((_, start, _, _)) = crate::tx_lazy::find_main_iife_span(html) {
+                    let root = start + boot.root;
+                    let remap = |n| offset(&map, root + n) - offset(&map, root);
+                    boot.session = remap(boot.session);
+                    boot.remove = boot.remove.map(remap);
+                    boot.root = offset(&map, root) - offset(&map, start);
+                }
+                self.install(resolved, &used)
             } else {
                 let resolved = self.resolve(html, &allowed, &mut used);
                 self.install(resolved, &used)

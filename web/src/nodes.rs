@@ -138,11 +138,7 @@ pub(crate) fn inline_run(tag: &str, href: bool) -> &str {
     }
 }
 
-pub(crate) fn element<'a>(
-    plan: &exact_plan::Plan,
-    kind: NodeType,
-    props: &'a PropList,
-) -> Result<(&'a str, &'static str), String> {
+pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &'static str), String> {
     super::props::editor_scope(
         kind == NodeType::Control
             && !matches!(
@@ -161,7 +157,6 @@ pub(crate) fn element<'a>(
     if kind == NodeType::Image {
         let source = props.str(PropId::ImageSource).unwrap_or_default();
         if source.starts_with("symbol:") {
-            super::props::symbol(plan, source)?;
             return Ok(("svg", SVG));
         }
     }
@@ -417,57 +412,88 @@ pub(crate) fn scoped_ids(plan: &crate::plan::Plan) -> bool {
     })
 }
 
-/// Specialise the live DOM projection from the plan's selected operations.
-pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usize, String> {
-    let mut prefix = 0;
-    let dynamic = |b: exact_plan::BindingsRow, props: &[PropId]| {
-        b.kind == exact_plan::BindingKind::Prop
-            && props.iter().any(|id| b.id == *id as u16)
-            && !crate::expr::lower(plan, b.expr, &Default::default())
-                .is_ok_and(|v| serde_json::from_str::<String>(&v).is_ok())
-    };
-    let images = [PropId::ImageSource, PropId::Poster, PropId::HeadImage];
-    let links = [PropId::Href, PropId::HeadCanonical];
-    let image_values = plan.view_bindings().any(|b| dynamic(b, &images));
-    let media_values = plan.view_bindings().any(|b| dynamic(b, &[PropId::Src]));
-    let href_values = plan.bindings.iter().any(|b| dynamic(b, &links));
-    let mut helpers = String::new();
-    let dynamic_icons = html.contains("$symbolRow(");
-    if dynamic_icons {
+#[derive(Default)]
+pub(crate) struct LiveRows {
+    pub image: bool,
+    pub media: bool,
+    pub href: bool,
+    pub motion: bool,
+    pub symbols: bool,
+    pub artwork: bool,
+    pub kept: bool,
+}
+
+impl LiveRows {
+    pub fn image(&mut self, value: &str) -> String {
+        self.image = true;
+        format!("$image({value})")
+    }
+
+    pub fn media(&mut self, value: &str) -> String {
+        self.media = true;
+        format!("$media({value})")
+    }
+
+    pub fn href(&mut self, value: &str) -> String {
+        self.href = true;
+        format!("$href({value})")
+    }
+}
+
+/// Specialise the DOM writer before combining it with authored expressions.
+pub(crate) fn specialize(
+    plan: &crate::plan::Plan,
+    page: &mut super::Page,
+    dom: &mut String,
+) -> Result<(), String> {
+    runtime(plan, dom)?;
+    let rows = plan.facts.live_rows.take();
+    page.boot.kept = rows.kept;
+    let helpers = &mut page.row_helpers;
+    if rows.symbols {
         helpers.push_str(&super::props::artwork::runtime(plan));
     }
-    if dynamic_icons || image_values && html.contains("$image(") {
+    if rows.symbols || rows.image {
         helpers.push_str(&super::props::image_runtime(plan));
     }
-    if media_values && html.contains("$media(") {
+    if rows.media {
         helpers.push_str(&super::props::media_runtime(plan));
     }
-    if href_values && html.contains("$href(") {
-        helpers.push_str(&super::props::href_runtime());
+    if rows.href {
+        helpers.push_str(&crate::sanitize::href_runtime_js(&[]));
     }
-    if html.contains("$mcss(") && !html.contains("function $mcss(") {
+    if rows.motion {
         helpers.push_str(crate::motion::DYNAMIC_STYLE_HELPER_JS);
     }
+    Ok(())
+}
+
+pub(crate) fn insert_helpers(html: &mut String, helpers: &str) -> Result<(), String> {
     if !helpers.is_empty() {
-        let anchor = "<script>(()=>{";
+        let anchor = crate::expr::SCRIPT_START;
         if html
             .strip_prefix(anchor)
             .is_none_or(|body| body.starts_with(anchor))
         {
             return Err("Restore one standalone activation wrapper for URL helpers".into());
         }
-        html.insert_str(anchor.len(), &helpers);
-        prefix = helpers.len();
+        html.insert_str(anchor.len(), helpers);
     }
-    if html.contains("'data-symbol':") {
+    Ok(())
+}
+
+pub(crate) fn runtime(plan: &crate::plan::Plan, dom: &mut String) -> Result<(), String> {
+    let rows = plan.facts.live_rows.borrow();
+    let artwork = rows.symbols || rows.artwork;
+    if artwork {
         hook(
-            html,
+            dom,
             "else patch(node,row.children);",
             "else if(row.attrs['data-symbol']){if(node.innerHTML!==row.attrs['data-symbol'])node.innerHTML=row.attrs['data-symbol'];}else patch(node,row.children);",
             "symbol contents",
         )?;
     }
-    let svg = html.contains("'data-symbol':")
+    let svg = artwork
         || plan.view_nodes().any(|(_, n)| {
             NodeType::from_wire(n.node_type)
                 .is_some_and(|kind| matches!(disposition(kind), Disposition::Element(_, SVG)))
@@ -475,7 +501,7 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usi
     if svg {
         let from = "document.createElement(row.tag)";
         hook(
-            html,
+            dom,
             from,
             "row.ns?document.createElementNS(row.ns,row.tag):document.createElement(row.tag)",
             "SVG live projection",
@@ -513,7 +539,7 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usi
             "if((fresh&&!row.control)||node.getAttribute(name)!==String(value))",
         ]
         .into_iter()
-        .find(|guard| html.contains(guard))
+        .find(|guard| dom.contains(guard))
         .unwrap_or("if(node.getAttribute(name)!==String(value))");
         let set = "node.setAttribute(name,value);";
         let from = format!("{guard}{set}");
@@ -528,9 +554,9 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usi
             ""
         } else if !muted {
             "if(value===null)node.removeAttribute(name);else "
-        } else if !data.is_empty() && html.contains(data) {
+        } else if !data.is_empty() && dom.contains(data) {
             hook(
-                html,
+                dom,
                 data,
                 "if(value===null){if(node.hasAttribute(name))node.removeAttribute(name);if(name==='muted')node.muted=false;continue;}",
                 "media data attribute removal",
@@ -540,13 +566,13 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usi
             "if(value===null){node.removeAttribute(name);if(name==='muted')node.muted=false;}else "
         };
         hook(
-            html,
+            dom,
             &from,
             &format!("{remove}{guard}{write}"),
             "attribute projection",
         )?;
     }
-    Ok(prefix)
+    Ok(())
 }
 
 /// Element selection is fixed at build. An authored link still selects an
@@ -657,7 +683,7 @@ pub(crate) fn plan_element_in(
     } else {
         kind
     };
-    let (tag, ns) = element(plan, kind, &props)?;
+    let (tag, ns) = element(kind, &props)?;
     Ok((tag.into(), if ns == SVG { SVG } else { HTML }))
 }
 

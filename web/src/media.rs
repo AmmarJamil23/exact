@@ -72,7 +72,7 @@ pub(crate) fn row_field(plan: &Plan, node: &NodesRow, scope: &Scope) -> Result<S
                     props::media_url(&source)?;
                     crate::resource::quote(&crate::assets::url_for(plan, &source))
                 }
-                Err(_) => format!("$media({value})"),
+                Err(_) => plan.facts.live_rows.borrow_mut().media(&value),
             }
         } else {
             value

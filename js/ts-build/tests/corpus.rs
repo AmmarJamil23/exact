@@ -773,6 +773,34 @@ export function probe(): boolean { return typeof process === "undefined"; }
     assert_eq!(err.code(), "contract-ts-admission");
 }
 
+/// A dependency that reads `navigator` only behind `typeof navigator` builds to bytecode.
+#[test]
+fn a_package_reading_navigator_behind_its_guard_builds() {
+    let Some(_) = resolve_tools_or_skip("guarded_navigator") else {
+        return;
+    };
+    let app = tempfile::tempdir().unwrap();
+    let pkg = app.path().join("node_modules/agent");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"agent","main":"index.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("index.js"),
+        "export const agent = typeof navigator !== \"undefined\" ? navigator.userAgent : \"none\";\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.ts"),
+        "// @ts-ignore\nimport { agent } from \"agent\";\nexport function ua(): string { return agent; }\n",
+    )
+    .unwrap();
+    let dts = "export interface TypeScriptSources { ua(): string }";
+    exact_js_ts_build::app_bytecode(app.path(), dts, &["ua".into()], BuildMode::Release).unwrap();
+}
+
 #[test]
 fn hoisted_local_imports_follow_runtime_edges_and_ignore_installed_namesakes() {
     use exact_js_ts_build::{build_with_hoisted_packages, watch_hoisted_inputs};

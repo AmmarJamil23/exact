@@ -160,7 +160,7 @@ impl Recipe {
         )
     }
 
-    pub(super) fn rust_flags(&self, development: bool) -> String {
+    pub(super) fn rust_flags(&self, development: bool, markdown: bool) -> String {
         let selected = if self.kind.draws() {
             ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas'"
         } else {
@@ -168,6 +168,11 @@ impl Recipe {
         };
         let calls = if self.kind.calls() {
             ",'--cfg','exact_app_calls'"
+        } else {
+            ""
+        };
+        let runs = if markdown {
+            ",'--cfg','exact_apple_markdown'"
         } else {
             ""
         };
@@ -182,7 +187,7 @@ impl Recipe {
             String::new()
         };
         format!(
-            "['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'{selected}{calls}{counts}{flavor}]"
+            "['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'{selected}{calls}{runs}{counts}{flavor}]"
         )
     }
 
@@ -284,7 +289,7 @@ impl Recipe {
             ("deployment target".into(), TRIPLE.into()),
             ("mode".into(), "development".into()),
             ("sdk".into(), sdk),
-            ("rust flag selection".into(), self.rust_flags(true)),
+            ("rust flag selection".into(), self.rust_flags(true, true)),
             (
                 "rust features".into(),
                 if self.kind.calls() {

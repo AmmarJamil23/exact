@@ -76,6 +76,7 @@ pub(super) struct Selected {
     switch_control: bool,
     pub(super) grouped_rows: bool,
     wall_clock: bool,
+    markdown_runs: bool,
     bundle_version: bool,
     pub(super) button_metrics: bool,
     root_settings: bool,
@@ -516,6 +517,7 @@ impl Selected {
         }
         if matches!(self.own, Some(Own::Core | Own::Tier2)) {
             self.images = images;
+            self.markdown_runs = crate::selection::markdown_labels(plan);
             self.select_control = exact_core_link::plan_uses_select(plan);
             self.key_routes = crate::selection::window_keys(plan);
             self.bundle_version = exact_core_plan::host_facts::reads_bundle_version(plan);
@@ -675,6 +677,7 @@ impl Selected {
             switch_control: self.switch_control,
             grouped_rows: self.grouped_rows,
             wall_clock: self.wall_clock,
+            markdown_runs: self.markdown_runs,
             bundle_version: self.bundle_version || self.delivery_check,
             button_metrics: self.button_metrics,
             root_settings: self.root_settings,
@@ -939,6 +942,9 @@ fn dynamic_recipe(
         flags.extend(["--cfg", "exact_select_control"]);
     }
     catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
+    if flags.contains(&"exact_native") {
+        flags.extend(["--cfg", "exact_apple_markdown"]);
+    }
     for &cfg in extra_cfgs {
         flags.extend(["--cfg", cfg]);
     }
@@ -1028,7 +1034,7 @@ pub struct CoreArchivePlan {
     pub mac_reader: bool,
     pub selection_events: bool,
     pub mac_replacements: bool,
-    pub mac_markdown: bool,
+    pub markdown_runs: bool,
     pub geometry_observers: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
     pub host_requires_std: bool,
@@ -1122,7 +1128,7 @@ fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static s
         (mac && dynamic, SELECTS),
         (mac && dynamic, DYNAMIC),
         (mac && plan.geometry_observers, "exact_geometry_observers"),
-        (mac && plan.mac_markdown, "exact_mac_markdown"),
+        (plan.markdown_runs, "exact_apple_markdown"),
         (plan.selection_events, "exact_selection_events"),
         (mac && plan.selection_events, "exact_mac_selection"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),
@@ -1151,7 +1157,6 @@ pub fn build_target_dynamic_core_archive(
     if target.ends_with("-darwin") {
         cfgs.extend([
             "exact_host_appkit",
-            "exact_mac_markdown",
             "exact_mac_selection",
             "exact_geometry_observers",
         ]);

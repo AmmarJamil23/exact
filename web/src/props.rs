@@ -843,8 +843,8 @@ fn expression(
                 }
                 crate::resource::quote(&crate::assets::url_for(plan, &source))
             }
-            Err(_) if printer == Printer::Image => format!("$image({value})"),
-            Err(_) => format!("$media({value})"),
+            Err(_) if printer == Printer::Image => plan.facts.live_rows.borrow_mut().image(value),
+            Err(_) => plan.facts.live_rows.borrow_mut().media(value),
         }
     } else if printer == Printer::Href {
         let sink = if namespace == super::nodes::SVG {
@@ -857,7 +857,7 @@ fn expression(
                 href_url_for(&target, sink)?;
                 crate::resource::quote(&target)
             }
-            Err(_) => format!("$href({value})"),
+            Err(_) => plan.facts.live_rows.borrow_mut().href(value),
         }
     } else {
         value.into()
@@ -1044,25 +1044,12 @@ pub(crate) fn expression_scoped(
         })?;
     }
     if id == PropId::ImageSource && artwork::dynamic(plan, code) {
+        plan.facts.live_rows.borrow_mut().symbols = true;
         return Ok(format!("src:$symbolSource({})", retained()?));
     }
     if id == PropId::ImageSource && tag == "svg" {
-        let attributes = |source: &str| -> Result<String, String> {
-            let (view_box, paths) = symbol(plan, source)?;
-            let role = if has_prop(plan, site, PropId::AccessibilityRole) {
-                ""
-            } else {
-                ",role:'img'"
-            };
-            let symbol = crate::grouped::symbol_mark(plan, site, source)
-                .map(|(name, value)| format!(",'{name}':'{value}'"))
-                .unwrap_or_default();
-            Ok(format!(
-                "viewBox:{},width:'1em',height:'1em'{role},'data-symbol':{}{symbol}",
-                crate::resource::quote(&view_box),
-                crate::resource::quote(&paths)
-            ))
-        };
+        plan.facts.live_rows.borrow_mut().artwork = true;
+        let attributes = |source: &str| artwork::live(plan, site, source);
         if let Ok(source) = serde_json::from_str::<String>(value) {
             return attributes(&source);
         }
@@ -1318,34 +1305,8 @@ pub(crate) fn attribute_at(
     if id == PropId::Destructive && tag == "button" && !destructive::uses_ink(plan, site) {
         return Ok(String::new());
     }
-    if id == PropId::ImageSource
-        && node.style.mask.has(exact_kernel_style::StyleId::TintColor)
-        && !value.as_str().is_some_and(|s| s.starts_with("symbol:"))
-    {
+    if id == PropId::ImageSource && node.style.mask.has(exact_kernel_style::StyleId::TintColor) {
         return Err(RASTER_TINT.into());
-    }
-    if id == PropId::ImageSource && value.as_str().is_some_and(|s| s.starts_with("symbol:")) {
-        let (view_box, _) = symbol(plan, value.as_str().unwrap())?;
-        let hidden = has_prop(plan, site, PropId::AccessibilityLabel)
-            && node
-                .props
-                .str(PropId::AccessibilityLabel)
-                .is_none_or(str::is_empty)
-            && !has_prop(plan, site, PropId::AccessibilityRole)
-            && !has_prop(plan, site, PropId::AccessibilityElementsHidden);
-        let symbol = crate::grouped::symbol_mark(plan, site, value.as_str().unwrap())
-            .map(|(name, value)| format!(" {name}=\"{value}\""))
-            .unwrap_or_default();
-        return Ok(format!(
-            " viewBox=\"{}\" width=\"1em\" height=\"1em\"{}{}{symbol}",
-            super::escape(&view_box),
-            if has_prop(plan, site, PropId::AccessibilityRole) {
-                ""
-            } else {
-                " role=\"img\""
-            },
-            if hidden { " aria-hidden=\"true\"" } else { "" }
-        ));
     }
     let target_id = |target: usize, name: &str| -> Result<String, String> {
         if idref::repeated_id(plan, target).is_none() {
@@ -1466,9 +1427,6 @@ fn asset_runtime(plan: &Plan, base: String, name: &str) -> String {
         1,
     );
     format!("const {name}={table};{guard}")
-}
-pub(crate) fn href_runtime() -> String {
-    crate::sanitize::href_runtime_js(&[])
 }
 
 #[path = "symbol.rs"]

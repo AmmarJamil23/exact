@@ -11,7 +11,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
     println!("cargo:rustc-check-cfg=cfg(exact_markdown_runs)");
     let enabled = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
-    if enabled("MAC_MARKDOWN") || (enabled("TIER2_TEXT") && !enabled("CORE_PRODUCT")) {
+    if enabled("APPLE_MARKDOWN") || (enabled("TIER2_TEXT") && !enabled("CORE_PRODUCT")) {
         println!("cargo:rustc-cfg=exact_markdown_runs");
     }
     println!("cargo:rustc-check-cfg=cfg(exact_native)");

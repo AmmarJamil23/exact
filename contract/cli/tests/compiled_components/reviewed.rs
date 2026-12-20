@@ -4,6 +4,77 @@
 
 pub const PROGRAMS: &[(&str, &str)] = &[
     (
+        "uses-under-section-containers",
+        r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    main:
+      button "flip" press=flip testId="flip"
+      Badge(label="direct", disabled=on)
+      header:
+        Badge(label="a", disabled=on)
+      section:
+        Badge(label="b", disabled=!on)
+      nav:
+        Badge(label="c", disabled=on)
+      article:
+        Badge(label="d", disabled=!on)
+      aside:
+        Badge(label="e", disabled=on)
+      footer:
+        Badge(label="f", disabled=!on)
+component Badge:
+  props:
+    label: string
+    disabled: bool
+  derive caption = disabled ? `${label} (off)` : label
+  view:
+    row gap=4:
+      text caption testId=label
+test "flip":
+  tap "flip"
+  expect text "direct" == "direct (off)"
+  expect text "a" == "a (off)"
+  expect text "b" == "b"
+  tap "flip"
+  expect text "f" == "f (off)"
+"#,
+    ),
+    (
+        "uses-read-a-device-fact",
+        r#"type Viewport = { width: number }
+type Page = { visibilityState: string }
+component App:
+  resource page = exactPage() as shape Page
+  state on = false
+  action flip:
+    on = !on
+  view:
+    column:
+      button "flip" press=flip testId="flip"
+      Badge(label="a", on=on)
+      Badge(label="b", on=!on)
+      Badge(label="c", on=on)
+      row a11y-merge=true testId="group":
+        Badge(label="d", on=!on)
+        Badge(label="e", on=on)
+component Badge:
+  props:
+    label: string
+    on: bool
+  resource viewport = exactViewport() as shape Viewport
+  derive caption = on ? `${label} ${viewport.width > 600 ? "wide" : "narrow"}` : label
+  view:
+    row gap=4:
+      text caption testId=label
+test "flip":
+  tap "flip"
+  tap "flip"
+"#,
+    ),
+    (
         "display-uses-follow-taps",
         r#"component App:
   state on = false
@@ -263,6 +334,75 @@ mod checks {
 
     fn program(name: &str) -> &'static str {
         PROGRAMS.iter().find(|(n, _)| *n == name).unwrap().1
+    }
+
+    #[test]
+    fn uses_under_section_containers_share_one_body() {
+        let (compiled, _) = accepted(program("uses-under-section-containers"));
+        assert_eq!(compiled.component_defs.len(), 1);
+        assert_eq!(compiled.component_uses.len(), 7);
+    }
+
+    #[test]
+    fn uses_that_read_a_device_fact_share_one_body() {
+        let (compiled, _) = accepted(program("uses-read-a-device-fact"));
+        assert_eq!(compiled.component_defs.len(), 1);
+        assert_eq!(compiled.component_uses.len(), 3);
+        assert_eq!(compiled.resources.len(), 2);
+        let mut runner = boot(compiled.redecode().unwrap()).unwrap();
+        for (width, size) in [(601.0, "wide"), (600.0, "narrow")] {
+            runner.set_viewport(width, 800.0).unwrap();
+            for (id, prop, expected) in [
+                ("b", PropId::Text, format!("b {size}")),
+                ("group", PropId::AccessibilityLabel, format!("d {size}, e")),
+            ] {
+                let view = find_by_test_id(&runner, id).unwrap();
+                let node = runner.kernel().node(view).unwrap();
+                assert_eq!(node.props.str(prop), Some(expected.as_str()));
+            }
+        }
+    }
+
+    #[test]
+    fn framed_actions_can_read_shared_facts_but_gates_and_refreshes_stay_inline() {
+        let source = r#"type Viewport = { width: number }
+component App:
+  view:
+    column:
+      Meter(label="a", active=true)
+      Meter(label="b", active=false)
+component Meter(label: string, active: bool):
+  resource vp = exactViewport() as shape Viewport
+  state saved = 0
+  action save:
+    saved = vp.width
+  view:
+    button appearance="none" press=save:
+      text `${saved}` testId=label
+"#;
+        let (compiled, _) = accepted(source);
+        assert_eq!(compiled.component_def_frames.len(), 1);
+        assert_eq!(compiled.resources.len(), 1);
+        let mut runner = boot(compiled.redecode().unwrap()).unwrap();
+        runner.set_viewport(720.0, 800.0).unwrap();
+        runner
+            .dispatch(pressable_views(&runner)[0], Event::Press)
+            .unwrap();
+        for (id, expected) in [("a", "720"), ("b", "0")] {
+            let view = find_by_test_id(&runner, id).unwrap();
+            let node = runner.kernel().node(view).unwrap();
+            assert_eq!(node.props.str(PropId::Text), Some(expected));
+        }
+
+        let gated = source.replace("exactViewport()", "exactViewport() when active");
+        let (plan, _) = accepted(&gated);
+        assert!(plan.component_defs.is_empty());
+        assert_eq!(plan.resources.len(), 2);
+
+        let refresh = source.replace("saved = vp.width", "refresh vp");
+        let (plan, _) = accepted(&refresh);
+        assert!(plan.component_defs.is_empty());
+        assert_eq!(plan.resources.len(), 1);
     }
 
     #[test]
