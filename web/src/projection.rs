@@ -366,9 +366,7 @@ pub(crate) fn project_plan<'p>(
         && plan.router.is_some()
         && crate::routes::joined(plan);
     let split = crate::routes::split::active(plan, census);
-    if split {
-        page.covered = true;
-    }
+    page.covered = split;
     let row_markup = census.row_markup.clone();
     fn collect_ids(node: SsrNode<'_>, names: &mut Vec<String>) {
         if let Some(id) = node.props.str(PropId::Id) {
@@ -534,6 +532,10 @@ pub(crate) fn project_plan<'p>(
     page.html.push_str(&page.activation);
     page.control_needs = crate::control::needs(plan, map, context.app);
     page.animation_style = crate::keyframes::stylesheet(plan);
+    // A routed template can mount its first preview after the document loads.
+    if live && !context.census.content_height_frames.is_empty() {
+        props::part_rule(plan, "data-exact-frame-sizing", "content-height").map_err(unsupported)?;
+    }
     page.part_style = plan.facts.part_rules.borrow().iter().cloned().collect();
     if crate::commands::popovers(plan, false) {
         page.part_style
