@@ -557,13 +557,12 @@ function packageOf(file, installed, entries=false) {
 }
 // Where Node finds package `name` from `dir`: the nearest `node_modules/<name>`
 // upward, as installed (a link stays a link).
-function installedAt(name, dir) {
-  for (let at=dir;;) {
-    const candidate=join(at,'node_modules',name);
-    if (existsSync(candidate)) return candidate;
-    const up=dirname(at);
-    if (up===at) return null;
-    at=up;
+const installedAt = (name, dir) => nearest(dir, join('node_modules', name), existsSync);
+function nearest(dir, path, matches = packageFile) {
+  for (let at = dir; ; at = dirname(at)) {
+    const candidate = join(at, path);
+    if (matches(candidate)) return candidate;
+    if (dirname(at) === at) return null;
   }
 }
 // Linked consumers (a workspace or `link:` package: a link to a directory that
@@ -1125,22 +1124,24 @@ function exactExport(exports, key = '.') {
   return typeof file === 'string' && /(^|\/)exact\.json$/.test(file) ? file : null;
 }
 
+function packageFile(path) { try { return statSync(path, { throwIfNoEntry: false })?.isFile(); } catch (e) { if (e.code !== 'ENOTDIR') throw e; } }
+function readPackage(path) { try { return path && JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } }
+
 function modulePackages(app) {
   const out = [], seen = new Set();
-  const read=(path)=>{ try { return JSON.parse(readFileSync(path,'utf8')); } catch { return null; } };
   for (let dir=app; ; dir=dirname(dir)) {
     const modules=join(dir,'node_modules');
-    if (existsSync(modules)) {
-      const names=readdirSync(modules).flatMap(n=>n.startsWith('@') ? (statSync(join(modules,n)).isDirectory() ? readdirSync(join(modules,n)).map(m=>n+'/'+m) : []) : [n]);
+    if (statSync(modules, {throwIfNoEntry:false})?.isDirectory()) {
+      const names=readdirSync(modules).flatMap(n=>n.startsWith('@') ? (statSync(join(modules,n), {throwIfNoEntry:false})?.isDirectory() ? readdirSync(join(modules,n)).map(m=>n+'/'+m) : []) : [n]);
       for (const name of names) {
         if (seen.has(name)) continue;
         const root = join(modules, name), manifest = join(root, 'package.json');
-        const pkg = read(manifest);
-        if (pkg || existsSync(manifest)) seen.add(name);
-        const main = exactExport(pkg?.exports), declaration = main && read(resolve(root, main));
+        if (!packageFile(manifest)) continue;
+        seen.add(name);
+        const pkg = readPackage(manifest), main = exactExport(pkg?.exports), declaration = main && readPackage(resolve(root, main));
         if (!['interface','implementation'].includes(declaration?.kind)) continue;
         const implementations=Object.keys(pkg.exports).filter(k=>k.startsWith('./')).map(k=>({name:name+k.slice(1),file:exactExport(pkg.exports,k)}))
-          .filter(i=>i.file).map(i=>({name:i.name,root,dir:dirname(resolve(root,i.file)),json:read(resolve(root,i.file))})).filter(d=>d.json?.kind==='implementation');
+          .filter(i=>i.file).map(i=>({name:i.name,root,dir:dirname(resolve(root,i.file)),json:readPackage(resolve(root,i.file))})).filter(d=>d.json?.kind==='implementation');
         out.push({ name, root, declaration, implementations });
       }
     }
@@ -1153,31 +1154,28 @@ function modulePackages(app) {
  * provider, then the first carried provider in the native compiler's UTF-8
  * export order. Check the chosen provider against the interface version. */
 export function implementationFor(app, iface, target) {
-  const read=(path)=>{ try { return JSON.parse(readFileSync(path,'utf8')); } catch { return null; } };
   const located=(name)=>{
-    const pkg = packageName(name), manifest = pkg && installedAt(join(pkg, 'package.json'), app);
-    const entry = manifest && exactExport(read(manifest)?.exports, '.' + name.slice(pkg.length));
+    const pkg = packageName(name), manifest = pkg && nearest(app, join('node_modules', pkg, 'package.json'));
+    const entry = manifest && exactExport(readPackage(manifest)?.exports, '.' + name.slice(pkg.length));
     if (!entry) return null;
-    const root = dirname(manifest), file = resolve(root, entry), json = read(file);
+    const root = dirname(manifest), file = resolve(root, entry), json = readPackage(file);
     return json && { name, root, dir: dirname(file), json };
   };
   const covers = i => i?.json?.kind === 'implementation' && (i.json.targets ?? []).includes(target)
     && (i.json.implements === iface.name || String(i.json.implements).startsWith(iface.name + '@'));
   const checked=(i)=>{
-    const range=String(i.json.implements).slice(iface.name.length+1), version=read(join(iface.root,'package.json'))?.version;
+    const range=String(i.json.implements).slice(iface.name.length+1), version=readPackage(join(iface.root,'package.json'))?.version;
     if (range && version && !Bun.semver.satisfies(version,range)) throw new Error(`bake-implementation-mismatch: ${i.name ?? iface.name} implements ${i.json.implements}, and the installed ${iface.name} is ${version}`);
     return i;
   };
-  const manifest=read(join(app,'app.json')), named=manifest?.implementations?.[iface.name]?.[target];
+  const named = readPackage(join(app, 'app.json'))?.implementations?.[iface.name]?.[target];
   if (named === null) return null;
   if (named) {
     const i=located(named);
     if (!covers(i)) throw new Error(`bake-implementation-missing: app.json names ${named} for ${iface.name} on ${target}, and ${i ? `it does not implement it for ${target}` : 'it is not installed'}`);
     return checked(i);
   }
-  let dir = app;
-  while (dirname(dir) !== dir && !existsSync(join(dir, 'package.json'))) dir = dirname(dir);
-  const dependencies = read(join(dir, 'package.json'))?.dependencies ?? {};
+  const dependencies = readPackage(nearest(app, 'package.json'))?.dependencies ?? {};
   const deps=Object.keys(dependencies).filter(n=>n!==iface.name).map(located).filter(covers);
   if (deps.length>1) throw new Error(`bake-implementation-ambiguous: ${deps.map(d=>d.name).join(' and ')} each implement ${iface.name} for ${target}; name one in app.json: "implementations": { "${iface.name}": { "${target}": "${deps[0].name}" } }`);
   const selected = deps[0] ?? iface.implementations.filter(covers)
