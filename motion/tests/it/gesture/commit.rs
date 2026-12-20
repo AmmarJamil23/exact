@@ -436,6 +436,46 @@ fn a_pan_moves_the_node_from_where_it_catches_it() {
 }
 
 #[test]
+fn a_photo_pinch_keeps_the_remaining_finger_until_release() {
+    use GestureCommitKind::TransformRelease;
+    use PointerPhase::{Cancel, Down, Move, Up};
+
+    for end in [Up, Cancel] {
+        let mut engine = Engine::new();
+        let mut rt = GestureRuntime::new();
+        seed_all(&mut engine, 1, None);
+        rt.register_dsl(1, "photo-transform(cx=200,cy=200)")
+            .unwrap();
+        let point = |id, phase, x, t| PointerSample::new(id, phase, x, 200., t);
+        for (id, x) in [(1, 160.), (2, 240.)] {
+            rt.step_down(point(id, Down, x, 0.), &[1], &mut engine)
+                .unwrap();
+        }
+        // The pinch starts before the midpoint travels far enough for a pan.
+        rt.step(point(1, Move, 156., 0.01), &mut engine).unwrap();
+        rt.step(point(2, Move, 244., 0.02), &mut engine).unwrap();
+        let scale = engine.value(1, Property::Scale).unwrap().x;
+        let x = engine.value(1, Property::Translate).unwrap().x;
+        let first = rt.step(point(1, Up, 156., 0.03), &mut engine).unwrap();
+        assert!(commits(&first).is_empty(), "{first:?}");
+        rt.step(point(2, Move, 264., 0.04), &mut engine).unwrap();
+        let last = rt.step(point(2, end, 264., 0.05), &mut engine).unwrap();
+        let releases = commits(&last);
+        assert_eq!(releases.len(), usize::from(end == Up));
+        for release in releases {
+            let TransformRelease {
+                x: tx, scale: s, ..
+            } = release.kind
+            else {
+                panic!("{release:?}")
+            };
+            assert_eq!((tx, s), (x + 20., scale));
+        }
+        assert!(!engine.is_held(1, Property::Translate));
+    }
+}
+
+#[test]
 fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
     let mut engine = Engine::new();
     let mut rt = GestureRuntime::new();

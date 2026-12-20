@@ -150,6 +150,7 @@ struct Recognizer {
     ended_with_survivor: bool,
     /// This recognizer belongs to a clipped photo handle.
     photo_handle: bool,
+    photo_pair: Option<[GestureId; 2]>,
 }
 
 impl Recognizer {
@@ -292,6 +293,7 @@ impl GestureArena {
                 last_payload: None,
                 ended_with_survivor: false,
                 photo_handle: false,
+                photo_pair: None,
             },
         );
         Ok(id)
@@ -334,11 +336,12 @@ impl GestureArena {
                 return Err(e);
             }
         }
-        for id in &ids {
-            self.recognizers
-                .get_mut(id)
-                .expect("registered gesture")
-                .photo_handle = clipped;
+        if clipped {
+            for id in &ids {
+                self.recognizers.get_mut(id).unwrap().photo_handle = true;
+            }
+        } else {
+            self.recognizers.get_mut(&ids[0]).unwrap().photo_pair = Some([ids[1], ids[2]]);
         }
         Ok((ids[0], ids[1], ids.get(2).copied()))
     }
