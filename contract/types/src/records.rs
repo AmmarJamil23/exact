@@ -1,8 +1,6 @@
-//! Records built in expressions (LLP 1035.005.000 D3, LLP 1249 D2):
-//! `Shape(field=expr, …)` names every field of a declared shape once, none
-//! defaulted, and postfix `base with { field: expr, … }` copies `base` with
-//! the named fields replaced. Lowering reads the same arguments
-//! (`contract-lower`'s `record` / `compile_record_update`).
+//! Record constructors and updates (LLP 1249 D2). After normalization fills
+//! declared defaults, a constructor must supply each field exactly once.
+//! A postfix update copies the fields it leaves out from its base.
 
 use super::{checks, err, infer, Scope, Shapes, Ty, TypeError};
 use contract_syntax::{Expr, Span};
@@ -257,7 +255,7 @@ pub(crate) fn infer_fields(
                 .join(", ");
             let message = if matches!(mode, Fields::Record) {
                 format!(
-                    "`{shape}(…)` names every field, and {} {} missing: a field is never defaulted; `base with {{ field: value }}` copies the rest from `base`",
+                    "{} {} missing from `{shape}(…)`. Supply fields with no declared default or use `base with {{ field: value }}` to copy the rest from `base`",
                     fields,
                     if missing.len() == 1 { "is" } else { "are" }
                 )
@@ -582,5 +580,44 @@ mod tests {
             err.message.contains("`f7`, `f50` are missing"),
             "missing fields must stay in declaration order: {err}"
         );
+    }
+
+    #[test]
+    fn record_defaults_respect_refinements_without_a_constructor() {
+        use contract_syntax::scope::{rescope, Kind, Scope};
+
+        let mut scope = Scope::default();
+        scope
+            .names
+            .insert((Kind::Call, "Note".into()), "Note__archive".into());
+        for field in ["number where 0..10 = 11", r#"string where !isEmpty = """#] {
+            let src =
+                format!("type Note = {{ n: {field} }}\ncomponent App:\n  view:\n    text \"ok\"\n");
+            let mut file = contract_syntax::parse(&src).unwrap();
+            rescope(&mut file, &scope).unwrap();
+            let error = crate::check(&file, |_| false).err().expect(field);
+            assert_eq!(error.id, "type-refinement-violated");
+            assert_eq!(error.span.col, src.rfind("= ").unwrap() as u32 + 3);
+        }
+    }
+
+    #[test]
+    fn record_defaults_reach_task_and_sequence_expressions() {
+        let file = contract_syntax::parse(
+            r#"type Cue = { id: string, on: bool = true, ms: number = 120 }
+component App:
+  state fired = false
+  action fire:
+    fired = true
+  task later when Cue(id="a").on key=Cue(id="b").id:
+    after(Cue(id="c").ms, fire)
+  sequence music when Cue(id="d", on=false).on key=Cue(id="e").id:
+    play([], bpm=Cue(id="f").ms)
+  view:
+    text "ok"
+"#,
+        )
+        .unwrap();
+        crate::check(&file, |_| false).unwrap();
     }
 }

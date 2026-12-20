@@ -1,14 +1,14 @@
 //! GC-safe bidirectional `exact_plan::Value` <-> `ibex_value::Value` marshaling
-//! guided by the compiled Format 6 `Plan` type table (`ibex3` LLP 0016.001 §3.3).
+//! guided by the compiled plan (LLP 1211.001 §2).
 
 use exact_plan::{Plan, TypeKind, TypesId, Value as PlanValue};
+use ibex_heap::{CellHeader, CellKind};
 use ibex_value::Value as JsValue;
 use ibex_vm::Vm;
-use ibex_vm::array::{alloc_array, array_get, array_len, array_push};
-use ibex_vm::coerce::to_string_val;
-use ibex_vm::object::{alloc_object_with_proto, get_prop_by_atom, put_own_prop_unchecked};
+use ibex_vm::array::{alloc_array, array_len, array_push};
+use ibex_vm::array_generic::{elem_get, is_array_cell};
+use ibex_vm::object::{alloc_object_with_proto, get_prop_result, put_own_prop_unchecked};
 use ibex_vm::string::heap_string_to_rust;
-use std::rc::Rc;
 
 const MAX_DEPTH: usize = 64;
 
@@ -166,10 +166,20 @@ pub fn encode_js_result_to_plan_bytes(
     val: JsValue,
     ty: TypesId,
 ) -> Result<Vec<u8>, String> {
-    let pv = js_to_plan(vm, plan, val, ty, 0)?;
-    let mut writer = exact_plan::bytes::Writer::default();
-    pv.encode(&mut writer);
-    Ok(writer.into_vec())
+    Ok(js_to_plan(vm, plan, val, ty, 0)?.to_bytes())
+}
+
+// Match the record cells accepted by the native Ibex reply reader.
+fn is_record(vm: &Vm, val: JsValue) -> bool {
+    let Some(ptr) = val.as_ptr().filter(|_| val.is_object()) else {
+        return false;
+    };
+    // The value is live and no allocation can move it during this header read.
+    let header = unsafe { *(vm.heap.ptr_to_raw(ptr) as *const CellHeader) };
+    matches!(
+        header.kind(),
+        Some(CellKind::Object | CellKind::Proxy | CellKind::Closure | CellKind::NativeFn)
+    )
 }
 
 fn js_to_plan(
@@ -188,88 +198,71 @@ fn js_to_plan(
         .ok_or_else(|| format!("unknown type id {}", ty.0))?;
     match row.kind {
         TypeKind::Unit => Ok(PlanValue::Unit),
-        TypeKind::Bool => {
-            if let Some(b) = val.as_bool() {
-                Ok(PlanValue::Bool(b))
-            } else {
-                Err(format!("expected boolean, got {}", vm.format_value(val)))
-            }
+        TypeKind::Bool => val
+            .as_bool()
+            .map(PlanValue::Bool)
+            .ok_or_else(|| format!("expected boolean, got {}", vm.format_value(val))),
+        TypeKind::Number => match val.as_f64() {
+            Some(n) if n.is_finite() => Ok(PlanValue::Number(n)),
+            Some(_) => Err("non-finite number in reply".into()),
+            None => Err(format!("expected number, got {}", vm.format_value(val))),
+        },
+        TypeKind::String if val.is_string() => {
+            let s = unsafe { heap_string_to_rust(&vm.heap, val.as_ptr().unwrap()) };
+            Ok(PlanValue::str(&s))
         }
-        TypeKind::Number => {
-            if let Some(n) = val.as_f64() {
-                if !n.is_finite() {
-                    return Err("non-finite number in reply".into());
-                }
-                Ok(PlanValue::Number(n))
-            } else {
-                Err(format!("expected number, got {}", vm.format_value(val)))
-            }
-        }
-        TypeKind::String => {
-            if val.is_string() {
-                let s = unsafe { heap_string_to_rust(&vm.heap, val.as_ptr().unwrap()) };
-                Ok(PlanValue::str(&s))
-            } else if let Ok(s) = to_string_val(vm, val) {
-                Ok(PlanValue::str(&s))
-            } else {
-                Err(format!("expected string, got {}", vm.format_value(val)))
-            }
-        }
+        TypeKind::String => Err(format!("expected string, got {}", vm.format_value(val))),
+        TypeKind::Option if val.is_null() || val.is_undefined() => Ok(PlanValue::NONE),
         TypeKind::Option => {
-            if val.is_null() || val.is_undefined() {
-                Ok(PlanValue::Option(None))
-            } else {
-                let elem = row.elem.ok_or("option type missing elem")?;
-                let inner = js_to_plan(vm, plan, val, elem, depth + 1)?;
-                Ok(PlanValue::Option(Some(Rc::new(inner))))
-            }
+            let elem = row.elem.ok_or("option type missing elem")?;
+            js_to_plan(vm, plan, val, elem, depth + 1).map(PlanValue::some)
         }
         TypeKind::List => {
             let elem = row.elem.ok_or("list type missing elem")?;
-            if !val.is_object() {
+            let Some(ptr) = is_array_cell(vm, val) else {
                 return Err(format!("expected array, got {}", vm.format_value(val)));
-            }
-            let r_arr = vm.push_root(val);
-            let arr_ptr = vm.root_at(r_arr).as_ptr().unwrap();
-            let len = array_len(vm, arr_ptr);
+            };
+            let len = array_len(vm, ptr);
+            let mut scope = vm.root_scope();
+            let root = scope.root(val);
             let mut items = Vec::with_capacity(len);
             for i in 0..len {
-                let ptr = vm.root_at(r_arr).as_ptr().unwrap();
-                let elem_val = array_get(vm, ptr, i);
-                match js_to_plan(vm, plan, elem_val, elem, depth + 1) {
-                    Ok(pv) => items.push(pv),
-                    Err(e) => {
-                        vm.pop_roots(r_arr);
-                        return Err(format!("[{i}]: {e}"));
-                    }
-                }
+                let array = scope.get(root);
+                let vm = scope.vm();
+                let item = elem_get(vm, array, i as u64)
+                    .map_err(|e| format!("[{i}]: {}", vm.format_value(e)))?;
+                let value = js_to_plan(vm, plan, item, elem, depth + 1)
+                    .map_err(|e| format!("[{i}]: {e}"))?;
+                items.push(value);
             }
-            vm.pop_roots(r_arr);
             Ok(PlanValue::list(items))
         }
         TypeKind::Record => {
-            if !val.is_object() {
-                return Err(format!("expected object, got {}", vm.format_value(val)));
+            if !is_record(vm, val) {
+                return Err(format!("expected record, got {}", vm.format_value(val)));
             }
-            let r_obj = vm.push_root(val);
-            let f_start = row.fields.start as usize;
-            let f_end = f_start + row.fields.len as usize;
-            let schema_fields = &plan.fields[f_start..f_end];
-            let mut fields = Vec::with_capacity(schema_fields.len());
-            for field_def in schema_fields {
-                let name = plan.str(field_def.name);
+            let mut scope = vm.root_scope();
+            let root = scope.root(val);
+            let mut fields = Vec::with_capacity(row.fields.len as usize);
+            for id in row.fields.iter() {
+                let field = plan.field(id);
+                let name = plan.str(field.name);
+                let object = scope.get(root);
+                let vm = scope.vm();
                 let atom = vm.roots.atoms.intern(name);
-                let obj_val = vm.root_at(r_obj);
-                let prop = get_prop_by_atom(vm, obj_val, atom);
-                match js_to_plan(vm, plan, prop, field_def.ty, depth + 1) {
-                    Ok(pv) => fields.push(pv),
-                    Err(e) => {
-                        vm.pop_roots(r_obj);
-                        return Err(format!(".{name}: {e}"));
-                    }
-                }
+                let prop = get_prop_result(vm, object, atom, None)
+                    .map_err(|e| format!(".{name}: {}", vm.format_value(e)))?;
+                let value = if prop.is_undefined()
+                    && let Some(bytes) = plan.default_for_field(id)
+                {
+                    PlanValue::from_bytes(bytes)
+                        .map_err(|_| format!(".{name}: invalid field default"))?
+                } else {
+                    js_to_plan(vm, plan, prop, field.ty, depth + 1)
+                        .map_err(|e| format!(".{name}: {e}"))?
+                };
+                fields.push(value);
             }
-            vm.pop_roots(r_obj);
             Ok(PlanValue::record(fields))
         }
     }

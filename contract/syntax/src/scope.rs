@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+pub(crate) mod defaults;
 mod motion;
 mod summary;
 use motion::{literal_roles, split_top, Part};
@@ -213,12 +214,13 @@ impl Scope {
 /// [`resolve_clock_timelines_in`](crate::clock::resolve_clock_timelines_in),
 /// which knows the bindings that shadow it.
 pub fn rescope(file: &mut File, scope: &Scope) -> Result<(), SyntaxError> {
-    walk(file, scope, None)
+    walk(file, Rewriter::new(scope, None))
 }
 
 fn collect(file: &mut File) -> Seen {
     let mut seen = Seen::default();
-    walk(file, &Scope::default(), Some(&mut seen)).expect("an empty scope refuses nothing");
+    walk(file, Rewriter::new(&Scope::default(), Some(&mut seen)))
+        .expect("an empty scope refuses nothing");
     seen
 }
 
@@ -269,8 +271,7 @@ struct Seen {
     sources: HashMap<String, Span>,
 }
 
-fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), SyntaxError> {
-    let mut r = Rewriter::new(scope, seen);
+fn walk(file: &mut File, mut r: Rewriter<'_>) -> R {
     let File {
         names,
         routes,
@@ -450,6 +451,7 @@ struct Rewriter<'a> {
     /// Every binding seen, when collecting them.
     seen: Option<&'a mut Seen>,
     command: Option<&'a mut dyn FnMut(&str)>,
+    expression: Option<&'a dyn Fn(&mut Expr)>,
 }
 
 /// The written types no declaration can be (`types` reads them first).
@@ -466,6 +468,7 @@ impl<'a> Rewriter<'a> {
             callable: Vec::new(),
             seen,
             command: None,
+            expression: None,
         }
     }
 
@@ -604,15 +607,12 @@ impl<'a> Rewriter<'a> {
             }
         }
         for q in sequences {
-            let options = q.options.iter_mut().map(|o| &mut o.1);
-            for e in q
-                .gate
-                .iter_mut()
-                .chain(q.key.iter_mut())
-                .chain([&mut q.tracks])
-                .chain(options)
-            {
+            for e in q.gate.iter_mut().chain(&mut q.key) {
                 self.expr(e)?;
+            }
+            self.expr(&mut q.tracks)?;
+            for (_, value, _) in &mut q.options {
+                self.expr(value)?;
             }
         }
         self.nodes(view)?;
@@ -646,60 +646,46 @@ impl<'a> Rewriter<'a> {
             self.scope
                 .rename(Kind::Component, &mut app.root, app.span)?;
         }
-        let vocabs = std::mem::take(&mut vn.enum_vocabs);
-        for (mut name, v) in vocabs {
+        for (mut name, v) in std::mem::take(&mut vn.enum_vocabs) {
             self.scope.rename(Kind::Call, &mut name, v.span)?;
             vn.enum_vocabs.insert(name, v);
         }
-        let defaults = std::mem::take(&mut vn.prop_defaults);
-        for ((mut comp, prop), mut expr) in defaults {
-            let sp = expr.span();
-            self.scope.rename(Kind::Component, &mut comp, sp)?;
-            self.expr(&mut expr)?;
-            vn.prop_defaults.insert((comp, prop), expr);
+        for (kind, defaults) in [
+            (Kind::Component, &mut vn.prop_defaults),
+            (Kind::Call, &mut vn.field_defaults),
+        ] {
+            for ((mut owner, field), mut expr) in std::mem::take(defaults) {
+                self.scope.rename(kind, &mut owner, expr.span())?;
+                self.expr(&mut expr)?;
+                defaults.insert((owner, field), expr);
+            }
         }
-        let frags = std::mem::take(&mut vn.fragments);
-        for ((mut comp, fname), frag) in frags {
+        for ((mut comp, fname), frag) in std::mem::take(&mut vn.fragments) {
             self.scope.rename(Kind::Component, &mut comp, frag.span)?;
             vn.fragments.insert((comp, fname), frag);
         }
-        let slots = std::mem::take(&mut vn.named_slots);
-        for (mut comp, list) in slots {
+        for (mut comp, list) in std::mem::take(&mut vn.named_slots) {
             if let Some(to) = self.scope.get(Kind::Component, &comp) {
                 comp = to.to_owned();
             }
             vn.named_slots.insert(comp, list);
         }
-        let chromes = std::mem::take(&mut vn.chrome);
-        for (mut comp, ch) in chromes {
+        for (mut comp, ch) in std::mem::take(&mut vn.chrome) {
             self.scope.rename(Kind::Component, &mut comp, ch.span)?;
             vn.chrome.insert(comp, ch);
         }
         for r in &mut vn.refinements {
-            match &mut r.target {
-                crate::ast::vnext::RefinementTarget::ShapeField { shape, .. } => {
-                    if let Some(to) = self.scope.get(Kind::Call, shape) {
-                        *shape = to.to_owned();
-                    }
-                }
-                crate::ast::vnext::RefinementTarget::FnParam { func, .. }
-                | crate::ast::vnext::RefinementTarget::FnRet { func } => {
-                    if let Some(to) = self.scope.get(Kind::Call, func) {
-                        *func = to.to_owned();
-                    }
-                }
-                crate::ast::vnext::RefinementTarget::Prop { component, .. }
-                | crate::ast::vnext::RefinementTarget::State { component, .. }
-                | crate::ast::vnext::RefinementTarget::ActionParam { component, .. } => {
-                    if let Some(to) = self.scope.get(Kind::Component, component) {
-                        *component = to.to_owned();
-                    }
-                }
-                crate::ast::vnext::RefinementTarget::Data { name } => {
-                    if let Some(to) = self.scope.get(Kind::Call, name) {
-                        *name = to.to_owned();
-                    }
-                }
+            use crate::ast::vnext::RefinementTarget::*;
+            let (kind, name) = match &mut r.target {
+                ShapeField { shape, .. } => (Kind::Call, shape),
+                FnParam { func, .. } | FnRet { func } => (Kind::Call, func),
+                Data { name } => (Kind::Call, name),
+                Prop { component, .. }
+                | State { component, .. }
+                | ActionParam { component, .. } => (Kind::Component, component),
+            };
+            if let Some(to) = self.scope.get(kind, name) {
+                to.clone_into(name);
             }
         }
         for d in &mut vn.data_decls {
@@ -1382,6 +1368,10 @@ impl<'a> Rewriter<'a> {
     }
 
     fn expr(&mut self, e: &mut Expr) -> R {
+        if let Some(rewrite) = self.expression {
+            rewrite(e);
+            return Ok(());
+        }
         match e {
             Expr::Ident(name, span) => {
                 if !self.local(name) {

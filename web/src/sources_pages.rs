@@ -66,7 +66,8 @@ pub(crate) fn row(plan: &Plan, page: &exact_plan::ResourcePagesRow) -> Checked<S
             super::selected(plan, fetch.pointer, "v"),
         )
     };
-    let decode = decode_reply(plan, elem, &selected, Some(plan.str(row.name)), true)?;
+    let reply = Reply::Page { app };
+    let decode = decode_reply(plan, elem, &selected, Some(plan.str(row.name)), reply)?;
     let decode = format!("pageDecoder((v,charge,text)=>{decode})");
     Ok(format!(
         "pages({{{checks}pageLimit:{},source:{},origin:{},gate:()=>{gate},query:()=>{query},request:p0=>{request},next:(p0,p1)=>{next},decode:{decode}}})",

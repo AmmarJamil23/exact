@@ -175,6 +175,7 @@ fn router_shapes_are_already_named_by_the_plan_type_generator() {
 #[test]
 fn the_file_opens_with_what_app_ts_writes_one_line_each() {
     let declaration = contract::typescript(&contract::compile(CONTRACT).unwrap()).unwrap();
+    assert!(!declaration.contains("; settled: T"));
     let top: Vec<&str> = declaration.lines().take(30).collect();
     for line in [
         "//   export find: (string) => Item | null",
@@ -376,13 +377,25 @@ fn mutation_source_types_follow_compiled_sends_in_imported_and_inlined_actions()
 
 #[test]
 fn named_record_types_exported_without_builtin_or_container_collisions() {
-    let src = r#"type Write = {
+    let src = r#"type A0 = {
+  count: number = 3,
+}
+type Promise = { name: string }
+type WatchOptions = { name: string }
+type Frame = { name: string }
+type SchemaInput = { name: string }
+type Write = {
+  task: Promise,
+  options: WatchOptions,
+  frame: Frame,
+  input: SchemaInput,
   id: number,
+  status: A0,
 }
 type Overlay = {
   writes: Write[],
 }
-type TextStats = {
+type Settled = {
   words: number,
   chars: number,
 }
@@ -393,7 +406,7 @@ type Store = {
   name: string,
 }
 component App:
-  resource stats = analyze("hi") as shape TextStats else empty(words=0, chars=0)
+  resource stats = analyze("hi") as shape Settled else empty(words=0, chars=0)
   resource res = check() as shape Result else empty(code="")
   resource st = loadStore() as shape Store else empty(name="")
   resource layer = loadLayer() as shape Overlay
@@ -405,28 +418,35 @@ component App:
 "#;
     let plan = contract::compile(src).unwrap();
     let dts = contract::typescript(&plan).unwrap();
-    for name in ["TextStats", "Overlay", "Write"] {
+    for name in ["Settled", "Overlay", "Write", "A0"] {
         assert!(
             dts.contains(&format!("export type {name} = T")),
             "authored record {name} must be exported"
         );
     }
-    assert!(
-        !dts.contains("export type Result = T"),
-        "built-in collision Result must NOT be re-exported"
-    );
-    assert!(
-        !dts.contains("export type Store = T"),
-        "built-in collision Store must NOT be re-exported"
-    );
-    for forbidden in [
-        "export type list =",
-        "export type option =",
-        "export type enum =",
-        "export type string =",
-        "export type number =",
-        "export type bool =",
+    assert!(dts.contains("\"count\"?: __A"));
+    assert!(dts.contains("\"count\": T"));
+    assert_eq!(dts.matches("type A0 = ").count(), 1);
+    for name in [
+        "Promise",
+        "WatchOptions",
+        "Frame",
+        "SchemaInput",
+        "Result",
+        "Store",
+        "list",
+        "option",
+        "enum",
+        "string",
+        "number",
+        "bool",
     ] {
-        assert!(!dts.contains(forbidden), "must not export `{forbidden}`");
+        assert!(!dts.contains(&format!("export type {name} = T")), "{name}");
     }
+    assert!(dts.contains("//   export loadLayer: () => Result<'loadLayer'>"));
+    assert!(dts.contains("Answers may omit fields with defaults."));
+    let plain = contract::compile(&src.replace(" = 3", "")).unwrap();
+    let plain = contract::typescript(&plain).unwrap();
+    assert!(plain.contains("//   export check: () => Result<'check'>"));
+    assert!(!plain.contains("Answers may omit"));
 }

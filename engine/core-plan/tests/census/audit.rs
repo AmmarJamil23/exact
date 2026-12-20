@@ -67,13 +67,10 @@ pub fn check(p: &Plan, bytes: &[u8], usage: &Counts, schema: &Value) {
         counts[id] = count;
         dir.push((id, count));
     }
+    let count = |key: &str| usage.get(key).copied().unwrap_or(0);
     for (id, t) in tables.iter().enumerate() {
         let name = t["name"].as_str().unwrap();
-        assert_eq!(
-            usage.get(&format!("table.{name}")).copied().unwrap_or(0),
-            counts[id],
-            "{name}"
-        );
+        assert_eq!(count(&format!("table.{name}")), counts[id], "{name}");
     }
     for (id, n) in dir {
         let row: usize = tables[id]["fields"]
@@ -109,7 +106,10 @@ pub fn check(p: &Plan, bytes: &[u8], usage: &Counts, schema: &Value) {
             .map(|(_, v)| v)
             .sum::<usize>()
     };
-    assert_eq!(total("node."), p.nodes.len());
+    // Admission can also classify a Video row by its playback requirements.
+    let playback = count("node.Audio") + count("node.UnsupportedVideo");
+    assert!(playback <= count("node.Video"));
+    assert_eq!(total("node."), p.nodes.len() + playback);
     let styles = p
         .bindings
         .iter()
@@ -119,11 +119,8 @@ pub fn check(p: &Plan, bytes: &[u8], usage: &Counts, schema: &Value) {
     // Ownership restrictions are separate from the prop's wire identity.
     assert_eq!(
         total("prop.")
-            - usage.get("prop.text.non-text-node").copied().unwrap_or(0)
-            - usage
-                .get("prop.imageSource.non-image-node")
-                .copied()
-                .unwrap_or(0),
+            - count("prop.text.non-text-node")
+            - count("prop.imageSource.non-image-node"),
         p.bindings.len() - styles
     );
 }
