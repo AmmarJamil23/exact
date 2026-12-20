@@ -237,9 +237,12 @@ test "copy the card":
 
 #[test]
 fn check_pairs_unsupported_bindings_with_their_own_repairs() {
-    let source = r#"component App:
+    let source = r#"atom rank link="rank:"
+component App:
+  state faces: AtomFace[] = []
   view:
     column wakelock="screen" orientationlock="current":
+      text "Food [1](rank:key)" markup="markdown" atoms="rank" atomFaces=faces
       textarea aria-label="Message" field-sizing="content" resize="vertical"
       button "Save" -exact-control-size="small"
       list virtualized=true height=100 scroll-start="end":
@@ -251,13 +254,14 @@ fn check_pairs_unsupported_bindings_with_their_own_repairs() {
             &format!("exact check {host}"),
             &[("app.contract", source.as_bytes())],
         );
-        let field = (
-            "value.style.field_sizing",
-            "field-sizing",
-            "`input` handler",
-            true,
-        );
         for (key, spelling, hint, refused) in [
+            ("prop.atomFaces", "atomFaces", "aria-label", true),
+            (
+                "value.style.field_sizing",
+                "field-sizing",
+                "`input` handler",
+                true,
+            ),
             (
                 "style.control_size",
                 "-exact-control-size",
@@ -277,15 +281,8 @@ fn check_pairs_unsupported_bindings_with_their_own_repairs() {
                 "orientation",
                 host != "ios",
             ),
-            field,
-        ]
-        .into_iter()
-        .chain((host == "macos").then_some((
-            "value.style.resize",
-            "resize",
-            "textarea",
-            true,
-        ))) {
+            ("value.style.resize", "resize", "textarea", host == "macos"),
+        ] {
             let finding = report.findings.iter().find(|d| {
                 d.actual.as_deref().is_some_and(|actual| {
                     actual == key || actual.strip_prefix("value.") == Some(key)

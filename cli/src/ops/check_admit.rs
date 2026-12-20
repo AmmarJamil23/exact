@@ -74,6 +74,7 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "style.field_sizing" => "Omit `field-sizing`. For a fixed-height textarea set `rows` to the desired line count.",
         "value.style.control_size" => exact_apple_tool::admit::CONTROL_SIZE_HINT,
         "style.control_size" => "Omit `-exact-control-size` to use the default size for this control.",
+        "prop.atomFaces" => "Omit `atomFaces`. For a separately named icon, put an `image` with `aria-label` beside `text` in a `row`. The icon stays outside the paragraph.",
         "prop.wakelock" => "Omit `wakelock`. This target cannot keep the screen awake on request.",
         "prop.orientationlock" => "Omit `orientationlock`. This target cannot change the orientation policy for a mounted view.",
         _ => return exact_core_plan::lists::repair_for(key),
