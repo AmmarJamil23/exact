@@ -168,6 +168,8 @@ The store files the records under the app id and the collection's name. With a n
 
 ## Change the record type
 
-Changing the key or sort order stops the collection from opening. The same applies if you add, remove, rename or reorder a field or change its type. For the reading list, the message is "the collection `books` was written by another declaration of its shape, and this build has no migration yet".
+Exact can’t migrate saved records yet. The collection stays closed if you change its key or sort order, add or remove a field, or change a field’s name, type or position. If you rename a field after saving a book in the reading list, the app shows this message.
 
-The records stay on the device, and the collection opens again when a build restores the earlier declaration. Exact has no migrations yet, so settle the record type before people keep data in the app.
+> Your `books` collection is still here. This app can’t read its format. Try the version that last opened it.
+
+The books stay on the device. Restore the earlier record type to open them again.

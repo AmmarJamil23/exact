@@ -263,7 +263,7 @@ fn changed_shape(device: &mut Simulator, product: &Product, data: &Path) -> Resu
     let frame = observe(device, product, &[])?;
     assert_eq!(
         frame["refusal"],
-        "the collection `notes` was written by another declaration of its shape, and this build has no migration yet"
+        "Your `notes` collection is still here. This app can’t read its format. Try the version that last opened it."
     );
     assert_eq!(frame["retryActions"], serde_json::json!([0]));
     assert!(frame["firstRevision"].is_null());
