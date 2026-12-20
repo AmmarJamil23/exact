@@ -177,6 +177,13 @@ fn reorder_drop_validates_payload_single_and_cross_list_in_core_engine() {
     );
     assert_eq!(engine.run(), Verdict::Dropped);
 
+    // A real item in the destination cannot stand in for a missing source.
+    assert_eq!(
+        post_drop(&mut engine, left_target, r#"["c","a","absent","left"]"#),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Dropped);
+
     // Valid single-list reorder: move "c" before "a".
     assert_eq!(
         post_drop(&mut engine, left_target, r#"["c","a","left","left"]"#),

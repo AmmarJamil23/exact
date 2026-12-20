@@ -2,6 +2,8 @@
 
 use super::*;
 use exact_core::scene_delta::{columns::Value as ColValue, ReaderProjection, StringProperty};
+use exact_core::scene_delta::{Properties, TextNode};
+use exact_core::SlotId;
 use exact_core_plan::vocab::{NodeType, PropId};
 use exact_plan::Value;
 
@@ -37,43 +39,39 @@ where
         node: u32,
         generation: u32,
         p: exact_scene::ReorderDropPayload,
-    ) -> Option<(exact_core::SlotId, [Value; 3])> {
+    ) -> Option<(SlotId, [Value; 3])> {
         let session = self.session.as_ref()?;
         let target_id = session.shown_target(&self.view.numbers, node, generation)?;
         session.handler(target_id, exact_plan::EventKind::Reorderdrop)?;
         let reader = session.reader();
-        if !slot_live(&reader, target_id) {
+        let names_list = |row: &TextNode, id: &str| {
+            let site = self.view.sites.site(session.core(), row.id);
+            site.is_some_and(|(_, site)| site.node_type == NodeType::List as u8)
+                && authored(row).as_deref() == Some(id)
+                && slot_live(&reader, row.id)
+        };
+        let target = reader.get(target_id)?;
+        if !names_list(&target, &p.to_list_id) {
             return None;
         }
-        let target_row = reader.get(target_id)?;
-        if !self
-            .view
-            .sites
-            .site(session.core(), target_id)
-            .is_some_and(|(_, site)| site.node_type == NodeType::List as u8)
-        {
-            return None;
-        }
-        let target_authored_id = target_row
-            .properties
-            .owned(StringProperty::Id)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        if target_authored_id != p.to_list_id {
-            return None;
-        }
-        let target_group = carried_str(&target_row.properties, PropId::ReorderGroup);
-
         let source_id = if p.from_list_id == p.to_list_id {
             target_id
         } else {
-            let group = target_group.as_deref().filter(|g| !g.is_empty())?;
-            self.find_unique_group_list(session, &reader, group, &p.from_list_id)?
+            let group =
+                carried_str(&target.properties, PropId::ReorderGroup).filter(|s| !s.is_empty())?;
+            let mut sources = mounted(&reader).filter(|row| {
+                names_list(row, &p.from_list_id)
+                    && carried_str(&row.properties, PropId::ReorderGroup).as_ref() == Some(&group)
+            });
+            let source = sources.next()?;
+            if sources.next().is_some() {
+                return None;
+            }
+            source.id
         };
 
         if session.list_total_count(target_id).is_none() {
-            let rows = section_rows(session.core(), &reader, target_id, &target_authored_id)?;
+            let rows = section_rows(session.core(), &reader, target_id, &p.to_list_id)?;
             let index = rows.iter().position(|r| r.key == p.item_key)?;
             if source_id != target_id
                 || !slot_live(&reader, rows[index].grip)
@@ -113,49 +111,19 @@ where
             Value::record(vec![Value::str(&p.from_list_id), Value::str(&p.to_list_id)]);
         Some((target_id, [item_val, before_val, record_val]))
     }
+}
 
-    fn find_unique_group_list(
-        &self,
-        session: &exact_core_plan::Session<DATA, SELECT>,
-        reader: &ReaderProjection,
-        group: &str,
-        list_id: &str,
-    ) -> Option<exact_core::SlotId> {
-        let mut found = None;
-        let mut count = 0usize;
-        for i in 0..reader.len() {
-            let Some(row) = reader.node_at(i) else {
-                continue;
-            };
-            let slot = row.id;
-            if self
-                .view
-                .sites
-                .site(session.core(), slot)
-                .is_some_and(|(_, site)| site.node_type == NodeType::List as u8)
-            {
-                let authored = row
-                    .properties
-                    .owned(StringProperty::Id)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                if authored == list_id
-                    && carried_str(&row.properties, PropId::ReorderGroup).as_deref() == Some(group)
-                    && slot_live(reader, slot)
-                {
-                    found = Some(slot);
-                    count += 1;
-                }
-            }
-        }
-        (count == 1).then_some(found?)
-    }
+fn authored(row: &TextNode) -> Option<String> {
+    row.properties.owned(StringProperty::Id).ok().flatten()
+}
+
+fn mounted(reader: &ReaderProjection) -> impl Iterator<Item = TextNode> + '_ {
+    (0..reader.len()).filter_map(|i| reader.node_at(i))
 }
 
 struct SectionRow<'a> {
-    grip: exact_core::SlotId,
-    row: exact_core::SlotId,
+    grip: SlotId,
+    row: SlotId,
     key: &'a str,
 }
 
@@ -164,7 +132,7 @@ struct SectionRow<'a> {
 fn section_rows<'a>(
     core: &'a exact_core::CoreSession,
     reader: &ReaderProjection,
-    list: exact_core::SlotId,
+    list: SlotId,
     id: &str,
 ) -> Option<Vec<SectionRow<'a>>> {
     let parent = |slot| reader.get(slot)?.layout?.parent;
@@ -192,45 +160,37 @@ fn section_rows<'a>(
     Some(rows)
 }
 
-fn slot_live(reader: &ReaderProjection, id: exact_core::SlotId) -> bool {
-    reader.get(id).is_some()
-        && reader
-            .ancestor(id, |slot| {
-                let Some(row) = reader.get(slot) else {
-                    return true;
-                };
-                if row
-                    .layout
+fn slot_live(reader: &ReaderProjection, id: SlotId) -> bool {
+    reader
+        .ancestor(id, |slot| {
+            reader.get(slot).is_none_or(|row| {
+                row.layout
                     .is_some_and(|l| l.display == exact_core::style_ir::Display::None)
-                {
-                    return true;
-                }
-                row.properties.carried().is_some_and(|set| {
-                    matches!(set.get(PropId::Disabled as u16), Some(ColValue::Bool(true)))
-                        || matches!(set.get(PropId::Inert as u16), Some(ColValue::Bool(true)))
-                })
+                    || disabled(&row.properties)
             })
-            .is_none()
+        })
+        .is_none()
 }
 
-fn carried_str(props: &exact_core::scene_delta::Properties, prop: PropId) -> Option<String> {
+fn disabled(props: &Properties) -> bool {
+    props.carried().is_some_and(|set| {
+        [PropId::Disabled, PropId::Inert]
+            .into_iter()
+            .any(|prop| matches!(set.get(prop as u16), Some(ColValue::Bool(true))))
+    })
+}
+
+fn carried_str(props: &Properties, prop: PropId) -> Option<String> {
     match props.carried()?.get(prop as u16) {
         Some(ColValue::Str(s)) => s.try_string().ok(),
         _ => None,
     }
 }
 
-fn carried_num(props: &exact_core::scene_delta::Properties, prop: PropId) -> Option<f64> {
+fn carried_num(props: &Properties, prop: PropId) -> Option<f64> {
     match props.carried()?.get(prop as u16) {
         Some(ColValue::Int(n)) => Some(*n as f64),
         Some(ColValue::Float(bits)) => Some(f64::from_bits(*bits)),
-        _ => None,
-    }
-}
-
-fn carried_bool(props: &exact_core::scene_delta::Properties, prop: PropId) -> Option<bool> {
-    match props.carried()?.get(prop as u16) {
-        Some(ColValue::Bool(b)) => Some(*b),
         _ => None,
     }
 }
@@ -240,7 +200,7 @@ pub(super) fn publish_reorder(
     core: &exact_core_plan::paint::Reader<'_>,
     reader: &ReaderProjection,
     numbers: &exact_core::scene_names::NodeNumbers,
-    site_of: impl Fn(exact_core::SlotId) -> Option<(exact_scene::Kind, exact_core_plan::Site)>,
+    site_of: impl Fn(SlotId) -> Option<(exact_scene::Kind, exact_core_plan::Site)>,
     sides: &mut exact_scene::Sides,
 ) {
     use exact_scene::Reorder;
@@ -312,83 +272,55 @@ pub(super) fn collect_reorder(
     core: &exact_core_plan::paint::Reader<'_>,
     reader: &ReaderProjection,
     numbers: &exact_core::scene_names::NodeNumbers,
-    is_list: impl Fn(exact_core::SlotId) -> bool,
+    is_list: impl Fn(SlotId) -> bool,
     mut emit: impl FnMut(ReorderPart),
 ) {
-    let mut lists_with_handles: alloc::collections::BTreeSet<exact_core::SlotId> =
-        alloc::collections::BTreeSet::new();
-    let mut handle_rows: Vec<(u32, u32, u32, bool, String)> = Vec::new();
-    for i in 0..reader.len() {
-        let Some(row) = reader.node_at(i) else {
-            continue;
-        };
-        let Some(target_id) =
-            carried_str(&row.properties, PropId::ReorderFor).filter(|s| !s.is_empty())
+    let mut lists_with_handles = alloc::collections::BTreeSet::new();
+    let mut handles = Vec::new();
+    for grip in mounted(reader) {
+        let Some(id) = carried_str(&grip.properties, PropId::ReorderFor).filter(|s| !s.is_empty())
         else {
             continue;
         };
-        let Some(handle_node) = numbers.held(row.id) else {
+        let Some(node) = numbers.held(grip.id) else {
             continue;
         };
-        let mut cur = Some(row.id);
-        let mut row_node = 0u32;
-        let mut list_slot = None;
-        let mut disabled = false;
-        while let Some(slot) = cur {
-            let Some(cur_row) = reader.get(slot) else {
-                break;
-            };
-            if carried_bool(&cur_row.properties, PropId::Disabled) == Some(true)
-                || carried_bool(&cur_row.properties, PropId::Inert) == Some(true)
-            {
-                disabled = true;
-            }
-            if row_node == 0
-                && carried_str(&cur_row.properties, PropId::ListItemKey)
+        let handle = grip.id;
+        let mut item = None;
+        let mut blocked = false;
+        let mut ancestor = Some(grip);
+        while let Some(row) = ancestor {
+            blocked |= disabled(&row.properties);
+            if item.is_none()
+                && carried_str(&row.properties, PropId::ListItemKey)
                     .is_some_and(|s| s.starts_with("s:"))
             {
-                row_node = numbers.held(slot).unwrap_or(0);
+                item = numbers.held(row.id);
             }
-            if slot != row.id
-                && is_list(slot)
-                && cur_row
-                    .properties
-                    .owned(StringProperty::Id)
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some(target_id.as_str())
-            {
-                list_slot = Some(slot);
+            if row.id != handle && is_list(row.id) && authored(&row).as_ref() == Some(&id) {
+                if let Some(list) = numbers.held(row.id) {
+                    lists_with_handles.insert(row.id);
+                    if let Some(row) = item {
+                        handles.push(ReorderPart::Handle {
+                            node,
+                            list,
+                            row,
+                            disabled: blocked,
+                            id,
+                        });
+                    }
+                }
                 break;
             }
-            cur = cur_row.layout.and_then(|l| l.parent);
-        }
-        if let Some(list_slot) = list_slot {
-            if let Some(list_node) = numbers.held(list_slot) {
-                lists_with_handles.insert(list_slot);
-                if row_node != 0 {
-                    handle_rows.push((handle_node, list_node, row_node, disabled, target_id));
-                }
-            }
+            ancestor = row.layout.and_then(|l| reader.get(l.parent?));
         }
     }
 
-    let mut active_lists: alloc::collections::BTreeMap<exact_core::SlotId, u32> =
-        alloc::collections::BTreeMap::new();
-    for i in 0..reader.len() {
-        let Some(row) = reader.node_at(i) else {
+    let mut active_lists = alloc::collections::BTreeMap::new();
+    for row in mounted(reader).filter(|row| is_list(row.id)) {
+        let Some(id) = authored(&row).filter(|s| !s.is_empty()) else {
             continue;
         };
-        if !is_list(row.id) {
-            continue;
-        }
-        let Ok(Some(id)) = row.properties.owned(StringProperty::Id) else {
-            continue;
-        };
-        if id.is_empty() {
-            continue;
-        }
         let group = carried_str(&row.properties, PropId::ReorderGroup).unwrap_or_default();
         if group.is_empty() && !lists_with_handles.contains(&row.id) {
             continue;
@@ -444,10 +376,7 @@ pub(super) fn collect_reorder(
         active_lists.insert(row.id, list_node);
     }
 
-    for i in 0..reader.len() {
-        let Some(row) = reader.node_at(i) else {
-            continue;
-        };
+    for row in mounted(reader) {
         let Some(raw_key) = carried_str(&row.properties, PropId::ListItemKey)
             .and_then(|s| s.strip_prefix("s:").map(ToOwned::to_owned))
         else {
@@ -472,15 +401,7 @@ pub(super) fn collect_reorder(
             key: raw_key,
         });
     }
-    for (node, list, row, disabled, id) in handle_rows {
-        emit(ReorderPart::Handle {
-            node,
-            list,
-            row,
-            disabled,
-            id,
-        });
-    }
+    handles.into_iter().for_each(emit);
 }
 
 #[cfg(all(test, exact_native))]
