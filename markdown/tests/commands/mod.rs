@@ -25,6 +25,14 @@ fn inline_formats_leave_block_prefixes_outside_the_markers() {
             run("|# Title\n\ntext|", command.clone()),
             format!("# {marker}|Title{marker}\n\n{marker}text|{marker}")
         );
+        let lines = "a\r\n---\r\nb";
+        let change = edit(lines, Range::new(0, lines.len() as u32), command.clone());
+        let text = change.apply(lines);
+        assert_eq!(
+            text,
+            format!("{marker}a{marker}\r\n---\r\n{marker}b{marker}")
+        );
+        assert!(!selection(&text, change.selection).mixed);
         assert_eq!(run("|# |Title", command.clone()), "|# |Title");
         assert_eq!(
             run("😀 |é\n- 字|", command.clone()),

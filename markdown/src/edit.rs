@@ -206,20 +206,13 @@ fn code_span(content: &str, ticks: usize, padded: bool) -> (String, String) {
 
 fn inline(source: &str, sel: B, kind: u8, marker: &str) -> Draft {
     let analysis = analyze(source, None);
-    // Match `selection()` for a collapsed caret so a caret on or after a nested
-    // construct's closing delimiter resolves to the enclosing construct rather
-    // than the finished inner one. Non-empty selections still match outer bounds
-    // so selecting a construct with its delimiters unwraps it.
+    // A caret toggles the innermost format. A range can include its delimiters.
     let inside = analysis
         .constructs
         .iter()
         .filter(|c| {
-            c.kind == kind
-                && if sel.is_empty() {
-                    c.inner.start <= sel.start && sel.end <= c.inner.end
-                } else {
-                    c.outer.start <= sel.start && sel.end <= c.outer.end
-                }
+            let r = if sel.is_empty() { &c.inner } else { &c.outer };
+            c.kind == kind && r.start <= sel.start && sel.end <= r.end
         })
         .min_by_key(|c| c.outer.len());
     if let Some(c) = inside {
@@ -245,15 +238,13 @@ fn inline(source: &str, sel: B, kind: u8, marker: &str) -> Draft {
             selection: Some(sel.start + m..sel.start + m),
         };
     }
-    // Markers hug each line's content, leaving its block syntax outside.
+    // Use the styler's content ranges. A divider has no inline content.
     let mut reps = Vec::new();
-    for line in (Lines { source }).touched(&sel) {
-        let at = sel.start.max(prefix(source, &line).content);
-        let end = sel.end.min(line.end);
-        if at >= end {
+    for line in analysis.blocks.iter().flat_map(|b| &b.content) {
+        let at = sel.start.max(line.start);
+        let Some(piece) = source.get(at..sel.end.min(line.end)) else {
             continue;
-        }
-        let piece = &source[at..end];
+        };
         let lead = piece.len() - piece.trim_start().len();
         let text = piece.trim();
         if !text.is_empty() {

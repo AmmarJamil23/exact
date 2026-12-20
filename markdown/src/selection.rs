@@ -62,7 +62,7 @@ pub fn selection(source: &str, selection: Range) -> Selection {
         } else {
             b.range.start < sel.end && sel.start < b.range.end
         };
-        if !touched {
+        if !touched || (!sel.is_empty() && b.kind == BlockKind::Rule) {
             continue;
         }
         fenced |= matches!(b.kind, BlockKind::Code | BlockKind::Fence);
