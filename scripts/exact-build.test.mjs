@@ -264,16 +264,6 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
       await expect(run(proxy.port, [])).rejects.toThrow(`answered ${status} to /build`);
       expect([status, posts]).toEqual([status, 1]);
     }
-    // A connection that drops after the POST went out: one connection, and the error.
-    let connections = 0;
-    const dropper = createServer((socket) => { connections++; socket.once('data', () => socket.destroy()); }).listen(0, '127.0.0.1');
-    servers.push({ stop: () => dropper.close() });
-    await new Promise((done) => dropper.once('listening', done));
-    await expect(run(dropper.address().port, [])).rejects.toThrow();
-    expect(connections).toBe(1);
-
-    // An answer whose body stops partway (headers and a short part of the body, then the connection closes): a GET is
-    // sent again, a POST is not.
     const raw = (answer) => {
       const server = createServer((socket) => {
         let data = Buffer.alloc(0);
@@ -292,14 +282,15 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
       return new Promise((done) => server.once('listening', () => done(server.address().port)));
     };
     const whole = (socket, body) => socket.end(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`);
-    const cut = (socket, body) => { socket.write(`HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n${body.slice(0, 4)}`); setTimeout(() => socket.end(), 100); };
+    const cut = (socket, body, code = 200) => { socket.write(`HTTP/1.1 ${code} Test\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n${body.slice(0, 4)}`); setTimeout(() => socket.end(), 100); };
     const status = JSON.stringify({ status: 'succeeded', bytes: ipa.length }), file = Buffer.from(ipa).toString('latin1');
     const reads = [], readSaid = [];
     const readPort = await raw((line, socket) => {
       reads.push(line);
       const n = reads.filter((s) => s === line).length;
       if (line.startsWith('POST /build')) whole(socket, JSON.stringify({ id: 'b1', missing: [] }));
-      else if (line === 'GET /b1/') (n === 1 ? cut : whole)(socket, status);
+      else if (line === 'GET /b1/' && n === 1) cut(socket, 'timeout', 408);
+      else if (line === 'GET /b1/') (n === 2 ? cut : whole)(socket, status);
       else if (line === 'GET /b1.ipa') (n === 1 ? cut : whole)(socket, file);
       else socket.end('HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
     });
@@ -309,11 +300,13 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
       .mockReturnValueOnce(AbortSignal.abort(new DOMException('poll expired', 'TimeoutError')));
     try { await run(readPort, readSaid); } finally { clock.mockRestore(); }
     expect(new Uint8Array(readFileSync(resolve(dir, 'out.ipa')))).toEqual(ipa);
-    expect(reads.map((line) => line.split('?')[0])).toEqual(['POST /build', 'GET /b1/', 'GET /b1/', 'GET /b1.ipa', 'GET /b1.ipa']);
-    expect(readSaid.filter(line => line.includes('unreachable'))).toHaveLength(3);
-    let cutPosts = 0;
-    const cutPort = await raw((line, socket) => { cutPosts++; cut(socket, JSON.stringify({ id: 'b1', missing: [] })); });
-    await expect(run(cutPort, [])).rejects.toThrow();
-    expect(cutPosts).toBe(1);
+    expect(reads.map((line) => line.split('?')[0])).toEqual(['POST /build', 'GET /b1/', 'GET /b1/', 'GET /b1/', 'GET /b1.ipa', 'GET /b1.ipa']);
+    expect(readSaid.filter(line => line.includes('unreachable'))).toHaveLength(4);
+    for (const drop of [socket => socket.destroy(), socket => cut(socket, JSON.stringify({ id: 'b1', missing: [] }))]) {
+      let posts = 0;
+      const port = await raw((line, socket) => { posts++; drop(socket); });
+      await expect(run(port, [])).rejects.toThrow();
+      expect(posts).toBe(1);
+    }
   } finally { for (const server of servers) server.stop(true); rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);

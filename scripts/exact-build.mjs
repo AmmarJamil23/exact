@@ -87,7 +87,8 @@ async function call(base, path, { token, body, type, say, encoding } = {}) {
     }
     const { status } = response, wait = Number(response.headers.get('retry-after'));
     if (read && ([408, 502, 504].includes(status) || (status === 503 && !wait)) && await restarting(status)) {
-      await response.body?.cancel();
+      // A proxy can drop the error body while we wait to retry.
+      await response.body?.cancel().catch(() => {});
       continue;
     }
     if ([429, 503].includes(status) && wait > 0 && Date.now() + wait * 1000 < giveUp) {
