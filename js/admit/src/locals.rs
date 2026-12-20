@@ -352,14 +352,11 @@ fn initialized_until(semantic: &Semantic<'_>, declaration: NodeId) -> Option<u32
         .then(|| block_end(nodes.parent_id(declaration)).unwrap_or(stmt.span.end))
 }
 
-// A direct update or indexed store in the function body always converts
-// the cursor before the next statement. Short-circuiting can skip an operand.
+// Only unconditional writes checked by preserves_number can prove later reads.
 fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
     use AstKind::*;
     let mut parents = semantic.nodes().ancestor_kinds(id);
-    if !matches!(parents.next()?, UpdateExpression(_)) {
-        return None;
-    }
+    let end = parents.next()?.span().end;
     let mut next = parents.next()?;
     if let ComputedMemberExpression(m) = next {
         if !matches!(parents.next()?, AssignmentExpression(a) if a.left.span() == m.span) {
@@ -371,7 +368,7 @@ fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
         next = parents.next()?;
     }
     match (next, parents.next()?) {
-        (ExpressionStatement(s), FunctionBody(_)) => Some(s.span.end),
+        (ExpressionStatement(_) | ReturnStatement(_), FunctionBody(_)) => Some(end),
         _ => None,
     }
 }
@@ -418,7 +415,7 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
             } else if vars.kind == Let && scopes.scope_flags(scope).is_function() {
                 scopes
                     .get_resolved_references(symbol)
-                    .filter(|r| r.scope_id() == scope)
+                    .filter(|r| r.is_write() && r.scope_id() == scope)
                     .find_map(|r| converted_at(semantic, r.node_id()))
                     .map(|start| start..u32::MAX)
             } else {
