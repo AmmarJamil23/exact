@@ -1046,7 +1046,7 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
         return Cow::Borrowed(src);
     }
     let traps = &report.admitted_traps;
-    let mut rewritten = String::with_capacity(src.len() + traps.len() * 64);
+    let mut rewritten = String::with_capacity(src.len() + traps.len() * 88);
     let mut cursor = 0usize;
     // Inspection consumes each trap's tokens before it records the next site.
     for trap in traps {
@@ -1055,15 +1055,10 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
             rewritten.push_str(&src[trap.byte_start..trap.byte_end]);
             rewritten.push_str(": ");
         }
-        rewritten.push_str("(()=>{throw new ExactForbiddenGlobalError(\"");
-        for ch in trap.symbol.chars() {
-            match ch {
-                '\\' => rewritten.push_str("\\\\"),
-                '"' => rewritten.push_str("\\\""),
-                _ => rewritten.push(ch),
-            }
-        }
-        rewritten.push_str("\");})()");
+        // A dependency can shadow Error. No host installs a custom constructor.
+        rewritten.push_str("(()=>{const e=new globalThis.Error(\"");
+        rewritten.extend(trap.symbol.escape_default());
+        rewritten.push_str("\");e.name=\"ExactForbiddenGlobalError\";throw e})()");
         cursor = trap.byte_end;
     }
     rewritten.push_str(&src[cursor..]);
