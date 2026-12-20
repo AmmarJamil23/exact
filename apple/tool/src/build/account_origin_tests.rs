@@ -560,6 +560,8 @@ fn an_account_products_simulator_link_carries_its_keychain_entitlements() {
 fn an_identifier_that_is_not_a_bundle_identifier_is_refused_before_the_entitlements() {
     let out = tempfile::tempdir().unwrap();
     for identifier in [
+        "org..exact",
+        "org.exact.play_app",
         "org.exact.<bad>&",
         "org.exact.\"q\"",
         "org.exact.it's",
@@ -568,7 +570,10 @@ fn an_identifier_that_is_not_a_bundle_identifier_is_refused_before_the_entitleme
     ] {
         let mut args = Vec::new();
         let why = entitle(&mut args, &out.path().join("Hello.app"), identifier).unwrap_err();
-        assert!(why.to_string().contains("is not letters, digits"), "{why}");
+        assert!(
+            why.to_string().contains("invalid CFBundleIdentifier"),
+            "{why}"
+        );
         assert!(args.is_empty(), "{identifier:?}");
         assert!(
             !out.path().join("Keychain.entitlements").exists(),

@@ -224,16 +224,8 @@ pub(super) fn link(
 /// executable, so the link puts them in the sections the Simulator reads, as XML and as DER;
 /// the access group is the app's own identifier, which must be letters, digits, `.` and `-`.
 pub(super) fn entitle(args: &mut Vec<String>, bundle: &Path, identifier: &str) -> Result<()> {
-    if identifier.is_empty()
-        || !identifier
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
-    {
-        return Err(format!(
-            "the bundle identifier {identifier:?} is not letters, digits, `.` and `-`"
-        )
-        .into());
-    }
+    exact_apple_stamp::plist::validate_bundle_id(identifier)
+        .map_err(|error| Failure::check(error.message))?;
     let out = bundle
         .parent()
         .ok_or("the bundle has no product directory")?;
