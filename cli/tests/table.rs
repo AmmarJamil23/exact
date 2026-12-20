@@ -88,6 +88,7 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
         .map(|s| s.as_str().unwrap())
         .collect::<Vec<_>>()
         .join("\n");
+    assert!(steps.contains("RecordingOutput.path"), "{steps}");
     let manifest_steps: Vec<_> = steps
         .lines()
         .filter(|s| s.starts_with("app.json"))
@@ -121,7 +122,8 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
         std::fs::read(dir.0.join("port/copy.contract")).unwrap(),
         copy
     );
-    for absent in ["current.contract", "outside.contract", "node_modules"] {
+    assert!(steps.contains("current.contract: unchanged"), "{steps}");
+    for absent in ["outside.contract", "node_modules"] {
         assert!(!steps.contains(absent), "{steps}");
     }
     assert_eq!(
