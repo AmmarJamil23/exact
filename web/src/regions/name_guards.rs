@@ -99,6 +99,7 @@ pub(super) fn direct_name_guard<'a>(
     use std::option::Option::{None, Some};
     use Opcode::*;
     let router = u64::from(plan.router?.0);
+    let current = [(LoadSlot, router), (Call, Stdlib::Top as u64), (Field, 1)];
     let read = |code| {
         let mut ops = exact_plan::bytecode::instructions(plan.code(code))
             .map(|op| op.ok().map(|i| (i.op, i.args[0])))
@@ -113,7 +114,7 @@ pub(super) fn direct_name_guard<'a>(
                 break;
             };
             let d = &plan.derives[*id as usize];
-            if !split || d.owner.is_some() || !matches!(suffix, [] | [(Field, 1)]) {
+            if !split || d.owner.is_some() || !current[1..].ends_with(suffix) {
                 break;
             }
             let mut value = read(d.body)?;
@@ -123,7 +124,6 @@ pub(super) fn direct_name_guard<'a>(
         Some(ops)
     };
     let body = resolve(read(region.subject)?)?;
-    let current = [(LoadSlot, router), (Call, Stdlib::Top as u64), (Field, 1)];
     let stack_entry = |depth| {
         #[cfg(test)]
         if plan.facts.publication_work.item_frame_zero && depth != 0 {

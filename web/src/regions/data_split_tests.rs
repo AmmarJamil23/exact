@@ -1206,7 +1206,8 @@ component App:
   state session = Session(active=true, mode="full")
   state open = false
   derive page = top(nav).name
-  derive entry = top(nav)
+  derive navigation = nav
+  derive entry = top(navigation)
   derive screen = entry.name
   derive editor = open && session.active && screen == "extensions" && session.mode == "full"
   derive available = (screen == "extensions" && session.active) || open
