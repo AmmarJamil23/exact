@@ -14,9 +14,16 @@ component Dashboard
     column
       Face()
       if true
-        Face()
-        Face()
+        Panel()
+        Panel()
       Badge()
+component Panel
+  task fade mount
+    after(100, finish)
+  action finish
+    let done = true
+  view
+    Face()
 component Badge
   task expire mount
     after(500, dismiss)
@@ -48,8 +55,9 @@ component Clock
         .iter()
         .filter(|s| s.contains("syntax-child-request-place"))
         .collect();
-    assert_eq!(warnings.len(), 2, "{steps:?}");
+    assert_eq!(warnings.len(), 3, "{steps:?}");
     for (site, child, task) in [
+        ("app.contract:15:3", "Panel", "fade"),
         ("clock.contract:5:3", "Clock", "pulse"),
         ("clock.contract:7:3", "Clock", "stop"),
     ] {
