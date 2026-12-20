@@ -8,34 +8,15 @@ use exact_core::style_ir::{BorderPaint, ComputedStyle};
 use exact_core_plan::paint::PaintInputs;
 use exact_scene::KernelBorderStyle;
 
-#[derive(Clone, Copy)]
-struct Color(u32);
-
-impl Color {
-    const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self(((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a as u32))
-    }
-    const fn r(self) -> u8 {
-        (self.0 >> 24) as u8
-    }
-    const fn g(self) -> u8 {
-        (self.0 >> 16) as u8
-    }
-    const fn b(self) -> u8 {
-        (self.0 >> 8) as u8
-    }
-    const fn a(self) -> u8 {
-        self.0 as u8
-    }
-}
-
 /// CSS `border-style: inset` shading for an RGBA colour (`P11` single source of truth).
 pub fn inset_rgba(rgba: u32, shadowed: bool) -> u32 {
-    inset_color(Some(Color(rgba)), shadowed).0
+    inset_color(Some(rgba), shadowed)
 }
 
-fn inset_color(color: Option<Color>, shadowed: bool) -> Color {
-    let c = color.unwrap_or(Color(exact_schema::metrics::INSET_CURRENT_RGBA));
+fn inset_color(color: Option<u32>, shadowed: bool) -> u32 {
+    let c = color
+        .unwrap_or(exact_schema::metrics::INSET_CURRENT_RGBA)
+        .to_be_bytes();
     let linear = |v: u8| {
         let v = v as f32 / 255.0;
         if v <= 0.040_45 {
@@ -52,40 +33,32 @@ fn inset_color(color: Option<Color>, shadowed: bool) -> Color {
             }
         }
     };
-    let lum = 0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b());
-    let scaled = |c: Color, m: f32| {
-        let ch = |v: u8| ((v as f32 / 255.0) * m * 255.999_98).clamp(0.0, 255.0) as u8;
-        Color::rgba(ch(c.r()), ch(c.g()), ch(c.b()), c.a())
-    };
-    let light = |c: Color| {
-        let v = c.r().max(c.g()).max(c.b()) as f32 / 255.0;
+    let lum = 0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2]);
+    let shift = |c: [u8; 4], delta: f32| {
+        let v = c[0].max(c[1]).max(c[2]) as f32 / 255.0;
         if v == 0.0 {
-            Color::rgba(0x54, 0x54, 0x54, c.a())
-        } else {
-            scaled(c, (v + 0.33).min(1.0) / v)
+            return if delta > 0.0 {
+                [0x54, 0x54, 0x54, c[3]]
+            } else {
+                [0, 0, 0, c[3]]
+            };
         }
+        let m = ((v + delta).clamp(0.0, 1.0)) / v;
+        let ch = |u: u8| ((u as f32 / 255.0) * m * 255.999_98).clamp(0.0, 255.0) as u8;
+        [ch(c[0]), ch(c[1]), ch(c[2]), c[3]]
     };
-    let dark = |c: Color| {
-        let v = c.r().max(c.g()).max(c.b()) as f32 / 255.0;
-        let m = if v == 0.0 {
-            0.0
-        } else {
-            ((v - 0.33) / v).max(0.0)
-        };
-        scaled(c, m)
-    };
-    match shadowed {
+    u32::from_be_bytes(match shadowed {
         _ if lum <= 0.014_443_844 => {
             if shadowed {
-                light(c)
+                shift(c, 0.33)
             } else {
-                light(light(c))
+                shift(shift(c, 0.33), 0.33)
             }
         }
-        true => dark(c),
+        true => shift(c, -0.33),
         false if lum > 0.830_77 => c,
-        false => light(c),
-    }
+        false => shift(c, 0.33),
+    })
 }
 
 #[inline(never)]
@@ -106,19 +79,15 @@ pub(super) fn paint<const BORDERS: bool>(
     let [light, dark] = paint.map_or([0; 2], |p| p.background);
     let corners = paint.map_or([[0.; 2]; 4], |p| p.corners);
     let mut roles = paint.map_or([0; 5], |p| p.roles);
-    let ink = if style.text.role_ink() {
-        style.color as u8
-    } else {
-        0
-    };
+    let ink = style
+        .text
+        .role_ink()
+        .then_some(style.color as u8)
+        .unwrap_or(0);
     let drawn =
         roles[0] != 0 || widths != [0.; 4] || (light | dark) & 255 != 0 || corners != [[0.; 2]; 4];
-    let text_role = if text && style.text.colour() { ink } else { 0 };
-    let symbol_role = if symbol && style.text.colour() {
-        ink
-    } else {
-        0
-    };
+    let text_role = u8::from(text && style.text.colour()) * ink;
+    let symbol_role = u8::from(symbol && style.text.colour()) * ink;
     if !drawn && text_role == 0 && symbol_role == 0 {
         return Ok(None);
     }
@@ -155,7 +124,7 @@ pub(super) fn paint<const BORDERS: bool>(
             let (light, dark) = border.colours[i];
             [light, dark]
         } else if style.border_style[i] == 3 {
-            [0, 1].map(|scheme| inset_color(color.map(|v| Color(v[scheme])), i == 0 || i == 3).0)
+            [0, 1].map(|scheme| inset_color(color.map(|v| v[scheme]), i == 0 || i == 3))
         } else if color.is_none() && ink != 0 {
             roles[i + 1] = ink;
             [0; 2]
@@ -416,13 +385,11 @@ pub(super) fn unsupported_colours(plan: &exact_plan::Plan) -> Vec<(u32, &'static
                 Some("border_left_color") => "border-left-color",
                 _ => continue,
             };
-            let [op, b0, b1, b2, b3, ret] = *plan.read_code_at(b.expr).0 else {
+            let Some(id) = exact_core_plan::direct(&plan.read_code_at(b.expr).0, Opcode::Str)
+            else {
                 continue;
             };
-            if op != Opcode::Str as u8 || ret != Opcode::Return as u8 {
-                continue;
-            }
-            let raw = plan.str(StrId(u32::from_le_bytes([b0, b1, b2, b3])));
+            let raw = plan.str(StrId(id));
             if raw.trim_start().starts_with("color(") {
                 out.push((i as u32, css, raw.to_owned()));
             }
