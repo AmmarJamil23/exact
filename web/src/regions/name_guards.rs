@@ -4,7 +4,6 @@ use super::*;
 #[derive(Default)]
 pub(crate) struct NameGuards {
     pub(super) by_name: BTreeMap<String, Vec<u32>>,
-    pub(super) indexed: BTreeSet<u32>,
     pub(super) other: Vec<u32>,
     pub(super) short_circuit: BTreeSet<u32>,
     /// Each site's regions, without the indexed guards whose false arm is empty.
@@ -24,9 +23,7 @@ pub(crate) fn route_candidates(
     arm: Option<exact_plan::ArmsId>,
 ) -> Option<Vec<usize>> {
     let arms = plan.facts.route_arms.as_ref()?;
-    if !arms.contains_key(&SPARSE_NAME_GUARDS) {
-        return None;
-    }
+    arms.get(&SPARSE_NAME_GUARDS)?;
     #[cfg(test)]
     if plan.facts.publication_work.scan_route_siblings {
         return None;
@@ -63,8 +60,7 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
                 continue;
             }
             let id = id as u32;
-            if let Some(name) = direct_name_guard(plan, region.subject) {
-                guards.indexed.insert(id);
+            if let Some(name) = direct_name_guard(plan, region, false) {
                 guards.by_name.entry(name.into()).or_default().push(id);
                 guards.names.insert(id, name.into());
             } else if let Some(short_circuit) = route_name_guard(plan, region.subject, false) {
@@ -84,42 +80,127 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
                     .is_none_or(|arm| plan.children(None, Some(arm)) == (&[][..], &[][..]))
             });
             match quiet {
-                Some(name) => guards
-                    .quiet
-                    .entry((name.clone(), site))
-                    .or_default()
-                    .push(id),
-                None => guards.kept.entry(site).or_default().push(id),
+                Some(name) => guards.quiet.entry((name.clone(), site)).or_default(),
+                None => guards.kept.entry(site).or_default(),
             }
+            .push(id);
         }
         guards
     })
 }
 
-pub(super) fn direct_name_guard<'a>(plan: &'a Plan<'_>, code: Code) -> Option<&'a str> {
-    use Opcode::{Call, Eq, Field, LoadSlot, Return, Str};
-    let ops = exact_plan::bytecode::instructions(plan.code(code))
-        .map(|op| op.map(|op| (op.op, op.args[0])))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let name = match ops.as_slice() {
-        [(LoadSlot, slot), (Call, top), (Field, 1), (Str, name), (Eq, _), (Return, _)]
-        | [(Str, name), (LoadSlot, slot), (Call, top), (Field, 1), (Eq, _), (Return, _)]
-            if *top == Stdlib::Top as u64
-                && plan.router.is_some_and(|id| u64::from(id.0) == *slot) =>
-        {
-            *name as usize
-        }
-        _ => return None,
+/// A split needs only a necessary condition. Cold selection must prove the whole guard.
+pub(super) fn direct_name_guard<'a>(
+    plan: &'a Plan,
+    region: &exact_plan::RegionsRow,
+    split: bool,
+) -> Option<&'a str> {
+    use crate::route_scroll::{entry_tabs, router_projection};
+    use std::option::Option::{None, Some};
+    use Opcode::*;
+    let read = |code| {
+        exact_plan::bytecode::instructions(plan.code(code))
+            .map(|op| op.ok().map(|i| (i.op, i.args[0])))
+            .collect::<Option<Vec<_>>>()
     };
-    plan.strings.get(name)
+    let current = [
+        (LoadSlot, u64::from(plan.router?.0)),
+        (Call, Stdlib::Top as u64),
+        (Field, 1),
+    ];
+    let projects_name = |operand: &[(Opcode, u64)]| {
+        let mut entry = operand;
+        let mut expected = &current[..];
+        let mut body;
+        for _ in 0..=plan.derives.len() {
+            if entry == expected {
+                return Some(());
+            }
+            let (true, [(LoadDerive, id), suffix @ ..]) = (split, entry) else {
+                return None;
+            };
+            let d = &plan.derives[*id as usize];
+            if d.owner.is_some() {
+                return None;
+            }
+            expected = expected.strip_suffix(suffix)?;
+            body = read(d.body)?;
+            entry = body.strip_suffix(&[(Return, 0)])?;
+        }
+        None
+    };
+    let ops = read(region.subject)?;
+    let body = ops.strip_suffix(&[(Return, 0)])?;
+    let stack_entry = |depth| {
+        #[cfg(test)]
+        if plan.facts.publication_work.item_frame_zero && depth != 0 {
+            return None;
+        }
+        let arm = crate::projection::enclosing_region_arm(plan, region)?;
+        let each = crate::expr::Scope::at_arm(plan, arm).frame_region(depth)?;
+        let row = plan.region(each);
+        (row.kind == RegionKind::Each
+            && (router_projection(plan, row.subject, Call, Stdlib::Stack as u64)
+                || entry_tabs(plan, each).is_some()))
+        .then_some(())
+    };
+
+    // Keep the left requirement of &&. Neither side of || is required,
+    // so its result cannot supply a name to an enclosing conjunction.
+    let mut left = Vec::new();
+    let mut required = (None, None);
+    for (i, part) in body.split(|op| split && op.0 == BindLocal).enumerate() {
+        let part = match (i, part) {
+            (0, first) => first,
+            (_, [(LoadLocal, 0), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => {
+                left.push(Some(required));
+                right
+            }
+            (_, [(LoadLocal, 0), (Not, _), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => {
+                left.push(None);
+                right
+            }
+            _ => return None,
+        };
+        let mut ends = part.split(|i| i.0 == Jump);
+        let term = ends.next()?;
+        if term
+            .iter()
+            .any(|i| matches!(i.0, JumpIfFalse | JumpIfNone | Map | Filter))
+        {
+            return None;
+        }
+        required = (None, None);
+        if let [entry @ .., (Str, n), (Eq, _)] | [(Str, n), entry @ .., (Eq, _)] = term {
+            let name = plan.strings.get(*n as usize)?;
+            #[cfg(test)]
+            if split && plan.facts.publication_work.any_route_test {
+                return Some(name);
+            }
+            if let (true, [(LoadItem, depth), (Field, 1)]) = (split, entry) {
+                required.0 = stack_entry(*depth).map(|()| name);
+            } else if projects_name(entry).is_some() {
+                required.1 = Some(name);
+            }
+        }
+        for tail in ends {
+            if !matches!(tail, [(LoadLocal, 0), (DropLocal, _)]) {
+                return None;
+            }
+            required = match left.pop()? {
+                Some((item, page)) => (required.0.or(item), required.1.or(page)),
+                None => (None, None),
+            };
+        }
+    }
+    left.is_empty().then_some(required.0.or(required.1))?
 }
 
 pub(crate) fn unmatched_name_guard(plan: &Plan, id: u32) -> bool {
     plan.facts.route_arms.as_ref().is_some_and(|arms| {
         arms.contains_key(&SPARSE_NAME_GUARDS)
             && !arms.contains_key(&id)
-            && name_guards(plan).indexed.contains(&id)
+            && name_guards(plan).names.contains_key(&id)
     })
 }
 
@@ -173,7 +254,7 @@ pub(super) fn route_name_guard(plan: &Plan, code: Code, split: bool) -> Option<b
 
 pub(crate) fn selection(plan: &Plan, runner: &DevStyleSnapshot) -> BTreeMap<u32, usize> {
     let guards = name_guards(plan);
-    if guards.indexed.is_empty() && guards.other.is_empty() {
+    if guards.names.is_empty() && guards.other.is_empty() {
         return BTreeMap::new();
     }
     let name = route_name(runner).ok();
@@ -186,7 +267,7 @@ pub(crate) fn selection(plan: &Plan, runner: &DevStyleSnapshot) -> BTreeMap<u32,
         .chain(indexed.into_iter().flatten())
         .chain(
             name.is_none()
-                .then_some(&guards.indexed)
+                .then(|| guards.names.keys())
                 .into_iter()
                 .flatten(),
         )
@@ -209,7 +290,7 @@ pub(crate) fn selection(plan: &Plan, runner: &DevStyleSnapshot) -> BTreeMap<u32,
             Some((id, usize::from(!value)))
         })
         .collect();
-    if name.is_some() && !guards.indexed.is_empty() {
+    if name.is_some() && !guards.names.is_empty() {
         selected.insert(SPARSE_NAME_GUARDS, 0);
     }
     #[cfg(test)]

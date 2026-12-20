@@ -11,7 +11,7 @@
 //! A document loads its own routes before activation.
 use super::data_library::{read, splice, through};
 use crate::{census::Census, plan::Plan};
-use exact_plan::{Opcode as O, RegionKind, Stdlib, StrId};
+use exact_plan::RegionKind;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A route module's handle on the library.
@@ -35,47 +35,6 @@ const NAMES: [&str; 9] = [
 ];
 
 pub(super) const GROUP: &str = "$group:";
-
-/// Direct comparisons need no evaluation. A stack row must refer to the entry
-/// at its own lexical depth, even inside the implicit not-found conditional.
-fn direct<'p>(plan: &'p Plan, id: usize) -> Option<&'p str> {
-    let row = &plan.regions[id];
-    if let Some(name) = super::direct_name_guard(plan, row.subject) {
-        return Some(name);
-    }
-    let test = exact_plan::bytecode::instructions(plan.code(row.subject))
-        .map(|i| i.map(|i| (i.op, i.args[0])))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let [entry @ .., (O::Str, name), (O::Eq, _), (O::Return, _)] = test.as_slice() else {
-        return None;
-    };
-    let name = plan.str(StrId(*name as u32));
-    #[cfg(test)]
-    if plan.facts.publication_work.any_route_test {
-        return Some(name);
-    }
-    let router =
-        |code, f: Stdlib| crate::route_scroll::router_projection(plan, code, O::Call, f as u64);
-    if let [(O::LoadDerive, id), (O::Field, 1)] = entry {
-        let d = &plan.derives[*id as usize];
-        return (d.owner.is_none() && router(d.body, Stdlib::Top)).then_some(name);
-    }
-    let [(O::LoadItem, depth), (O::Field, 1)] = entry else {
-        return None;
-    };
-    #[cfg(test)]
-    if plan.facts.publication_work.item_frame_zero && *depth != 0 {
-        return None;
-    }
-    let arm = crate::projection::enclosing_region_arm(plan, row)?;
-    let each = crate::expr::Scope::at_arm(plan, arm).frame_region(*depth)?;
-    let row = plan.region(each);
-    (row.kind == RegionKind::Each
-        && (router(row.subject, Stdlib::Stack)
-            || crate::route_scroll::entry_tabs(plan, each).is_some()))
-    .then_some(name)
-}
 
 #[derive(Default)]
 pub(crate) struct RouteTargets {
@@ -106,7 +65,7 @@ impl RouteTargets {
                 if row.kind != RegionKind::When {
                     continue;
                 }
-                if let Some(route) = direct(plan, id) {
+                if let Some(route) = super::direct_name_guard(plan, row, true) {
                     if names.contains(route) {
                         self.direct.insert(id, route.into());
                     }

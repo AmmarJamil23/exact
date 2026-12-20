@@ -9,7 +9,7 @@
 // route's module is dropped when Back or a new visit supersedes it. A cold entry reads
 // its query as the monolithic publication does, and an app that only reads data splits and
 // navigates the same way, drawing both branches of its item route and a home branch on a query
-// that names a route. A stack view whose `notfound` screen the compiler wrote draws both
+// that names a route. A stack view whose `notfound` screen the compiler wrote draws all
 // branches of its item route from the item's module. The loader's manifest work is counted
 // at 8, 64 and 512 units against LLP 1177.022 §4.3, and loaders that fetch twice or scan the
 // manifest are refused.
@@ -73,6 +73,9 @@ beforeAll(async () => {
   help "/help" render=build
 component App:
   state count = 0
+  state marked = false
+  action setMark(value: bool):
+    marked = value
   derive page = top(nav).name
   derive valuation = page == "research" || page == "appraisal"
   action visit(url: string):
@@ -84,6 +87,7 @@ component App:
     column:
       text count.toString() testId="count"
       text searchParam(top(nav), "q") testId="query"
+      input type="checkbox" checked=marked input=setMark aria-label="Mark" testId="mark"
       button "Edit" press=edit testId="edit"
       button "Next" press=visit("/solo") testId="next"
       link href="/solo" testId="plain":
@@ -249,46 +253,48 @@ async function clickCounts(browser, seed) {
   await withPublicationHost(sites.read.out, async origin => {
     const {page, errors} = await openPage(browser);
     await seed?.(page);
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    await page.route('**/regions/**', async route => { await held; await route.fallback(); });
+    const held = Promise.withResolvers();
+    await page.route('**/regions/**', async route => { await held.promise; await route.fallback(); });
     await page.goto(origin, {waitUntil: 'domcontentloaded'});
     const button = page.getByTestId('clear');
+    const mark = page.getByTestId('mark');
+    await mark.click();
     await button.dblclick();
     await button.press('Space');
-    release();
-    await page.waitForFunction(() => document.querySelector('[data-testid=clicks]').textContent.length === 3);
+    held.resolve();
+    await page.waitForFunction(() => document.querySelector('[data-testid=clicks]').textContent.length >= 4);
     await button.click();
     await button.press('Space');
     assert.deepEqual(errors, []);
     const counts = await page.getByTestId('clicks').textContent();
-    assert.equal(counts, seed ? '00010' : '12010');
+    assert.equal(counts, seed ? 'Y00010' : 'Y12010');
+    assert.ok(await mark.isChecked());
     await page.close();
   });
 }
 
-// On a held home, types `A` into the draft, presses Clear, then, when `next`, presses the
-// destination field with no edit between, and releases the modules: what the draft holds after
-// activation.
-async function clearedEarly(browser, seed, next = false) {
+// A held Clear owns the draft unless the person edits it again before activation.
+async function clearedEarly(browser, seed, next) {
   let reading;
   await withPublicationHost(sites.read.out, async origin => {
     const {page, errors} = await openPage(browser);
     await serveItems(page);
     await seed?.(page);
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    await page.route('**/regions/**', async route => { await held; await route.fallback(); });
+    const held = Promise.withResolvers();
+    await page.route('**/regions/**', async route => { await held.promise; await route.fallback(); });
     await page.goto(origin, {waitUntil: 'domcontentloaded'});
-    await page.getByTestId('draft').click();
+    const draft = page.getByTestId('draft');
+    await draft.click();
     await page.keyboard.type('A');
     await page.getByTestId('clear').click();
+    if (next === 'retype') {
+      await draft.fill('');
+      await draft.fill('A');
+    }
     if (next) await page.getByTestId('destination').click();
-    await page.getByTestId('clear').evaluate(button =>
-      button.addEventListener('click', () => { window.clearReplayed = true; }, {once: true}));
-    release();
-    await page.waitForFunction(() => window.clearReplayed);
-    reading = {value: await page.getByTestId('draft').inputValue(), errors};
+    held.resolve();
+    await texted(page, 'clicks', '1');
+    reading = {value: await draft.inputValue(), errors};
     await page.close();
   });
   return reading;
@@ -430,6 +436,9 @@ for (const engine of Object.keys(engines)) {
         });
         await page.goto(origin);
         await page.waitForFunction(() => !!document.querySelector('[data-testid=link]').onclick);
+        const mark = page.getByTestId('mark');
+        await mark.click();
+        assert.ok(await mark.isChecked());
         const edit = action === 'next' || action === 'form';
         const button = page.getByTestId(edit ? 'next' : action);
         if (action === 'link') {
@@ -645,7 +654,7 @@ for (const engine of Object.keys(engines)) {
     });
   }, 120000);
 
-  test(`${engine} held and live presses preserve click counts`, async () => {
+  test(`${engine} held and live presses preserve click counts and toggle once`, async () => {
     await clickCounts(await suiteBrowser(engine, engines[engine]));
   }, 120000);
 
@@ -657,19 +666,18 @@ for (const engine of Object.keys(engines)) {
     savedInOrder(await savedBetween(await suiteBrowser(engine, engines[engine])));
   }, 120000);
 
-  test(`${engine} a press held while the modules load keeps what it wrote into its field`, async () => {
-    stayedCleared(await clearedEarly(await suiteBrowser(engine, engines[engine])));
-  }, 120000);
-
-  test(`${engine} a press held after a clearing press leaves the cleared field empty`, async () => {
-    stayedCleared(await clearedEarly(await suiteBrowser(engine, engines[engine]), undefined, true));
+  test(`${engine} a held Clear keeps only a draft edited after it`, async () => {
+    const browser = await suiteBrowser(engine, engines[engine]);
+    stayedCleared(await clearedEarly(browser));
+    stayedCleared(await clearedEarly(browser, undefined, 'untouched'));
+    assert.deepEqual(await clearedEarly(browser, undefined, 'retype'), {value: 'A', errors: []});
   }, 120000);
 
   test(`${engine} a replace that starts a visit supersedes a pending navigation`, async () => {
     stayedReplaced(await replacedWhileOpening(await suiteBrowser(engine, engines[engine])));
   }, 120000);
 
-  test(`${engine} a stack view behind the written notfound draws both item branches from the item module`, async () => {
+  test(`${engine} a stack view behind the written notfound draws all item branches from the item module`, async () => {
     const {out, regions} = sites.stack;
     const {continuation: runtime, templates} = regions;
     const browser = await suiteBrowser(engine, engines[engine]);
@@ -683,6 +691,11 @@ for (const engine of Object.keys(engines)) {
       await page.getByTestId('open-item').click();
       await page.waitForURL(`${origin}items/a`);
       await texted(page, 'item-first', 'First stack item view');
+      await texted(page, 'item-second-id', 'Second stack view of a');
+      await page.getByTestId('toggle-details').click();
+      await texted(page, 'summary', 'Details hidden');
+      assert.equal(await page.getByTestId('item-second-id').count(), 0);
+      await page.getByTestId('toggle-details').click();
       await texted(page, 'item-second-id', 'Second stack view of a');
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=heading]')].some(n => n.textContent === 'Item a'));
       assert.deepEqual(modules.filter(path => path === templates.item), [templates.item], 'the item module is fetched once');
@@ -919,7 +932,7 @@ test('the clearing check refuses a runtime that writes back every field after th
 }, 120000);
 test('the clearing check refuses a runtime that gives a later press every field its press held', async () => {
   const reading = await clearedEarly(await suiteBrowser('chromium', engines.chromium), page => seedRuntime(page, sites.read, text =>
-    replaceOnce(text, 'put(values,last);', 'put(values);')), true);
+    replaceOnce(text, 'put(values,last);', 'put(values);')), 'untouched');
   assert.deepEqual(reading.errors, []);
   assert.equal(reading.value, 'A', 'the seed wrote the typed text back');
   assert.throws(() => stayedCleared(reading));

@@ -9,6 +9,12 @@ pub(crate) fn surface_paint(
     text: &str,
 ) -> Result<(), String> {
     use exact_kernel_style::StyleId;
+    if property == contract_lower::dataset::FRAME_SIZING {
+        if text == "content-height" {
+            census.content_height_frames.insert(site);
+        }
+        return Ok(());
+    }
     let parts = contract_lower::part_colors::components(property, text)?;
     let tuples = crate::mode::control_tuples(plan, exact_plan::NodesId(site as u32));
     let color = exact_plan::BindingsRow {
@@ -63,7 +69,17 @@ pub(crate) fn part_rule(plan: &Plan, name: &str, value: &str) -> Result<(), Stri
         return Err(format!("invalid {part}"));
     }
     let mut rules = plan.facts.part_rules.borrow_mut();
-    if property == "transition" {
+    if property == contract_lower::dataset::FRAME_SIZING {
+        if value == "content-height" {
+            let selector = format!(r#"[{name}="{value}"]"#);
+            // The guest needs one bounded row even when the browser ignores frame-sizing.
+            rules.insert(format!(
+                "iframe{selector}{{{property}:{value}}}\
+                 exact-preview:where({selector}){{display:inline-grid;height:max-content;grid:1fr/1fr!important;flex-flow:row!important}}\
+                 exact-preview{selector}::part(frame){{{property}:{value};height:auto;min-height:0;align-self:stretch}}"
+            ));
+        }
+    } else if property == "transition" {
         for pseudo in ["::-webkit-slider-thumb", "::-moz-range-thumb"] {
             rules.insert(format!("@media (prefers-reduced-motion:no-preference) and (forced-colors:none){{input[{name}=\"{value}\"]{pseudo}{{transition:{value}}}}}"));
         }
