@@ -98,30 +98,23 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
     where
         M: FnOnce(&str, Option<&[u8]>, WallTime) -> Result<Made<E>, Refusal>,
     {
-        let Launch {
-            make,
-            at,
-            args,
-            kept,
-            window,
-            facts,
-        } = launch;
+        let at = launch.at;
         notices.bind();
-        crate::lock(&notices.windows).launch(window, facts, at);
+        crate::lock(&notices.windows).launch(launch.window, launch.facts, at);
         if notices.shared.ended() {
             return Ok(None);
         }
         let generation = device.generation();
         let format = host.format();
         let setup = (|| {
-            let (mut world, occupancy) = match make(args, kept, at)? {
+            let (mut world, occupancy) = match (launch.make)(launch.args, launch.kept, at)? {
                 Made::Ready { world, occupancy } => (world, occupancy),
                 Made::SetAside {
                     fresh,
                     occupancy,
                     why,
                 } => {
-                    let bytes = kept.ok_or_else(|| {
+                    let bytes = launch.kept.ok_or_else(|| {
                         Refusal("supply the refused envelope to set aside".into())
                     })?;
                     host.envelope(bytes, Some(&why))?;
@@ -169,22 +162,18 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
             #[cfg(debug_assertions)]
             indexed: 0,
         };
-        let attached = if mount.notices.shared.ended() {
-            Ok(())
-        } else {
-            mount.windows(0)
-        };
-        if mount.notices.shared.ended() {
-            let _ = mount.close(at, false);
-            return Ok(None);
+        if !mount.notices.shared.ended() {
+            let attached = mount.windows(0);
+            if !mount.notices.shared.ended() {
+                attached?;
+                if mount.notices.shared.init(occupancy) {
+                    mount.host.output(Output::FreshPresses);
+                    return Ok(Some(mount));
+                }
+            }
         }
-        attached?;
-        if !mount.notices.shared.init(occupancy) {
-            let _ = mount.close(at, false);
-            return Ok(None);
-        }
-        mount.host.output(Output::FreshPresses);
-        Ok(Some(mount))
+        let _ = mount.close(at, false);
+        Ok(None)
     }
     /// Read the adapter's destinations and observations on the frame thread.
     pub fn host(&self) -> &H {
