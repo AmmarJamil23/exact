@@ -15,7 +15,6 @@ class LandingArt {
     element.append(this.canvas);
     this.motion = this.window.matchMedia('(prefers-reduced-motion: reduce)');
     this.reducedMotion = this.motion.matches;
-    this.colorScheme = this.window.matchMedia('(prefers-color-scheme: dark)');
     this.rotation = { x: 0, y: 0 };
     this.target = { x: 0, y: 0 };
     this.element.setAttribute('aria-label', 'Pearlescent sphere. Move your pointer or use arrow keys to tilt.');
@@ -34,9 +33,6 @@ class LandingArt {
       this.idleAngle = 0;
       this.update();
     }, options);
-    this.colorScheme.addEventListener('change', () => this.update(), options);
-    this.themeObserver = new MutationObserver(() => this.update());
-    this.themeObserver.observe(this.document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     this.document.addEventListener('visibilitychange', () => {
       this.update();
     }, options);
@@ -150,7 +146,6 @@ class LandingArt {
     const ratio = Math.min(this.window.devicePixelRatio || 1, 2);
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(this.width, this.height, false);
-    this.pearl.resize();
     this.camera.aspect = this.width / this.height;
     this.camera.updateProjectionMatrix();
   }
@@ -160,13 +155,11 @@ class LandingArt {
     const still = this.reducedMotion;
     this.grid?.update(this.elapsed, still);
     group.visible = still || this.elapsed >= gridRevealDuration;
-    const reveal = still ? duration : Math.max(0, this.elapsed - gridRevealDuration);
-    const theme = this.document.documentElement.dataset.theme;
-    const lightMode = !(theme ? theme === 'dark' : this.colorScheme.matches);
+    const appearance = still ? duration : Math.max(0, this.elapsed - gridRevealDuration);
     const follow = still ? 1 : 0.18;
     this.rotation.x += (this.target.x - this.rotation.x) * follow;
     this.rotation.y += (this.target.y - this.rotation.y) * follow;
-    this.pearl.update(reveal, lightMode, this.rotation);
+    this.pearl.update(appearance, this.rotation);
     group.rotation.set(this.rotation.x, this.rotation.y, 0);
     group.rotateOnWorldAxis(this.idleAxis, still ? 0 : this.idleAngle);
     this.renderer.render(this.scene, this.camera);
@@ -181,7 +174,7 @@ class LandingArt {
     const delta = this.lastTime === undefined ? 0 : Math.max(0, time - this.lastTime);
     this.lastTime = time;
     this.elapsed += delta / 1000;
-    const entrance = Math.max(0, Math.min((this.elapsed - gridRevealDuration - this.pearl.rotationStartsAt) / this.pearl.rotationDuration, 1));
+    const entrance = Math.max(0, Math.min((this.elapsed - gridRevealDuration - this.pearl.duration) / this.pearl.rotationDuration, 1));
     const spin = entrance * entrance * (3 - 2 * entrance);
     this.idleAngle += delta / 1000 * 0.22 * spin;
     this.render();
@@ -211,7 +204,6 @@ class LandingArt {
     this.listeners.abort();
     this.grid?.dispose();
     this.grid = null;
-    this.themeObserver.disconnect();
     this.sizeObserver.disconnect();
     this.intersection.disconnect();
     const renderer = this.renderer;
