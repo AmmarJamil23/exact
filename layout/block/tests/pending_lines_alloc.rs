@@ -101,7 +101,7 @@ fn bench_block_inline_pending_lines() {
             allocs as f64 / iters as f64,
             bytes as f64 / iters as f64,
         );
-        let limit = if rows == 64 { 860 } else { 728 };
+        let limit = if rows == 64 { 740 } else { 710 };
         assert!(allocs <= iters * limit, "{label} used {allocs} allocations");
     }
 }

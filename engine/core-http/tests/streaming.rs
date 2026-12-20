@@ -423,14 +423,33 @@ fn inline_number_fast_path_and_unchanged_row_reuse_parity() {
 #[test]
 fn unchanged_rows_share_one_field_buffer() {
     let (mut s, p) = mount(ROWS);
-    let decoder = StreamingJsonDecoder::new(&["id", "label", "count"], 100);
-    let body =
-        br#"[{"id":1,"label":"","count":123456789012345678},{"id":2,"label":"","count":-5}]"#;
-    let (initial, _) = decoder.decode(body, s.collection(p).unwrap()).unwrap();
-    s.turn(|t| t.apply_keyed(initial)).unwrap();
-    let old = s.collection(p).unwrap();
-    // Empty labels isolate field and number storage from string allocations.
-    let ((receipt, _), allocs, _, _) = allocations::measure(|| decoder.decode(body, old).unwrap());
-    assert!(receipt.edits.is_empty());
-    assert!(allocs <= 1, "{allocs} allocations on an unchanged reply");
+    for (label, first, second, limit) in [
+        ("label", "", "", 1),
+        ("label", "first", "two", 2),
+        (
+            "a_field_name_longer_than_thirty_two_bytes",
+            "first",
+            "two",
+            2,
+        ),
+    ] {
+        let names = ["id", label, "count"];
+        let decoder = StreamingJsonDecoder::new(&names, 100);
+        let body = format!(
+            r#"[{{"id":1,"{label}":"{first}","count":123456789012345678}},{{"id":2,"{label}":"{second}","count":-5}}]"#
+        );
+        let decode = |s: &CoreSession| {
+            decoder
+                .decode(body.as_bytes(), s.collection(p).unwrap())
+                .unwrap()
+        };
+        let (initial, _) = decode(&s);
+        s.turn(|t| t.apply_keyed(initial)).unwrap();
+        let ((receipt, _), allocs, _, _) = allocations::measure(|| decode(&s));
+        assert!(receipt.edits.is_empty());
+        assert!(
+            allocs <= limit,
+            "{allocs} allocations on an unchanged reply"
+        );
+    }
 }

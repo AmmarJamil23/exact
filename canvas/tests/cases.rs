@@ -569,6 +569,14 @@ fn a_cycled_palette_records_what_a_fresh_parse_records() {
         "transparent",
         "#3b82f6",
         "rebeccapurple",
+        "#fa0",
+        "#fb0",
+        "#fc0",
+        "#fd0",
+        "#fe0",
+        "#ff0",
+        "#ffa",
+        "#ffb",
     ];
     let colours = |ctx: &Context2d| -> Vec<Vec<f64>> {
         let mut out = Vec::new();
@@ -722,5 +730,45 @@ fn a_dashed_stroke_records_the_rectangle_its_author_wrote() {
             no,  // a Path2D with a side off its axis
             no,  // rect with no pattern
         ]
+    );
+}
+
+#[test]
+fn toggling_dashes_preserves_each_operand_bit() {
+    let ctx = Context2d::new();
+    ctx.set_line_dash(&[0., 2., 3.]).unwrap();
+    ctx.set_line_dash(&[]).unwrap();
+    ctx.set_line_dash(&[-0., 2., 3.]).unwrap();
+    let lists = ctx.take_lists();
+    let rows = list::records(&lists[0]).unwrap();
+    let want = [-0.0f64, 2., 3., -0., 2., 3.].map(f64::to_bits);
+    assert_eq!(
+        rows[2].operands().map(f64::to_bits).collect::<Vec<_>>(),
+        want
+    );
+    assert_eq!(
+        ctx.get_line_dash()
+            .into_iter()
+            .map(f64::to_bits)
+            .collect::<Vec<_>>(),
+        want
+    );
+}
+
+#[test]
+fn full_width_dirty_rows_start_at_the_requested_scanline() {
+    let mut data = exact_canvas::ImageData::new_with_sw(2, 3).unwrap();
+    data.data = (0..24).collect();
+    let ctx = Context2d::new();
+    ctx.put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
+        &data, 3., 4., 0., 1., 2., 2.,
+    )
+    .unwrap();
+    let lists = ctx.take_lists();
+    let rows = list::records(&lists[0]).unwrap();
+    assert_eq!(rows[0].op, list::Op::PutImageData);
+    assert_eq!(
+        rows[0].operands().map(|v| v as u32).collect::<Vec<_>>(),
+        [3, 5, 2, 2, 0x08090a0b, 0x0c0d0e0f, 0x10111213, 0x14151617]
     );
 }

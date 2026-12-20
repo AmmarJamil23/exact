@@ -1,6 +1,6 @@
 --- a/delivery/src/host.rs
 +++ b/delivery/src/host.rs
-@@ -623,7 +623,7 @@
+@@ -617,7 +617,7 @@
          let manifest_bytes = update.manifest;
          let id = self
              .store

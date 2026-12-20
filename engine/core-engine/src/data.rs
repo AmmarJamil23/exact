@@ -5,6 +5,7 @@ use crate::input::WindowCommit;
 use exact_core::door::DoorVerdict;
 use exact_core::CoreVerdict;
 use exact_core_plan::{host_facts::HostFacts, ActionError, Due, TicketState, WorkCapability};
+use exact_plan::page::Page;
 
 #[derive(Clone, Debug)]
 pub struct Capability {
@@ -201,14 +202,6 @@ pub struct SurfaceMessage {
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<false, EDITS, ROUTES, SELECT>
 {
-    pub fn set_window_page(&mut self, _focused: bool, _kept: bool, _restores: u16) -> Verdict {
-        Verdict::Accepted
-    }
-
-    pub fn set_window_focus(&mut self, _focused: bool) -> Verdict {
-        Verdict::Accepted
-    }
-
     /// Data-free products carry no `exactSurface(name)` records.
     pub fn set_surface_record(&mut self, _name: &str, _json: Option<&str>) -> Verdict {
         Verdict::Dropped
@@ -300,6 +293,74 @@ where
         }
         self.host.facts = Some(Box::new(next));
         Ok(())
+    }
+
+    fn window_sample(&self) -> Option<Page> {
+        self.host.facts.as_ref().and_then(|f| f.window_page)
+    }
+
+    pub(super) fn window_page(&self) -> Page {
+        self.window_sample().unwrap_or_default()
+    }
+
+    /// Focus alone cannot make a hidden window visible.
+    pub fn set_window_focus(&mut self, focused: bool) -> Verdict {
+        self.set_window_visibility(focused, self.window_page().hidden)
+            .map_or(Verdict::CommitRefused, |_| Verdict::Accepted)
+    }
+
+    /// A kept window can report several restores in one sample after a retry.
+    pub fn set_window_page(&mut self, focused: bool, kept: bool, restores: u16) -> Verdict {
+        let page = Page {
+            has_focus: focused && !kept,
+            hidden: kept,
+            persisted: kept,
+            restores,
+            ..self.window_page()
+        };
+        self.publish_window_page(page)
+            .map_or(Verdict::CommitRefused, |_| Verdict::Accepted)
+    }
+
+    /// Backgrounding leaves the window's restoration history intact.
+    /// Only a changed subscription needs a host drain.
+    pub fn set_window_visibility(
+        &mut self,
+        focused: bool,
+        hidden: bool,
+    ) -> Result<bool, ActionError> {
+        self.publish_window_page(Page {
+            has_focus: focused && !hidden,
+            hidden,
+            ..self.window_page()
+        })
+    }
+
+    fn publish_window_page(&mut self, page: Page) -> Result<bool, ActionError> {
+        let previous = self.window_sample();
+        let current = previous.unwrap_or_default();
+        if !DATA || current == page {
+            return Ok(false);
+        }
+        let changed = if let Some(session) = self.session.as_mut() {
+            let changed = session.set_window_page(page)?;
+            if changed {
+                self.view.status.changed(false);
+            }
+            changed
+        } else {
+            self.plan.resources.iter().any(|row| {
+                exact_core_plan::host_facts::reads_window(&self.plan, row, Some((current, page)))
+            })
+        };
+        // A focus-only reader still needs to reject focus between stop and start.
+        if changed || previous.is_some() {
+            self.host
+                .facts
+                .get_or_insert_with(Default::default)
+                .window_page = Some(page);
+        }
+        Ok(changed)
     }
 
     /// A check has no arguments. All requests in a turn join the same transfer.
@@ -1240,52 +1301,6 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 })
         };
         (verdict, writes)
-    }
-
-    pub(super) fn window_page(&self) -> exact_plan::page::Page {
-        self.host
-            .facts
-            .as_ref()
-            .and_then(|f| f.window_page)
-            .unwrap_or_default()
-    }
-
-    /// Window activation is independent of the first responder and session activity.
-    /// Keep the sample across opens, including a window opened in the background.
-    pub fn set_window_focus(&mut self, focused: bool) -> Verdict {
-        let page = self.window_page();
-        self.set_window_page(focused, page.persisted, page.restores)
-    }
-
-    /// The host sends a complete sample. A retry can arrive after several restores.
-    pub fn set_window_page(&mut self, focused: bool, kept: bool, restores: u16) -> Verdict {
-        let current = self.window_page();
-        let page = exact_plan::page::Page {
-            has_focus: focused && !kept,
-            hidden: kept,
-            persisted: kept,
-            restores,
-            ..current
-        };
-        if current == page {
-            return Verdict::Accepted;
-        }
-        if let Some(session) = self.session.as_mut() {
-            match session.set_window_page(page) {
-                Ok(false) => return Verdict::Accepted,
-                Ok(true) => self.view.status.changed(false),
-                Err(_) => return Verdict::CommitRefused,
-            }
-        } else if !self.plan.resources.iter().any(|row| {
-            exact_core_plan::host_facts::reads_window(&self.plan, row, Some((current, page)))
-        }) {
-            return Verdict::Accepted;
-        }
-        self.host
-            .facts
-            .get_or_insert_with(Default::default)
-            .window_page = Some(page);
-        Verdict::Accepted
     }
 
     /// Update or clear one `exactSurface(name)` JSON record.

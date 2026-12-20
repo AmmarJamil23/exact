@@ -432,6 +432,39 @@ fn apple_collection_preflight_selects_the_standalone_product() {
     assert_eq!(build, finding.message);
 }
 
+#[test]
+fn seeded_account_typescript_call_selects_the_host_product() {
+    let notes = include_str!("../../../apps/notes/release/app.contract");
+    let source = notes.replace(
+        "  resource wall",
+        "  resource label = heading() as shape string else empty()\n  resource wall",
+    );
+    let files: super::Files = &[
+        ("app.contract", source.as_bytes()),
+        (
+            "app.json",
+            include_bytes!("../../../apps/notes/release/app.json"),
+        ),
+        ("app.ts", b"export function heading() { return 'Notes' }"),
+    ];
+    assert_eq!(super::run("exact check", files).0.verdict, Verdict::Pass);
+    let (mac, dir) = super::run("exact check macos", files);
+    let why = exact_macos::build::compile_app_or_origin(&dir.0).unwrap_err();
+    assert!(why.contains("requires an account-capable directory"));
+    assert_eq!(mac.findings[0].message, why);
+    if exact_js_ts_build::Tools::resolve().is_ok() {
+        let (linux, _) = super::run("exact check linux", files);
+        assert_eq!(linux.verdict, Verdict::Pass, "{:?}", linux.findings);
+    }
+    let (ios, _) = super::run("exact check ios", files);
+    assert_eq!(ios.verdict, Verdict::Findings, "{:?}", ios.findings);
+    let finding = &ios.findings[0];
+    let range = finding.range.as_ref().unwrap();
+    assert_eq!(range.file, "app.contract");
+    assert_eq!(&source[range.start..range.end], "heading");
+    assert!(finding.message.contains("app.ibc"));
+}
+
 #[cfg(unix)]
 #[path = "sets.rs"]
 mod sets;

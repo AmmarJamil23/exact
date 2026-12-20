@@ -38,6 +38,13 @@ extension FrameObserver {
           return true
         }
       #endif
+      lazy var nav = h.navigation.values.first {
+        $0.viewIfLoaded?.window === window && !$0.view.isHidden
+      }
+      lazy var port = nav?.topViewController?.contentScrollView(for: .top)
+      lazy var scroll =
+        port
+        ?? h.views.values.lazy.compactMap { $0 as? UIScrollView }.first
       if walk.count > walkNext {
         let permit = document("\(name).\(walkNext).advance")
         guard FileManager.default.fileExists(atPath: permit.path) else { return true }
@@ -46,6 +53,9 @@ extension FrameObserver {
         walkNext += 1
         walkStart = CACurrentMediaTime()
         try drive(step, controller, h, window)
+        if let offset = step["scroll"].flatMap(Double.init) {
+          scroll?.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+        }
         if let label = step["check-safe-top"] {
           let checkpoint = walkNext - 1
           var positions: [[CGFloat]] = []
@@ -257,6 +267,9 @@ extension FrameObserver {
           if let presentation = stack.sheetPresentationController {
             reading["undimmed"] = presentation.largestUndimmedDetentIdentifier?.rawValue
             reading["firstStop"] = presentation.detents.first?.identifier.rawValue
+            reading["largeFirst"] = presentation.detents.first?.identifier == .large
+            reading["stopCount"] = presentation.detents.count
+            reading["hasGrabber"] = presentation.prefersGrabberVisible
             reading["edgeAttached"] = presentation.prefersEdgeAttachedInCompactHeight
             reading["scrollExpands"] = presentation.prefersScrollingExpandsWhenScrolledToEdge
             reading["widthFollows"] = presentation.widthFollowsPreferredContentSizeWhenEdgeAttached
@@ -273,7 +286,6 @@ extension FrameObserver {
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
           if let port = stack.topViewController?.contentScrollView(for: .top) {
             reading["sheetScrollFrame"] = rect(port.convert(port.bounds, to: window))
-            reading["sheetScrollHeight"] = port.bounds.height
           }
         }
       }
@@ -302,18 +314,14 @@ extension FrameObserver {
           }
         }
       #endif
-      if let nav = h.navigation.values.first(where: {
-        $0.view.window === window && !$0.view.isHidden
-      }),
-        let parent = nav.view.superview, let top = nav.topViewController?.view
-      {
+      if let nav, let parent = nav.view.superview, let top = nav.topViewController?.view {
         if #available(iOS 27.0, *), let item = nav.topViewController?.navigationItem {
           let bar = item.navigationBarMinimization
           reading["barPolicy"] = [
             bar.minimizationBehavior.rawValue, bar.safeAreaAdjustment.rawValue,
           ]
         }
-        if let port = nav.topViewController?.contentScrollView(for: .top) {
+        if let port {
           let adjusted = port.adjustedContentInset
           let track = port.verticalScrollIndicatorInsets
           reading["contentScroll"] = [
@@ -341,9 +349,7 @@ extension FrameObserver {
           "ownedByPresentedController": nav.parent != nil && nav.parent === sheets.first,
         ]
       }
-      if let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first {
-        reading["scroll"] = rect(scroll.convert(scroll.bounds, to: window))
-      }
+      reading["scroll"] = scroll.map { rect($0.convert($0.bounds, to: window)) }
       if let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: {
         $0.window === window
       }) {
@@ -773,10 +779,11 @@ extension FrameObserver {
   private func drive(
     _ step: [String: String], _ controller: ScreenController, _ h: SessionView, _ window: UIWindow
   ) throws {
-    if let extra = step["outer-insets"].flatMap(Double.init),
-      let outer = controller.presentedViewController
-    {
-      outer.additionalSafeAreaInsets = .init(top: extra, left: 0, bottom: 2 * extra, right: 0)
+    let outer = controller.presentedViewController
+    if let extra = step["outer-insets"].flatMap(Double.init) {
+      outer?.additionalSafeAreaInsets = .init(top: extra, left: 0, bottom: 2 * extra, right: 0)
+    } else if step["sheet-large"] != nil {
+      outer?.sheetPresentationController?.selectedDetentIdentifier = .large
     }
     #if NAV_POP_ACCEPTANCE
       if step["remember-navigation"] != nil {
@@ -864,11 +871,6 @@ extension FrameObserver {
     }
     if let style = step["appearance"] {
       window.overrideUserInterfaceStyle = style == "dark" ? .dark : .light
-    }
-    if let offset = step["scroll"].flatMap(Double.init),
-      let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first
-    {
-      scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
     }
     #if REPORTS
       if let batch = step["scroll-batch"] {

@@ -539,9 +539,11 @@ fn seeded_delivery_behavior() {
     for dir in ["delivery/src", "delivery/tests", "trust/src"] {
         copy(&source.join(dir), &root.join(dir));
     }
+    fs::create_dir_all(root.join("layout/api/tests/support")).unwrap();
     for path in [
         "Cargo.lock",
         "delivery/Cargo.toml",
+        "layout/api/tests/support/allocations.rs",
         "trust/Cargo.toml",
         "rust-toolchain.toml",
     ] {

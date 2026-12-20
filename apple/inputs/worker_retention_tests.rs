@@ -27,6 +27,19 @@ fn sample_work(ticket: Ticket) -> Work<WorkerCapability> {
 }
 
 #[test]
+fn cancellations_skip_unsent_work_and_abort_each_started_ticket_in_order() {
+    for count in [8, 9] {
+        let mut s = WorkerSession::default();
+        let mut tickets = vec![8, 2, 8, 1, 3, 2, 7, 6, 1];
+        tickets.truncate(count);
+        s.receive_requests(vec![sample_work(2), sample_work(5)], tickets);
+        assert_eq!(s.work_queue.len(), 1);
+        assert_eq!(s.work_queue[0].capability.ticket, 5);
+        assert_eq!(s.cancelled_queue, [8, 1, 3, 7, 6]);
+    }
+}
+
+#[test]
 fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
     let plan = contract::compile(
         "component App:\n  state n = 0\n  action inc:\n    n = n + 1\n  view:\n    button press=inc:\n      text `${n}`\n",

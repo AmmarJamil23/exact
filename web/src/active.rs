@@ -1055,10 +1055,11 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
         codes.extend(resource_inputs(plan, r));
     }
     codes.extend(plan.view_handlers().flat_map(|h| handler_codes(plan, &h)));
-    reached.extend(
-        plan.timers
+    codes.extend(
+        plan.mutations
             .iter()
-            .flat_map(|t| access(plan, plan.action(t.action).body, Opcode::StoreSlot)),
+            .filter_map(|m| m.then)
+            .map(|id| plan.action(id).body),
     );
     codes.extend(plan.all_timer_codes());
     codes.extend(plan.route_guards.iter().map(|g| g.predicate));
@@ -1066,7 +1067,10 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     // write, mutation or component frame still needs its initializer visited.
     codes.extend(reached.iter().map(|&id| plan.slots[id as usize].init));
     visit(plan, codes, |ops, pending| {
-        for i in ops.iter().filter(|i| i.op == Opcode::LoadSlot) {
+        for i in ops
+            .iter()
+            .filter(|i| matches!(i.op, Opcode::LoadSlot | Opcode::StoreSlot))
+        {
             let id = i.args[0] as u32;
             if reached.insert(id) {
                 pending.push(plan.slots[id as usize].init);

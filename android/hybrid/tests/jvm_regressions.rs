@@ -211,6 +211,7 @@ object PlainStubParityTest {
         check(!ROOT_SETTINGS)
         check(!EXACT_NATIVE_VIEWS_ENABLED) { "stub build must compile with EXACT_NATIVE_VIEWS_ENABLED=false" }
         check(!EXACT_FIELD_SIZING_ENABLED) { "stub build must compile with EXACT_FIELD_SIZING_ENABLED=false" }
+        check(!EXACT_PAGE)
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
         check(!SCROLL_SNAP)
         check(!LIST_REVEALS && !FIELD_COMMANDS)
@@ -384,7 +385,11 @@ object PlainStubParityTest {
     }
     for (classes, selected) in [(&full_classes, true), (&stub_classes, false)] {
         let host = classes.join("exact/android");
-        for name in ["GrowingEditText.class", "OpenUrlNative.class"] {
+        for name in [
+            "GrowingEditText.class",
+            "OpenUrlNative.class",
+            "PageNative.class",
+        ] {
             assert_eq!(host.join(name).exists(), selected, "{name} in {classes:?}");
         }
         // Source maps name the inline stub even when no instruction calls it.
@@ -396,6 +401,10 @@ object PlainStubParityTest {
         );
         assert_eq!(activity.contains("OpenUrlKt.drainOpenUrls:"), selected);
         assert!(!activity.contains("OpenUrlStubKt."));
+        assert_eq!(activity.contains("exact.android.PageActivity"), selected);
+        assert_eq!(activity.contains("Method bindPage"), selected);
+        assert!(!activity.contains("ExactPageStubKt."));
+        assert!(!activity.contains("java.lang.Object page;"));
         let app = fs::read(host.join("ExactApplication.class")).unwrap();
         for name in ["SettingsKt", "createApp", "getSharedPreferences"] {
             let present = app.windows(name.len()).any(|part| part == name.as_bytes());
@@ -405,6 +414,7 @@ object PlainStubParityTest {
     for facade in [
         "exact/android/ExactNativeViewHostStubKt.class",
         "exact/android/ExactWallClockStubKt.class",
+        "exact/android/ExactPageStubKt.class",
         "exact/android/GrowingFieldStubKt.class",
     ] {
         let path = stub_classes.join(facade);

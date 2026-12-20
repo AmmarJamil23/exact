@@ -83,6 +83,7 @@ async function visit(page, path, interactive = true) {
 async function withPage(options, run) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options });
   context.setDefaultTimeout(15000);
+  await context.route('https://api.github.com/repos/expo/exact', route => route.fulfill({ json: { stargazers_count: 1234 } }));
   try { await run(await context.newPage()); } finally { await context.close(); }
 }
 

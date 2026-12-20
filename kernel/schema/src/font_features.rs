@@ -1,8 +1,7 @@
 //! CSS `font-feature-settings` (CSS Fonts 4 §6.12).
 
-use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
+use core::fmt::Write as _;
 
 /// `normal`, or up to [`Self::MAX`] OpenType features by four-letter tag,
 /// each set to a value: 1 turns a feature on, 0 off, and a larger one picks
@@ -57,17 +56,14 @@ impl FontFeatures {
     /// is that.
     pub fn check(css: &str) -> Result<Self, &'static str> {
         let mut out = Self::default();
-        let mut t = Tokens(css.chars());
+        let mut t = Tokens { s: css, i: 0 };
         t.space();
-        if t.word().0.eq_ignore_ascii_case("normal") {
+        let word = t.word();
+        if word.eq_ascii_ci(b"normal") {
             t.space();
-            return if t.peek(0).is_none() {
-                Ok(out)
-            } else {
-                Err(SHAPE)
-            };
+            return if t.is_eof() { Ok(out) } else { Err(SHAPE) };
         }
-        t = Tokens(css.chars());
+        t.i = 0;
         loop {
             t.space();
             let tag = t.tag()?;
@@ -86,7 +82,7 @@ impl FontFeatures {
                 out.features[out.len as usize] = (tag, value);
                 out.len += 1;
             }
-            match t.next() {
+            match t.next_char() {
                 None => return Ok(out),
                 Some(',') => {}
                 Some(_) => return Err(SHAPE),
@@ -98,19 +94,19 @@ impl FontFeatures {
     /// what [`Self::parse`] reads back.
     pub fn css(&self) -> String {
         if self.is_empty() {
-            return "normal".into();
+            return String::from("normal");
         }
-        self.features()
-            .iter()
-            .map(|(tag, value)| {
-                let mut out = css_tag(*tag);
-                if *value != 1 {
-                    out.push_str(&format!(" {value}"));
-                }
-                out
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+        let mut out = String::with_capacity(self.len as usize * 10);
+        for (idx, &(tag, value)) in self.features().iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            write_css_tag(tag, &mut out);
+            if value != 1 {
+                let _ = write!(out, " {value}");
+            }
+        }
+        out
     }
 
     /// The value set for `tag`, if any.
@@ -124,54 +120,103 @@ impl FontFeatures {
 }
 
 pub(crate) fn split_tag(css: &str) -> Option<(u32, &str)> {
-    let mut tokens = Tokens(css.chars());
-    Some((tokens.tag().ok()?, tokens.0.as_str()))
+    let mut tokens = Tokens { s: css, i: 0 };
+    Some((tokens.tag().ok()?, &tokens.s[tokens.i..]))
 }
 
-pub(crate) fn css_tag(tag: u32) -> String {
-    let mut out = String::from('"');
-    for c in tag.to_be_bytes().map(char::from) {
-        if matches!(c, '"' | '\\') {
+pub(crate) fn write_css_tag(tag: u32, out: &mut String) {
+    out.push('"');
+    for b in tag.to_be_bytes() {
+        if matches!(b, b'"' | b'\\') {
             out.push('\\');
         }
-        out.push(c);
+        out.push(b as char);
     }
     out.push('"');
-    out
 }
 
-const WHITESPACE: [char; 5] = [' ', '\t', '\n', '\r', '\u{c}'];
 const SHAPE: &str = "each feature is a quoted tag, as `\"cv05\"`, then an optional value; features are separated by commas";
 
-/// The value's characters, read as CSS Syntax 3 §4 tokenizes them.
-struct Tokens<'a>(core::str::Chars<'a>);
+#[inline]
+fn is_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c)
+}
 
-impl Tokens<'_> {
-    fn peek(&self, ahead: usize) -> Option<char> {
-        self.0.clone().nth(ahead)
+#[inline]
+fn hex_val(b: u8) -> Option<u32> {
+    match b {
+        b'0'..=b'9' => Some((b - b'0') as u32),
+        b'a'..=b'f' => Some((b - b'a' + 10) as u32),
+        b'A'..=b'F' => Some((b - b'A' + 10) as u32),
+        _ => None,
+    }
+}
+
+struct WordBuf {
+    buf: [u8; 8],
+    len: usize,
+    total_chars: usize,
+    escaped: bool,
+    all_ascii_digits: bool,
+    has_digits: bool,
+    sat_num: u32,
+}
+
+impl WordBuf {
+    fn eq_ascii_ci(&self, target: &[u8]) -> bool {
+        self.total_chars == target.len()
+            && self.len == target.len()
+            && self.buf[..self.len].eq_ignore_ascii_case(target)
+    }
+}
+
+/// The value's characters, read as CSS Syntax 3 §4 tokenizes them without allocating.
+struct Tokens<'a> {
+    s: &'a str,
+    i: usize,
+}
+
+impl<'a> Tokens<'a> {
+    #[inline]
+    fn is_eof(&self) -> bool {
+        self.i >= self.s.len()
     }
 
-    fn next(&mut self) -> Option<char> {
-        self.0.next()
+    #[inline]
+    fn peek_byte(&self, ahead: usize) -> Option<u8> {
+        self.s.as_bytes().get(self.i + ahead).copied()
+    }
+
+    #[inline]
+    fn next_char(&mut self) -> Option<char> {
+        let b = *self.s.as_bytes().get(self.i)?;
+        if b < 0x80 {
+            self.i += 1;
+            return Some(b as char);
+        }
+        let c = self.s[self.i..].chars().next()?;
+        self.i += c.len_utf8();
+        Some(c)
     }
 
     /// Whitespace and comments.
     fn space(&mut self) {
+        let bytes = self.s.as_bytes();
         loop {
-            match (self.peek(0), self.peek(1)) {
-                (Some(c), _) if WHITESPACE.contains(&c) => {
-                    self.next();
-                }
-                (Some('/'), Some('*')) => {
-                    self.0.nth(1);
-                    while self.peek(0).is_some()
-                        && (self.peek(0), self.peek(1)) != (Some('*'), Some('/'))
-                    {
-                        self.next();
+            while self.i < bytes.len() && is_ws(bytes[self.i]) {
+                self.i += 1;
+            }
+            if bytes.get(self.i) == Some(&b'/') && bytes.get(self.i + 1) == Some(&b'*') {
+                self.i += 2;
+                while self.i < bytes.len() {
+                    if bytes[self.i] == b'*' && bytes.get(self.i + 1) == Some(&b'/') {
+                        self.i += 2;
+                        break;
                     }
-                    self.0.nth(1);
+                    self.i += 1;
                 }
-                _ => return,
+            } else {
+                return;
             }
         }
     }
@@ -181,22 +226,30 @@ impl Tokens<'_> {
     fn tag(&mut self) -> Result<u32, &'static str> {
         const TAG: &str =
             "a feature's tag is exactly four printable ASCII characters, as `\"tnum\"`";
-        let quote = match self.next() {
-            Some(q @ ('"' | '\'')) => q,
+        let quote = match self.peek_byte(0) {
+            Some(q @ (b'"' | b'\'')) => {
+                self.i += 1;
+                q as char
+            }
             _ => return Err(SHAPE),
         };
-        let mut bytes = [0; 4];
-        let mut len = 0;
-        while let Some(c) = self.next() {
+        let mut bytes = [0u8; 4];
+        let mut len = 0usize;
+        while let Some(c) = self.next_char() {
             let c = match c {
                 c if c == quote => break,
                 '\n' | '\r' | '\u{c}' => return Err("a feature's tag is a string on one line"),
-                '\\' => match self.peek(0) {
+                '\\' => match self.peek_byte(0) {
                     None => break,
-                    Some('\r' | '\n' | '\u{c}') => {
-                        if self.next() == Some('\r') && self.peek(0) == Some('\n') {
-                            self.next();
+                    Some(b'\r') => {
+                        self.i += 1;
+                        if self.peek_byte(0) == Some(b'\n') {
+                            self.i += 1;
                         }
+                        continue;
+                    }
+                    Some(b'\n' | 0x0c) => {
+                        self.i += 1;
                         continue;
                     }
                     Some(_) => self.escape(),
@@ -217,50 +270,96 @@ impl Tokens<'_> {
     /// An escape after its backslash (§4.3.7): up to six hex digits and one
     /// whitespace, or the character itself.
     fn escape(&mut self) -> char {
-        let mut hex = String::new();
-        while hex.len() < 6 && self.peek(0).is_some_and(|c| c.is_ascii_hexdigit()) {
-            hex.push(self.next().unwrap_or_default());
+        let mut val = 0u32;
+        let mut count = 0usize;
+        while count < 6 {
+            let Some(digit) = self.peek_byte(0).and_then(hex_val) else {
+                break;
+            };
+            self.i += 1;
+            val = (val << 4) | digit;
+            count += 1;
         }
-        if hex.is_empty() {
-            return self.next().unwrap_or(char::REPLACEMENT_CHARACTER);
+        if count == 0 {
+            return self.next_char().unwrap_or(char::REPLACEMENT_CHARACTER);
         }
-        if self.peek(0) == Some('\r') && self.peek(1) == Some('\n') {
-            self.0.nth(1);
-        } else if self.peek(0).is_some_and(|c| WHITESPACE.contains(&c)) {
-            self.next();
+        if self.peek_byte(0) == Some(b'\r') && self.peek_byte(1) == Some(b'\n') {
+            self.i += 2;
+        } else if self.peek_byte(0).is_some_and(is_ws) {
+            self.i += 1;
         }
-        u32::from_str_radix(&hex, 16)
-            .ok()
-            .filter(|&n| n != 0)
-            .and_then(char::from_u32)
-            .unwrap_or(char::REPLACEMENT_CHARACTER)
+        if val != 0 {
+            char::from_u32(val).unwrap_or(char::REPLACEMENT_CHARACTER)
+        } else {
+            char::REPLACEMENT_CHARACTER
+        }
     }
 
     /// The characters of an identifier or number token, an identifier's
-    /// escapes decoded (§4.3.11), and whether there were any: an escaped
-    /// digit starts an identifier, not a number.
-    fn word(&mut self) -> (String, bool) {
-        let (mut out, mut escaped) = (String::new(), false);
+    /// escapes decoded (§4.3.11), and whether there were any.
+    fn word(&mut self) -> WordBuf {
+        let mut out = WordBuf {
+            buf: [0; 8],
+            len: 0,
+            total_chars: 0,
+            escaped: false,
+            all_ascii_digits: true,
+            has_digits: false,
+            sat_num: 0,
+        };
+        let mut push_char = |c: char| {
+            let idx = out.total_chars;
+            out.total_chars += 1;
+            if c.is_ascii() {
+                let b = c as u8;
+                if out.len < out.buf.len() {
+                    out.buf[out.len] = b;
+                    out.len += 1;
+                }
+                if idx == 0 && b == b'+' {
+                    return;
+                }
+                if b.is_ascii_digit() {
+                    out.has_digits = true;
+                    out.sat_num = out
+                        .sat_num
+                        .saturating_mul(10)
+                        .saturating_add((b - b'0') as u32);
+                } else {
+                    out.all_ascii_digits = false;
+                }
+            } else {
+                out.all_ascii_digits = false;
+            }
+        };
         loop {
-            match self.peek(0) {
-                Some('\\')
+            match self.peek_byte(0) {
+                Some(b'\\')
                     if self
-                        .peek(1)
-                        .is_some_and(|c| !matches!(c, '\n' | '\r' | '\u{c}')) =>
+                        .peek_byte(1)
+                        .is_some_and(|b| !matches!(b, b'\n' | b'\r' | 0x0c)) =>
                 {
-                    self.next();
-                    out.push(self.escape());
-                    escaped = true;
+                    self.i += 1;
+                    let c = self.escape();
+                    push_char(c);
+                    out.escaped = true;
                 }
-                Some(c)
-                    if c.is_ascii_alphanumeric()
-                        || matches!(c, '+' | '-' | '.' | '_' | '%')
-                        || !c.is_ascii() =>
-                {
-                    self.next();
-                    out.push(c);
+                Some(b) if b < 0x80 => {
+                    if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.' | b'_' | b'%') {
+                        self.i += 1;
+                        push_char(b as char);
+                    } else {
+                        return out;
+                    }
                 }
-                _ => return (out, escaped),
+                Some(_) => {
+                    if let Some(c) = self.next_char() {
+                        push_char(c);
+                    } else {
+                        return out;
+                    }
+                }
+                None => return out,
             }
         }
     }
@@ -269,30 +368,27 @@ impl Tokens<'_> {
     /// clamped to [`FontFeatures::MAX_VALUE`]; none is 1.
     fn value(&mut self) -> Result<u32, &'static str> {
         const WHY: &str = "a feature's value is a non-negative integer, `on` or `off`";
-        let (word, escaped) = self.word();
-        if word.is_empty() {
+        let word = self.word();
+        if word.total_chars == 0 {
             return Ok(1);
         }
-        match word.to_ascii_lowercase().as_str() {
-            "on" => Ok(1),
-            "off" => Ok(0),
-            _ if escaped => Err(WHY),
-            w => {
-                let digits = w.strip_prefix('+').unwrap_or(w);
-                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(WHY);
-                }
-                Ok(digits
-                    .parse::<u32>()
-                    .map_or(FontFeatures::MAX_VALUE, |v| v.min(FontFeatures::MAX_VALUE)))
-            }
+        if word.eq_ascii_ci(b"on") {
+            return Ok(1);
         }
+        if word.eq_ascii_ci(b"off") {
+            return Ok(0);
+        }
+        if word.escaped || !word.all_ascii_digits || !word.has_digits {
+            return Err(WHY);
+        }
+        Ok(word.sat_num.min(FontFeatures::MAX_VALUE))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::{format, vec::Vec};
 
     #[test]
     fn parses_css_and_writes_it_back() {

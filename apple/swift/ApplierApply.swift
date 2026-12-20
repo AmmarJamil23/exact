@@ -110,21 +110,22 @@ extension SessionView {
       // A frame change carries the entire child list. Equal lists already
       // establish every parent link, even when a title moves a long column.
       let oldKids = snapshot.children(n.node)
+      let start = Int(n.children_offset)
+      let children = revision.children[start..<(start + Int(n.children_count))]
+      let sameChildren = oldKids.elementsEqual(children)
       #if SCROLL || NOTES
         // A moving inset can translate direct rows without changing their content.
         if !whole, !shape, let old, old.x != n.x || old.y != n.y,
           old.width == n.width, old.height == n.height,
-          n.children_count == 0, oldKids.isEmpty,
-          let view = views[n.node], view.superview is UIScrollView,
-          (n.kind == SceneKind.text.rawValue && isScrollLabel(type(of: view)))
-            || (n.kind == SceneKind.box.rawValue && type(of: view) == PlatformBox.self)
+          sameChildren, let view = views[n.node], view.superview is UIScrollView,
+          (oldKids.isEmpty && n.kind == SceneKind.text.rawValue && isScrollLabel(type(of: view)))
+            || (n.kind == SceneKind.box.rawValue && type(of: view) == PlatformBox.self
+              && (oldKids.isEmpty || !accessCustom.contains(n.node)))
         {
           translated.insert(n.node)
         }
       #endif
-      let start = Int(n.children_offset)
-      let children = revision.children[start..<(start + Int(n.children_count))]
-      guard !oldKids.elementsEqual(children) else { continue }
+      guard !sameChildren else { continue }
       for child in children where snapshot.parent(child) != Int64(n.node) {
         geometry.append(child)
         movedChildren.append(child)

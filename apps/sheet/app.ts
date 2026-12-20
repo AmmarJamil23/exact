@@ -3,7 +3,7 @@ type Cell = {
   sourceBytes: number, valueBytes: number,
 }
 type Row = { index: number, cells: Cell[] }
-type Sheet = { columns: string[], rows: Row[], formulas: number, error: string }
+type Sheet = { columns: string[], rows: Row[], formulas: number, error: string, tsv: string }
 
 const letters = "ABCDEF"
 const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
@@ -99,7 +99,7 @@ function byteLength(text: string): number {
 type Edit = { row: number, column: number, text: string }
 
 export function calculate(input: string, edits: readonly Edit[]): Sheet {
-  const empty = (error: string): Sheet => ({ columns: [], rows: [], formulas: 0, error })
+  const empty = (error: string): Sheet => ({ columns: [], rows: [], formulas: 0, error, tsv: "" })
   if (input.length > 65536) return empty("Open a smaller table (64 KiB maximum).")
   if (input.includes("\u0000")) return empty("Remove null characters before opening this table.")
   const lines = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")
@@ -193,5 +193,10 @@ export function calculate(input: string, edits: readonly Edit[]): Sheet {
     }
     rows.push({ index: r, cells })
   }
-  return { columns, rows, formulas, error: "" }
+  // The reader consumes one leading byte order mark and one final newline.
+  const prefix = data[0][0].startsWith("\uFEFF") ? "\uFEFF" : ""
+  const suffix = width === 1 && data.at(-1)?.[0] === "" ? "\n" : ""
+  const bytes = rows[rows.length - 1].cells[width - 1].sourceBytes - 1 + byteLength(prefix) + suffix.length
+  const tsv = bytes > 65536 ? "" : prefix + rows.map(row => row.cells.map(cell => cell.source).join("\t")).join("\n") + suffix
+  return { columns, rows, formulas, error: "", tsv }
 }

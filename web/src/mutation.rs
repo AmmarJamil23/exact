@@ -937,16 +937,15 @@ pub(crate) fn script(
     row_hooks.attrs.insert_str(0, guard);
     row_hooks.settle_cancelled_input = !routed;
     row_hooks.layout_pan = events::layout_pan(plan);
+    row_hooks.root_capture = events::root_capture(plan);
+    row_hooks.client_shell = plan.facts.route_options.client_shell;
     row_hooks.menu_pointer = plan.view_handlers().any(|h| events::menu_record(plan, &h));
     row_hooks.route_blur = route_blur;
     row_hooks.unbound_multi_input = !routed
         && multi
         && plan.view_nodes().any(|(_, node)| {
             node.node_type == exact_kernel_style::NodeType::TextInput as u8
-                && node
-                    .handlers
-                    .iter()
-                    .any(|id| plan.handler(id).event == exact_plan::EventKind::Input)
+                && events::handles(plan, &node, exact_plan::EventKind::Input)
                 && !crate::projection::nodes::supplies_value(plan, &node)
         });
     let (mut event_helpers, dom) = events::row_wire(

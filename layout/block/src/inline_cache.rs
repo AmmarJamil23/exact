@@ -17,6 +17,7 @@ use exact_text::lines::PreparedCore;
 pub(crate) const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Hard entry cap preventing unbounded hash-table growth on tiny paragraphs.
 const MAX_ENTRIES: usize = 4096;
+const NONE_SLOT: u32 = u32::MAX;
 
 type Unseeded = BuildHasherDefault<DefaultHasher>;
 
@@ -38,15 +39,15 @@ struct LruSlot {
     key: PreparedCacheKey,
     core: Rc<PreparedCore>,
     bytes: usize,
-    prev: Option<usize>,
-    next: Option<usize>,
+    prev: u32,
+    next: u32,
 }
 
 pub(crate) struct PreparedCoreCache {
     index: HashMap<(NodeKey, u32), usize, Unseeded>,
     slots: Vec<LruSlot>,
-    head: Option<usize>,
-    tail: Option<usize>,
+    head: u32,
+    tail: u32,
     bytes: usize,
     max_bytes: usize,
     // Most blocks have only run zero. Track just the other resident runs
@@ -65,41 +66,48 @@ impl PreparedCoreCache {
         Self {
             index: HashMap::default(),
             slots: Vec::new(),
-            head: None,
-            tail: None,
+            head: NONE_SLOT,
+            tail: NONE_SLOT,
             bytes: 0,
             max_bytes,
             extra_runs: BTreeSet::new(),
         }
     }
 
-    // A missing neighbour denotes the head or tail of the recency list.
-    fn link(&mut self, prev: Option<usize>, next: Option<usize>) {
-        match prev {
-            Some(p) => self.slots[p].next = next,
-            None => self.head = next,
+    // `NONE_SLOT` denotes the head or tail of the recency list.
+    #[inline]
+    fn link(&mut self, prev: u32, next: u32) {
+        if prev != NONE_SLOT {
+            self.slots[prev as usize].next = next;
+        } else {
+            self.head = next;
         }
-        match next {
-            Some(n) => self.slots[n].prev = prev,
-            None => self.tail = prev,
+        if next != NONE_SLOT {
+            self.slots[next as usize].prev = prev;
+        } else {
+            self.tail = prev;
         }
     }
 
-    fn push_back(&mut self, slot: usize) {
-        self.link(self.tail, Some(slot));
-        self.link(Some(slot), None);
+    #[inline]
+    fn push_back(&mut self, slot: u32) {
+        self.link(self.tail, slot);
+        self.link(slot, NONE_SLOT);
     }
 
+    #[inline]
     fn move_to_back(&mut self, slot: usize) {
-        if self.tail == Some(slot) {
+        let slot_u32 = slot as u32;
+        if self.tail == slot_u32 {
             return;
         }
         self.link(self.slots[slot].prev, self.slots[slot].next);
-        self.push_back(slot);
+        self.push_back(slot_u32);
     }
 
     fn remove_slot(&mut self, slot: usize) -> Rc<PreparedCore> {
-        self.link(self.slots[slot].prev, self.slots[slot].next);
+        let (prev, next) = (self.slots[slot].prev, self.slots[slot].next);
+        self.link(prev, next);
         let removed = self.slots.swap_remove(slot);
         let key = (removed.key.block_node, removed.key.run_index);
         self.index.remove(&key);
@@ -111,13 +119,18 @@ impl PreparedCoreCache {
             let LruSlot {
                 key, prev, next, ..
             } = self.slots[slot];
-            self.index.insert((key.block_node, key.run_index), slot);
-            self.link(prev, Some(slot));
-            self.link(Some(slot), next);
+            *self
+                .index
+                .get_mut(&(key.block_node, key.run_index))
+                .expect("resident cache slot") = slot;
+            let slot_u32 = slot as u32;
+            self.link(prev, slot_u32);
+            self.link(slot_u32, next);
         }
         removed.core
     }
 
+    #[inline]
     pub(crate) fn get(&mut self, key: PreparedCacheKey) -> Option<Rc<PreparedCore>> {
         let slot = *self.index.get(&(key.block_node, key.run_index))?;
         if self.slots[slot].key != key {
@@ -154,19 +167,20 @@ impl PreparedCoreCache {
                 key,
                 core,
                 bytes: cost,
-                prev: None,
-                next: None,
+                prev: NONE_SLOT,
+                next: NONE_SLOT,
             });
             self.index.insert(slot_key, slot);
             if key.run_index != 0 {
                 self.extra_runs.insert(slot_key);
             }
             self.bytes = self.bytes.saturating_add(cost);
-            self.push_back(slot);
+            self.push_back(slot as u32);
         }
         while self.bytes > self.max_bytes || self.slots.len() > MAX_ENTRIES {
-            let head = self.head.expect("over-budget cache has a head");
-            evicted.push(self.remove_slot(head));
+            let head = self.head;
+            debug_assert!(head != NONE_SLOT, "over-budget cache has a head");
+            evicted.push(self.remove_slot(head as usize));
         }
         evicted
     }
@@ -181,11 +195,15 @@ impl InlineCacheTable for PreparedCoreCache {
         if let Some(&slot) = self.index.get(&(node, 0)) {
             arena.retire_values(core::iter::once(self.remove_slot(slot)));
         }
-        let mut retired = Vec::new();
-        while let Some(&key) = self.extra_runs.range((node, 1)..=(node, u32::MAX)).next() {
-            retired.push(self.remove_slot(self.index[&key]));
+        if !self.extra_runs.is_empty() {
+            let mut retired = Vec::new();
+            while let Some(&key) = self.extra_runs.range((node, 1)..=(node, u32::MAX)).next() {
+                retired.push(self.remove_slot(self.index[&key]));
+            }
+            if !retired.is_empty() {
+                arena.retire_list(retired);
+            }
         }
-        arena.retire_list(retired);
         if self.slots.capacity() > 64 && self.slots.len() * 4 <= self.slots.capacity() {
             let target = self.slots.len().max(64);
             self.slots.shrink_to(target);

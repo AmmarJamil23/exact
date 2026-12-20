@@ -7,9 +7,7 @@
 use crate::api::{self, Answer, Code, Op, Range, Refused, Until};
 use crate::client::Client;
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Id};
-use exact_engine_api::{
-    Answered, CapabilityInfo, Cause, Event, Question, Reply, Ticket, Verdict, Work,
-};
+use exact_engine_api::{Answered, CapabilityInfo, Event, Question, Reply, Ticket, Verdict, Work};
 use exact_op::{Outcome, Request};
 use exact_session_host::{Answered as Hosted, Record, StyleChange, Through};
 use serde_json::{json, Value};
@@ -28,15 +26,20 @@ type Done = Result<Outcome, Diagnostic>;
 /// Attach to the app's session and act; any refusal is the outcome's one finding.
 fn run(request: &Request, act: impl FnOnce(&Request, &Client) -> Done) -> Outcome {
     let attached = app(request).and_then(|app| attach(&app));
-    acted(attached, |client| act(request, client))
+    acted(request, attached, |client| act(request, client))
 }
 
 /// A refusal once a session answered carries the checkpoint it stands at.
-fn acted(client: Result<Client, Diagnostic>, act: impl FnOnce(&Client) -> Done) -> Outcome {
-    let client = match client {
+fn acted(
+    request: &Request,
+    client: Result<Client, Diagnostic>,
+    act: impl FnOnce(&Client) -> Done,
+) -> Outcome {
+    let mut client = match client {
         Ok(client) => client,
         Err(refused) => return Outcome::refused(vec![refused]),
     };
+    client.verb = Some(request.verb);
     act(&client).unwrap_or_else(|refused| Outcome {
         result: json!({ "checkpoint": client.checkpoint() }),
         ..Outcome::refused(vec![refused])
@@ -205,13 +208,7 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
 
 fn attach(app: &Path) -> Result<Client, Diagnostic> {
     let dir = crate::default_dir(app).map_err(|e| internal(&e.to_string()))?;
-    attached(Client::connect(&dir).map_err(|_| not_running())?)
-}
-
-/// A first request, so the client knows the checkpoint it starts from.
-fn attached(client: Client) -> Result<Client, Diagnostic> {
-    ask(&client, Op::Url, pick!(Answer::Url, u => u))?;
-    Ok(client)
+    Client::connect(&dir).map_err(|_| not_running())
 }
 
 fn not_running() -> Diagnostic {
@@ -237,7 +234,7 @@ fn refused(r: Refused) -> Diagnostic {
         Code::Missed => ids::SESSION_WAIT_MISSED,
         Code::UnknownCheckpoint => ids::SESSION_UNKNOWN_CHECKPOINT,
         Code::NotReproduced => ids::SESSION_NOT_REPRODUCED,
-        Code::Busy | Code::EditRefused => ids::SESSION_REFUSED,
+        Code::Busy | Code::Engine | Code::EditRefused => ids::SESSION_REFUSED,
         Code::NoHost => ids::CLI_HOST_UNSUPPORTED,
         Code::OutOfOrder | Code::Malformed => return internal(&r.message),
     };
@@ -276,7 +273,12 @@ fn asked<T>(client: &Client, host: Option<&str>, op: Op, pick: Pick<T>) -> Resul
         Some(host) => d.host_fact(host, "the session holds no host by this name"),
         None => d,
     };
-    let answer = client.call(op).map_err(|r| named(refused(r)))?;
+    let answer = client.call(op).map_err(|mut r| {
+        if let (Code::Engine, Some(verb)) = (r.code, client.verb) {
+            r.message = format!("exact {verb}: {}", r.message);
+        }
+        named(refused(r))
+    })?;
     pick(answer).map_err(|other| internal(&format!("an answer of another kind: {other:?}")))
 }
 
@@ -442,13 +444,8 @@ fn find(client: &Client, test_id: &str) -> Result<u32, Diagnostic> {
     }
 }
 
-/// The turn count of the client's last checkpoint.
-fn turns(client: &Client) -> Result<u64, Diagnostic> {
-    ask(
-        client,
-        Op::Turns(0),
-        pick!(Answer::Turns, turns => turns.len() as u64),
-    )
+fn progress(client: &Client) -> Result<api::Progress, Diagnostic> {
+    ask(client, Op::Progress, pick!(Answer::Progress, p => p))
 }
 
 fn released(w: &Work<CapabilityInfo>) -> Value {
@@ -461,38 +458,19 @@ fn outstanding(client: &Client) -> Result<Vec<Work<CapabilityInfo>>, Diagnostic>
     ask(client, Op::Outstanding, pick!(Answer::Work, w => w))
 }
 
-fn verdict(client: &Client, op: Op) -> Result<Verdict, Diagnostic> {
-    ask(client, op, pick!(Answer::Verdict, v => v))
-}
-
-/// What the turns since `from` released and cancelled.
-fn settle(client: &Client, from: u64, delivered_reply: Option<Ticket>) -> Done {
-    let turns = ask(client, Op::Turns(from), pick!(Answer::Turns, t => t))?;
-    if let Some(t) = turns.iter().find(|t| {
-        t.verdict != Verdict::Accepted
-            && !(matches!(t.cause, Cause::Deliver(ticket) if delivered_reply == Some(ticket))
-                && t.verdict.delivered())
-    }) {
-        // The record names the cause: the source of a call whose answer was refused.
-        let all = ask(
-            client,
-            Op::Record(Range::Since(None)),
-            pick!(Answer::Record, r => r),
-        )?;
-        let commit = all.iter().rfind(|r| r.turn == t.index).map(|r| &r.commit);
-        let cause = commit.map_or(String::new(), |c| format!(" ({c})"));
-        return Err(engine_refused(
-            &format!("turn {}{cause}", t.index),
-            t.verdict,
-        ));
-    }
-    let tickets: Vec<u64> = turns.iter().flat_map(|t| t.released.clone()).collect();
-    let mine = |w: &&Work<CapabilityInfo>| tickets.contains(&w.capability.ticket);
-    let all = outstanding(client)?;
-    let released: Vec<Value> = all.iter().filter(mine).map(released).collect();
-    let cancelled: Vec<u64> = turns.iter().flat_map(|t| t.cancelled.clone()).collect();
-    let url = turns.last().map(|t| t.url.clone()).unwrap_or_default();
-    Ok(settled(client, url, released, cancelled))
+fn settle(
+    client: &Client,
+    from: u64,
+    reply: Option<Ticket>,
+) -> Result<(Outcome, api::Progress), Diagnostic> {
+    let op = Op::Effects { from, reply };
+    let effects =
+        ask(client, op, pick!(Answer::Effects, e => e))?.map_err(|(index, verdict, commit)| {
+            engine_refused(&format!("turn {index} ({commit})"), verdict)
+        })?;
+    let work = effects.released.iter().map(released).collect();
+    let outcome = settled(client, effects.url, work, effects.cancelled);
+    Ok((outcome, effects.progress))
 }
 
 fn report_reply_refusal(outcome: &mut Outcome, verdict: Verdict, cause: Option<&str>) {
@@ -532,12 +510,25 @@ fn unrouted(r: crate::api::Unrouted) -> Diagnostic {
 
 /// Post one input and run it as one turn, in one request, so no other runs it.
 fn input(client: &Client, event: Event) -> Done {
-    let from = turns(client)?;
-    let verdict = verdict(client, Op::Input(event))?;
-    if turns(client)? == from {
+    let from = progress(client)?.next_turn;
+    let clock = matches!(event, Event::Clock { .. });
+    let scroll = matches!(event, Event::Scroll { .. });
+    let verdict = ask(client, Op::Input(event), pick!(Answer::Verdict, v => v))?;
+    let (mut done, after) = settle(client, from, None)?;
+    if after.next_turn == from {
         return Err(engine_refused("the input", verdict));
     }
-    settle(client, from, None)
+    if clock {
+        done.result["now_ms"] = json!(after.now_ms);
+    }
+    if let (true, Some(position)) = (scroll, after.position) {
+        done.result["position"] = json!(position);
+        done.text.push_str(&format!(
+            "offset {} of {}px\n",
+            position.offset, position.maximum
+        ));
+    }
+    Ok(done)
 }
 
 fn target(request: &Request) -> &str {
@@ -545,24 +536,26 @@ fn target(request: &Request) -> &str {
 }
 
 pub fn open(request: &Request) -> Outcome {
-    if request.flags.get("handle").copied().unwrap_or(false) && request.host.is_none() {
+    if request.flag("handle") && request.host.is_none() {
         return conflicting("--handle needs a named host, such as web or ios");
     }
-    acted(app(request).and_then(|app| start(&app)), |client| {
-        let (from, url) = (turns(client)?, target(request).to_string());
+    let connected = app(request).and_then(|app| start(&app, request.host));
+    acted(request, connected, |client| {
+        let url = target(request).to_string();
         if let Some(host) = request.host {
             let op = Op::StartOpen {
                 host: host.into(),
                 url,
             };
             let info = asked(client, Some(host), op, pick!(Answer::Handle, h => h))?;
-            if request.flags.get("handle").copied().unwrap_or(false) {
+            if request.flag("handle") {
                 return Ok(handle_outcome(info, client.checkpoint()));
             }
             return wait_handle(client, info.handle, crate::api::LONGEST_WAIT_MS);
         }
+        let from = progress(client)?.next_turn;
         match ask(client, Op::Open(url), pick!(Answer::Opened, o => o))? {
-            Ok(_) => settle(client, from, None),
+            Ok(_) => settle(client, from, None).map(|(outcome, _)| outcome),
             Err(r) => Err(unrouted(r)),
         }
     })
@@ -570,14 +563,17 @@ pub fn open(request: &Request) -> Outcome {
 
 /// Attach to the app's session, or start this executable in session mode.
 /// It prints one line once it answers.
-fn start(app: &Path) -> Result<Client, Diagnostic> {
+fn start(app: &Path, host: Option<&str>) -> Result<Client, Diagnostic> {
     let dir = crate::default_dir(app).map_err(|e| internal(&e.to_string()))?;
     if let Ok(client) = Client::connect(&dir) {
-        return attached(client);
+        return Ok(client);
     }
     let exe = std::env::current_exe().map_err(|e| internal(&e.to_string()))?;
     let mut command = Command::new(&exe);
     command.arg("--session").args([app, &dir]);
+    if host.is_some_and(crate::is_web) {
+        command.arg("web");
+    }
     command.stderr(Stdio::null());
     let child = command.stdout(Stdio::piped()).spawn();
     let mut child = child.map_err(|e| internal(&format!("{}: {e}", exe.display())))?;
@@ -589,7 +585,7 @@ fn start(app: &Path) -> Result<Client, Diagnostic> {
         let message = format!("the session did not start: {}", line.trim());
         return Err(explained(ids::SESSION_NO_APP, message));
     }
-    attached(Client::connect(&dir).map_err(|_| not_running())?)
+    Client::connect(&dir).map_err(|_| not_running())
 }
 
 pub fn press(request: &Request) -> Outcome {
@@ -649,25 +645,8 @@ pub fn scroll(request: &Request) -> Outcome {
             motion,
             position: None,
         };
-        let mut done = input(client, event)
-            .map_err(|d| d.actual(format!("`{}` must be a scroll container", target(r))))?;
-        let turns = ask(client, Op::Turns(0), pick!(Answer::Turns, t => t))?;
-        if let Some(exact_engine_api::Turn {
-            cause:
-                exact_engine_api::Cause::Event(Event::Scroll {
-                    position: Some(position),
-                    ..
-                }),
-            ..
-        }) = turns.last()
-        {
-            done.result["position"] = json!(position);
-            done.text.push_str(&format!(
-                "offset {} of {}px\n",
-                position.offset, position.maximum
-            ));
-        }
-        Ok(done)
+        input(client, event)
+            .map_err(|d| d.actual(format!("`{}` must be a scroll container", target(r))))
     })
 }
 
@@ -684,22 +663,7 @@ pub fn clock(request: &Request) -> Outcome {
         if let Some(host) = r.host {
             return step(client, host, Record::Clock { by_ms });
         }
-        let mut done = input(client, Event::Clock { by_ms })?;
-        let turns = ask(client, Op::Turns(0), pick!(Answer::Turns, t => t))?;
-        done.result["now_ms"] = json!(clock_time(&turns));
-        Ok(done)
-    })
-}
-
-/// Read settled time from captured firings and add subsequent seek intervals.
-pub fn clock_time(turns: &[exact_engine_api::Turn]) -> f64 {
-    use exact_engine_api::Cause;
-    turns.iter().fold(0., |now, t| match &t.cause {
-        Cause::ClockFired(firing) => firing.now_ms,
-        Cause::Event(Event::Clock { by_ms: Some(ms) }) if t.verdict == Verdict::Accepted => {
-            now + ms
-        }
-        _ => now,
+        input(client, Event::Clock { by_ms })
     })
 }
 
@@ -806,7 +770,6 @@ pub fn answer(request: &Request) -> Outcome {
     };
     let ticket: Option<u64> = target(request).parse().ok();
     run(request, |r, client| {
-        let from = turns(client)?;
         let unknown = || engine_refused("the ticket", Verdict::UnknownCapability);
         let mut listed = listed(r, client)?.into_iter().map(|w| w.capability);
         let found = listed.find(|c| Some(c.ticket) == ticket);
@@ -814,6 +777,7 @@ pub fn answer(request: &Request) -> Outcome {
         if let Some(host) = r.host {
             return step(client, host, Record::Reply { capability, reply });
         }
+        let from = progress(client)?.next_turn;
         let ticket = capability.ticket;
         let delivery = ask(
             client,
@@ -822,7 +786,7 @@ pub fn answer(request: &Request) -> Outcome {
         )?;
         match delivery.verdict {
             v if v.delivered() => {
-                let mut outcome = settle(client, from, Some(ticket))?;
+                let (mut outcome, _) = settle(client, from, Some(ticket))?;
                 if matches!(v, Verdict::CommitRefused | Verdict::ReplyRefused) {
                     report_reply_refusal(&mut outcome, v, delivery.refusal.as_deref());
                 }
@@ -971,11 +935,7 @@ pub fn set_token(request: &Request) -> Outcome {
                 format!("`{name}`: supply --in low..high with --step"),
             ));
         }
-        if range.is_some()
-            && !r
-                .host
-                .is_some_and(|host| host.split('#').next() == Some("web"))
-        {
+        if range.is_some() && !r.host.is_some_and(crate::is_web) {
             return Err(explained(
                 ids::SESSION_REFUSED,
                 format!("`{name}`: use set-token web to supply a dial range"),
@@ -1069,9 +1029,8 @@ pub fn undo(request: &Request) -> Outcome {
     let cwd = &request.cwd;
     let client = crate::id(cwd)
         .and_then(|id| Client::connect(&cwd.join(".exact").join(id)))
-        .map_err(|_| app(request).err().unwrap_or_else(not_running))
-        .and_then(attached);
-    acted(client, |client| {
+        .map_err(|_| app(request).err().unwrap_or_else(not_running));
+    acted(request, client, |client| {
         let host = request.host.unwrap_or("web");
         let op = Op::UndoHost {
             host: host.into(),
@@ -1160,8 +1119,9 @@ pub fn close(request: &Request) -> Outcome {
             }
         }
         let session = ["closed", "running"][r.host.is_some() as usize];
-        let engine = r.host.is_none().then(|| exact_session_host::ENGINE.into());
-        closed.extend(engine);
+        if r.host.is_none() && !client.checkpoint().is_empty() {
+            closed.push(exact_session_host::ENGINE.into());
+        }
         let text = format!("closed {:?}; the session is {session}\n", closed);
         let mut result = json!({ "closed": closed, "session": session, "unsaved": left.unsaved });
         if left.unstored_replies > 0 {
@@ -1337,7 +1297,8 @@ const VERIFY_WAIT_MS: u64 = 5_000;
 /// (LLP 1172.025 A8), attaching or starting it; a walk that outlasts a short wait, or one
 /// asked with `--handle`, answers with its handle, and `exact wait` takes the receipt.
 pub fn verify(request: &Request) -> Outcome {
-    acted(app(request).and_then(|app| start(&app)), |client| {
+    let connected = app(request).and_then(|app| start(&app, None));
+    acted(request, connected, |client| {
         let op = Op::StartVerify(api::VerifyRequest {
             depth: request.integer("depth").map(|d| d as u32),
             states: request.integer("states").map(|n| n as u64),

@@ -187,6 +187,29 @@ fn prose_blocks_accept_paragraph_attributes() {
 }
 
 #[test]
+fn rel_on_text_requires_an_inline_link() {
+    let plan = lower(
+        r#"text
+      text "Partner" href="https://example.com" rel="noopener noreferrer""#,
+        false,
+    )
+    .unwrap();
+    assert!(plan.bindings.iter().any(|row| {
+        row.kind == exact_plan::BindingKind::Prop
+            && row.id == exact_kernel_style::PropId::Rel as u16
+            && row.written
+    }));
+
+    for view in [
+        "text\n      text \"Plain\" rel=\"noopener\"",
+        r#"text "Standalone" href="https://example.com" rel="noopener""#,
+    ] {
+        let errors = lower(view, false).unwrap_err();
+        assert_eq!(errors[0].id, "lower-attr-tag", "{view}: {errors:?}");
+    }
+}
+
+#[test]
 fn paragraphs_cannot_be_inline_runs() {
     for mapped in [false, true] {
         for block in ["text", "p"] {

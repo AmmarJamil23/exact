@@ -45,16 +45,26 @@ impl WorkerSession {
     ) {
         self.work_queue.extend(work);
         if !cancelled.is_empty() {
-            if cancelled.len() == 1 && self.work_queue.is_empty() && self.pending_replies.is_empty()
-            {
-                self.cancelled_queue.push_back(cancelled[0]);
-                return;
-            }
             // A request and its cancellation can arrive between carrier polls.
             // Only abort requests the host has actually started.
-            let mut retired: std::collections::BTreeSet<_> = cancelled.iter().copied().collect();
+            // Duplicate tickets share the bit at their first position.
+            let mut taken = 0u8;
+            let mut large: Option<std::collections::BTreeSet<_>> =
+                (cancelled.len() > u8::BITS as usize).then(|| cancelled.iter().copied().collect());
+            let mut take = |ticket: Ticket| {
+                if let Some(set) = &mut large {
+                    return set.remove(&ticket);
+                }
+                let Some(i) = cancelled.iter().position(|&t| t == ticket) else {
+                    return false;
+                };
+                let bit = 1 << i;
+                let first = taken & bit == 0;
+                taken |= bit;
+                first
+            };
             self.work_queue
-                .retain(|request| !retired.remove(&request.capability.ticket));
+                .retain(|request| !take(request.capability.ticket));
             self.pending_replies.retain(|(capability, _)| {
                 #[cfg(exact_mac_modules)]
                 if capability.module.is_some() {
@@ -64,13 +74,10 @@ impl WorkerSession {
                 if capability.app_call.is_some() {
                     return true;
                 }
-                !retired.remove(&capability.ticket)
+                !take(capability.ticket)
             });
-            self.cancelled_queue.extend(
-                cancelled
-                    .into_iter()
-                    .filter(|ticket| retired.remove(ticket)),
-            );
+            self.cancelled_queue
+                .extend(cancelled.iter().copied().filter(|&ticket| take(ticket)));
         }
     }
 

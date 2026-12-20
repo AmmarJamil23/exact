@@ -5,6 +5,35 @@ use audio::State;
 use display::{AudioEvent, AudioTrack};
 
 #[test]
+fn seeded_transport_only_publishes_the_latest_active_load() {
+    assert!(<super::Playlist as exact_windows::Sources>::SYSTEM_PLAYBACK);
+    assert!(!<() as exact_windows::Sources>::SYSTEM_PLAYBACK);
+    let mut status = audio::Status::default();
+    assert!(!status.publish(None));
+    assert!(status.publish(Some(false)));
+    assert!(!status.publish(Some(true)));
+    assert_eq!(status.take(), Some(Some(true)));
+    assert_eq!(status.take(), None);
+    assert!(!status.publish(Some(true)));
+    assert!(status.publish(Some(false)));
+    assert_eq!(status.take(), Some(Some(false)));
+    assert!(status.publish(None));
+    assert_eq!(status.take(), Some(None));
+    assert!(!status.publish(None));
+}
+
+#[cfg(windows)]
+#[test]
+fn seeded_panel_only_accepts_absolute_play_and_pause() {
+    use windows::Media::SystemMediaTransportControlsButton as Button;
+    assert_eq!(audio::button(Button::Play), Some("MediaPlay"));
+    assert_eq!(audio::button(Button::Pause), Some("MediaPause"));
+    for b in [Button::Next, Button::Previous, Button::Stop, Button::Rewind] {
+        assert_eq!(audio::button(b), None);
+    }
+}
+
+#[test]
 fn seeded_same_track_replay_retires_the_first_load() {
     let mut state = State::default();
     let first = AudioTrack {
@@ -21,12 +50,22 @@ fn seeded_same_track_replay_retires_the_first_load() {
         paused: true,
         ..first.clone()
     };
+    assert!(state.update(Some(&pause)));
+    assert_eq!(state.session(false), None);
     assert!(state.update(Some(&first)));
+    assert_eq!(state.session(true), Some(false));
     let old = state.load;
     assert!(!state.update(Some(&first)));
     assert!(state.update(Some(&pause)));
     assert_eq!(state.load, old);
     state.update(Some(&other));
+    let queued = AudioTrack {
+        paused: true,
+        ..other.clone()
+    };
+    state.update(Some(&queued));
+    // Pause can reach the worker before it opens the next decoder.
+    assert_eq!(state.session(false), Some(true));
     state.update(Some(&first));
     assert!(!state.complete(old, AudioEvent::Ended));
     let new = state.load;
@@ -34,6 +73,7 @@ fn seeded_same_track_replay_retires_the_first_load() {
     assert!(!state.complete(new, AudioEvent::Ended));
     assert!(matches!(state.event.take(), Some(AudioEvent::Error)));
     state.update(Some(&pause));
+    assert_eq!(state.session(false), None);
     state.update(Some(&first));
     assert!(!state.complete(new, AudioEvent::Error));
     let active = state.load;

@@ -325,132 +325,69 @@ fn dangling_link(path: &Path) -> Result<Option<PathBuf>, String> {
 pub(super) type PrepareLink =
     fn(&Path, Option<PathBuf>, CompileMode) -> Result<PreparedCollection, String>;
 
-pub(super) type ProcessLink = fn(Begun, Ready, &Path, PreparedCollection, Carrying);
+pub(super) type ProcessLink =
+    fn(&Begun, &Path, PreparedCollection, AppCarriers) -> Result<Live, String>;
 
 pub(super) fn start(
-    begun: Begun,
-    ready: Ready,
+    begun: &Begun,
     app: &Path,
     prepared: PreparedCollection,
-    process: Carrying,
-) {
-    let open = || {
-        if prepared.has_app_sources() {
-            let starts = process(app)?;
-            let carrier = carried::Hostless::new(Ok(starts), CarrierStarts::default());
-            start_carried(
-                begun,
-                &ready,
-                app,
-                prepared,
-                carrier,
-                std::convert::identity,
-            )
-        } else {
-            start_declared(begun, &ready, app, prepared)
-        }
-    };
-    if let Err(why) = open() {
-        let _ = ready.send(Err(why));
-    }
+    carriers: AppCarriers,
+) -> Result<Live, String> {
+    collection(begun, app, prepared, carriers, std::convert::identity)
 }
 
 /// [`start`], the writer behind `door`.
 #[cfg(test)]
-pub(crate) fn start_with<D: Door>(
+pub(crate) fn start_with<D: Door + 'static>(
     begun: Begun,
     ready: Ready,
     app: &Path,
     data: Option<PathBuf>,
     door: impl FnOnce(Worker<CollectionCapability>) -> D,
 ) {
-    match launch_in(
-        &begun.inbox,
+    let live = launch_in(
         begun.tell.clone(),
         app,
         data,
         begun.compile_mode,
         || begun.prepare_dir(),
         door,
-    ) {
-        Ok(engine) => {
-            let _ = ready.send(Ok(()));
-            begun.run(engine, Box::new(|| Err(NO_REMAKE.into())), None)
-        }
-        Err(why) => drop(ready.send(Err(why))),
-    }
+    )
+    .map(|engine| begun.live(engine, Box::new(|| Err(NO_REMAKE.into())), None));
+    begun.started(ready, live);
 }
 
-fn start_declared(
-    begun: Begun,
-    ready: &Ready,
+fn collection<D: Door + 'static>(
+    begun: &Begun,
     app: &Path,
     prepared: PreparedCollection,
-) -> Result<(), String> {
-    let engine = launch_prepared(
-        &begun.inbox,
-        begun.tell.clone(),
-        app,
-        prepared,
-        || begun.prepare_dir(),
-        std::convert::identity,
-    )?;
-    let _ = ready.send(Ok(()));
-    begun.run(engine, Box::new(|| Err(NO_REMAKE.into())), None);
-    Ok(())
-}
-
-/// The collection host's link when the app has a TypeScript implementation.
-pub(super) type ModuleLink =
-    fn(Begun, &Ready, &Path, PreparedCollection, carried::ModuleFactory) -> Result<(), String>;
-
-pub(super) fn start_module(
-    begun: Begun,
-    ready: &Ready,
-    app: &Path,
-    prepared: PreparedCollection,
-    module: carried::ModuleFactory,
-) -> Result<(), String> {
-    if !prepared.has_app_sources() {
-        drop(module);
-        return start_declared(begun, ready, app, prepared);
-    }
-    start_module_carried(begun, ready, app, prepared, module, std::convert::identity)
-}
-
-fn start_module_carried<D: Door>(
-    begun: Begun,
-    ready: &Ready,
-    app: &Path,
-    prepared: PreparedCollection,
-    module: carried::ModuleFactory,
+    carriers: AppCarriers,
     door: impl FnOnce(Worker<CollectionCapability>) -> D,
-) -> Result<(), String> {
-    let carrier = carried::module_carrier(app, prepared.compiled.plan.plan().encode(), module)?;
-    start_carried(begun, ready, app, prepared, carrier, door)
-}
-
-fn start_carried<D: Door>(
-    begun: Begun,
-    ready: &Ready,
-    app: &Path,
-    prepared: PreparedCollection,
-    carrier: carried::Hostless,
-    door: impl FnOnce(Worker<CollectionCapability>) -> D,
-) -> Result<(), String> {
+) -> Result<Live, String> {
+    let carrier = if !prepared.has_app_sources() {
+        None
+    } else if let Some(module) = carriers.module {
+        Some(carried::module_carrier(
+            app,
+            prepared.compiled.plan.plan().encode(),
+            module,
+        )?)
+    } else {
+        let starts = (carriers.process)(app)?;
+        Some(carried::Hostless::new(Ok(starts), CarrierStarts::default()))
+    };
     let engine = launch_prepared(
-        &begun.inbox,
         begun.tell.clone(),
         app,
         prepared,
         || begun.prepare_dir(),
         door,
     )?;
-    // The writer's startup owns the inbox until it has opened the engine.
-    carried::arm_session(&carrier, begun.tell.clone());
-    let _ = ready.send(Ok(()));
-    begun.run(engine, Box::new(|| Err(NO_REMAKE.into())), Some(carrier));
-    Ok(())
+    if let Some(carrier) = &carrier {
+        carried::arm_session(carrier, begun.tell.clone());
+    }
+    Ok(begun.live(engine, Box::new(|| Err(NO_REMAKE.into())), carrier))
 }
 
 /// The engine of an origin session: the started collection, which it dereferences to (the
@@ -476,13 +413,8 @@ impl<D: Door> std::ops::DerefMut for Collected<D> {
     }
 }
 
-/// Start the writer and wait, on the session's inbox, for its launch. The session's loop
-/// runs only once it has an engine, and the start's caller waits for the launch's outcome,
-/// so the launch is awaited here with a bound; nothing else reaches the inbox before the
-/// start answers.
 #[cfg(test)]
 pub(crate) fn launch<D: Door>(
-    inbox: &mpsc::Receiver<Msg>,
     tell: mpsc::Sender<Msg>,
     app: &Path,
     data: Option<PathBuf>,
@@ -490,12 +422,11 @@ pub(crate) fn launch<D: Door>(
     door: impl FnOnce(Worker<CollectionCapability>) -> D,
 ) -> Result<Collected<D>, String> {
     let mode = CompileMode::Development;
-    launch_in(inbox, tell, app, data, mode, prepare_session, door)
+    launch_in(tell, app, data, mode, prepare_session, door)
 }
 
 #[cfg(test)]
 fn launch_in<D: Door>(
-    inbox: &mpsc::Receiver<Msg>,
     tell: mpsc::Sender<Msg>,
     app: &Path,
     data: Option<PathBuf>,
@@ -504,7 +435,7 @@ fn launch_in<D: Door>(
     door: impl FnOnce(Worker<CollectionCapability>) -> D,
 ) -> Result<Collected<D>, String> {
     let prepared = PreparedCollection::compile_in(app, data, mode)?;
-    launch_prepared(inbox, tell, app, prepared, prepare_session, door)
+    launch_prepared(tell, app, prepared, prepare_session, door)
 }
 
 pub(super) fn collection_directory(app_id: &str, name: &str) -> impl FnOnce() -> NativeDirectory {
@@ -541,7 +472,6 @@ fn checked_app_id<'a>(
 
 /// Pump the writer until it answers, then join it when the session is dropped.
 pub(crate) fn launch_prepared<D: Door>(
-    inbox: &mpsc::Receiver<Msg>,
     tell: mpsc::Sender<Msg>,
     app: &Path,
     prepared: PreparedCollection,
@@ -576,8 +506,13 @@ pub(crate) fn launch_prepared<D: Door>(
     prepare_session()?;
     #[cfg(test)]
     let told = tell.clone();
+    // A deferred launch can overlap browser traffic. Wait on the writer alone
+    // until it opens, then send its wakes to the session.
+    let (opening, inbox) = mpsc::channel();
     let wake = move || {
-        let _ = tell.send(Msg::Collected);
+        if opening.send(()).is_err() {
+            let _ = tell.send(Msg::Collected);
+        }
     };
     let envelope = compiled.envelope.clone();
     let identity = identity(app);
@@ -626,8 +561,7 @@ pub(crate) fn launch_prepared<D: Door>(
             .deadline()
             .saturating_duration_since(Instant::now());
         match inbox.recv_timeout(left) {
-            Ok(Msg::Collected) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Ok(_) => continue,
+            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err(format!("the collection `{name}`'s writer did not launch"))
             }
@@ -638,6 +572,7 @@ pub(crate) fn launch_prepared<D: Door>(
             Progress::Refused(why) => return Err(refused(why)),
         };
     };
+    drop(inbox);
     let started = started.with_door(|writer| Posts(door(writer.into_worker())));
     let mut engine = Collected { started, wait: END };
     #[cfg(test)]
@@ -745,28 +680,9 @@ fn draw() -> [u8; 16] {
     bytes
 }
 
-/// `op`, or why an engine that cannot be rebuilt ([`Carries::fixed`]) refuses it: each
-/// operation that would rebuild the engine or write the app's sources, whether the session
-/// or a host would apply it, is answered with why before any compile, host, source write
-/// or journal write. A host's records that change only that host are admitted.
-pub(crate) fn admitted<E: Carries>(engine: &E, op: Op) -> Result<Op, api::Refused> {
-    match engine.fixed().filter(|_| writes(&op)) {
-        Some(why) => Err(api::Refused::new(api::Code::EditRefused, why)),
-        None => Ok(op),
-    }
-}
-
-/// [`admitted`] for an edit the web paint ingress took: each writes the app's sources.
-pub(crate) fn edit_admitted<E: Carries>(engine: &E) -> Result<(), api::Refused> {
-    match engine.fixed() {
-        Some(why) => Err(api::Refused::new(api::Code::EditRefused, why)),
-        None => Ok(()),
-    }
-}
-
 /// Whether `op` rebuilds the engine or writes the app's sources: a style or token edit,
 /// the session's or a host's, a host's undo of one, a board edit, a reopen.
-fn writes(op: &Op) -> bool {
+pub(super) fn writes(op: &Op) -> bool {
     use exact_session_host::Record;
     use exact_studio::api::Op as Board;
     match op {

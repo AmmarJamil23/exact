@@ -594,6 +594,9 @@ fn duo_nested_sheets_follow_the_immediate_presenter() -> Result<()> {
             );
             continue;
         }
+        assert_eq!(state["largeFirst"], true, "default sheet at step {index}");
+        assert_eq!(state["stopCount"], 1, "default sheet at step {index}");
+        assert_eq!(state["hasGrabber"], false, "default sheet at step {index}");
         assert_ne!(state["hits"][taps[depth - 1]], taps[depth - 1]);
         check_guide(
             index,
@@ -792,6 +795,8 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
                 &state["sheetScrollFrame"],
                 &state["sheetContentFrame"],
             );
+            assert_eq!(state["stopCount"], 2);
+            assert_eq!(state["hasGrabber"], true);
             assert_eq!(state["edgeAttached"], true);
             assert_eq!(state["scrollExpands"], !custom);
             assert_eq!(state["widthFollows"], custom);
@@ -801,7 +806,7 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
                 let bottom = state["windowBottom"].as_f64().unwrap();
                 let local = state["sheetBottom"].as_f64().unwrap();
                 let page = state["sheetBounds"][3].as_f64().unwrap();
-                let scroll = state["sheetScrollHeight"].as_f64().unwrap();
+                let scroll = state["sheetScrollFrame"][3].as_f64().unwrap();
                 assert!(
                     (page - bottom - 300.).abs() <= 0.5,
                     "step {index}: {page}, {bottom}"
@@ -889,6 +894,45 @@ fn duo_sheet_buttons_move_the_same_controller() -> Result<()> {
             assert!(!labels.iter().any(|l| l["text"] == "differs"), "{name} {i}");
         }
         assert_eq!(states[4]["modalDepth"], 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "toggle one-stop and resizable UIKit sheet grabbers without replaying the height"]
+fn duo_sheet_grabber_preserves_the_native_stop() -> Result<()> {
+    let page = duo_presentations(
+        "grabber-page",
+        "/safe-areas/sheet-page",
+        &[
+            json!({"press": "Open the page sheet"}),
+            json!({"press": "Auto grabber"}),
+            json!({"press": "Show grabber"}),
+        ],
+    )?;
+    let stops = duo_presentations(
+        "grabber-stops",
+        "/safe-areas/sheet-detents",
+        &[
+            json!({"press": "Open the 300 / large sheet"}),
+            json!({"sheet-large": "yes", "wait-for-clock": "settle"}),
+            json!({"press": "Hide grabber"}),
+            json!({"press": "Auto grabber"}),
+            json!({"press": "300", "wait-for-clock": "settle"}),
+        ],
+    )?;
+    let height = |i: usize| stops[i]["sheetBounds"][3].as_f64().unwrap();
+    assert!(height(2) > height(1) + 100.);
+    assert!((height(5) - height(1)).abs() <= 0.5);
+    for (states, first, count) in [(&page, 1, 1), (&stops, 2, 2)] {
+        for (i, visible) in [true, false, true].into_iter().enumerate() {
+            let s = &states[first + i];
+            assert_eq!(s["hasGrabber"], visible, "step {i} with {count} stops");
+            assert_eq!(s["stopCount"], count);
+            assert_eq!(s["sheetIdentity"], states[first]["sheetIdentity"]);
+            assert_eq!(s["sheetBounds"], states[first]["sheetBounds"]);
+            check_guide(i, &s["sheetScrollFrame"], &s["sheetContentFrame"]);
+        }
     }
     Ok(())
 }

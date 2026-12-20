@@ -296,6 +296,39 @@ fn a_product_checks_each_nonempty_range_once_and_counts_every_reference() {
 }
 
 #[test]
+fn routed_grabbers_are_portable_and_require_closed_values() {
+    let source = r#"routes nav:
+  home "/":
+    detail "/detail" modal-on-compact
+component App:
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationGrabber="hidden":
+          text "Content"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let missing = |host, plan: &Plan| DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap().missing;
+    let key = "prop.navigationGrabber";
+    for host in [
+        AdmissionHost::UIKit,
+        AdmissionHost::AppKit,
+        AdmissionHost::AndroidCanvas,
+        AdmissionHost::Gtk,
+        AdmissionHost::Portable,
+    ] {
+        assert!(!missing(host, &plan).contains_key(key));
+    }
+    let mut seeded = plan.clone();
+    let index = plan.strings.iter().position(|s| s == "hidden").unwrap();
+    seeded.strings.set(index, "shown");
+    assert_eq!(
+        missing(AdmissionHost::UIKit, &seeded).get("value.prop.navigationGrabber"),
+        Some(&1)
+    );
+}
+
+#[test]
 fn native_dialog_sheets_admit_closed_heights_and_grabbers() {
     let compile = |node: &str, attrs: &str| {
         contract::compile(&format!(

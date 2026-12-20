@@ -28,6 +28,21 @@ the window the default title, **Exact**.
 folder. [Sheet](../../apps/sheet/app.contract) marks applied changes as
 unsaved until you undo them all. Typing a draft leaves the title alone.
 
+## Follow the Windows colour scheme
+
+Enable `system-theme` for a packaged display. Files, Player, Sheet and
+Chat already enable it. Put the light colour first in `light-dark()`.
+For example, Sheet uses `background-color="light-dark(#f4f6f9, #171e28)"`.
+Check the foreground and background together. A local
+`color-scheme="light"` keeps a subtree light.
+
+With the app open, change the Windows app mode in **Settings →
+Personalization → Colors**. The display follows the new mode without
+reloading the document. Windows draws the title bar. A dark input or
+textarea uses the desktop Field and FieldText colours. Changing the
+scheme keeps the native editor and its draft. Contrast themes need
+separate testing.
+
 ## Answer a Contract resource in a packaged app
 
 Embed the trusted plan in the product. Give each window an implementation
@@ -89,8 +104,15 @@ to an ID and set `paused` explicitly. Handle `ended` and `error` in Contract.
 Set `Sources::MEDIA_KEYS` to accept Windows media commands. Add
 `MediaPlayPause`, `MediaTrackPrevious` or `MediaTrackNext` to a button's
 space-separated `aria-keyshortcuts`. Handle `MediaPlay` and `MediaPause`
-in a `keydown` action to set the state directly. Player does not register
-with the system transport panel. Video and seeking remain unsupported.
+in a `keydown` action to set the state directly.
+
+Player also sets `Sources::SYSTEM_PLAYBACK`. Start a song and minimize
+the window. Where Windows offers media controls, try Pause and Play in
+Quick Settings. They use the same `MediaPause` and `MediaPlay` actions.
+Opt in only if other apps on the account may observe playback status.
+The panel uses the title “Player” for every track. Next and Previous
+remain window commands. Playback still works without the panel.
+Video and seeking remain unsupported.
 
 ## Read a conversation offline
 
@@ -122,7 +144,11 @@ the conversation.
 Use Up and Down to move between matches. Home and End jump to the
 first and last match. F5 switches between all messages and assistant
 replies within the results. Ctrl+C copies the full selected message.
-This preview cannot send messages or contact a service.
+Choose **Save note** or press Ctrl+Shift+S in the conversation to
+save the selected message as a new Markdown file. Open that file
+with Notes. The suggested name keeps the message number from the
+original conversation. This preview cannot send messages or contact
+a service.
 
 The list keeps stable message numbers across filters. Enable
 `list-seek` and call `scrollIntoView("timeline", key, block="nearest")`
@@ -174,9 +200,14 @@ Check the draft before applying it.
 
 Sheet keeps up to 128 changes in this window. Ctrl+Z and Ctrl+Y undo
 and redo a change in the grid. Inside the input, they edit the
-draft. A new change after Undo drops the redo history. Closing the
-window discards the changes. To keep them, show formulas with F5,
-press Ctrl+A and Ctrl+C in the grid and paste into a new TSV file.
+draft. A new change after Undo drops the redo history.
+
+Apply the draft before choosing **Save a copy** or pressing
+Ctrl+Shift+S in the grid. Choose a new `.tsv` name. The copy keeps
+formulas even when the grid shows their values. It includes empty
+cells through the last column of every row. That padding counts
+towards the 64 KiB limit. The original stays unchanged. The window
+still marks changes against it and discards them on close.
 
 Use the arrows, Home and End to move.
 Hold Shift while moving to select a rectangle. Press Ctrl+A or choose
@@ -200,6 +231,24 @@ The window must keep focus until the write completes. The display
 accepts plain text up to 64 KiB of UTF-8 without embedded nulls.
 It cannot read the clipboard.
 
+## Export a text file
+
+Enable `text-export` in the Windows embedding, set `Sources::TEXT_EXPORT`
+and provide `Sources::MANIFEST` with the `fs.write doc:/` grant.
+Call the text form of `saveFile` in a press action.
+
+```text
+  action saveCopy:
+    saveFile("export", text=body, suggestedName="Draft.md")
+```
+
+Use one filename ending in `.txt`, `.md` or `.tsv` and up to 64 KiB
+of UTF-8 without nulls. Only a foreground press can open the picker.
+Windows creates the new file at the chosen location. The extension
+must match. Cancellation leaves the folder unchanged. A failed write
+shows an error. The action receives no path or success indication.
+Keep edits available for another attempt.
+
 ## Browse a folder
 
 Build [Files](../../apps/files/app.contract) on Windows.
@@ -211,8 +260,9 @@ cargo build --release -p exact-windows --features files --bin exact-files
 
 Choose a local folder at launch or pass its path as the only argument.
 Press Ctrl+F or click **Filter this page** and type part of a name. The
-filter applies to the current page of up to 128 items. It stays active
-as you change folders and pages. Press Ctrl+A and Backspace in the
+filter applies to the current page of up to 128 items. Changing the
+search term shows the first match, even after End. The filter stays
+active as you change folders and pages. Press Ctrl+A and Backspace in the
 field to clear it. Press Tab to return to the folder controls.
 
 Click a folder to enter it or a file to see its byte count.
@@ -292,9 +342,11 @@ cargo run -p contract --bin contract -- build apps/notes/document/app.contract -
 .\target\release\Notes.exe
 ```
 
-Keep the executable and plan together. Choose a local `.md` file or
-type a new name. You can also drop a file onto the executable. Use
-test copies. The editor saves automatically, including on close.
+Keep the executable and plan together. Choose up to eight local
+`.md` files or type a new name. You can also drop the files onto
+the executable. Each opens in its own window. For example, to edit
+two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
+Use test copies. The editor saves automatically, including on close.
 A dot before the file name means a save is pending. Press Ctrl+S
 in the note to save immediately. Close the first
 window before reopening the same file. The empty `.exact-lock` file

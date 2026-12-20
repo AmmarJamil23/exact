@@ -201,7 +201,11 @@ fn inspection_development_bytes_and_printed_positions() {
         let mut reader = serde_json::Deserializer::from_str(&html[value..]).into_iter::<Value>();
         let sites = reader.next().unwrap().unwrap();
         let end = value + reader.byte_offset();
-        for site in sites.as_array().unwrap() {
+        // Notes stores its shared token ranges after the element sites.
+        let (links, elements) = sites.as_array().unwrap().split_last().unwrap();
+        assert!(links["tokens"]["note.ink"].is_array());
+        assert!(!elements.is_empty());
+        for site in elements {
             let offset = site["site"]["source"]["start"].as_u64().unwrap() as usize;
             let prefix = &source[..offset];
             assert_eq!(
@@ -215,10 +219,10 @@ fn inspection_development_bytes_and_printed_positions() {
         }
         // Count precisely the new table, element attributes and lookup in this publication.
         let mut before = format!("{}{}", &html[..start], &html[end..]);
-        let method = before.find("  inspect(id){").unwrap();
-        let next = before[method..].find("  open:hostOpen,").unwrap() + method;
+        let method = before.find("inspect(id){").unwrap();
+        let next = before[method..].find("open:hostOpen,").unwrap() + method;
         before.replace_range(method..next, "");
-        for id in (0..sites.as_array().unwrap().len()).rev() {
+        for id in (0..elements.len()).rev() {
             before = before.replace(&format!(",'data-site':{id}"), "");
         }
         let added = html.len() - before.len();

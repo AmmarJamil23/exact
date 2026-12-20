@@ -11,3 +11,14 @@ fn collection_stops_at_the_first_end_and_sizes_the_first_chunk() {
     };
     assert_eq!(chunk.values.capacity(), 6);
 }
+
+#[test]
+fn one_chunk_keeps_the_input_vector() {
+    for len in [INLINE_LIST_CAP + 1, CHUNK_SIZE] {
+        let children = vec![ZERO_PLACED; len];
+        let start = children.as_ptr();
+        let list = ChildList::from(children);
+        assert_eq!(list.len(), len);
+        assert_eq!(list.chunk_slice(0).as_ptr(), start);
+    }
+}

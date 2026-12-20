@@ -160,6 +160,17 @@ fn indexed_and_linear_checked_tables_match_on_ambiguous_deep_and_constrained_rou
     let indexed = CheckedTable::new(table.clone(), true).expect("indexed");
     let linear = CheckedTable::new(table, false).expect("linear");
 
+    let (row, lookups, _, _) =
+        allocations::measure(|| indexed.matches_pattern_index("/items/special"));
+    assert_eq!(row, Some(1));
+    let (router, refusal) = indexed.launch("/items/special", false);
+    assert_eq!(refusal, None);
+    let ((router, refusal), reselects, _, _) =
+        allocations::measure(|| exact_route::select(&indexed, router, "home"));
+    assert_eq!(refusal, None);
+    assert_eq!(exact_route::depth(&router), 1);
+    assert_eq!((lookups, reselects), (0, 0));
+
     let urls = [
         "/",
         "/items/special",

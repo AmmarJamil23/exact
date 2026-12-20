@@ -1,7 +1,7 @@
 //! Cold-dormant single-session wake-up for content and form routes on `tx_split`
 //! publications.
 //!
-//! Routes whose cold view has no state-reactive collections and no inline tab-key handler
+//! Routes whose cold view has no state-reactive collections, tab keys or root key capture
 //! ship zero eager activation JS: the full cold activation session is extracted to an
 //! SRI-verified ES module `regions/<boot-hash>.js` with Merkle-chained child chunk hashes,
 //! leaving only a single-entry `<script type="importmap">` in `<head>` and a ~1.1 KB inline
@@ -130,6 +130,8 @@ fn eligible(plan: &Plan, defer_nav: bool, doc: &TxDoc, patched: &str) -> bool {
             "data-exact-height-target",
             "r._focus",
             "data-exact-viewport",
+            // A key handler must be able to prevent the default before dispatch returns.
+            crate::events::ROOT_CAPTURE,
         ]
         .iter()
         .any(|s| patched.contains(s))

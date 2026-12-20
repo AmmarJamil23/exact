@@ -196,3 +196,15 @@ fn spoken_allocates_only_the_result_and_reads_atom_names() {
     assert_eq!(text, "Ask the team about this");
     assert_eq!(count, 1);
 }
+
+#[test]
+fn a_unicode_edit_builds_only_one_document_offset_table() {
+    let source = "猫🌱".repeat(1024);
+    let (edit, _, bytes, _) = allocations::measure(|| {
+        exact_markdown::edit(&source, Range::caret(3), exact_markdown::Command::Indent)
+    });
+    assert_eq!(edit.selection, Range::caret(5));
+    assert_eq!(edit.apply(&source), format!("  {source}"));
+    // One u32 per source byte plus the short edit and its ranges.
+    assert!(bytes <= 4 * source.len() + 1024, "{bytes} bytes");
+}

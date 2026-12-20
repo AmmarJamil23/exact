@@ -491,6 +491,14 @@ fn nested(
                         return Ok(());
                     }
                     let value = match (shape, prop) {
+                        (_, PropId::AccessibilityRole) if tag == "select" => {
+                            use crate::projection::nodes;
+                            match crate::routes::split::literal_value(plan, b.expr) {
+                                Some(nodes::SELECT_ROLE) => return Ok(()),
+                                Some(_) => read(census),
+                                None => nodes::live_select_role(plan, b.expr, inner_scope)?,
+                            }
+                        }
                         (Some(_), PropId::TestId) => "s[4]".into(),
                         (Some((shapes, site)), PropId::Text) => {
                             shapes.text(site, census.development)

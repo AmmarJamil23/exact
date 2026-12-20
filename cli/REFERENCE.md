@@ -1668,10 +1668,9 @@ exact open: Open a URL in the app's session, starting the session if none runs.
 
 Usage: exact open [host] <url> [--handle]
 
-The app is the directory's app.contract. Its session holds one engine and the
-work it released, under .exact/, until it is closed; every later verb reaches
-it there. The first open boots at the URL; a later one navigates, as a link
-does.
+Opens this directory's app.contract at the URL. Later opens navigate.
+Web starts from the development publication. The session starts its
+hostless engine when an operation first needs it.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <url>, required. A URL the app's routes declare, such as /notes/2.
@@ -2653,7 +2652,7 @@ Its result, when it passes:
   "additionalProperties": false,
   "properties": {
     "closed": {
-      "description": "The hosts it closed, each having released what it held; `engine` when the session ended.",
+      "description": "The hosts that released their resources. Includes `engine` only when the session closes a running engine.",
       "items": {
         "type": "string"
       },

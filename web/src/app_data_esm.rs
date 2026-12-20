@@ -1081,20 +1081,6 @@ pub(crate) fn runtime(plan: &Plan) -> String {
         )
     };
     let local = module.local_imports;
-    let check_owner = !plan.resource_pages.is_empty() || has_provider || owned || local;
-    let (ready, before_import, before_call) = if check_owner || plan.facts.route_blur.get() {
-        (
-            if owned {
-                "$appMod&&$appMod[fnName]?.pure===true"
-            } else {
-                "$appMod&&!row.afterPages"
-            },
-            "if(!prom&&(hidden||resources[i]?.seq!==seq))continue;",
-            "if(hidden||resources[i]?.seq!==seq)return;",
-        )
-    } else {
-        ("$appMod", "", "")
-    };
     let member = if crate::resource::sources::keyed(plan) {
         "familyRows(resources[row.family]);"
     } else {
@@ -1143,7 +1129,13 @@ pub(crate) fn runtime(plan: &Plan) -> String {
         )
     } else {
         (
-            ready,
+            if owned {
+                "$appMod&&$appMod[fnName]?.pure===true"
+            } else if has_provider || !plan.resource_pages.is_empty() {
+                "$appMod&&!row.afterPages"
+            } else {
+                "$appMod"
+            },
             format!("function {loader}(){{return $appMod?Promise.resolve($appMod):($appModP??={load}.then(m=>($appMod=m)).catch(e=>{{$appModP=null;throw e;}}));}}"),
             "",
             "",
@@ -1185,7 +1177,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
          function appEsmRelease(){{\
            {retire}const jobs=$appPending;$appPending=[];{retire_stream}\
            {release}\
-             {before_import}\
+             if(!prom&&(hidden||resources[i]?.seq!==seq))continue;\
              const settle=(ok,val)=>{{\
                const cur=resources[i];if(hidden||!cur||cur.seq!==seq)return;\
                const verdict=turn(()=>{{\
@@ -1201,7 +1193,10 @@ pub(crate) fn runtime(plan: &Plan) -> String {
                  {member}turn(()=>{{}});\
                }}\
              }};\
-             (prom||$appLoad(fnName{owner}).then(m=>{{{before_call}const fn=m[fnName];if(typeof fn!=='function')throw Error('missing export '+fnName);return {call};}})).then(v=>{start},e=>settle(false,e));\
+             (prom||$appLoad(fnName{owner}).then(m=>{{\
+               if(hidden||resources[i]?.seq!==seq)return;\
+               const fn=m[fnName];if(typeof fn!=='function')throw Error('missing export '+fnName);return {call};\
+             }})).then(v=>{start},e=>settle(false,e));\
            }}\
          }}"
     )
@@ -1294,24 +1289,25 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
             "function release(){",
             "function release(){appEsmRelease();",
         )?;
-        if plan.facts.route_blur.get() {
-            // Each gate pass starts a fresh queue. A refused blur owes the outer pass
-            // its jobs, and an accepted blur can supersede them by changing the key.
-            runtime = replace(
-                &runtime,
-                "function snapshot(){return {",
-                "function snapshot(){return {jobs:$appPending,",
-            )?;
-            runtime = replace(
-                &runtime,
-                "function putBack(saved){",
-                // Loaded exports can return promises during preparation. Observe
-                // their rejections even when rollback discards the delivery.
-                "function putBack(saved){Promise.allSettled($appPending.map(([,,,,promise])=>promise));$appPending=saved.jobs;",
-            )?;
-        } else if runtime.contains("putBack(saved);") {
-            runtime = runtime.replace("putBack(saved);", "$appPending=[];putBack(saved);");
-        }
+        // Each gate pass starts a fresh queue. A synchronous turn during commit
+        // must return the enclosing turn's jobs after releasing its own. A routed
+        // blur skips release and joins its jobs to the enclosing turn instead.
+        runtime = replace(
+            &runtime,
+            "function snapshot(){return {",
+            "function snapshot(){return {jobs:$appPending,",
+        )?;
+        runtime = replace(
+            &runtime,
+            "release();",
+            "release();$appPending=saved?.jobs??[];",
+        )?;
+        // Loaded exports can reject even when rollback discards their replies.
+        runtime = replace(
+            &runtime,
+            "function putBack(saved){",
+            "function putBack(saved){if($appPending.length){Promise.allSettled($appPending.map(([,,,,promise])=>promise));}$appPending=saved.jobs;",
+        )?;
     }
     Ok(runtime)
 }

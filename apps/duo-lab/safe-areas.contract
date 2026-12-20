@@ -223,16 +223,22 @@ component PageSheet:
     width: number
     height: number
     close: action
+  state showGrabber = true
+  action toggleGrabber:
+    showGrabber = !showGrabber
   resource chain = exactNativeChain("sheet-page-sheet") as shape Hierarchy
   resource box = exactGeometry("sheet-page-sheet") as shape Reading
   resource probe = exactGeometry("sheet-page-sheet-probe") as shape Probe
   view:
-    column navigationKey=routeKey navigationPresentation="modal" navigationScroll="sheet-page-sheet" class=Surface:
+    column navigationKey=routeKey navigationPresentation="modal" navigationScroll="sheet-page-sheet" navigationGrabber=(showGrabber ? "visible" : "auto") class=Surface:
       header testId="sheet-page-sheet-header":
         text "Page sheet" role="heading" aria-level=2
       scroll id="sheet-page-sheet" testId="sheet-page-sheet-scroll" flex=1 min-height=0:
         column padding=16 gap=14:
-          button "Done" press=close buttonStyle="filled" testId="sheet-page-done"
+          row gap=8:
+            button (showGrabber ? "Auto grabber" : "Show grabber") press=toggleGrabber buttonStyle="bordered"
+            column flex=1
+            button "Done" press=close buttonStyle="filled" testId="sheet-page-done"
           text "Drag the sheet down a little and let go. It should return to the same size."
           column gap=6:
             text `Sheet ${allocation(box)}` font-weight=600 testId="sheet-page-size"
@@ -329,6 +335,9 @@ component DetentSheet:
   state note = ""
   action write(value: string):
     note = value
+  state hideGrabber = false
+  action toggleGrabber:
+    hideGrabber = !hideGrabber
   state request = ""
   state serial = 0
   action choose(stop: string):
@@ -351,7 +360,7 @@ component DetentSheet:
   derive actual = distances(Reading(frame=box.frame, ownerSize=box.ownerSize))
   derive height = match box.frame { case some(f) => f.height, case none => 0 }
   view:
-    column navigationKey=routeKey navigationPresentation="modal" navigationBar="none" navigationSelectedDetent=selected navigationDetentRequest=serial navigationScroll=name class=Surface:
+    column navigationKey=routeKey navigationPresentation="modal" navigationBar="none" navigationSelectedDetent=selected navigationDetentRequest=serial navigationGrabber=(hideGrabber ? "hidden" : "auto") navigationScroll=name class=Surface:
       scroll id=`sheet-detents-${custom ? "sheet" : "medium"}` testId=`${name}-scroll` flex=1 min-height=0:
         column padding=16 gap=10:
           row gap=8 align-items="center":
@@ -359,7 +368,10 @@ component DetentSheet:
             button "Large" press=choose("large") buttonStyle="bordered" testId=(custom ? "sheet-detents-large" : "sheet-detents-medium-large")
             column flex=1
             button "Done" press=close buttonStyle="filled" testId=(custom ? "sheet-detents-done" : "sheet-detents-medium-done")
-          text `Content height ${round(height * 10) / 10}` font-weight=600 testId=`${name}-height`
+          row gap=8 align-items="center":
+            text `Content height ${round(height * 10) / 10}` font-weight=600 testId=`${name}-height`
+            column flex=1
+            button (hideGrabber ? "Auto grabber" : "Hide grabber") press=toggleGrabber buttonStyle="bordered"
           input value=note input=write placeholder="Type to raise the keyboard" aria-label="Note" testId=`${name}-field`
           column gap=8 testId=`${name}-content-root`:
             text `Controller  ${reading(safe)}` testId=`${name}-band`
@@ -381,4 +393,4 @@ component DetentSheet:
           column gap=8 padding-top=8:
             text "Try the grabber" font-weight=600
             text (custom ? "Drag the grabber up to expand. Drag back to 300 and tap the counter behind the sheet." : "Drag the grabber between Medium and Large. The sheet blocks the counter at both heights.")
-            text "The requested stop changes only when you press a height button." color="-exact-secondary-label"
+            text "Hide the grabber and bring it back. The sheet should stay at the height you chose." color="-exact-secondary-label"

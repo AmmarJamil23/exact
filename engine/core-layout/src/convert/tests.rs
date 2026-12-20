@@ -198,6 +198,13 @@ fn repeated_rows_share_computed_and_solver_styles() {
     mount_rows(&mut driver);
     while !driver.commit() {}
     assert_eq!(driver.styled.len(), 8);
+    let kept = driver.styled[0].1.clone();
+    driver.begin();
+    let (hit, _) = driver.styled_cached(kind, &kept, None).unwrap();
+    assert!(Rc::ptr_eq(&hit, &kept));
+    assert!(driver.styled_before.is_none());
+    while !driver.commit() {}
+
     let computed = |i| &driver.nodes.find(&crate::slot_key(slot(i))).unwrap().style;
     let solved = |i| {
         let (job, key) = driver.solver_box(slot(i)).unwrap();
@@ -345,4 +352,27 @@ fn absolute_offset_misses_reject_vertical_origins_first() {
     assert_eq!(**computed(1), padded);
     assert_eq!(**computed(3), shifted);
     assert_ne!(computed(0), computed(1));
+}
+
+#[test]
+fn dirty_slots_keep_order_and_generation_across_the_index_threshold() {
+    use crate::FlushMarks;
+    use exact_core::SlotId;
+
+    let mut marks = FlushMarks(NodeMarks::default(), FragmentArena::default());
+    let mut slots = alloc::vec::Vec::new();
+    for i in 0..FlushMarks::LIMIT {
+        let slot = SlotId::initial(i as u32);
+        marks.push(&mut slots, slot);
+        marks.push(&mut slots, slot);
+        assert_eq!(slots[i], slot);
+    }
+    assert!(marks.0.is_empty());
+    let mut next = slots[0];
+    next.generation += 1;
+    for slot in [next, slots[0], next] {
+        marks.push(&mut slots, slot);
+    }
+    assert_eq!(slots.len(), FlushMarks::LIMIT + 1);
+    assert_eq!(slots.last(), Some(&next));
 }

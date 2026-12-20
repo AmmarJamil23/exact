@@ -164,9 +164,10 @@ Implemented in `cli/src/ops/dev/` using Rust standard library `std::net::TcpList
 - **Serving and `routes.json` resolution:**
   - Serves on `127.0.0.1:<port>` (preventing path traversal outside the active generation root).
   - Reads `routes.json` (`[{ pattern, document, status?, redirect? }]`, per `web/src/routes.rs:555-593`) from the active generation:
-    1. For a static asset, exclude the query and percent-decode the path once as UTF-8. Keep a literal `+` intact. Reject parent segments in the decoded path before looking up the file in the active generation.
-    2. Matching route in `routes.json`: honors `308` redirects and serves the route's `document` (e.g. `index.html` or `routes/<i>.html` for parametric routes) with its declared status.
-    3. Otherwise serves `404.html` (status 404) when present, or a plain 404 response.
+    1. Match an exact route or redirect first.
+    2. Serve an existing asset before a parameter route so `/:id` cannot capture `routes.json` or a script. For file lookup, exclude the query and percent-decode the path once as UTF-8. Keep a literal `+` intact and reject parent segments.
+    3. Match parameter routes on the original path. They take precedence over HTML files (`.htm` and `.html`, ignoring case) and paths containing an escaped slash. Both exact and parameter routes use the declared document or redirect and its status.
+    4. If nothing matches, try the requested file or directory index, then `404.html` with status 404 or a plain 404 response.
   - When the latest build failed (`verdict != Pass`), serves an HTML diagnostic error page (status 500) carrying the formatted diagnostics and the same reload polling script so saving a fix automatically recovers the tab.
   - Exposes `/__exact_dev/version` (`text/plain`, `cache-control: no-store`) returning the current `"<run-id>-<gen>"` revision token.
   - For all `text/html` responses served by `exact dev` (including `404.html` and the error page), injects a script that reloads when the token changes. A visible page polls `/__exact_dev/version?<token>`. If the token still matches, the server waits up to 400 ms for a new revision. Hidden pages poll without holding a connection open.

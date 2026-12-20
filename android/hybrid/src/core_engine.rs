@@ -152,6 +152,9 @@ fn from_plan(
     };
     #[cfg(all(exact_native, exact_android_placement))]
     engine.set_list_placement(true, 0.);
+    // Launch tasks run before the activity receives window focus.
+    #[cfg(any(exact_page, not(exact_core_product)))]
+    engine.set_window_focus(false);
     engine.set_native_button_sizing(true);
     engine.set_portable_symbols(true);
     engine.set_drawn_bars(true);

@@ -1,14 +1,14 @@
 {
   "apps/web-fixture/tabs": {
-    "404.html": "7f7f184e939dafe95539bc31e98a854fedfbcc6e5bdb30bc9019fdcda5ce3f5a",
-    "cart/index.html": "282ff2dd5e4276a8e3b86ee3fb4f40be90dd274cb1e6dca4c6c83c7556377334",
-    "index.html": "da566a7b5260019090e3f348a752d05c230fe3e980735b992bf0ff7f4267107d",
+    "404.html": "65d8cd9d13f706bac557521b4433661ce0ebb255ff342da094908e4196e99b60",
+    "cart/index.html": "2a02c23dc3ed9c313015e9d4e3a26a26f7ca74638cae7b57cfb54d51d5a43455",
+    "index.html": "fe5184edcebd8d31d87e28a09e7a0cf3c0629555ea8370899f9fc6c6248c0a1d",
     "regions/AnkGNdPHhI8-VuOMB6bengyHeOEBQRb0XHGndoVS7c0.js": "02790635d3c7848f3e56e38c07a6de9e0c8778e1014116f45c71a7768552edcd",
+    "regions/F_DOawgbIZesmhNE-w6olV7KZaR5f3EuKoJirXakjWU.js": "17f0ce6b081b2197ac9a1344fb0ea8955eca65a4797f712e2a8262ad76a48d65",
     "regions/PgMUK-xiGLZcT_UaNDOR3BXtm-376R_E9yAxi0NliO4.js": "3e03142bec6218b65c4ff51a343391dc15ed9bedfbe91fc4f720318b436588ee",
-    "regions/gOIOAKr9n69l7oYcbtFxI03BjjziiqETxOTZTigwlnk.js": "80e20e00aafd9faf65ee861c6ed171234dc18e3ce28aa113c4e4d94e28309679",
     "routes.json": "4ed027aa781314d9dab2610fb5f016de9ad1abf835978b24e120dbec1a56c7f2",
-    "routes/1.html": "cd635144e7c08b866029ff98ded37db8f2c61869a8062cb1a5e718b6ebb6016e",
-    "routes/2.html": "1e15c798684a3e89069c582b792ee5ae71420825bcd3c0ec5fd38d762c0059ea",
-    "search/index.html": "8bb57e7c587924b0a0319a3ff61a5c7463c108ddb013ae493aeb3de4245e2fd5"
+    "routes/1.html": "64330ca81b6355d234a5e3af6dd84f169c0669ee728a317643e9c5fb2b4741cf",
+    "routes/2.html": "919a96f2215c3ae3da00399db8921ca2355dc60625d8afbe55975d235e506554",
+    "search/index.html": "bff906fedec14d68c2b7ecb5cb0f8ecba11bb4e3765dc2959fa213a9078540be"
   }
 }

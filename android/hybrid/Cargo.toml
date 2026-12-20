@@ -91,4 +91,5 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_local_calls)',
   'cfg(exact_field_sizing)',
   'cfg(exact_wall_clock)',
+  'cfg(exact_page)',
 ] }

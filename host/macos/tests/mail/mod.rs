@@ -4,6 +4,7 @@ mod dialog;
 mod load;
 mod network;
 mod placement;
+mod probe;
 mod retained;
 mod selection;
 mod store;
@@ -913,18 +914,7 @@ fn exercise_mail(ibex: bool) {
         ),
         visible,
     );
-    // Each step depends on the preceding local turn, including the app reply to Tab.
-    let probe = run_with_probe_and_script(
-        &out.join("MailBench.app/Contents/MacOS/MailBench"),
-        &home.path().join("script.json"),
-        Some("key:Tab:48;key:j:38;key:s:1;range:batch:50"),
-    );
-    assert_eq!(probe["script"]["missed"], serde_json::json!([]));
-    assert_eq!(probe["script"]["steps"], 4);
-    let texts = probe["texts"].as_array().unwrap();
-    for text in ["Updates", "Thread 50001", "later unread 50"] {
-        assert!(texts.iter().any(|value| value == text), "missing {text}");
-    }
+    probe::check_script(&out, home.path());
     let bytes = fs::read(home.path().join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     fs::write(

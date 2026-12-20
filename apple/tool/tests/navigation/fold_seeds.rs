@@ -685,6 +685,24 @@ pub fn compile_applier_probe(
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
         (
+            "leaf_rows_only",
+            "sameChildren, let view = views[n.node]",
+            "oldKids.isEmpty, sameChildren, let view = views[n.node]",
+            "translation reconfigured 514 container rows",
+        ),
+        (
+            "ignore_child_order",
+            "sameChildren, let view = views[n.node]",
+            "oldKids.count == children.count, let view = views[n.node]",
+            "child order, row and caption edits need updates",
+        ),
+        (
+            "skip_group_name",
+            "&& (oldKids.isEmpty || !accessCustom.contains(n.node))",
+            "",
+            "translated group kept a stale name",
+        ),
+        (
             "vertical_rows_only",
             "old.x != n.x || old.y != n.y",
             "old.x == n.x && old.y != n.y",

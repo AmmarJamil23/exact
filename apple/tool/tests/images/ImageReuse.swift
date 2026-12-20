@@ -43,7 +43,9 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
     Task { @MainActor in
       var report: [String: Any] = [:]
       do {
-        if args[3] == "same-turn" {
+        if args[3] == "redisplay" {
+          report = try await fixture.redisplay(args[1])
+        } else if args[3] == "same-turn" {
           report = try await fixture.sameTurn(args[1])
         } else if let screenSize {
           report = try await fixture.screen(args[1], size: screenSize)
@@ -127,6 +129,62 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
     }
     throw NSError(
       domain: "the server did not receive \(count) initial requests at \(prefix)", code: 1)
+  }
+
+  func redisplay(_ prefix: String) async throws -> [String: Any] {
+    loader.setDecodedLimit(65536)
+    let size = CGSize(width: 40, height: 20)
+    var report: [String: Any] = [:]
+    func wait(_ condition: () -> Bool) async throws {
+      let limit = CACurrentMediaTime() + 10
+      while !condition() {
+        guard CACurrentMediaTime() < limit else { throw URLError(.timedOut) }
+        try await Task.sleep(nanoseconds: 10_000_000)
+      }
+    }
+    for mode in ["headers", "body", "late", "visible"] {
+      let url = URL(string: prefix + "/" + mode)!
+      let release = url.appendingPathComponent("release")
+      var first: Result<LoadedImage, Error>?
+      var next: Result<LoadedImage, Error>?
+      func showAgain() { loader.load(url, pixels: size, fit: 2) { next = $0 } }
+      let ticket = loader.load(url, pixels: size, fit: 2) { result in
+        first = result
+        // The last consumer can request a replacement from the completion itself.
+        if mode == "visible" { showAgain() }
+      }
+      if mode != "visible" {
+        if mode == "headers" {
+          try awaitRequests(url.absoluteString, count: 1)
+        } else {
+          try await wait { self.loader.flights[url]?.receivedByteCount() == 1024 }
+        }
+        loader.cancel(url, ticket)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        if mode != "late" { showAgain() }
+        _ = try await URLSession.shared.data(from: release)
+        if mode == "late" {
+          try await wait { self.loader.flights[url] == nil }
+          showAgain()
+        }
+      }
+      try await wait { next != nil }
+      _ = try first?.get()
+      let image = try next!.get().image.cgImage!
+      var pixel = [UInt8](repeating: 0, count: 4)
+      CIContext().render(
+        CIImage(cgImage: image), toBitmap: &pixel, rowBytes: 4,
+        bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8,
+        colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+      guard (first != nil) == (mode == "visible") else { throw URLError(.cancelled) }
+      report[mode] = [
+        "orange": pixel[0] > 220 && pixel[2] < 30,
+        "blue": pixel[0] < 20 && pixel[2] > 210,
+        "ram": loader.cachedRemoteLoaded(url: url, pixels: size, fit: 2, scale: 1) != nil,
+        "disk": loader.diskCache.cachedByteCount(for: url) != nil,
+      ]
+    }
+    return report
   }
 
   func sameTurn(_ prefix: String) async throws -> [String: Any] {

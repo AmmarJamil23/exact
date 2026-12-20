@@ -71,7 +71,13 @@ fn install_link_tools(tools: &Path) {
     tool(
         "cargo",
         r#"
-for piece in session shown; do
+pieces="session shown"
+case " $* " in
+  *" -p exact-apple-account-origin "*)
+    printf '%s\n' "$@" > "$EXACT_APPLE_TOOLS/account-args"
+    pieces=account_origin ;;
+esac
+for piece in $pieces; do
     touch "$EXACT_APPLE_TOOLS/$piece.a"
     printf '{"reason":"compiler-artifact","target":{"name":"exact_apple_%s"},"filenames":["%s/%s.a"]}\n' "$piece" "$EXACT_APPLE_TOOLS" "$piece"
 done
@@ -134,6 +140,50 @@ fn link_command(tools: &Path, app: &Path, owner: &str) -> Command {
         .env_remove("EXACT_DEVICE_DSYM")
         .env_remove("EXACT_HOURLY_SHARED_PRODUCTS");
     command
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn account_archive_uses_the_scene_catalogue_read_by_swift() {
+    let temp = tempfile::tempdir().unwrap();
+    let tools = temp.path();
+    install_link_tools(tools);
+    let fixture = root().join("contract/tests/fixtures/account");
+    let source = fs::read_to_string(fixture.join("app.contract")).unwrap();
+    fs::copy(fixture.join("app.json"), tools.join("app.json")).unwrap();
+    let app = tools.join("app.contract");
+    let mut directories = std::collections::BTreeSet::new();
+    for (column, admission) in [("column:", false), ("column color-scheme=\"dark\":", true)] {
+        fs::write(&app, source.replace("column:", column)).unwrap();
+        let output = link_command(tools, tools, "linker")
+            .env("EXACT_HOURLY_PRIVATE_TARGET", tools)
+            .args(["build", "simulator", "--app"])
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let bundle = Path::new(report["result"]["bundle"].as_str().unwrap());
+        let swift = fs::read_to_string(bundle.parent().unwrap().join("Scene.swift")).unwrap();
+        let (_, reader) = build::scene_headers(admission, false, true, true, false, false);
+        assert!(swift == reader, "unexpected Swift catalogue for {column}");
+        let args = fs::read_to_string(tools.join("account-args")).unwrap();
+        let flags = args
+            .lines()
+            .find(|arg| arg.starts_with("build.rustflags="))
+            .unwrap_or("");
+        assert!(
+            flags.contains("exact_typography") && flags.contains("exact_native"),
+            "{args}"
+        );
+        assert_eq!(flags.contains("exact_scene_admission"), admission, "{args}");
+        let directory = args
+            .lines()
+            .skip_while(|arg| *arg != "--target-dir")
+            .nth(1)
+            .unwrap();
+        assert!(directories.insert(directory.to_owned()), "{directory}");
+    }
 }
 
 #[cfg(target_os = "macos")]

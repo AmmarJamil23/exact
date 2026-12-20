@@ -449,16 +449,24 @@ impl Navigation {
                 } else {
                     0
                 };
+            let mut grabber = 0;
             let (selected, serial) = r
                 .key
                 .and_then(|key| {
                     let entry = sides.entries.get(&key)?.0;
-                    if entry.node != r.node || entry.modal_group == 0 {
+                    if entry.node != r.node
+                        || entry.presentation != exact_scene::Presentation::Sheet as u32
+                    {
                         return None;
                     }
                     let route = plan.routes.get(entry.route.checked_sub(1)? as usize)?;
                     let row = reader.get(numbers.resolve(reader, r.node)?)?;
                     let props = row.properties.carried()?;
+                    if let Some(Value::Str(word)) = props.get(PropId::NavigationGrabber as u16) {
+                        grabber = word
+                            .with_str(exact_core_plan::native_tables::grabber)
+                            .unwrap_or_default();
+                    }
                     let Value::Str(request) = props.get(PropId::NavigationSelectedDetent as u16)?
                     else {
                         return None;
@@ -492,6 +500,7 @@ impl Navigation {
                     implicit_backgrounds,
                     selected,
                     serial,
+                    grabber,
                 ),
                 title,
             );

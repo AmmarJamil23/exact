@@ -459,6 +459,7 @@ impl WorkerCore {
 
     // Neither a successful acknowledgement nor a cancel decision needs a new frame.
     fn publish_updates(&self, updates: impl IntoIterator<Item = WindowUpdate>) {
+        // Encoding a command can walk a whole string. Keep that work outside the main-thread lock.
         let batch: Vec<_> = updates.into_iter().collect();
         if batch.is_empty() {
             return;
@@ -595,7 +596,7 @@ use reader::Readers;
 mod reader {
     use super::*;
 
-    #[derive(Clone)]
+    #[derive(Clone, PartialEq)]
     struct Document {
         since: u64,
         generation: u32,
@@ -607,26 +608,29 @@ mod reader {
     pub(super) struct Readers {
         session: u64,
         revision: u64,
-        documents: BTreeMap<u32, Document>,
+        documents: Arc<BTreeMap<u32, Document>>,
     }
 
     impl Readers {
         pub(super) fn project(engine: &CoreEngine, previous: Option<&Frame>, r: &Revision) -> Self {
+            let previous = previous.filter(|f| f.readers.session == r.header.session);
             let mut next = Self {
                 session: r.header.session,
                 revision: r.header.revision,
-                ..Self::default()
+                documents: previous
+                    .filter(|_| r.header.whole == 0)
+                    .map(|f| f.readers.documents.clone())
+                    .unwrap_or_default(),
             };
-            let previous = previous.filter(|f| f.readers.session == next.session);
-            if let Some(last) = previous.filter(|_| r.header.whole == 0) {
-                next.documents.clone_from(&last.readers.documents);
-            }
             if !next.documents.is_empty() {
                 for removed in &r.removals {
                     if removed.table == exact_scene::Table::Node as u32
                         || removed.table == exact_scene::Table::WebViewSource as u32
                     {
-                        next.documents.remove(&(removed.key as u32));
+                        let id = removed.key as u32;
+                        if next.documents.contains_key(&id) {
+                            Arc::make_mut(&mut next.documents).remove(&id);
+                        }
                     }
                 }
                 for node in &r.nodes {
@@ -649,23 +653,23 @@ mod reader {
             if let Some((target, number, source)) = engine.webview_grant(node) {
                 let since = previous
                     .and_then(|frame| frame.readers.documents.get(&node))
-                    .filter(|doc| {
-                        doc.generation == target.generation
-                            && doc.number == number
-                            && doc.source == source
+                    .filter(|d| {
+                        d.generation == target.generation
+                            && d.number == number
+                            && d.source == source
                     })
-                    .map_or(self.revision, |doc| doc.since);
-                self.documents.insert(
-                    node,
-                    Document {
-                        since,
-                        generation: target.generation,
-                        number,
-                        source,
-                    },
-                );
-            } else {
-                self.documents.remove(&node);
+                    .map_or(self.revision, |d| d.since);
+                let doc = Document {
+                    since,
+                    generation: target.generation,
+                    number,
+                    source,
+                };
+                if self.documents.get(&node) != Some(&doc) {
+                    Arc::make_mut(&mut self.documents).insert(node, doc);
+                }
+            } else if self.documents.contains_key(&node) {
+                Arc::make_mut(&mut self.documents).remove(&node);
             }
         }
 
@@ -907,8 +911,12 @@ pub(super) fn project<T: Copy + PartialEq>(
     let mut matched = 0;
     for row in rows.by_ref() {
         if old.get(matched) != Some(&row) {
-            let prefix = old[..matched].iter().copied();
-            return prefix.chain([row]).chain(rows).collect();
+            let (lower, _) = rows.size_hint();
+            let mut out = Vec::with_capacity(old.len().max(matched + 1 + lower));
+            out.extend_from_slice(&old[..matched]);
+            out.push(row);
+            out.extend(rows);
+            return Arc::from(out);
         }
         matched += 1;
     }
@@ -1044,7 +1052,12 @@ impl WorkerCore {
                 prior.map(|f| &f.clearance),
                 engine.navigation_scroll_clearances().into_iter(),
             ),
-            ..Frame::default()
+            #[cfg(test)]
+            identifier_visits: 0,
+            fixed_identifiers: false,
+            reader_stamp: None,
+            stamp: None,
+            rows: None,
         };
         #[cfg(all(exact_core_product, exact_tier2_text))]
         names.fonts.project(engine, revision);

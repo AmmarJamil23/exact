@@ -989,6 +989,32 @@ component App:
         emitted
     };
     let output = render(source, true);
+    assert!(!output.contains("applyRouteGrabber"));
+    let only_grabber = source.replace(
+        "navigationSelectedDetent=stop",
+        r#"navigationGrabber="visible""#,
+    );
+    let grabber = render(&only_grabber, true);
+    assert!(grabber.contains("applyRouteGrabber(view, root, sheet, initial: true)"));
+    assert!(grabber.contains("if change.grabber"));
+    let both = render(
+        &only_grabber.replace(
+            "navigationGrabber=",
+            "navigationSelectedDetent=stop navigationGrabber=",
+        ),
+        true,
+    );
+    assert!(both.contains("if change.stop, let id = requestedSheetStop("));
+    assert!(!grabber.contains("sheet.selectedDetentIdentifier ="));
+    assert!(!render(&only_grabber, false).contains("applyRouteGrabber"));
+    let dialog = source
+        .replace(" navigationSelectedDetent=stop", "")
+        .replace(
+            r#"text "Content""#,
+            r#"dialog id="menu" navigationGrabber="hidden":
+            text "Menu""#,
+        );
+    assert!(!render(&dialog, true).contains("applyRouteGrabber"));
     assert!(output.contains("func requestedSheetStop("));
     assert!(output.contains("old.detent_request != row.detent_request"));
     assert_eq!(

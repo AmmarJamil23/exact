@@ -206,6 +206,18 @@ impl SwiftHooks {
         self.route_splits = window_hooks::route_split_specs(plan);
         self.route_detents = window_hooks::route_detent_specs(plan);
         self.sheet_options = window_hooks::sheet_options(plan);
+        self.route_grabber = navigation
+            && crate::selection::route_sheets(plan)
+            && plan.nodes.iter().any(|node| {
+                let has = |prop: exact_schema::PropId| {
+                    node.bindings.iter().any(|id| {
+                        let binding = plan.binding(id);
+                        binding.kind == exact_plan::BindingKind::Prop && binding.id == prop as u16
+                    })
+                };
+                has(exact_schema::PropId::NavigationGrabber)
+                    && has(exact_schema::PropId::NavigationKey)
+            });
         self.selected_stop = navigation
             && crate::selection::native_property(
                 plan,
@@ -403,6 +415,7 @@ pub(super) struct SwiftHooks {
     pub route_sheet_sizes: Vec<exact_plan::RouteSheetSizesRow>,
     pub route_detents: Vec<(u32, Vec<String>)>,
     pub selected_stop: bool,
+    pub route_grabber: bool,
     pub sheet_options: Vec<(exact_plan::RouteSheetOptionsRow, Option<String>)>,
     pub window_split_acceptance: bool,
     pub tier2_text: bool,
@@ -522,7 +535,7 @@ impl SwiftHooks {
             let _ = writeln!(out, "typealias ViewportScrollBase = {scroll}");
             scroll = "ViewportScroll";
         }
-        if self.scroll && !self.canvas && (self.owner.scroll_geometry || universal) {
+        if self.scroll && !self.canvas && self.owner.scroll_geometry {
             let _ = writeln!(out, "typealias GeometryScrollBase = {scroll}");
             out.push_str(include_str!("../../../swift/ScrollGeometry.swift"));
             scroll = "GeometryScroll";

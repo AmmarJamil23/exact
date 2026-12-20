@@ -1,8 +1,11 @@
 //! Keep the live draft on the window thread. Only the last presented
-//! bounds and focus cross back from the engine.
+//! bounds, colours and focus cross back from the engine.
 use super::{Display, Input, Message, Port};
 use crate::field::{Control, Face, FieldHost};
-use exact_windows_editor::{tsf::Line, Edit, Field};
+use exact_windows_editor::{
+    tsf::{Contrast, Line},
+    Edit, Field,
+};
 use windows::{
     core::{w, Error, Result},
     Win32::{
@@ -23,7 +26,7 @@ struct Placement {
 
 #[derive(Default)]
 pub(crate) struct Pending {
-    last: Option<(u64, bool)>,
+    last: Option<(u64, bool, Option<(u32, u32)>)>,
     next: Option<Placement>,
 }
 
@@ -39,10 +42,11 @@ pub(super) fn publish<C: crate::Sources>(
     face.area = display::frame::Grid::new(display.host.size(), size).rect(face.area);
     let notify = {
         let mut pending = display.view.targets.field.lock().unwrap();
-        if pending.last == Some((version, focused)) {
+        let key = (version, focused, face.colors);
+        if pending.last == Some(key) {
             return Ok(());
         }
-        pending.last = Some((version, focused));
+        pending.last = Some(key);
         pending
             .next
             .replace(Placement {
@@ -182,6 +186,16 @@ impl FieldHost for Port {
             return Err(E_UNEXPECTED.into());
         }
         control.revision.set(version);
+        let rgb = |rgba: u32| {
+            let [r, g, b, _] = rgba.to_be_bytes();
+            COLORREF(u32::from_le_bytes([r, g, b, 0]))
+        };
+        let colors = face.colors.map(|(paper, text)| Contrast {
+            paper: rgb(paper),
+            text: rgb(text),
+        });
+        let recolor = control.line.contrast() != colors;
+        control.line.set_contrast(colors);
         let area = face.area;
         let hwnd = control.hwnd;
         let r = RECT {
@@ -202,7 +216,8 @@ impl FieldHost for Port {
                 area.h,
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             )?;
-        } else if clipped {
+        }
+        if clipped || recolor {
             control.invalidate(WM_SIZE)?;
         }
         let parent = HWND(self.hwnd);

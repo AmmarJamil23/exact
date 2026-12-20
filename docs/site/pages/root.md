@@ -4,7 +4,7 @@
 
 [expo/exact](https://github.com/expo/exact) · [v3.0.1](./home.md)
 
-[Get started](./home.md)
+[Docs](./home.md)
 
 Build for iOS, macOS, Android, Windows, and Linux.
 

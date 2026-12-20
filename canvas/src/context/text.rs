@@ -4,39 +4,99 @@
 //! `maxWidth` are resolved here, so the list carries a run's left end on its
 //! alphabetic baseline and its squeeze.
 
-use super::{Context2d, DomException, Inner, Spacing};
+use super::{Context2d, DomException, Inner};
 use crate::font::{self, Estimate, Font, RawMetrics, TextMetrics, TextRun};
 use crate::list::Op;
 use std::borrow::Cow;
 use std::sync::Arc;
 
-/// `letterSpacing`/`wordSpacing`: a CSS length with a unit (Chrome refuses a
-/// bare `0` and percentages). `em`, `rem`, `ex` and `ch` follow the font in force.
-/// `ex` and `ch` are half an em, CSS's value where the font's own x-height
-/// and `0` advance are not measured (CSS Values 4 §6.1.1).
-fn spacing(v: &str) -> Option<Spacing> {
-    let t = v.trim();
-    // The first 'e' can start an exponent, as in `1e-1em`.
-    let n = t.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let unit = &t[n.len()..];
-    let value = font::num(n)?;
-    let (px, em) = if unit.eq_ignore_ascii_case("em") || unit.eq_ignore_ascii_case("rem") {
-        (0.0, value)
-    } else if unit.eq_ignore_ascii_case("ex") || unit.eq_ignore_ascii_case("ch") {
-        (0.0, value / 2.0)
-    } else {
-        (font::length_px(t, false)?, 0.0)
-    };
+/// A `letterSpacing` or `wordSpacing`: the authored text, and its length as
+/// `px` plus `em` of the font in force when text is measured or drawn, as
+/// Chrome resolves a font-relative spacing again when the font changes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Spacing {
+    pub(crate) text: Cow<'static, str>,
+    pub(crate) px: f64,
+    pub(crate) em: f64,
+}
+
+impl Default for Spacing {
+    fn default() -> Self {
+        Spacing {
+            text: Cow::Borrowed("0px"),
+            px: 0.0,
+            em: 0.0,
+        }
+    }
+}
+
+impl Spacing {
+    /// Its length in px under a font of `size` px.
+    pub(crate) fn used(&self, size: f64) -> f64 {
+        self.px + self.em * size
+    }
+}
+
+/// The text attributes (LLP 1056 D8): what shapes a run, and where it goes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TextState {
+    pub(crate) font: Arc<Font>,
+    /// `letterSpacing` and `wordSpacing`.
+    pub(crate) letter_spacing: Spacing,
+    pub(crate) word_spacing: Spacing,
+    pub(crate) kerning: u8,
+    pub(crate) rendering: u8,
+    pub(crate) align: u8,
+    pub(crate) baseline: u8,
+    /// 0 ltr, 1 rtl, 2 inherit.
+    pub(crate) direction: u8,
+}
+
+impl Default for TextState {
+    fn default() -> Self {
+        Self::with_font(Arc::new(Font::default()))
+    }
+}
+
+impl TextState {
+    fn with_font(font: Arc<Font>) -> Self {
+        TextState {
+            font,
+            letter_spacing: Spacing::default(),
+            word_spacing: Spacing::default(),
+            kerning: 0,
+            rendering: 0,
+            align: 0,
+            baseline: 3,
+            direction: 2,
+        }
+    }
+}
+
+fn build_spacing(unit: &str, value: f64, px: f64, em: f64) -> Spacing {
+    if value == 0.0 && unit.eq_ignore_ascii_case("px") {
+        return Spacing::default();
+    }
     let mut text = String::with_capacity(14 + unit.len());
     font::push_number(&mut text, value);
     for b in unit.bytes() {
         text.push(b.to_ascii_lowercase() as char);
     }
-    Some(Spacing {
+    Spacing {
         text: Cow::Owned(text),
         px,
         em,
-    })
+    }
+}
+
+impl TextState {
+    pub(crate) fn reset(&mut self) {
+        *self = if self.font.is_default() {
+            Self::with_font(Arc::clone(&self.font))
+        } else {
+            Self::default()
+        };
+    }
 }
 
 impl Inner {
@@ -83,7 +143,17 @@ impl Inner {
             t.letter_spacing.used(f.size),
             t.word_spacing.used(f.size),
         ];
-        let family_chars = f.families.iter().map(|s| s.chars().count()).sum::<usize>()
+        let family_chars = f
+            .families
+            .iter()
+            .map(|s| {
+                if s.is_ascii() {
+                    s.len()
+                } else {
+                    s.chars().count()
+                }
+            })
+            .sum::<usize>()
             + f.families.len().saturating_sub(1);
         let total = head.len() + family_chars;
         let mut stack = [0.0; 64];
@@ -100,14 +170,21 @@ impl Inner {
             if i > 0 {
                 *tail.next().unwrap() = f64::from(b',');
             }
-            for c in family.chars() {
-                *tail.next().unwrap() = c as u32 as f64;
+            if family.is_ascii() {
+                for &b in family.as_bytes() {
+                    *tail.next().unwrap() = f64::from(b);
+                }
+            } else {
+                for c in family.chars() {
+                    *tail.next().unwrap() = c as u32 as f64;
+                }
             }
         }
         let rec: &[f64] = rec;
         if self.state.font_sent.as_deref() != Some(rec) {
-            let owned = if let Some(cached) = self.font_records.iter().find(|r| &***r == rec) {
-                Arc::clone(cached)
+            let owned = if let Some(idx) = self.font_records.iter().rposition(|r| &**r == rec) {
+                super::promote(&mut self.font_records, idx);
+                Arc::clone(self.font_records.last().unwrap())
             } else {
                 let owned: Arc<[f64]> = Arc::from(rec);
                 if self.font_records.len() == super::FONT_CACHE {
@@ -131,8 +208,9 @@ impl Inner {
                 return;
             }
         }
-        let text = font::prepare_cow(text);
-        let raw = self.measure_raw(&text);
+        let text = font::prepare_inline(text);
+        let text = text.as_str();
+        let raw = self.measure_raw(text);
         let squeeze = max_width.filter(|m| *m < raw.width);
         let (width, scale) = match squeeze {
             Some(m) => (m, if raw.width > 0.0 { m / raw.width } else { 0.0 }),
@@ -144,18 +222,22 @@ impl Inner {
         let oy = y + font::baseline_shift(&raw, t.baseline);
         self.send_font();
         let prefix = [ox, oy, scale, rtl as u8 as f64];
-        let char_count = if text.is_ascii() {
-            text.len()
+        if text.is_ascii() {
+            self.op_iter(
+                op,
+                4 + text.len(),
+                prefix.into_iter().chain(text.bytes().map(f64::from)),
+            );
         } else {
-            text.chars().count()
-        };
-        self.op_iter(
-            op,
-            4 + char_count,
-            prefix
-                .into_iter()
-                .chain(text.chars().map(|c| c as u32 as f64)),
-        );
+            let char_count = text.chars().count();
+            self.op_iter(
+                op,
+                4 + char_count,
+                prefix
+                    .into_iter()
+                    .chain(text.chars().map(|c| c as u32 as f64)),
+            );
+        }
     }
 }
 
@@ -298,15 +380,39 @@ impl Context2d {
             .into()
     }
 
+    fn set_spacing(&self, letter: bool, v: &str) {
+        let t = v.trim();
+        let Some((unit, value, scale)) = font::length_parts(t) else {
+            return;
+        };
+        let (px, em) = match scale {
+            font::Unit::Px(per) => (value * per, 0.),
+            font::Unit::Em(per) => (0., value * per),
+        };
+        let mut g = self.g();
+        let cur = if letter {
+            &g.state.text.letter_spacing
+        } else {
+            &g.state.text.word_spacing
+        };
+        if cur.px == px && cur.em == em && cur.text.eq_ignore_ascii_case(t) {
+            return;
+        }
+        let s = build_spacing(unit, value, px, em);
+        if *cur != s {
+            let text = Arc::make_mut(&mut g.state.text);
+            if letter {
+                text.letter_spacing = s;
+            } else {
+                text.word_spacing = s;
+            }
+            g.state.font_dirty = true;
+        }
+    }
+
     /// `letterSpacing = v`: a CSS length; anything else ignored.
     pub fn set_letter_spacing(&self, v: &str) {
-        let mut g = self.g();
-        if let Some(s) = spacing(v) {
-            if g.state.text.letter_spacing != s {
-                Arc::make_mut(&mut g.state.text).letter_spacing = s;
-                g.state.font_dirty = true;
-            }
-        }
+        self.set_spacing(true, v);
     }
 
     /// `letterSpacing`.
@@ -316,13 +422,7 @@ impl Context2d {
 
     /// `wordSpacing = v`: a CSS length; anything else ignored.
     pub fn set_word_spacing(&self, v: &str) {
-        let mut g = self.g();
-        if let Some(s) = spacing(v) {
-            if g.state.text.word_spacing != s {
-                Arc::make_mut(&mut g.state.text).word_spacing = s;
-                g.state.font_dirty = true;
-            }
-        }
+        self.set_spacing(false, v);
     }
 
     /// `wordSpacing`.
@@ -373,8 +473,8 @@ impl Context2d {
     /// multiplied by the drawing matrix (LLP 1056 D8).
     pub fn measure_text(&self, text: &str) -> Result<TextMetrics, DomException> {
         let g = self.g();
-        let text = font::prepare_cow(text);
-        let raw = g.measure_raw(&text);
+        let text = font::prepare_inline(text);
+        let raw = g.measure_raw(text.as_str());
         let t = &g.state.text;
         Ok(font::metrics(&raw, t.align, t.baseline, g.rtl()))
     }
@@ -406,5 +506,36 @@ mod tests {
         assert_eq!([fonts[0].at(4), fonts[1].at(4)], [0., 1.]);
         assert_eq!(text_at(&fonts[0], 9), format!("{family},serif"));
         assert_eq!(ctx.font_variant_caps(), "normal");
+    }
+
+    #[test]
+    fn a_hot_font_and_dash_survive_palette_churn() {
+        let c = Context2d::new();
+        c.set_font("11px serif");
+        c.set_line_dash(&[3., 4.]).unwrap();
+        c.fill_text("a", 0., 0.).unwrap();
+        let first = c.g().state.clone();
+        c.set_line_dash(&[]).unwrap();
+        for size in 12..28 {
+            if size == 27 {
+                c.set_font("11px serif");
+                c.fill_text("a", 0., 0.).unwrap();
+            }
+            c.set_font(&format!("{size}px serif"));
+            c.fill_text("b", 0., 0.).unwrap();
+        }
+        c.set_font("11px serif");
+        c.fill_text("a", 0., 0.).unwrap();
+        c.set_line_dash(&[3., 4.]).unwrap();
+        let last = &c.g().state;
+        assert!(Arc::ptr_eq(&first.text.font, &last.text.font));
+        assert!(Arc::ptr_eq(
+            first.font_sent.as_ref().unwrap(),
+            last.font_sent.as_ref().unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            first.dash.as_ref().unwrap(),
+            last.dash.as_ref().unwrap()
+        ));
     }
 }

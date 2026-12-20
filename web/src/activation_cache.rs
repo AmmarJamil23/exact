@@ -490,6 +490,8 @@ mod tests {
         )
         .unwrap();
 
+        assert_eq!(c_on.publication_work.row_label_scans.get(), 1);
+        assert_eq!(c_off.publication_work.row_label_scans.get(), 1);
         let cache = c_on.activation_cache.as_ref().unwrap().borrow();
         assert!(
             cache.hits >= 5,

@@ -251,11 +251,13 @@ pub(crate) fn check_search_results(
     Ok(())
 }
 
-/// @ref LLP 1141.002 D1 — `rel` has HTML's meaning on a `link` or `form`,
-/// and on a tab, where `search` names the app's search tab; anywhere else it
-/// is refused. `role="search"` on a tab (a control that names a panel) is
-/// refused with the reason, so the tab keeps its role.
-fn search_tab_words(tag: &str, attrs: &[contract_syntax::Attr]) -> Result<(), LowerError> {
+/// @ref LLP 1141.002 D1 — a search tab keeps its tab role. Links and forms
+/// use `rel` for HTML link types.
+pub(crate) fn check_rel_and_tab_role(
+    tag: &str,
+    in_text: bool,
+    attrs: &[contract_syntax::Attr],
+) -> Result<(), LowerError> {
     let role = attrs
         .iter()
         .find(|a| a.name == "role")
@@ -275,10 +277,11 @@ fn search_tab_words(tag: &str, attrs: &[contract_syntax::Attr]) -> Result<(), Lo
         );
     }
     if let Some(a) = attrs.iter().find(|a| a.name == "rel") {
-        if !matches!(tag, "link" | "form") && role != Some("tab") {
+        let inline_link = in_text && tag == "text" && attrs.iter().any(|a| a.name == "href");
+        if !matches!(tag, "link" | "form") && !inline_link && role != Some("tab") {
             return err(
                 "lower-attr-tag",
-                "`rel` belongs to `link` and `form` (HTML's link types), or to a `role=\"tab\"` of the root tablist, where `rel=\"search\"` makes it the app's search tab",
+                "`rel` belongs to `link` and `form`, to inline `text` with `href`, or to a root tab with `role=\"tab\"`. Use `rel=\"search\"` for the app's search tab.",
                 a.span,
             );
         }
@@ -295,7 +298,6 @@ pub(crate) fn control(
     attrs: &[contract_syntax::Attr],
     native_button: bool,
 ) -> Result<Option<&'static str>, LowerError> {
-    search_tab_words(tag, attrs)?;
     if tag != "textarea" {
         if let Some(a) = attrs.iter().find(|a| a.name == "rows") {
             return err("lower-attr-tag", "HTML rows belongs to textarea", a.span);

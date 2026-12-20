@@ -21,6 +21,56 @@ fn reader<'a>(plan: &'a Plan, paint: &'a paint::PaintRows, core: &'a CoreSession
 }
 
 #[test]
+fn preview_keeps_column_rotations_in_paint() {
+    use native_tables::NativeTables;
+    const PREVIEW: NativeTables = {
+        let mut tables = NativeTables::PREVIEW;
+        tables.host = Some(AdmissionHost::Portable);
+        tables
+    };
+    let preview = Links {
+        native: Some(&PREVIEW),
+        ..DYNAMIC
+    };
+    let p = plan(
+        r#"component App:
+  view:
+    column rotate=0 testId="flat":
+      column rotate="30deg" testId="turned":
+        text "Hello" testId="hello"
+"#,
+    );
+    let bounds = Constraints::new(320 * 64, 640 * 64);
+    let session = boot_selected(&p, 1, bounds, "/", 0., preview).unwrap();
+    assert!(session.target("hello").is_some());
+    for (name, degrees) in [("flat", 0.), ("turned", 30.)] {
+        let id = session.target(name).unwrap();
+        let declaration = session.node_site(id).unwrap().0;
+        let row = session.reader().get(id).unwrap();
+        let paint = session
+            .style_reader()
+            .paint(declaration, &row, [0.; 2])
+            .unwrap();
+        let Some(paint::Rotation::Axis(axis, angle)) = paint.rotation else {
+            panic!("{name} lost its rotation");
+        };
+        assert_eq!((axis, angle), ([0., 0., 1.], degrees));
+    }
+    let ordinary = DYNAMIC
+        .admit_on(AdmissionHost::Portable, &p, |_, _| {})
+        .unwrap();
+    assert_eq!(ordinary.missing["style.rotate"], 2);
+
+    for attr in ["rotate=angle", r#"gesture="pan" rotate="x 30deg""#] {
+        let p = plan(&format!(
+            "component App:\n  state angle = 0\n  view:\n    column {attr}\n"
+        ));
+        let report = preview.admit(&p).unwrap();
+        assert!(report.missing.contains_key("value.style.rotate"), "{attr}");
+    }
+}
+
+#[test]
 fn paint_rows_isolate_choices_and_empty_declarations() {
     let p = plan(&format!(
         "component App\n  state dim = false\n  view\n    view\n      view scale=1.5 opacity=(dim ? 0.25 : 1)\n{}      view opacity=(dim ? 0.5 : 1)\n",

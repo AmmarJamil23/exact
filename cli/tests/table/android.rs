@@ -14,6 +14,7 @@ fn android_check_admits_dialog_detents_and_refuses_non_dialog_targets() {
         &[("app.contract", valid)],
     );
     assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+    assert!(ok.findings.is_empty(), "{:?}", ok.findings);
 
     let non_dialog = br#"component App:
   view:
@@ -32,6 +33,107 @@ fn android_check_admits_dialog_detents_and_refuses_non_dialog_targets() {
             bad.findings
         );
     }
+}
+
+const ROUTED: &str = r#"routes nav:
+  home "/" render=build:
+    sheet "/sheet" modal render=build
+  notfound render=build
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          text e.name
+"#;
+
+fn routed(command: &str, source: &str) -> exact_op::Envelope {
+    run(
+        command,
+        &[
+            ("app.contract", source.as_bytes()),
+            (
+                "app.json",
+                br#"{"app":{"id":"org.exact.sheets","name":"Sheets"}}"#,
+            ),
+        ],
+    )
+    .0
+}
+
+#[test]
+fn route_detent_refusal_gives_a_working_android_repair() {
+    let attr = r#"navigationDetent="medium large" "#;
+    let source = ROUTED.replace("column ", &format!("column {attr}"));
+    let key = "prop.navigationDetent";
+    let bad = routed("exact check android", &source);
+    assert_eq!(bad.exit_code, 1);
+    assert_eq!(finding_sites(&bad, key), [("app.contract", 9)]);
+    let issue = finding(&bad, key).unwrap();
+    let hint = issue.expected.as_deref().unwrap();
+    assert!(
+        hint.contains("Remove `navigationDetent`") && hint.contains("dialog"),
+        "{hint}"
+    );
+    assert!(!issue.message.contains("`detents`"), "{}", issue.message);
+
+    let fixed = source.replace(attr, "");
+    for command in [
+        "exact check android",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let ok = routed(command, &fixed);
+        assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+        assert!(ok.findings.is_empty(), "{:?}", ok.findings);
+    }
+    let ios = routed("exact check ios", &source);
+    assert!(finding(&ios, key)
+        .unwrap()
+        .message
+        .contains("declare `detents`"));
+    assert!(routed("exact check web", &source).findings.is_empty());
+}
+
+#[test]
+fn route_detents_warn_only_on_android_and_keep_the_build_admitted() {
+    let source = ROUTED.replace("modal", r#"modal detents="medium large""#);
+    let checked = routed("exact check android", &source);
+    assert_eq!(checked.exit_code, 0, "{:?}", checked.findings);
+    assert_eq!(checked.result["errors"], 0);
+    let [warning] = checked.findings.as_slice() else {
+        panic!("expected one warning, got {:?}", checked.findings);
+    };
+    assert_eq!(warning.severity, exact_diag::Severity::Warning);
+    assert!(warning
+        .message
+        .contains("Android does not yet apply the sheet heights"));
+    let range = warning.range.as_ref().unwrap();
+    assert_eq!(&source[range.start..range.end], "detents");
+
+    let build = routed(
+        "exact build android --profile app-drop --plan --strict",
+        &source,
+    );
+    assert_eq!(build.exit_code, 0, "{:?}", build.findings);
+    for command in ["exact check ios", "exact check web", "exact check"] {
+        let other = routed(command, &source);
+        assert!(other.findings.is_empty(), "{command}: {:?}", other.findings);
+    }
+
+    let both = source
+        .replace("modal", "modal-on-compact")
+        .replace("column ", r#"column navigationDetent="medium" "#);
+    let mixed = routed("exact check android", &both);
+    assert_eq!(mixed.exit_code, 1);
+    assert_eq!(mixed.result["errors"], 1);
+    assert_eq!(
+        finding_sites(&mixed, "route.detents"),
+        [("app.contract", 3)]
+    );
+    assert_eq!(
+        finding_sites(&mixed, "prop.navigationDetent"),
+        [("app.contract", 9)]
+    );
 }
 
 #[test]

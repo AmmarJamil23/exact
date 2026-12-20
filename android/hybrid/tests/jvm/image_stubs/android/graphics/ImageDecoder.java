@@ -30,6 +30,8 @@ public class ImageDecoder {
             ? ImageIO.read(source.file())
             : ImageIO.read(new ByteArrayInputStream(source.bytes()));
         if (image == null) throw new IOException("invalid image");
-        return Bitmap.createBitmap(image.getWidth(), image.getHeight(), Bitmap.Config.ARGB_8888);
+        var bitmap = Bitmap.createBitmap(image.getWidth(), image.getHeight(), Bitmap.Config.ARGB_8888);
+        bitmap.setPixel(0, 0, image.getRGB(0, 0));
+        return bitmap;
     }
 }

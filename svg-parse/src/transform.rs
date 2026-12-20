@@ -125,6 +125,10 @@ impl TransformList {
         if t.eq_ignore_ascii_case("none") || t.is_empty() {
             return Some(TransformList::default());
         }
+        let count = t.bytes().filter(|&b| b == b'(').count();
+        if count > Self::MAX {
+            return None;
+        }
         let mut out = Vec::new();
         let mut rest = t;
         loop {
@@ -142,11 +146,12 @@ impl TransformList {
             if iter.next().is_some() {
                 return None;
             }
-            out.push(function(name, args)?);
-            rest = &rest[close + 1..];
-            if out.len() > Self::MAX {
-                return None;
+            let f = function(name, args)?;
+            if out.is_empty() {
+                out.reserve_exact(count);
             }
+            out.push(f);
+            rest = &rest[close + 1..];
         }
         Some(TransformList(out))
     }
@@ -158,7 +163,16 @@ impl TransformList {
             return "none".into();
         }
         let n = |v: f32| exact_num::Shortest(v as f64);
-        let mut out = String::with_capacity(self.0.len() * 24);
+        let cap: usize = self
+            .0
+            .iter()
+            .map(|f| match *f {
+                TransformFn::Matrix(_) => 48,
+                TransformFn::Rotate(_, x, y) if x != 0.0 || y != 0.0 => 68,
+                _ => 28,
+            })
+            .sum();
+        let mut out = String::with_capacity(cap + self.0.len());
         for (i, f) in self.0.iter().enumerate() {
             if i > 0 {
                 out.push(' ');
@@ -229,7 +243,7 @@ fn function(name: &str, args: [Option<&str>; 6]) -> Option<TransformFn> {
 }
 
 fn number(text: &str) -> Option<f32> {
-    let v = exact_num::parse_f64(text.trim()).ok()? as f32;
+    let v = crate::path::parse_f64_fast(text.trim())? as f32;
     v.is_finite().then_some(v)
 }
 

@@ -18,6 +18,9 @@ use exact_text_coretext::{
 };
 use std::ops::Range;
 
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
 const CAPTURES: &str = include_str!("../../engine/tests/breaks.txt");
 
 fn corpus() -> Vec<(String, Direction, &'static str, &'static str, &'static str)> {
@@ -1073,23 +1076,6 @@ fn isolated_multiword_cache_and_ascii_control_fallback_match_fresh_shaper() {
     let line = "let cached_width = measure_inline_run(node, width);";
     let font_cached = fb_cached[0].1;
     let font_fresh = fb_fresh[0].1;
-    fn make_req<'a>(
-        paragraph: &'a str,
-        range: std::ops::Range<usize>,
-        font: FontId,
-    ) -> ShapeRequest<'a> {
-        ShapeRequest {
-            paragraph,
-            shared: None,
-            context: range.clone(),
-            target: range,
-            font,
-            features: FeatureSetId(0),
-            level: BidiLevel(0),
-            script: Script(0),
-            lang: Lang(0),
-        }
-    }
     let miss = cached.shape(&make_req(line, 0..line.len(), font_cached));
     let hit = cached.shape(&make_req(line, 0..line.len(), font_cached));
     let ref_run = fresh.shape(&make_req(line, 0..line.len(), font_fresh));
@@ -1106,4 +1092,34 @@ fn isolated_multiword_cache_and_ascii_control_fallback_match_fresh_shaper() {
     let font_fresh = fresh.fallback(code_block, &mono_style, Lang(0))[0].1;
     let ref_shifted = fresh.shape(&make_req(&padded, offset..padded.len(), font_fresh));
     assert_eq!(hit_shifted.glyphs, ref_shifted.glyphs);
+}
+
+fn make_req<'a>(
+    paragraph: &'a str,
+    range: std::ops::Range<usize>,
+    font: FontId,
+) -> ShapeRequest<'a> {
+    ShapeRequest {
+        paragraph,
+        shared: None,
+        context: range.clone(),
+        target: range,
+        font,
+        features: FeatureSetId(0),
+        level: BidiLevel(0),
+        script: Script(0),
+        lang: Lang(0),
+    }
+}
+
+#[test]
+fn alternating_faces_grow_one_output_buffer_amortized() {
+    let text = "a文".repeat(512);
+    let request = make_req(&text, 0..text.len(), FontId(0));
+    let mut shaper = CoreTextShaper::default();
+    let expected = shaper.shape(&request);
+    let (run, calls, bytes, _) = allocations::measure(|| shaper.shape(&request));
+    assert_eq!(run, expected);
+    assert_eq!(run.glyphs.len(), 1024);
+    assert!(calls < 64, "{calls} allocations requesting {bytes} bytes");
 }

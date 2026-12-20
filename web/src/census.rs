@@ -49,6 +49,8 @@ pub(crate) struct PublicationWork {
     #[cfg(debug_assertions)]
     pub(crate) routing: Option<std::sync::Arc<RouterWork>>,
     pub(crate) copied_route_rows: std::cell::Cell<usize>,
+    pub(crate) rebuild_view_index: bool,
+    pub(crate) row_label_scans: std::cell::Cell<usize>,
     pub(crate) timer_guard_reads: std::cell::RefCell<std::collections::BTreeMap<String, usize>>,
     pub(crate) activation_bytes: std::cell::Cell<usize>,
     pub(crate) url_bytes: std::cell::Cell<usize>,

@@ -51,13 +51,16 @@ final class FlippedDocumentView: NSView {
         !row.headerFace.pinned, !row.isPressable, !row.isFocusableNode, !row.listensKey,
         !row.pointerTarget.listens,
         row.hitSlop.top <= 0, row.hitSlop.bottom <= 0,
-        row.layer?.zPosition == 0, row.layer?.shadowOpacity == 0,
-        row.frame.minY >= bottom,
-        row.subviews.allSatisfy({
-          ($0 is SceneTextView || macClippedRowImage($0)) && row.bounds.contains($0.frame)
-        })
+        let layer = row.layer, layer.zPosition == 0, layer.shadowOpacity == 0
       else { return false }
-      bottom = row.frame.maxY
+      let frame = row.frame
+      guard frame.minY >= bottom else { return false }
+      let rowBounds = row.bounds
+      for sub in row.subviews {
+        guard (sub is SceneTextView || macClippedRowImage(sub)) && rowBounds.contains(sub.frame)
+        else { return false }
+      }
+      bottom = frame.maxY
     }
     pendingOrder = desired
     host.scrollReports.deferredDocuments[ObjectIdentifier(self)] = self
@@ -100,14 +103,22 @@ extension NSClipView {
   var scrollRange: CGRect { measuredScrollRange.range }
   var scrollPixel: CGFloat { 1 / macRasterScale(self, window?.backingScaleFactor ?? 2) }
 
+  fileprivate var scrollMetrics: (position: CGPoint, range: CGRect, port: CGSize, valid: Bool) {
+    let (edges, doc, b) = (contentInsets, documentRect, bounds)
+    let (width, height) = (
+      doc.width - b.width + edges.left + edges.right,
+      doc.height - b.height + edges.top + edges.bottom
+    )
+    return (
+      CGPoint(x: b.minX + edges.left, y: b.minY + edges.top),
+      CGRect(x: -edges.left, y: -edges.top, width: max(0, width), height: max(0, height)),
+      b.size, width.isFinite && height.isFinite
+    )
+  }
+
   fileprivate var measuredScrollRange: (range: CGRect, valid: Bool) {
-    let edges = contentInsets
-    let doc = documentRect
-    let width = doc.width - bounds.width + edges.left + edges.right
-    let height = doc.height - bounds.height + edges.top + edges.bottom
-    let range = CGRect(
-      x: -edges.left, y: -edges.top, width: max(0, width), height: max(0, height))
-    return (range, width.isFinite && height.isFinite)
+    let m = scrollMetrics
+    return (m.range, m.valid)
   }
 
   var scrollPosition: CGPoint {
@@ -120,7 +131,7 @@ extension NSClipView {
 }
 
 /// Clamp only subpixel drift at either native limit, preserving elastic overscroll.
-final class RangeClipView: NSClipView {
+final class RangeClipView: MacGeometryClip {
   override func scroll(to newOrigin: NSPoint) {
     guard documentView != nil else { return super.scroll(to: newOrigin) }
     let eps = scrollPixel
@@ -163,6 +174,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       } else {
         wheelLive = false
         settleTimer?.invalidate()
+        settleTimer = nil
         knob = nil
         pendingPosition = nil
         listAnchor?.liveStart = nil
@@ -262,7 +274,9 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   var axHidden = false {
     didSet { if axHidden != oldValue { setAccessibilityElement(!axHidden) } }
   }
-  private var axLabel = ""
+  private var axLabel = "", axIdentifier = ""
+
+  deinit { settleTimer?.invalidate() }
 
   init(nodeId: UInt32, frame: NSRect = .zero) {
     self.nodeId = nodeId
@@ -304,15 +318,17 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   override var wantsUpdateLayer: Bool { true }
   override class var isCompatibleWithResponsiveScrolling: Bool { true }
 
+  override func setAccessibilityIdentifier(_ value: String?) {
+    axIdentifier = value ?? ""
+    super.setAccessibilityIdentifier(value)
+  }
   func syncAccessibility(label: String, identifier: String, hidden: Bool) {
     if axHidden != hidden { axHidden = hidden }
     if !axLabel.utf8.elementsEqual(label.utf8) {
       axLabel = label
       setAccessibilityLabel(label.isEmpty ? nil : label)
     }
-    if !identifier.isEmpty || !accessibilityIdentifier().isEmpty {
-      setAccessibilityIdentifier(identifier)
-    }
+    if !axIdentifier.utf8.elementsEqual(identifier.utf8) { setAccessibilityIdentifier(identifier) }
   }
 
   // An ignored scroll area can still expose its document and native scrollers.
@@ -408,10 +424,9 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   }
 
   func canConsumeWheel(dx: CGFloat, dy: CGFloat) -> Bool {
-    let vertical = abs(dy) >= abs(dx)
-    let delta = vertical ? dy : dx
-    let origin = vertical ? contentView.scrollPosition.y : contentView.scrollPosition.x
-    let limit = vertical ? contentView.scrollRange.height : contentView.scrollRange.width
+    let (m, vertical) = (contentView.scrollMetrics, abs(dy) >= abs(dx))
+    let (delta, origin, limit) =
+      vertical ? (dy, m.position.y, m.range.height) : (dx, m.position.x, m.range.width)
     let tolerance = contentView.scrollPixel / 2
     return limit > tolerance && (delta > 0 ? origin : limit - origin) > tolerance
   }
@@ -735,6 +750,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       guard host?.views[nodeId] === self else { return }
     }
     settleTimer?.invalidate()
+    settleTimer = nil
     if !wheelLive { beginScrollGesture() }
     wheelLive = notification == nil
     let event = NSApp.currentEvent
@@ -762,7 +778,9 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     }
     let timer = Timer(fire: due, interval: 0, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated {
-        guard let self, let host = self.host, host.views[self.nodeId] === self else { return }
+        guard let self else { return }
+        self.settleTimer = nil
+        guard let host = self.host, host.views[self.nodeId] === self else { return }
         if self.wheelLive {
           self.handleDidEndLiveScroll(nil)
         } else if !self.isLiveScrolling, host.scrollReports.due[self.nodeId] == .quiet {
@@ -924,15 +942,14 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
 
   func mainAxis() -> (offset: Double, maximum: Double, across: Bool, position: CGPoint, valid: Bool)
   {
-    let position = contentView.scrollPosition
-    let (range, valid) = contentView.measuredScrollRange
+    let m = contentView.scrollMetrics
+    let (position, range) = (m.position, m.range)
     // Safe edges can make an otherwise fitting strip scroll. Keyed lists stay vertical.
     var across = reportAxis == 1
     if reportAxis == 0, listAnchor == nil, range.width > 0 {
       let tolerance = contentView.scrollPixel / 2
       let doc = flippedDoc.frame.size
-      let port = contentView.bounds.size
-      let strip = doc.width > port.width + tolerance && doc.height <= port.height + tolerance
+      let strip = doc.width > m.port.width + tolerance && doc.height <= m.port.height + tolerance
       across = strip || (range.width > tolerance && range.height <= tolerance)
     }
     let maxVal = across ? range.width : range.height
@@ -941,7 +958,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       x: max(0, min(range.width, position.x)), y: max(0, min(range.height, position.y)))
     return (
       Double(across ? clamped.x : clamped.y), Double(maxVal), across, clamped,
-      valid && position.x.isFinite && position.y.isFinite
+      m.valid && position.x.isFinite && position.y.isFinite
     )
   }
 
@@ -1167,22 +1184,26 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   override func updateLayer() {
     super.updateLayer()
     let rgba = fill.light != fill.dark && macViewIsDark(self) ? fill.dark : fill.light
-    layer?.backgroundColor = rgba & 255 == 0 ? nil : packedCGColor(rgba)
+    if rgba & 255 == 0 {
+      if layer?.backgroundColor != nil { layer?.backgroundColor = nil }
+    } else {
+      layer?.backgroundColor = packedCGColor(rgba)
+    }
   }
 
   // Clip at the padding edge.
   func applyRoundedClip(radius: CGFloat, border: NSEdgeInsets) {
     guard radius > 0 else {
-      guard roundedClip != nil else { return }
-      layer?.mask = nil
-      roundedClip = nil
+      if roundedClip != nil {
+        layer?.mask = nil
+        roundedClip = nil
+      }
       return
     }
     if let clip = roundedClip, clip.radius == radius, NSEdgeInsetsEqual(clip.border, border) {
       return
     }
-    let mask = roundedClip?.mask ?? MacBoxBorder.suppress(CAShapeLayer())
-    roundedClip = (mask, radius, border)
+    roundedClip = (roundedClip?.mask ?? MacBoxBorder.suppress(CAShapeLayer()), radius, border)
     fitRoundedClip(styleChanged: true)
   }
 
@@ -1220,8 +1241,9 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     host?.clearMacScrollReports(for: oldId)
     host?.deferredWrites.remove(self)
     (rowImages, movedGeneration, reportedRange, listAnchor, appearance) = (nil, nil, nil, nil, nil)
-    (sectionHeaders, inspectorReader, stripReader, wheelState) = (
-      MacSectionHeaders(), MacInspectorReader(), MacStripReader(), MacWheelState()
+    sectionHeaders.reset()
+    (inspectorReader, stripReader, wheelState) = (
+      MacInspectorReader(), MacStripReader(), MacWheelState()
     )
     (lastClipOffset, lastReportedOffset, measuredPort, listRowCount) = (.zero, 0, .zero, 0)
     (nodeId, reportAxis, snapAxis, isLiveScrolling) = (newId, 0, 0, false)
@@ -1269,7 +1291,7 @@ extension SessionView {
     }
     // Keep pending motion live across repeated changes of geometry during a drag.
     let reports = scrollReports
-    let prior = interactive ? nil : reports.pending[id]
+    let prior = interactive || reports.pending.isEmpty ? nil : reports.pending[id]
     let same =
       prior?.view === scroll && prior?.session == header.session
       && prior?.publicationGeneration == header.generation
@@ -1306,7 +1328,7 @@ extension SessionView {
           && (leavingEdge || abs(next - last) >= 0.45 * scroll.contentView.bounds.height)
           && ((delta > 0 && offset >= last && q.hi < axis.maximum)
             || (delta < 0 && offset <= last && q.lo > 0))
-        if !refill && reports.pending[id] == nil {
+        if !refill && (reports.pending.isEmpty || reports.pending[id] == nil) {
           reports.due[id] = .quiet
           reports.quietHitCount += 1
           return

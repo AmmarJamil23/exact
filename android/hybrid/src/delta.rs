@@ -985,17 +985,13 @@ impl Session {
                 let font = self.snapshot.row::<Font>(id).map(|(f, _)| f.size);
                 let font_size = font.or_else(|| heading.map(|h| h.size)).unwrap_or_default();
                 let mut font_weight = heading.map_or(400, |h| h.weight as u16);
-                #[allow(unused_mut)]
-                let mut line_height = 0.0f32;
                 let mut text_align = 0u8;
                 #[allow(unused_mut)]
                 let mut text_flags = 0u8;
-                #[cfg(exact_typography)]
-                let mut max_lines = 0;
-                #[allow(unused_mut)]
-                let mut font_family = 0u16;
                 #[allow(unused_mut)]
                 let mut opacity = 1.0f32;
+                #[allow(unused_mut)]
+                let (mut line_height, mut font_family, mut spacing, mut max_lines) = (0., 0, 0., 0);
                 #[cfg(exact_canvas_images)]
                 let object_fit = self.snapshot.row::<ImageStyle>(id).map_or(0u8, |(s, _)| {
                     if s.tint != 0 {
@@ -1046,6 +1042,7 @@ impl Session {
                             1 => 0xc0,
                             _ => 0x80,
                         };
+                        spacing = ts.spacing;
                         font_family = ts.family.min(u32::from(u16::MAX)) as u16;
                     }
                 }
@@ -1068,15 +1065,18 @@ impl Session {
                 push_f32(&mut buf, font_size);
                 push_u16(&mut buf, font_weight);
                 push_f32(&mut buf, line_height);
-                buf.push(text_align);
+                // The alignment byte announces an optional spacing after the line limit.
+                buf.push(text_align | (u8::from(spacing != 0.) << 7));
                 // Bits 2 and 3 already encode inline text decoration.
                 buf.push(text_flags | (has_text_color << 4));
                 push_f32(&mut buf, opacity);
                 buf.push(object_fit);
                 push_u16(&mut buf, font_family);
-                #[cfg(exact_typography)]
                 if max_lines > 1 {
                     push_u32(&mut buf, max_lines);
+                }
+                if spacing != 0. {
+                    push_f32(&mut buf, spacing);
                 }
             }
 

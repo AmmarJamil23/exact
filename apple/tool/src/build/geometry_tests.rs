@@ -159,23 +159,29 @@ component App
         let owner = owner_policy(&plan);
         assert_eq!(owner.scroll_geometry, selected);
         assert!(!owner.enabled);
-        let hooks = crate::build::swift_hooks::SwiftHooks {
-            owner,
-            scroll: true,
-            viewport: true,
-            ..Default::default()
-        };
-        let mut out = String::new();
-        hooks.emit(&mut out);
-        assert_eq!(out.contains("class GeometryScroll:"), selected);
-        assert_eq!(
-            out.contains("exact_session_update_scroll_geometry("),
-            selected
-        );
-        assert_eq!(
-            out.contains("ReportingScrollBase = GeometryScroll"),
-            selected
-        );
+        for development in [false, true] {
+            let hooks = crate::build::swift_hooks::SwiftHooks {
+                owner,
+                scroll: true,
+                viewport: true,
+                development,
+                ..Default::default()
+            };
+            let mut out = String::new();
+            hooks.emit(&mut out);
+            for entry in [
+                "class GeometryScroll:",
+                "exact_session_next_scroll_sample(",
+                "exact_session_update_scroll_geometry(",
+                "ReportingScrollBase = GeometryScroll",
+            ] {
+                assert_eq!(
+                    out.contains(entry),
+                    selected,
+                    "{entry} development={development}"
+                );
+            }
+        }
     }
 }
 

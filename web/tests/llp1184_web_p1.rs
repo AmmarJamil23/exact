@@ -492,9 +492,8 @@ component App:
         "$appLoad must clear $appModP on rejection: {good_html}"
     );
     assert!(
-        good_html.contains("appEsmRelease();")
-            && good_html.contains("$appPending=[];putBack(saved);"),
-        "app.ts loads must defer to release() and clear pending on rollback: {good_html}"
+        good_html.contains("appEsmRelease();") && good_html.contains("$appPending=saved.jobs;"),
+        "app.ts loads must defer to release() and restore the enclosing queue: {good_html}"
     );
     // Execute the emitted `$appLoad` / `appEsmSync` / `appEsmRelease` logic directly in Bun
     // simulating (a) transient failure followed by retry and (b) CommitRefused rollback + monotonic `$appSeq`.
@@ -503,7 +502,7 @@ component App:
     let esm_rt = &good_html[start..end];
     run_bun(&format!(
         r#"
-        let hidden = false, forced = new Set(), loads = 0, turns = 0;
+        let hidden = false, forced = new Set(), turns = 0;
         const resources = [{{
           appEsm: 'score',
           value: [0, ''],
@@ -520,11 +519,9 @@ component App:
         }}];
         let argVal = 'first';
         const turn = fn => {{ turns++; fn(); }};
-        const resolvers = [];
         {esm_rt_patched}
         // A. Transient failure clears $appModP so retry succeeds.
         let failFirst = true;
-        const origLoad = $appLoad;
         let p1Failed = false;
         try {{ await $appLoad(); }} catch {{ p1Failed = true; }}
         if (!p1Failed || $appModP !== null) throw Error('expected cleared $appModP after rejection');
@@ -546,12 +543,32 @@ component App:
         if (resources[0].seq !== 2) throw Error('expected monotonic seq=2 after rollback, got ' + resources[0].seq);
         if ($appPending.length !== 1) throw Error('expected 1 queued job for committed turn');
         appEsmRelease();
-        await new Promise(r => setTimeout(r, 10));
+        await new Promise(setImmediate);
         if (resources[0].value[1] !== 'second' || resources[0].pending) throw Error('committed turn did not settle: ' + JSON.stringify(resources[0]));
+
+        // A nested turn can retire a job during commit or while its module loads.
+        let loads = 0, calls = 0;
+        const committed = turns;
+        $appMod = null;
+        $appLoad = async () => {{ loads++; return {{ score() {{ calls++; }} }}; }};
+        for (const hide of [false, true]) {{
+          for (const loading of [false, true]) {{
+            argVal += '!';
+            appEsmSync();
+            if (loading) appEsmRelease();
+            if (hide) hidden = true;
+            else resources[0].seq++;
+            if (!loading) appEsmRelease();
+            await new Promise(setImmediate);
+            hidden = false;
+          }}
+        }}
+        if (loads !== 2 || calls || turns !== committed)
+          throw Error(JSON.stringify({{loads, calls, deliveries: turns - committed}}));
         "#,
         esm_rt_patched = esm_rt.replacen(
             &format!("import(\"{route}\")"),
-            "Promise.resolve().then(() => { loads++; if (failFirst) throw Error('offline'); return { score: s => ({ score: s.length, label: s }) }; })",
+            "Promise.resolve().then(() => { if (failFirst) throw Error('offline'); return { score: s => ({ score: s.length, label: s }) }; })",
             1
         )
     ));

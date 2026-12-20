@@ -98,6 +98,8 @@ pub struct MacosAppConfig {
     pub accessory: bool,
     #[serde(default)]
     pub store: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rust_package: Option<String>,
     /// Allow the engine worker when the release plan supports it.
     #[serde(default = "default_worker_engine")]
     pub worker_engine: bool,
@@ -164,6 +166,10 @@ impl MacosAppConfig {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|e| format!("parse app.json: {e}"))?;
         let mut config = Self::defaults_for(fallback_slug);
+        config.rust_package = value
+            .pointer("/rust/module/package")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
         let app = value.get("app");
         let field = |key: &str| app.and_then(|a| a.get(key)).or_else(|| value.get(key));
         for (key, target) in [
@@ -296,6 +302,7 @@ impl MacosAppConfig {
             window: DEFAULT_WINDOW,
             accessory: false,
             store: false,
+            rust_package: None,
             store_sources: Vec::new(),
             launch: Vec::new(),
             workspace: None,

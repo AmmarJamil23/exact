@@ -23,10 +23,21 @@ final class LinkMenu: UIContextMenuInteraction {
 
   // UIKit can defer the provider past a new opening or a recycled link.
   // Capture its identity at configuration, then use the same check before
-  // posting the context action, reading the menu and selecting an action.
+  // lifting the link, posting the context action and using the menu.
   typealias Provider = (@escaping ([UIMenuElement]) -> Void) -> Void
 
-  func provider(_ host: SessionView) -> Provider? {
+  // The identifier stays with this opening when UIKit copies it.
+  final class PreviewID: NSObject, NSCopying {
+    let matches: @MainActor (LinkMenu, Snapshot) -> Bool
+
+    init(_ matches: @escaping @MainActor (LinkMenu, Snapshot) -> Bool) {
+      self.matches = matches
+    }
+
+    func copy(with zone: NSZone? = nil) -> Any { self }
+  }
+
+  func opening(_ host: SessionView) -> (id: PreviewID, provider: Provider)? {
     guard let scene = host.snapshot, let menu = source(host) else { return nil }
     let before = scene.header
     let destination = scene.hrefValue(id)
@@ -37,7 +48,7 @@ final class LinkMenu: UIContextMenuInteraction {
         && live.hrefValue(self.id) == destination && root.node == menu.node
         && root.generation == menu.generation
     }
-    return { [weak host, weak self] complete in
+    let provider: Provider = { [weak host, weak self] complete in
       guard let host, let self, let current = host.snapshot, host.acknowledgement == nil,
         valid(current), let target = current.nativeTarget(self.id),
         host.postNativeInput(target, .contextmenu)
@@ -54,9 +65,11 @@ final class LinkMenu: UIContextMenuInteraction {
         complete(menuElements(host, applied, menu, valid: valid))
       }
     }
+    let preview = PreviewID { [weak self] link, scene in link === self && valid(scene) }
+    return (preview, provider)
   }
 
-  func source(_ host: SessionView) -> ExactSceneNode? {
+  private func source(_ host: SessionView) -> ExactSceneNode? {
     guard let control = view as? UIControl, control.window != nil, control.isEnabled,
       host.views[id] === control, let snapshot = host.snapshot,
       snapshot.acceptsTarget(id, generation: generation),
@@ -87,7 +100,8 @@ extension SessionView: UIContextMenuInteractionDelegate {
     _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
     highlightPreviewForItemWithIdentifier identifier: NSCopying
   ) -> UITargetedPreview? {
-    guard let link = interaction as? LinkMenu, link.source(self) != nil,
+    guard let link = interaction as? LinkMenu, let scene = snapshot,
+      let preview = configuration.identifier as? LinkMenu.PreviewID, preview.matches(link, scene),
       let view = link.view, let target = linkPreviewTarget(view)
     else { return nil }
     let parameters = UIPreviewParameters()
@@ -98,11 +112,11 @@ extension SessionView: UIContextMenuInteractionDelegate {
   func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
   ) -> UIContextMenuConfiguration? {
-    guard let link = interaction as? LinkMenu, let provider = link.provider(self) else {
+    guard let link = interaction as? LinkMenu, let opening = link.opening(self) else {
       return nil
     }
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-      let deferred = UIDeferredMenuElement.uncached { complete in provider(complete) }
+    return UIContextMenuConfiguration(identifier: opening.id, previewProvider: nil) { _ in
+      let deferred = UIDeferredMenuElement.uncached { complete in opening.provider(complete) }
       return UIMenu(children: [deferred])
     }
   }

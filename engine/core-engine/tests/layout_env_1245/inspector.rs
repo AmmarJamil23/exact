@@ -950,7 +950,7 @@ component App:
           column navigationKey=`${e.id}`:
             text "Presenter"
         if e.name == "detail":
-          column navigationKey=`${e.id}` navigationSelectedDetent=stop navigationDetentRequest=serial navigationBar="none" position="absolute" inset=0 testId="detail":
+          column navigationKey=`${e.id}` navigationSelectedDetent=stop navigationDetentRequest=serial navigationGrabber=(count == 0 ? "visible" : "hidden") navigationBar="none" position="absolute" inset=0 testId="detail":
             text `Count ${count}`
             button "Grow" press=choose("large") testId="grow"
             button "Shrink" press=choose("300") testId="shrink"
@@ -959,11 +959,12 @@ component App:
             button "Bump" press=bump testId="bump"
 "#;
     let plan = compile(source);
-    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390., 810.).viewport())).unwrap();
+    let mut engine = grouped::uikit(&plan, host(sample_at(390., 810.).viewport()));
     engine.open("/detail").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
     let root = node_id(&mut engine, "detail");
+    let mut grabber = 1;
     for (id, expected, request) in [
         ("", 2, 0),
         ("grow", 1, 1),
@@ -985,5 +986,9 @@ component App:
         let (chrome, _) = scene.row::<exact_scene::Chrome>(root).unwrap();
         assert_eq!(chrome.selected_detent, expected, "{id}");
         assert_eq!(chrome.detent_request, request, "{id}");
+        if id == "bump" {
+            grabber = 2;
+        }
+        assert_eq!(chrome.sheet_grabber, grabber, "{id}");
     }
 }

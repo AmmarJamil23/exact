@@ -99,6 +99,8 @@ pub struct Sites {
     pub binding_spans: Option<BindingSpans>,
     /// Names of root tool declarations, in plan order, for host admission.
     pub tool_names: Box<[Span]>,
+    /// Authored sheet heights on modal routes, for host admission.
+    pub modal_detents: Box<[Span]>,
     /// First read of the click count, for hosts that cannot supply it.
     pub mouse_detail: Option<Span>,
     /// First grouped list that needs section-local drops.
@@ -381,6 +383,23 @@ impl Sites {
                 root.tools
                     .iter()
                     .map(|tool| file.names.name(tool.span))
+                    .collect()
+            } else {
+                Box::default()
+            },
+            modal_detents: if capture == CaptureSites::Admission {
+                file.routes
+                    .iter()
+                    .flat_map(|routes| &routes.rows)
+                    .filter(|row| {
+                        matches!(
+                            row.presentation.as_deref(),
+                            Some("modal" | "modal-on-compact")
+                        )
+                    })
+                    .flat_map(|row| &row.fields)
+                    .filter(|field| field.name == "detents")
+                    .map(|field| field.span)
                     .collect()
             } else {
                 Box::default()

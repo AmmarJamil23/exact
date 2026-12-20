@@ -42,11 +42,13 @@ impl Matrix {
     };
 
     /// From six numbers.
+    #[inline]
     pub fn new(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> Matrix {
         Matrix { a, b, c, d, e, f }
     }
 
     /// `self × m`: `m` applied first, as `ctx.transform(m)` post-multiplies.
+    #[inline]
     pub fn then(self, m: Matrix) -> Matrix {
         Matrix {
             a: self.a * m.a + self.c * m.b,
@@ -59,6 +61,7 @@ impl Matrix {
     }
 
     /// A point.
+    #[inline]
     pub fn apply(self, x: f64, y: f64) -> (f64, f64) {
         (
             self.a * x + self.c * y + self.e,
@@ -67,22 +70,29 @@ impl Matrix {
     }
 
     /// The determinant.
+    #[inline]
     pub fn det(self) -> f64 {
         self.a * self.d - self.b * self.c
     }
 
     /// Whether it can be inverted: every entry finite and the determinant
     /// non-zero.
+    #[inline]
     pub fn invertible(self) -> bool {
-        self.operands().iter().all(|v| v.is_finite()) && self.det() != 0.0 && self.det().is_finite()
+        self.valid_det().is_some()
+    }
+
+    #[inline]
+    fn valid_det(self) -> Option<f64> {
+        let det = self.det();
+        (det != 0.0 && det.is_finite() && self.operands().iter().all(|v| v.is_finite()))
+            .then_some(det)
     }
 
     /// The inverse, when it has one.
     pub fn invert(self) -> Option<Matrix> {
-        if !self.invertible() {
-            return None;
-        }
-        let k = 1.0 / self.det();
+        let det = self.valid_det()?;
+        let k = 1.0 / det;
         Some(Matrix {
             a: self.d * k,
             b: -self.b * k,
@@ -94,6 +104,7 @@ impl Matrix {
     }
 
     /// The six list operands.
+    #[inline]
     pub fn operands(self) -> [f64; 6] {
         [self.a, self.b, self.c, self.d, self.e, self.f]
     }
@@ -147,7 +158,11 @@ pub(crate) fn ellipse_stack(
     anticlockwise: bool,
 ) -> ((f64, f64), [Seg; MAX_ARC_SEGMENTS], usize) {
     let (s, e) = angles(start, end, anticlockwise);
-    let (sin_r, cos_r) = rotation.sin_cos();
+    let (sin_r, cos_r) = if rotation == 0.0 {
+        (rotation, 1.0)
+    } else {
+        rotation.sin_cos()
+    };
     // Each angle's sine and cosine are taken once, for its point and its
     // tangent both (the same calls, so the same bits).
     let trig = |t: f64| (t.sin(), t.cos());
@@ -186,12 +201,12 @@ pub(crate) fn ellipse_stack(
     let n = (((sweep.abs() / FRAC_PI_2) - 1e-9).ceil().max(1.0) as usize).min(4);
     let step = sweep / n as f64;
     let k = 4.0 / 3.0 * (step / 4.0).tan();
-    let mut c0 = start;
+    let mut p0 = first;
+    let mut d0 = tangent(start);
     for (i, slot) in out.iter_mut().take(n).enumerate() {
         let c1 = trig(s + step * (i + 1) as f64);
-        let (p0, p1) = (at(c0), if i + 1 == n { at(trig(e)) } else { at(c1) });
-        let (d0, d1) = (tangent(c0), tangent(c1));
-        c0 = c1;
+        let p1 = if i + 1 == n { at(trig(e)) } else { at(c1) };
+        let d1 = tangent(c1);
         *slot = Seg::Cubic(
             p0.0 + k * d0.0,
             p0.1 + k * d0.1,
@@ -200,6 +215,7 @@ pub(crate) fn ellipse_stack(
             p1.0,
             p1.1,
         );
+        (p0, d0) = (p1, d1);
     }
     (first, out, n)
 }

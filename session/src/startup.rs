@@ -42,11 +42,49 @@ pub fn start_app_verifying(
 ) -> Result<Started, String> {
     begin_prepared(Some(app), dir, hosts, move |app| {
         let app = app.expect("app session");
-        let carriers = carrying.into();
-        let start = (carriers.select_startup)(app)?;
+        let mut carriers = carrying.into();
+        carriers.select(app)?;
         let plan = prepare(app, None, CompileMode::Development, &carriers)?;
-        Ok(move |begun, ready| start(begun, ready, verifier, carriers, plan))
+        Ok(move |mut begun: Begun, ready| {
+            begun.verifier = verifier;
+            let local = development(&begun, carriers, plan);
+            begun.started(ready, local);
+        })
     })
+}
+
+/// Start the resident for a web open. The web publication admits the page.
+/// The first hostless operation compiles the app as it stands at that point.
+pub fn start_web(
+    dir: &Path,
+    app: &Path,
+    hosts: Hosts,
+    builder: cli::AppBuilder,
+    verifier: Verifier,
+) -> Result<Started, String> {
+    begin(Some(app), dir, hosts, move |mut begun, ready| {
+        if let Err(why) = begun.prepare_dir() {
+            return drop(ready.send(Err(why)));
+        }
+        begun.verifier = Some(verifier);
+        let _ = ready.send(Ok(()));
+        serve(begun, None, Some(&move |s| demand(s, builder)));
+    })
+}
+
+fn demand(begun: &Begun, builder: cli::AppBuilder) -> Result<Live, String> {
+    let carriers = AppCarriers::with_builder(built_carrier(), builder);
+    let app = begun.app.as_deref().expect("app session");
+    let plan = prepare(app, None, begun.compile_mode, &carriers)?;
+    development(begun, carriers, plan)
+}
+
+fn development(begun: &Begun, carriers: AppCarriers, plan: AppPlan) -> Result<Live, String> {
+    let build = SuiteBuild {
+        bundle: carriers.build,
+        ..Default::default()
+    };
+    process(begun, None, carriers, plan, build, app_calls)
 }
 
 pub(super) enum AppPlan {
@@ -75,30 +113,6 @@ fn prepare(
         }
         Err(error) => Err(error.to_string()),
     }
-}
-
-pub(super) fn start_process_app(
-    begun: Begun,
-    ready: Ready,
-    verifier: Option<Verifier>,
-    carriers: AppCarriers,
-    plan: AppPlan,
-) {
-    let build = SuiteBuild {
-        bundle: carriers.build,
-        ..Default::default()
-    };
-    start_process(
-        begun,
-        ready,
-        verifier,
-        None,
-        CompileMode::Development,
-        carriers,
-        plan,
-        build,
-        app_calls,
-    );
 }
 
 pub(super) fn app_calls(plain: &CoreEngine, _: &Path) -> bool {
@@ -131,68 +145,60 @@ pub(super) fn start_chosen(
             .map(|(case, lines)| case.prepare(&plan, lines))
             .transpose()?;
         let build = suite.map(|s| s.build.clone()).unwrap_or_default();
-        Ok(move |begun, ready| {
-            start_process(begun, ready, None, case, mode, carriers, plan, build, calls)
+        Ok(move |mut begun: Begun, ready| {
+            begun.test_faults = case.as_ref().map(|test| test.faults.clone());
+            begun.compile_mode = mode;
+            let clock = case
+                .as_ref()
+                .and_then(|test| test.clock.clone())
+                .filter(|_| matches!(plan, AppPlan::Collection(_)));
+            let run = || {
+                let live = process(&begun, case, carriers, plan, build, calls);
+                begun.started(ready, live);
+            };
+            if let Some((time, time_zone)) = clock {
+                use exact_origin_state::time::{launching_with, Launch, Place};
+                let launch = Launch {
+                    time: Some(time),
+                    place: Some(Place {
+                        time_zone,
+                        ..Place::default()
+                    }),
+                    ..Launch::NONE
+                };
+                launching_with(launch, run)
+            } else {
+                run()
+            }
         })
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start_process(
-    mut begun: Begun,
-    ready: Ready,
-    verifier: Option<Verifier>,
+fn process(
+    begun: &Begun,
     case: Option<test_driver::Case>,
-    mode: CompileMode,
     carriers: AppCarriers,
     plan: AppPlan,
     build: SuiteBuild,
     calls: fn(&CoreEngine, &Path) -> bool,
-) {
+) -> Result<Live, String> {
     let app = begun.app.clone().expect("app session");
-    drop(carriers.module);
-    begun.verifier = verifier;
-    begun.test_faults = case.as_ref().map(|test| test.faults.clone());
-    begun.compile_mode = mode;
+    let mode = begun.compile_mode;
     let clock = case.as_ref().and_then(|test| test.clock.as_ref());
     let (plan, map) = match plan {
         AppPlan::Ordinary(plan, map) => (plan, map),
         AppPlan::Collection(mut prepared) => {
             prepared.offline_images = build.offline_images;
-            if let Some(start) = carriers.origin {
-                let boot = || start(begun, ready, &app, prepared, carriers.process);
-                if let Some((time, zone)) = clock {
-                    use exact_origin_state::time::{launching_with, Launch, Place};
-                    let launch = Launch {
-                        time: Some(*time),
-                        place: Some(Place {
-                            time_zone: zone.clone(),
-                            ..Place::default()
-                        }),
-                        ..Launch::NONE
-                    };
-                    return launching_with(launch, boot);
-                }
-                return boot();
-            }
-            return ready
-                .send(Err(carried::COLLECTION_LINK.into()))
-                .unwrap_or(());
+            let start = carriers.origin.ok_or(carried::COLLECTION_LINK)?;
+            return start(begun, &app, prepared, carriers);
         }
     };
-    let compiled = match Compiled::mapped(plan, &map, app.clone()) {
-        Ok(compiled) => compiled,
-        Err(e) => return ready.send(Err(e)).unwrap_or(()),
-    };
+    let compiled = Compiled::mapped(plan, &map, app.clone())?;
     let session = identity(&app);
-    let engine = match build.host {
+    let mut engine = match build.host {
         Some(build) => build(&compiled.plan().encode(), session),
         None => mode.start(&compiled, session),
-    };
-    let mut engine = match engine {
-        Ok(engine) => engine,
-        Err(e) => return ready.send(Err(e)).unwrap_or(()),
-    };
+    }?;
     if build.offline_images {
         engine.test_offline_images();
     }
@@ -206,22 +212,21 @@ fn start_process(
     if let Some(store) = case.and_then(|test| test.settings) {
         engine.set_root_settings(store);
     }
-    if let Err(why) = begun.prepare_dir() {
-        return drop(ready.send(Err(why)));
-    }
+    begun.prepare_dir()?;
     let carried = if !calls(&engine, &app) {
         None
+    } else if let Some(module) = carriers.module {
+        let carrier = carried::module_carrier(&app, compiled.plan().encode(), module)?;
+        carried::arm_session(&carrier, begun.tell.clone());
+        Some(carrier)
     } else {
-        match build.worker(&app, compiled.plan(), &map) {
-            Ok(Some(worker)) => Some(carried::inline_carrier(worker, begun.tell.clone())),
-            Ok(None) => Some(carry((carriers.process)(&app), begun.tell.clone())),
-            Err(why) => return drop(ready.send(Err(why))),
-        }
+        let tell = begun.tell.clone();
+        Some(match build.worker(&app, compiled.plan(), &map)? {
+            Some(worker) => carried::inline_carrier(worker, tell),
+            None => carry((carriers.process)(&app), tell),
+        })
     };
-    drop(map);
-    drop(compiled);
-    let _ = ready.send(Ok(()));
-    begun.run(engine, Box::new(move || mode.engine(&app)), carried)
+    Ok(begun.live(engine, Box::new(move || mode.engine(&app)), carried))
 }
 
 pub type HostEngine = fn(&[u8], u64) -> Result<CoreEngine, String>;

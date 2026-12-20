@@ -18,6 +18,66 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    fn palette(&self) -> crate::paint::Palette {
+        crate::paint::Palette {
+            dark: self.dark,
+            ..Default::default()
+        }
+    }
+
+    /// Recheck covering panels before the next paint. Their opacity
+    /// can change even when layout and the engine revision stay put.
+    pub fn set_dark(&mut self, dark: bool) {
+        if self.dark != dark {
+            self.dark = dark;
+            self.refresh_navigation();
+            self.stale = true;
+        }
+    }
+
+    /// Field background and text in RGBA order for a native dark editor.
+    pub fn dark_field_colors(&self, node: u32) -> Option<(u32, u32)> {
+        use exact_scene::ColourRole::{Field, FieldText};
+        let colors = self
+            .palette()
+            .at(&self.snapshot, &self.companion, Some(node));
+        if !colors.dark {
+            return None;
+        }
+        Some((colors.role(Field)?, colors.role(FieldText)?))
+    }
+
+    pub(super) fn refresh_navigation(&mut self) {
+        let navigation = crate::navigation::Navigation::read(
+            &self.snapshot,
+            &self.companion,
+            self.engine.selected_tab_orders(),
+            self.palette(),
+        );
+        if (navigation.visit, &navigation.panels)
+            != (self.navigation.visit, &self.navigation.panels)
+        {
+            self.menus.dismiss(0);
+            self.editor = None;
+        } else {
+            self.menus.refresh(&self.snapshot, &self.companion, |n| {
+                navigation.covered(&self.snapshot, n)
+            });
+        }
+        self.navigation = navigation;
+        self.navigation.back = self.engine.back_top_visit().is_some();
+        if self.editor.as_ref().is_some_and(|e| {
+            let field = e.field;
+            self.inert(field.node)
+                || self
+                    .snapshot
+                    .item(field.node)
+                    .is_none_or(|i| i.node.generation != field.generation)
+        }) {
+            self.editor = None;
+        }
+    }
+
     pub(super) fn apply_aims(&mut self) {
         for aim in std::mem::take(&mut self.aimed) {
             let (name, target) = match aim {
@@ -140,6 +200,26 @@ where
         self.copy = Some(Box::new(write));
     }
 
+    /// Receive the first text save of a committed press. The embedding
+    /// checks the grant, foreground window and chosen destination.
+    #[cfg(feature = "text-export")]
+    pub fn on_text_export(&mut self, export: impl Fn(&str, &str) + 'static) {
+        self.export = Some(Box::new(export));
+    }
+
+    #[cfg(feature = "text-export")]
+    pub(super) fn export_text(&self, commands: &[(String, Vec<Value>)]) {
+        let Some(export) = &self.export else { return };
+        let Some((_, args)) = commands.iter().find(|(name, _)| name == "saveFile") else {
+            return;
+        };
+        if let [id, Value::Option(None), name, text] = args.as_slice() {
+            if let (Some(_), Some(name), Some(text)) = (id.as_str(), name.as_str(), text.as_str()) {
+                export(name, text);
+            }
+        }
+    }
+
     pub(super) fn painted_focus(&self) -> (Option<u32>, Option<u32>) {
         let field = self.focus.filter(|&focus| self.editable(focus));
         let ring = self.focus.filter(|_| self.ring).or(field);
@@ -194,7 +274,7 @@ where
         paint_with::<HARDWARE>(
             &self.view(),
             &self.navigation,
-            Default::default(),
+            self.palette(),
             None,
             pixels,
             native,
@@ -240,6 +320,7 @@ where
         crate::paint::paint_static::<HARDWARE>(
             &self.view(),
             &self.navigation,
+            self.palette(),
             pixels,
             quads,
             previous,

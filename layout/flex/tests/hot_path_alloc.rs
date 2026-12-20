@@ -65,7 +65,7 @@ fn solve_once(tree: SimpleTree, root: NodeKey, general: bool) -> CanonicalTree {
 
 #[test]
 fn simple_flex_medium_counts_match_general() {
-    for count in [17, 24, 32, 48] {
+    for count in [17, 24, 32, 33, 48, 64, 65] {
         for column in [false, true] {
             let (t1, r1) = build_flex(count, column);
             let (t2, r2) = build_flex(count, column);
@@ -81,9 +81,11 @@ fn simple_flex_medium_counts_match_general() {
 #[test]
 #[ignore = "release measurement"]
 fn bench_simple_flex_medium_allocs() {
-    for (label, count, column, iters) in [
-        ("flex_row_24items", 24, false, 500),
-        ("flex_col_32items", 32, true, 500),
+    for (label, count, column, iters, limit) in [
+        ("flex_row_24items", 24, false, 500, 10),
+        ("flex_col_32items", 32, true, 500, 7),
+        ("flex_row_48items", 48, false, 400, 16),
+        ("flex_col_64items", 64, true, 400, 11),
     ] {
         let (tree, root) = build_flex(count, column);
         let mut job = LayoutReleases::default().into_job(1, 1, tree, make_registry(false));
@@ -118,7 +120,119 @@ fn bench_simple_flex_medium_allocs() {
             allocs as f64 / iters as f64,
             bytes as f64 / iters as f64,
         );
-        let limit = if column { 7 } else { 10 };
         assert!(allocs <= iters * limit, "{label} used {allocs} allocations");
     }
+}
+
+#[test]
+fn paint_order_preserves_flex_order_stacking_contexts_and_overflow_clip() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            display: Display::Flex,
+            flex_direction: FlexDirection::Column,
+            size: [LengthValue::Px(300.0), LengthValue::Px(200.0)],
+            overflow: [Overflow::Hidden, Overflow::Hidden],
+            ..Default::default()
+        },
+    );
+    let mut item = |order, position| {
+        tree.insert(
+            Some(root),
+            BoxStyle {
+                display: Display::Block,
+                size: [LengthValue::Px(120.0), LengthValue::Px(60.0)],
+                flex_shrink: 0.,
+                order,
+                position,
+                ..Default::default()
+            },
+        )
+    };
+    let late = item(5, Position::Static);
+    let early = item(-2, Position::Static);
+    let neg_z = item(0, Position::Relative);
+    let pos_z = item(0, Position::Relative);
+    // Absolute child ignores CSS `order` per Flexbox §4.1 and stays at order 0.
+    let abs_item = tree.insert(
+        Some(root),
+        BoxStyle {
+            display: Display::Block,
+            size: [LengthValue::Px(80.0), LengthValue::Px(40.0)],
+            position: Position::Absolute,
+            order: -10,
+            ..Default::default()
+        },
+    );
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, make_registry(false));
+    let space = ConstraintSpace::root(
+        [
+            Available::Definite(LayoutUnit::from_raw(300 * 64)),
+            Available::Definite(LayoutUnit::from_raw(200 * 64)),
+        ],
+        EnvRevision(0),
+    );
+    job.start(root, space, Solver::Flex).unwrap();
+    assert!(matches!(
+        job.step(&mut Budget::new(u32::MAX)),
+        Poll::Done(_)
+    ));
+
+    let paint = |isolate| {
+        job.paint_order(|node| PaintStyle {
+            z_index: if node == neg_z {
+                Some(-1)
+            } else if node == pos_z {
+                Some(4)
+            } else {
+                None
+            },
+            isolates: isolate && node == root,
+        })
+        .unwrap()
+    };
+    let ordered = paint(false);
+    let nodes: Vec<_> = ordered.iter().map(|f| f.node).collect();
+    assert_eq!(nodes, [neg_z, root, early, late, abs_item, pos_z]);
+    let clipped = ordered.iter().find(|f| f.node == late).unwrap();
+    assert_eq!(clipped.bounds.height, LayoutUnit::from_raw(60 * 64));
+    assert_eq!(clipped.visible_bounds.height, LayoutUnit::from_raw(20 * 64));
+
+    let isolated = paint(true);
+    let iso_nodes: Vec<NodeKey> = isolated.iter().map(|f| f.node).collect();
+    assert_eq!(iso_nodes, vec![root, neg_z, early, late, abs_item, pos_z]);
+}
+
+#[test]
+fn paint_allocations_stay_below_one_per_box() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            display: Display::Flex,
+            ..Default::default()
+        },
+    );
+    for _ in 0..128 {
+        tree.insert(
+            Some(root),
+            BoxStyle {
+                display: Display::Block,
+                size: [LengthValue::Px(10.), LengthValue::Px(10.)],
+                ..Default::default()
+            },
+        );
+    }
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, make_registry(false));
+    let space = ConstraintSpace::root([Available::MaxContent; 2], EnvRevision(0));
+    job.start(root, space, Solver::Flex).unwrap();
+    assert!(matches!(
+        job.step(&mut Budget::new(u32::MAX)),
+        Poll::Done(_)
+    ));
+    let (boxes, calls, bytes, _) = measure(|| job.paint_order(|_| PaintStyle::default()).unwrap());
+    assert_eq!(boxes.len(), 129);
+    println!("paint {calls} allocations, {bytes} bytes");
+    assert!(calls < 64, "{calls} allocations for {} boxes", boxes.len());
 }

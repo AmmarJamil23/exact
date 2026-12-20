@@ -328,6 +328,8 @@ macro_rules! native_readers {
         pub struct NativeTables {
             #[cfg(feature = "desktop-audio")]
             pub(crate) desktop_audio: bool,
+            #[cfg(feature = "text-export")]
+            pub(crate) text_export: bool,
             #[cfg(feature = "gtk-live")]
             pub(crate) live_delivery: bool,
             mask: u8,
@@ -353,6 +355,8 @@ macro_rules! native_readers {
                 Self {
                     #[cfg(feature = "desktop-audio")]
                     desktop_audio: false,
+                    #[cfg(feature = "text-export")]
+                    text_export: false,
                     #[cfg(feature = "gtk-live")]
                     live_delivery: false,
                     mask: MASK,
@@ -444,6 +448,13 @@ impl NativeTables {
         ..Self::select::<0>()
     };
 
+    /// A picker for one text snapshot. This never admits a file source.
+    #[cfg(feature = "text-export")]
+    pub const fn with_text_export(mut self) -> Self {
+        self.text_export = true;
+        self
+    }
+
     /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
     pub const GTK: Self = Self {
         #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
@@ -476,7 +487,8 @@ impl NativeTables {
 }
 
 #[cfg(not(exact_core_no_std))]
-fn grabber(value: &str) -> Option<u32> {
+/// Shared dialog and route encoding for the host's sheet grabber.
+pub fn grabber(value: &str) -> Option<u32> {
     match value {
         "auto" => Some(0),
         "visible" => Some(1),
@@ -541,7 +553,19 @@ fn check_sheet(
         Some(PropId::NavigationGrabber) => |s| grabber(s).is_some(),
         _ => return,
     };
-    if !sheet_host || !sheet_dialog(plan, node) {
+    use exact_plan::RoutePresentation::{ModalOnCompact, Sheet};
+    let dialog = sheet_host && sheet_dialog(plan, node);
+    let routed = binding.id == PropId::NavigationGrabber as u16
+        && !crate::sites::dialog_block(plan, node)
+        && node.bindings.iter().any(|id| {
+            let b = plan.binding(id);
+            b.kind == BindingKind::Prop && b.id == PropId::NavigationKey as u16
+        })
+        && plan
+            .routes
+            .iter()
+            .any(|r| matches!(r.presentation, Sheet | ModalOnCompact));
+    if !dialog && !routed {
         let key = crate::binding_name(binding);
         *admission.missing.entry(key).or_default() += 1;
     } else if crate::code::binding_closed_values(plan, binding, |v| {

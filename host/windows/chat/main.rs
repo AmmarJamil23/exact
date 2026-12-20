@@ -3,7 +3,7 @@
 #[path = "../script_file.rs"]
 mod file;
 use exact_plan::Plan;
-type History = file::Document<true>;
+type History = file::Document<true, true>;
 
 #[cfg(test)]
 #[path = "../tests/chat/app.rs"]

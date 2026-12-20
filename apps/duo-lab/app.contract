@@ -22,8 +22,8 @@ routes nav:
     sheet-form "/safe-areas/sheet-form":
       form-cover "/safe-areas/sheet-form/sheet" modal sizing="form"
     sheet-nested "/safe-areas/sheet-nested":
-      outer "/safe-areas/sheet-nested/outer" modal detents="large":
-        inner "/safe-areas/sheet-nested/outer/inner" modal detents="large"
+      outer "/safe-areas/sheet-nested/outer" modal:
+        inner "/safe-areas/sheet-nested/outer/inner" modal
     fullscreen "/safe-areas/fullscreen":
       fullscreen-cover "/safe-areas/fullscreen/cover" fullscreen
   tab keyboard "/keyboard":

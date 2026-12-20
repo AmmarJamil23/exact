@@ -101,9 +101,7 @@ internal class CanvasPrimitives(
             val alpha = (color ushr 24) * (if (node.isDisabled) 0.38f else 1f)
             return (alpha.roundToInt() shl 24) or (color and 0xffffff)
         }
-        val paint = measurer.drawPaintFor(
-            face.fontSize, face.fontWeight, face.fontFamily, face.italic, face.tabularNums, tint(face),
-        )
+        val paint = measurer.drawPaintFor(face, tint(face))
         val size = if (symbol == null) 0f else {
             val points = if (symbol.fontSize > 0f) symbol.fontSize else 18f
             minOf(wPx, hPx, points * density)
@@ -314,14 +312,7 @@ internal class CanvasPrimitives(
     fun drawTextFast(canvas: Canvas, node: SceneNode, wPx: Float, fallbackInk: Int) {
         val color = if (node.hasTextColor) node.textColor else fallbackInk
         if (node.singleLineState != 2) {
-            val drawPaint = measurer.drawPaintFor(
-                node.fontSize,
-                node.fontWeight,
-                node.fontFamily,
-                node.italic,
-                node.tabularNums,
-                color,
-            )
+            val drawPaint = measurer.drawPaintFor(node, color)
             if (node.singleLineState == 0) {
                 val text = node.text
                 if (text.indexOf('\n') < 0 && (!node.singleLine || text.indexOf('\r') < 0)) {
@@ -379,14 +370,7 @@ internal class CanvasPrimitives(
         if (cached != null && node.cachedLayoutWidthPx == widthInt) {
             return cached
         }
-        val drawPaint = measurer.drawPaintFor(
-            node.fontSize,
-            node.fontWeight,
-            node.fontFamily,
-            node.italic,
-            node.tabularNums,
-            color,
-        )
+        val drawPaint = measurer.drawPaintFor(node, color)
         val align = when (node.textAlign) {
             1 -> Layout.Alignment.ALIGN_CENTER
             2 -> Layout.Alignment.ALIGN_OPPOSITE

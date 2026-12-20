@@ -837,6 +837,15 @@ fn macos_swift_exports(inputs: &[PathBuf]) -> Result<std::collections::BTreeSet<
         .collect())
 }
 
+pub(super) fn sites_symbol(
+    origin: Option<&origin::Origin>,
+    inputs: Option<CapturedInputs>,
+    worker: bool,
+) -> String {
+    let prefix = haptics::action_prefix(origin, inputs, worker);
+    format!("{prefix}development_sites")
+}
+
 fn dsym_path(executable: &Path) -> PathBuf {
     let mut path = executable.as_os_str().to_os_string();
     path.push(".dSYM");
@@ -1078,10 +1087,7 @@ fn link_and_finalize(
                 .into(),
         );
     }
-    let sites_symbol = ctx.selected_inputs.map_or_else(
-        || "exact_session_development_sites".to_owned(),
-        |selected| format!("{}development_sites", selected.prefix()),
-    );
+    let sites_symbol = sites_symbol(ctx.origin, ctx.selected_inputs, ctx.hooks.worker_engine);
     publication::verify_executable_markers(
         &index,
         &binary,

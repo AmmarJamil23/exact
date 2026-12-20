@@ -1,5 +1,5 @@
 //! Every generated event has a web disposition. Only reached attachment mechanisms ship.
-use exact_plan::{EventKind, Plan};
+use exact_plan::{BindingsRow, EventKind, HandlersRow, NodesRow, Plan};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Carried {
     None,
@@ -233,7 +233,7 @@ pub(crate) fn arguments(
         Carried::Control => &[crate::control_emission::CONTROL, INPUT_DETAIL],
         Carried::Key => &[
             "e.key",
-            "[e.key,e.shiftKey,e.ctrlKey,e.altKey,e.metaKey,e.code,e.repeat,e.isComposing]",
+            "[e.key,e.shiftKey,e.ctrlKey,e.altKey,e.metaKey,e.code,e.repeat,!!(e.isComposing||e.keyCode===229)]",
         ],
         Carried::Hover => &["e.type==='pointerenter'"],
         Carried::Intersection => &["[e.isIntersecting,e.intersectionRatio]"],
@@ -289,42 +289,39 @@ pub(crate) fn event_field(kind: EventKind) -> String {
 }
 #[path = "reach.rs"]
 pub(crate) mod reach;
-pub(crate) fn form(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+pub(crate) fn handles(plan: &Plan, node: &NodesRow, kind: EventKind) -> bool {
+    node.handlers
+        .iter()
+        .any(|id| plan.handler(id).event == kind)
+}
+pub(crate) fn form(plan: &Plan, node: &NodesRow) -> bool {
     node.node_type == exact_kernel_style::NodeType::TextInput as u8
-        && node
-            .handlers
-            .iter()
-            .any(|h| plan.handler(h).event == EventKind::Submit)
+        && handles(plan, node, EventKind::Submit)
 }
 pub(crate) fn multiple(plan: &Plan) -> bool {
     plan.nodes.iter().any(|n| n.handlers.len > 1)
 }
 pub(crate) fn extended_events(
-    mut nodes: impl Iterator<Item = exact_plan::NodesRow>,
+    mut nodes: impl Iterator<Item = NodesRow>,
     mut events: impl Iterator<Item = EventKind>,
 ) -> bool {
-    nodes.any(|n| n.handlers.len > 1)
-        || events.any(|event| {
-            matches!(
-                event,
-                EventKind::Submit
-                    | EventKind::Select
-                    | EventKind::Selectionchange
-                    | EventKind::Wheel
-                    | EventKind::Resize
-                    | EventKind::Pointerdown
-                    | EventKind::Pointermove
-                    | EventKind::Pointerup
-            )
-        })
+    const EXTENDED: &[EventKind] = &[
+        EventKind::Submit,
+        EventKind::Select,
+        EventKind::Selectionchange,
+        EventKind::Wheel,
+        EventKind::Resize,
+        EventKind::Pointerdown,
+        EventKind::Pointermove,
+        EventKind::Pointerup,
+    ];
+    nodes.any(|n| n.handlers.len > 1) || events.any(|event| EXTENDED.contains(&event))
 }
 pub(crate) fn kinds(plan: &Plan) -> Vec<EventKind> {
-    (0..plan.handlers.len())
-        .map(|index| plan.handler(exact_plan::HandlersId(index as u32)).event)
-        .collect()
+    plan.handlers.iter().map(|handler| handler.event).collect()
 }
 /// Whether `site` carries a compiler-lowered `gesture="..."` dataset binding.
-pub(crate) fn node_has_gesture(plan: &exact_plan::Plan, site: usize) -> bool {
+pub(crate) fn node_has_gesture(plan: &Plan, site: usize) -> bool {
     plan.node(exact_plan::NodesId(site as u32))
         .bindings
         .iter()
@@ -332,16 +329,12 @@ pub(crate) fn node_has_gesture(plan: &exact_plan::Plan, site: usize) -> bool {
         .any(|b| dataset_mentions(plan, &b, "exact-gesture"))
 }
 
-pub(crate) fn dataset(binding: &exact_plan::BindingsRow) -> bool {
+pub(crate) fn dataset(binding: &BindingsRow) -> bool {
     binding.kind == exact_plan::BindingKind::Prop
         && binding.id == exact_kernel_style::PropId::Dataset as u16
 }
 
-pub(crate) fn dataset_mentions(
-    plan: &exact_plan::Plan,
-    binding: &exact_plan::BindingsRow,
-    word: &str,
-) -> bool {
+pub(crate) fn dataset_mentions(plan: &Plan, binding: &BindingsRow, word: &str) -> bool {
     dataset(binding)
         && exact_plan::bytecode::instructions(plan.code(binding.expr)).any(|ins| {
             ins.is_ok_and(|i| {
@@ -352,16 +345,11 @@ pub(crate) fn dataset_mentions(
 }
 
 pub(crate) fn layout_pan(plan: &Plan) -> bool {
-    plan.handlers.iter().any(|h| h.event == EventKind::Pan)
-        || (plan
-            .handlers
-            .iter()
-            .any(|h| h.event == EventKind::Panrelease)
+    let has = |kind| plan.handlers.iter().any(|h| h.event == kind);
+    has(EventKind::Pan)
+        || (has(EventKind::Panrelease)
             && plan.nodes.iter().enumerate().any(|(site, node)| {
-                node.handlers
-                    .iter()
-                    .any(|id| plan.handler(id).event == EventKind::Panrelease)
-                    && !node_has_gesture(plan, site)
+                handles(plan, &node, EventKind::Panrelease) && !node_has_gesture(plan, site)
             }))
 }
 pub(crate) fn keyboard(kind: EventKind) -> bool {
@@ -381,14 +369,25 @@ pub(crate) fn replay_click(mouse: bool) -> &'static str {
     }
 }
 
-pub(crate) fn menu_record(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
+pub(crate) fn menu_record(plan: &Plan, handler: &HandlersRow) -> bool {
     handler.event == EventKind::Contextmenu
         && plan.action(handler.action).params.len > handler.args.len
 }
 
-pub(crate) fn key_record(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
+pub(crate) fn key_record(plan: &Plan, handler: &HandlersRow) -> bool {
     keyboard(handler.event) && plan.action(handler.action).params.len > handler.args.len + 1
 }
+
+pub(crate) fn root_capture(plan: &Plan) -> bool {
+    let capture = EventKind::Keycapture;
+    plan.handlers.iter().any(|h| h.event == capture)
+        && plan
+            .nodes
+            .iter()
+            .any(|n| n.parent.is_none() && handles(plan, &n, capture))
+}
+
+pub(crate) const ROOT_CAPTURE: &str = "if(row.event[1]==='Capture')n._keyCapture=run;";
 
 pub(crate) fn hover(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Hover)
@@ -415,6 +414,7 @@ fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
         false,
         &crate::control_emission::RowHooks {
             retired_events: hover(plan),
+            root_capture: root_capture(plan),
             layout_pan: layout_pan(plan),
             menu_pointer: plan.handlers.iter().any(|h| menu_record(plan, &h)),
             settle_cancelled_input: plan.router.is_none(),
@@ -433,19 +433,9 @@ fn runtime_for(
     routed: bool,
     hooks: &crate::control_emission::RowHooks,
 ) -> String {
-    let crate::control_emission::RowHooks {
-        control_dispatch: controls,
-        retired_events: retire,
-        retain_events,
-        window_reach,
-        contained_reach,
-        window_measured_reach,
-        window_scroll,
-        window_margin,
-        route_blur,
-        ..
-    } = *hooks;
-    let rows: Vec<_> = kinds
+    let controls = hooks.control_dispatch;
+    let retire = hooks.retired_events;
+    let attachments: Vec<_> = kinds
         .iter()
         .copied()
         .filter(|k| {
@@ -454,11 +444,12 @@ fn runtime_for(
                 || (input && *k == EventKind::Input)
                 || (hooks.native_views && *k == EventKind::Press)
         })
-        .filter_map(|k| admit_for(k, true).ok())
+        .filter_map(|k| admit_for(k, true).ok().map(|row| row.attachment))
         .collect();
-    let hover = rows.iter().any(|row| row.attachment == Attachment::Hover);
-    let pointers = rows.iter().any(|row| row.attachment == Attachment::Pointer);
-    let window = rows.iter().any(|row| row.attachment == Attachment::Window);
+    let has = |kind| attachments.contains(&kind);
+    let hover = has(Attachment::Hover);
+    let pointers = has(Attachment::Pointer);
+    let window = has(Attachment::Window);
     let blur = retire && focus_loss(kinds);
     let focusout = retire && kinds.contains(&EventKind::Focusout);
     let mut removal = String::new();
@@ -525,7 +516,7 @@ fn runtime_for(
         let unlisten = if window { "node._offWindow?.();" } else { "" };
         removal.push_str(&format!("function retireEvents(node){{node._retired=true;{focus}{release}{pointer}{unobserve}{unlisten}for(const child of node.children??node._slots.values())retireEvents(child);}}"));
     }
-    if rows.is_empty() {
+    if attachments.is_empty() {
         return removal;
     }
     let mut out = String::from("function attachEvent(n,row){");
@@ -538,7 +529,7 @@ fn runtime_for(
         "n._eventRun=row.press;"
     });
     let live = if retire { "!n._retired&&" } else { "" };
-    if rows.iter().any(|row| row.attachment == Attachment::Form) {
+    if has(Attachment::Form) {
         let form_live = if retire { "&&!n._retired" } else { "" };
         let submit = if routed && hooks.ordered {
             "const run=n._submitRun;if(run){e.preventDefault();run.call(n,e)}"
@@ -549,25 +540,22 @@ fn runtime_for(
         out=format!("r.addEventListener('submit',{owner}e=>{{const n=e.target.matches('[data-submit]')?e.target:e.target.querySelector('[data-submit]');if(n&&r.isConnected&&r.contains(n){form_live}){{{submit}}}}});")+&out;
         out.push_str("if(row.event[1]==='Form'){n._submitRun=row.press;n.setAttribute('data-submit','');return;}");
     }
-    if rows
-        .iter()
-        .any(|row| row.attachment == Attachment::Navigation)
-    {
-        out.push_str(if retain_events {
+    if has(Attachment::Navigation) {
+        out.push_str(if hooks.retain_events {
             "if(row.event[1]==='Navigation'){n._navigateRun=row.press;if(n.dataset.routeNavigate!=='')n.dataset.routeNavigate='';return;}"
         } else {
             "if(row.event[1]==='Navigation'){n._navigateRun=row.press;n.setAttribute('data-route-navigate','');return;}"
         });
     }
-    if rows.iter().any(|row| row.attachment == Attachment::Edge) {
+    if has(Attachment::Edge) {
         let edge = reach::runtime(
-            window_reach,
-            contained_reach,
+            hooks.window_reach,
+            hooks.contained_reach,
             retire,
-            window_measured_reach,
+            hooks.window_measured_reach,
             kinds.contains(&EventKind::Reachstart),
-            window_margin.0,
-            window_margin.1,
+            hooks.window_margin.0,
+            hooks.window_margin.1,
         );
         out = edge + &out;
         out.push_str(if multi {
@@ -603,7 +591,7 @@ fn runtime_for(
     } else {
         dispatch
     };
-    if kinds.contains(&EventKind::Blur) && (retire || route_blur && !multi) {
+    if kinds.contains(&EventKind::Blur) && (retire || hooks.route_blur && !multi) {
         out.push_str("if(row.event[0]==='blur')n._retireBlur=row.press;");
     }
     if focusout {
@@ -612,21 +600,11 @@ fn runtime_for(
     if kinds.contains(&EventKind::Error) {
         out.push_str("if(row.event[0]==='error')n._mediaError=row.press;");
     }
-    if kinds.iter().any(|k| {
-        matches!(
-            k,
-            EventKind::Press
-                | EventKind::Change
-                | EventKind::Hover
-                | EventKind::Focus
-                | EventKind::Blur
-                | EventKind::Key
-                | EventKind::Submit
-                | EventKind::Load
-                | EventKind::Message
-        )
-    }) && hooks.native_views
-    {
+    use EventKind::{Blur, Change, Focus, Hover, Key, Load, Message, Press, Submit};
+    const MODULE_EVENTS: &[EventKind] = &[
+        Press, Change, Hover, Focus, Blur, Key, Submit, Load, Message,
+    ];
+    if hooks.native_views && kinds.iter().any(|kind| MODULE_EVENTS.contains(kind)) {
         out.push_str("const mv=row.press.moduleEvent?'exact:event:'+row.press.moduleEvent:{click:'press',change:'change',pointerenter:'hover',focus:'focus',blur:'blur',keydown:'key',submit:'submit',load:'load',message:'message'}[row.event[0]];if(mv)(n._modEvents??={})[mv]=row.press;");
     }
     if hooks.text_input && controls == Some(true) {
@@ -660,7 +638,7 @@ fn runtime_for(
         }
         out.push_str(INPUT_END);
     }
-    if route_blur && kinds.contains(&EventKind::Blur) {
+    if hooks.route_blur && kinds.contains(&EventKind::Blur) {
         out.push_str(
             "if(row.event[0]==='blur'){n.addEventListener('blur',e=>e.isTrusted?routeFieldEvent(e,run):run(e),row.event[1]==='Capture');return;}",
         );
@@ -679,9 +657,9 @@ fn runtime_for(
         // Deliver the last coalesced scroll offset before the end event.
         out.push_str("if(row.event[0]==='scrollend'){n.addEventListener('scrollend',e=>requestAnimationFrame(()=>run(e)));return;}");
     }
-    if rows.iter().any(|r| r.attachment == Attachment::Frame) {
+    if has(Attachment::Frame) {
         out.push_str("if(row.event[1]==='Frame'){");
-        if window_scroll {
+        if hooks.window_scroll {
             out.push_str("const state=windowLists.get(n);if(state?.scrollRecord){state.reportScroll=run;return;}");
         }
         out.push_str("let pending=false;n.addEventListener('scroll',()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;run({target:n,stopPropagation(){}})})},{passive:true});return;}");
@@ -712,13 +690,26 @@ fn runtime_for(
         removal.push_str(include_str!("height-drag.js"));
         out.push_str("if(row.event[1]==='HeightDrag'){if(n.dataset.exactGesture!==undefined){n.$heightrelease=(h,v)=>run({stopPropagation(){},height:h,velocity:v});return;}attachHeightDrag(n,run);return;}");
     }
-    if rows
-        .iter()
-        .any(|r| matches!(r.attachment, Attachment::Gesture | Attachment::Reorder))
-    {
+    if has(Attachment::Gesture) || has(Attachment::Reorder) {
         out.push_str(
             "if(row.event[1]==='Gesture'){const k=row.event[0];const h=(...a)=>run({stopPropagation(){},detail:a,target:a[0],velocity:a[1],height:a[0]});if(k==='swiperight')n.$swipe=h;else if(k==='swipeleft')n.$swipeleft=h;else if(k==='detentrelease')n.$detentrelease=h;else if(k==='transformrelease')n.$trelease=h;else if(k==='transformgeometry')n.$tgeometry=h;else if(k==='dblclick')n.$dblclick=h;else if(k==='longpress')n.$longpress=h;else if(k==='heightrelease')n.$heightrelease=h;return;}if(row.event[1]==='Reorder'){n.$reorderdrop=(item,before,ev)=>run({stopPropagation(){},item,before,from:ev?.from??'',to:ev?.to??''});return;}",
         );
+    }
+    if hooks.root_capture && has(Attachment::Capture) {
+        // Rows can attach before insertion. Check the current children at dispatch
+        // so a removed row never leaves a listener on the document.
+        let route = if hooks.client_shell {
+            // route-keys.js already delivers body keys to the active navigation host.
+            "if(e.target!==r||!n._navigateRun)"
+        } else {
+            ""
+        };
+        removal.push_str(&format!(
+            "if(r===document.body)document.addEventListener('keydown',e=>{{\
+             if((e.target===r||e.target===document.documentElement)&&r.isConnected&&!r.querySelector('dialog:modal'))\
+             for(const n of [...r.children]){route}n._keyCapture?.(e)}},true);"
+        ));
+        out.push_str(ROOT_CAPTURE);
     }
     out.push_str(if hooks.text_input {
         "n.addEventListener(row.event[0],run,row.event[1]==='Capture');}"

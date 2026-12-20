@@ -167,6 +167,14 @@ fn blend(pixel: &mut u32, rgba: u32) {
     };
 }
 
+fn blend_row(row: &mut [u32], rgba: u32) {
+    match rgba & 0xff {
+        0 => {}
+        255 => row.fill(opaque(rgba)),
+        _ => row.iter_mut().for_each(|p| blend(p, rgba)),
+    }
+}
+
 /// A scene colour, `0xRRGGBBAA`, as the frame stores an opaque one: `0xFFRRGGBB`.
 pub fn opaque(rgba: u32) -> u32 {
     0xff00_0000 | rgba >> 8
@@ -180,6 +188,9 @@ pub fn faded(rgba: u32, alpha: u32) -> u32 {
 /// Each corner's horizontal and vertical radius in whole pixels: top left, top right,
 /// bottom right, bottom left.
 pub type Radii = [(i32, i32); 4];
+
+// Each row must lie inside every shape in the mask.
+type Mask = [(Rect, Radii)];
 
 /// Corners with no radius.
 pub const SQUARE: Radii = [(0, 0); 4];
@@ -243,6 +254,9 @@ pub(crate) fn fitted(rect: Rect, radii: Radii) -> Radii {
 
 /// The columns of `rect` inside its rounded shape on row `y`.
 fn span(rect: Rect, radii: Radii, y: i32) -> (i32, i32) {
+    if radii == SQUARE {
+        return (rect.x, rect.x + rect.w);
+    }
     let [tl, tr, br, bl] = fitted(rect, radii);
     let (above, below) = (y - rect.y, rect.y + rect.h - 1 - y);
     let left = cut(tl, above).max(cut(bl, below));
@@ -292,11 +306,15 @@ impl Clip {
 
     /// The part of columns `from..to` of row `y` that shows.
     pub fn columns(self, y: i32, from: i32, to: i32) -> (i32, i32) {
+        self.masked(y, from, to, &[])
+    }
+
+    fn masked(self, y: i32, from: i32, to: i32, mask: &Mask) -> (i32, i32) {
         if y < self.rect.y || y >= self.rect.y + self.rect.h {
             return (0, 0);
         }
         let (mut from, mut to) = (from.max(self.rect.x), to.min(self.rect.x + self.rect.w));
-        if let Some((shape, radii)) = self.round {
+        for &(shape, radii) in self.round.iter().chain(mask) {
             let (left, right) = span(shape, radii, y);
             (from, to) = (from.max(left), to.min(right));
         }
@@ -373,19 +391,6 @@ impl Frame {
         }
     }
 
-    /// Paint what `clip` shows of columns `from..to` of row `y` with `rgba`, over what is
-    /// there.
-    fn row(&mut self, clip: Clip, y: i32, from: i32, to: i32, rgba: u32) {
-        let (from, to) = clip.within(self.bounds()).columns(y, from, to);
-        if rgba & 0xff == 0 || from >= to {
-            return;
-        }
-        let start = (y as u32 * self.width) as usize;
-        for pixel in &mut self.pixels[start + from as usize..start + to as usize] {
-            blend(pixel, rgba);
-        }
-    }
-
     /// Fill `rect`'s rounded shape with `rgba`.
     pub fn fill(&mut self, rect: Rect, radii: Radii, clip: Clip, rgba: u32) {
         let seen = rect.intersect(clip.rect).intersect(self.bounds());
@@ -413,11 +418,7 @@ impl Frame {
             }
             return;
         }
-        self.materialize();
-        for y in seen.y..seen.y + seen.h {
-            let (left, right) = span(rect, radii, y);
-            self.row(clip, y, left, right, rgba);
-        }
+        self.rows(&[(rect, radii)], clip, |_, _, row| blend_row(row, rgba));
     }
 
     /// Paint `rect`'s border: what its rounded shape holds outside the shape `widths`
@@ -431,53 +432,52 @@ impl Frame {
         colours: [u32; 4],
         clip: Clip,
     ) {
-        self.materialize();
-        let seen = rect.intersect(clip.rect).intersect(self.bounds());
         let (inner, inner_radii) = inner(rect, radii, widths);
-        let [top, right_w, bottom, left_w] = widths;
-        for y in seen.y..seen.y + seen.h {
-            let (left, right) = span(rect, radii, y);
-            if y < rect.y + top {
-                self.row(clip, y, left, right, colours[0]);
-            } else if y >= rect.y + rect.h - bottom {
-                self.row(clip, y, left, right, colours[2]);
-            } else if inner.w > 0 && inner.h > 0 {
-                let (hole_left, hole_right) = span(inner, inner_radii, y);
-                self.row(clip, y, left, hole_left, colours[3]);
-                self.row(clip, y, hole_right, right, colours[1]);
+        let [top, right, bottom, left] = colours;
+        self.rows(&[(rect, radii)], clip, |x, y, row| {
+            if y < inner.y {
+                blend_row(row, top);
+            } else if y >= inner.y + inner.h {
+                blend_row(row, bottom);
             } else {
-                let left_end = (rect.x + left_w).min(right);
-                let right_start = (rect.x + rect.w - right_w).max(left_end);
-                self.row(clip, y, left, left_end, colours[3]);
-                self.row(clip, y, right_start, right, colours[1]);
+                // A zero-width inset splits the row where the left border ends.
+                let (from, to) = span(inner, inner_radii, y);
+                let len = row.len() as i32;
+                let offset = |edge: i32| (edge - x).clamp(0, len) as usize;
+                blend_row(&mut row[..offset(from)], left);
+                blend_row(&mut row[offset(to)..], right);
             }
-        }
+        });
     }
 
     /// Swap ink and ground in `rect`'s rounded shape: how the display shows the control
     /// the keys are on.
     pub fn invert(&mut self, rect: Rect, radii: Radii, clip: Clip) {
         // Invert each premultiplied channel against its coverage.
-        self.transform(rect, radii, clip, |pixel| {
-            (pixel >> 24) * 0x0101_0101 - (pixel & 0x00ff_ffff)
+        self.rows(&[(rect, radii)], clip, |_, _, row| {
+            for p in row {
+                *p = (*p >> 24) * 0x0101_0101 - (*p & 0x00ff_ffff);
+            }
         });
     }
 
     pub(crate) fn clear(&mut self, rect: Rect, radii: Radii, clip: Clip) {
-        self.transform(rect, radii, clip, |_| 0);
+        self.rows(&[(rect, radii)], clip, |_, _, row| row.fill(0));
     }
 
-    fn transform(&mut self, rect: Rect, radii: Radii, clip: Clip, apply: impl Fn(u32) -> u32) {
+    fn rows(&mut self, mask: &Mask, clip: Clip, paint: impl Fn(i32, i32, &mut [u32])) {
+        let clip = mask
+            .iter()
+            .fold(clip.within(self.bounds()), |c, &(rect, _)| c.within(rect));
+        if clip.rect.is_empty() {
+            return;
+        }
         self.materialize();
-        let seen = rect.intersect(clip.rect).intersect(self.bounds());
-        for y in seen.y..seen.y + seen.h {
-            let (left, right) = span(rect, radii, y);
-            let (from, to) = clip.within(self.bounds()).columns(y, left, right);
+        for y in clip.rect.y..clip.rect.y + clip.rect.h {
+            let (from, to) = clip.masked(y, 0, self.width as i32, mask);
             if from < to {
-                let start = (y as u32 * self.width) as usize;
-                for pixel in &mut self.pixels[start + from as usize..start + to as usize] {
-                    *pixel = apply(*pixel);
-                }
+                let row = &mut self.pixels[y as usize * self.width as usize..];
+                paint(from, y, &mut row[from as usize..to as usize]);
             }
         }
     }
@@ -532,29 +532,23 @@ impl Frame {
     /// Draw `picture` over `rect`, each of the rectangle's pixels taking the picture's
     /// pixel nearest it: a picture the size of its box is drawn pixel for pixel.
     pub fn picture(&mut self, picture: &Picture, rect: Rect, clip: Clip) {
-        self.paint_picture(picture, rect, clip, 255);
+        self.blit(picture, rect, &[], clip, 255);
     }
 
-    pub(crate) fn paint_picture(&mut self, picture: &Picture, rect: Rect, clip: Clip, alpha: u32) {
-        self.materialize();
-        let (w, h) = (picture.width as usize, picture.height as usize);
-        let seen = rect.intersect(clip.rect).intersect(self.bounds());
-        if seen.is_empty() || w == 0 || h == 0 || w.checked_mul(h) != Some(picture.pixels.len()) {
+    pub(crate) fn blit(&mut self, src: &Picture, dest: Rect, mask: &Mask, clip: Clip, alpha: u32) {
+        let (w, h) = (src.width as usize, src.height as usize);
+        if w == 0 || h == 0 || w.checked_mul(h) != Some(src.pixels.len()) {
             return;
         }
-        let width = rect.w as usize;
-        for y in seen.y..seen.y + seen.h {
-            let src_y = (y - rect.y) as usize * h / rect.h as usize;
-            let row = &picture.pixels[src_y * w..][..w];
-            let (from, to) = clip.columns(y, seen.x, seen.x + seen.w);
-            let start = y as usize * self.width as usize;
-            for x in from..to {
-                let dx = (x - rect.x) as usize;
+        let width = dest.w as usize;
+        self.rows(mask, clip.within(dest), |x, y, row| {
+            let src_y = (y - dest.y) as usize * h / dest.h as usize;
+            let samples = &src.pixels[src_y * w..][..w];
+            for (dx, pixel) in ((x - dest.x) as usize..).zip(row) {
                 let src_x = if w == width { dx } else { dx * w / width };
-                let colour = faded(row[src_x], alpha);
-                blend(&mut self.pixels[start + x as usize], colour);
+                blend(pixel, faded(samples[src_x], alpha));
             }
-        }
+        });
     }
 
     /// The frame for a display `scale` times as dense: each pixel repeated `scale` times

@@ -39,6 +39,23 @@ fn isolated_runs_use_the_cache_without_certifying_word_boundaries() {
 }
 
 #[test]
+fn a_word_batch_must_fit_the_remaining_glyph_budget() {
+    let mut shaper = CoreTextShaper::default();
+    let font = FontId(0).at_size(16.);
+    let text = "café noir";
+    let expected = shaper.shape(&make_ltr_req(text, font, FeatureSetId(0)));
+    let count = expected.glyphs.len();
+    shaper.scratch.utf16.fill(text);
+    let string = attributed(&shaper.scratch.utf16.units, shaper.fonts.font(font), None);
+    let line = CtLine::from_attributed(&string);
+    let runs = line.glyph_runs();
+    assert_eq!(runs.len(), 1);
+    let mut extract = |limit| shaper.extract_clean_run_glyphs(&runs[0], Some(limit));
+    assert!(extract(count - 1).is_none());
+    assert_eq!(extract(count).as_deref(), Some(expected.glyphs.as_ref()));
+}
+
+#[test]
 fn glyph_limit_applies_to_upgrades_and_oversized_runs() {
     let key = WordCacheKey {
         font: FontId(0),

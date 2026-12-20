@@ -43,6 +43,8 @@ pub struct Face {
     pub area: Rect,
     pub label: String,
     pub placeholder: Option<(String, u32)>,
+    /// Dark field and text colours in RGBA order. None uses the normal editor.
+    pub colors: Option<(u32, u32)>,
     pub read_only: bool,
     pub spellcheck: bool,
     pub secure: bool,
@@ -80,6 +82,7 @@ impl Face {
             keyboard,
             area,
             label: snap.name(node).unwrap_or_default(),
+            colors: None,
             placeholder: meta
                 .placeholder
                 .as_ref()
@@ -219,6 +222,7 @@ impl<C: Sources> Display<C> {
             .iter()
             .find(|c| c.node == face.field.node)?;
         face.area = target.rect.intersect(target.clip);
+        face.colors = self.host.dark_field_colors(face.field.node);
         Some((face, self.view.targets.version.load(Ordering::Acquire)))
     }
 }

@@ -197,6 +197,27 @@ fn routes_spelled_and_router_cache_match_fresh_reads_and_reject_malformed_values
         None
     );
     assert_eq!(bogus_calls, 0);
+    let reads = std::cell::Cell::new(0);
+    assert!(routes
+        .selected(&bogus, || reads.set(reads.get() + 1))
+        .is_none());
+    assert_eq!(reads.get(), 1);
+
+    // A top-visit lookup only needs the named stack. Full selection also
+    // needs the sizes of all preceding stacks to compute the visit order.
+    let Value::Record(router) = &val else {
+        unreachable!()
+    };
+    let Value::List(tabs) = &router[1] else {
+        unreachable!()
+    };
+    let mut partial = router.to_vec();
+    let mut tabs = tabs.to_vec();
+    tabs.insert(0, Value::Unit);
+    partial[1] = Value::list(tabs);
+    let partial = Value::record(partial);
+    assert_eq!(routes.top_visit(&partial), Some(top(&r).unwrap().id));
+    assert!(routes.selected(&partial, || {}).is_none());
 
     // Entry round-trip keeps sorted parameter order.
     let t = top(&r).expect("top entry");
@@ -254,4 +275,32 @@ component App:
             );
         }
     }
+}
+
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn plain_text_paths_allocate_only_the_result_after_validation() {
+    let plan = contract::compile(
+        r#"routes nav
+  tab home "/"
+    note "/notes/:slug" window=reuse
+component App
+  view
+    text top(nav).url
+"#,
+    )
+    .unwrap();
+    let routes = Routes::with_index(&plan, true).unwrap();
+    routes.canonical_url("/").unwrap();
+    let path = "/notes/a_b-c.~";
+    let (url, count, _, _) = allocations::measure(|| routes.canonical_url(path));
+    assert_eq!(url.unwrap(), canonical_url(&plan, Some(path)).unwrap());
+    assert_eq!(count, 1);
+    let origin = Some(" https://app.example/// ");
+    let (key, count, _, _) = allocations::measure(|| routes.entity_key(path, None, origin));
+    let cold = Routes::new(&plan).unwrap();
+    assert_eq!(key, cold.entity_key(path, None, origin));
+    assert!(count <= 2, "{count} allocations for the entity key");
 }

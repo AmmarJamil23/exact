@@ -100,6 +100,12 @@ These are the system interface's own rules, from its guide to writing an app (`d
     roles. Check a covering panel's opacity in its active colour scheme.
     A translucent panel keeps the pixels and input targets beneath it
     (`seeded_dark_panel_keeps_ink_and_targets_visible_over_the_backdrop`).
+    A session can [change its colour scheme](../host/linux/src/host/stage.rs)
+    without a layout change. Recheck covering panels and stage CPU
+    pixels and hardware commands with the same palette. A duplicate
+    setting leaves the current frame in place. [Check both paths](../host/windows/tests/window.rs)
+    across two windows, resize and expose. Resolve a native editor's
+    dark Field and FieldText roles inside its local colour scheme.
     For a compositor backdrop, the presenter names a box in the current revision.
     Clear only the visible pixels of that box in paint order. Its children
     and later siblings blend over transparent black. Store premultiplied
@@ -172,7 +178,13 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - The app likewise gives the host what Back does when it has no step left. On the Flipper One the requests (the background, the keyboard) are HTTP's form over the socket in `FLIPCTL_SOCKET`, and live with the app, not the host (D7). An app started outside the interface has no socket: Back at its first screen ends it, and a field's keyboard is put away with nothing.
 - **D9. Pictures.** A session boots with the links that admit images. An image reaches the host as a box and the name of its source, and the app gives the picture for a source: pixels as scene colours, drawn over the box with each of the box's pixels taking the picture's nearest, so a picture the size of its box is drawn pixel for pixel. An app that draws (a graph, a spectrum, a camera's frame) wakes the loop when it has a new picture; the session asks for it as it settles, and a source that gives nothing keeps its last (`1231/pictures`).
 
-  Clip each picture row once. Measure source coordinates from the full box so cropping a scaled picture keeps the same samples. When the widths match, each visible column maps directly to its source column.
+  Fit the picture inside the border in layout units. Clip each row to the
+  inherited clip and both rounded edges of the border. A wide border on
+  one side can leave an inset narrower than the opposite corner. Use the
+  same physical radii and widths as the border painter so the edges meet
+  even at 125% scale. Measure source coordinates from the full fitted
+  picture so cropping keeps the same samples. When the widths match,
+  each visible column maps directly to its source column.
 
 - **D10. A keyboard to type on.**
   - Recognize the [media key names](https://www.w3.org/TR/uievents-key/#keys-multimedia) `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaTrackNext` and `MediaTrackPrevious` in button shortcuts. A platform can send them through the desktop keyboard path (LLP 1197 D1).
@@ -204,7 +216,7 @@ Each is a limit of this slice, stated so that no reader assumes otherwise.
 - **Run on a device.** The host has not run on a Flipper One, nor under its system interface.
 - **The surface has no check in the gate.** `wayland.rs` is compiled on Linux only. It is type-checked for Linux and has been run by hand under a headless compositor, with keys pressed by Linux key code through a virtual keyboard, the pointer moved and pressed through a virtual pointer, and the output set to twice the density; no unit runs it. A finger has not been run on a display: that compositor has no virtual touch device.
 - **Pictures from files.** The host decodes no image file: an app gives each picture as pixels. An SVG is laid out and not drawn, and a canvas node is laid out and not drawn.
-- **Paint.** `overflow="hidden"` on a box that does not scroll publishes no clip, and a dashed border is drawn solid: `pixels.rs` lists both pages as awaited, and each must differ until it is fixed. Opacity multiplies each paint's alpha, which is group opacity only where nothing in the group overlaps. Of nested rounded clips only the nearest rounds.
+- **Paint.** The painter draws dashed borders solid. Opacity multiplies each paint's alpha, which is group opacity only where nothing in the group overlaps. Of nested clipping ancestors, only the nearest rounded one contributes its curves.
 - **A desktop's look.** The painter draws a control plainly, as a small greyscale display's interface does, and draws text in one bitmap font with no antialiasing. A desktop's controls, the system's fonts and antialiased text are not built. A window draws no decorations of its own and asks the compositor for none, so a compositor that leaves them to the app shows the window with no title bar.
 - **Text.** One font and one weight, ASCII only. A field's Return is not sent: text typed reaches the page's `input` handler and no `submit`.
 - **Typing.** A keyboard is read as a US keyboard whatever keymap the compositor holds, and there is no input method. A field is typed at its end: the caret does not move, and there is no selection and no clipboard. A `keydown` handler is given the key's name and not the modifiers held.

@@ -551,7 +551,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
               declaredInitial: {
                 requestedSheetStop(self, root) ?? routeInitialDetent(self, root.route)
               })
-            if self.routeDetents[root.route] == nil { routeSheetOptions(self, root.route, sheet) }
+            if self.routeDetents[root.route] == nil { routeSheetOptions(self, root, sheet) }
           }
         }
       }
@@ -1422,7 +1422,8 @@ private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? 
   nil
 }
 @MainActor private func refreshSystemBars<T: UIView>(_: T) {}
-private func routeSheetOptions(_: some UIView, _: UInt32, _: UISheetPresentationController) {}
+private func routeSheetOptions(_: some UIView, _: ExactSceneEntry, _: UISheetPresentationController)
+{}
 private func reportSheetInteraction(
   _: some UIView, _: ExactSceneEntry, _: UISheetPresentationController
 ) -> Int32 { 0 }

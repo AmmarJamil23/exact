@@ -2974,6 +2974,12 @@
           "LLP 1212 D3. Optional request number for repeating the same stop."
         ],
         [
+          "sheet_grabber",
+          "u32",
+          [0, 2],
+          "LLP 1212 D3. Sheet grabber visibility, 0 automatic, 1 visible, 2 hidden."
+        ],
+        [
           "title",
           "str"
         ]
@@ -5549,8 +5555,8 @@
   },
   "audio_version_bit": 65536,
   "hatches_version_bit": 131072,
-  "native_version": 291,
-  "admission_version": 292,
+  "native_version": 295,
+  "admission_version": 296,
   "field_traits": {
     "content": [
       [
@@ -6207,8 +6213,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 293,
-  "admission_vector_version": 294,
+  "native_vector_version": 297,
+  "admission_vector_version": 298,
   "vector_kinds": [
     {
       "name": "Svg",

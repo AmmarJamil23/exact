@@ -141,6 +141,8 @@ To use the example declaration, import
 `await describeMeter({ label: "A" })`. Use `Uint8Array` for bytes.
 Keep subscriptions, published values and view bindings in Contract.
 
+To share state across calls on iOS, see [Keep a client for one iOS session](../docs/site/pages/typescript.md#keep-a-client-for-one-ios-session).
+
 ## Implement the same member on each host
 
 The [Shop example](../apps/shop/modules/) contains complete providers

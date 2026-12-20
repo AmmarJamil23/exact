@@ -41,6 +41,7 @@ required-features = ["sheet"]
 bench = false
 
 [features]
+system-theme = ["windows/UI_ViewManagement", "windows-sys/Win32_Graphics_Dwm"]
 fields = [
     "clipboard-paste",
     "dep:exact-windows-editor",
@@ -60,6 +61,7 @@ fields = [
 ]
 field-markdown = ["fields", "exact-windows-editor/markdown"]
 player = [
+    "system-theme",
     "list-seek",
     "windows-sys/Win32_System_SystemServices",
     "display/desktop-audio",
@@ -80,11 +82,21 @@ clipboard-write = ["windows/Win32_System_DataExchange", "windows/Win32_System_Me
 clipboard-paste = ["clipboard-write"]
 copy-text = ["clipboard-write", "display/copy-output", "dep:serde_json"]
 script = ["display/script-worker"]
-sheet = ["fields", "script-file", "list-seek"]
+text-export = [
+    "copy-text",
+    "display/text-export",
+    "dep:tempfile",
+    "windows/Win32_System_Com",
+    "windows/Win32_UI_Shell",
+    "windows/Win32_UI_Shell_Common",
+    "windows/Win32_UI_WindowsAndMessaging",
+]
+sheet = ["fields", "script-file", "list-seek", "text-export"]
 list-seek = ["display/list-seek"]
 shortcut-menu = ["display/shortcut-menu"]
-chat = ["fields", "script-file", "list-seek", "windows/Win32_UI_Shell", "windows/Win32_UI_Shell_Common"]
+chat = ["fields", "script-file", "list-seek", "text-export"]
 script-file = [
+    "system-theme",
     "copy-text",
     "script",
     "directwrite",
@@ -94,6 +106,7 @@ script-file = [
     "windows/Win32_Storage_FileSystem",
 ]
 files = [
+    "system-theme",
     "fields",
     "shortcut-menu",
     "list-seek",
@@ -137,6 +150,7 @@ exact-js-ts-build = { path = "../../js/ts-build", optional = true }
 windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Direct3D_Fxc"] }
 
 [target.'cfg(windows)'.dependencies]
+tempfile = { version = "3", optional = true }
 exact-windows-password = { path = "password", optional = true }
 windows-core = { version = "0.62.2", optional = true }
 windows-numerics = { version = "0.3.1", optional = true }

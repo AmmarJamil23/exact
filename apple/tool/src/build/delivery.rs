@@ -213,14 +213,16 @@ pub fn target_archive(plan: &CoreArchivePlan) -> Result<PathBuf> {
 pub(super) fn build_archive(
     target: &str,
     unit: &str,
-    paged_code: Option<bool>,
+    account: Option<(&str, bool)>,
     development: bool,
 ) -> Result<PathBuf> {
     let root = root();
     let library = format!("exact_apple_{}", unit.replace('-', "_"));
     let package = format!("exact-apple-{unit}");
     let suffix = if development { "-development" } else { "" };
-    let name = format!("rust-{unit}{suffix}");
+    // The account archive publishes the scene. Its array IDs must match Scene.swift.
+    let catalogue = account.map_or("rust", |(catalogue, _)| catalogue);
+    let name = format!("{catalogue}-{unit}{suffix}");
     let target_dir = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
         .map(|target| PathBuf::from(target).join(&name))
         .or_else(|| {
@@ -230,14 +232,17 @@ pub(super) fn build_archive(
         .unwrap_or_else(|| root.join("target/skelios").join(&name));
     let directory = target_dir.to_str().ok_or("the archive path is not UTF-8")?;
     let mut args = rust_archive_in(target, directory, &package);
+    let mut flags = Vec::new();
+    catalogue_flags(&mut flags, catalogue, false);
     if development && !target.ends_with("-darwin") {
-        push_rustflags(&mut args, &["--cfg", IOS_DEVELOPMENT]);
+        flags.extend(["--cfg", IOS_DEVELOPMENT]);
     } else {
-        push_rustflags(&mut args, macos_release_flags(target, development));
+        flags.extend_from_slice(macos_release_flags(target, development));
     }
+    push_rustflags(&mut args, &flags);
     args.push("--message-format=json".into());
     let mut cargo = catalogue::device_cargo(&root, &target_dir, &mut args)?;
-    if let Some(paged) = paged_code {
+    if let Some((_, paged)) = account {
         origin_product::select_code(&mut cargo, paged);
     }
     let output = catalogue::run_recipe_command(&root, cargo, "cargo", &args)

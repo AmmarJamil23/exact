@@ -318,18 +318,87 @@ fn a_pkce_manifest_alone_explains_the_account_partition_requirement() {
     );
 }
 
-#[test]
-fn an_account_product_links_its_own_archive_in_place_of_the_sign_in_archive() {
-    let app = account_app(true);
-    let built = origin::compile_for_build(
-        &app.path().join("app.contract"),
-        origin::Target::Standalone(app.path(), false),
+fn account_build() -> (exact_plan::Plan, contract::SourceMap, origin::Origin) {
+    let app = root().join("contract/tests/fixtures/account");
+    let ((plan, map), origin) = origin::compile_for_build(
+        &app.join("app.contract"),
+        origin::Target::Standalone(&app, false),
         false,
         |errors| contract::format_compile_errors(&errors).into(),
-    );
-    let Ok((_, Some(origin))) = built else {
-        panic!("the account app is an origin product");
+    )
+    .unwrap();
+    (
+        plan,
+        map,
+        origin.expect("the account app is an origin product"),
+    )
+}
+
+#[test]
+fn account_development_sites_match_the_running_collection_plan() {
+    let (plan, map, origin) = account_build();
+    let bytes = plan.encode();
+    let sites = development_sites(&map, &bytes, Some(&origin)).unwrap();
+    let running = exact_engine_origin::Collecting::running_plan(&origin.envelope).unwrap();
+    contract::SourceMap::read_development_table(&sites, &running.encode()).unwrap();
+    assert!(contract::SourceMap::read_development_table(&sites, &bytes).is_err());
+}
+
+#[test]
+fn account_development_sites_follow_the_mounted_view() {
+    let (plan, _, origin) = account_build();
+    let inputs =
+        CapturedInputs::for_plan(&plan, crate::selection::clock(&plan), true, false, false);
+    assert!(inputs.is_some());
+    let symbol = swift_link::sites_symbol(Some(&origin), inputs, false);
+    let check = |entry: &str, development| {
+        let mut symbols = format!("T _{entry}\n");
+        let binary: &[u8] = if development {
+            symbols += "t +[C ownURL]\nt +[C revisionWork]\nt +[C sceneDidBecomeActive]\n";
+            b"--open-own-url"
+        } else {
+            b""
+        };
+        publication::verify_executable_markers(
+            &crate::selection::SymbolIndex::parse(&symbols).unwrap(),
+            binary,
+            publication::MarkerExpectations {
+                flavor: if development {
+                    "development"
+                } else {
+                    "release"
+                },
+                platform: "simulator",
+                development,
+                reference: false,
+                resident: false,
+                launch_marks: false,
+                notes_checks: false,
+                observed: false,
+                own_observed: false,
+                admits_canvas: false,
+                sites_symbol: &symbol,
+            },
+        )
     };
+    let account = "exact_account_view_development_sites";
+    assert!(HOOKS.contains(&format!(
+        "let exact_session_development_sites = {account}\n"
+    )));
+    assert!(C_HEADER.contains(&format!("bool {account}(")));
+    check(account, true).unwrap();
+    for (entry, development) in [
+        (account, false),
+        ("exact_clock_shown_development_sites", true),
+    ] {
+        let error = check(entry, development).unwrap_err().to_string();
+        assert!(error.contains(account), "{error}");
+    }
+}
+
+#[test]
+fn an_account_product_links_its_own_archive_in_place_of_the_sign_in_archive() {
+    let (_, _, origin) = account_build();
     assert_eq!(origin.view_prefix(), "exact_account_view_");
     // Its door sends the app's requests, so the request carrier is not linked beside it.
     assert!(!transport(true, Some(&origin)));
@@ -411,7 +480,15 @@ fn an_account_app_using_what_the_account_archive_lacks_is_refused_at_build() {
     // A field with a value and one input handler is the session's own: the app is admitted.
     assert!(selected(&[]).unwrap().is_some());
     let input = "input value=draft input=typeTitle";
-    let cases: [(&[(&str, &str)], &str); 5] = [
+    let cases: &[(&[(&str, &str)], &str)] = &[
+        (
+            &[
+                ("type Note = {", "type Insets = { top: number }\ntype ScrollFact = { adjustedContentInset: Insets }\ntype Box = { scroll: ScrollFact? }\ntype Note = {"),
+                ("  resource account =", "  resource box = exactGeometry(\"port\") as shape Box\n  resource account ="),
+                ("list virtualized=true", "list id=\"port\" virtualized=true"),
+            ],
+            "scroll geometry",
+        ),
         (&[(input, "input value=draft input=typeTitle submit=signIn")], "`submit`"),
         (
             &[(
@@ -421,6 +498,11 @@ fn an_account_app_using_what_the_account_archive_lacks_is_refused_at_build() {
             "images",
         ),
         (&SVG, "`svg`"),
+        (&[("    column:", "    column:\n      dialog id=\"confirm\" aria-label=\"Confirm\":\n        text \"Confirm\"")], "dialogs"),
+        (&[("    column:", "    column keydown=typeTitle:")], "keyboard event"),
+        (&[("    column:", "    column:\n      view role=\"separator\" tabindex=0 keydown=typeTitle")], "separator"),
+        (&[(input, "input value=draft input=typeTitle change=typeTitle")], "both `input` and `change`"),
+        (&[(input, "input value=draft change=typeTitle")], "a field other than"),
         (
             &[(
                 "      button \"Sign out\" press=signOut\n",
@@ -436,31 +518,35 @@ fn an_account_app_using_what_the_account_archive_lacks_is_refused_at_build() {
             "`hover`",
         ),
     ];
-    for (edits, named) in cases {
-        let refused = selected(edits).expect_err(named);
+    for &(edits, named) in cases {
+        let app = account_app_with(edits);
+        let source = app.path().join("app.contract");
+        let compiled = contract::compile_path_collection_mapped(&source).unwrap();
+        let checked = origin::admit_ios_collection(&source, compiled)
+            .err()
+            .expect(named);
+        let built = origin::compile_for_build(
+            &source,
+            origin::Target::Standalone(app.path(), false),
+            false,
+            |errors| contract::format_compile_errors(&errors).into(),
+        )
+        .err()
+        .expect(named);
+        let check = checked.outcome();
+        let build = built.outcome();
+        let finding = &check.findings[0];
+        assert_eq!(finding.message, build.findings[0].message);
+        assert_eq!(finding.range, build.findings[0].range);
+        let range = finding.range.as_ref().unwrap();
+        let text = fs::read_to_string(source).unwrap();
+        assert_eq!(&text[range.start..range.end], "collection");
+        let refused = &finding.message;
         assert!(
             refused.contains(named) && refused.contains("`notes`") && refused.contains("Remove"),
             "{named}: {refused}"
         );
     }
-    // Through the build's own admission, located at the collection's declaration.
-    let app = account_app_with(&[(input, "input value=draft input=typeTitle submit=signIn")]);
-    let refused = origin::compile_for_build(
-        &app.path().join("app.contract"),
-        origin::Target::Standalone(app.path(), false),
-        false,
-        |errors| contract::format_compile_errors(&errors).into(),
-    )
-    .err()
-    .expect("the build refuses a submit handler in an account app");
-    let Failure::Findings(found) = &refused else {
-        panic!("{refused:?}");
-    };
-    let located = format!("{:?}", found[0]);
-    assert!(
-        located.contains("`submit`") && located.contains("line: "),
-        "{located}"
-    );
 }
 
 /// A vector drawing beside the sign-out button: it selects the image companion, whose scroll

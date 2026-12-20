@@ -218,7 +218,6 @@ fn compile(
     dev: bool,
     release: Option<api::delivery::Release<'_>>,
 ) -> Result<(api::App, exact_plan::Plan, Option<updates::Package>), String> {
-    platform()?;
     let compiled = contract::CompileSession::new()
         .compile_path_ported_for_target(&root.join("app.contract"), "linux")
         .map_err(|errors| contract::format_compile_errors(&errors))?;
@@ -569,6 +568,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         return Err("use --release --version with a dotted numeric Debian version".into());
     }
     let build_number = r.string("build-number");
+    platform()?;
     let (mut app, plan, mut updates) = compile(
         &r.cwd,
         false,
@@ -723,6 +723,7 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
     if r.flag("pick") || r.string("sim").is_some() || r.integer("port").is_some() {
         return Err("Linux dev takes no simulator, picker or port".into());
     }
+    platform()?;
     let root = &r.cwd;
     let build = || {
         let (app, plan, mut updates) = compile(root, true, None)?;
