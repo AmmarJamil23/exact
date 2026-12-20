@@ -76,8 +76,8 @@ pub(crate) fn part_rule(plan: &Plan, name: &str, value: &str) -> Result<(), Stri
         // Beat the wrapper default but let authored classes set height or hide the preview.
         rules.insert(format!(
             "@supports ({property}:{value}){{\
-             exact-preview:where({selector}){{display:inline-grid;--exact-preview-display:grid;height:max-content;grid-template-rows:minmax(0,1fr)}}\
-             exact-preview{selector}::part(frame){{{property}:{value};height:auto;align-self:stretch}}}}"
+             exact-preview:where({selector}){{display:inline-grid;--exact-preview-display:grid;height:max-content}}\
+             exact-preview{selector}::part(frame){{{property}:{value};height:auto;min-height:0;flex:auto;align-self:stretch}}}}"
         ));
     } else if property == "transition" {
         for pseudo in ["::-webkit-slider-thumb", "::-moz-range-thumb"] {

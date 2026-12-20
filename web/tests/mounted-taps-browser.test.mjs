@@ -254,6 +254,7 @@ test('sandboxed previews size and deliver readiness only from their current docu
       iframe src="${origin}/bare" sandbox="" frame-sizing="content-height"
       column height=200:
         iframe src="${origin}/message" sandbox="" height="40%"
+      iframe src=url title="Column" sandbox="" display="flex" flex-direction="column" height=190 frame-sizing="content-height"
       column height=200:
         iframe src=url title="Bounded" sandbox="" height="40%" frame-sizing="content-height"
       column height=200:
@@ -274,6 +275,7 @@ ${Array(8).fill('      iframe src=url title="Hidden" sandbox="" frame-sizing="co
       await height('exact-preview[title="Block"]', 180);
       await height('exact-preview[title="Bounded"]', 80);
       await height('exact-preview[title="Capped"]', 80);
+      await height('exact-preview[title="Column"]', 190);
       await height('iframe', 480);
       expect(await page.locator('exact-preview[title="Hidden"]').evaluateAll(
         hosts => hosts.map(host => host.clientHeight))).toEqual(Array(8).fill(0));
@@ -284,6 +286,7 @@ ${Array(8).fill('      iframe src=url title="Hidden" sandbox="" frame-sizing="co
         page.getByRole('button',{name:'Switch project'}).click(),
       ]);
       await height('exact-preview', 150);
+      await height('exact-preview[title="Column"]', 190);
 
       site = resolve(app, 'reader');
       writeFileSync(resolve(app,'app.contract'), `routes nav:
