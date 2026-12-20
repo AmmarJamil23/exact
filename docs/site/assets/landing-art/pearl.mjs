@@ -20,10 +20,10 @@ function studioReflection(renderer, lightMode) {
         vec3 n = normalize(direction);
         float longitude = atan(n.x, n.z);
         float latitude = asin(clamp(n.y, -1.0, 1.0));
-        float left = exp(-pow(abs((longitude + 1.18) / 0.60), 10.0))
-          * exp(-pow(abs((latitude - 0.25) / 1.05), 10.0));
-        float right = exp(-pow(abs((longitude - 1.55) / 0.68), 10.0))
-          * exp(-pow(abs((latitude + 0.10) / 0.95), 10.0));
+        float left = exp(-pow(abs((longitude + 1.18) / 0.40), 10.0))
+          * exp(-pow(abs((latitude - 0.25) / 0.70), 10.0));
+        float right = exp(-pow(abs((longitude - 1.55) / 0.45), 10.0))
+          * exp(-pow(abs((latitude + 0.10) / 0.63), 10.0));
         float ceiling = smoothstep(0.20, 0.95, n.y);
         float surround = smoothstep(0.10, 0.90, -n.z);
         vec3 ambient = vec3(mix(0.008, 0.035, lightMode) + ceiling * 0.25 + surround * 0.38);
@@ -126,8 +126,10 @@ export function pearl(renderer) {
       float flow = 0.65 * sin(dot(warped, vec3(2.1, -0.9, 1.3)) + t)
         + 0.35 * sin(dot(warped.zxy, vec3(-1.2, 2.3, 1.7)) - t * 0.7);
       float edge = 1.0 - facing;
-      float boundary = 0.40 + 0.15 * flow;
-      float rim = smoothstep(boundary, boundary + 0.16, edge) * pow(edge, 1.6);
+      float boundary = 0.68 + 0.10 * flow;
+      float rimDistance = edge - boundary;
+      float feather = max(fwidth(rimDistance) * 0.75, 0.0001);
+      float rim = 1.0 - smoothstep(max(0.0, 0.045 - feather), 0.045 + feather, abs(rimDistance));
       float film = 360.0 + 150.0 * flow + 45.0 * sin(warped.x + warped.z - t * 0.4);
       vec3 spectrum = evalIridescence(1.0, 1.35, 0.55, film, vec3(0.22));
       outgoingLight += spectrum * rim * edgeProgress * 2.2;
