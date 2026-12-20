@@ -543,6 +543,8 @@ component App:
         "ftp://api.example",
         "https://api.example:bad",
         "https://user@api.example",
+        "https://*.api.example",
+        "https://st*g.api.example",
         "https://api.example/%xx",
         "https://api.example/{id}",
         "https://api.example?q",

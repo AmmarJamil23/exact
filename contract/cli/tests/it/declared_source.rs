@@ -98,6 +98,7 @@ fn a_declaration_that_names_no_origin_or_disagrees_with_its_call_is_refused() {
     let view = "component App\n  resource r = s(1) as shape S\n  view\n    text `${r.n}`\n";
     for (decl, expected) in [
         ("source s(x: number) -> S:\n  url \"https://{x}/a\"\n", "origin is written out"),
+        ("source s(x: number) -> S:\n  url \"https://*.a.test/{x}\"\n", "single host"),
         ("source s(x: number) -> S:\n  url \"/a/{x}\"\n", "absolute"),
         ("source s(x: number) -> S:\n  url \"ftp://a.test/{x}\"\n", "`https` or `http`"),
         ("source s(x: number) -> S:\n  url \"https://a.test/{y}\"\n", "names no parameter"),

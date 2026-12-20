@@ -208,27 +208,23 @@ pub fn normalize_http_origin(url: &str) -> Result<String, String> {
             "the URL's scheme is `https` or `http`, not `{scheme}`"
         ));
     }
-    // The authority ends at a path, a query or a fragment, or at the end of
-    // a URL with no `{…}` at all (`https://api.example.com`).
-    let end = match rest.find(['/', '?', '#']) {
-        Some(end) => end,
-        None if head.len() == url.len() => rest.len(),
+    let authority = match rest.split_once(['/', '?', '#']) {
+        Some((authority, _)) => authority,
+        None if head.len() == url.len() => rest,
         None => {
             return Err(
-                "the URL's origin is written out, before any `{…}`: `https://host/{id}`, not `https://{host}/…`"
-                    .into(),
+                "the URL's origin is written out before any `{…}`: `https://host/{id}`".into(),
             )
         }
     };
-    let authority = &rest[..end];
     if authority.is_empty() {
         return Err("the URL names no host".into());
     }
     if authority.contains('@') {
         return Err("the URL has no user or password".into());
     }
-    if authority.contains(char::is_whitespace) || authority.contains('\\') {
-        return Err("the URL's host has a space or `\\`".into());
+    if authority.contains(char::is_whitespace) || authority.contains(['\\', '*']) {
+        return Err("write a single host without spaces, `\\` or `*`".into());
     }
     let authority = authority.to_ascii_lowercase();
     let authority = match (scheme.as_str(), authority.rsplit_once(':')) {
