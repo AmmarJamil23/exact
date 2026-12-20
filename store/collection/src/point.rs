@@ -12,6 +12,7 @@ use exact_collection_api::{
 use exact_store_api::{
     Batch as StoreBatch, Bound, Operation, Store, ENTRY_HEADER_BYTES, MAX_BATCH_BYTES,
 };
+use std::borrow::Cow;
 
 pub(crate) struct Writes {
     entries: Map<Vec<u8>, Option<Vec<u8>>>,
@@ -40,19 +41,19 @@ impl Writes {
 
     // Some inputs (for example, absent removes) need validation without adding a write.
     pub(crate) fn visit(&mut self) -> Result<(), Refusal> {
-        if let Some(probe) = &mut self.probe {
-            probe.remaining = probe
+        if let Some(p) = &mut self.probe {
+            p.remaining = p
                 .remaining
                 .checked_sub(1)
-                .ok_or_else(|| oversize(probe.limit.saturating_add(1), probe.limit))?;
+                .ok_or_else(|| oversize(p.limit.saturating_add(1), p.limit))?;
         }
         Ok(())
     }
 
     pub(crate) fn payload(&self, bytes: usize) -> Result<(), Refusal> {
-        if let Some(probe) = &self.probe {
-            if bytes > probe.limit {
-                return Err(oversize(bytes, probe.limit));
+        if let Some(p) = &self.probe {
+            if bytes > p.limit {
+                return Err(oversize(bytes, p.limit));
             }
         }
         Ok(())
@@ -62,9 +63,9 @@ impl Writes {
         self.payload(
             row.fields
                 .iter()
-                .map(|field| match field {
-                    Value::Bytes(bytes) => bytes.len(),
-                    Value::Text(text) => text.len(),
+                .map(|f| match f {
+                    Value::Bytes(b) => b.len(),
+                    Value::Text(t) => t.len(),
                     _ => 0,
                 })
                 .sum(),
@@ -150,8 +151,7 @@ impl Writes {
         jobs: &Jobs,
         local: &[Delta],
     ) -> Result<(), Refusal> {
-        let mut rows = Rows::new();
-        let mut ignored = Counts::default();
+        let (mut rows, mut ignored) = (Rows::new(), Counts::default());
         for delta in local {
             self.visit()?;
             let collection = schema
@@ -161,7 +161,7 @@ impl Writes {
                 || schema
                     .sources
                     .iter()
-                    .any(|source| source.collections.contains(&collection.id))
+                    .any(|s| s.collections.contains(&collection.id))
             {
                 return Err(Refusal::WrongCollection);
             }
@@ -173,7 +173,14 @@ impl Writes {
                 DeltaEdit::Remove(key) => Point::remove(collection, key)?,
                 DeltaEdit::Replace(_) | DeltaEdit::Mark(_) => return Err(Refusal::WrongShape),
             };
-            point.apply(store, jobs, 0, &mut rows, self, &mut ignored)?;
+            point.apply(
+                store,
+                jobs,
+                0,
+                Prior::Cache(&mut rows),
+                self,
+                Some(&mut ignored),
+            )?;
         }
         Ok(())
     }
@@ -181,8 +188,7 @@ impl Writes {
     pub(crate) fn orders(&self, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> Vec<Vec<u8>> {
         self.entries
             .range::<[u8]>(bounds)
-            .filter(|(_, value)| value.is_some())
-            .map(|(key, _)| key.clone())
+            .filter_map(|(k, v)| v.is_some().then(|| k.clone()))
             .collect()
     }
 
@@ -191,7 +197,7 @@ impl Writes {
         let kept: usize = self
             .entries
             .iter()
-            .map(|(key, value)| ENTRY_HEADER_BYTES + key.len() + value.as_ref().map_or(0, Vec::len))
+            .map(|(k, v)| ENTRY_HEADER_BYTES + k.len() + v.as_ref().map_or(0, Vec::len))
             .sum();
         let mut renamed = Self::new(None);
         for (key, value) in self.entries {
@@ -212,9 +218,9 @@ impl Writes {
         if light && self.packet > 4096 {
             return Err(oversize(self.packet, 4096));
         }
-        StoreBatch::new(self.entries.into_iter().map(|(key, value)| match value {
-            Some(value) => Operation::Put(key, value),
-            None => Operation::Delete(key),
+        StoreBatch::new(self.entries.into_iter().map(|(k, v)| match v {
+            Some(v) => Operation::Put(k, v),
+            None => Operation::Delete(k),
         }))
         .map_err(store_refusal)
     }
@@ -230,7 +236,7 @@ fn oversize(actual: usize, limit: usize) -> Refusal {
 pub(crate) struct Point<'schema, 'row> {
     pub(crate) collection: &'schema Collection<'schema>,
     pub(crate) key: Vec<u8>,
-    pub(crate) put: Option<(&'row Row, Position)>,
+    pub(crate) put: Option<(Cow<'row, Row>, Position)>,
 }
 
 pub(crate) enum PutEffect {
@@ -249,6 +255,11 @@ impl PutEffect {
             Self::Identical => counts.identical += 1,
         }
     }
+}
+
+pub(crate) enum Prior<'a> {
+    Cache(&'a mut Rows),
+    Page(Option<PrimaryRecord>, Option<u64>),
 }
 
 impl<'schema, 'row> Point<'schema, 'row> {
@@ -271,7 +282,7 @@ impl<'schema, 'row> Point<'schema, 'row> {
         Ok(Self {
             collection,
             key: primary_key(collection, &position.key)?,
-            put: Some((row, position)),
+            put: Some((Cow::Borrowed(row), position)),
         })
     }
 
@@ -280,34 +291,42 @@ impl<'schema, 'row> Point<'schema, 'row> {
         store: &impl Store,
         jobs: &Jobs,
         seq: u64,
-        rows: &mut Rows,
+        prior: Prior<'_>,
         writes: &mut Writes,
-        counts: &mut Counts,
+        counts: Option<&mut Counts>,
     ) -> Result<Option<(Position, PutEffect)>, Refusal> {
         let Self {
             collection,
             key,
             put,
         } = self;
-        let previous = gather(store, rows, collection, &key)?;
-        let old = previous.take();
+        let (slot, old, uniform_gen) = match prior {
+            Prior::Cache(rows) => {
+                let s = gather(store, rows, collection, &key)?;
+                let old = s.take();
+                (Some(s), old, None)
+            }
+            Prior::Page(old, uniform) => (None, old, uniform),
+        };
         let old_order = old
             .as_ref()
-            .map(|record| {
-                order_key(collection, &record.position, record.generation)
-                    .map_err(|_| Refusal::DamagedStore)
+            .map(|r| {
+                order_key(collection, &r.position, r.generation).map_err(|_| Refusal::DamagedStore)
             })
             .transpose()?;
-        let old_generation = old
+        let old_gen = counts
             .as_ref()
-            .map(|record| coverage::at_row(store, jobs, collection, &record.position))
+            .and(old.as_ref())
+            .map(|r| coverage::at_row(store, jobs, collection, &r.position))
             .transpose()?;
         let visible = old
             .as_ref()
-            .filter(|record| Some(record.generation) == old_generation);
+            .filter(|r| old_gen.as_ref().is_some_and(|(g, _)| r.generation == *g));
         let Some((body, position)) = put else {
-            counts.absent += u32::from(visible.is_none());
-            counts.removed += u32::from(visible.is_some());
+            if let Some(c) = counts {
+                c.absent += u32::from(visible.is_none());
+                c.removed += u32::from(visible.is_some());
+            }
             if let Some(mark) = marker(collection) {
                 let mut fields = Vec::new();
                 (mark.keys)(collection, &key, &mut fields);
@@ -321,61 +340,54 @@ impl<'schema, 'row> Point<'schema, 'row> {
             }
             return Ok(None);
         };
-        let generation = match &old {
-            Some(record) if record.position == position => {
-                old_generation.unwrap_or_else(|| crate::invariant("queried previous position"))
-            }
+        let (generation, order) = match (uniform_gen, &old, old_gen) {
+            (Some(g), _, _) => (g, order_key(collection, &position, g)?),
+            (None, Some(r), Some(og)) if r.position == position => og,
             _ => coverage::at_row(store, jobs, collection, &position)?,
         };
-        let order = order_key(collection, &position, generation)?;
         let mark = marker(collection);
-        let (stored, summaries) = match mark {
-            None => (body.clone(), Vec::new()),
+        let (stored, apart, same) = match mark {
+            None => (body.into_owned(), Vec::new(), None),
             Some(mark) => {
-                let held = old.as_ref().map_or(&[][..], |old| &old.apart[..]);
-                let split = (mark.stored)(collection, &key, body, held).map_err(row_error)?;
+                let held = old.as_ref().map_or(&[][..], |o| &o.apart[..]);
+                let split = (mark.stored)(collection, &key, &body, held).map_err(row_error)?;
                 for (field, bytes) in split.writes {
-                    match bytes {
-                        Some(bytes) => writes.put(field, bytes)?,
-                        None => writes.delete(field)?,
-                    }
+                    writes.write(field, bytes, false)?;
                 }
-                (split.body, split.summaries)
+                let eq = visible.map(|r| (mark.same)(&r.body, &r.apart, &body, &split.summaries));
+                (split.body, split.summaries, eq)
             }
         };
-        let same = |record: &PrimaryRecord| match mark {
-            None => &record.body == body,
-            Some(mark) => (mark.same)(&record.body, &record.apart, body, &summaries),
-        };
-        let effect = match visible {
+        let effect = counts.map(|_| match visible {
             None => PutEffect::Inserted,
-            Some(record) if record.position != position => PutEffect::Moved,
-            Some(record) if !same(record) => PutEffect::Edited,
+            Some(r) if r.position != position => PutEffect::Moved,
+            Some(r) if !same.unwrap_or_else(|| r.body == stored) => PutEffect::Edited,
             Some(_) => PutEffect::Identical,
-        };
+        });
         if old_order.as_ref() != Some(&order) {
             if let Some(old) = old_order {
                 writes.delete(old)?;
             }
             writes.put(order, Vec::new())?;
         }
-        let identity = old
-            .map(|record| record.identity)
-            .unwrap_or_else(|| Identity {
-                collection: collection.id,
-                key: position.key.clone(),
-            });
-        let record = PrimaryRecord {
+        let identity = old.map(|r| r.identity).unwrap_or_else(|| Identity {
+            collection: collection.id,
+            key: position.key.clone(),
+        });
+        let out = effect.map(|e| (position.clone(), e));
+        let rec = PrimaryRecord {
             body: stored,
             identity,
-            position: position.clone(),
+            position,
             generation,
             stamp: seq,
-            apart: summaries,
+            apart,
         };
-        writes.put(key, record.encode(mark).map_err(row_error)?)?;
-        *previous = Some(record);
-        Ok(Some((position, effect)))
+        writes.put(key, rec.encode(mark).map_err(row_error)?)?;
+        if let Some(slot) = slot {
+            *slot = Some(rec);
+        }
+        Ok(out)
     }
 }
 
@@ -396,6 +408,19 @@ fn row_error(error: Invalid) -> Refusal {
 
 pub(crate) type Rows = Map<Vec<u8>, Option<PrimaryRecord>>;
 
+pub(crate) fn gather_one(
+    store: &impl Store,
+    collection: &Collection<'_>,
+    key: &[u8],
+) -> Result<Option<PrimaryRecord>, Refusal> {
+    let [value] = store
+        .get_many(&[key])
+        .map_err(store_refusal)?
+        .try_into()
+        .map_err(|_| Refusal::DamagedStore)?;
+    read_primary(collection, key, value.as_deref())
+}
+
 pub(crate) fn gather<'a>(
     store: &impl Store,
     rows: &'a mut Rows,
@@ -403,8 +428,6 @@ pub(crate) fn gather<'a>(
     key: &[u8],
 ) -> Result<&'a mut Option<PrimaryRecord>, Refusal> {
     rows.get_or_try_insert(key, || {
-        let values = store.get_many(&[key]).map_err(store_refusal)?;
-        let [value] = values.try_into().map_err(|_| Refusal::DamagedStore)?;
-        Ok((key.to_vec(), read_primary(collection, key, value)?))
+        Ok((key.to_vec(), gather_one(store, collection, key)?))
     })
 }

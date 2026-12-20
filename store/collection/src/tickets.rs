@@ -24,8 +24,7 @@ type Stamps = Map<Vec<u8>, (u64, Option<u64>)>;
 impl Book {
     fn prune(&mut self) {
         let Some(capture) = oldest(&self.live) else {
-            self.removed.clear();
-            self.stamps.clear();
+            *self = Book::default();
             return;
         };
         while self
@@ -38,6 +37,9 @@ impl Book {
                 .pop_first()
                 .unwrap_or_else(|| crate::invariant("old removal"));
             self.removed.remove(&key);
+        }
+        if self.stamps.is_empty() {
+            (self.removed, self.stamps) = (Removals::new(), Set::new());
         }
     }
 
@@ -97,6 +99,9 @@ impl Tickets {
             book.prune();
             !book.live.is_empty()
         });
+        if self.books.is_empty() {
+            self.books = Map::new();
+        }
     }
 
     pub(crate) fn covers(
@@ -114,7 +119,7 @@ impl Tickets {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.books.clear();
+        self.books = Map::new();
     }
 }
 

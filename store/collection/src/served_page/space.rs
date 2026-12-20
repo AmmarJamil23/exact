@@ -6,7 +6,10 @@
 //! unfinished reload stages in, so a reload publishes by naming another space. A retired
 //! space is deleted in bounded slices from its job `C7/0B/g`.
 
-use crate::{storage::collection_prefix, store_refusal};
+use crate::{
+    storage::{collection_prefix, range, span_range},
+    store_refusal,
+};
 use exact_collection_api::{CollectionId, Refusal, Size, DELETE_RECORD_BYTES, LOG_RECORD_HEADER};
 use exact_store_api::{
     Batch, Bound, Durability, Operation, Range, Refusal as StoreRefusal, Space, Store,
@@ -94,16 +97,18 @@ impl<S> Spaces<S> {
             Bound::Unbounded => Bound::Unbounded,
         };
         let bounds = [each(range.lo), each(range.hi)];
-        let own =
-            [FAMILIES.start, FAMILIES.end].map(|family| [&self.prefix[..], &[family]].concat());
+        let own = [FAMILIES.start, FAMILIES.end].map(|family| {
+            let [a, b, c, d, e, f] = self.prefix;
+            [a, b, c, d, e, f, family]
+        });
         let reaches = |bounds: &[Bound<Cow<'k, [u8]>>; 2]| {
             let above = match &bounds[0] {
                 Bound::Unbounded => true,
-                Bound::Included(lo) | Bound::Excluded(lo) => **lo < *own[1],
+                Bound::Included(lo) | Bound::Excluded(lo) => **lo < own[1][..],
             };
             let below = match &bounds[1] {
                 Bound::Unbounded => true,
-                Bound::Included(hi) | Bound::Excluded(hi) => **hi > *own[0],
+                Bound::Included(hi) | Bound::Excluded(hi) => **hi > own[0][..],
             };
             above && below
         };
@@ -143,6 +148,9 @@ impl<S: Store> Store for Spaces<S> {
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>, StoreRefusal> {
+        if self.space.get() == 0 {
+            return self.store.get_many(keys);
+        }
         let keys: Vec<_> = keys.iter().map(|key| self.key(key)).collect();
         let keys: Vec<&[u8]> = keys.iter().map(|key| &**key).collect();
         self.store.get_many(&keys)
@@ -200,17 +208,18 @@ pub(super) fn physical(collection: CollectionId, space: u32, key: Vec<u8>) -> Ve
 }
 
 pub(super) fn job_key(collection: CollectionId, space: u32) -> Vec<u8> {
-    [
-        &collection_prefix(collection)[..],
-        &[JOBS],
-        &space.to_be_bytes(),
-    ]
-    .concat()
+    let [a, b, c, d, e, f] = collection_prefix(collection);
+    let [s0, s1, s2, s3] = space.to_be_bytes();
+    vec![a, b, c, d, e, f, JOBS, s0, s1, s2, s3]
 }
 
 pub(super) fn receipt_key(collection: CollectionId, space: u32, page: u32) -> Vec<u8> {
-    let rest = [&[RECEIPTS][..], &page.to_be_bytes()].concat();
-    named(collection_prefix(collection), space, &rest)
+    let [a, b, c, d, e, f] = collection_prefix(collection);
+    let [s0, s1, s2, s3] = space.to_be_bytes();
+    let [p0, p1, p2, p3] = page.to_be_bytes();
+    vec![
+        a, b, c, d, e, f, SPACES, s0, s1, s2, s3, RECEIPTS, p0, p1, p2, p3,
+    ]
 }
 
 /// The first and end keys of every family of `space`, and of its receipts.
@@ -222,35 +231,21 @@ fn extent(collection: CollectionId, space: u32) -> [Vec<u8>; 2] {
     }
 }
 
-/// One bounded reclaim slice: the next deletes of the first retired space, in key order from
-/// its job's cursor, with the job's new cursor or its removal. The batch is charged at most
-/// `limit` bytes. `None` when no space is owed. Beside it, where it is not one already, the
-/// part to commit when the store refuses it as full: its first deletes in one delete-only
-/// record, with no cursor, so the next slice resumes at the first key that remains. After a
-/// refusal as full, `delete_only` stops the visit at the first key that record cannot hold.
 pub(super) fn slice(
     store: &impl Store,
     collection: CollectionId,
     live: [u32; 2],
     limit: usize,
     delete_only: bool,
-) -> Result<Option<(Batch, Option<Batch>)>, Refusal> {
-    let [lo, hi] =
-        [JOBS, JOBS + 1].map(|family| [&collection_prefix(collection)[..], &[family]].concat());
+) -> Result<Option<(Batch, Option<usize>)>, Refusal> {
+    let [a, b, c, d, e, f] = collection_prefix(collection);
+    let (lo, hi) = ([a, b, c, d, e, f, JOBS], [a, b, c, d, e, f, JOBS + 1]);
     let mut job = None;
     store
-        .range(
-            Range {
-                lo: Bound::Included(&lo),
-                hi: Bound::Excluded(&hi),
-                limit: 1,
-                reverse: false,
-            },
-            &mut |key, value| {
-                job = Some((key.to_vec(), value.to_vec()));
-                false
-            },
-        )
+        .range(span_range(&lo, &hi, 1, false), &mut |key, value| {
+            job = Some((key.to_vec(), value.to_vec()));
+            false
+        })
         .map_err(store_refusal)?;
     let Some((key, cursor)) = job else {
         return Ok(None);
@@ -266,24 +261,18 @@ pub(super) fn slice(
     {
         return Err(Refusal::DamagedStore);
     }
-    let mut deletes = Vec::new();
-    let mut charged = 0;
-    let mut record = LOG_RECORD_HEADER;
-    let mut complete = true;
+    let (mut deletes, mut charged, mut record) = (Vec::new(), 0, LOG_RECORD_HEADER);
+    let (mut part_deletes, mut part_open, mut complete) = (0, true, true);
+    let lo = if cursor.is_empty() {
+        Bound::Included(&first[..])
+    } else {
+        Bound::Excluded(&cursor[..])
+    };
     store
         .range(
-            Range {
-                lo: match cursor.is_empty() {
-                    true => Bound::Included(&first),
-                    false => Bound::Excluded(&cursor),
-                },
-                hi: Bound::Excluded(&end),
-                limit: SLICE_KEYS + 1,
-                reverse: false,
-            },
+            range(lo, Bound::Excluded(&end), SLICE_KEYS + 1, false),
             &mut |found, _| {
                 let entry = ENTRY_HEADER_BYTES + found.len();
-                // The job's cursor put is charged beside the deletes before it.
                 let total = charged + entry + ENTRY_HEADER_BYTES + key.len() + found.len();
                 let held = delete_only && record + entry > DELETE_RECORD_BYTES;
                 if deletes.len() == SLICE_KEYS || total > limit || held {
@@ -292,6 +281,8 @@ pub(super) fn slice(
                 }
                 charged += entry;
                 record += entry;
+                part_open &= record <= DELETE_RECORD_BYTES;
+                part_deletes += usize::from(part_open);
                 deletes.push(found.to_vec());
                 true
             },
@@ -307,30 +298,23 @@ pub(super) fn slice(
             }))
         }
     };
-    let mut operations: Vec<_> = deletes.into_iter().map(Operation::Delete).collect();
-    operations.push(match last {
+    let total_ops = deletes.len() + 1;
+    part_deletes += usize::from(
+        complete && part_open && record + ENTRY_HEADER_BYTES + key.len() <= DELETE_RECORD_BYTES,
+    );
+    let part = (part_deletes > 0 && part_deletes < total_ops).then_some(part_deletes);
+    if delete_only {
+        if let Some(n) = part {
+            let ops = deletes.into_iter().take(n).map(Operation::Delete);
+            return Ok(Some((Batch::new(ops).map_err(store_refusal)?, Some(0))));
+        }
+    }
+    let tail = match last {
         Some(last) => Operation::Put(key, last),
         None => Operation::Delete(key),
-    });
-    let mut record = LOG_RECORD_HEADER;
-    let part: Vec<_> = operations
-        .iter()
-        .take_while(|operation| match operation {
-            Operation::Delete(key) => {
-                record += ENTRY_HEADER_BYTES + key.len();
-                record <= DELETE_RECORD_BYTES
-            }
-            _ => false,
-        })
-        .cloned()
-        .collect();
-    let part = match part.len() {
-        0 => None,
-        len if len == operations.len() => None,
-        _ => Some(Batch::new(part).map_err(store_refusal)?),
     };
-    let batch = Batch::new(operations).map_err(store_refusal)?;
-    Ok(Some((batch, part)))
+    let ops = deletes.into_iter().map(Operation::Delete).chain([tail]);
+    Ok(Some((Batch::new(ops).map_err(store_refusal)?, part)))
 }
 
 #[cfg(test)]
