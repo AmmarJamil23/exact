@@ -173,14 +173,14 @@ fn check_reordered_fields(hosts: &[Option<&str>]) {
         r#"{"name":"Names","app":{"id":"com.example.wait-state-schema","name":"Names"}}"#,
     )
     .unwrap();
-    let original = r#"type Name = {
+    let original = r#"component App:
+    state row = Name(first="first-value", last="last-value")
+    view:
+        text row.last
+type Name = {
   first: string,
   last: string,
 }
-component App:
-  state row = Name(first="first-value", last="last-value")
-  view:
-    text row.last
 "#;
     let source = app.join("app.contract");
     std::fs::write(&source, original).unwrap();
@@ -196,12 +196,12 @@ component App:
         let open = run("open", host, &["/"]);
         assert_eq!(open["verdict"], "pass", "{host:?}: {open}");
     }
+    let wait = |host, expr| run("wait", host, &["--state", expr, "--within", "0"]);
+    let expected = r#"row.last == "last-value""#;
     for &host in hosts {
-        let matched = run(
-            "wait",
-            host,
-            &["--state", r#"row.last == "last-value""#, "--within", "0"],
-        );
+        let miss = wait(host, "row.first == row.last");
+        assert_eq!(miss["findings"][0]["id"], "session.wait-missed", "{miss}");
+        let matched = wait(host, expected);
         assert_eq!(matched["verdict"], "pass", "{host:?}: {matched}");
         checkpoints.push(matched["result"]["checkpoint"].clone());
     }
@@ -210,11 +210,7 @@ component App:
     let edited = original.replace(fields, "  last: string,\n  first: string,");
     std::fs::write(&source, edited).unwrap();
     for &host in hosts {
-        let answer = run(
-            "wait",
-            host,
-            &["--state", r#"row.last == "last-value""#, "--within", "0"],
-        );
+        let answer = wait(host, expected);
         if answer["findings"][0]["id"] != "session.refused"
             || !answer["findings"][0]["message"]
                 .as_str()
@@ -226,11 +222,7 @@ component App:
     }
     std::fs::write(&source, original).unwrap();
     for (&host, checkpoint) in hosts.iter().zip(checkpoints) {
-        let answer = run(
-            "wait",
-            host,
-            &["--state", r#"row.last == "last-value""#, "--within", "0"],
-        );
+        let answer = wait(host, expected);
         assert_eq!(answer["verdict"], "pass", "{host:?}: {answer}");
         assert_eq!(answer["result"]["checkpoint"], checkpoint, "{host:?}");
     }
