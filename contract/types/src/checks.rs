@@ -395,18 +395,16 @@ pub(super) fn infer_owned_state_initializers(
         return Ok(());
     }
     let (scopes, complete) = owner_scopes(c, ct, types);
-    let mut names: Vec<(String, Ref, Ty)> = c
-        .props
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (p.name.clone(), Ref::Prop(i as u32), ct.props[i].clone()))
-        .collect();
+    let mut names = Vec::with_capacity(c.props.len() + c.injects.len());
+    for (i, p) in c.props.iter().enumerate() {
+        names.push((p.name.clone(), Ref::Prop(i as u32), ct.props[i].clone()));
+    }
     for (j, p) in c.injects.iter().enumerate() {
         let i = c.props.len() + j;
         names.push((p.name.clone(), Ref::Prop(i as u32), ct.props[i].clone()));
     }
     // What settled before any instance renders: derives and resources.
-    let mut settled = Vec::new();
+    let mut settled = Vec::with_capacity(c.derives.len() + c.resources.len() + c.mutations.len());
     for (i, d) in c.derives.iter().enumerate() {
         settled.push((d.name.clone(), Ref::Derive(i as u32), ct.derives[i].clone()));
     }

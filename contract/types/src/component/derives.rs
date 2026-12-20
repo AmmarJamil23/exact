@@ -3,7 +3,7 @@
 use super::first_free;
 use crate::{infer, ComponentTypes, Ref, Scope, Shapes, Sink, Ty, TypeError, Types};
 use contract_syntax::{Component, Expr, Span, TemplatePart};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 pub(super) struct Dependencies {
     reads: Vec<Vec<usize>>,
@@ -13,7 +13,14 @@ pub(super) struct Dependencies {
 
 impl Dependencies {
     pub(super) fn new(c: &Component) -> Self {
-        let index: BTreeMap<_, _> = c
+        if c.derives.is_empty() {
+            return Self {
+                reads: Vec::new(),
+                order: Vec::new(),
+                cyclic: Vec::new(),
+            };
+        }
+        let index: HashMap<_, _> = c
             .derives
             .iter()
             .enumerate()
@@ -69,6 +76,9 @@ impl Dependencies {
     /// once, so a set without a cycle settles in one round (and one to confirm)
     /// rather than one round per link of a chain.
     pub(super) fn settle(&self, c: &Component, ct: &mut ComponentTypes, types: &Types) {
+        if c.derives.is_empty() {
+            return;
+        }
         let first_derive = c.props.len() + c.injects.len() + c.states.len();
         let mut scope = types.component_scope(c, ct);
         for _round in 0..(c.derives.len() + 2) {
@@ -95,14 +105,18 @@ impl Dependencies {
         &self,
         c: &Component,
         ct: &mut ComponentTypes,
+        scope: &mut Scope,
         types: &Types,
         sink: &mut Sink,
     ) {
-        let scope = types.component_scope(c, ct);
+        if c.derives.is_empty() {
+            return;
+        }
+        let first_derive = c.props.len() + c.injects.len() + c.states.len();
         let mut results: Vec<_> = c
             .derives
             .iter()
-            .map(|d| infer(&d.expr, &scope, &types.shapes))
+            .map(|d| infer(&d.expr, scope, &types.shapes))
             .collect();
         let mut refused: Vec<_> = results
             .iter()
@@ -121,7 +135,7 @@ impl Dependencies {
                 continue;
             }
             let d = &c.derives[i];
-            let (message, span) = match untyped_literal_in(&d.expr, &scope, &types.shapes) {
+            let (message, span) = match untyped_literal_in(&d.expr, scope, &types.shapes) {
                 Some((literal, context, span)) => (format!(
                     "cannot infer what `{literal}` holds in `{}`: pair it with a typed arm (`match`/`?:`) or write it where {context} is declared",
                     d.name
@@ -145,7 +159,12 @@ impl Dependencies {
                     d.span,
                 )),
                 Ok(t) if !t.is_complete() && refused[i] => {}
-                Ok(t) => ct.derives[i] = t.clone(),
+                Ok(t) => {
+                    if ct.derives[i] != *t {
+                        scope.retype(first_derive + i, t.clone());
+                        ct.derives[i] = t.clone();
+                    }
+                }
             }
         }
     }

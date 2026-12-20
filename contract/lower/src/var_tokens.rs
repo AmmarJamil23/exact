@@ -299,6 +299,15 @@ fn is_carried_candidate(a: &Attr, own: &std::collections::BTreeSet<Span>) -> boo
 /// Rewrite carried `var(--token)` calls on an already-expanded view in place
 /// (used for selective expansion after `components::prepare_with_expanded_tier`).
 pub(crate) fn carry_view(view: &mut [Node], file: &FileTokens<'_>) {
+    let any_var = Node::walk(view).any(|node| match node {
+        Node::Element { attrs, .. } => attrs
+            .iter()
+            .any(|a| tags::style(&a.name) && mentions(&a.value, &|_| true)),
+        _ => false,
+    });
+    if !any_var {
+        return;
+    }
     let own = file.own_literals();
     let has_candidate = Node::walk(view).any(|node| match node {
         Node::Element { attrs, .. } => attrs.iter().any(|a| is_carried_candidate(a, own)),
@@ -329,6 +338,15 @@ pub(crate) fn carry<'a>(
     checked: &Checked<'a>,
     file: &mut FileTokens<'_>,
 ) -> (Option<Checked<'a>>, Vec<(Span, String)>) {
+    let any_var = Node::walk(&checked.expanded.root.view).any(|node| match node {
+        Node::Element { attrs, .. } => attrs
+            .iter()
+            .any(|a| tags::style(&a.name) && mentions(&a.value, &|_| true)),
+        _ => false,
+    });
+    if !any_var {
+        return (None, Vec::new());
+    }
     let own = file.own_literals();
     let has_candidate = Node::walk(&checked.expanded.root.view).any(|node| match node {
         Node::Element { attrs, .. } => attrs.iter().any(|a| is_carried_candidate(a, own)),

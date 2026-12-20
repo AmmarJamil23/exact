@@ -15,15 +15,16 @@ pub(crate) fn fmt_ty(ty: &Ty, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Resu
     match ty {
         Ty::Number => write!(f, "number"),
         Ty::String => write!(f, "string"),
-        Ty::Enum(values) => write!(
-            f,
-            "enum<{}>",
-            values
-                .iter()
-                .map(|s| format!("{s:?}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Ty::Enum(values) => {
+            f.write_str("enum<")?;
+            for (i, s) in values.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{s:?}")?;
+            }
+            f.write_str(">")
+        }
         Ty::Id(entity, carrier) => write!(f, "Id<{entity}, {carrier}>"),
         Ty::TaggedEnum(name) => write!(f, "{name}"),
         Ty::Bool => write!(f, "bool"),
@@ -33,15 +34,53 @@ pub(crate) fn fmt_ty(ty: &Ty, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Resu
         Ty::BoundedList(t, max) => write!(f, "{t}[{max}]"),
         Ty::Record(n) => write!(f, "{n}"),
         Ty::Action(None) => write!(f, "action"),
-        Ty::Action(Some(ps)) => write!(
-            f,
-            "action({})",
-            ps.iter()
-                .map(|p| p.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Ty::Action(Some(ps)) => {
+            f.write_str("action(")?;
+            for (i, p) in ps.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{p}")?;
+            }
+            f.write_str(")")
+        }
         Ty::Unknown => write!(f, "?"),
+    }
+}
+
+/// Whether a type can hold nested options or exceed `MAX_TYPE_DEPTH`.
+pub(crate) fn needs_bounds_check(ty: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Option(_)
+            | Ty::List(_)
+            | Ty::BoundedList(_, _)
+            | Ty::Record(_)
+            | Ty::TaggedEnum(_)
+            | Ty::Action(_)
+    )
+}
+
+/// Whether [`unify_ty`] would succeed, without allocating a merged [`Ty`].
+pub(crate) fn can_unify_symmetric(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::String, Ty::Enum(_)) | (Ty::Enum(_), Ty::String) | (Ty::Enum(_), Ty::Enum(_)) => true,
+        (Ty::Id(x, IdCarrier::Number), Ty::Id(y, IdCarrier::String))
+        | (Ty::Id(x, IdCarrier::String), Ty::Id(y, IdCarrier::Number))
+            if x == y =>
+        {
+            true
+        }
+        (Ty::Unknown, _) | (_, Ty::Unknown) => true,
+        (Ty::Option(a), Ty::Option(b))
+        | (Ty::BoundedList(a, _), Ty::BoundedList(b, _))
+        | (Ty::List(a), Ty::List(b) | Ty::BoundedList(b, _))
+        | (Ty::BoundedList(a, _), Ty::List(b)) => can_unify_symmetric(a, b),
+        (Ty::Action(None), Ty::Action(_)) | (Ty::Action(_), Ty::Action(None)) => true,
+        (Ty::Action(Some(a)), Ty::Action(Some(b))) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| can_unify_symmetric(x, y))
+        }
+        (a, b) => a == b,
     }
 }
 
