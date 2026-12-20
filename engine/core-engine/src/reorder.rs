@@ -376,30 +376,22 @@ pub(super) fn collect_reorder(
         active_lists.insert(row.id, list_node);
     }
 
-    for row in mounted(reader) {
-        let Some(raw_key) = carried_str(&row.properties, PropId::ListItemKey)
-            .and_then(|s| s.strip_prefix("s:").map(ToOwned::to_owned))
-        else {
-            continue;
-        };
-        let Some(parent_slot) = row.layout.and_then(|l| l.parent) else {
-            continue;
-        };
-        let Some(&list_node) = active_lists.get(&parent_slot) else {
-            continue;
-        };
-        let Some(row_node) = numbers.held(row.id) else {
-            continue;
-        };
-        let logical_index = carried_num(&row.properties, PropId::AccessibilityPosInSet)
-            .map(|v| (v as i64).saturating_sub(1).max(0) as u32)
-            .unwrap_or(0);
-        emit(ReorderPart::Row {
-            node: row_node,
-            list: list_node,
-            index: logical_index,
-            key: raw_key,
+    // Section rows are complete. Only virtual lists need a pass for mounted item keys.
+    if !active_lists.is_empty() {
+        let items = mounted(reader).filter_map(|row| {
+            let key = carried_str(&row.properties, PropId::ListItemKey)?;
+            let key = key.strip_prefix("s:")?;
+            let list = *active_lists.get(&row.layout?.parent?)?;
+            let index = carried_num(&row.properties, PropId::AccessibilityPosInSet)
+                .map_or(0, |v| (v as i64).saturating_sub(1).max(0) as u32);
+            Some(ReorderPart::Row {
+                node: numbers.held(row.id)?,
+                list,
+                index,
+                key: key.to_owned(),
+            })
         });
+        items.for_each(&mut emit);
     }
     handles.into_iter().for_each(emit);
 }
