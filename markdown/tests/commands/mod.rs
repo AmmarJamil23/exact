@@ -3,6 +3,17 @@
 use exact_markdown::*;
 
 #[test]
+fn the_last_empty_line_of_an_open_fence_is_still_code() {
+    let source = "~~~\r\nx\r\n";
+    let end = Range::caret(8);
+    assert!(style(source, Some(end)).hidden.is_empty());
+    assert_eq!(selection(source, end).formats, "codeblock");
+    assert!(wire::edit(source, end, "bold", "").contains("unavailable"));
+    assert_eq!(edit(source, end, Command::CodeBlock).apply(source), "x\r\n");
+    assert!(selection("~~~\n~~~\n", end).unavailable.is_empty());
+}
+
+#[test]
 fn inline_formats_leave_block_prefixes_outside_the_markers() {
     for (command, marker) in [
         (Command::Bold, "**"),

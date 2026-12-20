@@ -699,11 +699,7 @@ fn newline(source: &str, mut sel: B) -> Draft {
     // Inside a fence a line is literal: Return keeps its indent and nothing else.
     let analysis = analyze(source, None);
     let coded = analysis.blocks.iter().any(|b| {
-        matches!(b.kind, BlockKind::Code | BlockKind::Fence)
-            && b.group.start <= sel.start
-            && sel.start <= b.group.end
-            && b.range.start <= sel.start
-            && sel.start <= b.range.end
+        b.kind == BlockKind::Fence && b.group.start <= sel.start && sel.start <= b.group.end
     });
     let p = prefix(source, &line);
     // A selection from inside the block prefix still splits what it ends in.

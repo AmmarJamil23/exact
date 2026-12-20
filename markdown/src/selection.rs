@@ -58,11 +58,11 @@ pub fn selection(source: &str, selection: Range) -> Selection {
     let mut fenced = false;
     for b in &a.blocks {
         let touched = if sel.is_empty() {
-            b.range.start <= sel.start && sel.start <= b.range.end
+            b.group.start <= sel.start && sel.start <= b.group.end
         } else {
-            b.range.start < sel.end && sel.start < b.range.end
+            b.group.start < sel.end && sel.start < b.group.end
         };
-        if !touched {
+        if !touched || b.range.start != b.group.start {
             continue;
         }
         fenced |= matches!(b.kind, BlockKind::Code | BlockKind::Fence);
@@ -89,8 +89,8 @@ pub fn selection(source: &str, selection: Range) -> Selection {
             samples.push((flags, href, block));
             continue;
         }
-        let start = b.range.start.max(sel.start);
-        let end = b.range.end.min(sel.end);
+        let start = b.group.start.max(sel.start);
+        let end = b.group.end.min(sel.end);
         let mut cuts = vec![start, end];
         // Sorted ranges only within the touched block, rather than rescanning
         // the whole document for each selected paragraph.

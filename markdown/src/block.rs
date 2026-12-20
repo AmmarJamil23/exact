@@ -288,7 +288,7 @@ pub(crate) fn scan(source: &str) -> Vec<Block> {
 
         if quote == 0 {
             if let Some((ch, len, info)) = fence(rest) {
-                i = fenced(&lines, i, (ch, len, info), &mut blocks);
+                i = fenced(source.len(), &lines, i, (ch, len, info), &mut blocks);
                 open = false;
                 continue;
             }
@@ -397,23 +397,18 @@ pub(crate) fn scan(source: &str) -> Vec<Block> {
 /// A fenced block from line `i`: an opening fence, the code, a closing fence
 /// if there is one. Returns the next line.
 fn fenced(
+    source_end: usize,
     lines: &[Line],
     i: usize,
     (ch, len, info): (u8, usize, &str),
     blocks: &mut Vec<Block>,
 ) -> usize {
     let open = &lines[i];
-    let mut close = None;
-    let mut j = i + 1;
-    while j < lines.len() {
-        if fence(lines[j].text).is_some_and(|(c, l, info)| c == ch && l >= len && info.is_empty()) {
-            close = Some(j);
-            break;
-        }
-        j += 1;
-    }
-    let last = close.unwrap_or(lines.len() - 1);
-    let group = open.start..lines[last].start + lines[last].text.len();
+    let close = (i + 1..lines.len()).find(|&j| {
+        fence(lines[j].text).is_some_and(|(c, l, info)| c == ch && l >= len && info.is_empty())
+    });
+    // The empty line after Return is still inside an unfinished fence.
+    let group = open.start..close.map_or(source_end, |j| lines[j].start + lines[j].text.len());
     let body_end = close.unwrap_or(lines.len());
 
     let mut opening = Block::new(BlockKind::Fence, open.start..open.start + open.text.len());
@@ -444,5 +439,5 @@ fn fenced(
         closing.group = group;
         blocks.push(closing);
     }
-    last + 1
+    close.map_or(lines.len(), |j| j + 1)
 }
