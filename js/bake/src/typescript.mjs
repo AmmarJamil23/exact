@@ -1112,10 +1112,8 @@ function moduleBindings(stage, app) {
   return out;
 }
 
-/** Each module interface installed above `app`, the nearest first: its
- * package's name and directory, its declaration, and the implementations
- * its package carries (`exports` subpaths whose target is an
- * implementation's `exact.json`). */
+/** Each installed interface and the implementations it exports. The nearest
+ * package.json wins even when it exports no Exact module. */
 export function moduleInterfaces(app) {
   return modulePackages(app).filter(i=>i.declaration.kind==='interface');
 }
@@ -1128,25 +1126,27 @@ function exactExport(exports, key = '.') {
 }
 
 function modulePackages(app) {
-  const out=new Map(), read=(path)=>{ try { return JSON.parse(readFileSync(path,'utf8')); } catch { return null; } };
+  const out = [], seen = new Set();
+  const read=(path)=>{ try { return JSON.parse(readFileSync(path,'utf8')); } catch { return null; } };
   for (let dir=app; ; dir=dirname(dir)) {
     const modules=join(dir,'node_modules');
     if (existsSync(modules)) {
       const names=readdirSync(modules).flatMap(n=>n.startsWith('@') ? (statSync(join(modules,n)).isDirectory() ? readdirSync(join(modules,n)).map(m=>n+'/'+m) : []) : [n]);
       for (const name of names) {
-        if (out.has(name)) continue;
-        const root=join(modules,name), pkg=read(join(root,'package.json')), main=exactExport(pkg?.exports);
-        if (!main) continue;
-        const declaration=read(resolve(root,main));
+        if (seen.has(name)) continue;
+        const root = join(modules, name), manifest = join(root, 'package.json');
+        const pkg = read(manifest);
+        if (pkg || existsSync(manifest)) seen.add(name);
+        const main = exactExport(pkg?.exports), declaration = main && read(resolve(root, main));
         if (!['interface','implementation'].includes(declaration?.kind)) continue;
         const implementations=Object.keys(pkg.exports).filter(k=>k.startsWith('./')).map(k=>({name:name+k.slice(1),file:exactExport(pkg.exports,k)}))
           .filter(i=>i.file).map(i=>({name:i.name,root,dir:dirname(resolve(root,i.file)),json:read(resolve(root,i.file))})).filter(d=>d.json?.kind==='implementation');
-        out.set(name,{name,root,declaration,implementations});
+        out.push({ name, root, declaration, implementations });
       }
     }
     if (dirname(dir)===dir) break;
   }
-  return [...out.values()];
+  return out;
 }
 
 /** The implementation bound to interface `iface` for `target` (LLP 1133.001

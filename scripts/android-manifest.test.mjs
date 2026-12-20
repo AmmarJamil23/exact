@@ -42,6 +42,14 @@ test('package implementation filters use the supplied identities and ignore unus
     writeFileSync(resolve(app, 'app.contract'), '// exact-map\ncomponent App\n  view\n    text "plain"\n');
     assert.deepEqual([...packageConfig(app, 'web', { extensions: {} })], []);
     assert.throws(() => packageConfig(app, 'web', { extensions }), /maps-tiles-missing/);
+
+    const child = resolve(app, 'child'), local = resolve(child, 'node_modules/@exact/maps');
+    mkdirSync(local, { recursive: true });
+    writeFileSync(resolve(child, 'node_modules/.package-lock.json'), '{}');
+    assert.match(androidImplementations(child, extensions)[0].maven[0], /play-services-maps/);
+    writeFileSync(resolve(local, 'package.json'), '{"exports":"./index.js"}');
+    assert.deepEqual(androidImplementations(child, extensions), []);
+    assert.deepEqual(packageConfigs(child, 'android', { extensions, release: true }), []);
 }));
 
 test('an app can leave maps off Android without shipping its SDK or key', withPackages(['maps', 'usb'], (app, { maps, usb }) => {
