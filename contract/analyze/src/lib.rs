@@ -285,104 +285,94 @@ pub fn check_all(checked: &Checked<'_>) -> Result<Analysis, Vec<AnalyzeError>> {
     }
 }
 
-/// A synchronous request error can arm another turn at the same clock.
+/// A timer and an answer action take no parameters. A failure arm binds its error.
+fn handler<'a>(
+    c: &'a Component,
+    name: &str,
+    span: Span,
+    caller: Option<&str>,
+) -> Result<&'a contract_syntax::Action, AnalyzeError> {
+    let Some(a) = c.actions.iter().find(|a| a.name == name) else {
+        return err(
+            "analyze-unknown-action",
+            format!("`{name}` is not an action"),
+            span,
+        );
+    };
+    if let Some(caller) = caller.filter(|_| !a.params.is_empty()) {
+        let n = a.params.len();
+        return err(
+            "analyze-handler-arity",
+            format!("`{name}` takes {n} parameter(s); {caller}"),
+            span,
+        );
+    }
+    Ok(a)
+}
+
+/// Only failures can follow a send without waiting for a reply. A chain
+/// of failure handlers that sends its first mutation can spin at one clock.
 fn check_mutation_continuations(c: &Component) -> Vec<AnalyzeError> {
+    let failures: BTreeMap<_, _> = c
+        .mutations
+        .iter()
+        .filter_map(|m| {
+            let (name, _) = m.failed.as_ref()?;
+            let action = c.actions.iter().find(|a| a.name == *name)?;
+            Some((m.name.as_str(), action))
+        })
+        .collect();
+    let check = |m: &contract_syntax::MutationDecl, name: &str, span| {
+        let target = m.name.as_str();
+        let failed = m.failed.as_ref().is_some_and(|(n, _)| n == name);
+        let why = (!failed).then(|| format!("an answer passes none (read it from `{target}`)"));
+        let a = handler(c, name, span, why.as_deref())?;
+        let mut pending = vec![(target, a)];
+        let mut seen = BTreeSet::new();
+        while let Some((from, action)) = pending.pop() {
+            for send in action.effects().into_iter().filter(|e| e.send) {
+                if send.target != target {
+                    if failed && seen.insert(send.target) {
+                        pending.extend(failures.get(send.target).map(|&a| (send.target, a)));
+                    }
+                    continue;
+                }
+                let through = match send.call {
+                    _ if from != target => format!(" through the failure handler for `{from}`"),
+                    Some((callee, call)) => format!(
+                        " (it calls `{}` at line {}, which sends it)",
+                        contract_syntax::inline::calls::shown(callee),
+                        call.line
+                    ),
+                    None => String::new(),
+                };
+                let message = if failed {
+                    format!("The failure handler for `{target}` cannot send it again{through}. Retry from a separate action after user input")
+                } else {
+                    format!("`{name}` cannot send `{target}`{through}: it runs when that mutation answers. To repeat while a condition holds, declare a root task: `task NAME when COND`, with `every(ms, action)` on the next indented line")
+                };
+                return err("analyze-then-self-send", message, send.span);
+            }
+        }
+        Ok(())
+    };
     let mut errors = Vec::new();
     for m in &c.mutations {
         for (name, span) in m.continuations() {
-            let failed = m.failed.as_ref().is_some_and(|(n, _)| n == name);
-            let Some(a) = c.actions.iter().find(|a| &a.name == name) else {
-                errors.push(AnalyzeError {
-                    id: "analyze-unknown-action",
-                    message: format!("`{name}` is not an action"),
-                    span: *span,
-                    related: Vec::new(),
-                });
-                continue;
-            };
-            if !failed && !a.params.is_empty() {
-                errors.push(AnalyzeError {
-                    id: "analyze-handler-arity",
-                    message: format!(
-                        "`{}` takes {} parameter(s); an answer passes none (read it from `{}`)",
-                        a.name,
-                        a.params.len(),
-                        m.name
-                    ),
-                    span: *span,
-                    related: Vec::new(),
-                });
-                continue;
-            }
-            let Some(send) = a
-                .effects()
-                .into_iter()
-                .find(|e| e.send && e.target == m.name)
-            else {
-                continue;
-            };
-            let through = match send.call {
-                Some((callee, call)) => format!(
-                    " (it calls `{}` at line {}, which sends it)",
-                    contract_syntax::inline::calls::shown(callee),
-                    call.line
-                ),
-                None => String::new(),
-            };
-            let message = if failed {
-                format!("The failure handler for `{}` cannot send it again{through}. Retry from a separate action after user input", m.name)
-            } else {
-                format!(
-                    "`{}` cannot send `{}`{through}: it runs when that mutation answers. To repeat while a condition holds, declare a root task: `task NAME when COND`, with `every(ms, action)` on the next indented line",
-                    a.name, m.name
-                )
-            };
-            errors.push(AnalyzeError {
-                id: "analyze-then-self-send",
-                message,
-                span: send.span,
-                related: Vec::new(),
-            });
+            errors.extend(check(m, name, *span).err());
         }
     }
     errors
 }
 
 fn check_tasks(c: &Component) -> Vec<AnalyzeError> {
-    let mut errors = Vec::new();
-    // A task's action, and a sequence's `ended=` (LLP 1125 D2): each runs
-    // as a timer does, with no arguments.
     let ended = c.sequences.iter().filter_map(|q| q.ended.as_ref());
-    for (name, span) in c
-        .tasks
+    c.tasks
         .iter()
         .map(|t| (&t.timer.1, t.timer.2))
         .chain(ended.map(|(n, s)| (n, *s)))
-    {
-        let result = (|| -> Result<(), AnalyzeError> {
-            let Some(a) = c.actions.iter().find(|a| &a.name == name) else {
-                return err(
-                    "analyze-unknown-action",
-                    format!("`{name}` is not an action"),
-                    span,
-                );
-            };
-            if !a.params.is_empty() {
-                return err(
-                    "analyze-handler-arity",
-                    format!(
-                        "`{}` takes {} parameter(s); a timer passes none",
-                        a.name,
-                        a.params.len()
-                    ),
-                    span,
-                );
-            }
-            Ok(())
-        })();
-        errors.extend(result.err());
-    }
-    errors
+        .filter_map(|(name, span)| handler(c, name, span, Some("a timer passes none")).err())
+        .collect()
 }
 
 /// What the view check reads besides the scope: the file's components, the

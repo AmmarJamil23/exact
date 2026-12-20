@@ -161,127 +161,96 @@ struct Walk<'a> {
     errors: Vec<AnalyzeError>,
 }
 
-/// Every name `stmts` assigns, on any path, through calls too.
-fn assigned<'a>(stmts: &'a [Stmt], into: &mut BTreeSet<&'a str>) {
+/// A call continues the same path. Keep the branch analysis off the stack
+/// while following a chain of calls, retaining only the innermost call.
+fn through_calls<'a>(
+    stmts: &'a [Stmt],
+    frame: Frame<'a>,
+    visit: &mut impl FnMut(Frame<'a>, &'a Stmt),
+) {
     for stmt in stmts {
-        match stmt {
-            Stmt::Assign { target, .. } => {
-                into.insert(target);
-            }
-            Stmt::Call { body, .. } => assigned(body, into),
-            Stmt::If {
-                then, otherwise, ..
-            } => {
-                assigned(then, into);
-                assigned(otherwise, into);
-            }
-            Stmt::Match { some, none, .. } => {
-                assigned(&some.1, into);
-                assigned(none, into);
-            }
-            Stmt::MatchArms { arms, .. } => {
-                for arm in arms {
-                    assigned(&arm.body, into);
-                }
-            }
-            Stmt::Send { .. }
-            | Stmt::Let { .. }
-            | Stmt::Command { .. }
-            | Stmt::Refresh { .. }
-            | Stmt::More { .. }
-            | Stmt::Retry { .. } => {}
+        if let Stmt::Call {
+            action, span, body, ..
+        } = stmt
+        {
+            through_calls(body, Some((action, *span)), visit);
+        } else {
+            visit(frame, stmt);
         }
     }
 }
 
 impl<'a> Walk<'a> {
+    fn send(&mut self, target: &'a str, span: Span, guard: &mut Guard, sent: &mut Sent<'a>) {
+        let mutation = self.c.mutations.iter().find(|m| &m.name == target);
+        // @ref LLP 1092 D2, LLP 1161.000 D2 — a queue's sends
+        // each wait their turn, a parallel one's run together:
+        // none forgets another's reply.
+        if mutation.is_some_and(|m| m.mode != MutationMode::Newest) {
+            return;
+        }
+        let earlier = sent.entry(target).or_default();
+        if let Some((first, _, frame, armed)) =
+            earlier.iter().find(|(_, g, _, _)| !exclusive(g, guard))
+        {
+            let reaches = match mutation.and_then(|m| m.then.as_ref()) {
+                Some((then, _)) => format!("`then {then}`"),
+                None => format!("`{target}`"),
+            };
+            let action = contract_syntax::inline::calls::shown(self.action);
+            let in_arm = *armed || self.arms > 0;
+            let direct = frame.is_none() && self.frame.is_none();
+            let once = if in_arm {
+                "send once, make the sends arms of one `if … else if`"
+            } else {
+                "send once"
+            };
+            // A queue would land a reply the action means to drop (LLP 1092 D4).
+            let mut fix = if self.assigns.contains(target) {
+                format!("{once}, or use a mutation per request")
+            } else {
+                format!("{once}, use a mutation per request, or declare `mutation {target} … queue` to run both in order")
+            };
+            let calls = || {
+                let first = made_in(action, *frame, *first);
+                let second = made_in(action, self.frame, span);
+                format!("{first} and {second}")
+            };
+            let message = if in_arm {
+                let both = if direct {
+                    format!("at lines {} and {}", first.line, span.line)
+                } else {
+                    calls()
+                };
+                format!("`{action}` sends `{target}` twice on one path, {both}: every `if` is read as one that can run, unless the two sends are arms of one `if`/`else` or `match`, or sit in `if`s testing one unchanged name against different literals. Only the last send's reply reaches {reaches} (LLP 1016 D5): {fix}")
+            } else if direct {
+                fix[..1].make_ascii_uppercase();
+                format!("`{action}` sends `{target}` twice; only the last send's reply reaches {reaches} (LLP 1016 D5). {fix}")
+            } else {
+                format!("`{action}` sends `{target}` twice on one path: {}. Only the last send's reply reaches {reaches} (LLP 1016 D5): {fix}", calls())
+            };
+            self.errors.push(AnalyzeError {
+                id: "analyze-send-twice",
+                message,
+                span,
+                related: vec![Related {
+                    span: *first,
+                    note: format!("`{target}` is sent here first"),
+                }],
+            });
+        }
+        earlier.push((span, guard.clone(), self.frame, self.arms > 0));
+        changed(target, guard, sent);
+    }
+
     /// The block's statements on every path, from `guard` and what was sent
     /// before it; `guard` leaves holding what still holds after the block.
     fn block(&mut self, stmts: &'a [Stmt], guard: &mut Guard, sent: &mut Sent<'a>) {
-        for stmt in stmts {
+        let outer = self.frame;
+        through_calls(stmts, outer, &mut |frame, stmt| {
+            self.frame = frame;
             match stmt {
-                Stmt::Send { target, span, .. } => {
-                    let mutation = self.c.mutations.iter().find(|m| &m.name == target);
-                    // @ref LLP 1092 D2, LLP 1161.000 D2 — a queue's sends
-                    // each wait their turn, a parallel one's run together:
-                    // none forgets another's reply.
-                    if mutation.is_some_and(|m| m.mode != MutationMode::Newest) {
-                        continue;
-                    }
-                    let earlier = sent.entry(target).or_default();
-                    if let Some((first, _, frame, armed)) =
-                        earlier.iter().find(|(_, g, _, _)| !exclusive(g, guard))
-                    {
-                        let reaches = match mutation {
-                            Some(m) => match &m.then {
-                                Some((then, _)) => format!("`then {then}`"),
-                                None => format!("`{target}`"),
-                            },
-                            None => format!("`{target}`"),
-                        };
-                        let action = contract_syntax::inline::calls::shown(self.action);
-                        // The fix names `queue` (LLP 1092 D6) unless the
-                        // action also assigns the slot: a reply it means to
-                        // drop, which a queue would land anyway (D4).
-                        let fix = if self.assigns.contains(target.as_str()) {
-                            "send once, or use a mutation per request".to_string()
-                        } else {
-                            format!("send once, use a mutation per request, or declare `mutation {target} … queue` to run both in order")
-                        };
-                        // Through a call, the refusal names the calls (LLP
-                        // 1089 D6): neither body shows both sends.
-                        // A send in an arm: say why both can run.
-                        let message = if *armed || self.arms > 0 {
-                            let both = if frame.is_none() && self.frame.is_none() {
-                                format!("at lines {} and {}", first.line, span.line)
-                            } else {
-                                format!(
-                                    "{} and {}",
-                                    made_in(action, *frame, *first),
-                                    made_in(action, self.frame, *span)
-                                )
-                            };
-                            let fix = if self.assigns.contains(target.as_str()) {
-                                "send once, make the sends arms of one `if … else if`, or use a mutation per request".to_string()
-                            } else {
-                                format!("send once, make the sends arms of one `if … else if`, use a mutation per request, or declare `mutation {target} … queue` to run both in order")
-                            };
-                            format!(
-                                "`{action}` sends `{target}` twice on one path, {both}: every `if` is read as one that can run, unless the two sends are arms of one `if`/`else` or `match`, or sit in `if`s testing one unchanged name against different literals. Only the last send's reply reaches {reaches} (LLP 1016 D5): {fix}"
-                            )
-                        } else if frame.is_none() && self.frame.is_none() {
-                            let mut fix = fix;
-                            fix[..1].make_ascii_uppercase();
-                            format!(
-                                "`{action}` sends `{target}` twice; only the last send's reply reaches {reaches} (LLP 1016 D5). {fix}"
-                            )
-                        } else {
-                            format!(
-                                "`{action}` sends `{target}` twice on one path: {} and {}. Only the last send's reply reaches {reaches} (LLP 1016 D5): {fix}",
-                                made_in(action, *frame, *first),
-                                made_in(action, self.frame, *span)
-                            )
-                        };
-                        self.errors.push(AnalyzeError {
-                            id: "analyze-send-twice",
-                            message,
-                            span: *span,
-                            related: vec![Related {
-                                span: *first,
-                                note: format!("`{target}` is sent here first"),
-                            }],
-                        });
-                    }
-                    earlier.push((*span, guard.clone(), self.frame, self.arms > 0));
-                    changed(target, guard, sent);
-                }
-                Stmt::Call {
-                    action, body, span, ..
-                } => {
-                    let outer = self.frame.replace((action, *span));
-                    self.block(body, guard, sent);
-                    self.frame = outer;
-                }
+                Stmt::Send { target, span, .. } => self.send(target, *span, guard, sent),
                 Stmt::Assign { target, .. } => changed(target, guard, sent),
                 Stmt::If {
                     cond,
@@ -348,8 +317,10 @@ impl<'a> Walk<'a> {
                 | Stmt::Refresh { .. }
                 | Stmt::More { .. }
                 | Stmt::Retry { .. } => {}
+                Stmt::Call { .. } => unreachable!(),
             }
-        }
+        });
+        self.frame = outer;
     }
 }
 
@@ -374,25 +345,25 @@ fn merge<'a>(into: &mut Sent<'a>, from: Sent<'a>) {
 /// Every action's second send to one mutation on one path.
 pub(super) fn check(c: &Component) -> Vec<AnalyzeError> {
     let mut errors = Vec::new();
+    let mut seen = BTreeSet::new();
     for a in &c.actions {
-        let mut assigns = BTreeSet::new();
-        assigned(&a.body, &mut assigns);
+        let effects = a.effects();
+        if effects.iter().filter(|e| e.send).nth(1).is_none() {
+            continue;
+        }
+        let assigns = effects.iter().filter(|e| !e.send).map(|e| e.target);
         let mut walk = Walk {
             c,
             action: &a.name,
             frame: None,
             arms: 0,
             binders: Vec::new(),
-            assigns,
+            assigns: assigns.collect(),
             errors: Vec::new(),
         };
         walk.block(&a.body, &mut Guard::new(), &mut BTreeMap::new());
         // A callee expanded at a call repeats its own refusal there.
-        for e in walk.errors {
-            if !errors.iter().any(|x: &AnalyzeError| x.span == e.span) {
-                errors.push(e);
-            }
-        }
+        errors.extend(walk.errors.into_iter().filter(|e| seen.insert(e.span)));
     }
     errors
 }
@@ -419,36 +390,23 @@ impl<'a> Both<'a> {
         sent: &mut Made<'a>,
         assigned: &mut Made<'a>,
     ) {
-        for stmt in stmts {
+        let outer = self.frame;
+        through_calls(stmts, outer, &mut |frame, stmt| {
+            self.frame = frame;
             match stmt {
-                Stmt::Send { target, span, .. } => {
+                Stmt::Send { target, span, .. } | Stmt::Assign { target, span, .. } => {
                     if self.newest_wins(target) {
-                        self.meet(target, *span, guard, assigned, "sends", "assigns");
-                        sent.entry(target)
-                            .or_default()
-                            .push((*span, guard.clone(), self.frame));
+                        let here = (*span, guard.clone(), self.frame);
+                        if matches!(stmt, Stmt::Send { .. }) {
+                            self.meet(target, *span, guard, assigned, "sends", "assigns");
+                            sent.entry(target).or_default().push(here);
+                        } else {
+                            self.meet(target, *span, guard, sent, "assigns", "sends");
+                            assigned.entry(target).or_default().push(here);
+                        }
                     }
                     moved(target, guard, sent);
                     moved(target, guard, assigned);
-                }
-                Stmt::Assign { target, span, .. } => {
-                    if self.newest_wins(target) {
-                        self.meet(target, *span, guard, sent, "assigns", "sends");
-                        assigned.entry(target).or_default().push((
-                            *span,
-                            guard.clone(),
-                            self.frame,
-                        ));
-                    }
-                    moved(target, guard, sent);
-                    moved(target, guard, assigned);
-                }
-                Stmt::Call {
-                    action, body, span, ..
-                } => {
-                    let outer = self.frame.replace((action, *span));
-                    self.block(body, guard, sent, assigned);
-                    self.frame = outer;
                 }
                 Stmt::If {
                     cond,
@@ -518,8 +476,10 @@ impl<'a> Both<'a> {
                 | Stmt::Refresh { .. }
                 | Stmt::More { .. }
                 | Stmt::Retry { .. } => {}
+                Stmt::Call { .. } => unreachable!(),
             }
-        }
+        });
+        self.frame = outer;
     }
 
     /// A newest-wins mutation: an assignment forgets its request in flight.
@@ -588,7 +548,8 @@ fn union<'a>(into: &mut Made<'a>, from: Made<'a>) {
 /// a warning, once a mutation an action. A logout can deliberately send
 /// before clearing its sign-in mutation.
 pub(super) fn send_assigned(c: &Component) -> Vec<AnalyzeError> {
-    let mut out: Vec<AnalyzeError> = Vec::new();
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
     for a in &c.actions {
         let mut walk = Both {
             c,
@@ -604,11 +565,43 @@ pub(super) fn send_assigned(c: &Component) -> Vec<AnalyzeError> {
             &mut BTreeMap::new(),
             &mut BTreeMap::new(),
         );
-        for e in walk.out {
-            if !out.iter().any(|x| x.span == e.span) {
-                out.push(e);
-            }
-        }
+        out.extend(walk.out.into_iter().filter(|e| seen.insert(e.span)));
     }
     out
+}
+
+#[test]
+fn check_sends_through_a_full_chain() {
+    for (depth, guarded) in [(1021, false), (510, true)] {
+        let src = "component App\n  mutation saved as shape string\n  action save\n    send saved = update()\n    send saved = update()\n    saved = none\n  view\n    text \"ok\"\n";
+        let mut file = contract_syntax::parse(src).unwrap();
+        let root = &mut file.components[0];
+        let action = &mut root.actions[0];
+        for i in 0..depth {
+            let call = Stmt::Call {
+                action: format!("step{i}"),
+                args: vec![],
+                body: std::mem::take(&mut action.body),
+                authored: 0,
+                curried: 0,
+                binding: None,
+                span: action.span,
+            };
+            action.body = if guarded {
+                vec![Stmt::If {
+                    cond: Expr::Bool(true, action.span),
+                    then: vec![call],
+                    otherwise: vec![],
+                    span: action.span,
+                }]
+            } else {
+                vec![call]
+            };
+        }
+        let errors = check(root);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].id, "analyze-send-twice");
+        assert!(errors[0].message.contains("in `step0`"));
+        assert_eq!(send_assigned(root)[0].id, "analyze-send-assigned");
+    }
 }

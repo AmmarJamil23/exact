@@ -74,6 +74,12 @@ fn press(r: &mut Runner<NoData>, id: &str) {
     r.dispatch(view, Event::Press).unwrap();
 }
 
+fn text_after_go(src: &str, id: &str) -> String {
+    let mut runner = boot(src);
+    press(&mut runner, "go");
+    text_of(&runner, id)
+}
+
 const VIEWER: &str = r#"component App
   state open = true
   state closes = 0
@@ -195,9 +201,7 @@ component Bump
     button press=go testId="go"
       text "go"
 "#;
-    let mut r = boot(src);
-    press(&mut r, "go");
-    assert_eq!(text_of(&r, "state"), "11 1");
+    assert_eq!(text_after_go(src, "state"), "11 1");
 }
 
 #[test]
@@ -255,9 +259,7 @@ component Child
     button press=go(42) testId="go"
       text "go"
 "#;
-    let mut r = boot(src);
-    press(&mut r, "go");
-    assert_eq!(text_of(&r, "seen"), "7 3");
+    assert_eq!(text_after_go(src, "seen"), "7 3");
 }
 
 #[test]
@@ -296,9 +298,7 @@ component Inner
     button press=go testId="go"
       text "go"
 "#;
-    let mut r = boot(src);
-    press(&mut r, "go");
-    assert_eq!(text_of(&r, "state"), "root ");
+    assert_eq!(text_after_go(src, "state"), "root ");
 }
 
 #[test]
@@ -343,9 +343,7 @@ component App:
         text "go"
       text `${n}` testId="n"
 "#;
-    let mut r = boot(src);
-    press(&mut r, "go");
-    assert_eq!(text_of(&r, "n"), "10");
+    assert_eq!(text_after_go(src, "n"), "10");
 }
 
 #[test]
@@ -486,9 +484,7 @@ fn a_chain_of_three_runs_in_one_commit_each_with_its_own_names() {
         text "go"
       text `${a} ${b} ${c}` testId="out"
 "#;
-    let mut r = boot(src);
-    press(&mut r, "go");
-    assert_eq!(text_of(&r, "out"), "go go12 go123");
+    assert_eq!(text_after_go(src, "out"), "go go12 go123");
 }
 
 #[test]
@@ -564,9 +560,13 @@ component Row
 fn a_let_after_a_call_reads_its_own_value_in_the_callees_freed_local() {
     let src = r#"component App
   state out = ""
+  state kept = 0
+  action finish(x: number)
+    kept = x
   action helper(x: number)
     let doubled = x * 2
     out = `${doubled}`
+    finish(doubled)
   action go
     let before = 1
     helper(20)
@@ -576,12 +576,12 @@ fn a_let_after_a_call_reads_its_own_value_in_the_callees_freed_local() {
     column
       button press=go testId="go"
         text "go"
-      text out testId="out"
+      text `${out} ${kept}` testId="out"
 "#;
     let mut r = boot(src);
     press(&mut r, "go");
     // The caller's assignment is the last write.
-    assert_eq!(text_of(&r, "out"), "1 3");
+    assert_eq!(text_of(&r, "out"), "1 3 40");
 }
 
 #[test]
@@ -604,9 +604,7 @@ fn an_arrow_parameter_spelled_like_a_written_slot_is_not_a_stale_read() {
       text shown testId="shown"
 "#
     );
-    let mut r = boot(src);
-    press(&mut r, "go");
-    assert_eq!(text_of(&r, "shown"), "x,y");
+    assert_eq!(text_after_go(src, "shown"), "x,y");
 }
 
 #[test]
@@ -633,9 +631,7 @@ component Deep
     button press=go testId="go"
       text `${mine}`
 "#;
-    let mut r = boot(src);
-    press(&mut r, "go");
-    assert_eq!(text_of(&r, "hits"), "3");
+    assert_eq!(text_after_go(src, "hits"), "3");
 }
 
 #[test]
@@ -965,12 +961,14 @@ fn an_action_that_grows_past_the_bound_is_refused_before_it_is_built() {
 }
 
 #[test]
-fn a_failure_handler_cannot_send_itself_even_through_a_call() {
-    for send in ["send saved = save()", "commit()"] {
+fn a_failure_handler_cannot_retry_through_a_call_or_another_failure() {
+    for send in ["send saved = save()", "commit()", "send backup = save()"] {
         let source = format!(
             r#"component App:
   mutation saved as shape string on failed(e):
     {send}
+  mutation backup as shape string on failed(e):
+    commit()
   action commit:
     send saved = save()
   view:
@@ -980,6 +978,9 @@ fn a_failure_handler_cannot_send_itself_even_through_a_call() {
         let error = refused(&source);
         assert_eq!(error.id, "analyze-then-self-send", "{error}");
         assert!(error.message.contains("failure handler for `saved`"));
+        if send.starts_with("send backup") {
+            contract::compile(&source.replace("commit()", "backup = none")).unwrap();
+        }
     }
 }
 
