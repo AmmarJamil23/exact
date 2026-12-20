@@ -22,6 +22,23 @@ final class NativeButtonsIOSTests: XCTestCase {
         return [r, g, b, a]
     }
 
+    func testGlassContentFollowsAnAnimatedWidthChange() throws {
+        guard #available(iOS 26, *) else { return }
+        let glass = face("Continue with account", symbol: "star", style: "glass", ios: "glass")
+        let p = presenter(native(2) + [["op": "roots", "ids": [2]]], faces: [2: glass])
+        defer { window.isHidden = true }
+        let b = try button(p, 2)
+        func resize(_ width: Double) {
+            p.apply(wireBatch([["op": "frame", "id": 2, "x": 16.0, "y": 0.0, "w": width, "h": 48.0]]))
+            b.layoutIfNeeded()
+        }
+        resize(660)
+        let views = [try XCTUnwrap(b.imageView) as UIView, try XCTUnwrap(b.titleLabel)]
+        let wide = views.map { $0.convert($0.bounds, to: b).minX }
+        UIView.animate(withDuration: 0.25) { resize(318) }
+        for (v, x) in zip(views, wide) { XCTAssertEqual(v.convert(v.bounds, to: b).minX, x - 171, accuracy: 0.5) }
+    }
+
     func testHighlightedTranslationFollowsLayout() throws {
         let p = presenter(box(1) + native(2) + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]], faces: [2: face("Go")])
         p.apply(wireBatch([["op": "style", "id": 2, "style": ["press_translate_percent": [50, 25]]]]))
