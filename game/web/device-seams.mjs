@@ -36,12 +36,10 @@ ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game
       for (let bit = 0; bit < 5; bit++) if ((now ^ pressed) >> bit & 1) device({ name: 'Button', 0: BUTTONS[bit], 1: !!(now >> bit & 1), ...(touch ? {touch:true} : {}) }, event);
       pressed = now; if (phase > 1) owner = null;
     };
-    if (name === 'lostpointercapture') listen(document, name, e => { if (e.target === document) handle(e); });
+    if (name === 'lostpointercapture') onDetach(handle);
     listen(canvas, name, handle);${game.pointerLock ? `
     if (${game.touch ? 'phase' : 'phase === 1 || phase === 2'}) window.addEventListener(name, event => {
-      ${game.touch ? `if (event.target !== canvas && contacts.has(event.pointerId)) return handle(event);
-      if (phase > 2) return;
-      ` : ''}if (event.target !== canvas && event.pointerId === owner && !absolute && !touch) handle(event);
+      if (event.target !== canvas && (${game.touch ? 'contacts.has(event.pointerId) || phase <= 2 && ' : ''}event.pointerId === owner && !absolute && !touch)) handle(event);
     }, { signal: abort.signal, capture: true });` : ''}
   }`;
 // A null mapping on down leaves that finger on the game's original pointer path.

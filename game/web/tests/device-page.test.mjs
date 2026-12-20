@@ -23,6 +23,13 @@ async function suspendedTouch(page) {
   page.canvas.dispatch('pointerup', touch(3, 0));
 }
 
+// Removing the canvas before capture starts sends the lift to the body without a capture loss.
+function detach(page, id, end) {
+  page.canvas.isConnected = false;
+  page.doc.dispatch(end, { ...pointer(id, 0), target: element('body') });
+  page.canvas.isConnected = true;
+}
+
 function tap(page, pointerType, id = 1) {
   for (const [type, buttons] of [['pointerdown', 1], ['pointerup', 0]])
     page.canvas.dispatch(type, { ...pointer(id, buttons), pointerType });
@@ -40,12 +47,13 @@ const cases = {
   async cancel(mutate) {
     const page = await devicePage({ mutate });
     const box = page.canvas.getBoundingClientRect();
-    for (const [target, end] of [[page.canvas, 'pointercancel'], [page.canvas, 'lostpointercapture'], [page.doc, 'lostpointercapture']]) {
+    for (const [target, end] of [[page.canvas, 'pointercancel'], [page.canvas, 'lostpointercapture'], [page.doc, 'lostpointercapture'], [page.doc, 'pointerup']]) {
       page.clear();
       page.canvas.getBoundingClientRect = () => box;
       page.canvas.dispatch('pointerdown', pointer(1, 1));
       page.canvas.getBoundingClientRect = () => ({ ...box, left: 60 });
-      target.dispatch(end, pointer(1, 0));
+      if (end === 'pointerup') detach(page, 1, end);
+      else target.dispatch(end, pointer(1, 0));
       assert.deepEqual(page.events(), [contact(0), button(0, true), contact(3), button(0, false)]);
     }
   },
@@ -119,11 +127,14 @@ const cases = {
     page.canvas.getBoundingClientRect = () => ({ ...box, left: 60 });
     send('pointercancel', 2, 300);
     send('pointerdown', 3, 100);
-    page.doc.dispatch('lostpointercapture', touch(3, 0));
+    detach(page, 3, 'pointercancel');
+    send('pointerdown', 4, 100);
+    page.doc.dispatch('lostpointercapture', touch(4, 0));
     await turns();
     const sent = page.sent.filter(m => m.type === 'input').map(m => [m.kind[0].phase.name, m.kind[0].position.map(v => v / 64)]);
-    assert.deepEqual(sent, [['Down', [90, 30]], ['Move', [130, 30]], ['Up', [130, 30]], ['Down', [290, 30]], ['Cancel', [290, 30]], ['Down', [40, 30]], ['Cancel', [40, 30]]]);
-    assert.deepEqual(captured, [1, 2, 3]);
+    const cancelled = [['Down', [40, 30]], ['Cancel', [40, 30]]];
+    assert.deepEqual(sent, [['Down', [90, 30]], ['Move', [130, 30]], ['Up', [130, 30]], ['Down', [290, 30]], ['Cancel', [290, 30]], ...cancelled, ...cancelled]);
+    assert.deepEqual(captured, [1, 2, 3, 4]);
   },
   // The page's own control holds its action through the device rules; a loss of focus lets go of it, so a press after it is sent.
   async controls(mutate) {
@@ -330,11 +341,11 @@ async function unlockedModules(game) {
 const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lock|motion|wheel|wants)/i;
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
-    host: '912fb562402a969c74b0730c91f09804a2647231466390dbc47a734e9483befd',
+    host: 'f8ae868a844d42ec04e00b8ea4dbc396958051a4d87edbc91bc250a9be6e06ae',
     worker: 'c939ee6c5a968c8b45496b6be2f5def3aaeb50716a8f00958586442946e48880',
   }],
   ['device page', { devices: true, startText: '{}' }, {
-    host: '0aacddd4e558416893108f895c30f9e5da787809a510446654dd6a13c67cdc7d',
+    host: 'd16742ce604ea08f70167c63d80fb8e0c57292d6e27478a0b12e86e49800d7ae',
     worker: 'a4531fdc0bb9a39b79b6958ccc7e5d7a3ca3f0125e9464775e992b388f89e384',
   }],
 ]) {

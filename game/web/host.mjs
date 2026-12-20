@@ -64,7 +64,9 @@ export async function open(canvas, options = {}) {
     if (BRIDGE && !(EMBED && options.onPacket) && data.error && p.message) report(data.error);
   };
   worker.onerror = event => { event.preventDefault(); failure(`${event.message}; fix: reload the game`, undefined, true); };
-  const listen = (target, name, fn) => target.addEventListener(name, fn, { signal: abort.signal });
+  const listen = (target, name, fn, capture = false) => target.addEventListener(name, fn, { signal: abort.signal, capture });
+  const onDetach = cancel => ['lostpointercapture', 'pointerup', 'pointercancel'].forEach(name =>
+    listen(document, name, e => { if (e.target === document || !canvas.isConnected) cancel(e); }, true));
   // The worker is suspended while its caller suspends it or the page is hidden: each posts the union, not its own part.
   const resting = () => suspended || document.hidden;
   // Listen until audio starts so a refused resume can retry. Escape and touch down do not activate the page.
@@ -108,8 +110,8 @@ export async function open(canvas, options = {}) {
   listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keyup', e => { if (held.has(e.code)) { e.preventDefault(); releaseKey(e.code, e); } });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusin', e => { if (editing(e.target)) for (const code of held) releaseKey(code, e); });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusout', event => { if (!(options.keyTarget ?? canvas).contains(event.relatedTarget)) release(event); }); else listen(canvas, 'blur', release); listen(window, 'blur', release);
-  for (const [target, event] of [[canvas, 'pointercancel'], [canvas, 'lostpointercapture'], [document, 'lostpointercapture']])
-    listen(target, event, e => { if (e.target === target) cancel(e.pointerId, e); });
+  for (const name of ['pointercancel', 'lostpointercapture']) listen(canvas, name, e => cancel(e.pointerId, e));
+  onDetach(e => cancel(e.pointerId, e));
   for (const [event, phase] of [['pointerdown', 'Down'], ['pointermove', 'Move'], ['pointerup', 'Up']]) listen(canvas, event, e => {
     if (resting() || (contacts.size && !contacts.has(e.pointerId))) return;
     if (phase === 'Down') { canvas.focus(); canvas.setPointerCapture(e.pointerId); }
