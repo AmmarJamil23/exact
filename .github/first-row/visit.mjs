@@ -156,7 +156,7 @@ export function schedule() {
   return blocks;
 }
 
-async function block(udid, root, { pair, arm, cases }) {
+async function block(udid, root, session, { pair, arm, cases }) {
   const out = root + '/' + pair + '-' + arm;
   mkdirSync(out);
   for (const f of ['bundle.json', 'build.json']) copyFileSync(root + '/' + arm + '/' + f, out + '/' + f);
@@ -164,21 +164,14 @@ async function block(udid, root, { pair, arm, cases }) {
   verify('install');
   try {
     const tmp = sim(['get_app_container', udid, appId, 'data']) + '/tmp';
-    const opened = performance.now();
-    let touches;
-    try { touches = await openTouches({ udid, appId }); }
-    finally {
-      writeFileSync(out + '/tap-setup.json', JSON.stringify({ ready: Boolean(touches), ms: performance.now() - opened }));
+    const touches = await session();
+    for (const args of cases) {
+      const start = Date.now();
+      const value = await visit(touches, udid, out, tmp, ...args);
+      const row = JSON.stringify({ pair, arm, start, end: Date.now(), ...value });
+      console.log(row);
+      appendFileSync(out + '/times.jsonl', row + '\n');
     }
-    try {
-      for (const args of cases) {
-        const start = Date.now();
-        const value = await visit(touches, udid, out, tmp, ...args);
-        const row = JSON.stringify({ pair, arm, start, end: Date.now(), ...value });
-        console.log(row);
-        appendFileSync(out + '/times.jsonl', row + '\n');
-      }
-    } finally { await touches.close(); }
   } finally {
     try { verify('after'); }
     finally { sim(['uninstall', udid, appId]); }
@@ -189,5 +182,23 @@ if (import.meta.main) {
   const [udid, out] = process.argv.slice(2);
   const plan = { primary: ['fortnight', 'icons', 80, 'marks', 'interactive_ms'], blocks: schedule() };
   writeFileSync(out + '/plan.json', JSON.stringify(plan), { flag: 'wx' });
-  for (const entry of plan.blocks) await block(udid, out, entry);
+  let touches;
+  async function session() {
+    if (!touches) {
+      const start = performance.now();
+      try { touches = await openTouches({ udid, appId }); }
+      finally {
+        writeFileSync(out + '/tap-setup.json', JSON.stringify({ ready: Boolean(touches), ms: performance.now() - start }));
+      }
+    }
+    return touches;
+  }
+  try {
+    for (const entry of plan.blocks) await block(udid, out, session, entry);
+  } finally {
+    if (touches) {
+      await touches.end();
+      await touches.close();
+    }
+  }
 }
