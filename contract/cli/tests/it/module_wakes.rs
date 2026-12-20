@@ -1226,9 +1226,12 @@ fn android_transfer_entry_follows_the_imported_package() {
         ("use backgroundfetchclick, BackgroundFetchRegistration from \"@exact/background-transfer\"\ncomponent App\n  state last = \"\"\n  action clicked(r: BackgroundFetchRegistration)\n    last = r.id\n  view\n    column backgroundfetchclick=clicked\n      text \"click\"\n", true),
     ] {
         app.write("app.contract", source);
-        let plan = app.compile().unwrap_or_else(|e| panic!("{e:?}"));
-        contract::native::android_reach(&app.0, &plan, &out).unwrap();
-        assert_eq!(std::fs::read_to_string(out.join("transfers.rs")).unwrap(),
-            if selected { "exact_painted::android_transfer_jni!(exact_compat());\n" } else { "" });
+        for (choice, bound) in [("{}", selected), (r#"{"android":null}"#, false)] {
+            app.write("app.json", &format!(r#"{{"app":{{"id":"test.transfer","name":"Transfer"}},"implementations":{{"@exact/background-transfer":{choice}}}}}"#));
+            let plan = app.compile().unwrap_or_else(|e| panic!("{e:?}"));
+            contract::native::android_reach(&app.0, &plan, &out).unwrap();
+            assert_eq!(std::fs::read_to_string(out.join("transfers.rs")).unwrap(),
+                if bound { "exact_painted::android_transfer_jni!(exact_compat());\n" } else { "" });
+        }
     }
 }

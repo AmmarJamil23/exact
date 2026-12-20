@@ -371,7 +371,7 @@ fn read_optional_compat(out_dir: &Path) -> Result<Option<serde_json::Value>, Str
 /// What the APK's build reads beside an Android plan, from an app's
 /// Android crate or a game's bake: `uses.txt`, [`android_uses`] one a line,
 /// `permissions.txt`, the Android permissions its grant lines and module
-/// names derive, and `transfers.rs`, the imported transfer package's JNI entry.
+/// names derive, and `transfers.rs`, the bound transfer package's JNI entry.
 pub fn android_reach(
     app_root: &Path,
     plan: &exact_plan::Plan,
@@ -387,8 +387,13 @@ fn android_reach_with_compat(
     out_dir: &Path,
     compat: Option<&serde_json::Value>,
 ) -> Result<(), String> {
-    let transfer = if plan.package_extensions().get("background-transfer")
-        == Some(&"@exact/background-transfer")
+    const TRANSFER: &str = "@exact/background-transfer";
+    let transfer = if plan.package_extensions().get("background-transfer") == Some(&TRANSFER)
+        && packages::android_provider(
+            app_root.canonicalize().as_deref().unwrap_or(app_root),
+            TRANSFER,
+        )?
+        .is_some()
     {
         "exact_painted::android_transfer_jni!(exact_compat());\n"
     } else {

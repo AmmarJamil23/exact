@@ -189,6 +189,8 @@ fn interfaces(app_root: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+type Provider = (String, PathBuf, Value);
+
 /// The implementation of interface `name` bound for `target`, with its
 /// directory: LLP 1133.001 D4's order.
 fn implementation_for(
@@ -196,7 +198,7 @@ fn implementation_for(
     name: &str,
     root: &Path,
     target: &str,
-) -> Result<Option<(String, PathBuf, Value)>, String> {
+) -> Result<Option<Provider>, String> {
     fn implements_name(raw: &str) -> &str {
         match raw.rsplit_once('@') {
             Some((i, _)) if !i.is_empty() => i,
@@ -247,7 +249,7 @@ fn implementation_for(
             )),
         };
     }
-    let direct: Vec<(String, PathBuf, Value)> = (dependencies(app_root).into_iter())
+    let direct: Vec<Provider> = (dependencies(app_root).into_iter())
         .filter(|d| d != name)
         .filter_map(|d| at(&d).map(|(dir, json)| (d, dir, json)))
         .filter(|(_, _, json)| covers(json))
@@ -261,26 +263,17 @@ fn implementation_for(
     if let Some(selected) = direct.into_iter().next() {
         return Ok(Some(selected));
     }
-    let Some(manifest) = read(&root.join("package.json")) else {
+    let manifest = read(&root.join("package.json")).unwrap_or_default();
+    let Some(exports) = manifest["exports"].as_object() else {
         return Ok(None);
     };
-    let exports = manifest["exports"].as_object().cloned().unwrap_or_default();
-    for key in exports.keys().filter(|k| k.starts_with("./")) {
-        let Some(file) = export(&manifest["exports"], key) else {
-            continue;
-        };
+    Ok(exports.keys().find_map(|key| {
+        let subpath = key.strip_prefix("./")?;
+        let file = export(&manifest["exports"], key).filter(|f| is_exact_json(f))?;
         let path = root.join(file);
-        if let (Some(json), Some(dir)) = (read(&path), path.parent()) {
-            if is_exact_json(file) && covers(&json) {
-                return Ok(Some((
-                    format!("{name}{}", key.strip_prefix('.').unwrap_or(key)),
-                    dir.to_path_buf(),
-                    json,
-                )));
-            }
-        }
-    }
-    Ok(None)
+        let json = read(&path).filter(covers)?;
+        Some((format!("{name}/{subpath}"), path.parent()?.to_owned(), json))
+    }))
 }
 
 /// Install-time Android permissions declared by bound packages and `app.json`,
@@ -306,6 +299,21 @@ fn read_app_manifest(app_root: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The same Kotlin provider supplies manifest permissions and native entry points.
+pub(super) fn android_provider(root: &Path, name: &str) -> Result<Option<Provider>, String> {
+    let Some((dir, _)) = located(root, name).filter(|(_, json)| json["kind"] == "interface") else {
+        return Ok(None);
+    };
+    let provider = implementation_for(root, name, &dir, "android")?;
+    Ok(provider.filter(|(_, _, json)| {
+        json["platform"] == "android"
+            && json["sources"]["kotlin"]
+                .as_array()
+                .is_some_and(|dirs| !dirs.is_empty())
+            && json["class"].as_str().is_some_and(|c| !c.is_empty())
+    }))
+}
+
 /// Permissions declared in bound Android packages' `manifest.permissions` and
 /// in `app.json` `host.android.permissions` (LLP 1133.030 D9, LLP 1030.006 D4a).
 pub(crate) fn android_manifest_permissions(
@@ -320,7 +328,7 @@ pub(crate) fn android_manifest_permissions(
     let root = std::fs::canonicalize(app_root).unwrap_or_else(|_| app_root.to_path_buf());
     let mut permissions = BTreeSet::new();
     let mut files = Vec::new();
-    let collect = |value: &Value, owner: &str, out: &mut BTreeSet<String>| -> Result<(), String> {
+    let mut collect = |value: &Value, owner: &str| -> Result<(), String> {
         if value.is_null() {
             return Ok(());
         }
@@ -333,7 +341,7 @@ pub(crate) fn android_manifest_permissions(
                     "{owner}: each permission must be a non-empty string"
                 ));
             };
-            out.insert(name.to_owned());
+            permissions.insert(name.to_owned());
         }
         Ok(())
     };
@@ -341,43 +349,18 @@ pub(crate) fn android_manifest_permissions(
     collect(
         &manifest["host"]["android"]["permissions"],
         "app.json host.android.permissions",
-        &mut permissions,
     )?;
     for (extension, interface) in plan.package_extensions() {
-        let Some((iface_root, iface_json)) = located(&root, interface) else {
+        let Some((_, impl_dir, json)) = android_provider(&root, interface)? else {
             continue;
         };
-        if iface_json["kind"] != "interface" {
-            continue;
-        }
-        let Some((_, impl_dir, json)) =
-            implementation_for(&root, interface, &iface_root, "android")?
-        else {
-            continue;
-        };
-        let has_kotlin = json["platform"].as_str() == Some("android")
-            && json["sources"]["kotlin"]
-                .as_array()
-                .is_some_and(|dirs| !dirs.is_empty())
-            && json["class"].as_str().is_some_and(|c| !c.is_empty());
-        if !has_kotlin {
-            continue;
-        }
         files.push(impl_dir.join("exact.json"));
-        let fragment = &json["manifest"];
-        if fragment.is_null() {
-            continue;
+        let owner = format!("{extension}'s Android implementation: its manifest fragment");
+        match &json["manifest"] {
+            Value::Null => (),
+            fragment @ Value::Object(_) => collect(&fragment["permissions"], &owner)?,
+            _ => return Err(format!("{owner} is not an object")),
         }
-        if !fragment.is_object() {
-            return Err(format!(
-                "{extension}'s Android implementation: its manifest fragment is not an object"
-            ));
-        }
-        collect(
-            &fragment["permissions"],
-            &format!("{extension}'s Android implementation: its manifest fragment"),
-            &mut permissions,
-        )?;
     }
     Ok(AndroidManifestPermissions {
         permissions: permissions.into_iter().collect(),
