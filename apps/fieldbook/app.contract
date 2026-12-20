@@ -788,7 +788,7 @@ component Fieldbook:
               for noteId in [activeId] key=noteId:
                 textarea(
                   value=currentBody, input=editBody, readonly=editorLocked, markup="markdown",
-                  -exact-smart-quotes=false,
+                  -exact-smart-quotes=false, -exact-smart-dashes=false,
                   placeholder="Write in plain text or Markdown…",
                   aria-label="Note body",
                   width="100%", flex=1,
