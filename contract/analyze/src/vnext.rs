@@ -50,6 +50,19 @@ fn command_capability(name: &str) -> Option<&'static str> {
     }
 }
 
+fn declared_origin(origin: &str) -> Result<String, String> {
+    let target = origin.strip_suffix('/').unwrap_or(origin);
+    if target
+        .split_once("://")
+        .is_some_and(|(_, host)| host.contains(['/', '?', '#']))
+    {
+        return Err(
+            "write only the origin. Paths, queries and fragments cannot limit access".into(),
+        );
+    }
+    contract_types::normalize_http_origin(origin)
+}
+
 /// Verify that when `file` declares an explicit `app Root uses [...]` header,
 /// every HTTP `source` origin, `routes` table, timer `task`/`sequence`, `persist`/
 /// `keep`/`collection` storage use, and capability-bearing host command or module
@@ -73,22 +86,20 @@ pub(crate) fn check_capabilities(
 
     for cap in &app.capabilities {
         match cap {
-            AppCapability::Http(origin, span) => {
-                match contract_types::normalize_http_origin(origin) {
-                    Ok(norm) => {
-                        http_origins.insert(norm);
-                    }
-                    Err(why) => errors.push(AnalyzeError {
-                        id: "analyze-undeclared-capability",
-                        message: format!(
-                            "`http(\"{origin}\")` in `app {} uses [...]` is not a valid HTTP origin: {why}",
-                            app.root
-                        ),
-                        span: *span,
-                        related: Vec::new(),
-                    }),
+            AppCapability::Http(origin, span) => match declared_origin(origin) {
+                Ok(norm) => {
+                    http_origins.insert(norm);
                 }
-            }
+                Err(why) => errors.push(AnalyzeError {
+                    id: "analyze-undeclared-capability",
+                    message: format!(
+                        "`http(\"{origin}\")` in `app {} uses [...]` is not a valid HTTP origin: {why}",
+                        app.root
+                    ),
+                    span: *span,
+                    related: Vec::new(),
+                }),
+            },
             AppCapability::Routes(_) => has_routes = true,
             AppCapability::Timers(_) => has_timers = true,
             AppCapability::Storage(_) => has_storage = true,
