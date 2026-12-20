@@ -90,6 +90,18 @@ export function probe() { return typeof fetch; }"#,
             "{name}"
         );
     }
+    // The grants bind the entry's `exact:http` import, so they are not ineffective.
+    app.write(
+        "app.ts",
+        r#"export const grants = "net.fetch https://api.example.test";
+import { fetch } from "exact:http";
+export function probe() { return typeof fetch; }"#,
+    );
+    let report = contract::check_path(&path);
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|d| d.error.id == "grant-stateless-fetch"));
 }
 
 #[test]

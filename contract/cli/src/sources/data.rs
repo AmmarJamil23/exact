@@ -409,11 +409,16 @@ fn imported(
             continue;
         };
         let dir = file.parent().unwrap_or(app);
+        let entry = file == module && file.ends_with("app.ts");
         let imports = imports(&file, &text, |program| {
-            if file == module && file.ends_with("app.ts") {
+            if entry {
                 *grants = crate::grants::FetchGrants::read(program, &text);
             }
         });
+        // The entry's `exact:http` import is bound under these grants, so they take effect.
+        if entry && imports.iter().any(|(spec, _)| spec == "exact:http") {
+            *grants = None;
+        }
         for (spec, bindings) in imports {
             if spec.starts_with('.') {
                 next.extend(ts_file(&lexical(&dir.join(&spec))));

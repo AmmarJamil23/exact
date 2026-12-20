@@ -179,6 +179,7 @@ pub struct AdmitCounts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltBundle {
     grants: GrantedCapabilities,
+    fetch: Vec<String>,
     pub bundle_mjs: BundleSource,
     pub manifest: BundleManifest,
     pub manifest_json: String,
@@ -335,6 +336,11 @@ fn build_snapshot(
     let stage = snapshot.path().canonicalize()?;
     let entry = snapshot::input(&stage, req.entry_file)?;
     let source = fs::read_to_string(&entry)?;
+    let fetch = exact_js_admit::check_app_grants(&source)
+        .ok()
+        .flatten()
+        .map(|export| export.fetch)
+        .unwrap_or_default();
     let (mut source, grants) = exact_js_admit::entry_source(&entry, &source, req.grants)
         .map_err(|message| BuildError::new("contract-ts-grants", message))?;
     if local::enabled(&stage) {
@@ -360,7 +366,12 @@ fn build_snapshot(
             )
         })
         .transpose()?;
-    bundle(tools, &snapshot, req, public_env, grants, checker, output)
+    let mut built = bundle(tools, &snapshot, req, public_env, grants, checker, output)?;
+    // Only a bundle that imports the HTTP capability carries the lines it is bound under.
+    if built.bundle_mjs.contains(&format!("\"{HTTP_CAPABILITY}\"")) {
+        built.fetch = fetch;
+    }
+    Ok(built)
 }
 
 pub fn build_with_default_tools(req: &BuildRequest<'_>) -> Result<BuiltBundle, BuildError> {
@@ -391,6 +402,7 @@ pub fn compile_to_ibc(built: &BuiltBundle) -> Result<Vec<u8>, BuildError> {
         .map(|module| {
             module
                 .with_grants(exact_js_prelude::stateless_grants(built.grants))
+                .with_fetch_grants(&built.fetch)
                 .bytes
         })
         .map_err(|e| BuildError::new("contract-ts-bytecode", e.to_string()))
@@ -470,6 +482,9 @@ fn checked_metafile(stage: &Path) -> Result<Metafile, BuildError> {
     Ok(meta)
 }
 
+/// The virtual capability whose import stays in the bundle for ibex to bind.
+pub const HTTP_CAPABILITY: &str = "exact:http";
+
 fn run_bundler(
     tools: &Tools,
     stage: &Path,
@@ -494,6 +509,9 @@ fn run_bundler(
                 "--sources-content=false",
                 "--metafile=meta.json",
                 "--tsconfig-raw={}",
+                // The one virtual capability app code may import; ibex binds it
+                // under the app's net.fetch grants (LLP 1209.001 D1).
+                "--external:exact:http",
             ])
             .args(define_args(req.mode, public_env))
             .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))
@@ -513,7 +531,11 @@ fn run_bundler(
     }
     let out: Output = serde_json::from_value(meta.outputs.remove(BUNDLE_FILENAME).unwrap())
         .map_err(|e| bundle_error(format!("invalid bundle metadata: {e}")))?;
-    if !out.imports.is_empty() {
+    if out
+        .imports
+        .iter()
+        .any(|import| import.path != HTTP_CAPABILITY)
+    {
         let paths: Vec<_> = out
             .imports
             .iter()
@@ -624,6 +646,7 @@ fn bundle(
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| bundle_error(e.to_string()))?;
     Ok(BuiltBundle {
         grants,
+        fetch: Vec::new(),
         bundle_mjs,
         manifest,
         manifest_json: format!("{json}\n"),

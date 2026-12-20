@@ -131,6 +131,31 @@ impl IbexAppCarrier {
             .map_err(|e| e.to_string())
     }
 
+    /// Let the app's `exact:http` import reach `transport`, limited to the `net.fetch` lines
+    /// its bytecode carries: a request to any other origin is refused before the transport
+    /// sees it. A module without those lines gets no HTTP capability.
+    pub fn with_http_transport(
+        mut self,
+        transport: std::sync::Arc<dyn crate::capsec_carriers::HttpTransport>,
+    ) -> Result<Self, String> {
+        let lines = crate::fetch_grants(&self.bytecode.bytes).map_err(|e| e.to_string())?;
+        if lines.is_empty() {
+            return Ok(self);
+        }
+        let app = exact_grants::GrantSet::parse(&lines.join("\n"))?;
+        let policy = exact_grants::policy::AppGrantPolicy {
+            app,
+            ..exact_grants::policy::AppGrantPolicy::empty()
+        }
+        .resolve(&Default::default())
+        .map_err(|errors| errors.join("; "))?;
+        let session = crate::CapSecSession::new(std::sync::Arc::new(policy));
+        self.engine.allow_fetch_profile();
+        self.engine
+            .set_capability_resolver(crate::CapSecResolver::new(session).with_http(transport));
+        Ok(self)
+    }
+
     /// Number of times a retired runtime was replaced before an invocation.
     pub fn retire_replacements(&self) -> usize {
         self.retire_replacements

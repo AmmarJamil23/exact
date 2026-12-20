@@ -142,9 +142,15 @@ pub fn verify_ibc_bytes(bytes: &[u8]) -> Result<(), RuntimeFault> {
     verified_module(bytes).map(drop)
 }
 
+/// The `net.fetch` grant lines a verified module carries for its HTTP capability.
+pub fn fetch_grants(bytes: &[u8]) -> Result<Vec<String>, RuntimeFault> {
+    verified_module(bytes).map(|module| module.fetch)
+}
+
 struct VerifiedModule<'a> {
     ibc: &'a [u8],
     grants: StatelessGrants,
+    fetch: Vec<String>,
 }
 
 fn verified_module(bytes: &[u8]) -> Result<VerifiedModule<'_>, RuntimeFault> {
@@ -153,7 +159,7 @@ fn verified_module(bytes: &[u8]) -> Result<VerifiedModule<'_>, RuntimeFault> {
     };
     let view = verify_module_header(bytes).map_err(|e| invalid(e.to_string()))?;
     let end = ibc_end(&view).ok_or_else(|| invalid("unbounded last section".into()))?;
-    let Some(grants) = bytes.get(end..).and_then(StatelessGrants::decode) else {
+    let Some((grants, fetch)) = bytes.get(end..).and_then(StatelessGrants::decode) else {
         return Err(invalid(format!(
             "{} bytes after the last section, which ends at {end}",
             bytes.len().saturating_sub(end)
@@ -162,6 +168,7 @@ fn verified_module(bytes: &[u8]) -> Result<VerifiedModule<'_>, RuntimeFault> {
     Ok(VerifiedModule {
         ibc: &bytes[..end],
         grants,
+        fetch,
     })
 }
 
@@ -376,6 +383,13 @@ impl IbexEngine {
         self.cached = None;
         self.release_idle_vm();
         self
+    }
+
+    /// Let a module bind `exact:http`; the capability resolver decides each request.
+    pub(crate) fn allow_fetch_profile(&mut self) {
+        self.runtime_profile = self.runtime_profile.with(ibex_bc::PROFILE_FETCH);
+        self.cached = None;
+        self.release_idle_vm();
     }
 
     /// Attach an immutable `.postcard` `icu4x` `BufferProvider` catalogue (opt-in `intl` feature).

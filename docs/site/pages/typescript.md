@@ -285,7 +285,7 @@ The web and ibex give `app.ts` different sets of globals. This table lists what 
 | `fetch` and `setTimeout` | No | No |
 | `window`, `document`, `navigator`, `self` | No | No |
 
-The web refuses each "No" when it builds the app, with `web.static-required`. The native build refuses `Math.random()`, `setTimeout`, and `Date` and `crypto` without their grants, with `contract-ts-admission`, and `window`, `document`, `navigator` and `self` as forbidden globals. ibex has no `fetch` or `Intl`: the build accepts them, and a call that uses one fails.
+The web refuses each "No" when it builds the app, with `web.static-required`. The native build refuses `Math.random()`, `setTimeout`, and `Date` and `crypto` without their grants, with `contract-ts-admission`, and `window`, `document`, `navigator` and `self` as forbidden globals. ibex has no `fetch` global or `Intl`: the build accepts them, and a call that uses one fails. An `app.ts` whose `grants` list `net.fetch` origins can `import { fetch } from "exact:http"` and call `fetch(url, method?, body?)`, which returns the response text. A request to any origin outside those grants is refused before it is sent.
 
 `app.ts` declares grants in one export, one grant on each line:
 
