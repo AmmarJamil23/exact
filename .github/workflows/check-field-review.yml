@@ -1,0 +1,51 @@
+# Run on the pinned product tree. Leave this recipe out of the merge.
+name: Check the combined field defaults review
+on:
+  push:
+    branches: [review/field-readers-check]
+    paths: [.github/field-review/gate.sh, .github/workflows/check-field-review.yml]
+permissions: {}
+jobs:
+  gate:
+    if: github.repository == 'expo/exact'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 190
+    env:
+      PRODUCT: a9a146849a46de5f3ec9500d40525a50d04cfd79
+      PRODUCT_TREE: 2d22a8ebbb2dd268e0a8649e80d688bc4d83ecde
+      BASE: 4d7be449637697597d5c568f8381cf7605ef326f
+      BASE_TREE: 2f9cf7d460186f13af665b11ec2b75e64be53f7d
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Read the pinned recipe
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git show FETCH_HEAD:.github/field-review/gate.sh >"$RUNNER_TEMP/check.sh"
+          mkdir "$RUNNER_TEMP/receipts"
+          git log -1 --format='%H %T %s' FETCH_HEAD >"$RUNNER_TEMP/receipts/recipe.txt"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare the Linux build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends btrfs-progs libasound2-dev libudev-dev \
+            spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --component clippy --component rustfmt --component llvm-tools \
+            --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
+          JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.1.12297006" </dev/null
+      - name: Run the cold and warm gates
+        run: bash "$RUNNER_TEMP/check.sh"
+      - name: Keep each verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: field-review-gates
+          path: ${{ runner.temp }}/receipts
+          if-no-files-found: error
+          retention-days: 5
