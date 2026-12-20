@@ -30,10 +30,9 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
     const signal = AppAbortSignal.timeout(5000);
     answering.call = null;
     const third = appFetch('https://x.test/up', { method: 'POST', exactBodyFrom: 'app:/data/c', exactTimeout: 5000, signal });
-    // An inherited signal and headers belong to the request too.
     let reads = 0;
-    const inherited = Object.create({ signal, get headers() { reads++; return headers; } });
-    const fourth = appFetch('https://x.test/up', Object.assign(inherited, { method: 'POST', exactBodyFrom: 'app:/data/d', exactTimeout: 5000 }));
+    const inherited = { method: 'PUT', signal, get headers() { reads++; return headers; }, exactBodyFrom: 'app:/data/d', exactTimeout: 5000 };
+    const fourth = appFetch(new Request('https://x.test/up', { method: 'POST' }), Object.create(inherited));
     headers.set('x-part', '3');
     const fifth = appFetch('https://x.test/up', { method: 'POST', exactBodyFrom: 'app:/data/e', exactBodyTo: 'app:/data/f' });
     await Promise.all([first, second, third, fourth, fifth]);
@@ -41,7 +40,8 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
     expect(uploads).toMatchObject({ 'app:/data/a': { method: 'POST', part: '1' }, 'app:/data/b': { method: 'PUT', part: '2' } });
     expect(uploads['app:/data/a'].timeout).toBeGreaterThan(uploads['app:/data/b'].timeout);
     expect(uploads['app:/data/c'].timeout).toBeUndefined();
-    expect([uploads['app:/data/d'].timeout, uploads['app:/data/d'].signal === signal, uploads['app:/data/d'].part, reads]).toEqual([undefined, true, '2', 1]);
+    const sent = uploads['app:/data/d'];
+    expect([sent.method, sent.timeout, sent.signal === signal, sent.part, reads]).toEqual(['PUT', undefined, true, '2', 1]);
     // Every upload's deadline was decided before its file work, so `fetchWith` does not weigh it again
     expect(globalThis.uploads.length === 5 && globalThis.uploads.every(u => u.decided === true)).toBe(true);
   } finally { delete globalThis.uploads; rmSync(dir, { recursive: true, force: true }); }
