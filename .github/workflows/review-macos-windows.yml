@@ -1,5 +1,5 @@
 # One-off test for #6819. Keep the workflow out of the merge.
-name: Find the view above the pressed row on iOS 27.1
+name: Press each row on both page layouts
 
 on:
   push:
@@ -14,23 +14,24 @@ jobs:
     permissions:
       actions: read
     runs-on: xcode-27
-    timeout-minutes: 35
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      BASE_SHA: 11cfbbd7df67058b2fe81cb96d32f4d6e5f7a4d4cf5c91cfa3a3d68011c72c00
-      FIX_SHA: febdd5a04d7db941f04a0d5fa9f14ba28e7d65c2f74ed786999ed8c972b78b75
+      BUILDS: 394d5441c2818275e25fd1397d6b2de61e23266a
+      BASE_SHA: a851d8ca692c50664fd58c153b081184d4b94716f12aadca43ac51ed4cb4bbf1
+      TRIAL_SHA: c0551a119558493655067d0de9d219a4593377f231cdfb83fb3f34733b8b51aa
     steps:
-      - name: Read the release apps from run 50569237906
+      - name: Read the release apps from run 50589674619
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd "$RUNNER_TEMP"
-          gh api "repos/expo/exact/actions/artifacts/17344556605/zip" >base.zip
-          gh api "repos/expo/exact/actions/artifacts/17343262992/zip" >fix.zip
-          printf '%s  %s\n' "$BASE_SHA" base.zip "$FIX_SHA" fix.zip | shasum -a256 -c
+          gh api "repos/expo/exact/actions/artifacts/17351609382/zip" >base.zip
+          gh api "repos/expo/exact/actions/artifacts/17351733658/zip" >trial.zip
+          printf '%s  %s\n' "$BASE_SHA" base.zip "$TRIAL_SHA" trial.zip | shasum -a256 -c
       - name: Read the script and the hinge driver
         run: |
           git clone --quiet --no-checkout --single-branch --filter=blob:none --no-tags \
@@ -39,6 +40,13 @@ jobs:
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           cp -R .github/window-checks "$RUNNER_TEMP/checks"
+          git fetch --quiet origin "$BUILDS"
+          test "$(git rev-parse FETCH_HEAD)" = "$BUILDS"
+          git show "$BUILDS:.github/page-lift/build.py" >"$RUNNER_TEMP/checks/phone/build.py"
+          git checkout --quiet --detach "$BUILDS^"
+          test "$(git rev-parse HEAD)" = 8c373d1fc84f54e2c6af5bdc430e9a8ebcad47af
+          mkdir "$RUNNER_TEMP/results"
+          (cd "$RUNNER_TEMP/checks" && shasum -a256 appkit.py phone/*.*) >"$RUNNER_TEMP/results/harness.sha256"
           git fetch --quiet origin tag exact2-final
           test "$(git rev-parse 'exact2-final^{commit}')" = 6c5aa5ea7ce7436deecdc363df92dac5e390a3f2
           git worktree add -q --detach "$RUNNER_TEMP/exact2" exact2-final
@@ -61,7 +69,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: row-menu-layers
+          name: paired-phone
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3

@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 import gzip
 import hashlib
+import os
+import plistlib
 from pathlib import Path
 import select
 import shutil
@@ -53,19 +55,31 @@ def viewer(device, dest):
     try:
         def command(*args):
             return sp.run(args, check=True, capture_output=True, text=True, timeout=30).stdout.strip()
-        import plistlib
-        app = Path(command(WINDOW, "--resolve", url))
+        developer = Path(os.environ.get("DEVELOPER_DIR") or command("xcode-select", "-p")).resolve()
+        if developer.suffix == ".app":
+            developer /= "Contents/Developer"
+        info["developer"] = str(developer)
+        candidates = (base / "Applications" / name
+                      for name in ("DeviceHub.app", "Devices.app", "Simulator.app")
+                      for base in (developer.parent, developer))
+        selected = next((app for app in candidates if app.is_dir()), None)
+        info["source"] = "selected Xcode" if selected else "default device link handler"
+        app = selected or Path(command(WINDOW, "--resolve", url))
         info["path"] = str(app)
         if app.name.lower().replace(" ", "") not in ("devicehub.app", "devices.app", "simulator.app"):
             return None
-        command("codesign", "--verify", "-R", "anchor apple", app)
-        bundle = plistlib.loads((app/"Contents/Info.plist").read_bytes())["CFBundleIdentifier"]
+        command("codesign", "--verify", "-R", "=anchor apple", app)
+        plist = plistlib.loads((app/"Contents/Info.plist").read_bytes())
+        info["build"] = plist.get("CFBundleVersion")
+        bundle = plist["CFBundleIdentifier"]
         require(bundle, "Missing viewer ID")
         info["bundle"] = bundle
         command("open", "-a", app, url)
         return bundle
     except (sp.SubprocessError, OSError, ValueError, KeyError) as error:
         info["error"] = str(error)
+        if isinstance(error, sp.CalledProcessError):
+            info["stderr"] = error.stderr
         return None
     finally:
         write(dest/"viewer.json", info)

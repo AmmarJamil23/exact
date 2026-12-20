@@ -1,4 +1,4 @@
-"""Watch UIKit lift and return each of the six links on iOS 27.1."""
+"""Verify the release apps and fold the Duo onto its cover display."""
 import hashlib
 import io
 import json
@@ -8,10 +8,10 @@ import plistlib
 import re
 import stat
 import subprocess as sp
-import sys
 import zipfile
 
-from check import CTL, RESULTS, PINS, cases, gestures, iphone, prepare_gestures, run, write
+from build import inputs, PINS
+from check import CTL, RESULTS, run, write
 
 
 def require(ok, why):
@@ -25,18 +25,23 @@ def sha(b):
 
 def products(artifact, digest, label, out):
     require(sha(artifact.read_bytes()) == digest, "Artifact changed")
-    fixtures = cases()
     with zipfile.ZipFile(artifact) as z:
         read = lambda key: json.loads(z.read(key))
         require(len(z.namelist()) == len(set(z.namelist())), "Duplicate receipt")
         pin = read("revision.json")
-        require((pin["revision"], pin["tree"]) == PINS[label], "Wrong checkout")
+        require([pin["revision"], pin["tree"]] == PINS[label], "Wrong checkout")
         bundles = {}
-        for case, name in [("rows", "Meals"), ("flat", "Flat"), ("paragraph", "Brief")]:
-            app = name + ".app"
-            app_id = "org.example." + case
-            require(z.read(case + "/app.contract").decode() == fixtures[case], "Wrong text")
+        for path in inputs():
+            case = path.name
+            for filename in ("app.contract", "app.json"):
+                require(z.read(case + "/" + filename) == (path / filename).read_bytes(), filename)
             config = read(case + "/app.json")
+            app_id, name = config["id"], config["name"]
+            app = name + ".app"
+            swift = read(case + "/swift.json")
+            menu = case in ("rows", "flat")
+            require(swift["preview"] == menu and swift["body"] == (menu and label == "trial"),
+                    f"{label} {case}: Wrong host sources")
             reply = read(case + "/product.json")
             plan = reply["result"]
             require(reply["verdict"] == "pass" and reply["exit_code"] == 0, "Build failed")
@@ -81,6 +86,23 @@ def cover_flags(stderr):
     return [min(screens)[1]]
 
 
+def verify_installed(device, app, app_id):
+    def inventory(root):
+        files = {}
+        for path in root.rglob("*"):
+            require(not path.is_symlink(), "Unexpected link")
+            if path.is_file():
+                files[str(path.relative_to(root))] = sha(path.read_bytes())
+            else:
+                require(path.is_dir(), str(path))
+        return files
+
+    path = sp.check_output([*CTL, "get_app_container", device, app_id, "app"], text=True).strip()
+    actual = inventory(Path(path).resolve(strict=True))
+    require(actual == inventory(app), f"Installed {app_id} differs from the release")
+    return actual
+
+
 def hinge_tool():
     release = Path(os.environ["RUNNER_TEMP"]) / "exact2"
     source = "import { compiledHingeHelper } from './scripts/duo/hinge.mjs'; console.log(compiledHingeHelper());"
@@ -105,21 +127,3 @@ def fold_cover(device, out, helper):
     write(out / "screens.json", {"response": probe.stderr, "chosen": flags, "runtimes":
           json.loads(sp.check_output([*CTL, "list", "runtimes", "-j"]))})
     return flags
-
-
-def visit(label, digest):
-    RESULTS.mkdir()
-    apps = products(Path(os.environ["RUNNER_TEMP"]) / "products.zip", digest, label, RESULTS)
-    for bundle in apps.values():
-        run("codesign", "--verify", "--strict", bundle)
-    prepare_gestures()
-    helper = hinge_tool()
-    with iphone("rows", "27.1", "iPhone-Duo") as device:
-        for case in ("rows", "flat"):
-            run(*CTL, "install", device, apps[case])
-        flags = fold_cover(device, RESULTS, helper)
-        gestures(device, flags)
-
-
-if __name__ == "__main__":
-    visit(*sys.argv[1:])

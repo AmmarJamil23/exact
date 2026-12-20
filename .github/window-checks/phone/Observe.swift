@@ -10,6 +10,21 @@ final class Preview: XCTestCase {
   func testFlatOpacity() throws { try visit("flat", "press opacity") }
   func testFlatPlain() throws { try visit("flat", "three") }
 
+  func testButtonPush() throws {
+    let app = XCUIApplication(bundleIdentifier: "org.example.buttons")
+    app.launch()
+    defer { app.terminate() }
+    try read(app, "active back", as: "Button").tap()
+    try read(app, "Detail page", as: "Destination")
+  }
+
+  func testHello() throws {
+    let app = XCUIApplication(bundleIdentifier: "com.exact.hello")
+    app.launch()
+    defer { app.terminate() }
+    try read(app, "Hello world", as: "Hello")
+  }
+
   private func visit(_ name: String, _ row: String) throws {
     let app = XCUIApplication(bundleIdentifier: "org.example." + name)
     if let path = ProcessInfo.processInfo.environment["ROW_PROBE"] {

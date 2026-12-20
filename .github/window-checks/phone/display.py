@@ -1,18 +1,18 @@
-"""Compare XCTest's app snapshots to the screen during the same long press."""
+"""Hold each row on both builds of #6819 on the same iOS 27.1 Duo."""
 import os
-from pathlib import Path
+import plistlib
 import shutil
 import struct
 import subprocess as sp
 import time
 import traceback
+from contextlib import ExitStack
+from pathlib import Path
 
-from check import CTL, RESULTS, gestures, iphone, prepare_gestures, run, write
-from watch import fold_cover, hinge_tool, products, require, sha
-
-
+from build import TEMP
+from check import CTL, RESULTS, device_name, gestures, iphone, prepare_gestures, run, write
 from paired import LAYERS, WINDOW, build, host_window, pack, viewer
-from check import device_name
+from watch import fold_cover, hinge_tool, products, require, sha, verify_installed
 
 
 def clock():
@@ -30,7 +30,7 @@ def trial(device, flags, bounds, app, dest, variant, bundle):
         return Path(sp.check_output([*CTL, "get_app_container", device, app_id, kind], text=True).strip())
 
     def executable():
-        return sha((container("app")/"Meals").read_bytes())
+        return verify_installed(device, app, app_id)["Meals"]
 
     expected = sha((app/"Meals").read_bytes())
     dest.mkdir()
@@ -53,7 +53,7 @@ def trial(device, flags, bounds, app, dest, variant, bundle):
         write(dest/"visit.json", dict(executable=expected, probe=probe, screen=bounds, started=clock()))
         try:
             with host_window(device_name(), dest, bundle):
-                gestures(device, flags, folder=dest, first=True, film=variant == "recorded",
+                gestures(device, flags, folder=dest, first=True, film=False,
                          drive=lambda *a, **kw: run(*a, **kw, env=env, timeout=480))
         finally:
             receipt = dict(executable_after=executable(), observer_present=trace.exists())
@@ -73,46 +73,64 @@ def trial(device, flags, bounds, app, dest, variant, bundle):
         run(*CTL, "uninstall", device, app_id)
 
 
+def releases(arm):
+    receipts = TEMP / arm / "files"
+    receipts.mkdir(parents=True)
+    apps = products(TEMP / f"{arm}.zip", os.environ[arm.upper()+"_SHA"], arm, receipts)
+    shutil.copytree(receipts, RESULTS / arm)
+    for path in apps.values():
+        run("codesign", "--verify", "--strict", path)
+    return apps
+
+
+def full(device, flags, apps, out, film):
+    ids = {app: plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"]
+           for app in apps.values()}
+    out.mkdir()
+
+    def check(name):
+        placed = {id: verify_installed(device, path, id) for path, id in ids.items()}
+        write(out / f"{name}.json", placed)
+
+    with ExitStack() as cleanup:
+        for path, id in ids.items():
+            run(*CTL, "install", device, path)
+            cleanup.callback(run, *CTL, "uninstall", device, id)
+        check("before")
+        try:
+            gestures(device, flags, folder=out, film=film,
+                     drive=lambda *args, **kw: run(*args, timeout=900, **kw))
+        finally:
+            check("after")
+
+
 def main():
-    RESULTS.mkdir()
+    os.environ.pop("TEST_RUNNER_ROW_PROBE", None)
+    apps = {arm: releases(arm) for arm in ("base", "trial")}
     build()
     prepare_gestures()
-    apps = {}
-    for label in ("base", "fix"):
-        temp = Path(os.environ["RUNNER_TEMP"])
-        receipts = RESULTS / label
-        receipts.mkdir()
-        # Keep the verified app files out of this run's recording artifact.
-        dst = temp / label / "receipts"
-        dst.mkdir(parents=True)
-        bundles = products(temp / (label+".zip"), os.environ[label.upper()+"_SHA"], label, dst)
-        for path in dst.iterdir():
-            path.rename(receipts / path.name)
-        apps[label] = bundles["rows"]
-        run("codesign", "--verify", "--strict", apps[label])
-
-
-    errors = {}
-    helper = hinge_tool()
-    write(RESULTS/"measuring-tools.json", {p.name: sha(p.read_bytes()) for p in (LAYERS, WINDOW)})
+    hinge = hinge_tool()
+    write(RESULTS / "observers.json", {p.name: sha(p.read_bytes()) for p in (LAYERS, WINDOW)})
+    failures = {}
     with iphone("paired", "27.1", "iPhone-Duo") as device:
-        # Bring forward only this runner's synthetic phone.
-        bundle = viewer(device, RESULTS)
-        flags = fold_cover(device, RESULTS, helper)
+        window = viewer(device, RESULTS)
+        flags = fold_cover(device, RESULTS, hinge)
         bounds = size((RESULTS / "cover.png").read_bytes())
-        require(bounds[0] < bounds[1], "Cover is sideways")
-        for variant in ("plain", "layers", "recorded"):
-            for arm in ("fix base" if variant == "plain" else "base fix").split():
-                dest = RESULTS / f"{arm}-{variant}"
+        for i, mode in enumerate(("plain", "layers", "recorded", "six")):
+            for arm in ("trial base" if i % 2 == 0 else "base trial").split():
+                out = RESULTS / f"{arm}-{mode}"
+                print(out.name, flush=True)
                 try:
-                    print(dest.name, flush=True)
-                    trial(device, flags, bounds, apps[arm], dest, variant, bundle)
+                    if mode in ("plain", "layers"):
+                        trial(device, flags, bounds, apps[arm]["rows"], out, mode, window)
+                    else:
+                        full(device, flags, apps[arm], out, film=mode == "recorded")
                 except Exception:
                     traceback.print_exc()
-                    errors[dest.name] = traceback.format_exc()
-                write(RESULTS/"failures.json", errors)
-
-    require(not errors, list(errors))
+                    failures[out.name] = traceback.format_exc()
+                write(RESULTS / "failures.json", failures)
+    if failures:
+        raise RuntimeError(", ".join(failures))
 
 
 if __name__ == "__main__":

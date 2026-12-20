@@ -112,7 +112,15 @@ static void findWindow(NSString *name, int attempts) {
         if ([w.owningApplication.bundleIdentifier isEqualToString:simulator] && [w.title containsString:name])
           [matches addObject:w];
       }
-      if (matches.count == 1) { capture(matches.firstObject); return; }
+      if (matches.count == 1) {
+        SCWindow *w = matches.firstObject;
+        pid_t pid = w.owningApplication.processID;
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        fprintf(stderr, "Capturing window %u, %s, process %d, %s\n",
+                w.windowID, w.title.UTF8String, pid, app.bundleURL.fileSystemRepresentation ?: "unknown path");
+        capture(w);
+        return;
+      }
       if (attempts > 0) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
           findWindow(name, attempts - 1);
