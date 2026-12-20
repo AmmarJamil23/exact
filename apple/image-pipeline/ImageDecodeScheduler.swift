@@ -9,7 +9,8 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
   private var buffers: [Int: Data] = [:]
   private var responses: [Int: HTTPURLResponse] = [:]
   private var refusals: [Int: Error] = [:]
-  private var handlers: [Int: (Data?, HTTPURLResponse?, Error?) -> Void] = [:]
+  private typealias Completion = (Data?, HTTPURLResponse?, Error?) -> Void
+  private var handlers: [Int: (headers: ((HTTPURLResponse) -> Void)?, done: Completion)] = [:]
   private let maxBytes: Int
 
   init(maxBytes: Int = 16 * 1024 * 1024) {
@@ -17,10 +18,11 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
   }
 
   func register(
-    _ task: URLSessionDataTask, done: @escaping (Data?, HTTPURLResponse?, Error?) -> Void
+    _ task: URLSessionDataTask, headers: ((HTTPURLResponse) -> Void)? = nil,
+    done: @escaping (Data?, HTTPURLResponse?, Error?) -> Void
   ) {
     lock.lock()
-    handlers[task.taskIdentifier] = done
+    handlers[task.taskIdentifier] = (headers, done)
     buffers[task.taskIdentifier] = Data()
     lock.unlock()
   }
@@ -42,8 +44,11 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
   ) {
     lock.lock()
-    responses[dataTask.taskIdentifier] = response as? HTTPURLResponse
+    let http = response as? HTTPURLResponse
+    responses[dataTask.taskIdentifier] = http
+    let headers = handlers[dataTask.taskIdentifier]?.headers
     lock.unlock()
+    if let http { headers?(http) }
     completionHandler(.allow)
   }
 
@@ -70,7 +75,7 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     let id = task.taskIdentifier
     lock.lock()
-    let done = handlers.removeValue(forKey: id)
+    let done = handlers.removeValue(forKey: id)?.done
     let buf = buffers.removeValue(forKey: id)
     let resp = responses.removeValue(forKey: id)
     let refusal = refusals.removeValue(forKey: id)
@@ -547,7 +552,16 @@ extension ImageLoader {
       fetchLock.unlock()
       self.recordNetworkRequest(url)
       let started = ProcessInfo.processInfo.systemUptime
-      self.delegate.register(task) { [weak self, weak flight] data, response, error in
+      let headers = { [weak self, weak flight] (response: HTTPURLResponse) in
+        guard ImageDiskCache.noStore(response) else { return }
+        // The serial delegate queue posts this before completion, even for an empty body.
+        DispatchQueue.main.async {
+          guard let self, let flight, self.flights[url] === flight else { return }
+          self.receivedNoStore(url, flight)
+        }
+      }
+      self.delegate.register(task, headers: headers) {
+        [weak self, weak flight] data, response, error in
         let finished = ProcessInfo.processInfo.systemUptime
         self?.releaseNetworkFetchSlot()
         DispatchQueue.main.async {
@@ -561,6 +575,21 @@ extension ImageLoader {
         }
       }
       task.resume()
+    }
+  }
+
+  private func receivedNoStore(_ url: URL, _ flight: Flight) {
+    flight.noStore = true
+    guard flight.detachedDemand != nil else { return }
+    flight.cancelAndTakeTask()?.cancel()
+    flights.removeValue(forKey: url)
+    guard !flight.demands.isEmpty else { return }
+    let next = Flight()
+    next.demands = flight.demands
+    next.trackedPriority = flight.trackedPriority
+    flights[url] = next
+    DispatchQueue.global(qos: .userInitiated).async {
+      self.enqueueNetworkFetch(url, next, revalidating: nil)
     }
   }
 
@@ -624,6 +653,8 @@ extension ImageLoader {
         header: response?.value(forHTTPHeaderField: "Retry-After"))
     else { return false }
     flight.retryCount += 1
+    flight.detachedDemand = nil
+    flight.noStore = false
     flight.clearTask()
     flight.data = nil
     flight.response = nil

@@ -6,20 +6,11 @@ const CHECKSUM: &str = "executable.sha256";
 
 impl Recipe {
     fn ordinary_swift_selection(&self) -> String {
-        let mut flags: Vec<_> = self
+        let flags: Vec<_> = self
             .ordinary_swift_flags()
             .chain(strings(SWIFT_OBSERVATION))
-            .chain(strings(SWIFT_FRAMEWORKS))
+            .chain(frameworks(!self.kind.draws(), true))
             .collect();
-        if !self.kind.draws() {
-            flags.extend(strings(&[
-                "-framework",
-                "AVFoundation",
-                "-framework",
-                "CoreMedia",
-            ]));
-        }
-        flags.extend(strings(&["-framework", "CoreText"]));
         swift_flag_selection(&flags)
     }
 }
@@ -292,7 +283,7 @@ pub(super) fn prepare_for(
     );
     rust_args.extend(strings(&[
         "--config",
-        &format!("build.rustflags={}", recipe.rust_flags(true)),
+        &format!("build.rustflags={}", recipe.rust_flags(true, true)),
     ]));
     if kind == ResidentKind::Calls {
         rust_args.extend(strings(&["--features", "app-calls"]));

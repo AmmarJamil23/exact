@@ -798,7 +798,7 @@ async function timedReadings(page, property, easing, duration, delay, from, to) 
       reference.currentTime=fraction*${duration};
       const value = running.transitionProperty === 'translate'
         ? target.getBoundingClientRect().x
-        : parseFloat(getComputedStyle(target)[running.transitionProperty]);
+        : getComputedStyle(target)[running.transitionProperty];
       return [value, reference.effect.getComputedTiming().progress];
     });
     reference.cancel();
@@ -807,7 +807,14 @@ async function timedReadings(page, property, easing, duration, delay, from, to) 
   })()`);
   expect(sample.properties, 'the declared CSS property animates exactly once').toEqual([property]);
   expect([sample.duration, sample.delay], 'the last matching duration and delay govern').toEqual([duration, delay]);
-  for (const [actual, progress] of sample.readings) {
+  for (const [value, progress] of sample.readings) {
+    let actual = parseFloat(value);
+    if (property === 'filter') {
+      const list = value.match(/^blur\(([\d.]+)px\) contrast\(([\d.]+)\)$/);
+      expect(list, 'both filters stay in application order').not.toBeNull();
+      actual = Number(list[1]);
+      expect(Math.abs(Number(list[2]) - (1 + progress)), 'contrast follows the same easing').toBeLessThan(0.001);
+    }
     expect(Math.abs(actual - (from + (to - from) * progress)),
       'the presented transition follows the browser easing').toBeLessThan(property === 'height' ? 0.05 : 0.001);
   }
@@ -962,6 +969,7 @@ test('timed transition checks refuse missing, wrong and unsuspended CSS', async 
       for (const [property, pose, end] of [
         ['translate', 'left=0 translate=(done ? "50% 0px" : "10px 0px")', 260 / 2],
         ['rotate', 'rotate=(done ? "90deg" : "10deg")', 90],
+        ['filter', 'filter=(done ? "blur(40px) contrast(2)" : "blur(10px) contrast(1)")', 40],
       ]) {
         const name = `${property}-${dev}`;
         const html = await publish(dir, name, transitionSource(`${property} 200ms ease`, {pose}), dev);

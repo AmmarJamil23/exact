@@ -1173,3 +1173,51 @@ component App:
     names.sort_unstable();
     assert_eq!(names, ["unused", "used"]);
 }
+
+#[test]
+fn provider_parameters_are_bound_once_without_overriding_pkce() {
+    use serde_json::json;
+    let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+    manifest["auth"]["resource"] = json!("https://api.example/notes?tag=a&b=c");
+    manifest["auth"]["userInfoEndpoint"] = json!("https://id.example/userinfo");
+    manifest["auth"]["authorizationParameters"] = json!({"prompt":"login", "ui_locales":"en fr"});
+    let app = App::new("provider", SOURCE, Some(&manifest.to_string()));
+    let read = || Manifest::read(&app.0).unwrap().auth().unwrap().unwrap();
+    let auth = read();
+    assert!(auth
+        .authorization_endpoint
+        .contains("resource=https%3A%2F%2Fapi.example%2Fnotes%3Ftag%3Da%26b%3Dc"));
+    assert!(auth.authorization_endpoint.contains("prompt=login"));
+    assert!(auth.authorization_endpoint.contains("ui_locales=en%20fr"));
+    for (key, value) in [
+        ("resource", json!("https://api.example/#notes")),
+        ("userInfoEndpoint", json!("http://id.example/")),
+        (
+            "authorizationEndpoint",
+            json!("https://example.org/?pr%6fmpt=again"),
+        ),
+        ("authorizationParameters", json!({"state":"guess"})),
+        (
+            "authorizationParameters",
+            json!({"resource":"https://other.example/"}),
+        ),
+        (
+            "authorizationParameters",
+            json!({"code_challenge":"changed"}),
+        ),
+        ("authorizationParameters", json!({"client_secret":"secret"})),
+        ("authorizationParameters", json!({"prompt":12})),
+    ] {
+        let mut bad = manifest.clone();
+        bad["auth"][key] = value;
+        assert!(
+            Manifest {
+                json: bad,
+                ..Default::default()
+            }
+            .auth()
+            .is_err(),
+            "{key}"
+        );
+    }
+}

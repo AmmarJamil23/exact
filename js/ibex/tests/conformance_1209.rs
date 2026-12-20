@@ -33,6 +33,49 @@ export function checkConfinement() {
     );
 }
 
+/// Admission passes a read of a foreign host global behind its own `typeof` guard
+/// (LLP 1192 D3) because the guard is false in every native realm. A realm that
+/// defined one of these names would run the read.
+#[test]
+fn seeded_no_native_realm_defines_a_foreign_host_global() {
+    // The names `js/admit` classifies as foreign host globals, then one that exists.
+    let names = [
+        "window",
+        "document",
+        "process",
+        "global",
+        "self",
+        "top",
+        "parent",
+        "frames",
+        "opener",
+        "content",
+        "navigator",
+        "localStorage",
+        "Array",
+    ];
+    let probes = names.map(|n| format!(r#"typeof {n} !== "undefined" ? {n}.length : "absent""#));
+    let source = format!(
+        "export function read() {{ return [{}].join(); }}",
+        probes.join(", ")
+    );
+    let module = compile_module("guards.js", &source).unwrap();
+    let expected = Value::str(&format!("{}1", "absent,".repeat(12)));
+
+    let mut engine = IbexEngine::new(EngineConfig::default()).unwrap();
+    let stateless = engine.call_stateless(&module, "read", &[], None).unwrap();
+    assert_eq!(Value::from_bytes(&stateless.value_bytes).unwrap(), expected);
+
+    let mut actor =
+        IbexActorRuntime::new(EngineConfig::default(), 1, ExecutionMode::StatefulActor, [])
+            .unwrap();
+    let instance = actor.instance();
+    let (_, turn) = actor
+        .call_turn(&instance, &module, "read", &[], None)
+        .unwrap();
+    assert_eq!(Value::from_bytes(&turn.value_bytes).unwrap(), expected);
+}
+
 #[test]
 fn ibex3_beta_sdk_pkce_sha256_and_validation_run_deterministically() {
     let module = compile_module(
@@ -107,16 +150,17 @@ export function echo(x) { return x; }
         [],
     )
     .unwrap();
+    let bake = baker.instance();
     assert!(matches!(
-        baker.call_turn(1, &module, "readRand", &[], None),
+        baker.call_turn(&bake, &module, "readRand", &[], None),
         Err(RuntimeFault::ForbiddenGlobal { .. })
     ));
     assert!(matches!(
-        baker.call_turn(1, &module, "readClock", &[], None),
+        baker.call_turn(&bake, &module, "readClock", &[], None),
         Err(RuntimeFault::ForbiddenGlobal { .. })
     ));
     assert!(baker
-        .call_turn(1, &module, "echo", &[Value::Number(42.0)], None)
+        .call_turn(&bake, &module, "echo", &[Value::Number(42.0)], None)
         .is_ok());
 
     // StatefulActor enforces origin grants, epoch fencing, deterministic timers, and D4 shutdown.
@@ -159,8 +203,9 @@ export function echo(x) { return x; }
     assert!(norm_actor
         .check_origin_grant("https://api.notes.example/v1")
         .is_ok());
+    let queued = norm_actor.instance();
     assert!(matches!(
-        actor.call_turn(4, &module, "echo", &[Value::Number(1.0)], None),
+        actor.call_turn(&queued, &module, "echo", &[Value::Number(1.0)], None),
         Err(RuntimeFault::EngineRetired { .. })
     ));
 
@@ -174,12 +219,13 @@ export function echo(x) { return x; }
     assert_eq!(due2.len(), 1);
     assert_eq!(due2[0].id, t2);
 
+    let active = actor.instance();
     let cancelled = actor.begin_shutdown();
     assert_eq!(cancelled, 1);
     assert_eq!(actor.state(), ActorState::Closed);
     assert_eq!(actor.live_vm_count(), 0);
     assert!(matches!(
-        actor.call_turn(5, &module, "echo", &[Value::Number(1.0)], None),
+        actor.call_turn(&active, &module, "echo", &[Value::Number(1.0)], None),
         Err(RuntimeFault::EngineRetired { .. })
     ));
 }

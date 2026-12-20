@@ -305,11 +305,18 @@ fn spent(
         ""
     };
     let on_refusal = format!("{restore}{reschedule}verdict=");
+    let lists = crate::viewport_list::enabled(plan);
+    // A drawing turn closes the journal in its finally block.
+    let end = if lists && !plan.facts.drawings.enabled() {
+        "}viewportEnd();return verdict;"
+    } else {
+        "}return verdict;"
+    };
     let normal_release = format!("{clock}release();scan(true);verdict='Accepted';");
     for (from, to) in [
         (normal_release.as_str(), release.as_str()),
         ("forced.clear();scan(false);verdict=", on_refusal.as_str()),
-        ("}schedule();return verdict;", "}return verdict;"),
+        ("}schedule();return verdict;", end),
         (
             "turn(apply({failure:['error',turn.error.message,'']}))",
             if keyed(plan) {
@@ -334,7 +341,7 @@ fn spent(
     } else {
         runtime.push_str(MARK_FAILURE);
     }
-    let viewport = !recovery && !plan.fetches.is_empty() && crate::viewport_list::enabled(plan);
+    let viewport = lists && !recovery && !plan.fetches.is_empty();
     if viewport {
         runtime.push_str("viewportBegin();try{");
     }

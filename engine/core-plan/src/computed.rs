@@ -1,6 +1,7 @@
 //! Settlement selects a prepared declaration for closed alternatives. Only open
 //! bindings parse their evaluated values at runtime.
 use crate::code::guarded_values;
+use crate::sites::{node_bindings, BindingKey};
 use alloc::collections::BTreeMap;
 use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec::Vec};
 use exact_core::{
@@ -457,7 +458,7 @@ pub fn math_px(value: &Value, prefix: &str, suffix: &str, subtract: bool) -> Opt
 mod legacy;
 use crate::vocab::f64_round as round;
 
-fn srgb(s: &str) -> Option<u32> {
+pub(crate) fn srgb(s: &str) -> Option<u32> {
     let s = s.trim();
     let c = if s.contains('(') {
         let lower = s.to_ascii_lowercase();
@@ -613,7 +614,11 @@ fn parse_scalar(
                 #[cfg(any(not(exact_core_product), exact_vectors))]
                 F::VectorMetric(i) => {
                     let n = number(text().map(|s| s.strip_suffix("px").unwrap_or(s)))?;
-                    let n = if i == 2 { n.clamp(0., 1.) } else { n.max(0.) };
+                    let n = match i {
+                        0 | 1 => n.max(0.),
+                        2 => n.clamp(0., 1.),
+                        _ => n,
+                    };
                     return paint(PaintOp::vector_metric(i, n.to_bits()));
                 }
                 F::ZIndex => {
@@ -767,7 +772,7 @@ fn parse_scalar(
     crate::baked::scalar(property, value, None).map(Set)
 }
 
-/// A changed border (or gesture-target height) can leave the frame unchanged. Its
+/// A changed border, gesture-target height or SVG dimension can leave the frame unchanged. Its
 /// selected scalar also belongs to the immutable host row used to decide whether to
 /// publish side rows.
 pub fn bind_painted_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Binding> {
@@ -775,10 +780,11 @@ pub fn bind_painted_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option
     let is_border =
         property.border_width_side().is_some() || property.border_style_side().is_some();
     let is_gesture_height = property == P::HEIGHT
-        && p.bindings.iter().any(|x| {
-            x.kind == exact_plan::BindingKind::Prop && x.id == crate::vocab::PropId::Dataset as u16
-        });
-    let tracked = (is_border || is_gesture_height).then_some((b.id, is_gesture_height));
+        && p.bindings
+            .iter()
+            .any(|x| x.is_prop(crate::vocab::PropId::Dataset));
+    let dimension = is_gesture_height || crate::native_tables::rectangle_dimension(p, b);
+    let tracked = (is_border || dimension).then_some((b.id, dimension));
     if let Some(table) = alternatives::<
         { crate::GUARD_CALLS | crate::DISPLAY_TOGGLE | crate::OPTIONAL_DISPLAY },
     >(p, b, parse)
@@ -1044,7 +1050,7 @@ pub fn flex_columns(p: &Plan) -> bool {
     let kind = exact_plan::BindingKind::Style;
     crate::lists::uses_window(p)
         || p.nodes.iter().any(|node| {
-            let mut bindings = node.bindings.iter().map(|id| p.binding(id));
+            let mut bindings = node_bindings(p, &node);
             let mut flex = false;
             bindings.any(|b| {
                 b.kind == kind && b.id == direction && !crate::lists::every_value(p, &b, row)
@@ -1080,7 +1086,7 @@ fn node_display<const SELECT: u32>(
     word: &mut impl FnMut(&str),
 ) -> Option<()> {
     let display = crate::vocab::StyleId::Display as u16;
-    for b in node.bindings.iter().map(|id| p.binding(id)) {
+    for b in node_bindings(p, node) {
         if b.kind != exact_plan::BindingKind::Style || b.id != display {
             continue;
         }
@@ -1131,10 +1137,7 @@ pub(crate) fn control_ancestors(p: &Plan) -> Vec<bool> {
         let control = node.node_type == NodeType::Control as u8
             || node.node_type == NodeType::TextInput as u8
             || (node.node_type == NodeType::Pressable as u8
-                && !node.bindings.iter().any(|id| {
-                    let b = p.binding(id);
-                    b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Href as u16
-                }));
+                && !node_bindings(p, &node).any(|b| b.is_prop(PropId::Href)));
         if control {
             if ancestors.is_empty() {
                 ancestors.resize(p.nodes.len(), false);

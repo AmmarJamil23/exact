@@ -43,6 +43,8 @@ pub struct Face {
     pub area: Rect,
     pub label: String,
     pub placeholder: Option<(String, u32)>,
+    /// Dark field and text colours in RGBA order. None uses the normal editor.
+    pub colors: Option<(u32, u32)>,
     pub read_only: bool,
     pub spellcheck: bool,
     pub secure: bool,
@@ -80,6 +82,7 @@ impl Face {
             keyboard,
             area,
             label: snap.name(node).unwrap_or_default(),
+            colors: None,
             placeholder: meta
                 .placeholder
                 .as_ref()
@@ -96,6 +99,11 @@ impl Face {
             multiline: row.flags & flag::FIELDMULTILINE != 0,
         }
     }
+}
+
+pub(crate) enum Event {
+    Edit(Edit),
+    Submit(Field, u64, u64),
 }
 
 pub(crate) struct Entry {
@@ -136,11 +144,10 @@ impl Entry {
         if flags & (flag::EDITABLE | flag::DISABLED) != flag::EDITABLE
             || face.secure
             || face.read_only
-            || face.multiline
-            || initial.contains('\0')
+            || initial.contains(['\0', '\r'])
             || initial.encode_utf16().count() > max as usize
         {
-            return Err("use one enabled single-line text input within its length limit".into());
+            return Err("use an editable field within maxlength and LF line endings".into());
         }
         if face.label.trim().is_empty() {
             return Err("label the input with aria-label".into());
@@ -166,20 +173,32 @@ impl Entry {
         host.focus() == Some(self.face.field.node)
     }
 
-    pub(crate) fn edit<C: Sources>(
+    pub(crate) fn deliver<C: Sources>(
         &mut self,
         host: &mut Host<C>,
-        edit: Edit,
+        event: Event,
         shown: u64,
     ) -> Result<(), String> {
-        let field = self.face.field;
-        if edit.field != field
-            || edit.displayed == 0
-            || edit.displayed > shown
+        let (field, displayed) = match &event {
+            Event::Edit(edit) => (edit.field, edit.displayed),
+            Event::Submit(field, displayed, _) => (*field, *displayed),
+        };
+        if field != self.face.field
+            || displayed == 0
+            || displayed > shown
             || !self.matches(host, field.node)
         {
             return Ok(());
         }
+        let edit = match event {
+            Event::Edit(edit) => edit,
+            Event::Submit(_, _, revision) => {
+                if self.face.submit && self.focused(host) && revision == self.accepted {
+                    host.submit(field.node)?;
+                }
+                return Ok(());
+            }
+        };
         if edit.revision != self.accepted + 1 {
             return Err("out of order input edit".into());
         }
@@ -187,10 +206,11 @@ impl Entry {
         let range = edit.replaced;
         let limit = self.face.max_length.unwrap() as usize;
         if units.get(range.clone()).is_none()
-            || edit.inserted.contains(['\r', '\n', '\0'])
+            || edit.inserted.contains(['\r', '\0'])
+            || (!self.face.multiline && edit.inserted.contains('\n'))
             || units.len() - range.len() + edit.inserted.encode_utf16().count() > limit
         {
-            return Err("invalid single-line input edit".into());
+            return Err("invalid text field edit".into());
         }
         units.splice(range, edit.inserted.encode_utf16());
         let value = String::from_utf16(&units).map_err(|_| "input edit splits a character")?;
@@ -204,7 +224,14 @@ impl Targets {
     /// Capture an edit on its owning window. The live field supplies the frame it saw.
     pub fn edit(&self, edit: Edit) -> Message {
         let mut message = self.capture(Input::Tick);
-        message.edit = Some(edit);
+        message.field = Some(Event::Edit(edit));
+        message
+    }
+
+    /// Capture Enter after flushing edits through this draft revision.
+    pub fn submit(&self, field: Field, displayed: u64, revision: u64) -> Message {
+        let mut message = self.capture(Input::Tick);
+        message.field = Some(Event::Submit(field, displayed, revision));
         message
     }
 }
@@ -219,6 +246,7 @@ impl<C: Sources> Display<C> {
             .iter()
             .find(|c| c.node == face.field.node)?;
         face.area = target.rect.intersect(target.clip);
+        face.colors = self.host.dark_field_colors(face.field.node);
         Some((face, self.view.targets.version.load(Ordering::Acquire)))
     }
 }

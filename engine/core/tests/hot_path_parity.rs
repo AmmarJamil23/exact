@@ -1,5 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
 use exact_core::{
     keyed::{
         schedule::{schedule, Interval},
@@ -279,6 +282,56 @@ fn keyed_schedule_matches_btreemap_reference_across_wide_and_nested_trees() {
 }
 
 #[test]
+fn a_missing_slot_leaves_the_directory_shared() {
+    let mut dir = exact_core::Directory::default();
+    dir.put(1, 1);
+    dir.put(256, 2);
+    let copy = dir.clone();
+    let (missing, count, _, _) = allocations::measure(|| dir.get_mut(2));
+    assert!(missing.is_none());
+    assert_eq!(count, 0);
+    assert!(dir.shares_leaf(&copy, 1));
+}
+
+#[test]
+fn staging_again_reuses_the_local_address() {
+    use exact_core::keyed::instances::{Context, Instances, LocalWrites};
+    let mut instances = Instances::default();
+    let mut writes = LocalWrites::new();
+    let context = instances
+        .enter(
+            &Instances::default(),
+            &writes,
+            &Context::default(),
+            "/item".into(),
+            None,
+            0,
+            || Ok::<_, ()>(BTreeMap::from([(4, 1), (6, 2)])),
+        )
+        .unwrap();
+    context.stage(&mut writes, 4, 2, i32::eq).unwrap();
+    let (result, count, _, _) = allocations::measure(|| context.stage(&mut writes, 4, 3, i32::eq));
+    result.unwrap();
+    assert_eq!(count, 0);
+    writes.get_mut("/item").unwrap().extend([(1, 5), (7, 8)]);
+    let next = Instances::default()
+        .enter(
+            &instances,
+            &writes,
+            &Context::default(),
+            "/item".into(),
+            None,
+            0,
+            || Err("reinitialized a retained frame"),
+        )
+        .unwrap();
+    for (id, value) in [(1, 5), (4, 3), (6, 2), (7, 8)] {
+        assert_eq!(*next.render_slot(id).unwrap(), value);
+    }
+    assert_eq!(*context.render_slot(4).unwrap(), 1);
+}
+
+#[test]
 fn scene_names_walk_rename_and_navigation_preserve_exact_semantics() {
     let mut session = CoreSession::new(7);
     session.set_layout_driver(Some(exact_core_layout::driver_block_without_inline()));
@@ -328,6 +381,12 @@ fn scene_names_walk_rename_and_navigation_preserve_exact_semantics() {
         rows.push(host);
     }
     let root_num = rows[0].node;
+    let reads = session.counters().reader_row_reads;
+    let target = numbers.target(&reader, rows[2].node, rows[2].generation);
+    assert_eq!(target, Some(routes[0].1));
+    if cfg!(debug_assertions) {
+        assert_eq!(session.counters().reader_row_reads - reads, 1);
+    }
     for host in &rows[1..] {
         assert_eq!(host.outlet, Some(root_num));
     }

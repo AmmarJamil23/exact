@@ -175,10 +175,7 @@ where
         let repeat = state
             .held
             .map(|(_, at)| at.saturating_duration_since(Instant::now()).as_secs_f64() * 1000.0);
-        let left = match (timer, repeat) {
-            (Some(timer), Some(repeat)) => Some(timer.min(repeat)),
-            (timer, repeat) => timer.or(repeat),
-        };
+        let left = timer.into_iter().chain(repeat).reduce(f64::min);
         let wait = left.map(|left| rustix::time::Timespec {
             tv_sec: (left / 1000.0) as i64,
             tv_nsec: ((left % 1000.0) * 1e6) as _,
@@ -454,6 +451,19 @@ dispatch!(wl_seat::WlSeat, (), |state, seat, event, handle| {
     }
 });
 
+pub(crate) fn repeat_info(
+    rate: i32,
+    delay: i32,
+    held: &mut Option<(u32, Instant)>,
+) -> Option<(Duration, Duration)> {
+    if rate <= 0 {
+        *held = None;
+        return None;
+    }
+    let first = Duration::from_millis(delay.max(0) as u64);
+    Some((first, Duration::from_secs_f64(1.0 / f64::from(rate))))
+}
+
 dispatch!(wl_keyboard::WlKeyboard, (), |state, _, event, _| {
     // A key is its Linux code, whatever the keymap prints on it: a keypad's table names
     // codes, and a keyboard is read as a US one (D10).
@@ -472,16 +482,11 @@ dispatch!(wl_keyboard::WlKeyboard, (), |state, _, event, _| {
         }
         wl_keyboard::Event::Key { key: code, .. } => {
             state.input.push(Input::KeyUp(code));
-            if state.held.is_some_and(|(held, _)| held == code) {
-                state.held = None;
-            }
+            state.held = state.held.filter(|(key, _)| *key != code);
         }
         // A rate of none turns repeat off.
         wl_keyboard::Event::RepeatInfo { rate, delay } => {
-            state.repeat = (rate > 0).then(|| {
-                let first = Duration::from_millis(delay.max(0) as u64);
-                (first, Duration::from_secs_f64(1.0 / f64::from(rate)))
-            });
+            state.repeat = repeat_info(rate, delay, &mut state.held);
         }
         wl_keyboard::Event::Enter { keys, .. } => {
             let (codes, _) = keys.as_chunks::<4>();

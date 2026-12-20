@@ -5,6 +5,7 @@
 
 use crate::{build::select_for_plan, MacosAppConfig};
 pub use exact_apple_tool::admit::format_refusal_guidance;
+use exact_apple_tool::build::account_origin;
 use exact_core_plan::AdmissionSite;
 use exact_plan::{BindingsRow, EventKind, Plan};
 use std::collections::BTreeSet;
@@ -19,10 +20,58 @@ pub struct MacosAdmissionRefusal {
     pub guidance: Option<String>,
 }
 
-/// The AppKit product starts a collection with an installation-scoped directory.
 pub fn admit_collection(compiled: &contract::CompiledCollection) -> Result<(), String> {
-    exact_origin_start::check_installation_directory(&compiled.plan, &compiled.directory)
-        .map_err(|failure| format!("On macOS, {}", failure.message()))
+    collection_product(compiled).map(drop)
+}
+
+pub(crate) fn collection_product(
+    compiled: &contract::CompiledCollection,
+) -> Result<Option<account_origin::Account>, String> {
+    let dir = compiled.map.compiled_app_root();
+    let collection = &compiled.plan;
+    let Some(account) = account_origin::select(dir, collection)? else {
+        return exact_origin_start::check_installation_directory(collection, &compiled.directory)
+            .map(|_| None)
+            .map_err(|failure| format!("On macOS, {}", failure.message()));
+    };
+    let config = MacosAppConfig::load(dir)?;
+    let plan = collection.plan();
+    let selected = select_for_plan(plan, &config, false);
+    let name = &collection.declaration().name;
+    if dir.join("app.ibc").is_file() {
+        return Err(format!(
+            "Remove bundled `app.ibc` from the macOS account collection `{name}`."
+        ));
+    }
+    if selected.multi_window
+        || selected.workspace
+        || selected.keep_running
+        || selected.accessory
+        || crate::launches_documents(&contract::Manifest::read(dir)?.json)
+    {
+        return Err(format!("The macOS account collection `{name}` supports one window. Remove new window links, window commands, workspaces and document windows. Leave keepRunning and accessory off."));
+    }
+    if dir.join("delivery.json").exists()
+        || dir.join("app.ts").exists()
+        || config.store
+        || crate::build::app_has_worlds(dir)?
+    {
+        return Err(format!("Remove delivery.json, app.ts, worlds and host.macos.store from the macOS account collection `{name}`."));
+    }
+    if selected.native_events
+        || selected.host_commands
+        || selected.custom_fonts
+        || selected.archive_plan.ibex_carrier
+        || selected.nav_chrome
+        || selected.webview
+        || selected.video
+        || selected.menus
+        || selected.viewport
+    {
+        return Err(format!("The macOS account collection `{name}` supports plain text, input, buttons and lists. Remove native controls and events, custom fonts, host commands, app sources, navigation bars, embedded pages, video, menus and viewport reads."));
+    }
+    exact_core_link::admit_ios_account(plan)?;
+    Ok(Some(account))
 }
 
 fn admitted_keyframes(plan: &Plan, binding: &BindingsRow) -> bool {
@@ -56,12 +105,6 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
         });
         true
     };
-    report(
-        exact_core_link::refresh_sites(plan).collect(),
-        "host.macos.pull-to-refresh",
-        "macOS native host does not yet present pull-to-refresh (`refresh=` / `refreshing=`)",
-        "remove `refresh=`/`refreshing=` on macOS or target iOS",
-    );
     report(
         exact_core_plan::native_tables::listeners(plan, EventKind::Selectionchange)
             .filter_map(|(id, node)| {
@@ -145,7 +188,7 @@ pub fn admit_plan(
     app_dir: &Path,
     is_origin: bool,
 ) -> Result<(), Vec<MacosAdmissionRefusal>> {
-    check_macos_plan(plan, app_dir, is_origin, true)
+    check_macos_plan(plan, app_dir, None, is_origin, true)
 }
 
 /// Opening a list at its end needs the scene consumer of placement requests, which only a
@@ -279,6 +322,7 @@ pub(super) fn plan_refusals(
 pub fn check_macos_plan(
     plan: &Plan,
     app_dir: &Path,
+    map: Option<&contract::SourceMap>,
     is_origin: bool,
     check_links: bool,
 ) -> Result<(), Vec<MacosAdmissionRefusal>> {
@@ -299,9 +343,9 @@ pub fn check_macos_plan(
             .map(|e| refusal(e.message, e.node))
             .collect::<Vec<_>>()
     })?;
-    crate::calls::compile(plan, app_dir, &config, is_origin, false).map_err(general)?;
+    crate::calls::compile_mapped(plan, app_dir, map, &config, is_origin, false).map_err(general)?;
     if config.store {
-        crate::calls::store_package(app_dir, false).map_err(general)?;
+        crate::calls::store_package(app_dir, &config, false).map_err(general)?;
     }
     let (mut refusals, has_motion_refusal) = plan_refusals(plan, app_dir, is_origin);
     if check_links && !is_origin {

@@ -56,7 +56,8 @@ pub enum WindowEvent {
         kept: bool,
         restores: u16,
     },
-    ResizeWithInsets(Viewport, SafeAreaInsets, Option<WindowInsets>),
+    // Keep optional window geometry out of ordinary input queue slots.
+    ResizeWithInsets(Viewport, SafeAreaInsets, Option<Box<WindowInsets>>),
     #[cfg(any(exact_host_appkit, test))]
     Owner(ContentOwnerId, Option<OwnerSample>),
     #[cfg(any(exact_host_appkit, test))]
@@ -998,7 +999,7 @@ where
         insets: SafeAreaInsets,
         window: Option<WindowInsets>,
     ) -> Enqueued {
-        let event = WindowEvent::ResizeWithInsets(viewport, insets, window);
+        let event = WindowEvent::ResizeWithInsets(viewport, insets, window.map(Box::new));
         self.window(event, Admission::ReserveSettlement)
     }
     pub fn resize(&self, viewport: Viewport) -> Enqueued {

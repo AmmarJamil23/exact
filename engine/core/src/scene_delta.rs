@@ -92,6 +92,11 @@ pub struct CoreCounters {
     pub wakes: u64,
 }
 
+#[cfg(debug_assertions)]
+type Counts<'a> = &'a mut CoreCounters;
+#[cfg(not(debug_assertions))]
+type Counts<'a> = ();
+
 const WIDTH: usize = 16;
 const ROOT_SHIFT: u32 = 12;
 const _: () = assert!(SLOT_LIMIT == 1 << (ROOT_SHIFT + 4));
@@ -188,30 +193,35 @@ impl<T: Clone> Tree<T> {
             }
         }
     }
+    fn find_in<'a>(
+        storage: &'a crate::shared::Storage<Page<T>>,
+        mut link: &'a Link<T>,
+        mut shift: u32,
+        slot: u32,
+    ) -> Option<&'a Handle<T>> {
+        loop {
+            let i = ((slot >> shift) & 15) as usize;
+            match storage.value(&link.page) {
+                Page::Branch(b) if shift != 0 => {
+                    link = b[i].as_ref()?;
+                    shift -= 4;
+                }
+                Page::Leaf { rows, .. } if shift == 0 => return rows[i].as_ref(),
+                _ => return None,
+            }
+        }
+    }
     fn get(&self, slot: u32) -> Option<T> {
         self.at(slot, |r| self.read_row(r).clone())
     }
     fn at<R>(&self, slot: u32, read: impl FnOnce(&Handle<T>) -> R) -> Option<R> {
         let root = self.root.as_ref()?;
-        let mut shift = root.shift;
-        if slot >> (shift + 4) != 0 {
+        if slot >> (root.shift + 4) != 0 {
             return None;
         }
         // Single pool borrow down the radix path; no pages are retained.
-        self.pool.with_storage(|storage| {
-            let mut link = root;
-            loop {
-                let i = ((slot >> shift) & 15) as usize;
-                match storage.value(&link.page) {
-                    Page::Branch(b) if shift != 0 => {
-                        link = b[i].as_ref()?;
-                        shift -= 4;
-                    }
-                    Page::Leaf { rows, .. } if shift == 0 => return rows[i].as_ref().map(read),
-                    _ => return None,
-                }
-            }
-        })
+        self.pool
+            .with_storage(|storage| Self::find_in(storage, root, root.shift, slot).map(read))
     }
     fn rank(&self, slot: u32) -> u32 {
         let Some(root) = self.root.as_ref() else {
@@ -266,28 +276,18 @@ impl<T: Clone> Tree<T> {
     fn iter(&self) -> TreeCursor<'_, T> {
         TreeCursor::new(self)
     }
-    fn set(
-        &mut self,
-        slot: u32,
-        value: Option<T>,
-        #[cfg(debug_assertions)] counts: &mut CoreCounters,
-    ) -> Result<(), CoreFault> {
+    fn set(&mut self, slot: u32, value: Option<T>, counts: Counts<'_>) -> Result<(), CoreFault> {
         if slot >= SLOT_LIMIT {
             return Err(CoreFault::OutOfBounds);
         }
         let row = value.map(|v| self.values.put(v)).transpose()?;
-        self.set_handle(
-            slot,
-            row,
-            #[cfg(debug_assertions)]
-            counts,
-        )
+        self.set_handle(slot, row, counts)
     }
     fn set_handle(
         &mut self,
         slot: u32,
         value: Option<Handle<T>>,
-        #[cfg(debug_assertions)] counts: &mut CoreCounters,
+        counts: Counts<'_>,
     ) -> Result<(), CoreFault> {
         // Stage new directory levels above a held root. Keep that root
         // intact until the new branch and its row have both succeeded.
@@ -321,29 +321,16 @@ impl<T: Clone> Tree<T> {
             }
             branch
         };
-        let result = self.write(
-            &mut root,
-            shift,
-            slot,
-            value,
-            #[cfg(debug_assertions)]
-            counts,
-        );
+        let result = self.write(&mut root, shift, slot, value, counts);
         if shift == original || result.is_ok() {
             self.root = root;
         }
         result
     }
     /// Whether `slot` holds a row under `link`.
-    fn holds(link: &Link<T>, shift: u32, slot: u32) -> bool {
-        let i = ((slot >> shift) & 15) as usize;
-        link.page.read(|p| match p {
-            Page::Branch(b) if shift != 0 => {
-                (b[i].as_ref()).is_some_and(|child| Self::holds(child, shift - 4, slot))
-            }
-            Page::Leaf { rows, .. } if shift == 0 => rows[i].is_some(),
-            _ => false,
-        })
+    fn holds(&self, link: &Link<T>, shift: u32, slot: u32) -> bool {
+        self.pool
+            .with_storage(|storage| Self::find_in(storage, link, shift, slot).is_some())
     }
     /// Set `slot` under `link`. The page written is this tree's own: one it alone holds,
     /// under pages it alone holds, is written where it is; one another tree shares is
@@ -358,7 +345,7 @@ impl<T: Clone> Tree<T> {
         shift: u32,
         slot: u32,
         value: Option<Handle<T>>,
-        #[cfg(debug_assertions)] counts: &mut CoreCounters,
+        counts: Counts<'_>,
     ) -> Result<(), CoreFault> {
         #[cfg(debug_assertions)]
         {
@@ -367,7 +354,7 @@ impl<T: Clone> Tree<T> {
         if value.is_none() {
             match link.as_ref() {
                 None => return Ok(()),
-                Some(only) if only.len == 1 && Self::holds(only, shift, slot) => {
+                Some(only) if only.len == 1 && self.holds(only, shift, slot) => {
                     *link = None;
                     return Ok(());
                 }
@@ -413,14 +400,7 @@ impl<T: Clone> Tree<T> {
             Ok((mut child, value)) => {
                 let siblings = own.len - child.as_ref().map_or(0, |c| c.len);
                 result = match shift.checked_sub(4) {
-                    Some(shift) => self.write(
-                        &mut child,
-                        shift,
-                        slot,
-                        value,
-                        #[cfg(debug_assertions)]
-                        counts,
-                    ),
+                    Some(shift) => self.write(&mut child, shift, slot, value, counts),
                     None => Err(CoreFault::OutOfBounds),
                 };
                 // The place was emptied above, so nothing is released as the child returns.
@@ -639,7 +619,10 @@ impl ReaderProjection {
             if accepts(id) {
                 return Some(id);
             }
-            id = self.get(id)?.layout?.parent?;
+            id = self.nodes.at(id.slot, |h| {
+                let row = self.nodes.read_row(h);
+                (row.id == id).then(|| row.layout?.parent).flatten()
+            })??;
         }
     }
     /// Read each mounted node once, in displayed preorder.
@@ -647,21 +630,27 @@ impl ReaderProjection {
         &self,
         roots: &[SlotId],
     ) -> impl Iterator<Item = Result<(TextNode, Vec<SlotId>), CoreFault>> + '_ {
+        self.map_preorder(roots, |row, children| Ok((row, core::mem::take(children))))
+    }
+    pub(crate) fn map_preorder<'a, T>(
+        &'a self,
+        roots: &[SlotId],
+        mut visit: impl FnMut(TextNode, &mut Vec<SlotId>) -> Result<T, CoreFault> + 'a,
+    ) -> impl Iterator<Item = Result<T, CoreFault>> + 'a {
         let mut pending: Vec<_> = roots.iter().rev().copied().collect();
+        let mut children = Vec::new();
         core::iter::from_fn(move || {
             let id = pending.pop()?;
             Some((|| {
                 let row = self.get(id).ok_or(CoreFault::StaleSlot)?;
-                let children = match self.orders.get(id.bits()) {
-                    Some(order) => {
-                        let mut out = Vec::with_capacity(order.len() as usize);
-                        order.children(0, order.len(), &mut out);
-                        pending.extend(out.iter().rev().copied());
-                        out
-                    }
-                    None => Vec::new(),
-                };
-                Ok((row, children))
+                children.clear();
+                if let Some(order) = self.orders.get(id.bits()) {
+                    children.try_reserve(order.len() as usize)?;
+                    order.children(0, order.len(), &mut children);
+                    pending.try_reserve(children.len())?;
+                    pending.extend(children.iter().rev().copied());
+                }
+                visit(row, &mut children)
             })())
         })
     }
@@ -716,12 +705,9 @@ impl ReaderProjection {
         };
         let new_entry = node.as_ref().map(|n| (n.number, n.id));
         let row = node.map(|n| self.nodes.values.put(n)).transpose()?;
-        self.nodes.set_handle(
-            slot,
-            row.clone(),
-            #[cfg(debug_assertions)]
-            counts,
-        )?;
+        #[cfg(not(debug_assertions))]
+        let counts = ();
+        self.nodes.set_handle(slot, row.clone(), counts)?;
         if let Some(old) = old_number.filter(|&n| n > SLOT_LIMIT) {
             if new_entry.map(|(n, _)| n) != Some(old) {
                 self.numbers.remove(old.into());
@@ -904,15 +890,15 @@ impl Pending {
     ) -> Result<(), CoreFault> {
         let children = self.children.get_or_insert_with(Default::default);
         let old = children.get(parent.slot);
-        let mut p = old
-            .clone()
-            .unwrap_or_else(|| PendingSplices::new(base, parent, reader.child_order(parent)));
+        let old_bytes = old.as_ref().map_or(0, PendingSplices::encoded_len);
+        let mut p =
+            old.unwrap_or_else(|| PendingSplices::new(base, parent, reader.child_order(parent)));
         // Acknowledging a flight changes the named base, but the suffix already
         // references precisely that order. Other parents may have advanced the epoch.
         p.base = base;
         let next = coalesce_splices_batches(&p, base, parent, epoch, &[], batches)?;
         let bytes = next.encoded_len();
-        self.bytes = (self.bytes - old.map_or(0, |p| p.encoded_len()))
+        self.bytes = (self.bytes - old_bytes)
             .checked_add(bytes)
             .ok_or(CoreFault::IntegerOverflow)?;
         if next.order().is_empty() {
@@ -920,12 +906,9 @@ impl Pending {
         } else {
             reader.orders.put(parent.bits(), next.order().clone())
         }
-        children.set(
-            parent.slot,
-            (bytes != 0).then_some(next),
-            #[cfg(debug_assertions)]
-            counts,
-        )
+        #[cfg(not(debug_assertions))]
+        let counts = ();
+        children.set(parent.slot, (bytes != 0).then_some(next), counts)
     }
     pub fn compose(
         &mut self,
@@ -949,8 +932,7 @@ impl Pending {
         // record says only whether the original had either, and an update of one that had
         // is never taken for its original (`1190/quiet-head`).
         let (original_extended, had) = match &previous {
-            Some(r) if was_update => (None, r.extended & EditRecord::ORIGINAL != 0),
-            Some(_) => (None, false),
+            Some(r) => (None, was_update && r.extended & EditRecord::ORIGINAL != 0),
             None => {
                 let initial = base.extended(id);
                 (initial, initial.is_some())
@@ -960,18 +942,17 @@ impl Pending {
             .as_ref()
             .map(|row| base.nodes.read_row(row))
             .filter(|node| node.id == id);
-        let old_directed = match &previous {
-            None => old.is_some() && base.directed_slot(id.slot),
-            Some(_) => old
-                .as_ref()
-                .is_some_and(|n| n.layout.is_some_and(|l| l.parent.is_some())),
+        let old_directed = if previous.is_none() {
+            old.is_some() && base.directed_slot(id.slot)
+        } else {
+            old.as_ref()
+                .is_some_and(|n| n.layout.is_some_and(|l| l.parent.is_some()))
         };
         let promoted = old_directed && new.is_some() && !directed;
         let directed = directed || (old_directed && new.is_none());
-        let changed = old
-            .as_ref()
-            .zip(new.as_ref())
-            .is_some_and(|(old, new)| new.read(|n| n != &**old));
+        let changed = old.as_ref().zip(new.as_ref()).is_some_and(|(old, new)| {
+            !original.as_ref().unwrap().identical(new) && new.read(|n| n != &**old)
+        });
         let existed = old.is_some();
         drop(old);
         let edit = match (existed, new) {
@@ -993,11 +974,7 @@ impl Pending {
                 extended.map_or(0, |e| e.bits())
             }
             _ => 0,
-        } | if is_update && had {
-            EditRecord::ORIGINAL
-        } else {
-            0
-        };
+        } | (u8::from(is_update && had) * EditRecord::ORIGINAL);
         let edit = edit.map(|edit| EditRecord {
             original: RefCell::new(original.filter(|_| is_update)),
             edit,
@@ -1010,12 +987,9 @@ impl Pending {
             .ok_or(CoreFault::AllocationRefused)?;
         drop(previous);
         drop(record);
-        self.edits.set(
-            id.slot,
-            edit,
-            #[cfg(debug_assertions)]
-            counts,
-        )?;
+        #[cfg(not(debug_assertions))]
+        let counts = ();
+        self.edits.set(id.slot, edit, counts)?;
         if is_update != was_update {
             self.updates = self.updates - u32::from(was_update) + u32::from(is_update);
             self.updated_slots ^= id.slot;
@@ -1111,18 +1085,18 @@ pub(crate) struct Scene {
 impl Scene {
     #[cfg(debug_assertions)]
     pub fn counters(&self, mut counters: CoreCounters) -> CoreCounters {
-        counters.reader_row_reads = self.reader.nodes.row_reads.get()
-            + self
-                .reader
-                .directed
-                .as_ref()
-                .map_or(0, DirectedSet::row_reads);
-        counters.delta_row_reads = self.pending.edits.row_reads.get()
-            + self
-                .pending
-                .children
-                .as_ref()
-                .map_or(0, |t| t.row_reads.get());
+        let directed = self
+            .reader
+            .directed
+            .as_ref()
+            .map_or(0, DirectedSet::row_reads);
+        let children = self
+            .pending
+            .children
+            .as_ref()
+            .map_or(0, |t| t.row_reads.get());
+        counters.reader_row_reads = self.reader.nodes.row_reads.get() + directed;
+        counters.delta_row_reads = self.pending.edits.row_reads.get() + children;
         counters
     }
     pub fn splice_base(&self) -> SceneBase {
@@ -1158,22 +1132,15 @@ impl Scene {
             true
         };
         match pending.updates {
-            0 => (),
-            1 => {
-                pending.edits.at(pending.updated_slots, release);
-            }
-            _ => {
-                pending.edits.handles_while(release);
-            }
+            0 => {}
+            1 => _ = pending.edits.at(pending.updated_slots, release),
+            _ => _ = pending.edits.handles_while(release),
         }
         pending.updates = 0;
         pending.updated_slots = 0;
         #[cfg(debug_assertions)]
         {
             counts.published_bytes += pending.bytes as u64;
-        }
-        #[cfg(debug_assertions)]
-        {
             counts.wakes += 1;
         }
         self.flight = Some(self.reader.epoch);
@@ -1258,16 +1225,15 @@ impl crate::CoreSession {
             return None;
         }
         let mut updates = alloc::vec::Vec::with_capacity(pending.edits.len() as usize);
-        let all_updates = pending.edits.for_each_while(|record| match record {
-            EditRecord {
-                edit: StoredEdit::Updated(node),
-                promoted: false,
-                ..
-            } => {
-                updates.push(node.read(Clone::clone));
-                true
+        let all_updates = pending.edits.for_each_while(|r| {
+            let StoredEdit::Updated(node) = &r.edit else {
+                return false;
+            };
+            if r.promoted {
+                return false;
             }
-            _ => false,
+            updates.push(node.read(Clone::clone));
+            true
         });
         all_updates.then_some(updates)
     }
@@ -1282,7 +1248,12 @@ impl crate::CoreSession {
     /// `None` when a node joins or leaves the root list, or loses its parent and stays,
     /// which only a walk of the head can publish.
     pub fn pending_change(&self) -> Option<PendingChange> {
-        let mut change = PendingChange::default();
+        let pending = &self.scene.pending;
+        let mut change = PendingChange {
+            updated: Vec::with_capacity(pending.updates as usize),
+            parents: Vec::with_capacity(pending.children.as_ref().map_or(0, Tree::len) as usize),
+            ..PendingChange::default()
+        };
         self.visit_pending(|item| {
             match item {
                 PendingItem::Updated(row) => change.updated.push(row.clone()),
@@ -1321,12 +1292,9 @@ impl crate::CoreSession {
             }
         }
         let created = |id: SlotId| {
-            pending
-                .edits
-                .at(id.slot, |h| {
-                    matches!(pending.edits.read_row(h).edit, StoredEdit::Created(_))
-                })
-                .unwrap_or(false)
+            pending.edits.at(id.slot, |h| {
+                matches!(pending.edits.read_row(h).edit, StoredEdit::Created(_))
+            }) == Some(true)
         };
         if let Some(children) = &pending.children {
             let mut cursor = children.iter();

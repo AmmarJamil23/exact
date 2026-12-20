@@ -199,7 +199,7 @@ where
             core: &core,
             last,
             scene: &self.view.scene.snapshot(),
-            dup_keys: last.keyed.by_key.values().any(|nodes| nodes.len() > 1),
+            dup_keys: core::cell::OnceCell::new(),
             #[cfg(exact_native)]
             tab_routes: last.nav.is_some()
                 && self.plan.routes.iter().filter(|r| r.tab).nth(1).is_some(),
@@ -236,12 +236,8 @@ where
             }
         }
         let core = session.style_reader();
-        let mut numbers = view.numbers.clone();
-        let tables = view
-            .sites
-            .project::<EDITS>(&core, &view.entries, &mut numbers)
-            .ok()?
-            .tables;
+        let (projection, _) = view.project::<EDITS>(&core).ok()?;
+        let tables = projection.tables;
         core.table_work()
             .count(|c| c.pending_projected += tables.items.len() as u64);
         let mut scene = Box::new(Producer::new(view.scene.session(), view.generation).ok()?);
@@ -504,9 +500,8 @@ where
     fn live_coverage(&self) -> Option<BTreeSet<SlotId>> {
         let session = self.session.as_ref()?;
         let core = &session.style_reader();
-        let mut numbers = self.view.numbers.clone();
-        let projection = (self.view.sites).project::<EDITS>(core, &self.view.entries, &mut numbers);
-        let tables = projection.ok()?.tables;
+        let (projection, numbers) = self.view.project::<EDITS>(core).ok()?;
+        let tables = projection.tables;
         core.table_work()
             .count(|c| c.pending_projected += tables.items.len() as u64);
         #[cfg(not(exact_native))]
@@ -534,7 +529,7 @@ struct PendingInput<'a, const SELECT: u32> {
     core: &'a exact_core_plan::paint::Reader<'a>,
     last: &'a publication::Projection,
     scene: &'a exact_scene::Snapshot,
-    dup_keys: bool,
+    dup_keys: core::cell::OnceCell<bool>,
     #[cfg(exact_native)]
     tab_routes: bool,
 }
@@ -568,7 +563,10 @@ impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
             PendingItem::Updated(row) => self.row(row, false),
             PendingItem::Parent(id) => {
                 self.independent(id)?;
-                (!self.dup_keys).then_some(())
+                let dup = self
+                    .dup_keys
+                    .get_or_init(|| self.last.keyed.by_key.values().any(|nodes| nodes.len() > 1));
+                (!*dup).then_some(())
             }
             PendingItem::Removed(id) => {
                 let node = self.independent(id)?;

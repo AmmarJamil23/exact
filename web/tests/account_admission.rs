@@ -510,3 +510,33 @@ fn cookie_sessions_require_a_source_that_can_confirm_the_login() {
         }
     }
 }
+
+#[test]
+fn static_pages_can_use_one_explicit_cookie_backend() {
+    for origin in ["https://api.example.test", "http://127.0.0.1:8787"] {
+        for source in [ROUTED, COOKIE_SOURCE] {
+            for page in publish(source, &with_web("origin", origin)) {
+                let page = page.unwrap();
+                for path in ["/auth/session", "/auth/sign-in", "/auth/sign-out"] {
+                    assert!(page.contains(&format!("{origin}{path}")), "{path}");
+                }
+            }
+        }
+    }
+    for invalid in [
+        "http://api.example.test",
+        "https://user@api.example.test",
+        "https://api.example.test/path",
+        "https://api.example.test?x",
+        "//example.test",
+        "javascript:bad",
+        "https://a%2fb.test",
+        "https://*.example.test",
+    ] {
+        assert!(
+            contract::web_auth(&serde_json::from_str(&with_web("origin", invalid)).unwrap())
+                .is_err(),
+            "{invalid}"
+        );
+    }
+}

@@ -33,13 +33,17 @@ static NO_CLOCK: DateHooks = DateHooks {
 
 /// The VM helper reports elapsed milliseconds on a system clock and epoch
 /// milliseconds on a fixed clock. Preserve that distinction under a marked clock.
-pub(crate) fn now(allowed: bool, fixed: Option<i64>, counters: Arc<TurnCounters>) -> CapCallback {
+pub(crate) fn now(
+    allowed: bool,
+    fixed: impl Fn() -> Option<i64> + 'static,
+    counters: Arc<TurnCounters>,
+) -> CapCallback {
     if !allowed {
         return Box::new(|vm, _, _| Err(denied(vm)));
     }
     Box::new(move |vm, _, _| {
         counters.clock_reads.fetch_add(1, Ordering::Relaxed);
-        let ms = fixed.map_or_else(
+        let ms = fixed().map_or_else(
             || vm.start_instant.elapsed().as_secs_f64() * 1000.0,
             |ms| ms as f64,
         );

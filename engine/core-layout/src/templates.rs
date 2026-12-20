@@ -19,6 +19,17 @@ pub enum Breadth {
     FitPx(f32),
     FitRem(f32),
     FitPercent(i32),
+    /// `min(a, b)` of two lengths, such as `min(100%, 180px)` in a responsive repeat.
+    Min(Length, Length),
+}
+
+/// A length inside a track function. Generated links name the variants beside
+/// `Breadth`'s, so they carry their own names.
+#[derive(Clone, Copy, Debug)]
+pub enum Length {
+    LengthPx(f32),
+    LengthRem(f32),
+    LengthPercent(i32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +42,11 @@ pub enum Track {
 
 fn breadth(value: Breadth, rem: f32) -> GridTrackSize {
     let percent = |n| LengthValue::AuthoredPercent(AuthoredPercentage::from_basis_points(n));
+    let length = |l| match l {
+        Length::LengthPx(n) => LengthValue::Px(n),
+        Length::LengthRem(n) => LengthValue::Px(n * rem),
+        Length::LengthPercent(n) => percent(n),
+    };
     match value {
         Breadth::Auto => GridTrackSize::Auto,
         Breadth::MinContent => GridTrackSize::MinContent,
@@ -42,6 +58,7 @@ fn breadth(value: Breadth, rem: f32) -> GridTrackSize {
         Breadth::FitPx(n) => GridTrackSize::FitContent(LengthValue::Px(n)),
         Breadth::FitRem(n) => GridTrackSize::FitContent(LengthValue::Px(n * rem)),
         Breadth::FitPercent(n) => GridTrackSize::FitContent(percent(n)),
+        Breadth::Min(a, b) => GridTrackSize::MinLength([length(a), length(b)]),
     }
 }
 

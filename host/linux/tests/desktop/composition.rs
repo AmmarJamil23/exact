@@ -418,7 +418,9 @@ fn seeded_sticky_caret_reveals_the_active_line_on_input_only() {
         scroll.apply(&Port {
             extent: (320, 600),
             hide_bars: true,
+            joins_press: true,
             quiet: None,
+            program: None,
             rows: None,
             snap: Default::default(),
         });
@@ -519,7 +521,9 @@ fn seeded_windowed_caret_tracks_the_displayed_rows_and_ignores_app_writes() {
     let port = |rows| Port {
         extent: (960, 1200),
         hide_bars: true,
+        joins_press: true,
         quiet: None,
+        program: None,
         rows,
         snap: Default::default(),
     };
@@ -666,7 +670,9 @@ fn seeded_candidate_location_follows_composing_fields_through_scroll() {
         scroll.apply(&Port {
             extent: (640, 720),
             hide_bars: true,
+            joins_press: true,
             quiet: None,
+            program: None,
             rows: None,
             snap: Default::default(),
         });
@@ -1193,7 +1199,9 @@ fn seeded_held_row_keeps_wheel_travel_when_focus_leaves() {
     list.apply(&Port {
         extent: (320, 1600),
         hide_bars: true,
+        joins_press: true,
         quiet: None,
+        program: None,
         rows: Some((0, 1200)),
         snap: Default::default(),
     });
@@ -1339,10 +1347,24 @@ fn seeded_list_query_preserves_only_the_held_button() {
         // One hover listener anywhere in the batch requires native controls.
         let last = count - 1;
         controls.as_mut_slice()[last].meta.has_hover = true;
-        list.project_rows(port.target, &mut controls, &tx, true, &mut HashMap::new());
+        list.project_rows(
+            port.target,
+            &mut controls,
+            &tx,
+            true,
+            None,
+            &mut HashMap::new(),
+        );
         assert_eq!(controls.len(), count);
         controls.as_mut_slice()[last].meta.has_hover = false;
-        list.project_rows(port.target, &mut controls, &tx, true, &mut HashMap::new());
+        list.project_rows(
+            port.target,
+            &mut controls,
+            &tx,
+            true,
+            None,
+            &mut HashMap::new(),
+        );
         assert_eq!(controls.len(), 0);
         // The surrounding window already owns focus before a list appears.
         list.window.set_focusable(true);

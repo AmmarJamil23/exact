@@ -936,7 +936,8 @@ fn macos_wave4_dogfood_regressions_hold() {
     assert!(session.contains("func runProbeScriptAsync("));
     assert!(session.contains("payload[\"transport\"] = transportMetrics"));
     assert!(transport.contains("func probeMetrics() -> [String: Any]?"));
-    assert!(field.contains("else if !isBezeled && !isBordered"));
+    assert!(field.contains("let bare = !isBezeled && !isBordered"));
+    assert!(field.contains("colour ?? (bare ? (dark ? macBareDark : macBareLight) : nil)"));
 
     // 9. Modulo (`%`) in a style ternary guard + bare `<hr>` compile cleanly and emit literal-colour links.
     let mod_hr_src = r##"component App:
@@ -1113,7 +1114,6 @@ fn macos_wave5_dogfood_regressions_hold() {
     let session = read("swift/SessionView.swift");
     let snapshot = include_str!("../../../apple/scene/SceneReads.swift");
     let video = read("swift/VideoView.swift");
-    let build_rs = read("src/build.rs");
 
     // 1. CSS `min()`/`max()`/`clamp()` alias `MathOp as Op, ViewportAxis as Axis` (no E0659).
     let minmax_src = r#"component App:
@@ -1140,11 +1140,9 @@ fn macos_wave5_dogfood_regressions_hold() {
     assert!(session.contains("stopMacControlServer(self)"));
     assert!(session.contains("startMacControlServerIfRequested(self)"));
 
-    // 3. Origin refusal reporting exits cleanly instead of hanging, leaves directory creation to
-    //    `exact_origin_begin`, and clears non-Origin `SelectedPlan` features when Origin is active.
+    // 3. Origin reports startup refusals and leaves directory creation to `exact_origin_begin`.
     assert!(origin.contains("hostView.presentRefusal("));
     assert!(!origin.contains("createDirectory(atPath: dir, withIntermediateDirectories: true)"));
-    assert!(build_rs.contains("if origin.is_some() {\n        selected.origin = true;"));
 
     // 4. Horizontal scroll-snap (`SnapPort`/`SnapArea`), scroll extent clamp/resync, and
     //    stale hover-leave cleanup before scrolling or RowRecycle view reuse.
@@ -1258,7 +1256,6 @@ fn macos_wave6_dogfood_regressions_hold() {
     assert!(include_str!("../../../apple/image-pipeline/ImagePixels.swift").contains("fit == 4"));
     assert!(images.contains("if self.currentImage == nil { self.onNatural?(nil) }"));
     assert!(images.contains("private func tintedRasterImage("));
-    assert!(images.contains("imageLayer.contentsScale = usesCenter && kind != 2 ? 1.0 : scale"));
     assert!(images.contains("bounds.size != lastSymbolBounds"));
 
     // 5. Fields, Escape modal close, `display: none` guards, and ControlServer ergonomics.

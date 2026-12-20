@@ -224,39 +224,6 @@ fn persist_tainted_slots(plan: &Plan) -> BTreeSet<u32> {
     tainted
 }
 
-fn first_resource_read(plan: &Plan, code: exact_plan::Code) -> Option<u32> {
-    crate::active::walk(plan, vec![code])
-        .into_iter()
-        .find_map(|i| {
-            matches!(
-                i.op,
-                Opcode::LoadResource
-                    | Opcode::PendingResource
-                    | Opcode::FailedResource
-                    | Opcode::FailureResource
-                    | Opcode::CurrentResource
-                    | Opcode::HasMoreResource
-                    | Opcode::CappedResource
-                    | Opcode::PendingMoreResource
-                    | Opcode::FailedMoreResource
-                    | Opcode::FailureMoreResource
-            )
-            .then_some(i.args[0] as u32)
-        })
-}
-
-fn first_mutation_read(plan: &Plan, code: exact_plan::Code) -> Option<u32> {
-    crate::active::walk(plan, vec![code])
-        .into_iter()
-        .find_map(|i| {
-            matches!(
-                i.op,
-                Opcode::PendingMutation | Opcode::FailedMutation | Opcode::FailureMutation
-            )
-            .then_some(i.args[0] as u32)
-        })
-}
-
 fn expr_may_change_post_boot(
     plan: &Plan,
     code: exact_plan::Code,
@@ -268,8 +235,9 @@ fn expr_may_change_post_boot(
         .publication_work
         .native_route_timer_checks
         .update(|n| n + 1);
-    first_resource_read(plan, code).is_some()
-        || first_mutation_read(plan, code).is_some()
+    crate::active::walk(plan, vec![code])
+        .iter()
+        .any(|i| crate::active::reads_request_state(i.op))
         || crate::url_inputs::reads(plan, code, false).is_some()
         || crate::active::access(plan, code, Opcode::LoadSlot)
             .into_iter()
@@ -354,7 +322,7 @@ fn extend_written(
 }
 
 fn invariants<'a>(plan: &'a Plan) -> &'a Invariants {
-    plan.facts.native_route.get_or_init(|| {
+    plan.facts.view.native_route.get_or_init(|| {
         #[cfg(test)]
         plan.facts
             .publication_work
@@ -414,14 +382,16 @@ fn check_expr_reason_inner(
     location: Option<NodeLocation>,
     visiting: &mut BTreeSet<u32>,
 ) -> Option<Reason> {
-    if let Some(resource) = first_resource_read(plan, code) {
+    // A resource refusal takes precedence even if a mutation is read first.
+    let reads = crate::active::walk(plan, vec![code]);
+    if let Some(i) = reads.iter().find(|i| crate::active::reads_resource(i.op)) {
         return Some(Reason::Resource {
-            resource: authored_name(plan.str(plan.resources[resource as usize].name)),
+            resource: authored_name(plan.str(plan.resources[i.args[0] as usize].name)),
         });
     }
-    if let Some(mutation) = first_mutation_read(plan, code) {
+    if let Some(i) = reads.iter().find(|i| crate::active::reads_mutation(i.op)) {
         return Some(Reason::Mutation {
-            mutation: authored_name(plan.str(plan.mutations[mutation as usize].name)),
+            mutation: authored_name(plan.str(plan.mutations[i.args[0] as usize].name)),
         });
     }
     for slot in crate::active::access(plan, code, Opcode::LoadSlot)
@@ -696,11 +666,8 @@ pub(crate) fn prove(
                 });
             }
         }
-        if let Some(href) = node.props.str(PropId::Href) {
-            let target = href.split('#').next().unwrap();
-            if target.starts_with('/') && !target.starts_with("//") {
-                targets.insert(target.to_string());
-            }
+        if let Some(target) = crate::routes::local_target(plan, node.props.str(PropId::Href)) {
+            targets.insert(target.to_string());
         }
     }
     for region in &plan.regions {

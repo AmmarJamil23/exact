@@ -132,13 +132,10 @@ impl Built {
 /// zero, a negative index counts from the end.
 pub(crate) fn clamp(index: f64, len: usize) -> usize {
     let len_f = len as f64;
-    #[cfg(not(exact_core_no_std))]
-    let i = if index.is_nan() { 0.0 } else { index.trunc() };
-    #[cfg(exact_core_no_std)]
     let i = if index.is_nan() {
         0.0
     } else {
-        libm::trunc(index)
+        crate::float::trunc(index)
     };
     if i < 0.0 {
         (len_f + i).max(0.0) as usize

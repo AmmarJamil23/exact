@@ -194,7 +194,7 @@ class ExactBackgroundCoordinator(
     internal fun successorPredWorkIdKey(taskId: String): String = ExactBackgroundPrefs.successorPredWorkIdKey(taskId)
 
     private fun commitOrThrow(editor: SharedPreferences.Editor) =
-        check(editor.commit()) { "background schedule state was not persisted" }
+        check(editor.commitPreservingInterrupt()) { "background schedule state was not persisted" }
 
     private fun snapshotPriorLocked(taskId: String) = ExactBackgroundPrefs.snapshotPrior(owners, taskId)
     private fun putPrior(editor: SharedPreferences.Editor, taskId: String, prior: ExactBackgroundPriorSpec) =
@@ -206,7 +206,7 @@ class ExactBackgroundCoordinator(
         for ((taskId, prior) in pendingRestores) {
             putPrior(editor, taskId, prior)
         }
-        check(editor.commit()) {
+        check(editor.commitPreservingInterrupt()) {
             "an earlier rollback of ${pendingRestores.keys} was not persisted"
         }
         pendingRestores.clear()
@@ -216,7 +216,7 @@ class ExactBackgroundCoordinator(
         val prior = pendingRestores[taskId] ?: return true
         val editor = owners.edit()
         putPrior(editor, taskId, prior)
-        if (!editor.commit()) return false
+        if (!editor.commitPreservingInterrupt()) return false
         pendingRestores.remove(taskId)
         return true
     }
@@ -231,7 +231,7 @@ class ExactBackgroundCoordinator(
             val editor = owners.edit()
             removeOneShotKeys(editor, taskId)
             editor.remove(successorPredWorkIdKey(taskId))
-            if (!editor.commit()) return false
+            if (!editor.commitPreservingInterrupt()) return false
         }
         pendingOneShotCleanups.remove(taskId)
         retryingOneShotTasks.remove(taskId)
@@ -253,7 +253,7 @@ class ExactBackgroundCoordinator(
         if (curId == null || curId == checkId) {
             removeOneShotKeys(editor, taskId)
         }
-        if (!editor.commit()) return true
+        if (!editor.commitPreservingInterrupt()) return true
         retryingOneShotTasks.remove(taskId)
         pendingOneShotCleanups.remove(taskId)
         return false
@@ -277,7 +277,7 @@ class ExactBackgroundCoordinator(
         val hasPeriodic = owners.getString(accountKey(taskId), null) != null
         val pendingConfirm = owners.getBoolean(pendingConfirmKey(taskId), false)
         if (hasPeriodic && !pendingConfirm) {
-            owners.edit().remove(pendingCancelPeriodicKey(taskId)).commit()
+            owners.edit().remove(pendingCancelPeriodicKey(taskId)).commitPreservingInterrupt()
             return
         }
         if (hasPeriodic && (obsoleteId == "*" || obsoleteId == owners.getString(periodicWorkIdKey(taskId), null))) {
@@ -289,13 +289,13 @@ class ExactBackgroundCoordinator(
                 obsoleteId,
             ) ?: return
             if (!stillThere) {
-                owners.edit().remove(pendingCancelPeriodicKey(taskId)).commit()
+                owners.edit().remove(pendingCancelPeriodicKey(taskId)).commitPreservingInterrupt()
                 return
             }
         }
         runCatching {
             scheduler.cancelUniqueWork(ExactBackgroundSession.uniquePeriodicWorkName(taskId))
-            owners.edit().remove(pendingCancelPeriodicKey(taskId)).commit()
+            owners.edit().remove(pendingCancelPeriodicKey(taskId)).commitPreservingInterrupt()
         }
     }
 
@@ -345,8 +345,7 @@ class ExactBackgroundCoordinator(
                     if (workId != null) editor.putString(oneShotWorkIdKey(taskId), workId)
                 }
                 if (needsPeriodicCancel) {
-                    val cancelTarget = if (priorA?.pendingConfirm == true) "*" else (priorA?.periodicWorkId ?: "*")
-                    editor.putString(pendingCancelPeriodicKey(taskId), cancelTarget)
+                    editor.putString(pendingCancelPeriodicKey(taskId), priorA.periodicCancelTarget)
                 }
                 ExactBackgroundPrefs.removeTakeoverKeys(editor, taskId)
             }
@@ -461,11 +460,11 @@ class ExactBackgroundCoordinator(
         removeOneShotKeys(editor, taskId)
         removeSuccessorKeys(editor, taskId)
         ExactBackgroundPrefs.removeTakeoverKeys(editor, taskId)
-        if (editor.commit()) pendingRestores.remove(taskId)
+        if (editor.commitPreservingInterrupt()) pendingRestores.remove(taskId)
         clearRetryAndCleanupStateLocked(taskId)
         runCatching {
             scheduler.cancelUniqueWork(ExactBackgroundSession.uniquePeriodicWorkName(taskId))
-            owners.edit().remove(pendingCancelPeriodicKey(taskId)).commit()
+            owners.edit().remove(pendingCancelPeriodicKey(taskId)).commitPreservingInterrupt()
         }
         runCatching { scheduler.cancelUniqueWork(ExactBackgroundSession.uniqueOneShotWorkName(taskId)) }
     }
@@ -628,7 +627,7 @@ class ExactBackgroundCoordinator(
                 val editor = owners.edit()
                 removeOneShotKeys(editor, taskId)
                 editor.remove(successorPredWorkIdKey(taskId))
-                if (!editor.commit()) {
+                if (!editor.commitPreservingInterrupt()) {
                     pendingOneShotCleanups[taskId] = PendingCleanup(attempt.registrationToken, attempt.workId)
                     return false
                 }
@@ -643,7 +642,7 @@ class ExactBackgroundCoordinator(
                 )
             if (stillCurrent) {
                 retryingOneShotTasks.add(taskId)
-                owners.edit().putBoolean(retryingOneShotKey(taskId), true).commit()
+                owners.edit().putBoolean(retryingOneShotKey(taskId), true).commitPreservingInterrupt()
                 pruneStaleSuccessorLocked(taskId)
             }
             return true
@@ -880,7 +879,7 @@ class ExactBackgroundCoordinator(
             .putString(priorTakeoverKey(taskId), ExactBackgroundPriorCodec.encode(prior))
             .putLong(tokenKey(taskId), next.registrationToken)
             .remove(retryingOneShotKey(taskId))
-        if (!edit.commit()) {
+        if (!edit.commitPreservingInterrupt()) {
             pendingRestores[taskId] = prior
             throw IllegalStateException("background schedule state was not persisted")
         }
@@ -893,7 +892,7 @@ class ExactBackgroundCoordinator(
         } catch (failure: Throwable) {
             val restoreSucc = owners.edit()
             putPrior(restoreSucc, taskId, prior)
-            if (!restoreSucc.commit()) {
+            if (!restoreSucc.commitPreservingInterrupt()) {
                 pendingRestores[taskId] = prior
             }
             throw failure
@@ -915,7 +914,7 @@ class ExactBackgroundCoordinator(
         ExactBackgroundPrefs.removeSuccessorKeys(editor, taskId)
 
     private fun clearSuccessorLocked(taskId: String) {
-        owners.edit().also { removeSuccessorKeys(it, taskId) }.commit()
+        owners.edit().also { removeSuccessorKeys(it, taskId) }.commitPreservingInterrupt()
     }
 
     internal fun isEpochCurrent(accountId: String, expectedEpoch: Long): Boolean =
@@ -1017,7 +1016,7 @@ class ExactBackgroundCoordinator(
                 } else {
                     succEdit.remove(successorPredWorkIdKey(request.taskId))
                 }
-                if (!succEdit.commit()) {
+                if (!succEdit.commitPreservingInterrupt()) {
                     pendingRestores[request.taskId] = priorSucc
                     throw IllegalStateException("background schedule state was not persisted")
                 }
@@ -1090,7 +1089,7 @@ class ExactBackgroundCoordinator(
                 removePeriodicKeys(claim, request.taskId)
                 removeSuccessorKeys(claim, request.taskId)
             }
-            if (!claim.commit()) {
+            if (!claim.commitPreservingInterrupt()) {
                 pendingRestores[request.taskId] = prior
                 throw IllegalStateException("background schedule state was not persisted")
             }
@@ -1104,7 +1103,7 @@ class ExactBackgroundCoordinator(
             } catch (failure: Throwable) {
                 val restoreOneShot = owners.edit()
                 putPrior(restoreOneShot, request.taskId, prior)
-                if (!restoreOneShot.commit()) {
+                if (!restoreOneShot.commitPreservingInterrupt()) {
                     pendingRestores[request.taskId] = prior
                     throw IllegalStateException(
                         "enqueue of ${request.taskId} failed and prior state was not restored",
@@ -1119,8 +1118,7 @@ class ExactBackgroundCoordinator(
             ExactBackgroundPrefs.commitConfirmOrRollback(owners, pendingRestores, request.taskId) { confirm ->
                 confirm.remove(pendingOneShotKey(request.taskId))
                 if (needsPeriodicCancel) {
-                    val cancelTarget = if (prior.pendingConfirm) "*" else (prior.periodicWorkId ?: "*")
-                    confirm.putString(pendingCancelPeriodicKey(request.taskId), cancelTarget)
+                    confirm.putString(pendingCancelPeriodicKey(request.taskId), prior.periodicCancelTarget)
                 }
                 ExactBackgroundPrefs.removeTakeoverKeys(confirm, request.taskId)
                 if (hasLeftoverSuccessor) removeSuccessorKeys(confirm, request.taskId)
@@ -1129,7 +1127,7 @@ class ExactBackgroundCoordinator(
                 active?.revoked?.set(true)
                 if (needsPeriodicCancel) {
                     scheduler.cancelUniqueWork(ExactBackgroundSession.uniquePeriodicWorkName(request.taskId))
-                    owners.edit().remove(pendingCancelPeriodicKey(request.taskId)).commit()
+                    owners.edit().remove(pendingCancelPeriodicKey(request.taskId)).commitPreservingInterrupt()
                 }
             }
         }
@@ -1232,7 +1230,7 @@ class ExactBackgroundCoordinator(
                 removeOneShotKeys(claim, request.taskId)
                 removeSuccessorKeys(claim, request.taskId)
             }
-            if (!claim.commit()) {
+            if (!claim.commitPreservingInterrupt()) {
                 pendingRestores[request.taskId] = prior
                 throw IllegalStateException("background schedule state was not persisted")
             }
@@ -1251,7 +1249,7 @@ class ExactBackgroundCoordinator(
             } catch (failure: Throwable) {
                 val restore = owners.edit()
                 putPrior(restore, request.taskId, prior)
-                if (!restore.commit()) {
+                if (!restore.commitPreservingInterrupt()) {
                     pendingRestores[request.taskId] = prior
                     throw IllegalStateException(
                         "enqueue of ${request.taskId} failed and prior state was not restored",

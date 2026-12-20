@@ -1,4 +1,4 @@
-use super::SwiftHooks;
+use super::{SwiftHooks, SwiftSource};
 use std::fmt::Write;
 
 pub const TEXT_INPUT_HINTS: &str = r#"  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {
@@ -33,15 +33,40 @@ pub fn standalone_search_hooks(padded_fields: bool) -> String {
 
 impl SwiftHooks {
     pub(super) fn emit_control_hooks(&self, out: &mut String) {
-        if !self.radio_segments {
+        out.when(
+            self.window_tint,
+            r#"@MainActor private let appAccent: UIColor? = {
+  guard let value = Bundle.main.object(forInfoDictionaryKey: "ExactAccentColor") else { return nil }
+  guard let pair = value as? [UInt32], pair.count == 2 else {
+    preconditionFailure("Rebuild the app with a light and dark ExactAccentColor pair")
+  }
+  return controlColour(pair[0], pair[1])
+}()
+@MainActor func applyWindowAccent(_ window: UIWindow) {
+  if let appAccent { window.tintColor = appAccent }
+}
+"#,
+        );
+        if self.radio_segments {
+            methods! { out, "@MainActor ";
+                self.window_tint, "applySegmentAccent(_ control: UISegmentedControl)" => r#"
+    guard appAccent != nil else { return }
+    control.selectedSegmentTintColor = .tintColor
+    let ink = UIColor { UIColor.tintColor.contrastingForeground(with: $0) }
+    control.setTitleTextAttributes([.foregroundColor: ink], for: .selected)
+  "#;
+            }
+            out.when(
+                self.scroll_touch,
+                "extension RadioSegments: SceneTapTarget {}\n",
+            );
+        } else {
             out.push_str(
                 r#"struct RadioGroups {
   @inline(__always) func dispose() {}
 }
 "#,
             );
-        } else if self.scroll_touch {
-            out.push_str("extension RadioSegments: SceneTapTarget {}\n");
         }
         if self.select_control {
             let deliver = if self.captured_shown || self.canvas_field_events {

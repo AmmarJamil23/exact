@@ -68,9 +68,12 @@ impl BoxShadows {
         if css.eq_ignore_ascii_case("none") {
             return Ok(Self(Vec::new()));
         }
+        if !css.as_bytes().contains(&b',') {
+            return Ok(Self(vec![one_shadow(css)?]));
+        }
         let mut items = [""; MAX_SHADOWS];
         let mut count = 0usize;
-        for piece in shadow_parts(css, ',').map(str::trim) {
+        for piece in shadow_parts(css, b',').map(str::trim) {
             if count == MAX_SHADOWS {
                 return Err("at most 8 shadows in one box-shadow");
             }
@@ -103,7 +106,12 @@ impl BoxShadows {
         if self.0.is_empty() {
             return "none".into();
         }
-        let mut out = String::with_capacity(self.0.len() * 36);
+        let cap: usize = self
+            .0
+            .iter()
+            .map(|s| 30 + usize::from(s.inset) * 6 + color_estimate(s.color))
+            .sum();
+        let mut out = String::with_capacity(cap);
         for (i, s) in self.0.iter().enumerate() {
             if i > 0 {
                 out.push_str(", ");
@@ -125,11 +133,19 @@ impl BoxShadows {
     }
 }
 
+fn color_estimate(color: ColorValue) -> usize {
+    match color {
+        ColorValue::Fixed(_) => 9,
+        ColorValue::LightDark(..) => 34,
+        _ => 28,
+    }
+}
+
 fn one_shadow(text: &str) -> Result<BoxShadow, &'static str> {
     let mut lengths = [0.0f32; 4];
     let mut nlen = 0usize;
     let (mut color, mut inset, mut closed) = (None, false, false);
-    for token in shadow_parts(text, ' ').filter(|word| !word.is_empty()) {
+    for token in shadow_tokens(text) {
         if token.eq_ignore_ascii_case("inset") {
             if inset {
                 return Err("`inset` once per shadow");
@@ -181,16 +197,28 @@ fn one_shadow(text: &str) -> Result<BoxShadow, &'static str> {
 }
 
 /// A stray closing parenthesis in a shadow leaves subsequent separators at the top level.
-fn shadow_parts(text: &str, sep: char) -> impl Iterator<Item = &str> {
-    let mut depth = 0usize;
-    text.split(move |c: char| {
-        match c {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            _ => return depth == 0 && (c == sep || (sep == ' ' && c.is_ascii_whitespace())),
+fn shadow_parts(text: &str, sep: u8) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let text = rest.take()?;
+        let mut depth = 0usize;
+        for (i, b) in text.bytes().enumerate() {
+            match b {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                _ if depth == 0 && (b == sep || (sep == b' ' && b.is_ascii_whitespace())) => {
+                    rest = Some(&text[i + 1..]);
+                    return Some(&text[..i]);
+                }
+                _ => {}
+            }
         }
-        false
+        Some(text)
     })
+}
+
+fn shadow_tokens(text: &str) -> impl Iterator<Item = &str> {
+    shadow_parts(text, b' ').filter(|word| !word.is_empty())
 }
 
 /// CSS `text-shadow`: `none`, or one shadow under the node's glyphs and
@@ -226,13 +254,13 @@ impl TextShadow {
         if css.eq_ignore_ascii_case("none") {
             return Ok(Self(None));
         }
-        if css.contains(',') && shadow_parts(css, ',').nth(1).is_some() {
+        if css.as_bytes().contains(&b',') && shadow_parts(css, b',').nth(1).is_some() {
             return Err("one shadow: CSS's comma-separated list is not implemented");
         }
         let mut lengths = [0.0f32; 4];
         let mut nlen = 0usize;
         let (mut color, mut closed) = (None, false);
-        for token in shadow_parts(css, ' ').filter(|word| !word.is_empty()) {
+        for token in shadow_tokens(css) {
             if let Some(n) = parse_pixel_length(token) {
                 if closed {
                     return Err("the lengths are written together: <offset-x> <offset-y> [<blur>], the colour before or after them");
@@ -293,7 +321,7 @@ impl TextShadow {
         let Some(s) = &self.0 else {
             return "none".into();
         };
-        let mut out = String::with_capacity(32);
+        let mut out = String::with_capacity(24 + s.color.map_or(12, color_estimate));
         let _ = write!(
             out,
             "{}px {}px {}px ",

@@ -3,15 +3,20 @@
 use super::*;
 use contract_syntax::RouteParamKindAst;
 
+#[path = "routes_reserved.rs"]
+mod reserved;
+use reserved::Pattern;
+pub use reserved::{conflict, overlapping_captures, reservations, Reservation};
 #[path = "routes_guards.rs"]
 mod guards;
 #[path = "routes_sheets.rs"]
 mod sheets;
 pub(super) use guards::check_route_guards;
+pub use guards::{external_link, under_prefix};
 #[path = "routes_pages.rs"]
 mod pages;
-pub use pages::is_external_pages_call;
 pub(super) use pages::pages_source;
+pub use pages::{is_external_pages_call, validate_typed_param};
 
 /// The router's table of the routes the author declared, unchecked: what a
 /// location is matched against at run time (`Table::matches`), so what a
@@ -79,10 +84,10 @@ fn escape_spelling(pattern: &str) -> Option<String> {
 }
 
 /// Check route order and shape against the supplied domains and locate the failing declaration.
-pub fn check_table(
-    routes: &contract_syntax::RoutesDecl,
-    table: &exact_route::Table,
-) -> Result<(), TypeError> {
+pub fn check_table(file: &File, table: &exact_route::Table) -> Result<(), TypeError> {
+    let Some(routes) = &file.routes else {
+        return Ok(());
+    };
     if let Err(e) = table.check() {
         let id = match e.code.as_str() {
             "route-duplicate" => "route-duplicate",
@@ -91,9 +96,14 @@ pub fn check_table(
             "route-root" => "route-root",
             _ => "route-pattern",
         };
+        let message = if id == "route-shadowed" {
+            conflict(file, table, Some(&table.routes[e.route].name), false).unwrap_or(e.message)
+        } else {
+            e.message
+        };
         return err(
             id,
-            e.message,
+            message,
             routes.rows.get(e.route).map_or(routes.span, |r| r.span),
         );
     }
@@ -123,7 +133,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
             route.allowed_values = Some(Vec::new());
         }
     }
-    check_table(routes, &table)?;
+    check_table(file, &table)?;
     for route in &mut table.routes {
         route.allowed_values = None;
     }
@@ -560,17 +570,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
         }
     }
     // Validate static acyclic single-hop redirect rows (`LLP 1209` D1/D2).
-    fn segs_of(p: &str) -> Vec<&str> {
-        p.split('/').filter(|s| !s.is_empty()).collect()
-    }
-    fn intersects(a: &[&str], b: &[&str]) -> bool {
-        a.len() == b.len()
-            && a.iter()
-                .zip(b)
-                .all(|(x, y)| x == y || x.starts_with(':') || y.starts_with(':'))
-    }
-    let mut redirect_patterns: Vec<Vec<&str>> = Vec::with_capacity(routes.redirects.len());
-    for rd in &routes.redirects {
+    for (i, rd) in routes.redirects.iter().enumerate() {
         if !matches!(rd.status, 301 | 302 | 307 | 308) {
             return err(
                 "route-redirect",
@@ -591,45 +591,47 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
         for tp in &rd.typed_params {
             check_enum(&tp.kind, tp.span)?;
         }
-        let rsegs = segs_of(&rd.from_pattern);
-        if redirect_patterns
-            .iter()
-            .any(|prev| intersects(prev, &rsegs))
-        {
-            return err(
-                "route-redirect",
-                format!(
-                    "redirect pattern `{}` overlaps an earlier redirect",
-                    rd.from_pattern
-                ),
-                rd.span,
-            );
+        let redirect = Pattern::redirect(rd);
+        let src_captures: std::collections::BTreeSet<_> = redirect
+            .parts()
+            .filter_map(|s| s.strip_prefix(':'))
+            .collect();
+        for prev in &routes.redirects[..i] {
+            if let Some(overlap) = redirect.redirect_overlap(&Pattern::redirect(prev), file) {
+                return err(
+                    "route-redirect",
+                    format!(
+                        "Redirects {} and {} {overlap}. Choose disjoint patterns.",
+                        prev.from_pattern, rd.from_pattern
+                    ),
+                    rd.span,
+                );
+            }
         }
         // A literal redirect may reclaim a retired slug from a closed-domain static
         // `pages=` route (`LLP 1235` D2: e.g. `redirect "/docs/intro" -> home` after
         // removing `"intro"` from `doc "/docs/:slug" render=build pages=slugs`);
         // `contract/cli/src/route_pages.rs` still rejects any overlap with an active
         // enumerated slug!
-        let overlaps_route = routes.rows.iter().filter(|r| !r.notfound).any(|r| {
-            if !intersects(&segs_of(&r.pattern), &rsegs) {
-                return false;
+        for row in routes.rows.iter().filter(|r| !r.notfound) {
+            if src_captures.is_empty()
+                && row
+                    .fields
+                    .iter()
+                    .any(|f| f.name == "pages" && !is_external_pages_call(&f.value, shapes))
+            {
+                continue;
             }
-            let is_literal_redirect = !rsegs.iter().any(|s| s.starts_with(':'));
-            let is_static_pages_route = r
-                .fields
-                .iter()
-                .any(|f| f.name == "pages" && !is_external_pages_call(&f.value, shapes));
-            !(is_literal_redirect && is_static_pages_route)
-        });
-        if overlaps_route {
-            return err(
-                "route-redirect",
-                format!(
-                    "redirect pattern `{}` overlaps a declared route pattern (redirects must be disjoint and acyclic)",
-                    rd.from_pattern
-                ),
-                rd.span,
-            );
+            if let Some(overlap) = redirect.redirect_overlap(&Pattern::route(row, None), file) {
+                return err(
+                    "route-redirect",
+                    format!(
+                        "Redirect {} to {} and route {} {overlap}. Choose disjoint patterns.",
+                        rd.from_pattern, rd.to_route, row.name
+                    ),
+                    rd.span,
+                );
+            }
         }
         let Some(target) = routes
             .rows
@@ -642,10 +644,9 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
                 rd.span,
             );
         };
-        let src_captures: std::collections::BTreeSet<&str> =
-            rsegs.iter().filter_map(|s| s.strip_prefix(':')).collect();
-        for dst in segs_of(&target.pattern)
-            .iter()
+        for dst in target
+            .pattern
+            .split('/')
             .filter_map(|s| s.strip_prefix(':'))
         {
             if !src_captures.contains(dst) {
@@ -659,7 +660,6 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
                 );
             }
         }
-        redirect_patterns.push(rsegs);
     }
     // @ref LLP 1116.009 D2 — the `notfound` the compiler writes, beside the
     // table the author wrote and checked: the check above is of that table,
@@ -1220,10 +1220,15 @@ pub fn check_reserved_paths(file: &File) -> Result<(), TypeError> {
     if file.fns.iter().any(|f| f.name == "path") {
         return Ok(());
     }
+    let extended = overlapping_captures(routes).then(|| table(routes));
     for call in calls(file, "path") {
         let Expr::Call(_, args, span) = call else {
             continue;
         };
+        if let Some(table) = &extended {
+            reservations(table, args, *span)?;
+            continue;
+        }
         let [Expr::Str(name, _), values @ ..] = args.as_slice() else {
             continue;
         };

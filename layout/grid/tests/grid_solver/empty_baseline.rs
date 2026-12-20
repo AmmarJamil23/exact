@@ -218,3 +218,23 @@ fn last_baseline_shares_the_orthogonal_border_edge_unless_a_margin_is_auto() {
     assert_eq!(items[1].0.y, px(72));
     assert_eq!(items[2].0.y, px(84));
 }
+
+#[test]
+fn empty_grid_padding_uses_the_parents_inline_axis() {
+    for budget in [1, u32::MAX] {
+        let mut parent = source(vec![length(80.)], vec![length(40.)]);
+        parent.writing.mode = WritingMode::VerticalRl;
+        let (mut tree, root, items) = fixture(parent, 1);
+        let mut child = source(vec![], vec![]);
+        child.padding = [LengthValue::Percent(0.125); 4];
+        tree.set_style(items[0], child);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let (id, _, _) = run(&mut job, root, budget);
+        let cell = job.arena().get(id).children.get(0).unwrap().fragment;
+        assert_eq!(
+            job.arena().get(cell).padding.left,
+            px(10),
+            "budget {budget}"
+        );
+    }
+}

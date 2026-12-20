@@ -30,6 +30,46 @@ pub(super) fn declared_build_environment(name: &str) -> bool {
     )
 }
 
+pub(super) fn build_environment(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    declared_build_environment(name)
+        || [
+            "CARGO_PROFILE_",
+            "CARGO_TARGET_",
+            "CARGO_BUILD_",
+            "CARGO_CFG_",
+            "CARGO_FEATURE_",
+            "RUSTC_",
+            "RUSTFLAGS",
+            "RUSTDOCFLAGS",
+            "SOURCE_DATE_EPOCH",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "MACOSX_DEPLOYMENT_TARGET",
+            "IPHONEOS_DEPLOYMENT_TARGET",
+            "CC_",
+            "CFLAGS",
+            "AR_",
+            "CXX_",
+            "CXXFLAGS",
+            "LDFLAGS",
+        ]
+        .into_iter()
+        .any(|prefix| name.starts_with(prefix))
+            && !matches!(
+                name,
+                "CARGO_TARGET_DIR" | "CARGO_BUILD_JOBS" | "CARGO_BUILD_TARGET_DIR"
+            )
+        || matches!(name, "RUSTC" | "CC" | "AR" | "CXX" | "CARGO_INCREMENTAL")
+}
+
+pub(super) fn frame(hash: &mut sha2::Sha256, value: &[u8]) {
+    use sha2::Digest;
+    hash.update((value.len() as u64).to_le_bytes());
+    hash.update(value);
+}
+
 /// What `input-check` reads, where Cargo's records of the host recipes put it.
 #[derive(Debug, PartialEq)]
 pub struct HostInputs {

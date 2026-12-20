@@ -22,6 +22,8 @@ pub mod canvas;
 mod commands;
 #[cfg(all(feature = "commands", any(feature = "local", feature = "reads")))]
 pub mod data;
+#[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+mod direct;
 #[cfg(feature = "transfers")]
 mod drag;
 #[cfg(feature = "providers")]
@@ -490,7 +492,8 @@ impl WindowState {
                     && !ordering
                     && !c.modal
                     && c.parent.is_none();
-                layer.project_rows(target, &mut controls, &self.input, allow, &mut old);
+                let program = c.port.as_ref().and_then(|p| p.program.as_ref());
+                layer.project_rows(target, &mut controls, &self.input, allow, program, &mut old);
             }
             #[cfg(feature = "providers")]
             if let Some(child) = &mut native.child {
@@ -863,6 +866,15 @@ fn show<const MOTION: bool, H: Http + 'static>(
     let catalogue = vector::decode(&app)?;
     let mut options = Options::single(&app, &plan, entry, dev);
     options.motion::<MOTION>(&plan);
+    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    if !MOTION
+        && !dev
+        && options.entry.url() == "/"
+        && std::env::var_os("EXACT_WAYLAND").is_some_and(|s| s == "direct")
+    {
+        options.direct = direct::supports(&plan);
+        options.first = direct::First::lower(&plan);
+    }
     let name = app.name.clone();
     let start = worker::work::<MOTION, _, H>(plan, options.reorder, catalogue, move |_| {
         let http = open(&app)?;
@@ -873,6 +885,10 @@ fn show<const MOTION: bool, H: Http + 'static>(
 
 #[derive(Default)]
 struct Options {
+    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    first: Option<direct::First>,
+    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    direct: bool,
     #[cfg(feature = "transfers")]
     photos: api::photos::Photos,
     entry: LaunchUrl,
@@ -963,6 +979,16 @@ fn window(
     options: Options,
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
+    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    if options.direct
+        && !options.dev
+        && options.gesture.is_none()
+        && std::env::var_os("EXACT_WAYLAND").is_some_and(|s| s == "direct")
+    {
+        if let Ok(display) = wayland_client::Connection::connect_to_env() {
+            return direct::run(display, &name, options, launch);
+        }
+    }
     gtk4::init().map_err(|e| e.to_string())?;
     glib::MainContext::default().block_on(session(name, options, launch))
 }

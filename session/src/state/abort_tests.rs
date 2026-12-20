@@ -88,12 +88,8 @@ impl crate::Carries for AbortingSibling {
         self.inner.test_preference(name, value)
     }
 
-    fn test_viewport(
-        &mut self,
-        size: exact_engine_api::Viewport,
-        edges: exact_engine_api::SafeAreaInsets,
-    ) -> Verdict {
-        self.inner.test_viewport(size, edges)
+    fn test_viewport(&mut self, sample: exact_engine_api::ViewportSample) -> Verdict {
+        self.inner.test_viewport(sample)
     }
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         self.inner.take_calls()
@@ -226,4 +222,11 @@ component Notes:
     let last = state.record(&crate::api::Range::Last).unwrap();
     assert_eq!(last[0].completed, Some(live));
     assert_eq!(state.engine.detail_reads.get(), 1);
+
+    state.engine.detail_reads.set(0);
+    let crate::api::Why::Request(request) = state.why(&live.to_string()).unwrap() else {
+        panic!("expected the live request")
+    };
+    assert_eq!(request.settled.unwrap().by.turn, last[0].turn);
+    assert_eq!(state.engine.detail_reads.get(), 2, "issue and delivery");
 }

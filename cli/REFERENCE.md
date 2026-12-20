@@ -52,7 +52,7 @@ Verbs:
   test             Run authored Contract tests in fresh hostless sessions.
   verify           Check hostless app facts and print a receipt.
   update           Move the app's toolchain pin to the qualified release.
-  dev              Serve the app locally with live reload and interactive platform launch keys.
+  dev              Preview the app with live reload and platform shortcuts.
   fmt              Format a Contract source file without changing literal spelling.
   check            Check Contract files and host admission or emit editor grammars.
   setup            Check host prerequisites.
@@ -60,9 +60,9 @@ Verbs:
   build            Build Web, Mac or Linux, stamp iOS, or export mobile packages.
   push             Check, stage or publish local updates.
   symbolicate      Resolve a release fault record offline against a sidecar symbol archive.
-  migrate          Emit the exact2-to-exact3 migration checklist or 1.0 stability inventory.
+  migrate          Inspect an Exact 2 project or migrate one Contract file.
   feedback         Capture, audit, stage, and submit Authoring Diaries v2 feedback.
-  module           Create or inspect app-owned native modules.
+  module           Create, install or inspect app-owned native modules.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -1143,27 +1143,27 @@ Its result, when it passes:
 ### `dev`
 
 ```text
-exact dev: Serve the app locally with live reload and interactive platform launch keys.
+exact dev: Preview the app with live reload and platform shortcuts.
 
-Usage: exact dev [host] [--port <integer>] [--sim <string>] [--pick] [--no-interactive] [--once]
+Usage: exact dev [host] [--port <integer>] [--sim <string>] [--pick] [--no-interactive] [--once] [--lan]
 
-Watches the app in the current directory and rebuilds with live reload. For
-web or iOS, serves its development web build on loopback HTTP and offers
-single-key TTY shortcuts (w web, i iOS Simulator, Shift+I pick simulator,
-m macOS, r rebuild, l logs, q quit). For `macos`, stamps and launches the
-native macOS dev host without starting the web server unless `w` is pressed.
-Linux opens a native window and restarts it after a valid edit. Saved
-data uses a separate dev directory. Pass `--once` to build and return.
+Watches the app in the current directory and reloads it on edits. The web
+preview uses loopback HTTP by default. In a terminal, press w for web, i
+for iOS Simulator, Shift+I to pick a simulator, m for macOS, r to rebuild,
+l for logs or q to quit. The macOS host starts the web server only when
+you press w. Linux restarts the native window on valid edits and keeps
+development data separate.
 
 Hosts: web, ios, macos, linux; optional (with none, serves the app interactively).
 Target: none.
 Arguments:
-  --port <integer>  optional. Loopback HTTP port (0 selects an ephemeral port; omitted scans 8765..=8864).
+  --port <integer>  optional. HTTP port. Use 0 for an ephemeral port or omit the flag to scan 8765..=8864.
   --sim <string>  optional. iOS Simulator UDID, exact name, or unambiguous iOS substring.
 Flags:
   --pick            Open an interactive iOS Simulator picker before launching iOS.
   --no-interactive  Disable TTY single-key controls and interactive pickers.
-  --once            Build once (and resolve the target simulator if `ios`), return the envelope, and exit.
+  --once            Build, resolve the simulator for iOS, and exit.
+  --lan             Share the web preview on a trusted private IPv4 network.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns, device.
 Progress: events. Cancellation: instant.
@@ -1252,19 +1252,22 @@ Its result, when it passes:
 ### `module`
 
 ```text
-exact module: Create or inspect app-owned native modules.
+exact module: Create, install or inspect app-owned native modules.
 
 Usage: exact module <action> <name> [--receipt <string>] [--app <string>]
 
 `exact module new barcode` adds local/barcode to app.json and writes
 module.contract and web, iOS, Android and macOS providers in modules/barcode.
+`exact module install NAME` adds an editable Apple camera, contacts,
+reminders, speech or storage provider. Camera also supports the web.
+Storage also supports Android.
 `exact module inspect ios` lists public members and grants.
 Add --receipt candidate.json to export a candidate for push.
 
 Hosts: none; it takes no host.
-Target: <action>, required. Use new or inspect.
+Target: <action>, required. Use new, install or inspect.
 Arguments:
-  <name>  required. Slug for new or ios, android, macos or web for inspect.
+  <name>  required. Module name for new or install, or ios, android, macos or web for inspect.
   --receipt <string>  optional. Write the candidate to a new file.
   --app <string>  optional. The app directory.
 Global flags: --json, --strict, --help.
@@ -1318,23 +1321,23 @@ Its result, when it passes:
 ### `migrate`
 
 ```text
-exact migrate: Emit the exact2-to-exact3 migration checklist or 1.0 stability inventory.
+exact migrate: Inspect an Exact 2 project or migrate one Contract file.
 
-Usage: exact migrate [path] [--from-exact2] [--stability-inventory]
+Usage: exact migrate [path] [--from-exact2] [--write] [--stability-inventory]
 
-Prints the per-store-class exact2 migration checklist (LLP 1209.008 D4), or
-with `--stability-inventory` prints the generated P15 1.0 GA stability inventory
-and OS/SDK support policy (LLP 1209.008 D1, D3).
+Use --from-exact2 to inspect a directory, --write to rewrite one file,
+or --stability-inventory for the 1.0 inventory and OS policy.
 
 Hosts: none; it takes no host.
-Target: <path>, optional. Optional project directory.
+Target: <path>, optional. Project directory or .contract file.
 Flags:
-  --from-exact2          Produce the exact2-to-exact3 migration checklist.
-  --stability-inventory  Emit the P15 1.0 GA stability inventory and OS support policy.
+  --from-exact2          Inspect the project recursively.
+  --write                Rewrite one .contract file in place.
+  --stability-inventory  Print the 1.0 inventory.
 Global flags: --json, --strict, --help.
-Side effects: none.
+Side effects: writes-files.
 Progress: none. Cancellation: instant.
-Refusals: the parser's.
+Refusals: check.finding, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -1376,11 +1379,11 @@ Usage: exact check [host] [path] [--stdin-as <string>] [--stdin] [--overlays-std
 
 Checks a Contract entry (default `app.contract`) and its imports. Reports parse,
 type, analysis, assertion and lowering diagnostics with `exact fix` edits.
-A named host checks target admission. Without a host, `--strict` checks preview
-session admission. Both run without Cargo or a platform SDK (LLP 1258.003 D4.2).
+Check each host configured in app.json for app.contract. Name one host to
+check only it. With no host, --strict also checks preview admission.
 For one editor buffer, use `--stdin` with optional `--stdin-as <path>`.
 
-Hosts: web, ios, macos, android, linux; optional (with none, checks Contract and skips target admission).
+Hosts: web, ios, macos, android, linux; optional (with none, checks Contract and configured hosts).
 Target: <path>, optional. Contract file to check (default app.contract).
 Arguments:
   --stdin-as <string>  optional. Virtual path for resolving relative `use` imports with `--stdin`.
@@ -1668,10 +1671,9 @@ exact open: Open a URL in the app's session, starting the session if none runs.
 
 Usage: exact open [host] <url> [--handle]
 
-The app is the directory's app.contract. Its session holds one engine and the
-work it released, under .exact/, until it is closed; every later verb reaches
-it there. The first open boots at the URL; a later one navigates, as a link
-does.
+Opens this directory's app.contract at the URL. Later opens navigate.
+Web starts from the development publication. The session starts its
+hostless engine when an operation first needs it.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <url>, required. A URL the app's routes declare, such as /notes/2.
@@ -2653,7 +2655,7 @@ Its result, when it passes:
   "additionalProperties": false,
   "properties": {
     "closed": {
-      "description": "The hosts it closed, each having released what it held; `engine` when the session ended.",
+      "description": "The hosts that released their resources. Includes `engine` only when the session closes a running engine.",
       "items": {
         "type": "string"
       },
@@ -4790,7 +4792,7 @@ Its result, when it passes:
 ```text
 exact build: Build Web, Mac or Linux, stamp iOS, or export mobile packages.
 
-Usage: exact build [host] [--store-input <string>] [--expect <string>] [--profile <string>] [--sdk <string>] [--out <string>] [--host-pack <string>] [--bundle-id <string>] [--version <string>] [--build-number <string>] [--notary-profile <string>] [--sign-identity <string>] [--release] [--plan] [--unsigned] [--allow-unpinned-host-pack] [--export-host-pack] [--dmg]
+Usage: exact build [host] [--store-input <string>] [--expect <string>] [--profile <string>] [--sdk <string>] [--out <string>] [--host-pack <string>] [--bundle-id <string>] [--version <string>] [--build-number <string>] [--notary-profile <string>] [--sign-identity <string>] [--provisioning-profile <string>] [--device <string>] [--release] [--plan] [--unsigned] [--allow-unpinned-host-pack] [--export-host-pack] [--dmg]
 
 Use --release with play or app-store, --store-input, --expect and a fresh
 --out. --plan checks inputs offline without signing. A blocked plan exits zero.
@@ -4803,22 +4805,24 @@ Target: none.
 Arguments:
   --store-input <string>  optional. Prepared Play module or App Store archive directory.
   --expect <string>  optional. Independently approved input.json SHA-256.
-  --profile <string>  optional. E7 distribution profile: app-store, play, enterprise, app-drop, or direct.
-  --sdk <string>  optional. iOS SDK family: device (default) or simulator.
-  --out <string>  optional. Output directory for built or stamped artifacts.
-  --host-pack <string>  optional. Trusted unpacked iOS host pack or matching macOS MacHostPack directory.
-  --bundle-id <string>  optional. Override CFBundleIdentifier without mutating app.json.
-  --version <string>  optional. Set the Debian version or override CFBundleShortVersionString.
-  --build-number <string>  optional. Set a Linux build number or override CFBundleVersion.
-  --notary-profile <string>  optional. Submit a direct macOS release to Apple with this Keychain profile, then staple and verify tickets.
-  --sign-identity <string>  optional. Codesign identity for macOS --release hardened-runtime signing.
+  --profile <string>  optional. app-store, play, enterprise, app-drop or direct.
+  --sdk <string>  optional. iOS device (default) or simulator.
+  --out <string>  optional. Output directory.
+  --host-pack <string>  optional. Trusted iOS pack or macOS MacHostPack directory.
+  --bundle-id <string>  optional. Override CFBundleIdentifier.
+  --version <string>  optional. Debian version or CFBundleShortVersionString.
+  --build-number <string>  optional. Linux build number or CFBundleVersion.
+  --notary-profile <string>  optional. Notarize a direct macOS release with this Keychain profile and verify the stapled ticket.
+  --sign-identity <string>  optional. macOS release identity or iOS development certificate fingerprint.
+  --provisioning-profile <string>  optional. iOS development profile path for --sign-identity.
+  --device <string>  optional. Check the iPhone UDID against the profile.
 Flags:
   --release                   Request release packaging.
-  --plan                      Show the host and blockers without a build or download.
-  --unsigned                  Emit an unsigned .app and entitlements.plist.
-  --allow-unpinned-host-pack  Allow an iOS --host-pack whose commit differs from core.commit (ABI and digest checks still apply).
+  --plan                      List host and blockers offline.
+  --unsigned                  Emit an unsigned .app.
+  --allow-unpinned-host-pack  Allow another iOS host commit. ABI and digest checks still apply.
   --export-host-pack          Save this macOS Core archive and manifest in MacHostPack.
-  --dmg                       Package a macOS --release .app bundle into a UDZO .dmg image.
+  --dmg                       Package a macOS release as a UDZO image.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns.
 Progress: events. Cancellation: per-file.

@@ -161,10 +161,8 @@ pub(super) fn push_admission_missing(
     admission_sites: &Sites,
     guidance_for: impl Fn(&str) -> Option<String>,
     findings: &mut Vec<Diagnostic>,
-    error_count: &mut usize,
 ) {
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
-    let first = findings.len();
     let mut module = admission_sites
         .get("modules.send")
         .filter(|_| ctx.host == "ios" && missing.contains_key("modules.send"))
@@ -207,7 +205,6 @@ pub(super) fn push_admission_missing(
     if let Some((_, root)) = module {
         findings.push(root);
     }
-    *error_count += findings.len() - first;
 }
 
 pub(super) fn host_finding(
@@ -299,6 +296,13 @@ fn ranges_for_key(
     key: &str,
 ) -> Vec<Range> {
     let to_range = |(file, span)| span_to_range(ctx.cwd, sources, file, span);
+    if key == "host.macos.collection" {
+        let Some(mut range) = exact_apple_tool::build::collection_declaration_range(ctx.map) else {
+            return Vec::new();
+        };
+        range.file = rel_display(ctx.cwd, &range.file);
+        return vec![range];
+    }
     if key == "table.tools" {
         return ctx.map.tool_names().filter_map(to_range).collect();
     }

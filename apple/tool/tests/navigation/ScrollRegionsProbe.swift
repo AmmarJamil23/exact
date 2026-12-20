@@ -114,7 +114,10 @@ final class TrackingRootView: UIView {
   }
 }
 
+@MainActor func usesDocumentRegions(_ view: SessionView) -> Bool { view.readsRegions }
+
 final class SessionView: UIView {
+  var readsRegions = true
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(
     byteCount: 8, alignment: 8)
   var snapshot: Snapshot? = Snapshot()
@@ -224,6 +227,21 @@ struct ProbeMain {
     check(
       lastSentSample.regions.edges.1.3 == 16 && lastSentSample.regions.edges.1.1 == 18,
       "bare session lost its own margins: got \(lastSentSample.regions.edges.1)")
+
+    bare.readsRegions = false
+    let plain = FoldHost.ensure(on: bare)
+    _ = plain.sendSample(
+      session: bare.session!, view: bare, size: bare.bounds.size, font: 16,
+      insets: ExactSafeAreaInsets(top: 31), changed: true)
+    check(
+      !lastSentSample.regions.present && lastSentSample.safe_area.top == 31,
+      "safe-area-only session sampled document regions")
+    bare.layoutMargins.left += 10
+    bare.layoutIfNeeded()
+    let repeatReport = plain.sendSample(
+      session: bare.session!, view: bare, size: bare.bounds.size, font: 16,
+      insets: ExactSafeAreaInsets(top: 31), changed: false)
+    check(repeatReport == nil, "unread margins triggered a viewport report")
 
     // 2. Document-region padding credit pays the native side band on a plain vertical scroll
     //    without adding contentInset or horizontal travel.

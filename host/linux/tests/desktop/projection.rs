@@ -6,6 +6,8 @@ mod pickers;
 
 #[path = "composition.rs"]
 mod composition;
+#[path = "row_program.rs"]
+mod row_program;
 #[path = "semantics.rs"]
 mod semantics;
 
@@ -47,7 +49,7 @@ fn seeded_button_owns_its_swatch_and_leaves_the_canvas_clear() {
         &mut Vec::new(),
         &host.surface(),
         None,
-        Visits::default(),
+        &Visits::default(),
         false,
         &HashMap::new(),
         Pictures::default(),
@@ -114,7 +116,7 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
             &mut Vec::new(),
             &host.surface(),
             None,
-            Visits::default(),
+            &Visits::default(),
             false,
             &HashMap::new(),
             pictures,
@@ -769,7 +771,7 @@ fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
             &mut fills,
             &surface,
             None,
-            Visits::default(),
+            &Visits::default(),
             false,
             &HashMap::new(),
             Pictures::default(),
@@ -947,7 +949,7 @@ fn seeded_scroll_keeps_mounted_rows_over_the_viewport_until_refill() {
             &mut Vec::new(),
             &host.surface(),
             None,
-            Visits::default(),
+            &Visits::default(),
             false,
             &HashMap::new(),
             Pictures::default(),
@@ -1196,7 +1198,7 @@ fn seeded_local_accent_resolves_in_the_readers_scheme_and_auto_stops_inheritance
         &mut Vec::new(),
         &host.surface(),
         None,
-        Visits::default(),
+        &Visits::default(),
         false,
         &HashMap::new(),
         Pictures {
@@ -1464,7 +1466,7 @@ fn seeded_virtual_list_reserves_the_mounted_control_pairs() {
         &mut Vec::new(),
         &host.surface(),
         None,
-        Visits::default(),
+        &Visits::default(),
         false,
         &HashMap::new(),
         Pictures::default(),

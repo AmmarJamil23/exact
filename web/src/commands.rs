@@ -47,6 +47,7 @@ pub(crate) struct Selection {
     module_command: bool,
     pub(crate) scheme: bool,
     pub(crate) root_font: bool,
+    haptic: bool,
     pub window: bool,
     pub(crate) open_window: bool,
     /// True only when a synchronous user-input handler reaches a command requiring
@@ -212,6 +213,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                     seen.select_text |= name == "selectText";
                     seen.blur |= name == "blur";
                     seen.root_font |= name == "setRootFontSize";
+                    seen.haptic |= name == "haptic";
                     seen.event_commands |= matches!(name, "preventDefault" | "stopPropagation");
                 }
             }
@@ -235,6 +237,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 "setMode"
                     | "setScheme"
                     | "setRootFontSize"
+                    | "haptic"
                     | "showModal"
                     | "close"
                     | "blur"
@@ -479,6 +482,7 @@ pub(crate) fn lower(
         ("setRootFontSize", [value]) => {
             return Ok(format!("browserCommands.push([setRootFontSize,{value}]);"));
         }
+        ("haptic", [kind]) => return Ok(format!("browserCommands.push([hapticCue,{kind}]);")),
         ("blur", []) => return Ok("browserCommands.push([blurActive]);".into()),
         ("blur", [id]) => return Ok(format!("browserCommands.push([blurActive,{id}]);")),
         ("focus" | "selectText", _) => {
@@ -565,6 +569,7 @@ impl Selection {
             || self.game_message
             || self.module_command
             || self.root_font
+            || self.haptic
             || self.close_dialog
             || self.dialog && self.defer_dialog
     }
@@ -760,6 +765,11 @@ pub(crate) fn wire(
     }
     if selection.root_font {
         script.push_str(include_str!("root-font.js"));
+    }
+    if selection.haptic {
+        let kinds = serde_json::to_string(&exact_plan::HAPTIC_KINDS).unwrap();
+        script.push_str(&format!("const hapticKinds={kinds};"));
+        script.push_str(include_str!("haptic.js"));
     }
     if selection.blur {
         script.push_str(include_str!("blur-target.js"));

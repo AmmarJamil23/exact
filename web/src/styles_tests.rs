@@ -119,6 +119,14 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
                 "repeating-linear-gradient(90deg, black 0px, transparent 18px)",
             ),
         ]),
+        AnimationTimeline => {
+            return quoted(&["auto", "--feed", "scroll()", "scroll(root x)", "view()"])
+        }
+        AnimationRange => {
+            return quoted(&["normal", "10% 50%", "10px 200px", "entry 10% exit 80%"])
+        }
+        TimelineScope => return quoted(&["none", "all", "--feed", "--a, --b"]),
+        ScrollTimelineName => return quoted(&["none", "--feed"]),
         TextShadow => {
             return quoted(&[
                 "none",
@@ -505,6 +513,12 @@ pub(crate) const SEEDS: &[(&str, &str, &str, &str)] = &[
         "animation=\"probe 1s linear paused\"",
         "paused probe",
         "running probe",
+    ),
+    (
+        "the animation loses its scroll timeline",
+        r#"animation_timeline="--feed""#,
+        "animation-timeline:--feed;",
+        "animation-timeline:auto;",
     ),
     (
         "lost rotation axis",

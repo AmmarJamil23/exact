@@ -1189,6 +1189,9 @@ fn grid_column_choices_keep_handler_arguments_and_regions_after_reindexing() {
     assert_eq!(scene.row::<Text>(root.children[2]).unwrap().1, "40px 120px");
 }
 
+#[path = "contract/grid_tracks.rs"]
+mod grid_tracks;
+
 #[test]
 fn grid_column_choices_reflow_each_grid_on_a_press() {
     let source = include_str!("../../core-plan/tests/fixtures/grid-columns.contract");

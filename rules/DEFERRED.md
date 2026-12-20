@@ -121,7 +121,35 @@ Without one of the two, a reviewer refuses the change.
   waiver. A package directory that is a schema and a reducer double with no native code is not a
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
-## Recorded beta waivers (2026-12-04, amended 2026-12-19)
+## Recorded beta waivers (2026-12-04, amended 2026-12-20)
+
+- **Web workspace routes** (LLP 1172.011 §1, LLP 1212.002 D3). The panel
+  granted a narrow beta waiver on 2026-12-19 pending owner ratification.
+  With `web_routes.reserved_literals`, two capture patterns may overlap in a
+  table of plain literals and untyped captures. The earlier row must hold
+  the literal at the first literal versus capture position. It owns the
+  shared URLs. Redirects and static pages remain excluded.
+
+- **Web session admission** (LLP 1172.025 A2a). Granted on 2026-12-19
+  under the owner's delegation, pending ratification. The CLI and session
+  implementers may start a web session from the development publication
+  and defer engine admission until an operation needs it. This covers
+  interactive sessions only.
+
+- **Local iPhone development signing** (LLP 1242 D3, LLP 1246 §3).
+  The panel granted this beta waiver on 2026-12-19, pending owner
+  ratification. It authorizes the Apple toolchain to sign a separate
+  development build on macOS with an explicitly supplied identity and
+  profile. Shop’s native modules are the beta consumer. Physical iPhone
+  verification is pending. Account access, automatic provisioning, device
+  registration and installation remain outside this waiver.
+
+- **One TypeScript data actor per session and login** (LLP 1192 D1,
+  LLP 1209.001 D1). The panel granted this beta waiver on 2026-12-19,
+  pending owner ratification, for the session client port. It covers one
+  declared source in ordinary iOS and macOS apps. Only the runtime is
+  implemented. New globals, durable state, streaming and heap migration
+  remain deferred.
 
 - **Foreground-started iOS location recording** (LLP 1207 D8, LLP 1172.008.003 D2,
   LLP 1266.003 D2). Granted on 2026-12-19 under the owner's delegation,
@@ -153,6 +181,16 @@ Without one of the two, a reviewer refuses the change.
   the owner's ratification. A changing value may use `formatNumber(n, "decimal")`
   in the default `en-US` locale. Explicit fraction digits, other styles and
   other format locales remain deferred for live calls.
+
+- **Live number styles on the web** (LLP 1172.011 E1 and E10). On
+  2026-12-20 the panel extended the live decimal waiver, pending owner
+  ratification. Live `formatNumber` calls may use currency, percent, compact
+  and decimal with explicit fraction digits in the default `en-US` locale.
+  Other format locales remain deferred. The contributor reports a shipping
+  app that displays changing prices, percentages and compact counts. The
+  app is unnamed and unverified. The Contract reference uses currency and percent
+  in its [dashboard pattern](../contract/reference/docs/patterns/dashboard/app.contract)
+  and [money recipe](../contract/reference/docs/recipes/money.md).
 
 - **Manual iOS update checks** (LLP 1207 D8, LLP 1172.014 E8), granted 2026-12-18 under the owner's delegation, pending ratification.
   The food log settings screen can call `deliveryCheck()` when the app
@@ -210,6 +248,16 @@ Without one of the two, a reviewer refuses the change.
 
 - **Optional layout pan cancellation** (owner waiver, LLP 1215.003 D1). A sheet can restore its
   last settled position when a recognized layout drag is interrupted.
+
+- **Web dialog backdrop colors** (LLP 1207 D8, LLP 1172.011 E6). The panel
+  granted this waiver on 2026-12-19, pending owner ratification. A dialog
+  editor can use the panel’s typed colors in `::backdrop`, inline or in a
+  reusable style, so a scheme change preserves the open draft. Native
+  backdrop painting remains deferred.
+
+- **Sites sharing a web origin** (LLP 1172.011 E6). The panel granted a beta
+  waiver on 2026-12-19 pending owner ratification. It covers only root-relative
+  links under `web_routes.external_paths`. Local query rules stay unchanged.
 
 - **Web editor controls** (owner waiver, LLP 1172.011). The web host may draw authored keyboard
   outlines on native checkboxes, ranges and selects, position opt-in tooltips on resize and

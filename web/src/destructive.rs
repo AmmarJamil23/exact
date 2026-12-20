@@ -67,7 +67,7 @@ pub(crate) fn live(
     } else {
         Default::default()
     };
-    crate::expr::constant_guards(&selected, &mut arms, false);
+    arms.extend(crate::expr::constant_guards(plan).iter().copied());
     selected.facts.route_arms = Some(arms);
     let plan = &selected;
     let mut ink = false;

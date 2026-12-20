@@ -65,10 +65,11 @@ pub(crate) struct ActivationOutput {
     deferred_href: bool,
     rebind_controls: bool,
     cold_control: Option<bool>,
-    startup_boundary: bool,
+    boot: crate::tx_lazy::Boot,
+    row_helpers: String,
     css_uses_delta: Vec<(usize, usize)>,
     // Census deltas
-    route_selectors: BTreeMap<(String, String), String>,
+    route_selectors: BTreeMap<(String, String), usize>,
     mode_css: BTreeMap<(String, usize), String>,
     emitted: BTreeMap<String, BTreeSet<&'static str>>,
     document_handlers: BTreeMap<String, BTreeSet<&'static str>>,
@@ -250,7 +251,8 @@ fn capture_output(
         deferred_href: page.deferred_href,
         rebind_controls: page.rebind_controls,
         cold_control: page.cold_control,
-        startup_boundary: page.startup_boundary,
+        boot: page.boot,
+        row_helpers: page.row_helpers.clone(),
         css_uses_delta: census.css_sheet.diff_uses(prev_css_uses),
         route_selectors: census.route_selectors.clone(),
         mode_css,
@@ -289,11 +291,12 @@ fn apply_output(plan: &Plan, page: &mut Page, census: &mut Census, out: &Activat
     page.deferred_href |= out.deferred_href;
     page.rebind_controls |= out.rebind_controls;
     page.cold_control = out.cold_control;
-    page.startup_boundary |= out.startup_boundary;
+    page.boot = out.boot;
+    page.row_helpers.clone_from(&out.row_helpers);
 
     for (k, v) in &out.route_selectors {
         if census.route_selectors.get(k) != Some(v) {
-            census.route_selectors.insert(k.clone(), v.clone());
+            census.route_selectors.insert(k.clone(), *v);
         }
     }
     for (k, v) in &out.mode_css {
@@ -490,6 +493,8 @@ mod tests {
         )
         .unwrap();
 
+        assert_eq!(c_on.publication_work.row_label_scans.get(), 1);
+        assert_eq!(c_off.publication_work.row_label_scans.get(), 1);
         let cache = c_on.activation_cache.as_ref().unwrap().borrow();
         assert!(
             cache.hits >= 5,

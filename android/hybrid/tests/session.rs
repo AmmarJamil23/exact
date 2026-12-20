@@ -61,6 +61,41 @@ fn single_line_labels_select_android_typography_without_a_font_or_line_height() 
 
 #[cfg(exact_typography)]
 #[test]
+fn spacing_reaches_the_canvas_and_clears_on_a_style_only_update() {
+    let plan = compile_plan(
+        r#"component App:
+  state spaced = true
+  action clear:
+    spaced = false
+  view:
+    column:
+      text("SPACED OUT", font-size=18, letter-spacing=(spaced ? 6 : 0), line-clamp=2)
+      button("Clear", press=clear, letter-spacing=-0.5)
+"#,
+    );
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut session =
+        Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let text = find_text_node(&session, "SPACED OUT").unwrap();
+    let caption = find_text_node(&session, "Clear").unwrap();
+    let button = mirror.nodes[&caption].parent;
+    assert_eq!(mirror.nodes[&text].letter_spacing, 6.);
+    assert_eq!(mirror.nodes[&text].max_lines, 2);
+    assert_eq!(mirror.nodes[&caption].letter_spacing, -0.5);
+    let rev = session.snapshot().header.revision;
+    assert!(session.press(rev, button, mirror.nodes[&button].generation, 1));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(mirror.nodes[&text].letter_spacing, 0.);
+}
+
+#[cfg(exact_typography)]
+#[test]
 fn line_limits_set_the_frame_and_keep_the_full_label() {
     let source = r#"component App:
   view:
@@ -126,6 +161,55 @@ fn single_line_labels_shrink_next_to_an_icon() {
     let title = &mirror.nodes[&mirror.by_test_id("title").unwrap()];
     assert_eq!(title.frame, [40.0, 0.0, 160.0, 24.0]);
     assert_eq!(title.text_flags & 0xc0, 0xc0);
+}
+
+#[test]
+fn mounted_text_publishes_its_changed_test_id() {
+    let plan = compile_plan(
+        r#"component App:
+  state step = 0
+  action change:
+    step = step + 1
+  view:
+    column padding=80 gap=40:
+      text (step > 0 ? "New" : "Old") testId=(step == 0 ? "before" : step == 2 ? "" : "after")
+      button "Change" press=change testId="change" height=64
+"#,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let text = scene.by_test_id("before").unwrap();
+    let generation = scene.nodes[&text].generation;
+    assert_eq!(scene.nodes[&text].text, "Old");
+    let button = scene.by_test_id("change").unwrap();
+    let button_generation = scene.nodes[&button].generation;
+    for (time, expected) in [(1, "after"), (2, ""), (3, "after")] {
+        assert!(session.press(scene.revision, button, button_generation, time));
+        let bytes = session.take_delta().expect("identifier update");
+        let delta = scene.apply(bytes);
+        assert!(session.acknowledge_in_flight());
+        assert!(!delta.whole);
+        if time > 1 {
+            assert_eq!(delta.encoded, 1, "only the identifier changed");
+        }
+        let node = &scene.nodes[&text];
+        assert_eq!(node.generation, generation);
+        assert_eq!(node.text, "New");
+        assert_eq!(node.test_id, expected);
+    }
+    assert!(session.press(scene.revision, button, button_generation, 4));
+    assert!(
+        session.take_delta().is_none(),
+        "unchanged text and identifier"
+    );
 }
 
 #[test]

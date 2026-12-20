@@ -563,3 +563,37 @@ fn pairing_two_rows_allocates_only_the_result() {
     assert_eq!(pairs, [Replace::new(66, 2), Replace::new(68, 4)]);
     assert_eq!(allocated, 1);
 }
+
+#[cfg(feature = "typed-drag")]
+#[test]
+fn a_stationary_drag_reuses_the_preview_path() {
+    let mut engine = open(
+        r#"component App:
+  state active = false
+  state members: string[] = ["b"]
+  action enter:
+    active = true
+  view:
+    column:
+      link href="/item" draggable=true dataTransfer=DataTransfer(text="Card", type="x-exact/card", data="a É") testId="card":
+        text "Card"
+      view dropAccept="x-exact/card" drop=enter dropReject=members dragenter=enter testId="tile":
+        text "Target"
+"#,
+    );
+    settle(&mut engine);
+    let card = find(&mut engine, "card");
+    let tile = find(&mut engine, "tile");
+    let source = engine.drag_source(card).unwrap();
+    let receiver = engine.drop_receiver(tile).unwrap();
+    assert!(receiver.accepts(&source));
+    let mut drag = engine.begin_drag(&source).unwrap().unwrap();
+    let path = [(receiver, [11., 24., 4., 5.])];
+    for _ in 0..2 {
+        engine.preview_drag(&mut drag, &path).unwrap();
+    }
+    ALLOCATIONS.with(|c| c.set(Some(0)));
+    engine.preview_drag(&mut drag, &path).unwrap();
+    assert_eq!(ALLOCATIONS.with(|c| c.replace(None)), Some(0));
+    engine.end_drag(drag).unwrap();
+}

@@ -250,10 +250,10 @@ pub(crate) fn resolve_reading_in(
         ));
     }
     if let Some(slug) = spec.strip_prefix("local/") {
-        if *from != Origin::App {
+        if !matches!(from, Origin::App | Origin::Package { .. }) {
             return Err((
                 "contract-use-local",
-                format!("Import `{spec}` from an app source."),
+                format!("Import `{spec}` from an app or package source."),
             ));
         }
         // Resolve the reserved namespace before package lookup, even on a
@@ -853,6 +853,20 @@ fn condition(target: &serde_json::Value) -> Option<&str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn builtins_and_pinned_declarations_cannot_look_up_local_providers() {
+        let refusal = |from| {
+            let app = Path::new("app");
+            let mut consulted = Vec::new();
+            let result = resolve("local/one", app, &from, app, &mut consulted);
+            assert!(consulted.is_empty());
+            result.err().unwrap().0
+        };
+        assert_eq!(refusal(Origin::Builtin), "contract-use-path");
+        let pinned = Origin::Pinned("@exact/clipboard".into());
+        assert_eq!(refusal(pinned), "contract-use-local");
+    }
 
     #[test]
     fn exports_map_a_subpath_through_a_string_an_object_or_a_condition() {

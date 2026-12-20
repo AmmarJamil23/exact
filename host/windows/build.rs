@@ -8,9 +8,11 @@ mod manifest;
 fn main() {
     manifest::main();
     #[cfg(feature = "sheet")]
-    script("sheet", "tableText", "calculate");
+    script("sheet", &["tableText"], "calculate");
+    #[cfg(feature = "local-chat")]
+    plain("local-chat");
     #[cfg(feature = "chat")]
-    script("chat", "conversationText", "history");
+    script("chat", &["conversationText", "embeddedPicture"], "history");
     #[cfg(feature = "files")]
     plain("files");
     #[cfg(feature = "player")]
@@ -27,7 +29,7 @@ fn main() {
     }
 }
 
-#[cfg(any(feature = "files", feature = "player"))]
+#[cfg(any(feature = "files", feature = "player", feature = "local-chat"))]
 fn plain(name: &str) {
     let path = format!("../../apps/{name}/app.contract");
     println!("cargo:rerun-if-changed={path}");
@@ -38,7 +40,7 @@ fn plain(name: &str) {
 }
 
 #[cfg(feature = "script-file")]
-fn script(name: &str, source: &str, export: &str) {
+fn script(name: &str, sources: &[&str], export: &str) {
     let dir = format!("../../apps/{name}");
     use exact_js_ts_build::{app_bytecode, BuildMode};
     use std::{fs, path::Path};
@@ -47,8 +49,9 @@ fn script(name: &str, source: &str, export: &str) {
     let input = Path::new(&dir);
     let text = fs::read_to_string(input.join("app.contract")).expect("read Contract");
     let plan = contract::compile(&text).expect("compile Contract");
-    let types = contract::typescript_exporting(&plan, None, &[source.into()])
-        .expect("generate declarations");
+    let native = sources.iter().map(|s| String::from(*s)).collect::<Vec<_>>();
+    let types =
+        contract::typescript_exporting(&plan, None, &native).expect("generate declarations");
     let code =
         app_bytecode(input, &types, &[export.into()], BuildMode::Release).expect("build app.ts");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());

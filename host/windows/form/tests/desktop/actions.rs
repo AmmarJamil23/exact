@@ -6,6 +6,96 @@ const CLIENT: &str = "EXACT_TEST_REVIEW_BUTTON";
 #[cfg(feature = "documents")]
 #[test]
 #[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_save_retries_a_locked_note_without_closing() -> Result<()> {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Walk.md");
+    std::fs::write(&path, "").unwrap();
+    reflow::run(
+        include_str!("../../../../../apps/notes/document/app.contract"),
+        Trial::Save(&path),
+    )
+}
+
+#[cfg(feature = "documents")]
+pub(super) unsafe fn check_save(
+    window: &Window,
+    events: &Receiver<Event>,
+    form: &mut Form,
+    mut saves: save::Saves,
+    path: &std::path::Path,
+) -> Result<()> {
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+    let reader = fs::File::options()
+        .read(true)
+        .share_mode(windows::Win32::Storage::FileSystem::FILE_SHARE_READ.0)
+        .open(path)
+        .unwrap();
+    window.activate(0);
+    let note = &window.children().fields[0];
+    let menu = GetMenu(window.hwnd);
+    assert!(!menu.is_invalid(), "missing document menu");
+    let file = GetSubMenu(menu, 0);
+    let command = |shortcut: &str| {
+        (0..GetMenuItemCount(Some(file)))
+            .find_map(|i| {
+                let mut name = [0; 64];
+                let n = GetMenuStringW(file, i as u32, Some(&mut name), MF_BYPOSITION);
+                String::from_utf16_lossy(&name[..n as usize])
+                    .ends_with(shortcut)
+                    .then(|| GetMenuItemID(file, i))
+            })
+            .unwrap_or_else(|| panic!("missing {shortcut}"))
+    };
+    let open = command("\tCtrl+O");
+    let write = command("\tCtrl+S");
+    let close = command("\tCtrl+W");
+    assert!(open != write && write != close && close != open);
+    let mut save = |ch: char| -> Result<()> {
+        note.handle(window, WM_CHAR, WPARAM(ch as usize), LPARAM(1))?;
+        reflow::press_key(window, note, VK_S, true, false, 1)?;
+        reflow::press_key(window, note, VK_S, true, false, 0x40000002)?;
+        let mut input = events.try_iter().filter(|e| !matches!(e, Event::Paint(_)));
+        let Some(Event::Edit(edit)) = input.next() else {
+            panic!("missing edit")
+        };
+        form.edit(edit).unwrap();
+        saves.changed();
+        assert!(matches!(input.next(), Some(Event::Save)), "missing save");
+        saves.write(form, false);
+        assert!(saves.wait().is_none());
+        assert!(input.next().is_none(), "held shortcut saved twice");
+        Ok(())
+    };
+    save('A')?;
+    assert_eq!(fs::read(path).unwrap(), b"");
+    drop(reader);
+    save('B')?;
+    assert_eq!(fs::read(path).unwrap(), b"AB");
+    note.handle(window, WM_CHAR, WPARAM('C' as usize), LPARAM(1))?;
+    window.handle(window.hwnd, WM_COMMAND, WPARAM(write as usize), LPARAM(0))?;
+    let mut input = events.try_iter().filter(|e| !matches!(e, Event::Paint(_)));
+    let Some(Event::Edit(edit)) = input.next() else {
+        panic!("missing edit before menu save")
+    };
+    form.edit(edit).unwrap();
+    assert!(matches!(input.next(), Some(Event::Save)));
+    saves.write(form, false);
+    assert_eq!(fs::read(path).unwrap(), b"ABC");
+    saves.changed();
+    assert!(saves.wait().is_some(), "autosave stayed disabled");
+    assert_eq!(GetFocus(), note.hwnd);
+    reflow::press_key(window, note, VK_W, true, false, 0x40000002)?;
+    assert!(!window.closing());
+    reflow::press_key(window, note, VK_W, true, false, 1)?;
+    assert!(window.closing());
+    window.finish_close()?;
+    assert!(events.try_iter().any(|e| matches!(e, Event::Close)));
+    Ok(())
+}
+
+#[cfg(feature = "documents")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
 fn seeded_find_wraps_in_both_directions_without_editing() -> Result<()> {
     let source = include_str!("../../letter.contract")
         .replace("textarea value", r#"textarea markup="markdown" value"#)
@@ -87,6 +177,60 @@ unsafe fn check_formatting(window: &Window) -> Result<()> {
         assert_eq!(store.value()?, original);
         assert_eq!(store.selection(), 9..15);
     }
+    let chord = |key| reflow::press_key(window, note, key, true, true, 1);
+    store.select_span(0..19)?;
+    chord(VK_T)?;
+    let tasks = "- [ ] City 🌳\n\n- [ ] Tea 🍵 now";
+    assert_eq!(store.value()?, tasks);
+    assert_eq!(store.selection(), 6..31);
+    press(VK_Z)?;
+    assert_eq!(store.value()?, original);
+    assert_eq!(store.selection(), 0..19);
+    press(VK_Y)?;
+    store.select_span(21..27)?;
+    chord(VK_RETURN)?;
+    reflow::press_key(window, note, VK_RETURN, true, true, 0x40000002)?;
+    assert_eq!(store.value()?, "- [ ] City 🌳\n\n- [x] Tea 🍵 now");
+    assert_eq!(store.selected_text()?, "Tea 🍵");
+    press(VK_Z)?;
+    assert_eq!(store.value()?, tasks);
+    let choose = |shortcut: &str| {
+        note.menu_with(window, LPARAM(-1), |menu, _| {
+            (0..GetMenuItemCount(Some(menu)))
+                .find_map(|i| {
+                    let mut name = [0; 96];
+                    let n = GetMenuStringW(menu, i as u32, Some(&mut name), MF_BYPOSITION);
+                    String::from_utf16_lossy(&name[..n as usize])
+                        .ends_with(shortcut)
+                        .then(|| GetMenuItemID(menu, i))
+                })
+                .expect("missing task command")
+        })
+    };
+    choose("Ctrl+Shift+Enter")?;
+    let checked = "- [ ] City 🌳\n\n- [x] Tea 🍵 now";
+    assert_eq!(store.value()?, checked);
+    store.select_span(31..31)?;
+    let enter = |shift, flags| reflow::press_key(window, note, VK_RETURN, false, shift, flags);
+    enter(false, 1)?;
+    assert_eq!(store.value()?, format!("{checked}\n- [ ] "));
+    assert_eq!(store.selection(), 38..38);
+    enter(false, 1)?;
+    assert_eq!(store.value()?, format!("{checked}\n"));
+    assert_eq!(store.selection(), 32..32);
+    press(VK_Z)?;
+    assert_eq!(store.value()?, format!("{checked}\n- [ ] "));
+    press(VK_Z)?;
+    assert_eq!(store.value()?, checked);
+    assert_eq!(store.selection(), 31..31);
+    for (shift, flags) in [(true, 1), (false, 0x40000001)] {
+        enter(shift, flags)?;
+        assert_eq!(store.value()?, format!("{checked}\n"));
+        press(VK_Z)?;
+    }
+    store.select_span(0..31)?;
+    choose("Ctrl+Shift+T")?;
+    assert_eq!(store.value()?, original);
     store.select_span(19..19)?;
     press(VK_B)?;
     assert_eq!(store.selection(), 21..21);
@@ -181,7 +325,7 @@ pub(super) unsafe fn check_submit(
                     form.press(button, displayed).unwrap();
                     count += 1;
                 }
-                Event::Back | Event::Close => panic!("unexpected navigation during submit"),
+                _ => panic!("unexpected form action during submit"),
             }
         }
         count
@@ -453,6 +597,114 @@ fn seeded_drag_ends_where_the_button_lifts() -> Result<()> {
         .replace("Weekend plans", "red green blue")
         .replace("A walk by the river?", "red green blue");
     reflow::run(&source, Trial::Drag)
+}
+
+pub(super) unsafe fn check_drag(window: &Window, index: usize) -> Result<()> {
+    use exact_windows_editor::tsf::Motion;
+    let field = &window.children().fields[index];
+    let hwnd = field.hwnd;
+    let mut area = RECT::default();
+    GetClientRect(hwnd, &mut area)?;
+    let horizontal = index == 0;
+    let edge = if horizontal { area.right } else { area.bottom };
+    let pointer = |msg, along: i32| {
+        let (x, y) = if horizontal {
+            (along, area.bottom / 2)
+        } else {
+            (0, along)
+        };
+        let point = LPARAM((y as isize) << 16 | x as u16 as isize);
+        field.handle(window, msg, WPARAM(usize::from(msg != WM_LBUTTONUP)), point)
+    };
+    let selection = || field.store().selection();
+    let timer = || {
+        let start = std::time::Instant::now();
+        let mut msg = MSG::default();
+        while !PeekMessageW(&mut msg, Some(hwnd), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+            assert!(start.elapsed().as_secs() < 2, "drag stopped at the edge");
+            MsgWaitForMultipleObjectsEx(None, 100, QS_TIMER, MWMO_INPUTAVAILABLE);
+        }
+        msg
+    };
+    let tick = |msg: MSG| {
+        DispatchMessageW(&msg);
+    };
+    let outside = edge + 30;
+    if !horizontal {
+        let store = field.store();
+        store.navigate(Motion::Home, false)?;
+        for _ in 0..50 {
+            store.navigate(Motion::ParagraphDown, false)?;
+        }
+    }
+    pointer(WM_LBUTTONDOWN, edge - 16)?;
+    assert_eq!(GetCapture(), hwnd);
+    pointer(WM_MOUSEMOVE, -30)?;
+    let first = selection();
+    let stale = timer();
+    tick(stale);
+    let second = selection();
+    assert_eq!(first.end, second.end);
+    assert!(second.start < first.start);
+    pointer(WM_LBUTTONUP, -30)?;
+    assert_ne!(GetCapture(), hwnd);
+    tick(stale);
+    assert_eq!(selection(), second);
+
+    if horizontal {
+        field.store().navigate(Motion::Home, false)?;
+    }
+    pointer(WM_LBUTTONDOWN, 20)?;
+    pointer(WM_MOUSEMOVE, outside)?;
+    let first = selection();
+    for _ in 0..50 {
+        pointer(WM_MOUSEMOVE, outside)?;
+    }
+    assert_eq!(selection(), first, "pointer rate changed the scroll speed");
+    tick(stale);
+    assert_eq!(selection(), first, "old tick advanced the new drag");
+    tick(timer());
+    let second = selection();
+    assert_eq!(first.start, second.start);
+    assert!(second.end > first.end);
+    let queued = timer();
+    pointer(WM_LBUTTONUP, 20)?;
+    assert_ne!(GetCapture(), hwnd);
+    let released = selection();
+    assert_ne!(released, second);
+    tick(queued);
+    assert_eq!(selection(), released, "scroll continued after release");
+
+    pointer(WM_LBUTTONDOWN, 20)?;
+    pointer(WM_MOUSEMOVE, outside)?;
+    let queued = timer();
+    pointer(WM_MOUSEMOVE, 20)?;
+    let inside = selection();
+    tick(queued);
+    assert_eq!(selection(), inside, "scroll continued inside");
+
+    pointer(WM_MOUSEMOVE, outside)?;
+    let queued = timer();
+    SetCapture(window.hwnd);
+    assert_eq!(GetCapture(), window.hwnd);
+    let before = selection();
+    tick(queued);
+    assert_eq!(selection(), before);
+    ReleaseCapture()?;
+    pointer(WM_LBUTTONDOWN, 20)?;
+    pointer(WM_MOUSEMOVE, outside)?;
+    let queued = timer();
+    pointer(WM_CANCELMODE, 0)?;
+    assert_ne!(GetCapture(), hwnd);
+    let before = selection();
+    tick(queued);
+    assert_eq!(selection(), before);
+    pointer(WM_LBUTTONDOWN, 20)?;
+    pointer(WM_MOUSEMOVE, outside)?;
+    window.activate(if index == 1 { 0 } else { 1 });
+    assert_ne!(GetCapture(), hwnd, "drag survived a focus switch");
+    window.activate(index);
+    Ok(())
 }
 
 // Use two completed UI Automation requests. Neither changes the text.

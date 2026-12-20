@@ -32,7 +32,7 @@ pub(super) async fn resolve_in_place(
                 ON
             } else {
                 prev
-            }
+            };
         }
         prev = *c;
         match *c {
@@ -68,7 +68,8 @@ pub(super) async fn resolve_in_place(
             t[start..i].fill(EN)
         }
     }
-    strong = if initial == AL { R } else { initial };
+    let init_strong = if initial == AL { R } else { initial };
+    strong = init_strong;
     for c in t.iter_mut() {
         charge!(work);
         match *c {
@@ -89,7 +90,7 @@ pub(super) async fn resolve_in_place(
             continue;
         }
         let ch = chars[idx_at(i)];
-        if let Some((partner, kind)) = bidi_bracket(ch) {
+        if let Some((partner, kind)) = char_bidi_bracket(ch) {
             match kind {
                 BidiBracketType::Open => {
                     if stack_len == 63 {
@@ -113,7 +114,7 @@ pub(super) async fn resolve_in_place(
         }
     }
     let mut cursor = 0;
-    let mut preceding = as_strong(if initial == AL { R } else { initial });
+    let mut preceding = as_strong(init_strong);
     for &(open, close) in pairs.iter() {
         charge!(work);
         if close == 0 {
@@ -168,13 +169,9 @@ pub(super) async fn resolve_in_place(
             charge!(work);
             i += 1
         }
-        let before = if start > 0 {
-            as_strong(t[start - 1])
-        } else if initial == AL {
-            R
-        } else {
-            initial
-        };
+        let before = start
+            .checked_sub(1)
+            .map_or(init_strong, |p| as_strong(t[p]));
         let after = as_strong(t.get(i).copied().unwrap_or(eos));
         t[start..i].fill(if before == after { before } else { embed });
     }

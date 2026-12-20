@@ -16,7 +16,8 @@ class SceneBoxView: SceneLayerNode {
 
   var headerFace = MacHeaderFace()
   var groupedLines = MacGroupedLines()
-  var pointerEventsNone = false, isDisabled = false, isPressable = false, isFocusableNode = false
+  var pointerEventsNone = false, isInert = false, isDisabled = false
+  var isPressable = false, isFocusableNode = false
   private(set) var axRole: NSAccessibility.Role? = .group
   private var assignedSubrole: NSAccessibility.Subrole?
   var axLabel = ""
@@ -84,14 +85,9 @@ class SceneBoxView: SceneLayerNode {
 
   // A click on a control in the title bar must reach it without dragging the window.
   override var mouseDownCanMoveWindow: Bool {
-    var cur: NSView? = self
-    while let box = cur as? SceneBoxView {
-      if (box.isPressable || box.isFocusableNode || box.pointerTarget.listens) && !box.isDisabled {
-        return false
-      }
-      cur = box.superview
+    !sequence(first: self, next: { $0.superview as? SceneBoxView }).contains {
+      $0.isPressable || (!$0.isDisabled && ($0.isFocusableNode || $0.pointerTarget.listens))
     }
-    return true
   }
 
   /// Bypass AppKit's sibling-searching `super.scrollWheel` inside scroll documents (`Exact2 Trap 1`).
@@ -110,7 +106,8 @@ class SceneBoxView: SceneLayerNode {
     (nodeId, headerFace) = (newId, MacHeaderFace())
     incarnation &+= 1
     groupedLines.clear()
-    (pointerEventsNone, isDisabled, isPressable, isFocusableNode) = (false, false, false, false)
+    (pointerEventsNone, isInert, isDisabled) = (false, false, false)
+    (isPressable, isFocusableNode) = (false, false)
     (isHoveringNode, listensHover, listensKey, listensContextMenu) = (false, false, false, false)
     (pointerTarget, hitSlop) = (MacPointerTarget(), NSEdgeInsets())
     syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
@@ -347,31 +344,26 @@ class SceneBoxView: SceneLayerNode {
   }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
-    // CSS `opacity: 0` stays hittable; only `isHidden` stops traversal.
-    guard !isHidden else { return nil }
+    // An inert subtree skips native children too. Zero opacity still permits hits.
+    guard !isHidden, !isInert else { return nil }
     let local = convert(point, from: superview)
-    let maskClipped =
-      clipMaskLayer?.path.map { !$0.contains(layer?.convert(local, to: clipMaskLayer) ?? local) }
-      ?? false
-    // CSS `pointer-events: none` skips this view itself while still allowing descendants
-    // with `pointer-events: auto` to receive hits (`apps/apple-appearance`).
-    if !maskClipped && (!(layer?.masksToBounds ?? false) || bounds.contains(local)) {
-      let kids = (macGlassContent(self) ?? self).subviews
-      if kids.count > 1 && kids.contains(where: { ($0.layer?.zPosition ?? 0) != 0 }) {
-        let ordered = kids.enumerated().sorted {
-          let (za, zb) = ($0.element.layer?.zPosition ?? 0, $1.element.layer?.zPosition ?? 0)
-          return za == zb ? $0.offset > $1.offset : za > zb
-        }
-        for entry in ordered { if let hit = entry.element.hitTest(local) { return hit } }
-      } else {
-        for child in kids.reversed() { if let hit = child.hitTest(local) { return hit } }
-      }
+    if let mask = clipMaskLayer, let path = mask.path {
+      guard path.contains(layer?.convert(local, to: mask) ?? local) else { return nil }
     }
-    guard !maskClipped, !pointerEventsNone, expandedHitBounds.contains(local),
-      isPressable || isFocusableNode || listensHover || pointerTarget.hits || headerFace.pinned
-        || (listensContextMenu && appContextClick(self)) || isLocalDropHit(self), !isDisabled
-    else { return nil }
-    return self
+    // A child can opt back in to pointer events. Reverse stable paint order for hits.
+    if layer?.masksToBounds != true || bounds.contains(local) {
+      var kids = (macGlassContent(self) ?? self).subviews
+      if kids.count > 1, kids.contains(where: { ($0.layer?.zPosition ?? 0) != 0 }) {
+        kids.sort { ($0.layer?.zPosition ?? 0) < ($1.layer?.zPosition ?? 0) }
+      }
+      for child in kids.reversed() { if let hit = child.hitTest(local) { return hit } }
+    }
+    guard !pointerEventsNone, expandedHitBounds.contains(local) else { return nil }
+    // A disabled button absorbs the click. Its press and focus guards still apply.
+    if isPressable { return self }
+    if isDisabled { return nil }
+    if isFocusableNode || listensHover || pointerTarget.hits || headerFace.pinned { return self }
+    return (listensContextMenu && appContextClick(self)) || isLocalDropHit(self) ? self : nil
   }
 }
 

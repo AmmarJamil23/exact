@@ -275,6 +275,31 @@ final class ProbeRows: NSObject, UICollectionViewDataSource {
 }
 
 final class ProbeScroll: UICollectionView {
+  private var safeReads = 0
+  private var adjustedReads = 0
+  override var safeAreaInsets: UIEdgeInsets {
+    safeReads += 1
+    return super.safeAreaInsets
+  }
+  override var adjustedContentInset: UIEdgeInsets {
+    adjustedReads += 1
+    return super.adjustedContentInset
+  }
+  func checkGalleryReads(_ host: SessionView) {
+    safeReads = 0
+    adjustedReads = 0
+    // UIKit can consult safeAreaInsets inside adjustedContentInset.
+    _ = adjustedContentInset
+    _ = safeAreaInsets
+    let baseline = (safeReads, adjustedReads)
+    safeReads = 0
+    adjustedReads = 0
+    host.applyReportedInsets()
+    FoldHostProbeMain.check(
+      (safeReads, adjustedReads) == baseline,
+      "repeated parent inset reads for eight galleries, safe \(safeReads), adjusted \(adjustedReads)")
+  }
+
   var contentWrites = 0
   var indicatorWrites = 0
   override var contentInset: UIEdgeInsets { didSet { contentWrites += 1 } }
@@ -292,6 +317,7 @@ struct ProbeEntry {
   (host.subviews.first { $0 is SessionView } as? SessionView)?.observed
 }
 @MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }
+@MainActor func usesDocumentRegions(_ view: SessionView) -> Bool { true }
 @MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }
 @MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool { route == 1 }
 func bindLinkDestination(_: SessionView, _: UIView) {}
@@ -1261,6 +1287,18 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     fs::write(&harness_path, harness.replace(&axis, &backing)).unwrap();
     let backing_bin = tmp.path().join("backing_axis");
     compile(&fold_path, &backing_bin);
+    let stale = harness
+        .replace(
+            "pendingSample = true",
+            "let queued = readerRevision\n    pendingSample = true",
+        )
+        .replace(
+            "let host = self.readerHost,",
+            "let host = self.readerHost, self.readerRevision == queued,",
+        );
+    fs::write(&harness_path, stale).unwrap();
+    let remount_bin = tmp.path().join("scroll_remount");
+    compile(&fold_path, &remount_bin);
     fs::write(&harness_path, harness).unwrap();
 
     let viewport_seed = |name: &str, target: &str, replacement: &str| {
@@ -1348,6 +1386,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         (replay_bin, "a new scroll lost to an earlier position"),
         (compact_bin, "compact strip lost the reader"),
         (backing_bin, "the wider backing hid horizontal travel"),
+        (remount_bin, "pending adjustment masked the new mount"),
         (cards, "clearance followed appended cards"),
     ];
     seeds.extend(extra_seeds.into_iter().map(|(b, e)| (b, e, false)));

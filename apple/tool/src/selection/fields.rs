@@ -114,7 +114,7 @@ pub(super) fn inputs(plan: &Plan) -> impl Iterator<Item = NodesRow> + '_ {
         .filter(|node| node.node_type == NodeType::TextInput as u8)
 }
 
-fn handles(plan: &Plan, node: &NodesRow, event: EventKind) -> bool {
+pub(crate) fn handles(plan: &Plan, node: &NodesRow, event: EventKind) -> bool {
     node.handlers
         .iter()
         .any(|id| plan.handler(id).event == event)
@@ -122,7 +122,8 @@ fn handles(plan: &Plan, node: &NodesRow, event: EventKind) -> bool {
 
 /// A field with a value and only an input handler already uses the ordinary editor.
 pub(crate) fn field_policy(plan: &Plan) -> bool {
-    let observes_focus = super::has_handler(plan, &[EventKind::Focusin, EventKind::Focusout]);
+    let observes_focus =
+        focus_listener(plan, EventKind::Focus) || focus_listener(plan, EventKind::Blur);
     inputs(plan).any(|node| {
         if observes_focus || node.handlers.len != 1 || !handles(plan, &node, EventKind::Input) {
             return true;
@@ -153,13 +154,19 @@ pub(crate) fn secure_field_text(plan: &Plan) -> bool {
     })
 }
 
+fn focus_listener(plan: &Plan, event: EventKind) -> bool {
+    use exact_plan::EventKind::{Blur, Focus, Focusin, Focusout};
+    let observer = match event {
+        Focus => Focusin,
+        Blur => Focusout,
+        _ => return false,
+    };
+    super::listens(plan, observer)
+}
+
 /// The scene selects individual fields once the containing groups are mounted.
 pub(crate) fn field_handles(plan: &Plan, event: EventKind) -> bool {
-    let observed = match event {
-        EventKind::Focus => super::has_handler(plan, &[EventKind::Focusin]),
-        EventKind::Blur => super::has_handler(plan, &[EventKind::Focusout]),
-        _ => false,
-    };
+    let observed = focus_listener(plan, event);
     inputs(plan).any(|node| observed || handles(plan, &node, event))
 }
 

@@ -3,6 +3,34 @@ use std::path::Path;
 
 const SWIFT: &[&str] = &["apple/tool/tests/images/ImageReuse.swift"];
 
+fn check_redisplay(
+    device: &mut Simulator,
+    product: &build::Product,
+    server: &network::Server,
+    report: &Path,
+) -> Result<()> {
+    // Removing no-store seeds stale reuse on each side of the response boundary.
+    for (policy, count, color) in [("control", 1, "blue"), ("private", 2, "orange")] {
+        let prefix = format!("/redisplay/{policy}");
+        let base = format!("{}{prefix}", server.base);
+        let row = launch(device, product, report, [&base, policy, "redisplay"])?;
+        let counts = server.counts.lock().unwrap();
+        for mode in ["headers", "body", "late", "visible"] {
+            let gets = counts
+                .get(&format!("{prefix}/{mode}"))
+                .copied()
+                .unwrap_or(0);
+            eprintln!("{policy}/{mode} requests={gets} {}", row[mode]);
+            assert_eq!(gets, count, "{mode}: {row}");
+            assert_eq!(row[mode][color], true, "{mode}: {row}");
+            for cache in ["ram", "disk"] {
+                assert_eq!(row[mode][cache], count == 1, "{mode}: {row}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "reads app files through the UIKit image loader on a simulator"]
 fn image_loader_confines_app_files_and_reads_replacements() -> Result<()> {
@@ -41,6 +69,9 @@ pub(super) fn same_turn(device: &mut Simulator, out: &Path) -> Result<()> {
         let product = loader_product(&out.join(build), development, SWIFT)?;
         device.install(&product)?;
         let report = device.documents(&product)?.join("image-reuse.json");
+        if !development {
+            check_redisplay(device, &product, &server, &report)?;
+        }
         for seed in ["control", "image-cancels-in-turn"] {
             if !development && seed != "control" {
                 continue;

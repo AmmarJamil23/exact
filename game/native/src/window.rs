@@ -7,7 +7,7 @@ use crate::{report, spawn_by, Command, Display, Gpu, Options, Seed};
 use exact_game_core::{Game, PointerPhase as Phase};
 use exact_game_input::PointerButton;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -255,6 +255,52 @@ fn window_close<W, B>(event: &On, side: Option<&mut Side<W, B>>) -> Option<bool>
     matches!(event, On::CloseRequested | On::Destroyed).then(|| side.is_none_or(Side::close))
 }
 
+/// How long an application quit waits for the world to end.
+const QUIT_WAIT: Duration = Duration::from_secs(10);
+
+fn quit_channel<G: Game>(start: &crate::Start<G>) -> Option<(Sender<bool>, Receiver<bool>)> {
+    (cfg!(target_os = "macos") && start.keeps_saves()).then(mpsc::channel)
+}
+
+/// The world reports success after saving. On failure it has already printed
+/// the cause, so an empty error carries just the exit status.
+fn quit<W, B>(side: &mut Side<W, B>, last: &Receiver<bool>, wait: Duration) -> Result<(), String> {
+    if !side.state.1 {
+        side.close();
+    }
+    match last.recv_timeout(wait) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(String::new()),
+        Err(RecvTimeoutError::Timeout) => Err(format!(
+            "the world did not close within {} s of the quit. The last save is unconfirmed. Close the window before quitting to wait for the save.",
+            wait.as_secs_f64()
+        )),
+        Err(RecvTimeoutError::Disconnected) => Err(
+            "the world's thread ended without a last note. Reopen the game to check the last save."
+                .into(),
+        ),
+    }
+}
+
+/// During AppKit termination the event loop can no longer deliver the final
+/// note. Send its outcome directly to the quit handler as well.
+fn telling(
+    refused: Arc<AtomicBool>,
+    end: Option<Sender<bool>>,
+    send: impl Fn(Note) + Send + 'static,
+) -> impl Fn(crate::Told) + Send + 'static {
+    move |told| {
+        let note = told.unwrap_or_else(|refusal| {
+            refused.store(true, Ordering::SeqCst);
+            Note::Stopped(refusal)
+        });
+        if let (Some(end), Note::Closed(_) | Note::Stopped(_)) = (&end, &note) {
+            let _ = end.send(matches!(note, Note::Closed(_)));
+        }
+        send(note)
+    }
+}
+
 impl<W, B> Drop for Side<W, B> {
     fn drop(&mut self) {
         let _ = self.events.send(Event::Close);
@@ -402,6 +448,8 @@ struct App<E: Executor, G: Game> {
     /// The world's start was refused: its world never ran.
     refused: Arc<AtomicBool>,
     side: Option<Side<Arc<Window>, Surface<E>>>,
+    /// Only a Mac game with a store needs confirmation during termination.
+    last: Option<Receiver<bool>>,
     /// The cursor and scale last delivered to the world.
     at: ([f64; 2], f64),
     monitor: MonitorState<MonitorHandle>,
@@ -428,6 +476,7 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
             early,
             refused: Arc::default(),
             side: None,
+            last: None,
             capture: Default::default(),
             paused_for_pointer: false,
             at: ([0.0; 2], 1.0),
@@ -485,14 +534,9 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
                 })
             }
         };
-        let refused = self.refused.clone();
-        let tell = move |told: crate::Told| {
-            let note = told.unwrap_or_else(|refusal| {
-                refused.store(true, Ordering::SeqCst);
-                Note::Stopped(refusal)
-            });
-            drop(tell.send_event(note))
-        };
+        let (end, last) = quit_channel(&options.start).unzip();
+        let send = move |note| drop(tell.send_event(note));
+        let tell = telling(self.refused.clone(), end, send);
         let wake = Some(Wake::new(&events));
         let surface_wake = self.overlay.is_some().then(|| {
             let proxy = self.proxy.clone();
@@ -525,6 +569,7 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
             overlay.resize(points, scale);
         }
         self.side = Some(Side::new(events, Some(world), surfaces, window));
+        self.last = last;
         self.at.1 = scale;
         self.follow_monitor(true);
         if let Some(seconds) = self.command.seconds {
@@ -749,6 +794,22 @@ impl<E: Executor, G: Game<Args: Send>> ApplicationHandler<Note> for App<E, G> {
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
         self.follow_monitor(false);
     }
+
+    /// On a window close, `run_app` returns and `finish` joins the world.
+    /// AppKit ends the process when `applicationWillTerminate:` returns,
+    /// so this is the last chance to confirm the save on a quit.
+    fn exiting(&mut self, el: &ActiveEventLoop) {
+        if !cfg!(target_os = "macos") || el.exiting() {
+            return;
+        }
+        let (Some(side), Some(last)) = (self.side.as_mut(), self.last.as_ref()) else {
+            return;
+        };
+        if let Err(error) = quit(side, last, QUIT_WAIT) {
+            let _ = crate::ended(Err(error));
+            std::process::exit(1);
+        }
+    }
 }
 
 /// A window's display, or why none was made.
@@ -790,129 +851,6 @@ pub(crate) fn main_with_overlay<E: Executor, G: Game<Args: Send>>(
 pub(crate) mod both;
 
 #[cfg(test)]
-mod tests {
-    use super::{period_from_millihertz, MonitorState};
-    use std::cell::{Cell, RefCell};
-    use std::time::Duration;
-
-    #[test]
-    fn destruction_closes_the_world_and_a_late_renewal_makes_no_surface() {
-        use super::{shared, window_close, Event, Note, On, Side};
-        let surfaces = shared();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut side = Side::new(tx, None, surfaces.clone(), ());
-        assert_eq!(window_close(&On::RedrawRequested, Some(&mut side)), None);
-        assert!(side.surface_note(Note::Renew, |_| Ok(1)).is_none());
-        assert_eq!(surfaces.lock().unwrap().made.take(), Some(Ok(1)));
-        assert_eq!(rx.try_recv(), Ok(Event::Redraw));
-
-        assert_eq!(window_close(&On::Destroyed, Some(&mut side)), Some(false));
-        assert_eq!(rx.try_recv(), Ok(Event::Close));
-        assert!(side
-            .surface_note(Note::Renew, |_| panic!("made a surface after close"))
-            .is_none());
-        assert!(surfaces.lock().unwrap().made.is_none());
-        assert!(rx.try_recv().is_err());
-    }
-
-    fn accepts_refresh(convert: impl Fn(Option<u32>) -> Option<Duration>) {
-        assert_eq!(convert(None), None);
-        assert_eq!(convert(Some(0)), None);
-        assert_eq!(
-            convert(Some(60_000)),
-            Some(Duration::from_nanos(16_666_666))
-        );
-    }
-
-    #[test]
-    fn a_zero_refresh_is_unavailable() {
-        accepts_refresh(period_from_millihertz);
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    fn seeded_zero_refresh_clamped_to_one_millihertz_is_refused() {
-        let seeded = |refresh: Option<u32>| {
-            refresh
-                .map(|refresh| Duration::from_nanos(1_000_000_000_000 / u64::from(refresh.max(1))))
-        };
-        assert!(std::panic::catch_unwind(|| accepts_refresh(seeded)).is_err());
-    }
-
-    struct Monitor {
-        identity: Cell<u8>,
-        period: Cell<Duration>,
-        reads: Cell<usize>,
-        forwarded: RefCell<Vec<Duration>>,
-    }
-
-    fn wake(state: &mut MonitorState<u8>, monitor: &Monitor, refresh: bool) {
-        let identity = Some(monitor.identity.get());
-        if refresh {
-            state.refresh(
-                identity,
-                |_| {
-                    monitor.reads.set(monitor.reads.get() + 1);
-                    Some(monitor.period.get())
-                },
-                |period| monitor.forwarded.borrow_mut().push(period),
-            );
-        } else {
-            state.about_to_wait(
-                identity,
-                |_| {
-                    monitor.reads.set(monitor.reads.get() + 1);
-                    Some(monitor.period.get())
-                },
-                |period| monitor.forwarded.borrow_mut().push(period),
-            );
-        }
-    }
-
-    fn accepts_monitor(query_every_wake: bool) {
-        let (fast, slow) = (
-            Duration::from_nanos(8_333_333),
-            Duration::from_nanos(16_666_666),
-        );
-        for wakes in [8, 64] {
-            let monitor = Monitor {
-                identity: Cell::new(1),
-                period: Cell::new(fast),
-                reads: Cell::new(0),
-                forwarded: RefCell::new(vec![]),
-            };
-            let mut state = MonitorState::default();
-            wake(&mut state, &monitor, true);
-            monitor.reads.set(0);
-            monitor.forwarded.borrow_mut().clear();
-            for _ in 0..wakes {
-                wake(&mut state, &monitor, query_every_wake);
-            }
-            assert_eq!(monitor.reads.get(), 0, "{wakes} unchanged wakes");
-            monitor.identity.set(2);
-            monitor.period.set(slow);
-            wake(&mut state, &monitor, query_every_wake);
-            assert_eq!(monitor.reads.get(), 1, "identity change after {wakes}");
-            assert_eq!(monitor.forwarded.borrow().as_slice(), [slow]);
-        }
-    }
-
-    #[test]
-    fn unchanged_wakes_read_no_period_and_an_identity_change_reaches_pacing() {
-        accepts_monitor(false);
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    fn seeded_monitor_period_queried_on_every_wake_is_refused() {
-        assert!(std::panic::catch_unwind(|| accepts_monitor(true)).is_err());
-    }
-
-    #[test]
-    fn the_event_loop_wake_calls_the_counted_monitor_path() {
-        let source = include_str!("window.rs");
-        assert!(source.contains(
-            "fn about_to_wait(&mut self, _: &ActiveEventLoop) {\n        self.follow_monitor(false);"
-        ));
-    }
-}
+mod quit_tests;
+#[cfg(test)]
+mod tests;

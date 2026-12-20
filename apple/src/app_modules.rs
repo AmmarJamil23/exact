@@ -201,6 +201,10 @@ impl Pending<Ticket> {
                 false,
             ));
         }
+        #[cfg(feature = "ibex-carrier")]
+        if self.inbox.capacity() > 32 {
+            self.inbox.shrink_to(16);
+        }
         let mut rejections = vec![];
         for (capability, row, bytes, complete, gesture) in ready {
             if !engine.accepts_reply(&capability) {

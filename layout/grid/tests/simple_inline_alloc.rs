@@ -126,3 +126,19 @@ fn bench_simple_grid_cold_allocs() {
         assert!(allocs <= iters * limit, "{label} used {allocs} allocations");
     }
 }
+
+#[test]
+fn late_definite_item_does_not_copy_the_auto_placement_queue() {
+    let (mut tree, root) = build_grid(16, 8);
+    let last = tree.children(root)[127];
+    let mut cell = tree.style(last).clone();
+    cell.grid_item.placement = [[GridLine::Line(1), GridLine::Auto]; 2];
+    tree.set_style(last, cell);
+    let mut placement =
+        exact_layout_grid::GridPlacement::new(&tree, root, [16, 8], BoxChildren::measured).unwrap();
+    let (_, allocs, bytes, _) = measure(|| while !placement.step(&tree).unwrap() {});
+    let mut areas = placement.areas().unwrap();
+    assert_eq!(areas.next().unwrap().1, [[1, 2], [0, 1]]);
+    assert_eq!(areas.last(), Some((last, [[0, 1], [0, 1]])));
+    assert_eq!(allocs, 0, "{bytes} bytes allocated during placement");
+}

@@ -2,6 +2,94 @@ use super::*;
 use exact_windows::{AudioEvent, Display, Held, Input};
 
 #[test]
+fn seeded_video_frames_belong_to_the_active_clip() {
+    use display::Picture;
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["Intro.wav", "Harbor.MP4", "Outro.mp3"].map(|name| root.path().join(name));
+    for path in &paths {
+        std::fs::write(path, [0; 8]).unwrap();
+    }
+    let queue = Playlist::open(&paths).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    let track = |app: &Display<Playlist>| {
+        let tracks = &app.host.companion().audio;
+        assert_eq!(tracks.len(), 1);
+        tracks.values().next().unwrap().clone()
+    };
+    app.dispatch(Input::Expose, show).unwrap();
+    app.dispatch(Input::Stroke(" ", Held::default(), false), show)
+        .unwrap();
+    let first = track(&app);
+    app.host.audio_event(&first, AudioEvent::Ended).unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    let clip = track(&app);
+    assert_eq!(app.host.find("video"), Some(clip.node));
+    assert!(!clip.paused);
+    assert_eq!(app.host.title(), Some("Harbor — Player"));
+    assert!(app.host.find("back10").is_none());
+    app.host
+        .audio_event(&clip, AudioEvent::DurationChange(63.1))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    app.host
+        .audio_event(&clip, AudioEvent::TimeUpdate(9.9))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert_eq!(app.host.text("time").as_deref(), Some("0:09 / 1:03"));
+    assert!(app.host.find("back10").is_some());
+    assert!(app.host.find("ahead10").is_some());
+    let seeks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = seeks.clone();
+    app.host.on_media_seek(move |track, seconds| {
+        seen.borrow_mut().push((track.node, seconds));
+    });
+    for key in ["ArrowLeft", "ArrowLeft", "ArrowRight"] {
+        app.dispatch(Input::Stroke(key, Held::default(), false), show)
+            .unwrap();
+    }
+    assert_eq!(
+        *seeks.borrow(),
+        [(clip.node, 0.), (clip.node, 0.), (clip.node, 19.)]
+    );
+    let source = clip.source.clone();
+    app.host.pictures_with(Box::new(move |key| {
+        assert_eq!(key, source);
+        Some(Picture {
+            width: 2,
+            height: 1,
+            pixels: vec![0xb825caff; 2],
+        })
+    }));
+    let painted = |app: &Display<Playlist>| {
+        app.host
+            .presented()
+            .unwrap()
+            .frame
+            .pixels
+            .contains(&0xffb825ca)
+    };
+    app.dispatch(Input::Tick, show).unwrap();
+    assert!(painted(&app));
+    app.dispatch(Input::Stroke(" ", Held::default(), false), show)
+        .unwrap();
+    assert!(track(&app).paused);
+    assert!(painted(&app));
+    app.dispatch(Input::Stroke(" ", Held::default(), false), show)
+        .unwrap();
+    app.host.audio_event(&clip, AudioEvent::Ended).unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert!(!painted(&app));
+    assert_eq!(app.host.title(), Some("Outro — Player"));
+    assert!(app.host.find("back10").is_none());
+    assert_eq!(app.host.text("time").as_deref(), Some("0:00 / –:––"));
+    app.host.audio_event(&clip, AudioEvent::Error).unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert!(!track(&app).paused);
+    assert!(!painted(&app));
+}
+
+#[test]
 fn seeded_player_advances_and_rejects_a_late_end() {
     let root = tempfile::tempdir().unwrap();
     let paths = ["Night.wav", "海.mp3"].map(|name| root.path().join(name));
@@ -23,21 +111,52 @@ fn seeded_player_advances_and_rejects_a_late_end() {
         app.dispatch(Input::Stroke(key, held, false), show).unwrap();
     };
     assert_eq!(app.host.text("title").as_deref(), Some("Night"));
+    assert_eq!(app.host.title(), Some("Night — Player"));
+    assert_eq!(app.host.text("time").as_deref(), Some("0:00 / –:––"));
     assert!(track(&app).paused);
     stroke(&mut app, " ", Held::default());
     let first = track(&app);
     assert!(!first.paused);
+    let time = |app: &Display<Playlist>| app.host.text("time").unwrap();
+    for event in [
+        AudioEvent::TimeUpdate(601.7),
+        AudioEvent::TimeUpdate(-1.0),
+        AudioEvent::TimeUpdate(f64::NAN),
+        AudioEvent::DurationChange(f64::INFINITY),
+    ] {
+        app.host.audio_event(&first, event).unwrap();
+        app.dispatch(Input::Tick, show).unwrap();
+    }
+    assert_eq!(time(&app), "10:01 / –:––");
+    app.host
+        .audio_event(&first, AudioEvent::DurationChange(659.8))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert_eq!(time(&app), "10:01 / 11:00");
+    assert_eq!(track(&app), first);
     app.host.audio_event(&first, AudioEvent::Ended).unwrap();
     app.dispatch(Input::Tick, show).unwrap();
     let last = track(&app);
     assert_ne!(last.source, first.source);
+    app.host
+        .audio_event(&first, AudioEvent::TimeUpdate(32.0))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert_eq!(time(&app), "0:00 / –:––");
+    app.host
+        .audio_event(&last, AudioEvent::TimeUpdate(7.0))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert_eq!(time(&app), "0:07 / –:––");
     assert!(!last.paused);
     app.host.audio_event(&first, AudioEvent::Ended).unwrap();
     app.dispatch(Input::Tick, show).unwrap();
     assert!(!track(&app).paused);
     assert_eq!(app.host.text("title").as_deref(), Some("海"));
+    assert_eq!(app.host.title(), Some("海 — Player"));
     app.host.audio_event(&last, AudioEvent::Error).unwrap();
     app.dispatch(Input::Tick, show).unwrap();
+    assert_eq!(time(&app), "0:00 / –:––");
     assert!(track(&app).paused);
     assert_eq!(
         app.host.text("status").as_deref(),
@@ -45,10 +164,19 @@ fn seeded_player_advances_and_rejects_a_late_end() {
     );
     stroke(&mut app, " ", Held::default());
     assert!(!track(&app).paused);
+    app.host
+        .audio_event(&last, AudioEvent::DurationChange(12.0))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
     app.host.audio_event(&last, AudioEvent::Ended).unwrap();
     app.dispatch(Input::Tick, show).unwrap();
     assert!(track(&app).paused);
+    assert_eq!(time(&app), "0:12 / 0:12");
     assert_eq!(app.host.text("status").as_deref(), Some("Finished"));
+    stroke(&mut app, "MediaPlay", Held::default());
+    assert_eq!(time(&app), "0:00 / –:––");
+    assert!(!track(&app).paused);
+    stroke(&mut app, "MediaPause", Held::default());
     stroke(
         &mut app,
         "ArrowLeft",

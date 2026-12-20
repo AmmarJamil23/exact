@@ -24,36 +24,25 @@ fn staticlib_args(target: &str, directory: &str, package: &str) -> Vec<String> {
     ])
 }
 
+fn cfgs<const N: usize>(flags: [(bool, &str); N]) -> impl Iterator<Item = &str> {
+    selected(flags).flat_map(|flag| ["--cfg", flag])
+}
+
 fn catalogue_flags(flags: &mut Vec<&str>, catalogue: &str, images: bool) {
-    let base_catalogue = catalogue.strip_suffix("-images").unwrap_or(catalogue);
-    let is_vectors = base_catalogue.starts_with("rust-vectors");
-    if is_vectors {
-        flags.extend(["--cfg", "exact_vectors"]);
-    }
-    match base_catalogue {
-        "rust-admission" | "rust-vectors-admission" => flags.extend([
-            "--cfg",
-            "exact_typography",
-            "--cfg",
-            "exact_native",
-            "--cfg",
-            "exact_scene_admission",
-        ]),
-        "rust-native" | "rust-vectors-native" => {
-            flags.extend(["--cfg", "exact_typography", "--cfg", "exact_native"])
-        }
-        "rust-typography" | "rust-vectors-typography" => {
-            flags.extend(["--cfg", "exact_typography"])
-        }
-        _ if images => flags.extend(["--cfg", "exact_typography"]),
-        _ => {}
-    }
-    if images {
-        flags.extend(["--cfg", "exact_canvas_images"]);
-        if is_vectors {
-            flags.extend(["--cfg", "exact_vector_images"]);
-        }
-    }
+    let base = catalogue.strip_suffix("-images").unwrap_or(catalogue);
+    let vectors = base.starts_with("rust-vectors");
+    let admission = matches!(base, "rust-admission" | "rust-vectors-admission");
+    let native = admission || matches!(base, "rust-native" | "rust-vectors-native");
+    let typography =
+        native || images || matches!(base, "rust-typography" | "rust-vectors-typography");
+    flags.extend(cfgs([
+        (vectors, "exact_vectors"),
+        (typography, "exact_typography"),
+        (native, "exact_native"),
+        (admission, "exact_scene_admission"),
+        (images, "exact_canvas_images"),
+        (images && vectors, "exact_vector_images"),
+    ]));
 }
 
 // Both flavors use Cargo's release profile. Only shipping archives trade

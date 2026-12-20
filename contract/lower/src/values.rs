@@ -454,7 +454,12 @@ fn style_value(
     if syntax == StyleSyntax::Sides {
         if let Some(sides) = super::shorthands::sides(&a.name, &a.value)? {
             for (row, value) in rows.iter().zip(sides) {
-                let side = Attr { value, ..a.clone() };
+                let side = Attr {
+                    name: a.name.clone(),
+                    value,
+                    span: a.span,
+                    written: a.written,
+                };
                 check_style_value(
                     cx,
                     &side,
@@ -535,17 +540,13 @@ fn style_value(
             }
             // @ref LLP 1081 D5 — `--exact-*` names are the web host's own,
             // but for the safe area an author reads (LLP 1123 D9).
-            if v.len() >= 8
-                && v.as_bytes().windows(2).any(|w| w == b"--")
-                && v.to_ascii_lowercase()
-                    .match_indices("--exact-")
-                    .any(|(i, _)| {
-                        let suffix = &v[i + 2..];
-                        let end =
-                            suffix.find(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
-                        !crate::var_tokens::host_property(&suffix[..end.unwrap_or(suffix.len())])
-                    })
-            {
+            if v.as_bytes().windows(8).enumerate().any(|(i, w)| {
+                w.eq_ignore_ascii_case(b"--exact-") && {
+                    let suffix = &v[i + 2..];
+                    let end = suffix.find(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
+                    !crate::var_tokens::host_property(&suffix[..end.unwrap_or(suffix.len())])
+                }
+            }) {
                 return err(
                     "lower-attr-value",
                     format!("`--exact-*` names are the host's own; write the author's `-exact-` name: `{}=\"{v}\"`", a.name),
@@ -590,7 +591,7 @@ fn style_value(
             }
             if rows.contains(&StyleId::Transition) {
                 if let Err(reason) = exact_motion::Transitions::parse(v) {
-                    let supported = "translate, scale, rotate, opacity; color, background-color, border-color (and each side), -exact-tint-color, box-shadow; SVG fill, stroke, stroke-dashoffset, r, cx, cy, x, y, rx, ry, d; numeric height on admitted height owners";
+                    let supported = "translate, scale, rotate, opacity; color, background-color, border-color (and each side), -exact-tint-color, box-shadow; SVG fill, stroke, stroke-dashoffset, r, cx, cy, x, y, rx, ry, d; numeric height on admitted height owners; filter on the web";
                     let why = match reason {
                         exact_motion::ParseError::UnknownProperty(property) => {
                             crate::motion::layout_property_refusal(&property, supported).unwrap_or_else(|| format!("`{property}` is not a supported transition property: transitions animate {supported}"))
@@ -625,17 +626,17 @@ fn style_value(
             // A shadow token's name: its values were checked as this row's
             // (`theme::measure_row`), not the name's own text.
             // A metric's name in a sheet the compiler wrote is its platform's value (LLP 1115.002 D6).
-            let why = if crate::theme::measure_named(cx, v).is_some()
-                || (!a.written && exact_kernel_style::style::metrics::sheet(v).is_some())
-            {
-                None
-            } else if rows.contains(&StyleId::BackgroundImage) {
+            let is_token = || {
+                crate::theme::measure_named(cx, v).is_some()
+                    || (!a.written && exact_kernel_style::style::metrics::sheet(v).is_some())
+            };
+            let why = if rows.contains(&StyleId::BackgroundImage) && !is_token() {
                 exact_kernel_style::gradient::BackgroundImage::check(v).err()
-            } else if rows.contains(&StyleId::MaskImage) {
+            } else if rows.contains(&StyleId::MaskImage) && !is_token() {
                 exact_kernel_style::gradient::BackgroundImage::check_mask(v).err()
-            } else if rows.contains(&StyleId::TextShadow) {
+            } else if rows.contains(&StyleId::TextShadow) && !is_token() {
                 exact_kernel_style::style::TextShadow::check(v).err()
-            } else if rows.contains(&StyleId::CornerShape) {
+            } else if rows.contains(&StyleId::CornerShape) && !is_token() {
                 exact_kernel_style::corner::CornerShape::check(v).err()
             } else {
                 None

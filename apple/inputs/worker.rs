@@ -8,7 +8,7 @@ use exact_engine_api::*;
 use exact_engine_worker::{Mailbox, Notification, Sequence, Worker};
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Revision, Target};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::ptr;
 use std::slice;
@@ -187,7 +187,7 @@ struct WorkerCore {
     deadline_changed: bool,
     #[cfg(exact_mac_modules)]
     modules: modules::Publisher,
-    live_scroll_nodes: BTreeSet<u32>,
+    live_scroll_nodes: Vec<u32>,
     #[cfg(not(exact_host_appkit))]
     quiet: BTreeMap<u32, (f64, f64)>,
     live_exchanges: BTreeMap<Ticket, Exchange>,
@@ -250,7 +250,7 @@ impl WorkerCore {
         let shown = {
             // Query the engine before taking the lock shared with main.
             self.quiet
-                .retain(|node, _| self.live_scroll_nodes.contains(node));
+                .retain(|node, _| self.live_scroll_nodes.binary_search(node).is_ok());
             for &node in &self.live_scroll_nodes {
                 if let Some(interval) = self.loaded.engine.scroll_quiet_interval(node) {
                     self.quiet.insert(node, interval);
@@ -379,23 +379,38 @@ impl WorkerCore {
         }
     }
 
-    fn record_scroll_nodes_from(live: &mut BTreeSet<u32>, rev: &Revision) -> bool {
+    fn record_scroll_nodes_from(live: &mut Vec<u32>, rev: &Revision) -> bool {
         let mut changed = rev.header.whole != 0;
+        let remove = |live: &mut Vec<u32>, id: u32| -> bool {
+            if !live.is_empty() && id >= live[0] && id <= live[live.len() - 1] {
+                if let Ok(pos) = live.binary_search(&id) {
+                    live.remove(pos);
+                    return true;
+                }
+            }
+            false
+        };
         if changed {
             live.clear();
-        }
-        // A replacement can reuse the removed node number in this revision.
-        for rem in &rev.removals {
-            if rem.table == exact_scene::Table::Node as u32 {
-                changed |= live.remove(&(rem.key as u32));
+        } else if !live.is_empty() {
+            for rem in &rev.removals {
+                if rem.table == exact_scene::Table::Node as u32 {
+                    changed |= remove(live, rem.key as u32);
+                }
             }
         }
         for n in &rev.nodes {
             if n.flags & exact_scene::flag::SCROLLS != 0 {
-                changed |= live.insert(n.node);
+                if let Err(pos) = live.binary_search(&n.node) {
+                    live.insert(pos, n.node);
+                    changed = true;
+                }
             } else {
-                changed |= live.remove(&n.node);
+                changed |= remove(live, n.node);
             }
+        }
+        if live.capacity() > 32 && live.len() * 4 <= live.capacity() {
+            live.shrink_to(live.len().max(16));
         }
         changed
     }
@@ -693,7 +708,7 @@ impl WorkerSession {
                     deadline_changed: false,
                     #[cfg(exact_mac_modules)]
                     modules: modules::Publisher::default(),
-                    live_scroll_nodes: BTreeSet::new(),
+                    live_scroll_nodes: Vec::new(),
                     #[cfg(not(exact_host_appkit))]
                     quiet: BTreeMap::new(),
                     live_exchanges: BTreeMap::new(),
@@ -840,6 +855,9 @@ impl WorkerSession {
                 }
                 _ => {}
             }
+        }
+        if self.drained.notifications.capacity() > 64 {
+            self.drained.notifications.shrink_to(16);
         }
         match std::mem::replace(&mut self.drained.revision, Ok(None)) {
             Ok(rev) => {
@@ -1032,119 +1050,123 @@ pub unsafe extern "C" fn exact_worker_set_wake(
     (*raw.cast::<WorkerSession>()).set_wake(ctx, wake_fn, drop_fn);
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_take(raw: *mut c_void) -> *mut c_void {
-    let s = &mut *raw.cast::<WorkerSession>();
-    let wait_ms = core::mem::take(&mut s.wait_next_take_ms);
-    let rev = if wait_ms > 0 {
-        s.take_waiting_ms(wait_ms)
-    } else {
-        s.drain_mailbox()
+// These calls borrow a live session for one turn. Entries that accept null,
+// transfer ownership or validate other inputs before borrowing stay separate.
+macro_rules! worker_ffi {
+    (@borrow $raw:ident, mut $session:ident) => {
+        let $session = &mut *$raw.cast::<WorkerSession>();
     };
-    rev.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast())
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_acknowledge(
-    raw: *mut c_void,
-    ack: *const Acknowledgement,
-) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    s.post_required("acknowledge", |worker| worker.acknowledge(*ack))
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_refuse(
-    raw: *mut c_void,
-    ack: *const Acknowledgement,
-) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    s.post_required("refuse", |worker| worker.refuse(*ack))
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_scrolled(
-    raw: *mut c_void,
-    session: u64,
-    publication_generation: u32,
-    target: *const Target,
-    offset: f64,
-    maximum: f64,
-    completed: bool,
-) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    let Some(ref worker) = s.worker else {
-        return false;
+    (@borrow $raw:ident, $session:ident) => {
+        let $session = &*$raw.cast::<WorkerSession>();
     };
-    if !offset.is_finite() || !maximum.is_finite() || maximum < 0. {
-        s.error = "invalid worker scroll offset or range".into();
-        return false;
-    }
-    let t = *target;
-    let (record, value) = scroll_observation(
-        session,
-        publication_generation,
-        t,
-        offset,
-        maximum,
-        completed,
-    );
-    // The gesture can end on main before the worker reads this sample.
-    #[cfg(exact_host_appkit)]
-    let record = Observation {
-        interaction: u32::from(s.scroll_interactive),
-        ..record
-    };
-    let event = Event::Observed { record, value };
-    let result = if cfg!(exact_host_appkit) && !completed {
-        worker.post_scroll_or_wake(event)
-    } else {
-        worker.post_scroll_coalesced(event)
-    };
-    match result {
-        Ok(_) if cfg!(exact_host_appkit) => true,
-        Ok(_) => {
-            if !s.last_scroll_offset.contains_key(&t.node) && s.last_scroll_offset.len() >= 32 {
-                s.last_scroll_offset.pop_first();
-            }
-            let prev = s.last_scroll_offset.insert(t.node, offset);
-            if prev.is_some_and(|p| (offset - p).abs() > s.viewport_height * 3.0) {
-                // Allow the next take to wait for rows at a distant destination.
-                s.wait_next_take_ms = 24;
-            }
-            true
+    ($(
+        $(#[$attr:meta])*
+        unsafe fn $name:ident(&$first:ident $($second:ident)? $(, $arg:ident: $ty:ty)* $(,)?)
+            $(-> $result:ty)? $body:block
+    )+) => {$(
+        $(#[$attr])*
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(raw: *mut c_void, $($arg: $ty),*) $(-> $result)? {
+            worker_ffi!(@borrow raw, $first $($second)?);
+            $body
         }
-        Err(Verdict::QueueFull) if !completed => !cfg!(exact_host_appkit),
-        Err(v) => {
-            s.error = format!("worker scroll {v:?}");
-            false
-        }
-    }
+    )+};
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_scroll_quiet(
-    raw: *mut c_void,
-    node: u32,
-    min: *mut f64,
-    max: *mut f64,
-) -> bool {
-    let s = &*raw.cast::<WorkerSession>();
-    let m = s.meta.0.lock().unwrap();
-    #[cfg(exact_host_appkit)]
-    let interval = m
-        .appkit
-        .visible
-        .as_ref()
-        .and_then(|frame| mac::lookup(&frame.quiet, node));
-    #[cfg(not(exact_host_appkit))]
-    let interval = m.quiet.get(&node);
-    let Some(&(lo, hi)) = interval else {
-        return false;
-    };
-    *min = lo;
-    *max = hi;
-    true
+worker_ffi! {
+    unsafe fn exact_worker_take(&mut s) -> *mut c_void {
+        let wait_ms = core::mem::take(&mut s.wait_next_take_ms);
+        let rev = if wait_ms > 0 {
+            s.take_waiting_ms(wait_ms)
+        } else {
+            s.drain_mailbox()
+        };
+        rev.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast())
+    }
+
+    unsafe fn exact_worker_acknowledge(&mut s, ack: *const Acknowledgement) -> bool {
+        s.post_required("acknowledge", |worker| worker.acknowledge(*ack))
+    }
+
+    unsafe fn exact_worker_refuse(&mut s, ack: *const Acknowledgement) -> bool {
+        s.post_required("refuse", |worker| worker.refuse(*ack))
+    }
+
+    unsafe fn exact_worker_scrolled(
+        &mut s,
+        session: u64,
+        publication_generation: u32,
+        target: *const Target,
+        offset: f64,
+        maximum: f64,
+        completed: bool,
+    ) -> bool {
+        let Some(ref worker) = s.worker else {
+            return false;
+        };
+        if !offset.is_finite() || !maximum.is_finite() || maximum < 0. {
+            s.error = "invalid worker scroll offset or range".into();
+            return false;
+        }
+        let t = *target;
+        let (record, value) = scroll_observation(
+            session,
+            publication_generation,
+            t,
+            offset,
+            maximum,
+            completed,
+        );
+        // The gesture can end on main before the worker reads this sample.
+        #[cfg(exact_host_appkit)]
+        let record = Observation {
+            interaction: u32::from(s.scroll_interactive),
+            ..record
+        };
+        let event = Event::Observed { record, value };
+        let result = if cfg!(exact_host_appkit) && !completed {
+            worker.post_scroll_or_wake(event)
+        } else {
+            worker.post_scroll_coalesced(event)
+        };
+        match result {
+            Ok(_) if cfg!(exact_host_appkit) => true,
+            Ok(_) => {
+                if !s.last_scroll_offset.contains_key(&t.node) && s.last_scroll_offset.len() >= 32 {
+                    s.last_scroll_offset.pop_first();
+                }
+                let prev = s.last_scroll_offset.insert(t.node, offset);
+                if prev.is_some_and(|p| (offset - p).abs() > s.viewport_height * 3.0) {
+                    // Allow the next take to wait for rows at a distant destination.
+                    s.wait_next_take_ms = 24;
+                }
+                true
+            }
+            Err(Verdict::QueueFull) if !completed => !cfg!(exact_host_appkit),
+            Err(v) => {
+                s.error = format!("worker scroll {v:?}");
+                false
+            }
+        }
+    }
+
+    unsafe fn exact_worker_scroll_quiet(&s, node: u32, min: *mut f64, max: *mut f64) -> bool {
+        let m = s.meta.0.lock().unwrap();
+        #[cfg(exact_host_appkit)]
+        let interval = m
+            .appkit
+            .visible
+            .as_ref()
+            .and_then(|frame| mac::lookup(&frame.quiet, node));
+        #[cfg(not(exact_host_appkit))]
+        let interval = m.quiet.get(&node);
+        let Some(&(lo, hi)) = interval else {
+            return false;
+        };
+        *min = lo;
+        *max = hi;
+        true
+    }
 }
 
 #[no_mangle]
@@ -1175,37 +1197,30 @@ pub unsafe extern "C" fn exact_worker_take_renewed(
 ) {
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_open(raw: *mut c_void, url: *const u8, len: usize) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    let Some(ref worker) = s.worker else {
-        return false;
-    };
-    let slice = if url.is_null() || len == 0 {
-        b"/"
-    } else {
-        slice::from_raw_parts(url, len)
-    };
-    let Ok(u) = core::str::from_utf8(slice) else {
-        return false;
-    };
-    let stripped = exact_apple_session::strip_app_scheme(u);
-    worker.open(stripped).is_ok()
-}
+worker_ffi! {
+    unsafe fn exact_worker_open(&mut s, url: *const u8, len: usize) -> bool {
+        let Some(ref worker) = s.worker else {
+            return false;
+        };
+        let slice = if url.is_null() || len == 0 {
+            b"/"
+        } else {
+            slice::from_raw_parts(url, len)
+        };
+        let Ok(u) = core::str::from_utf8(slice) else {
+            return false;
+        };
+        let stripped = exact_apple_session::strip_app_scheme(u);
+        worker.open(stripped).is_ok()
+    }
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_resize(
-    raw: *mut c_void,
-    width: f32,
-    height: f32,
-    font: f32,
-) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    s.viewport_height = f64::from(height).max(200.0);
-    let Some(ref worker) = s.worker else {
-        return false;
-    };
-    worker.resize(host_viewport(width, height, font)).is_ok()
+    unsafe fn exact_worker_resize(&mut s, width: f32, height: f32, font: f32) -> bool {
+        s.viewport_height = f64::from(height).max(200.0);
+        let Some(ref worker) = s.worker else {
+            return false;
+        };
+        worker.resize(host_viewport(width, height, font)).is_ok()
+    }
 }
 
 #[no_mangle]
@@ -1331,83 +1346,69 @@ impl WorkerSession {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_press(
-    raw: *mut c_void,
-    target: *const Target,
-    identity: *const ShownIdentity,
-    queued: *mut bool,
-) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    let target = *target;
-    s.queue_input(target, identity, Event::Press { node: target.node }, queued)
-}
+worker_ffi! {
+    unsafe fn exact_worker_press(
+        &mut s,
+        target: *const Target,
+        identity: *const ShownIdentity,
+        queued: *mut bool,
+    ) -> bool {
+        let target = *target;
+        s.queue_input(target, identity, Event::Press { node: target.node }, queued)
+    }
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_text(
-    raw: *mut c_void,
-    target: *const Target,
-    identity: *const ShownIdentity,
-    bytes: *const u8,
-    len: usize,
-    queued: *mut bool,
-) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    let Ok(text) = exact_apple_session::captured_session::read(bytes, len) else {
-        if let Some(q) = queued.as_mut() {
-            *q = false;
+    unsafe fn exact_worker_text(
+        &mut s,
+        target: *const Target,
+        identity: *const ShownIdentity,
+        bytes: *const u8,
+        len: usize,
+        queued: *mut bool,
+    ) -> bool {
+        let Ok(text) = exact_apple_session::captured_session::read(bytes, len) else {
+            if let Some(q) = queued.as_mut() {
+                *q = false;
+            }
+            return false;
+        };
+        let input = Event::Text {
+            node: (*target).node,
+            text: text.into(),
+        };
+        s.queue_input(*target, identity, input, queued)
+    }
+
+    unsafe fn exact_worker_back(&mut s) -> bool {
+        s.worker
+            .as_ref()
+            .is_some_and(|w| w.post_reserving_slot(Event::Back).is_ok())
+    }
+
+    unsafe fn exact_worker_dismiss_modal(&mut s, modal_root_visit: u64, _count: u32) -> bool {
+        s.worker.as_ref().is_some_and(|w| {
+            w.post_reserving_slot(Event::DismissModal { modal_root_visit })
+                .is_ok()
+        })
+    }
+
+    unsafe fn exact_worker_error(&mut s, len: *mut usize) -> *const u8 {
+        s.output = core::mem::take(&mut s.error);
+        *len = s.output.len();
+        s.output.as_ptr()
+    }
+
+    unsafe fn exact_worker_url(&mut s, len: *mut usize) -> *const u8 {
+        if let Some(w) = &s.worker {
+            w.url_into(&mut s.output);
+        } else {
+            s.output.clear();
         }
-        return false;
-    };
-    let input = Event::Text {
-        node: (*target).node,
-        text: text.into(),
-    };
-    s.queue_input(*target, identity, input, queued)
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_back(raw: *mut c_void) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    s.worker
-        .as_ref()
-        .is_some_and(|w| w.post_reserving_slot(Event::Back).is_ok())
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_dismiss_modal(
-    raw: *mut c_void,
-    modal_root_visit: u64,
-    _count: u32,
-) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    s.worker.as_ref().is_some_and(|w| {
-        w.post_reserving_slot(Event::DismissModal { modal_root_visit })
-            .is_ok()
-    })
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_error(raw: *mut c_void, len: *mut usize) -> *const u8 {
-    let s = &mut *raw.cast::<WorkerSession>();
-    s.output = core::mem::take(&mut s.error);
-    *len = s.output.len();
-    s.output.as_ptr()
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_url(raw: *mut c_void, len: *mut usize) -> *const u8 {
-    let s = &mut *raw.cast::<WorkerSession>();
-    if let Some(w) = &s.worker {
-        w.url_into(&mut s.output);
-    } else {
-        s.output.clear();
+        if s.output.capacity() > 512 && s.output.len() < 128 {
+            s.output.shrink_to(128);
+        }
+        *len = s.output.len();
+        s.output.as_ptr()
     }
-    if s.output.capacity() > 512 && s.output.len() < 128 {
-        s.output.shrink_to(128);
-    }
-    *len = s.output.len();
-    s.output.as_ptr()
 }
 
 #[no_mangle]

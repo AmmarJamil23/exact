@@ -44,12 +44,15 @@ fn a_removed_characters_level_is_sought_a_cell_a_step() {
 /// Differential check (LLP 1186.001 D4b): the pure-LTR fast path matches
 /// the full UAX #9 algorithm bit-for-bit across ASCII, Latin, digits,
 /// separators, currency terminators, nested/overflowing brackets, tabs,
-/// and seeded checkpoints, while declining RTL, NSM, BN, and isolate input.
+/// paragraph breaks, combining marks and seeded checkpoints.
 #[test]
 fn pure_ltr_fast_path_matches_full_uax9() {
     let cases = [
         "",
         "hello world",
+        "Cost ($1)\n2 + 3\r\nend",
+        "e\u{0301}clair\u{2029}\u{0301}next",
+        "Café (x\n12)\r\n",
         "Order #12345: $99.50 (+12.5% / -3,400.00)",
         "a (b [c {d}]) + 1-2 = -1\tend",
         "(((1 + 2) * (3 - 4)) / 5)",
@@ -79,7 +82,6 @@ fn pure_ltr_fast_path_matches_full_uax9() {
     for non_ltr in [
         "hello \u{05d0}\u{05d1}",
         "price 100 \u{0627}\u{0644}",
-        "e\u{0301}clair",
         "a\u{2067}b\u{2069}c",
         "soft\u{00ad}hyphen",
     ] {
@@ -98,6 +100,7 @@ fn pure_ltr_fast_path_matches_full_uax9() {
 fn flat_bidi_matches_isolating_sequences_and_restarts() {
     for text in [
         "… ا123 (a[ב] ٣) \u{301} 45!",
+        "abc 12\nا123 (ב)\u{2029}e\u{301}",
         " 1.2 אב (x)\u{301} [س 34] z",
         "abc ([ب) 12] (ג) a",
         &"א(abc [ع] 12)".repeat(300),
@@ -117,6 +120,7 @@ fn flat_bidi_matches_isolating_sequences_and_restarts() {
 fn ascii_bidi_tables_match_unicode_tables() {
     for b in 0u8..128 {
         let ch = b as char;
+        assert_eq!(is_non_bn_ascii(b), bidi_class(ch) != BN);
         assert_eq!(ASCII_BIDI[b as usize], bidi_class(ch), "byte {b:#x}");
         assert_eq!(
             ascii_bidi_bracket(b).map(|(p, k)| (p as char, k)),

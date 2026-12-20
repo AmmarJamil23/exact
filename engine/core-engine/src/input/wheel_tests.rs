@@ -667,3 +667,25 @@ component Pad(name: string, turn: action()):
         );
     }
 }
+
+#[test]
+fn replaying_forward_releases_the_burst_and_keeps_the_next_visit() {
+    let mut history = History {
+        stack: vec![(1, "/".into())],
+        ahead: (1..=128).rev().map(|i| format!("/{i}")).collect(),
+        active: None,
+    };
+    for i in 1..128 {
+        let mut stack = history.stack.clone();
+        stack.push((i + 1, format!("/{i}")));
+        let mut next = History {
+            stack,
+            ahead: Vec::new(),
+            active: None,
+        };
+        next.follow(history);
+        history = next;
+    }
+    assert_eq!(history.ahead, ["/128"]);
+    assert!(history.ahead.capacity() <= 64);
+}

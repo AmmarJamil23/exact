@@ -1375,3 +1375,73 @@ test "a named editor takes priority and its handler can move focus"
     let outcome = exact_test(&dir.0, "app.test.contract");
     assert_eq!(outcome.text, "2 tests, 0 failed", "{:?}", outcome.findings);
 }
+
+#[test]
+fn authored_duo_postures_drive_segment_layout_across_rotation_and_reload() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(dir.0.join("app.contract"),r#"type Display = { devicePosture: string, horizontalViewportSegments: number, verticalViewportSegments: number }
+component App:
+  resource v = exactViewport() as shape Display
+  derive book = v.horizontalViewportSegments == 2
+  derive laptop = v.verticalViewportSegments == 2
+  view:
+    column:
+      text `${v.devicePosture} ${v.horizontalViewportSegments}x${v.verticalViewportSegments}` testId="status"
+      column testId="pane" position="absolute" left=(book ? "env(viewport-segment-left 1 0)" : "0px") top=(laptop ? "env(viewport-segment-top 0 1)" : "0px") right=0 bottom=0:
+        text "Reply"
+
+test "fold":
+  size 440x680
+  prefer safe-area "19 3 12 7"
+  fold 0
+  expect text "status" == "continuous 1x1"
+  expect layout "pane" width == 440
+  resize 640x960
+  fold 130
+  expect layout "pane" top == 480
+  prefer hinge "390 24"
+  expect text "status" == "folded 1x2"
+  expect layout "pane" top == 414
+  rotate landscapeLeft
+  expect text "status" == "folded 2x1"
+  expect layout "pane" left == 414
+  rotate portraitUpsideDown
+  expect layout "pane" top == 570
+  rotate landscapeRight
+  expect layout "pane" left == 570
+  reload
+  expect layout "pane" width == 390
+  rotate portrait
+  expect layout "pane" top == 414
+  fold 180
+  expect text "status" == "continuous 1x1"
+  expect layout "pane" height == 960
+
+test "square":
+  size 600x600
+  fold 130
+  expect text "status" == "folded 1x2"
+  expect layout "pane" top == 300
+  rotate landscapeLeft
+  expect text "status" == "folded 2x1"
+  expect layout "pane" left == 300
+  prefer hinge "210 24"
+  rotate portraitUpsideDown
+  expect layout "pane" top == 390
+  reload
+  expect layout "pane" top == 390
+  rotate landscapeRight
+  expect layout "pane" left == 390
+  rotate portrait
+  expect layout "pane" top == 234
+  fold 180
+  expect layout "pane" height == 600
+  rotate landscapeRight
+  reload
+  fold 130
+  expect layout "pane" left == 390
+  expect layout "pane" width == 210
+"#).unwrap();
+    let out = exact_test(&dir.0, "app.contract");
+    assert_eq!(out.text, "2 tests, 0 failed", "{:?}", out.findings);
+}

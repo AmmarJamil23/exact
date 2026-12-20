@@ -45,6 +45,9 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
             &format!("$ids.push(id+':'+ordinal);try{{{emit}}}finally{{$ids.pop();}}"),
         )?;
     }
+    if plan.facts.development && super::sources::platforms(plan) {
+        each = crate::turn_work::rows(&each)?;
+    }
     Ok(each)
 }
 
@@ -296,7 +299,12 @@ pub(crate) fn plain_label(plan: &Plan, site: NodesId, tag: &str) -> Option<Butto
     {
         return None;
     }
-    let labels = plan.facts.row_labels.get_or_init(|| {
+    let labels = plan.facts.view.row_labels.get_or_init(|| {
+        #[cfg(test)]
+        plan.facts
+            .publication_work
+            .row_label_scans
+            .update(|n| n + 1);
         let routed = plan.router.is_some() && !crate::web_persist::has_persisted_slots(plan);
         let mut labels = std::collections::BTreeMap::new();
         for id in 0..plan.regions.len() {

@@ -599,8 +599,8 @@ pub(super) unsafe fn press_key(
         keys[VK_SHIFT.0 as usize] = 0x80;
     }
     SetKeyboardState(&keys)?;
-    let result = note.key(
-        window,
+    let result = window.field_key(
+        note,
         &MSG {
             hwnd,
             message: WM_KEYDOWN,

@@ -35,13 +35,13 @@ pub fn parse_srgb(text: &str) -> Option<u32> {
 /// The comma between two colours, not one inside an `rgb(...)`.
 pub fn top_level_comma(inner: &str) -> Option<usize> {
     let mut depth = 0usize;
-    inner.find(|c| {
-        if c == '(' {
+    inner.bytes().position(|b| {
+        if b == b'(' {
             depth += 1;
-        } else if c == ')' {
+        } else if b == b')' {
             depth = depth.saturating_sub(1);
         }
-        c == ',' && depth == 0
+        b == b',' && depth == 0
     })
 }
 
@@ -64,47 +64,47 @@ pub fn parse_color_value(text: &str) -> Option<ParsedColor> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.starts_with('#') {
+    if trimmed.as_bytes()[0] == b'#' {
         return parse_hex(trimmed).map(ParsedColor::Fixed);
     }
-    if COLOR_ROLES.contains(&trimmed) {
+    if trimmed.ends_with(')') {
+        if trimmed.starts_with("-exact-platform-color(") {
+            return Some(ParsedColor::Unsupported("platform"));
+        }
+        if trimmed
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("color(--"))
+        {
+            return Some(ParsedColor::Unsupported("profiled"));
+        }
+        if let Some(inner) = trimmed
+            .strip_prefix("light-dark(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let comma = top_level_comma(inner)?;
+            return Some(
+                match (
+                    classify_branch(&inner[..comma])?,
+                    classify_branch(&inner[comma + 1..])?,
+                ) {
+                    (ParsedColor::Fixed(a), ParsedColor::Fixed(b)) => ParsedColor::LightDark(a, b),
+                    _ => ParsedColor::Unsupported("wide-gamut"),
+                },
+            );
+        }
+    } else if COLOR_ROLES.contains(&trimmed) {
         return Some(ParsedColor::Unsupported("role"));
-    }
-    if trimmed.starts_with("-exact-platform-color(") && trimmed.ends_with(')') {
-        return Some(ParsedColor::Unsupported("platform"));
-    }
-    if trimmed
-        .get(..8)
-        .is_some_and(|s| s.eq_ignore_ascii_case("color(--"))
-        && trimmed.ends_with(')')
-    {
-        return Some(ParsedColor::Unsupported("profiled"));
-    }
-    if let Some(inner) = trimmed
-        .strip_prefix("light-dark(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        let comma = top_level_comma(inner)?;
-        return Some(
-            match (
-                classify_branch(&inner[..comma])?,
-                classify_branch(&inner[comma + 1..])?,
-            ) {
-                (ParsedColor::Fixed(a), ParsedColor::Fixed(b)) => ParsedColor::LightDark(a, b),
-                _ => ParsedColor::Unsupported("wide-gamut"),
-            },
-        );
     }
     classify_branch(trimmed)
 }
 
 fn classify_branch(text: &str) -> Option<ParsedColor> {
     let text = text.trim();
+    if text.starts_with('#') {
+        return parse_hex(text).map(ParsedColor::Fixed);
+    }
     if text.eq_ignore_ascii_case("transparent") {
         return Some(ParsedColor::Fixed(0));
-    }
-    if let Some(hex) = parse_hex(text) {
-        return Some(ParsedColor::Fixed(hex));
     }
     Some(match exact_color::parse(text)? {
         exact_color::Parsed::Legacy(c, _) => {
@@ -127,6 +127,9 @@ impl SvgPaint {
     /// Parse CSS/SVG paint grammar matching `exact-kernel`'s subset.
     pub fn parse(css: &str) -> Option<SvgPaint> {
         let t = css.trim();
+        if t.starts_with('#') {
+            return parse_hex(t).map(|c| SvgPaint::Color(ParsedColor::Fixed(c)));
+        }
         if t.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("url(")) {
             let close = t.find(')')?;
             let inner = t[4..close].trim().trim_matches(|c| c == '"' || c == '\'');

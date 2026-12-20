@@ -601,7 +601,42 @@ fn refuses_uikit_unpresented_aria_roles_and_admits_presented_roles() {
 }
 
 #[test]
-fn ios_links_sheet_properties_only_on_dialogs() {
+fn ios_admits_grabber_on_keyed_sheet_routes() {
+    let source = r#"routes nav:
+  home "/":
+    detail "/detail" modal
+component App:
+  state show = true
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationGrabber=(show ? "visible" : "auto"):
+          text "Content"
+"#;
+    let (dir, plan) = compile_ios_plan(source);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    for invalid in [
+        source.replace(" modal", ""),
+        source
+            .replace(
+                " navigationGrabber=",
+                ":\n          column navigationGrabber=",
+            )
+            .replace("          text", "            text"),
+    ] {
+        let (dir, plan) = compile_ios_plan(&invalid);
+        let refused = admit_ios_plan(&plan, dir.path(), false).expect_err(&invalid);
+        assert!(
+            refused
+                .iter()
+                .any(|r| r.key.as_deref() == Some("prop.navigationGrabber")),
+            "{refused:?}"
+        );
+    }
+}
+
+#[test]
+fn ios_accepts_dialog_sheet_options_and_refuses_plain_columns() {
     let source = r#"component App:
   view:
     main:
@@ -631,17 +666,41 @@ fn ios_links_sheet_properties_only_on_dialogs() {
 }
 
 #[test]
-fn refuses_uikit_unpresented_popovers_and_admits_alertdialog_close_and_dialogs() {
+fn uikit_admits_anchored_panels_and_rejects_unresolved_popover_targets() {
     let (dir, popover_plan) = compile_ios_plan(
         "component App:\n  view:\n    main:\n      button(popovertarget=\"menu\"):\n        text(\"Open\")\n      column(id=\"menu\", popover=\"auto\"):\n        text(\"Item\")\n",
     );
-    let refusals = admit_ios_plan(&popover_plan, dir.path(), false).unwrap_err();
-    assert!(
-        refusals
+    admit_ios_plan(&popover_plan, dir.path(), false).unwrap();
+
+    let anchored = r#"component App:
+  view:
+    main:
+      button "Open" popovertarget="details" popovertargetaction="show"
+      column id="details" popover="manual" position-area="bottom span-right" width=240 height=120:
+        text "Details"
+        button "Done" popovertarget="details" popovertargetaction="hide"
+"#;
+    let (dir, plan) = compile_ios_plan(anchored);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    assert!(!crate::selection::appearance(&plan));
+    for invalid in [
+        anchored.replace(
+            "Open\" popovertarget=\"details",
+            "Open\" popovertarget=\"missing",
+        ),
+        anchored.replace(
+            "    main:",
+            "    main:\n      row id=\"details\":\n        text \"Shadow\"",
+        ),
+        anchored.replace("action=\"show\"", "action=\"hide\""),
+    ] {
+        let (dir, plan) = compile_ios_plan(&invalid);
+        let errors = admit_ios_plan(&plan, dir.path(), false).unwrap_err();
+        assert!(errors.iter().any(|r| r.message.contains("position_area")));
+        assert!(errors
             .iter()
-            .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")),
-        "expected unpresented-popover refusal, got: {refusals:?}"
-    );
+            .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+    }
 
     // Popover root with mixed-case "AlertDialog" does not match native.rs exact `== "alertdialog"`.
     let (dir_case, case_plan) = compile_ios_plan(
@@ -1133,5 +1192,55 @@ component App:
         if let Err(errors) = result {
             assert!(errors.iter().any(|e| e.key.as_deref() == Some("start_url")));
         }
+    }
+}
+
+#[test]
+fn page_button_opens_the_menu_beside_it() {
+    let source = r#"component App:
+  state picked = "First"
+  action pick(value: string):
+    picked = value
+  view:
+    main:
+      row:
+        button popovertarget="picker" aria-haspopup="menu" testId="choose":
+          text "Choose"
+        column id="picker" popover="auto" role="menu":
+          for a in ["First", "Second"] key=a:
+            button press=pick(a) popovertarget="picker" popovertargetaction="hide" role="menuitemradio" aria-checked=(a == picked) testId=a:
+              text a
+      text picked
+"#;
+    let (dir, plan) = compile_ios_plan(source);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    assert!(product_menus(&plan).unwrap());
+    for (from, to) in [
+        (
+            "        button popovertarget=",
+            "        button \"More\" popovertarget=\"picker\"\n        button popovertarget=",
+        ),
+        ("      row:", "      for n in [1, 2] key=n:"),
+        ("\"picker\"", "\"\""),
+        ("press=pick(a) ", ""),
+        ("action=\"hide\"", "action=\"show\""),
+        ("aria-checked=(a == picked) ", ""),
+        ("popover=\"auto\"", "popover=\"manual\""),
+        (
+            "button popovertarget=",
+            "button press=pick(\"x\") popovertarget=",
+        ),
+        ("text a", "text a\n              text a"),
+        (
+            "      text picked",
+            "      column id=\"picker\" popover=\"auto\" role=\"menu\":\n        text \"x\"",
+        ),
+        ("        column id=", "      row:\n        column id="),
+    ] {
+        let (dir, plan) = compile_ios_plan(&source.replace(from, to));
+        assert!(
+            admit_ios_plan(&plan, dir.path(), false).is_err(),
+            "{from} -> {to}"
+        );
     }
 }

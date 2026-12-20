@@ -267,7 +267,12 @@ fn txn_text_style_and_paragraph_limit_preserve_ancestor_epochs_and_rollback_clea
     let root_ep = job.tree().epoch(root);
     let parent_ep = job.tree().epoch(parent);
 
-    // 1. txn_set_text_style mutates only child's epoch and rolls back bit-for-bit.
+    let check_inline = |job: &mut LayoutJob| {
+        assert!(matches!(
+            job.state.txn.undo.last_mut(),
+            Some(TxnUndo::TextField { .. })
+        ));
+    };
     job.begin_txn();
     let mut ts = job.tree().text_style(child).clone();
     ts.font.size = 24.;
@@ -275,6 +280,7 @@ fn txn_text_style_and_paragraph_limit_preserve_ancestor_epochs_and_rollback_clea
     props.indent.amount = LengthValue::Percent(0.25);
     ts.properties = Some(SharedTextProperties::from(props));
     job.txn_set_text_style(child, ts);
+    check_inline(&mut job);
     assert_eq!(job.tree().epoch(root), root_ep);
     assert_eq!(job.tree().epoch(parent), parent_ep);
     assert_eq!(job.tree().deps(root).percentage[0], 1);
@@ -284,9 +290,11 @@ fn txn_text_style_and_paragraph_limit_preserve_ancestor_epochs_and_rollback_clea
     assert_eq!(job.tree().epoch(parent), parent_ep);
     assert_eq!(job.tree().deps(root).percentage[0], 0);
 
-    // 2. txn_set_paragraph_limit mutates only child's epoch and rolls back bit-for-bit.
     job.begin_txn();
     job.txn_set_paragraph_limit(child, core::num::NonZeroU32::new(2));
+    check_inline(&mut job);
+    job.txn_set_text(child, "wrapped text".into());
+    check_inline(&mut job);
     assert_eq!(job.tree().epoch(root), root_ep);
     assert_eq!(job.tree().epoch(parent), parent_ep);
     while job.rollback_txn(&mut Budget::new(64)).is_none() {}
@@ -317,6 +325,15 @@ fn replacing_a_posted_leaf_saves_no_style_snapshot() {
     let mut job =
         LayoutReleases::default().into_job(1, 1, tree, SolverRegistry::new(|_, _| unreachable!()));
     let state = job.state_text();
+    // Changing the font invalidates the posted measurement. Undo must restore both.
+    job.begin_txn();
+    let mut style = job.tree().text_style(key).clone();
+    style.font.size = 24.;
+    job.txn_set_text_style(key, style);
+    assert!(job.tree().measured_leaf(key).is_none());
+    while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+    assert_eq!(job.state_text(), state);
+
     job.begin_txn();
     for _ in 0..64 {
         job.txn_set_leaf(key, Some(posted()));

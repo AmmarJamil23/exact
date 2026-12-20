@@ -110,21 +110,22 @@ extension SessionView {
       // A frame change carries the entire child list. Equal lists already
       // establish every parent link, even when a title moves a long column.
       let oldKids = snapshot.children(n.node)
+      let start = Int(n.children_offset)
+      let children = revision.children[start..<(start + Int(n.children_count))]
+      let sameChildren = oldKids.elementsEqual(children)
       #if SCROLL || NOTES
         // A moving inset can translate direct rows without changing their content.
         if !whole, !shape, let old, old.x != n.x || old.y != n.y,
           old.width == n.width, old.height == n.height,
-          n.children_count == 0, oldKids.isEmpty,
-          let view = views[n.node], view.superview is UIScrollView,
-          (n.kind == SceneKind.text.rawValue && isScrollLabel(type(of: view)))
-            || (n.kind == SceneKind.box.rawValue && type(of: view) == PlatformBox.self)
+          sameChildren, let view = views[n.node], view.superview is UIScrollView,
+          (oldKids.isEmpty && n.kind == SceneKind.text.rawValue && isScrollLabel(type(of: view)))
+            || (n.kind == SceneKind.box.rawValue && type(of: view) == PlatformBox.self
+              && (oldKids.isEmpty || !accessCustom.contains(n.node)))
         {
           translated.insert(n.node)
         }
       #endif
-      let start = Int(n.children_offset)
-      let children = revision.children[start..<(start + Int(n.children_count))]
-      guard !oldKids.elementsEqual(children) else { continue }
+      guard !sameChildren else { continue }
       for child in children where snapshot.parent(child) != Int64(n.node) {
         geometry.append(child)
         movedChildren.append(child)
@@ -159,6 +160,7 @@ extension SessionView {
       return parent === self ? -1 : Int64(parent.tag)
     }
     #if NAVIGATION
+      let applyStops = pendingSheetStops(self, revision)
       let removedEntries = Set(
         revision.removals.filter { $0.table == SceneTable.entry.rawValue }.map(\.key))
       #if BACK_GUARDS
@@ -603,8 +605,10 @@ extension SessionView {
       orderKeeps.removeAll(keepingCapacity: true)
     }
     #if SCROLL || NOTES
-      syncScrollExtents(
-        &scrolls, removals: revision.removals, snapshot: snapshot, resize: resizeScroll)
+      syncScrollExtents(&scrolls, removals: revision.removals, snapshot: snapshot) {
+        scroll, id, size in
+        resizeScroll(scroll, id, listSizeHook(self, scroll, id, size))
+      }
     #endif
     let movedSubtrees = snapshot.subtree(movedChildren)
     #if ACCESSIBILITY_HIDDEN
@@ -799,11 +803,18 @@ extension SessionView {
     applyTransformDeltaHook(self, revision)
     syncMotionApplyHook(self, touched.union(gates))
     reapplyMotionTransformsHook(self, revision)
+    stageListPlacementsHook(self)
     finishRowRasterApply(self, snapshot)
     #if REPORTS && SCROLL
       recordMountedScrollOrigins(scrolls)
     #endif
     applySystemBars(self, revision)
+    #if NAVIGATION
+      if let applyStops {
+        UIView.setAnimationsEnabled(prevAnim)
+        applyStops()
+      }
+    #endif
     return autofocus
   }
   #if !APPEARANCE
@@ -841,6 +852,7 @@ extension SessionView {
       bindSpringLink(self, view, nil)
       bindDragLink(self, view, nil)
       bindLinkMenu(self, view, nil)
+      bindButtonMenu(self, view, nil)
       detachGestureBridge(id)
       retireTextSelection(self, view)
       retireVideo(self, view, keepingDisplay: departing)
@@ -1023,6 +1035,7 @@ extension SessionView {
       bindSpringLink(self, view, n)
       bindDragLink(self, view, n)
       bindLinkMenu(self, view, n)
+      bindButtonMenu(self, view, n)
       if !skipAccess { syncAccess(view, id, n, snapshot) }
     }
     style(id)
@@ -1371,7 +1384,12 @@ private func applyTransformDeltaHook(_: some UIView, _: SceneRevision) {}
 private func syncTransformHook(_: some UIView, _: UInt32) {}
 private func retireTransformHook(_: some UIView, _: UInt32) {}
 private func scrollEdgeFaceHook(_: some UIView, _: UInt32) {}
+private func listSizeHook(_: some UIView, _: UIScrollView, _: UInt32, _ size: CGSize) -> CGSize {
+  size
+}
 private func noteListPlacementsHook<T: UIView, R>(_: T, _: R) {}
+private func stageListPlacementsHook(_: some UIView) {}
+private func pendingSheetStops(_: some UIView, _: Revision) -> (() -> Void)? { nil }
 private func retireScrollEdgeHook(_: some UIView, _: UInt32, _: UIView?, _: Bool) {}
 @MainActor private func flushPendingBeginRefreshingHook(_: some UIView) {}
 private func refreshFaceHook(_: some UIView, _: UInt32) {}

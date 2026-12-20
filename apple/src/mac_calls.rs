@@ -259,9 +259,11 @@ pub unsafe fn take_worker_modules(
 ) -> bool {
     #[cfg(feature = "ibex-carrier")]
     if let Some(worker) = raw.cast::<Worker>().as_mut() {
-        let mut batch: Vec<_> = worker.drain_nested().collect();
-        if !batch.is_empty() {
-            push(&mut |inbox| inbox.requests.append(&mut batch));
+        let mut iter = worker.drain_nested();
+        if let Some(first) = iter.next() {
+            // Drain the channel before locking the inbox. A single call needs no batch allocation.
+            let mut batch = core::iter::once(first).chain(iter.collect::<Vec<_>>());
+            push(&mut |inbox| inbox.requests.extend(&mut batch));
             return true;
         }
     }

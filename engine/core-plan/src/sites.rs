@@ -4,6 +4,27 @@ use alloc::vec::Vec;
 use exact_core::layout_seam::LayoutKind;
 use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Plan, StrId};
 
+pub(crate) fn node_bindings<'a>(
+    p: &'a Plan,
+    node: &exact_plan::NodesRow,
+) -> impl Iterator<Item = exact_plan::BindingsRow> + 'a {
+    node.bindings.iter().map(|id| p.binding(id))
+}
+
+pub(crate) trait BindingKey {
+    fn is_prop(&self, key: PropId) -> bool;
+    fn is_style(&self, key: crate::vocab::StyleId) -> bool;
+}
+
+impl BindingKey for exact_plan::BindingsRow {
+    fn is_prop(&self, key: PropId) -> bool {
+        self.kind == BindingKind::Prop && self.id == key as u16
+    }
+    fn is_style(&self, key: crate::vocab::StyleId) -> bool {
+        self.kind == BindingKind::Style && self.id == key as u16
+    }
+}
+
 /// Parents that can gain children outside the direct node table.
 pub(super) fn mount_parents(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
     p.regions
@@ -175,7 +196,7 @@ pub(super) fn native_paragraph(
         {
             return false;
         }
-        for binding in node.bindings.iter().map(|b| p.binding(b)) {
+        for binding in node_bindings(p, &node) {
             use crate::vocab::StyleId as S;
             if binding.kind == BindingKind::Style
                 && matches!(
@@ -318,9 +339,8 @@ impl Site {
     /// The build selects the editor from the same declaration that supplies its field hints.
     pub fn growing_textarea(p: &Plan, node: &exact_plan::NodesRow) -> bool {
         node.node_type == NodeType::TextInput as u8
-            && node.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                b.kind == BindingKind::Style
-                    && b.id == crate::vocab::StyleId::FieldSizing as u16
+            && node_bindings(p, node).any(|b| {
+                b.is_style(crate::vocab::StyleId::FieldSizing)
                     && crate::direct(&p.code_at(b.expr), Opcode::Str)
                         .is_some_and(|s| p.str(StrId(s)) == "content")
             })
@@ -344,14 +364,8 @@ impl Site {
             #[cfg(exact_native)]
             selection_change: node.node_type == NodeType::TextInput as u8
                 && handles(p, &node, EventKind::Selectionchange),
-            placeholder_colour: node
-                .bindings
-                .iter()
-                .map(|id| p.binding(id))
-                .filter(|b| {
-                    b.kind == BindingKind::Style
-                        && b.id == crate::vocab::StyleId::PlaceholderColor as u16
-                })
+            placeholder_colour: node_bindings(p, &node)
+                .filter(|b| b.is_style(crate::vocab::StyleId::PlaceholderColor))
                 .last()
                 .and_then(|b| {
                     let id = crate::direct(&p.code_at(b.expr), Opcode::Str)?;
@@ -377,8 +391,7 @@ impl Site {
         let mut found = false;
         for id in p.node(NodesId(self.declaration)).bindings.iter() {
             let b = p.binding(id);
-            if b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::BackgroundColor as u16
-            {
+            if b.is_style(crate::vocab::StyleId::BackgroundColor) {
                 if b.written {
                     return false;
                 }
@@ -405,7 +418,7 @@ fn handles(p: &Plan, node: &exact_plan::NodesRow, event: EventKind) -> bool {
 pub(super) const BUTTON_METRICS: bool = cfg!(any(not(exact_core_product), exact_button_metrics));
 
 fn control_size(b: &exact_plan::BindingsRow) -> bool {
-    b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::ControlSize as u16
+    b.is_style(crate::vocab::StyleId::ControlSize)
 }
 
 /// The grouped sheet carries a switch metric for the Mac. It never
@@ -471,9 +484,8 @@ pub(super) fn control_sizing<const SELECT: u32>(
     BUTTON_METRICS
         && button(p, n)
         && button_sizes(p, b, |_| {})
-        && n.bindings.iter().all(|id| {
-            let style = p.binding(id);
-            if style.kind != BindingKind::Prop || style.id != PropId::ButtonStyle as u16 {
+        && node_bindings(p, n).all(|style| {
+            if !style.is_prop(PropId::ButtonStyle) {
                 return true;
             }
             let mut valid = true;
@@ -498,10 +510,7 @@ pub(super) fn editor_sizing(
     match value {
         Some("fixed") => true,
         Some("content") => {
-            node.bindings
-                .iter()
-                .map(|b| plan.binding(b))
-                .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Value as u16)
+            node_bindings(plan, node).any(|b| b.is_prop(PropId::Value))
                 && handles(plan, node, EventKind::Input)
         }
         _ => false,
@@ -509,10 +518,8 @@ pub(super) fn editor_sizing(
 }
 
 pub(super) fn literal_prop(p: &Plan, node: &exact_plan::NodesRow, prop: PropId) -> Option<StrId> {
-    node.bindings
-        .iter()
-        .map(|id| p.binding(id))
-        .filter(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
+    node_bindings(p, node)
+        .filter(|b| b.is_prop(prop))
         .last()
         .and_then(|b| crate::direct(&p.code_at(b.expr), Opcode::Str))
         .map(StrId)
@@ -542,17 +549,14 @@ pub(super) fn view_kind(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind
         return None;
     }
     let (mut tag, mut popover, mut sticky) = (None, false, false);
-    for b in n.bindings.iter().map(|id| p.binding(id)) {
+    for b in node_bindings(p, n) {
         if b.kind == BindingKind::Prop {
             if b.id == PropId::SemanticTag as u16 {
                 tag = crate::direct(&p.code_at(b.expr), Opcode::Str).map(StrId);
             } else if b.id == PropId::Popover as u16 {
                 popover = crate::direct(&p.code_at(b.expr), Opcode::Str).is_some();
             }
-        } else if b.written
-            && b.kind == BindingKind::Style
-            && b.id == crate::vocab::StyleId::PositionType as u16
-        {
+        } else if b.written && b.is_style(crate::vocab::StyleId::PositionType) {
             sticky = crate::direct(&p.code_at(b.expr), Opcode::Str)
                 .is_some_and(|s| p.str(StrId(s)) == "sticky");
         }
@@ -602,24 +606,29 @@ pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutK
     })
 }
 
-pub fn needs_switch(p: &Plan) -> bool {
+fn controls_of_kind(p: &Plan, kind: LayoutKind) -> impl Iterator<Item = NodesId> + '_ {
     p.nodes
         .iter()
-        .any(|n| form_control(p, &n) == Some(LayoutKind::Switch))
+        .enumerate()
+        .filter_map(move |(i, n)| (form_control(p, &n) == Some(kind)).then_some(NodesId(i as u32)))
+}
+
+pub fn needs_switch(p: &Plan) -> bool {
+    controls_of_kind(p, LayoutKind::Switch).next().is_some()
 }
 
 /// Products with a date control need the native calendar picker.
 pub fn needs_date_picker(p: &Plan) -> bool {
-    p.nodes
-        .iter()
-        .any(|n| form_control(p, &n) == Some(LayoutKind::Date))
+    controls_of_kind(p, LayoutKind::Date).next().is_some()
 }
 
 /// File inputs need a document picker on the target host.
 pub fn file_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
-    p.nodes.iter().enumerate().filter_map(|(i, n)| {
-        (form_control(p, &n) == Some(LayoutKind::File)).then_some(NodesId(i as u32))
-    })
+    controls_of_kind(p, LayoutKind::File)
+}
+
+pub fn range_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    controls_of_kind(p, LayoutKind::Range)
 }
 
 pub(super) fn button(p: &Plan, n: &exact_plan::NodesRow) -> bool {
@@ -634,7 +643,7 @@ pub(super) fn progress(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind>
         return None;
     }
     let mut determinate = false;
-    for b in n.bindings.iter().map(|id| p.binding(id)) {
+    for b in node_bindings(p, n) {
         if b.kind == BindingKind::Prop
             && (b.id == PropId::Value as u16 || b.id == PropId::Start as u16)
         {
@@ -660,7 +669,7 @@ fn may_emit_none(code: &[u8]) -> bool {
 pub fn needs_clips(p: &Plan, n: &exact_plan::NodesRow) -> bool {
     use crate::vocab::{NodeType, StyleId};
     NodeType::from_wire(n.node_type).is_some_and(NodeType::scrolls_by_default)
-        || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
+        || node_bindings(p, n).any(|b| {
             b.kind == BindingKind::Style
                 && (b.id == StyleId::OverflowX as u16 || b.id == StyleId::OverflowY as u16)
         })
@@ -687,8 +696,7 @@ pub fn bound_overflows(p: &Plan) -> (Vec<bool>, bool) {
 
 /// Only a computed X axis can defer admission until a node uses it.
 pub fn bound_overflow(p: &Plan, b: &exact_plan::BindingsRow) -> bool {
-    b.kind == BindingKind::Style
-        && b.id == crate::vocab::StyleId::OverflowX as u16
+    b.is_style(crate::vocab::StyleId::OverflowX)
         && matches!(
             crate::code::Scan::default().literal(&p.code_at(b.expr)),
             Err(crate::code::ExpressionError::Opcode(_))
@@ -706,20 +714,14 @@ pub(super) fn axes(
 
 // Horizontal input can only move right from the start of the scrollport.
 fn scrolls_right(p: &Plan, mut id: NodesId, all_ltr: &mut Option<bool>) -> bool {
-    let direction = |b: &exact_plan::BindingsRow| {
-        b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::Direction as u16
-    };
+    let direction = |b: &exact_plan::BindingsRow| b.is_style(crate::vocab::StyleId::Direction);
     let ltr = |b: exact_plan::BindingsRow| {
         crate::direct(&p.code_at(b.expr), Opcode::Str).is_some_and(|id| p.str(StrId(id)) == "ltr")
             && crate::theme::any_token(p, "ltr").is_none()
     };
     loop {
         let node = p.node(id);
-        let mut rows = node
-            .bindings
-            .iter()
-            .map(|id| p.binding(id))
-            .filter(direction);
+        let mut rows = node_bindings(p, &node).filter(direction);
         if let Some(b) = rows.next() {
             return rows.next().is_none() && ltr(b);
         }
@@ -743,7 +745,7 @@ fn frame_height(p: &Plan, n: &exact_plan::NodesRow, port: bool) -> Option<f64> {
     }
     let mut height = None;
     let mut fixed = n.parent.is_none() && n.arm.is_none();
-    for b in n.bindings.iter().map(|id| p.binding(id)) {
+    for b in node_bindings(p, n) {
         let word = || crate::direct(&p.code_at(b.expr), Opcode::Str).map(|id| p.str(StrId(id)));
         if b.kind == BindingKind::Prop {
             match PropId::from_wire(b.id)? {
@@ -863,9 +865,8 @@ fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Optio
         _ => return false,
     };
     let unthemed = |word| crate::theme::any_token(p, word).is_none();
-    for b in n.bindings.iter().map(|id| p.binding(id)) {
-        if b.kind == BindingKind::Style
-            && b.id == StyleId::JustifyContent as u16
+    for b in node_bindings(p, &n) {
+        if b.is_style(StyleId::JustifyContent)
             && !crate::direct(&p.code_at(b.expr), Opcode::Str).is_some_and(|id| {
                 let word = p.str(StrId(id));
                 matches!(word, "flex-start" | "start" | "normal") && unthemed(word)
@@ -873,19 +874,14 @@ fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Optio
         {
             return false;
         }
-        if b.kind == BindingKind::Prop
-            && b.id == PropId::Virtualized as u16
+        if b.is_prop(PropId::Virtualized)
             && (!list || crate::literal_value(p, &b) != Some(exact_plan::Value::Bool(false)))
         {
             return false;
         }
     }
     let unique = |key: StyleId| {
-        let mut rows = n
-            .bindings
-            .iter()
-            .map(|id| p.binding(id))
-            .filter(|b| b.kind == BindingKind::Style && b.id == key as u16);
+        let mut rows = node_bindings(p, &n).filter(|b| b.is_style(key));
         let row = rows.next()?;
         rows.next().is_none().then_some(row)
     };

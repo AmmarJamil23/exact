@@ -292,6 +292,43 @@ pub(super) fn request_template(source: &str, writes: bool, scheduled: bool) -> S
     crate::routes::select_template(&source, "writes", writes)
 }
 
+fn reference_transaction(source: &str, local: bool, writes: bool) -> Checked<String> {
+    transaction_with_requests(
+        &reply_recovery(&request_template(source, writes, true), true, false)?,
+        local,
+        false,
+        crate::routes::requests::Transport {
+            mutations: writes,
+            ..Default::default()
+        },
+        false,
+        false,
+        None,
+    )
+}
+
+/// A local continuation has no request delivery. Derive its missing bindings
+/// from both expansions of the same transaction template. The route emitter
+/// supplies routeGates separately on pages with requests.
+pub(crate) fn check_local_delivery(script: &str) -> Checked<()> {
+    let bindings = |local| {
+        let body = reference_transaction(include_str!("mutation.js"), local, true)?;
+        crate::chunk_api::session_names(&format!("function session(){{{body}}}"))
+            .map(|(names, _)| names)
+    };
+    let full = bindings(false)?;
+    let local = bindings(true)?;
+    let mut omitted = vec!["routeGates"];
+    omitted.extend(full.difference(&local).map(String::as_str));
+    let missing = crate::chunk_api::missing_session_helpers(script, &omitted)?;
+    if let Some(word) = missing.first() {
+        return Err(format!(
+            "Local continuation references omitted {word}; select the request delivery template"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn local_request_rows(plan: &Plan) -> Checked<()> {
     let source = plan
         .fetches

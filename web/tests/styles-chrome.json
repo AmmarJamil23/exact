@@ -6851,6 +6851,120 @@
    "same": true,
    "absent": true,
    "inherited": true
+  },
+  "animation_timeline=\"auto\"": {
+   "generated": "position:relative;display:flex;animation-timeline:auto;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "animation_timeline=\"--feed\"": {
+   "generated": "position:relative;display:flex;animation-timeline:--feed;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "animation_timeline=\"scroll()\"": {
+   "generated": "position:relative;display:flex;animation-timeline:scroll();",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "animation_timeline=\"scroll(root x)\"": {
+   "generated": "position:relative;display:flex;animation-timeline:scroll(root x);",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "animation_timeline=\"view()\"": {
+   "generated": "position:relative;display:flex;animation-timeline:view();",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "animation_timeline=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
+  "animation_range=\"normal\"": {
+   "generated": "position:relative;display:flex;animation-range:normal;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "animation_range=\"10% 50%\"": {
+   "generated": "position:relative;display:flex;animation-range:10% 50%;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "animation_range=\"10px 200px\"": {
+   "generated": "position:relative;display:flex;animation-range:10px 200px;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "animation_range=\"entry 10% exit 80%\"": {
+   "generated": "position:relative;display:flex;animation-range:entry 10% exit 80%;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "animation_range=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
+  "timeline_scope=\"none\"": {
+   "generated": "position:relative;display:flex;timeline-scope:none;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "timeline_scope=\"all\"": {
+   "generated": "position:relative;display:flex;timeline-scope:all;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "timeline_scope=\"--feed\"": {
+   "generated": "position:relative;display:flex;timeline-scope:--feed;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "timeline_scope=\"--a, --b\"": {
+   "generated": "position:relative;display:flex;timeline-scope:--a, --b;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "timeline_scope=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
+  "scroll_timeline_name=\"none\"": {
+   "generated": "position:relative;display:flex;scroll-timeline-name:none;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "scroll_timeline_name=\"--feed\"": {
+   "generated": "position:relative;display:flex;scroll-timeline-name:--feed;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "scroll_timeline_name=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
   }
  }
 }

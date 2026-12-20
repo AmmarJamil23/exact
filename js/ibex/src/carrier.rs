@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
-mod local;
+pub(crate) mod local;
 pub use local::{LocalCall, LocalRequest};
 
 struct SourceSpec {
@@ -29,7 +29,7 @@ type LocalAllowedMap = BTreeMap<String, (Option<Shape>, Shape)>;
 /// Session-owned precompiled `.ibc` carrier answering typed [`Plan`] app calls.
 pub struct IbexAppCarrier {
     plan: Plan,
-    bytecode: Rc<CompiledModule>,
+    pub(crate) bytecode: Rc<CompiledModule>,
     sources: BTreeMap<String, SourceSpec>,
     engine: IbexEngine,
     /// What local calls keep of the module between them: its realm template, or the decision

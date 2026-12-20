@@ -1,4 +1,4 @@
-type Message = { number: number, author: string, body: string, preview: string }
+type Message = { number: number, author: string, body: string, preview: string, images: string[] }
 type History = { messages: Message[], error: string }
 
 function invalid(error: string): History {
@@ -20,8 +20,17 @@ export function history(input: string): History {
   for (let i = 0; i < data.messages.length; i++) {
     const item = data.messages[i]
     const number = i + 1
-    if (!item || typeof item.content !== "string" || item.tool_calls || item.images || item.thinking) {
-      return invalid(`Message ${number} needs plain text without images, tools or reasoning.`)
+    if (!item || typeof item.content !== "string" || item.tool_calls || item.thinking) {
+      return invalid(`Message ${number} needs plain text without tools or reasoning.`)
+    }
+    const images = item.images ?? []
+    if (!Array.isArray(images) || images.length > 8) {
+      return invalid(`Message ${number} can have up to eight images.`)
+    }
+    for (const data of images) {
+      if (typeof data !== "string" || !data || data.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(data)) {
+        return invalid(`Message ${number} needs base64 image data.`)
+      }
     }
     const author = item.role === "user" ? "You" : item.role === "assistant" ? "Assistant" :
       item.role === "system" ? "System" : ""
@@ -31,7 +40,7 @@ export function history(input: string): History {
       return invalid(`Message ${number} must fit in 16,384 UTF-16 units and contain no null characters.`)
     }
     const preview = body.replace(/\s+/g, " ").trim().slice(0, 96).replace(/[\uD800-\uDBFF]$/, "")
-    messages.push({ number, author, body, preview })
+    messages.push({ number, author, body, preview, images })
   }
   return { messages, error: "" }
 }

@@ -26,7 +26,7 @@ pub fn join_into(
     limit: usize,
     out: &mut String,
 ) -> Result<(), JoinError> {
-    if items.len() > 2 {
+    if items.len() >= 2 {
         let sample = match &items[0] {
             exact_plan::str_value!() => items[0].text_len(),
             Value::Number(_) => 6,

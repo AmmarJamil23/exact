@@ -267,7 +267,7 @@ mod tests {
             );
         }
         let mut inputs = InputWatch::new(&app);
-        let mut server = DevServer::bind(app.clone(), Some(0)).unwrap();
+        let mut server = DevServer::bind(app.clone(), Some(0), false).unwrap();
         let publish = |watch: &mut InputWatch, server: &mut DevServer| {
             let outcome = server.rebuild();
             watch.observe(SourceTarget::Web, outcome.source_paths, outcome.passed);

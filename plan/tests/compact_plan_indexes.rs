@@ -136,7 +136,9 @@ fn component_validation_and_code_interner_parity() {
     let owned = PlanInput::decode::<ALL_MASK>(bytes).expect("owned decode");
     let mapped = PlanInput::decode_mapped::<ALL_MASK>(bytes).expect("mapped decode");
     assert_eq!(owned.plan(), mapped.plan());
-    assert!(!mapped.plan().takes_event_record(EventKind::Press, 0));
+    let (needs_record, stats) = measure(|| mapped.plan().takes_event_record(EventKind::Press, 0));
+    assert!(!needs_record);
+    assert_eq!(stats.total_allocs, 0);
 
     let mut interner = CodeInterner::new(mapped.plan());
     let mut unique = 0usize;
@@ -306,5 +308,167 @@ fn bench_plan_indexes() {
         ] {
             heap::report(name, samples);
         }
+    }
+}
+
+#[test]
+fn launch_reuses_the_operand_stack_across_derived_arguments() {
+    use exact_plan::launch_set::{Launch, LaunchSet};
+    let allocations = |depth| {
+        let mut b = PlanBuilder::new(0, 1);
+        let string = b.primitive(TypeKind::String);
+        let source = b.source("read", &[string], string);
+        let origin = "https://x.example";
+        b.fetch(source, "GET", origin, origin, &["id"], &[], "", "", "");
+        let mut arg = b.constant(&Value::str("one"));
+        for i in 0..depth {
+            let id = b.derive(&format!("d{i}"), string, arg);
+            let mut code = Asm::new();
+            code.load_derive(id);
+            arg = b.code(code);
+        }
+        b.resource("r", "read", &[arg], string, None);
+        let plan = b.finish().unwrap();
+        let (set, stats) = measure(|| LaunchSet::<String>::derive(&plan));
+        assert_eq!(
+            set.rows[0].args,
+            [("id".into(), Launch::Literal(Value::str("one")))]
+        );
+        stats.total_allocs
+    };
+    assert_eq!(allocations(32), allocations(1));
+}
+
+#[test]
+fn account_dependencies_do_not_allocate_a_list_for_each_resource() {
+    use exact_plan::ResourceSource;
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    let source = b.source("session", &[], string);
+    let origin = "https://x.example";
+    b.fetch(
+        source,
+        "GET",
+        origin,
+        origin,
+        &[],
+        &[("Cookie", "id")],
+        "",
+        "",
+        "",
+    );
+    let mut prev = b.resource("me", "session", &[], string, None);
+    for i in 0..64 {
+        let mut code = Asm::new();
+        code.load_resource(prev);
+        let arg = b.code(code);
+        prev = b.resource(&format!("r{i}"), "read", &[arg], string, None);
+    }
+    b.resource("public", "read", &[], string, None);
+    let plan = b.finish().unwrap();
+    let (sources, stats) = measure(|| plan.resource_sources());
+    assert!(matches!(sources[0], ResourceSource::CredentialedFetch));
+    assert!(sources[1..65].iter().all(|s| s.account_scoped()));
+    assert!(matches!(sources[65], ResourceSource::Ordinary));
+    assert!(stats.total_allocs < 32, "{stats:?}");
+}
+
+#[test]
+fn auditing_more_translations_reuses_the_placeholder_buffer() {
+    use exact_plan::i18n::audit_locale_catalogs;
+    use std::collections::{BTreeMap, BTreeSet};
+    let keys = BTreeSet::from(["short".into(), "long".into()]);
+    let base = BTreeMap::from([
+        ("short".into(), "{x}".into()),
+        ("long".into(), "{a}{b}{c}{d}{e}".into()),
+    ]);
+    let mut catalogs = BTreeMap::from([("en".into(), base)]);
+    let mut audit = |locale: &str| {
+        catalogs.insert(
+            locale.into(),
+            BTreeMap::from([
+                ("short".into(), "{x}{x}".into()),
+                ("long".into(), "{e}{b}{c}{a}{d}".into()),
+            ]),
+        );
+        let (issues, stats) =
+            measure(|| audit_locale_catalogs("en", &catalogs, &keys, &BTreeSet::new()));
+        assert!(issues.is_empty(), "{issues:?}");
+        stats.total_allocs
+    };
+    assert_eq!(audit("de"), audit("fr"));
+}
+
+#[test]
+fn forward_jumps_patch_inline_and_spilled_labels_in_order() {
+    use exact_plan::asm::Arg;
+    fn check<const N: usize>() {
+        let (bytes, stats) = measure(|| {
+            let mut asm = Asm::new();
+            let labels = std::array::from_fn::<_, N, _>(|_| asm.label());
+            for label in labels {
+                asm.jump(label);
+            }
+            for label in labels.into_iter().rev() {
+                asm.place(label).bool(true);
+            }
+            asm.finish()
+        });
+        let (expected, output) = measure(|| {
+            let mut asm = Asm::new();
+            for i in (0..N).rev() {
+                asm.op(Opcode::Jump, &[Arg::U32((5 * N + 2 * i) as u32)]);
+            }
+            for _ in 0..N {
+                asm.op(Opcode::Bool, &[Arg::U8(1)]);
+            }
+            asm.finish()
+        });
+        assert_eq!(bytes, expected);
+        if N <= 4 {
+            assert_eq!(stats.total_allocs, output.total_allocs);
+        }
+    }
+    check::<1>();
+    check::<4>();
+    check::<5>();
+    check::<12>();
+}
+
+#[test]
+#[should_panic]
+fn unused_inline_capacity_cannot_supply_a_jump_target() {
+    let label = Asm::new().label();
+    let mut asm = Asm::new();
+    asm.jump(label).place(label);
+    asm.finish();
+}
+
+#[test]
+fn literal_walk_checks_every_body_after_the_inline_stack_fills() {
+    let mut b = PlanBuilder::new(0, 1);
+    let num = b.primitive(TypeKind::Number);
+    let one = b.constant(&Value::Number(1.));
+    let slot = b.slot("n", num, one);
+    let mut load = Asm::new();
+    load.load_slot(slot);
+    let dynamic = b.code(load);
+    let mut reads = Asm::new();
+    let mut literal = Asm::new();
+    for i in 0..10 {
+        let id = b.derive(&format!("d{i}"), num, if i == 8 { dynamic } else { one });
+        b.set_derive_unsettled(id, None);
+        reads.load_derive(id);
+        if i != 8 {
+            literal.load_derive(id);
+        }
+    }
+    let plan = b.finish().unwrap();
+    assert!(!is_literal(&plan, &reads.finish()));
+    for mut code in [Asm::new(), literal] {
+        code.number(42.);
+        let bytes = code.finish();
+        assert!(is_literal(&plan, &bytes));
+        assert!(!is_literal(&plan, &bytes[..bytes.len() - 2]));
     }
 }

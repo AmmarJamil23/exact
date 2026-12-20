@@ -91,11 +91,10 @@ pub(crate) fn prune_dead_mutation_runtime(
     plan: &Plan,
     development: bool,
     delivery: bool,
-    drop_adopt: bool,
+    cold_patch: bool,
     mut runtime: String,
 ) -> String {
-    if drop_adopt {
-        strip_adopt_fn(&mut runtime);
+    if cold_patch {
         // Skip expensive `snapshot()` (structuredClone of large state tables) during settled
         // cold boot (`coldPatch === true`) where `body` is a no-op and rollback is unreachable.
         runtime = runtime.replace(
@@ -247,46 +246,6 @@ pub(crate) fn prune_dead_mutation_runtime(
     runtime
 }
 
-/// Remove the unused `function adopt(parent,rows){...}` declaration when `coldPatch`
-/// handles cold boot without an early-press fallback path.
-fn strip_adopt_fn(runtime: &mut String) {
-    const HEAD: &str = "function adopt(parent,rows){";
-    let Some(start) = runtime.find(HEAD) else {
-        return;
-    };
-    let bytes = runtime.as_bytes();
-    let mut depth = 0i32;
-    let mut in_str: Option<u8> = None;
-    let mut escape = false;
-    let mut i = start + HEAD.len() - 1;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = in_str {
-            if escape {
-                escape = false;
-            } else if b == b'\\' {
-                escape = true;
-            } else if b == q {
-                in_str = None;
-            }
-        } else {
-            match b {
-                b'\'' | b'"' | b'`' => in_str = Some(b),
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        runtime.replace_range(start..=i, "");
-                        return;
-                    }
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-}
-
 /// Slot writes invalidate pending work only when the plan declares mutations.
 pub(crate) fn apply_write(plan: &Plan, development: bool) -> &'static str {
     if plan.mutations.is_empty() {
@@ -362,21 +321,21 @@ pub(crate) fn has_virtualized_list(plan: &Plan) -> bool {
     })
 }
 
-/// True when single-pass `coldPatch` activation applies to this cold transactional document.
-/// Covers release `tx_split` documents as well as non-tabbed single-session release
-/// documents large enough to amortize the positional adoption preamble.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn cold_patch_eligible(
-    plan: &Plan,
-    development: bool,
-    restore_readers: bool,
-    census: &crate::census::Census,
-    focus: bool,
-    retire: bool,
-    split: bool,
-    mode_sheet: bool,
-    viewport_lists: bool,
-) -> bool {
+/// Both cold paths require a complete document with the ordinary row lifecycle.
+pub(crate) fn cold_rows(plan: &Plan, census: &crate::census::Census) -> bool {
+    !plan.facts.route_options.client_shell
+        && !census.list_windows.enabled()
+        && !has_virtualized_list(plan)
+        && !census.mode_children
+        && !plan.facts.drawings.enabled()
+        && !plan.facts.worlds.enabled()
+        && !plan.facts.modules.enabled()
+        && !plan.facts.motion.enabled()
+        && !plan.facts.media.enabled()
+}
+
+/// The transactional cold patch skips binding the original readers and references.
+pub(crate) fn cold_patch_eligible(plan: &Plan, census: &crate::census::Census) -> bool {
     let scope_ok = plan.facts.tx_split || !census.split_regions && fast_scopes(plan);
     // A parameter shell or a path shared by several queries can open
     // with different row values from the ones in its static markup.
@@ -387,28 +346,8 @@ pub(crate) fn cold_patch_eligible(
             .as_ref()
             .is_some_and(|cold| cold.has_url);
     scope_ok
-        && !plan.facts.route_options.client_shell
-        && !development
         && !reads_url
-        // Restored readers and queued gestures bind to the original nodes during adoption.
-        && !restore_readers
-        && !crate::resource::sources::platforms(plan)
-        && !focus
-        // Repeated controls need the runtime instance IDs and references before
-        // a dialog command can address them. Cold adoption skips those writes.
         && !crate::projection::nodes::scoped_ids(plan)
-        && !retire
-        && !census.list_windows.enabled()
-        && !has_virtualized_list(plan)
-        && !census.mode_children
-        && !split
-        && !plan.facts.drawings.enabled()
-        && !plan.facts.worlds.enabled()
-        && !plan.facts.modules.enabled()
-        && !plan.facts.motion.enabled()
-        && !plan.facts.media.enabled()
-        && !mode_sheet
-        && !viewport_lists
         && !crate::web_persist::has_persisted_slots(plan)
         && !crate::leaf_updates::enabled(plan)
 }
@@ -677,6 +616,7 @@ fn extract_scope_key(full_session: &str) -> Result<&str, String> {
 /// deferring `routeURL`, `routeMove`, `route-scroll`, and `route-focus` to `regions/nav-<hash>.js`.
 pub(crate) fn cold_nav_core(plan: &Plan, full_session: &str) -> Result<String, String> {
     let scope_key = extract_scope_key(full_session)?;
+    let external = crate::routes::external_return(plan).unwrap_or_default();
     // Timers read this binding before navigation loads. The module increments it
     // through the same session context as the router.
     let revision = full_session
@@ -729,7 +669,7 @@ function routeShape(v){{return Object.defineProperties(v,{{stack:{{get(){{return
 const navigation=globalThis.navigation||{{currentEntry:{{key:'0',index:0,getState:()=>history.state}},entries(){{return[this.currentEntry]}},updateCurrentEntry(o){{history.replaceState(o.state,'')}},addEventListener(t,f){{t=='currententrychange'&&addEventListener('popstate',()=>f({{navigationType:'traverse'}}))}},removeEventListener(){{}},traverseTo(){{}}}};\
 const historyEntry=()=>navigation.currentEntry;\
 let record,writing,published,traversing,publishing=0{revision},navMod,navLoad,routeMove,routeCommitFn,routeScrollRestore;\
-let routeHref=r=>{{if(typeof r!='string'||/\\p{{Cc}}/u.test(r)||(r=r.replace(/^ +| +$/g,''),/^[/\\\\]{{2}}|^(?!(?:https?|mailto|tel):)[^/?#\\\\:]*:/i.test(r)))throw Error('Unsafe href');return /^[/\\\\]/.test(r)?r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/')):r;}};\
+let routeHref=r=>{{{external}if(typeof r!='string'||/\\p{{Cc}}/u.test(r)||(r=r.replace(/^ +| +$/g,''),/^[/\\\\]{{2}}|^(?!(?:https?|mailto|tel):)[^/?#\\\\:]*:/i.test(r)))throw Error('Unsafe href');return /^[/\\\\]/.test(r)?r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/')):r;}};\
 const current=()=>record??=readRecord();\
 function readRecord(){{const s=historyEntry().getState();if(!s)return {{}};if(typeof s.scope==='string'&&s.scope.startsWith(scopeKey))return s;const {{scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,...host}}=s;return host;}}\
 const routeAddress=()=>location.pathname+location.search;\
@@ -762,7 +702,12 @@ fn cold_visit_params(plan: &Plan, url: &str, param_names: &[String]) -> String {
 }
 
 /// Emit the compile-time-baked initial `nav` expression for a specific cold route document.
-pub(crate) fn cold_nav_init(plan: &Plan, route_name: &str, url: &str) -> Result<String, String> {
+pub(crate) fn cold_nav_init(
+    plan: &Plan,
+    route_name: &str,
+    url: &str,
+    boot: &mut crate::tx_lazy::Boot,
+) -> Result<String, String> {
     let target_idx = plan
         .routes
         .iter()
@@ -792,75 +737,81 @@ pub(crate) fn cold_nav_init(plan: &Plan, route_name: &str, url: &str) -> Result<
     let root_idx = chain[0];
     let root_name = plan.str(plan.routes[root_idx].name);
 
-    let mut next_id = 0usize;
-    let mut visit = |index: usize, root: &str| {
+    use std::fmt::Write;
+    boot.wrapped_shape = crate::routes::expanded(plan);
+    let mut visit = |js: &mut String, id: usize, index: usize, root: &str| {
         let row = &plan.routes[index];
-        let (url, params) = if index == target_idx {
-            ("routeAddress()".to_owned(), &target_params)
+        write!(js, "[{id},{},", q(plan.str(row.name))).unwrap();
+        let params = if index == target_idx {
+            boot.address = js.len();
+            js.push_str("routeAddress()");
+            &target_params
         } else {
-            (q(plan.str(row.pattern)), &empty_params)
+            js.push_str(&q(plan.str(row.pattern)));
+            &empty_params
         };
-        let name = q(plan.str(row.name));
-        let js = format!("[{next_id},{name},{url},{},{params},'']", q(root));
-        next_id += 1;
-        js
+        write!(js, ",{},{params},'']", q(root)).unwrap();
     };
-
-    if crate::routes::expanded(plan) {
+    let mut js = String::new();
+    if boot.wrapped_shape {
         // Root visits own the first IDs, before the selected tab's descendants.
-        let mut tabs = Vec::new();
-        for (idx, row) in plan.routes.iter().enumerate() {
-            if !row.notfound && row.parent.is_none() {
-                let name = plan.str(row.name);
-                tabs.push((idx, name, vec![visit(idx, name)]));
+        let tabs = plan
+            .routes
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !r.notfound && r.parent.is_none());
+        let mut next = tabs.clone().count();
+        js.push_str("routeShape({tabs:[");
+        for (id, (idx, row)) in tabs.enumerate() {
+            if id > 0 {
+                js.push(',');
             }
+            let name = plan.str(row.name);
+            write!(js, "[{},[", q(name)).unwrap();
+            visit(&mut js, id, idx, name);
+            if idx == root_idx {
+                for &child in &chain[1..] {
+                    js.push(',');
+                    visit(&mut js, next, child, name);
+                    next += 1;
+                }
+            }
+            js.push_str("]]");
         }
-        if let Some((_, _, stack)) = tabs.iter_mut().find(|(idx, _, _)| *idx == root_idx) {
-            stack.extend(chain[1..].iter().map(|&idx| visit(idx, root_name)));
-        }
-        let tabs_js = tabs
-            .into_iter()
-            .map(|(_, name, stack)| format!("[{},[{}]]", q(name), stack.join(",")))
-            .collect::<Vec<_>>();
-        Ok(format!(
-            "routeShape({{tabs:[{}],tab:{},next:{next_id}}})",
-            tabs_js.join(","),
-            q(root_name)
-        ))
+        write!(js, "],tab:{},next:{next}}})", q(root_name)).unwrap();
     } else {
-        let stack = chain
-            .into_iter()
-            .map(|idx| visit(idx, root_name))
-            .collect::<Vec<_>>();
-        Ok(format!("{{stack:[{}],next:{next_id}}}", stack.join(",")))
+        js.push_str("{stack:[");
+        for (id, &idx) in chain.iter().enumerate() {
+            if id > 0 {
+                js.push(',');
+            }
+            visit(&mut js, id, idx, root_name);
+        }
+        write!(js, "],next:{}}}", chain.len()).unwrap();
     }
+    Ok(js)
 }
 
 /// Emit the tiny inline synchronous `intercept()` + `currententrychange` shim for deferred
 /// parallel loading of `regions/nav-<hash>.js` and destination/cold route chunks.
 pub(crate) fn cold_nav_intercept(plan: &Plan) -> Result<String, String> {
-    let authored = plan
-        .handlers
-        .iter()
-        .any(|h| h.event == exact_plan::EventKind::Navigate);
+    let authored = crate::routes::has_navigate_handler(plan);
     let action = if authored {
         "if(owner){owner._navigateRun({location:raw,stopPropagation(){}});return;}"
     } else {
         ""
     };
-    let owner_expr = if authored {
-        "let owner=anchor;while(owner&&!owner._navigateRun)owner=owner.parentElement;owner??=r.querySelector('[data-route-navigate]');"
-    } else {
-        "const owner=null;"
-    };
+    let owner_expr = crate::routes::link_owner(authored);
+    let native = crate::routes::NATIVE_LINK;
+    let external = crate::routes::external_guard(plan, "a");
     Ok(format!(
         "function routeInput(raw,owner){{{action}turn(()=>{{nav=routeMove('go',nav,raw)}});}}\
-function regionRunLink(event,url,anchor){{{owner_expr}const guess=regionUrlMap[url.pathname];return (async()=>{{const seq=++regionNavSeq;traversing='link';try{{const [nm]=await Promise.all([loadNav(),guess?regionLoad(guess):null]);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;await nm.handleLink(event,url,owner,seq);}}catch(error){{if(!event.signal.aborted)location.assign(event.destination.url);}}finally{{traversing=false;routeScrollRestore?.(false);}}}})();}}\
+function regionRunLink(event,url,a){{{owner_expr}const guess=regionUrlMap[url.pathname];return (async()=>{{const seq=++regionNavSeq;traversing='link';try{{const [nm]=await Promise.all([loadNav(),guess?regionLoad(guess):null]);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;await nm.handleLink(event,url,owner,seq);}}catch(error){{if(!event.signal.aborted)location.assign(event.destination.url);}}finally{{traversing=false;routeScrollRestore?.(false);}}}})();}}\
 function regionEntryChange(e){{if(navMod)return navMod.onEntryChange(e);if(writing){{writing=false;return;}}record=null;if(e.navigationType!=='traverse')return;const seq=++regionNavSeq,guess=regionUrlMap[location.pathname];Promise.all([loadNav(),guess?regionLoad(guess):null]).then(([nm])=>{{if(seq===regionNavSeq&&!hidden)nm.onEntryChange(e);}},()=>{{if(seq===regionNavSeq&&!hidden)location.reload();}});}}\
 navigation.addEventListener('navigate',event=>{{if(publishing||!r.isConnected||!event.canIntercept||event.hashChange||event.downloadRequest!==null||!['push','replace'].includes(event.navigationType))return;\
-const anchor=event.sourceElement?.closest('a');if(anchor&&(anchor.hasAttribute('target')||anchor.hasAttribute('download')))return;\
-const url=new URL(event.destination.url);if(url.origin!==location.origin)return;\
-event.intercept({{focusReset:'manual',scroll:'manual',handler:()=>regionRunLink(event,url,anchor)}});\
+const a=event.sourceElement?.closest('a');if(a?.matches('{native}'))return;\
+const url=new URL(event.destination.url);if(url.origin!==location.origin)return;{external}\
+event.intercept({{focusReset:'manual',scroll:'manual',handler:()=>regionRunLink(event,url,a)}});\
 }});\
 navigation.addEventListener('currententrychange',regionEntryChange);"
     ))

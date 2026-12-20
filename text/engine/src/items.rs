@@ -335,7 +335,8 @@ pub struct AtomicCell {
 pub struct Cell {
     byte: u32,
     /// Bits 0..21 hold the scalar, bit 21 the collapsed wrap, bits 22..24
-    /// a place's following separator and bits 24..28 the tag.
+    /// a place's following separator, bits 24..28 the tag and bit 28 whether
+    /// letter spacing follows.
     ch_and_tag: u32,
 }
 
@@ -344,6 +345,7 @@ const COLLAPSED_WRAP: u32 = 1 << 21;
 const BEFORE_SPACE: u32 = 1 << 22;
 const BEFORE_BREAK: u32 = 1 << 23;
 const TAG_SHIFT: u32 = 24;
+const LETTER_SPACING: u32 = 1 << 28;
 const CHAR_MASK: u32 = 0x001F_FFFF;
 
 impl Cell {
@@ -356,7 +358,7 @@ impl Cell {
     }
     #[inline(always)]
     fn tag(self) -> u32 {
-        self.ch_and_tag >> TAG_SHIFT
+        (self.ch_and_tag >> TAG_SHIFT) & 0xF
     }
     #[inline(always)]
     pub fn byte(self) -> usize {
@@ -372,6 +374,20 @@ impl Cell {
     pub(crate) fn collapsed_wrap(self) -> bool {
         self.ch_and_tag & COLLAPSED_WRAP != 0
     }
+
+    pub(crate) fn space_letter(&mut self) {
+        self.ch_and_tag |= LETTER_SPACING;
+    }
+
+    pub(crate) fn add_spacing(self, advance: &mut f64, style: &TextStyle) {
+        if self.ch_and_tag & LETTER_SPACING != 0 {
+            *advance += style.letter_spacing.to_f64();
+        }
+        if self.ch() == ' ' {
+            *advance += style.word_spacing.to_f64();
+        }
+    }
+
     #[inline(always)]
     pub fn is_text(self) -> bool {
         self.tag() == TAG_TEXT

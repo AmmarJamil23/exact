@@ -1390,9 +1390,18 @@ impl JobState {
         work.record_observations = false;
         work.warm_same_space = false;
         work.used_cold = false;
-        work.dirty_prev.clear();
+        fn trim<T>(v: &mut Vec<T>, max: usize) {
+            v.clear();
+            if v.capacity() > max {
+                *v = Vec::new();
+            }
+        }
+        trim(&mut work.dirty_prev, 64);
+        trim(&mut work.stack, 32);
         work.cold_declined.reclaim(&self.arena);
-        work.cold_obs.clear();
+        trim(&mut work.cold_obs.records, 64);
+        trim(&mut work.cold_obs.bookmarks, 32);
+        work.cold_obs.last_serial = 0;
         work.next_run = 0;
         work.requested = 0;
         work.received = 0;

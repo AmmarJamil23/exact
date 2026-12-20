@@ -338,7 +338,7 @@ fn bmh_embedded_ranges_and_single_pass_object_audit_preserve_priority_and_bounda
 
     // When WGSL markers are excluded, dev marker priority order is preserved.
     let dev_only = b"first exact.dev/b then exact.dev/a";
-    let err = audit_object_bytes(dev_only, &[], &["exact.dev/a", "exact.dev/b"])
+    let err = audit_object_bytes(dev_only, &[], &["", "exact.dev/a", "exact.dev/b"])
         .unwrap_err()
         .to_string();
     assert!(err.contains("\"exact.dev/a\""), "{err}");

@@ -692,7 +692,7 @@ component Pair
 }
 
 #[test]
-fn child_requests_expand_inline_and_a_child_task_keeps_its_refusal() {
+fn child_requests_and_tasks_expand_inline() {
     let cases = [
         (
             "resource",
@@ -704,19 +704,14 @@ fn child_requests_expand_inline_and_a_child_task_keeps_its_refusal() {
         ),
         (
             "task",
-            "component App\n  view\n    column\n      Child()\n      Child()\ncomponent Child\n  action tick\n    log(\"x\")\n  task t mount\n    every(1000, tick)\n  view\n    text \"x\"\n",
+            "component App\n  view\n    column\n      Child()\n      Child()\ncomponent Child\n  state n = 0\n  action tick\n    n = n + 1\n  task t mount\n    every(1000, tick)\n  view\n    text \"x\"\n",
         ),
     ];
-    // A child's own requests lift a row per use, so it expands inline; a
-    // child's task stays refused (LLP 1172.013 E9).
+    // A child's own requests and tasks lift a row per use, so it expands
+    // inline (LLP 1172.013 E9).
     for (kind, src) in cases {
-        if kind == "task" {
-            let err = contract::compile(src).expect_err(kind);
-            assert_eq!(err.id, "type-child-resource", "{kind}: {err}");
-        } else {
-            let plan = contract::compile(src).unwrap_or_else(|e| panic!("{kind}: {e}"));
-            assert!(plan.component_defs.is_empty(), "{kind} compiled once");
-        }
+        let plan = contract::compile(src).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(plan.component_defs.is_empty(), "{kind} expands inline");
     }
 }
 

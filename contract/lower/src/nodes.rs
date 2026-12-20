@@ -321,11 +321,10 @@ impl Lowerer<'_> {
                 );
             }
         }
+        let in_text = matches!(parent_tag, Some("text" | "p" | "strong" | "em" | "time"));
         // @ref LLP 1034 §8 — an inline run paints in its paragraph's
         // scheme: no host gives a run an appearance of its own.
-        if matches!(tag.as_str(), "text" | "strong" | "em" | "time")
-            && matches!(parent_tag, Some("text" | "p" | "strong" | "em" | "time"))
-        {
+        if in_text && matches!(tag.as_str(), "text" | "strong" | "em" | "time") {
             if let Some(a) = expanded.iter().find(|a| a.name == "color-scheme") {
                 return Err(LowerError {
                             id: "lower-attr-tag",
@@ -352,6 +351,7 @@ impl Lowerer<'_> {
         // type is a text field, `checkbox` a form control.
         let canonical_type = controls::canonical_type_attrs(tag, expanded);
         let expanded = canonical_type.as_deref().unwrap_or(expanded);
+        controls::check_rel_and_tab_role(tag, in_text, expanded)?;
         let control = controls::control(tag, expanded, button.as_ref().is_some_and(|b| b.native))?;
         let t = control.map_or(t.clone(), |kind| controls::tag(kind, t.clone()));
         let face = (control == Some("button"))
@@ -1165,7 +1165,7 @@ impl Lowerer<'_> {
                 }
             }
             // A `text` that holds runs, not a string or a `time` value.
-            let paragraph = !matches!(parent_tag, Some("text" | "p" | "strong" | "em" | "time"))
+            let paragraph = !in_text
                 && tags::paragraph(tag)
                 && positional.is_empty()
                 && !expanded.iter().any(|a| a.name == "text");

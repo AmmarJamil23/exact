@@ -9,7 +9,7 @@ where
         &mut self,
         viewport: Viewport,
         insets: SafeAreaInsets,
-        window: exact_engine_api::WindowInsets,
+        mut window: exact_engine_api::WindowInsets,
     ) -> Verdict {
         let mut next = self.viewport_sample();
         next.width = viewport.width;
@@ -20,7 +20,34 @@ where
             next.preferences = (next.preferences & !16) | (u32::from(dark) << 4);
         }
         let gap = self.window.layout_env().keyboard_gap;
-        self.resize_placed_at::<true>(next, gap, Some(window), None, false)
+        // Keep the host values for hierarchy readers. Only layout uses page points.
+        let bands = if let Some(frames) = window.frames.take() {
+            let zoom = frames.page_zoom;
+            if !zoom.is_finite() || zoom <= 0. {
+                return Verdict::AppRefused;
+            }
+            let bands = appkit_bands(frames, insets, window.content, window.screen);
+            if !NativeBand::valid_chain(&bands) {
+                return Verdict::AppRefused;
+            }
+            if zoom != 1. {
+                let logical =
+                    |edges| super::insets(inset_edges(edges).map(|v| (f64::from(v) / zoom) as f32));
+                next.safe_area = logical(insets);
+                window.content = window.content.map(logical);
+                window.screen = window.screen.map(logical);
+            }
+            Some(bands)
+        } else {
+            None
+        };
+        self.resize_placed_at::<true>(
+            next,
+            gap,
+            Some(window),
+            bands.as_ref().map(|b| b.as_slice()),
+            false,
+        )
     }
 
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
@@ -72,15 +99,13 @@ pub(super) fn band(relation: u32, rect: SegmentRect, insets: Option<[f32; 4]>) -
     }
 }
 
-pub(super) fn appkit_bands(
+fn appkit_bands(
     frames: WindowFrames,
-    env: &exact_core::layout_seam::LayoutEnv,
+    insets: SafeAreaInsets,
+    content: Option<SafeAreaInsets>,
+    screen: Option<SafeAreaInsets>,
 ) -> [NativeBand; 6] {
-    // The session frame and logical viewport span the same width. Undo
-    // the uniform bounds transform only for native hierarchy readers.
-    let zoom = f64::from(frames.session.width) / f64::from(env.viewport[0]);
-    let points = |edges: [f32; 4]| edges.map(|v| (f64::from(v) * zoom) as f32);
-    let session = Some(points(env.safe_area));
+    let session = Some(inset_edges(insets));
     // The content view supplies its own raw safe area, independent of contentLayoutRect.
     let root = Some(inset_edges(frames.content_safe));
     [
@@ -88,7 +113,7 @@ pub(super) fn appkit_bands(
         band(2, frames.session, session),
         band(3, frames.content, root),
         band(4, frames.content, root),
-        band(6, frames.content, env.window_content.map(points)),
-        band(7, frames.display, env.screen.map(points)),
+        band(6, frames.content, content.map(inset_edges)),
+        band(7, frames.display, screen.map(inset_edges)),
     ]
 }

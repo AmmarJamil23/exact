@@ -189,7 +189,7 @@ pub(crate) fn pump_turns(
     }
 }
 
-fn promise_pending(vm: &Vm, val: JsValue) -> bool {
+pub(crate) fn promise_pending(vm: &Vm, val: JsValue) -> bool {
     let Some(ptr) = val.as_ptr() else {
         return false;
     };

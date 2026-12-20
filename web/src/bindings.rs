@@ -4,6 +4,7 @@ use exact_plan::{ArmsId, BindingsId, Code, NodesId, Opcode};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "binding-constants.rs"]
 mod constants;
+pub(crate) use constants::ConstantScope;
 #[path = "binding-members.rs"]
 mod members;
 #[path = "binding-stops.rs"]
@@ -493,15 +494,7 @@ fn version_inputs(
                         format!("s{index}")
                     }
                 }
-                Opcode::LoadResource => crate::derive::resource_input(plan, id),
-                Opcode::PendingResource => format!("resources[{id}].pending"),
-                Opcode::FailedResource => format!("resources[{id}].failed"),
-                Opcode::FailureResource => format!("resources[{id}].failure"),
-                Opcode::PendingMutation => format!("mutations[{id}].pending"),
-                Opcode::FailedMutation | Opcode::FailureMutation => {
-                    format!("mutations[{id}].failure")
-                }
-                op => match crate::expr::page_read(plan, op, id) {
+                op => match crate::derive::request_input(plan, op, id) {
                     Some(value) => value,
                     None => continue,
                 },

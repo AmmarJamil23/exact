@@ -92,6 +92,8 @@ const SESSIONS: &[&str] = &[
     "queued", "carried", "unread", "panel",
 ];
 
+const FLEX_RESUME: &[&str] = &["exact_layout_flex", "resume"];
+
 const FAMILIES: &[Family] = &[
     // The admission table's `guards` block: the function that knows its rows, and the
     // binder and the baked values that admit its calls, are held only by a product whose
@@ -346,13 +348,10 @@ const FAMILIES: &[Family] = &[
         users: &["flex", "panel"],
         bound: Some(67_183),
     },
-    // The reader of the layout a column kept: what an earlier turn saved, read when its
-    // frame is asked again. Only a plan a flex container of which may be a column links it:
-    // the panel product's panels are, and the flex product's is a row, which
-    // `seed_flex_columns` links it to.
+    // Block and flex can both read SavedChildren. Only a flex column needs this solver.
     Family {
-        path: &["exact_layout", "incremental", "children"],
-        named: &["SavedChildren"],
+        path: FLEX_RESUME,
+        named: &[],
         users: &["panel"],
         bound: None,
     },
@@ -458,9 +457,14 @@ const FAMILIES: &[Family] = &[
         users: &["branch", "keyed", "unread", "panel"],
         bound: None,
     },
-    // Each walk over a node's style bindings, where work for a row with no unit is
-    // inlined and no symbol of its own names it: the paint walk and the region's shape,
-    // each bound at its reading in a product whose plan declares no such row (`OWN`).
+    // Only the unread plan passes this predicate to Template::declared.
+    Family {
+        path: &["exact_core_plan", "regions", "unread"],
+        named: &[],
+        users: &["unread"],
+        bound: None,
+    },
+    // Keep the paint and template bounds for work inlined into their walks.
     Family {
         path: &["exact_core_plan", "paint", "prepare"],
         named: &[],
@@ -851,9 +855,8 @@ fn step_held(map: &Map, step: &call_steps::Step) -> bool {
     step.modules().iter().any(held)
 }
 
-/// The conditional product with the keyed region link: the check refuses its kept rows by
-/// the family's name. The link by its public name shapes an arm with every row with no
-/// unit, which no symbol names: the shape's own bound refuses that.
+/// The public keyed link brings both kept rows and the unread style predicate
+/// into a conditional plan. Refuse both even if the template fits its byte bound.
 #[test]
 #[ignore = "builds a release product; the hourly row runs it"]
 fn the_conditional_product_with_kept_rows_is_refused() {
@@ -862,14 +865,10 @@ fn the_conditional_product_with_kept_rows_is_refused() {
     report("seeded branch", &map);
     let refused = refusals("branch", &map);
     println!("seed refused: {refused:#?}");
-    assert!(
-        refused
-            .iter()
-            .any(|r| r.contains("holds exact_core_plan::state::rows")),
-        "{refused:#?}"
-    );
-    let shape = "B of exact_core_regions::template naming declared, over its bound";
-    assert!(refused.iter().any(|r| r.contains(shape)), "{refused:#?}");
+    for family in ["state::rows", "regions::unread"] {
+        let held = format!("branch holds exact_core_plan::{family} ");
+        assert!(refused.iter().any(|r| r.starts_with(&held)), "{refused:#?}");
+    }
 }
 
 /// Measured-leaf products link no raw scanner, and state links no whole-line hashing.
@@ -948,10 +947,8 @@ fn a_raw_text_scan_in_a_measured_product_is_refused() {
     }
 }
 
-/// The row-only product with the flex driver that lays a column out again from the layout it
-/// kept: the check refuses the reader of that layout by the family's name, and the product
-/// links none of it. Nor does the product of a row over a text declared a flex column: a
-/// measured leaf, whose plan emits the links of the row alone.
+/// A row and a row with a measured leaf both omit the flex column solver.
+/// Adding that solver to the same plan must trigger a refusal by name.
 #[test]
 #[ignore = "builds a release product; the hourly row runs it"]
 fn the_row_only_product_with_the_column_solver_is_refused() {
@@ -959,35 +956,23 @@ fn the_row_only_product_with_the_column_solver_is_refused() {
     let bytes = plan(flex.contract).encode();
     let whole = product("product_flex", &bytes);
     let columns = product("seed_flex_columns", &bytes);
-    let reader = ["exact_layout", "incremental", "children"];
-    let reads = |map: &Map| {
-        let named = map.sections.iter().filter(|s| s.of(&reader));
-        named
-            .filter(|s| s.names_item("SavedChildren"))
-            .map(|s| s.size)
-            .sum::<u64>()
-    };
+    let reads = |map: &Map| map.family(FLEX_RESUME);
+    let held = format!("flex holds {} ", FLEX_RESUME.join("::"));
     println!(
-        "the kept-column reader: {} B in the row-only product, {} B in the seed",
+        "the kept-column solver: {} B in the row-only product, {} B in the seed",
         reads(&whole),
         reads(&columns)
     );
-    assert!(refusals("flex", &whole)
-        .iter()
-        .all(|r| !r.contains("SavedChildren")));
     assert_eq!(reads(&whole), 0);
+    assert!(!refusals("flex", &whole)
+        .iter()
+        .any(|r| r.starts_with(&held)));
     let leaves = plan(include_str!("fixtures/products/leaves.contract"));
     assert_eq!(exact_core_link::emit(&leaves).unwrap(), flex.links);
     let leaves = product("product_flex", &leaves.encode());
-    println!("the kept-column reader: {} B over a leaf", reads(&leaves));
     assert_eq!(reads(&leaves), 0);
     let refused = refusals("flex", &columns);
-    assert!(
-        refused
-            .iter()
-            .any(|r| r.contains("holds exact_layout::incremental::children naming SavedChildren")),
-        "{refused:#?}"
-    );
+    assert!(refused.iter().any(|r| r.starts_with(&held)), "{refused:#?}");
 }
 
 /// The state product with the scroll view's clip lowering linked in: the same

@@ -223,7 +223,8 @@ impl Modules {
             if file_picker || !names.is_empty() {
                 let files = exact_js_ts_build::bundle_app_sources(
                     app,
-                    &map.web_settings()?,
+                    &plan.app_id,
+                    &map.app_settings()?,
                     map.api_bases(),
                     &text,
                     &names,
@@ -619,21 +620,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
         let out = temp.path().join("hello");
-        let result = crate::build(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(
-            result.verdict,
-            exact_op::Verdict::Pass,
-            "{:?}",
-            result.findings
-        );
+        let html = crate::tests::publish(&app, &out);
         assert!(!out.join("exact-modules.mjs").exists());
         assert!(!out.join("exact-pkg").exists());
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
         assert!(!html.contains("$modHost"));
         assert!(!html.contains("exact-modules.mjs"));
     }
@@ -675,25 +664,13 @@ component App
         )
         .unwrap();
         let out = temp.path().join("out");
-        let result = crate::build(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(
-            result.verdict,
-            exact_op::Verdict::Pass,
-            "{:?}",
-            result.findings
-        );
+        let html = crate::tests::publish(&app, &out);
         assert!(out.join("exact-modules.mjs").is_file());
         assert!(out.join("exact-pkg/keyboard/keyboard.mjs").is_file());
         assert!(out.join("exact-pkg/clipboard/clipboard.mjs").is_file());
         // Pay-for-use: unused packages and auth callback are not emitted.
         assert!(!out.join("exact-pkg/oauth").exists());
         assert!(!out.join(".exact/auth/callback").exists());
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
         assert!(html.contains("./exact-modules.mjs"), "{html}");
         assert!(html.contains("./exact-pkg/keyboard/keyboard.mjs"), "{html}");
         assert!(
@@ -741,13 +718,7 @@ component App
         )
         .unwrap();
         let out = temp.path().join("site");
-        let result = crate::build(&crate::Build {
-            app: app.clone(),
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = crate::tests::publish(&app, &out);
         assert!(out.join("exact-modules.mjs").is_file());
         let host = std::fs::read_to_string(out.join("exact-modules.mjs")).unwrap();
         for helper in [
@@ -761,7 +732,6 @@ component App
         assert!(host.len() < 13_000, "legacy host: {} bytes", host.len());
         assert!(out.join("exact-app-modules/index.js").is_file());
         assert!(out.join("exact-app-modules/helper.js").is_file());
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
         assert!(html.contains("<map-view"), "{html}");
         assert!(html.contains("$modMountView("), "{html}");
         assert!(html.contains("$modUnmountView("), "{html}");
@@ -769,12 +739,10 @@ component App
 
         // W1 negative control: removing modules/web/index.js causes build refusal for NativeView.
         std::fs::remove_file(app.join("modules/web/index.js")).unwrap();
-        let missing = crate::build(&crate::Build {
-            app,
-            out: temp.path().join("site-missing"),
-            development: false,
-            fragment: None,
-        });
+        let missing = crate::build(&crate::tests::options(
+            &app,
+            &temp.path().join("site-missing"),
+        ));
         assert_ne!(
             missing.exit_code, 0,
             "NativeView without modules/web/index.js must refuse"

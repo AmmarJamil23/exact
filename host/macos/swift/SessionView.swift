@@ -900,7 +900,7 @@ final class SessionView: SessionViewBase {
           case "contextmenu":
             guard let view = views[id] else { return false }
             let mid = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
-            _ = triggerContextMenu(for: id, at: view.convert(mid, to: self))
+            return triggerContextMenu(for: id, at: view.convert(mid, to: self))
           default: return false
           }
           return true

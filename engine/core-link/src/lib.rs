@@ -26,15 +26,16 @@ use layout::driver;
 pub use layout::layout_link;
 mod native;
 pub use native::{
-    admit_ios, admit_ios_account, android_style_refusals, app_clipboard_writer, clipboard_writer,
-    emit_appkit, emit_appkit_development, emit_module_development, emit_native,
+    admit_ios, admit_ios_account, android_presenter_refusals, app_clipboard_writer,
+    clipboard_writer, emit_appkit, emit_appkit_development, emit_module_development, emit_native,
     emit_native_with_colours, emit_uikit, emit_uikit_development, emit_uikit_with_sites,
-    enable_plan_updates, AndroidStyleRefusal, UIKIT_PAINT_REPAIR,
+    enable_plan_updates, AndroidPresenterRefusal, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod predicates;
 pub mod reader;
 mod style;
+pub use style::app_accent;
 pub mod tier2;
 
 pub use development::development;
@@ -883,7 +884,9 @@ fn style_entries(
         }
         if b.id == StyleId::GridTemplateColumns as u16 {
             for (_, word) in exact_core_plan::grid_templates::<true>(p, &b) {
-                let tracks = grid::tracks(word)?;
+                let template = exact_kernel_style::style::GridTracks::parse(word)?;
+                body |= template.reads_rem();
+                let tracks = grid::recipe(&template)?;
                 templates.insert(format!("{word:?} => Some(&{tracks:?}),"));
                 arms.insert((false, format!("{} if b.written == {} && v.as_str() == Some({word:?}) => exact_core_plan::grid_template_id::<{grid_choices}>(p, b, {word:?}).map(|id| Set(GridColumns(id))),", b.id, b.written)));
             }
@@ -1119,6 +1122,10 @@ fn style_entries(
             if !paint {
                 continue;
             }
+        }
+        if exact_core_plan::native_tables::rectangle_dimension(p, &b) {
+            painted_edges.insert(b.id);
+            open_edge = true;
         }
         let edge = style_operand(id)
             .is_some_and(|p| p.border_width_side().is_some() || p.border_style_side().is_some());
@@ -1382,7 +1389,7 @@ fn style_entries(
         } else {
             "exact_core_layout::templates::install"
         };
-        out.push_str("Some({ const TRACKS: fn(&str) -> Option<&'static [exact_core_layout::templates::Track]> = |word| { use exact_core_layout::templates::{Breadth::*, Track::*}; match word {");
+        out.push_str("Some({ const TRACKS: fn(&str) -> Option<&'static [exact_core_layout::templates::Track]> = |word| { #[allow(unused_imports)] use exact_core_layout::templates::{Breadth::*, Length::*, Track::*}; match word {");
         for template in templates {
             out.push_str(&template);
         }

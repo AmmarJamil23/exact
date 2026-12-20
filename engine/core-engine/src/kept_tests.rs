@@ -9,6 +9,7 @@ use crate::failure_tests::{Host, Op};
 use exact_scene::{Side, Tables};
 use std::collections::BTreeMap;
 
+#[path = "kept_tests/generated_tests.rs"]
 mod generated;
 
 /// A scene as lines two engines of the same state agree on: nodes numbered in preorder,

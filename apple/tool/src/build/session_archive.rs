@@ -13,6 +13,8 @@ pub(super) struct SessionArchive {
     pub grouped_rows: bool,
     pub key_routes: bool,
     pub wall_clock: bool,
+    pub markdown_runs: bool,
+    pub bundle_version: bool,
     pub development: bool,
 }
 
@@ -50,6 +52,8 @@ impl SessionArchive {
             switch_control: crate::selection::switch_control(plan, false, false),
             grouped_rows: exact_core_plan::presentation::has_grouped_rows(plan),
             key_routes: crate::selection::window_keys(plan),
+            markdown_runs: crate::selection::markdown_labels(plan),
+            bundle_version: exact_core_plan::host_facts::reads_bundle_version(plan),
             wall_clock: exact_origin_state::time::reads_wall_clock(plan),
         };
         (archive != Self::default()).then_some(archive)
@@ -76,11 +80,17 @@ impl SessionArchive {
         catalogue_flags(&mut flags, catalogue, false);
         for (needed, suffix, flag) in [
             (catalogue.ends_with("-images"), "", "exact_vector_images"),
+            (self.markdown_runs, "-markdown", "exact_apple_markdown"),
             (self.development, "-development", super::IOS_DEVELOPMENT),
             (self.key_routes, "-keys", "exact_key_routes"),
             (self.select_control, "-select", "exact_select_control"),
             (self.switch_control, "-switch", "exact_switch_control"),
             (self.grouped_rows, "-grouped", "exact_grouped_rows"),
+            (
+                self.bundle_version,
+                "-bundle-version",
+                "exact_bundle_version",
+            ),
             (self.wall_clock, "-wall-clock", "exact_wall_clock"),
         ] {
             if needed {

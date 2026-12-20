@@ -21,7 +21,7 @@ extension Snapshot {
 }
 
 extension FoldHostProbeMain {
-  static func nestedStrip(_ parent: UIScrollView, controller: UIViewController) {
+  static func nestedStrip(_ parent: ProbeScroll, controller: UIViewController) {
     let host = SessionView(frame: parent.bounds)
     host.snapshot?.header.revision = 9
     let width = parent.bounds.width
@@ -152,7 +152,7 @@ extension FoldHostProbeMain {
   }
 
   static func paidStrip(
-    _ parent: UIScrollView, controller: UIViewController, left: CGFloat, right: CGFloat
+    _ parent: ProbeScroll, controller: UIViewController, left: CGFloat, right: CGFloat
   ) {
     let host = SessionView(frame: parent.bounds)
     host.snapshot?.header.revision = 9
@@ -259,6 +259,7 @@ extension FoldHostProbeMain {
     host.paddingQueries = 0
     apply()
     check(host.paddingQueries == 9, "eight galleries must share one parent reading")
+    parent.checkGalleryReads(host)
     for id in UInt32(13)...19 {
       let sibling = host.views.removeValue(forKey: id)!
       check(sibling.bounds.width == parent.bounds.width, "sibling lost the shared clearance")

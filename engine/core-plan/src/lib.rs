@@ -53,6 +53,7 @@ pub use exact_core_data::{
 };
 pub use exact_core_eval::{untyped, ReadSite, Trap};
 mod field;
+pub mod icons;
 pub use field::style_refusal;
 pub mod live_time;
 mod panels;
@@ -101,7 +102,7 @@ pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use sites::{
     ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
-    needs_clips, needs_date_picker, needs_switch, Site,
+    needs_clips, needs_date_picker, needs_switch, range_inputs, Site,
 };
 pub use sites::{
     button_size, button_size_binding, button_sizes, implicit_control_size, measured_button_style,
@@ -117,10 +118,10 @@ pub use state::hooks::{geometry_record, ActionHook, CanonicalPlanOptions, RootSe
 pub use state::HistoryStep;
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_bar, geometry_chrome,
-    geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
-    is_carryable_root_slot, mouse_record, needs_session, plain_text_root, types_compatible,
-    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
-    TerminalCarry, WindowFeedback, MAX_CLOCK,
+    geometry_hierarchy, geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking,
+    geometry_view, is_carryable_root_slot, mouse_record, needs_session, plain_text_root,
+    types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session,
+    TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
@@ -496,6 +497,7 @@ impl Links {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let apple = appkit || uikit;
+        let rotation = apple || preview || host == AdmissionHost::AndroidCanvas;
         let clipboard_writer = self.property_mask & CLIPBOARD_WRITER != 0
             && (host.supports_clipboard()
                 || host == AdmissionHost::Portable && self.clipboard.is_some());
@@ -530,8 +532,21 @@ impl Links {
             let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
             #[cfg(feature = "desktop-audio")]
             if host == AdmissionHost::Portable
-                && self.native.is_some_and(|tables| tables.desktop_audio)
-                && matches!(key, "handlers.event.ended" | "handlers.event.error")
+                && self.native.is_some_and(|tables| match key {
+                    "handlers.event.ended" | "handlers.event.error" => tables.desktop_audio,
+                    "command.fastSeek" => tables.media_seek,
+                    "handlers.event.timeupdate" | "handlers.event.durationchange" => {
+                        tables.media_time
+                    }
+                    _ => false,
+                })
+            {
+                return Some(Lower::Metadata);
+            }
+            #[cfg(feature = "text-export")]
+            if host == AdmissionHost::Portable
+                && self.native.is_some_and(|tables| tables.text_export)
+                && key == "command.saveFile.text"
             {
                 return Some(Lower::Metadata);
             }
@@ -541,7 +556,8 @@ impl Links {
             }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
-                    (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
+                    (rotation || !matches!(key, "style.rotate" | "style.rotate_axis"))
+                        && (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
                         && (host != AdmissionHost::Portable || uikit || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
                         && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })

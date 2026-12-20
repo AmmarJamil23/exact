@@ -1460,7 +1460,7 @@ fn markdown_links_follow_the_displayed_words_and_the_current_destination() {
         let text = snap.row::<exact_scene::Text>(guide).unwrap();
         assert_eq!(text.0.selectable, 1);
         assert_eq!(text.1, "🌎 map and key");
-        #[cfg(exact_mac_markdown)]
+        #[cfg(exact_apple_markdown)]
         assert!(snap.row::<exact_scene::MarkdownRuns>(guide).is_some());
         assert_eq!(
             links(guide).unwrap(),

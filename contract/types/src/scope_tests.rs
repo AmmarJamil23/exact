@@ -709,6 +709,37 @@ component App:
 }
 
 #[test]
+fn a_select_checks_its_event_even_when_the_handler_is_a_prop() {
+    let source = r#"component Region:
+  props:
+    setRegion: action(string)
+  view:
+    select value="us" select=setRegion aria-label="Region":
+      option "US" value="us"
+"#;
+    let file = contract_syntax::parse(source).unwrap();
+    let mut sink = Sink::default();
+    crate::component::check_component(&file.components[0], &Types::default(), None, &mut sink);
+    let [error] = sink.errors.as_slice() else {
+        panic!("expected one event refusal, got {:?}", sink.errors);
+    };
+    assert_eq!(error.id, "type-handler-event");
+    assert_eq!((error.span.line, error.span.col), (5, 23));
+    assert!(error.message.contains("change=handler"));
+}
+
+#[test]
+fn a_view_without_local_actions_reuses_its_declaration_scope() {
+    let source = "component Row\n  props\n    name: string\n  view\n    text name\n";
+    let file = contract_syntax::parse(source).unwrap();
+    let mut sink = Sink::default();
+    crate::component::SCOPE_BUILDS.with(|count| count.set(0));
+    crate::component::check_component(&file.components[0], &Types::default(), None, &mut sink);
+    assert!(sink.errors.is_empty(), "{:?}", sink.errors);
+    assert_eq!(crate::component::SCOPE_BUILDS.with(|count| count.get()), 1);
+}
+
+#[test]
 fn a_child_initializer_sees_the_items_written_by_its_handler() {
     let source = r#"fn count(items: number[]) -> number = items.length
 component App:

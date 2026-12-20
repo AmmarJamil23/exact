@@ -59,8 +59,8 @@ pub mod style_snapshot;
 #[cfg(all(feature = "ssr", not(exact_core_no_std), not(exact_core_product)))]
 pub use style_snapshot::{
     project_static_snapshot, project_static_snapshot_at, project_static_snapshot_indexed,
-    DevStyleSnapshot, PlanIndex, SsrCollection, SsrCollectionRow, SsrEvalOutcome, SsrInstanceStep,
-    SsrNode, SsrViewId,
+    DevStyleSnapshot, IndexTables, PlanIndex, SsrCollection, SsrCollectionRow, SsrEvalOutcome,
+    SsrInstanceStep, SsrNode, SsrViewId,
 };
 #[cfg(exact_engine_development)]
 mod development;
@@ -1221,82 +1221,6 @@ where
         self.settle(shown, false)
     }
 
-    fn take_revision(&mut self) -> Result<Option<Revision>, String> {
-        // A timer or a data reply can request a distant row without changing
-        // any visible state. Mount it before testing whether a scene is due.
-        #[cfg(not(exact_core_no_std))]
-        if Self::HOST_REVEALS && !self.view.status.in_flight() {
-            self.prepare_host_commands();
-        }
-        #[cfg(all(exact_native, not(exact_core_no_std)))]
-        let dialog_ready = self.has_pending_dialog_commands() && !self.view.status.in_flight();
-        #[cfg(not(all(exact_native, not(exact_core_no_std))))]
-        let dialog_ready = false;
-        let Some(session) = &mut self.session else {
-            return Ok(None);
-        };
-        session.prepare_geometry(&mut self.view.status, || self.window.geometry())?;
-        #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
-        let offer_end = self.window.reveals_element();
-        #[cfg(all(exact_native, any(not(exact_host_appkit), exact_core_no_std)))]
-        let offer_end = false;
-        // An answer or reveal can retire placement without changing the core.
-        // Leave the withdrawal pending until the next frame can carry it.
-        #[cfg(exact_native)]
-        let placing = self.view.places_lists.is_some()
-            && !self.view.status.in_flight()
-            && session.placements_moved(offer_end);
-        #[cfg(not(exact_native))]
-        let placing = false;
-        if !self.view.status.ready(session.core()) && !dialog_ready && !placing {
-            #[cfg(test)]
-            if self.tests.seed == Seed::BlockedWalk {
-                let mut numbers = self.view.numbers.clone();
-                let _ = self.view.sites.project::<EDITS>(
-                    &session.style_reader(),
-                    &self.view.entries,
-                    &mut numbers,
-                );
-            }
-            #[cfg(any(exact_orientationlock, feature = "development"))]
-            self.refresh_orientation();
-            // A turn can change the wake result and nothing the scene shows.
-            #[cfg(any(exact_wakelock, feature = "development"))]
-            {
-                let wake = self.wake_change();
-                self.refresh_wake(wake);
-            }
-            return Ok(None);
-        }
-        if ROUTES {
-            self.expire_placements();
-        }
-        #[cfg(exact_native)]
-        let moved = self
-            .place_lists(offer_end)
-            .map_err(|v| format!("list viewport measurement refused: {v:?}"))?;
-        #[cfg(any(exact_orientationlock, feature = "development"))]
-        self.refresh_orientation();
-        // Include rows prepared by list placement before the walk consumes them.
-        #[cfg(any(exact_wakelock, feature = "development"))]
-        let wake = self.wake_change();
-        #[cfg(exact_native)]
-        let next = self.walk_native(!moved)?;
-        #[cfg(not(exact_native))]
-        let next = {
-            let next = self.delta(true)?;
-            self.freeze_revision(next.as_ref())?;
-            next
-        };
-        #[cfg(any(exact_wakelock, feature = "development"))]
-        self.refresh_wake(wake);
-        #[cfg(any(exact_orientationlock, feature = "development"))]
-        if next.is_some() {
-            self.orientation.seen.clear();
-        }
-        Ok(next)
-    }
-
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         self.open_with_seed(url, None)
     }
@@ -1342,6 +1266,91 @@ where
             self.closed = None;
         }
         true
+    }
+
+    fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        self.take_revision_observing_edits(|_| {})
+    }
+}
+
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
+where
+    Self: DataPath,
+{
+    fn take_revision_observing_edits(
+        &mut self,
+        observe: impl FnOnce(&Self),
+    ) -> Result<Option<Revision>, String> {
+        // A timer or a data reply can request a distant row without changing
+        // any visible state. Mount it before testing whether a scene is due.
+        #[cfg(not(exact_core_no_std))]
+        if Self::HOST_REVEALS && !self.view.status.in_flight() {
+            self.prepare_host_commands();
+        }
+        #[cfg(all(exact_native, not(exact_core_no_std)))]
+        let dialog_ready = self.has_pending_dialog_commands() && !self.view.status.in_flight();
+        #[cfg(not(all(exact_native, not(exact_core_no_std))))]
+        let dialog_ready = false;
+        let Some(session) = &mut self.session else {
+            return Ok(None);
+        };
+        session.prepare_geometry(&mut self.view.status, || self.window.geometry())?;
+        #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+        let offer_end = self.window.reveals_element();
+        #[cfg(all(exact_native, any(not(exact_host_appkit), exact_core_no_std)))]
+        let offer_end = false;
+        // An answer or reveal can retire placement without changing the core.
+        // Leave the withdrawal pending until the next frame can carry it.
+        #[cfg(exact_native)]
+        let placing = self.view.places_lists.is_some()
+            && !self.view.status.in_flight()
+            && session.placements_moved(offer_end);
+        #[cfg(not(exact_native))]
+        let placing = false;
+        if !self.view.status.ready(session.core()) && !dialog_ready && !placing {
+            #[cfg(test)]
+            if self.tests.seed == Seed::BlockedWalk {
+                let _ = self.view.project::<EDITS>(&session.style_reader());
+            }
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            self.refresh_orientation();
+            // A turn can change the wake result and nothing the scene shows.
+            #[cfg(any(exact_wakelock, feature = "development"))]
+            {
+                let wake = self.wake_change();
+                self.refresh_wake(wake);
+            }
+            return Ok(None);
+        }
+        if ROUTES {
+            self.expire_placements();
+        }
+        #[cfg(exact_native)]
+        let moved = self
+            .place_lists(offer_end)
+            .map_err(|v| format!("list viewport measurement refused: {v:?}"))?;
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        self.refresh_orientation();
+        // Include rows prepared by list placement before the walk consumes them.
+        observe(self);
+        #[cfg(any(exact_wakelock, feature = "development"))]
+        let wake = self.wake_change();
+        #[cfg(exact_native)]
+        let next = self.walk_native(!moved)?;
+        #[cfg(not(exact_native))]
+        let next = {
+            let next = self.delta(true)?;
+            self.freeze_revision(next.as_ref())?;
+            next
+        };
+        #[cfg(any(exact_wakelock, feature = "development"))]
+        self.refresh_wake(wake);
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        if next.is_some() {
+            self.orientation.seen.clear();
+        }
+        Ok(next)
     }
 }
 

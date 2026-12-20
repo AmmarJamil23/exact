@@ -28,7 +28,7 @@ use analysis::{hint_values, reused, Navigation};
 pub(crate) use calls::{can_refuse as call_can_refuse, check as call_check, CallCheck};
 use printer::{call, literal, merge_entries, optional_result};
 pub(crate) use printer::{
-    check_format, conditional, event_arguments, fold_function, page_read, primitive,
+    can_refuse, check_format, conditional, event_arguments, fold_function, page_read, primitive,
     primitive_arity, print, request_expr,
 };
 pub(crate) use scripts::{finite_helper, script, SCRIPT_START};
@@ -156,7 +156,7 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
 
 #[path = "expr_helpers.rs"]
 mod helpers;
-pub(crate) use helpers::{checked_concat, concat_fits, function_helper, Helper, Helpers};
+pub(crate) use helpers::{call_form, checked_concat, concat_fits, Helper, Helpers};
 
 /// The names the rows and arms around an expression bind, outermost first,
 /// one frame a row or arm, as the runner pushes them (LoadItem, LoadIndex and
@@ -169,13 +169,13 @@ pub(crate) type RangeReads = std::rc::Rc<std::cell::RefCell<std::collections::BT
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
-    pub(crate) derive_body: bool,
+    pub(crate) pending_derives: Option<crate::derive::Pending>,
     pub(crate) gesture: bool,
     pub(crate) ordered: bool,
     pub(crate) page: bool,
     pub(crate) timer_clock: bool,
     pub(crate) root_background: bool,
-    pub(crate) swatch: Option<exact_kernel_style::StyleId>,
+    pub(crate) swatch: Option<(exact_kernel_style::StyleId, String)>,
     pub(crate) svg_length: Option<exact_kernel_style::StyleId>,
     pub(crate) numeric_style: Option<exact_kernel_style::StyleId>,
     pub(crate) flat: bool,
@@ -297,8 +297,10 @@ impl Scope {
 struct Entry {
     js: String,
     template: Option<Box<finite_eval::Template>>,
+    unbounded_text: bool,
     condition_key: Option<String>,
     condition_taken: Option<bool>,
+    subject: Option<std::rc::Rc<printer::Subject>>,
     scalar: bool,
     option: bool,
     option_tag: Option<bool>,
@@ -320,23 +322,17 @@ struct Entry {
     lazy_derive: Option<(u32, Option<exact_plan::ArmsId>)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Condition {
     js: String,
     key: Option<String>,
     taken: Option<bool>,
+    subject: Option<std::rc::Rc<printer::Subject>>,
 }
 
 impl Condition {
     fn key(&self) -> &str {
         self.key.as_deref().unwrap_or(&self.js)
-    }
-
-    fn select(js: &str, taken: Option<bool>, yes: &str, no: &str) -> String {
-        match taken {
-            Some(taken) => format!("({js},{})", if taken { yes } else { no }),
-            None => conditional(js, yes, no),
-        }
     }
 }
 
@@ -350,6 +346,7 @@ impl Entry {
             js: self.js.clone(),
             key: self.condition_key.clone(),
             taken: self.condition_taken,
+            subject: self.subject.clone(),
         }
     }
 
@@ -532,26 +529,19 @@ fn lower_checked(
                 let join = joins.pop().unwrap();
                 let base = join.stack.len();
                 let test = join.test;
-                let condition = &test.js;
+                let condition = test.condition();
                 let mut no_statements = statements.split_off(join.prefix);
                 let mut yes_statements = join.statements;
-                let staged = ordered && (!yes_statements.is_empty() || !no_statements.is_empty());
-                let local_arms = staged.then(|| {
-                    (
-                        &mut yes_statements,
-                        &mut no_statements,
-                        format!("l{}_", i.pc),
-                    )
-                });
-                merge_entries(&mut locals, join.locals, &test, local_arms, scope)?;
-                let stack_arms = staged.then(|| {
-                    (
-                        &mut yes_statements,
-                        &mut no_statements,
-                        format!("b{}_", i.pc),
-                    )
-                });
-                merge_entries(&mut stack[..base], join.stack, &test, stack_arms, scope)?;
+                let pure = yes_statements.is_empty() && no_statements.is_empty();
+                let staged = ordered && !pure;
+                for (prefix, values, saved) in [
+                    ("l", &mut locals[..], join.locals),
+                    ("b", &mut stack[..base], join.stack),
+                ] {
+                    let name = || format!("{prefix}{}_", i.pc);
+                    let arms = staged.then(|| (&mut yes_statements, &mut no_statements, name()));
+                    merge_entries(values, saved, &condition, arms, scope)?;
+                }
                 let statement_branch = join.value.is_none();
                 match join.value {
                     Some(mut yes) => {
@@ -559,8 +549,8 @@ fn lower_checked(
                             return Err("resource branch result shape".into());
                         }
                         let mut no = pop(&mut stack)?;
-                        let pure = yes_statements.is_empty() && no_statements.is_empty();
-                        let arms = yes_statements.len() + no_statements.len() + condition.len();
+                        let arms =
+                            yes_statements.len() + no_statements.len() + condition.printed_len();
                         scope.spend(arms + yes.js.len() + no.js.len())?;
                         let js = if staged {
                             let name = format!("b{}", i.pc);
@@ -568,9 +558,11 @@ fn lower_checked(
                             materialize(name.clone(), &mut no, &mut no_statements);
                             name
                         } else if pure {
-                            Condition::select(condition, test.condition_taken, &yes.js, &no.js)
+                            condition.select(&yes.js, &no.js)
                         } else {
-                            format!("(()=>{{if({condition}){{{yes_statements}return {};}}else{{{no_statements}return {};}}}})()",yes.js,no.js)
+                            let yes = format!("{yes_statements}return {};", yes.js);
+                            let no = format!("{no_statements}return {};", no.js);
+                            format!("(()=>{{{}}})()", condition.branch(&yes, &no))
                         };
                         let mut result = entry(js, yes.scalar && no.scalar);
                         result.needs_resource_projection =
@@ -581,24 +573,18 @@ fn lower_checked(
                         result.carried = yes.carried && no.carried;
                         result.forwards = yes.forwards && no.forwards;
                         if pure {
-                            result = match (
-                                scope.finite_items || scope.string_choices,
-                                test.value.as_ref(),
-                            ) {
-                                (true, Some(Value::Bool(true))) => yes,
-                                (true, Some(Value::Bool(false))) => no,
-                                _ => {
-                                    let choice = match test.negates.clone() {
-                                        Some(positive) => (positive, no, yes),
-                                        None => (test.condition(), yes, no),
-                                    };
-                                    alternatives::choice(
-                                        result,
-                                        choice,
-                                        scope.credential_alternatives.is_some(),
-                                    )
-                                }
-                            };
+                            let fold = scope.finite_items || scope.string_choices;
+                            if let (true, Some(Value::Bool(taken))) = (fold, test.value) {
+                                stack.push(if taken { yes } else { no });
+                            } else {
+                                let choice = match test.negates {
+                                    Some(positive) => (positive, no, yes),
+                                    None => (condition, yes, no),
+                                };
+                                let bounded = scope.credential_alternatives.is_some();
+                                stack.push(alternatives::choice(result, choice, bounded));
+                            }
+                            continue;
                         }
                         stack.push(result);
                     }
@@ -606,9 +592,7 @@ fn lower_checked(
                     None => return Err("resource statement branch leaves a value".into()),
                 }
                 if staged || statement_branch {
-                    statements.push_str(&format!(
-                        "if({condition}){{{yes_statements}}}else{{{no_statements}}}"
-                    ));
+                    statements.push_str(&condition.branch(&yes_statements, &no_statements));
                 }
             } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                 let (_, caller, call, start) = callbacks.pop().unwrap();
@@ -667,10 +651,7 @@ fn lower_checked(
                     let mut value = pop(&mut stack)?;
                     if !scope.alternatives
                         && value.value.is_none()
-                        && !value
-                            .js
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || "_.[]".contains(c))
+                        && !value.simple_read()
                         && reused(&ops[at + 1..], locals.len())
                     {
                         if ordered {
@@ -707,35 +688,15 @@ fn lower_checked(
                     }
                     Some(value)
                 }
-                Opcode::JumpIfFalse => {
-                    let condition = pop(&mut stack)?;
-                    choices.push((
-                        condition,
-                        locals.clone(),
-                        stack.clone(),
-                        statements.len(),
-                        stack.len(),
-                    ));
-                    None
-                }
-                Opcode::JumpIfNone => {
-                    let top = stack.last().ok_or("option match")?;
-                    let mut test = entry(format!("({}!==null)", top.js), true);
-                    if scope.string_choices {
-                        if *traps {
-                            // Preserve the payload evaluation even when its value is unused.
-                            test.condition_taken = top.option_tag;
-                        } else {
-                            test.value = top.option_tag.map(Value::Bool);
-                        }
-                    }
-                    choices.push((
-                        test,
-                        locals.clone(),
-                        stack.clone(),
-                        statements.len(),
-                        stack.len() - 1,
-                    ));
+                Opcode::JumpIfFalse | Opcode::JumpIfNone => {
+                    let (test, base) = if i.op == Opcode::JumpIfNone {
+                        let top = stack.last_mut().ok_or("option match")?;
+                        let test = printer::option_test(top, choices.len(), scope, *traps);
+                        (test, stack.len() - 1)
+                    } else {
+                        (pop(&mut stack)?, stack.len())
+                    };
+                    choices.push((test, locals.clone(), stack.clone(), statements.len(), base));
                     None
                 }
                 Opcode::Unwrap => {
@@ -844,6 +805,7 @@ fn lower_checked(
                     }
                     Some(Entry {
                         option,
+                        unbounded_text: plan.type_(slot.ty).kind == TypeKind::String,
                         slot: (option || scope.swatch.is_some()).then_some(id),
                         ..entry(value, false)
                     })
@@ -855,8 +817,10 @@ fn lower_checked(
                 {
                     let (_, start, _, _) = scope.component_def.unwrap();
                     let prop_idx = id - start;
+                    let ty = plan.derives[id as usize].ty;
                     Some(Entry {
-                        option: is_option(plan.derives[id as usize].ty),
+                        option: is_option(ty),
+                        unbounded_text: plan.type_(ty).kind == TypeKind::String,
                         ..entry(format!("$p[{prop_idx}]"), false)
                     })
                 }
@@ -873,7 +837,11 @@ fn lower_checked(
                     // The root cannot change during a derive. Wait for the
                     // first taken read so empty lists and short circuits
                     // retain their refusal boundary.
-                    if scope.derive_body && !callbacks.is_empty() && d.owner.is_none() && !option {
+                    if scope.pending_derives.is_some()
+                        && !callbacks.is_empty()
+                        && d.owner.is_none()
+                        && !option
+                    {
                         let name = format!("$d{id}");
                         read = format!("({name}??={read})");
                         callback_reads.insert(name);
@@ -981,7 +949,8 @@ fn lower_checked(
                         printer::check_list(plan, &mut list);
                         materialize(format!("$v{}", i.pc), &mut list, &mut statements);
                     }
-                    if scope.credential_alternatives.is_some()
+                    if scope.string_choices
+                        || scope.credential_alternatives.is_some()
                         || scope.finite_items && i.op == Opcode::List
                     {
                         list.value = values
@@ -1126,7 +1095,7 @@ fn lower_checked(
                         }
                     }
                     let mut value = if join_choices {
-                        finite_eval::concat_choices(&args[0], &args[1])
+                        finite_eval::concat_choices(&args[0], &args[1], scope)?
                             .unwrap_or_else(|| entry(primitive(i.op, &args, true), true))
                     } else if scope.string_choices && i.op == Opcode::Not {
                         match &args[0].negates {
@@ -1150,6 +1119,7 @@ fn lower_checked(
                     };
                     if scope.numeric_style.is_some() && i.op == Opcode::Concat {
                         value.template = finite_eval::Template::join(&args[0], &args[1]);
+                        value.unbounded_text = value.template.is_none();
                     }
                     if scope.credential_alternatives.is_some() && i.op == Opcode::Concat {
                         value =
@@ -1185,7 +1155,8 @@ fn lower_checked(
                         projection: Some((record.js.clone(), id)),
                         ..entry(format!("{}[{id}]", record.js), false)
                     };
-                    Some(if scope.credential_alternatives.is_some() {
+                    let project = record.value.is_some() || scope.credential_alternatives.is_some();
+                    Some(if project {
                         alternatives::attach(printed, alternatives::field(&record, id as usize))
                     } else {
                         printed

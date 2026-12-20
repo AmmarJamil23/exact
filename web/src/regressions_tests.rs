@@ -20,7 +20,7 @@ pub(super) fn fixture(source: &str) -> (tempfile::TempDir, Build) {
     (temp, request)
 }
 
-fn refused(request: &Build, feature: &str) -> Diagnostic {
+pub(super) fn refused(request: &Build, feature: &str) -> Diagnostic {
     let result = build(request);
     assert_eq!(result.verdict, Verdict::Findings, "{:?}", result.findings);
     let d = result.findings.into_iter().next().unwrap();
@@ -150,6 +150,63 @@ component App:
     refused(&manifest, "share_target.params");
     manifest["share_target"]["params"] = json!({"title": "data", "text": "data"});
     refused(&manifest, "distinct names");
+}
+
+#[test]
+fn seeded_muted_projection_leaves_mounted_references_untouched() {
+    let references = include_str!("mounted-references.js");
+    for (muted, data, unmute) in [
+        ("quiet", false, "node.muted=false;}else "),
+        ("quiet", true, "node.muted=false;continue;"),
+        ("true", false, ""),
+    ] {
+        let compiled = contract::compile(&format!(
+            "component App\n  state quiet = true\n  view\n    video muted={muted}\n"
+        ))
+        .unwrap();
+        let plan = crate::plan::Plan::new(&compiled);
+        if data {
+            crate::expr::Helper::Data.require(&plan);
+        }
+        let writer =
+            crate::bindings::data_resource_patch(&plan, include_str!("resource.js")).unwrap();
+        let mut runtime = format!("{references}{writer}");
+        projection::nodes::runtime(&plan, &mut runtime).unwrap();
+        assert!(runtime.starts_with(references));
+        assert!(runtime.contains("if(name==='muted')node.muted=true;"));
+        assert_eq!(
+            runtime.matches("node.muted=false").count(),
+            usize::from(muted == "quiet")
+        );
+        if !unmute.is_empty() {
+            assert!(runtime.contains(&format!("if(name==='muted'){unmute}")));
+        }
+        assert!(projection::nodes::runtime(&plan, &mut writer.repeat(2)).is_err());
+    }
+}
+
+#[test]
+fn stroked_icon_uses_the_published_svg_as_its_mask() {
+    use std::fs;
+    let source = r#"component App:
+  view:
+    image("symbol:icon.mark",width=20,height=20,aria-hidden=true)
+"#;
+    let (_temp, mut request) = fixture(source);
+    request.development = false;
+    let forma = "forma trial\nicons\n  icon.mark = icon(svg \"icons/mark.svg\")\n";
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#333333" stroke-width="2" d="M2 2 L22 22 L2 22 Z"/></svg>"##;
+    fs::write(request.app.join("app.forma"), forma).unwrap();
+    fs::create_dir_all(request.app.join("assets/icons")).unwrap();
+    fs::write(request.app.join("assets/icons/mark.svg"), svg).unwrap();
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let digest = format!("{:x}", Sha256::digest(svg));
+    let file = format!("assets/icons/mark.{}.svg", &digest[..12]);
+    assert_eq!(fs::read_to_string(request.out.join(&file)).unwrap(), svg);
+    let html = fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert!(html.contains(&format!("mask=\"url(/{file}) center/contain no-repeat\"")));
+    assert!(html.contains("aria-hidden=\"true\"") && !html.contains("<script"));
 }
 
 #[test]
@@ -394,6 +451,33 @@ component App:
 }
 
 #[test]
+fn mutation_completion_can_use_state_the_view_never_reads() {
+    let (_temp, request) = fixture(
+        r#"source save() -> string:
+  url "https://publication.example/save"
+  method "POST"
+component App:
+  state seed = "Saved"
+  state prefix = seed + " "
+  state message = ""
+  mutation result as shape string then finish
+  action commit:
+    send result = save()
+  action finish:
+    match result:
+      some(value):
+        message = prefix + value
+      none:
+        message = "Failed"
+  view:
+    button "Save" press=commit
+"#,
+    );
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+}
+
+#[test]
 fn sending_to_an_http_source_named_copy_text_keeps_the_declared_destination() {
     let (_temp, req) = fixture(
         r#"source copyText(value: string) -> bool:
@@ -469,6 +553,58 @@ component App:
             ]
         );
         assert!(!request.out.exists());
+    }
+}
+
+#[test]
+fn row_button_labels_are_scanned_once_per_publication() {
+    for count in [2, 32] {
+        let pages = (1..=count)
+            .map(|i| format!(r#""item-{i}""#))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source = format!(
+            r#"routes nav:
+  home "/" render=build
+  item "/items/:slug" render=build pages=[{pages}]
+  notfound render=build
+component App:
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    column:
+      text top(nav).url
+      text count.toString()
+      scroll height=120:
+        for i in range(48) key=i:
+          button press=add height=30 flex-shrink=0:
+            text `Item ${{i}}`
+"#
+        );
+        let (_temp, mut request) = fixture(&source);
+        request.development = false;
+        let publish = |rebuild| {
+            let mut census = census::Census::default();
+            std::rc::Rc::get_mut(&mut census.publication_work)
+                .unwrap()
+                .rebuild_view_index = rebuild;
+            let site = prepare_recorded(&request, &mut census).unwrap();
+            (site.files, census.publication_work.row_label_scans.get())
+        };
+        let (files, scans) = publish(false);
+        assert_eq!(scans, 1, "{count} pages");
+        let (uncached, repeated) = publish(true);
+        assert!(repeated >= count, "{repeated} scans for {count} pages");
+        assert!(
+            files == uncached,
+            "sharing changed the {count}-page publication"
+        );
+        for i in 1..=count {
+            let path = format!("items/item-{i}/index.html");
+            let html = std::str::from_utf8(&files[&path]).unwrap();
+            assert!(html.contains(">Item 47</button>"), "{path}");
+        }
     }
 }
 
@@ -624,6 +760,42 @@ fn timer_without_handlers_does_not_borrow_a_text_range() {
     let d = refused(&request, "timer");
     assert!(!d.message.contains("Node 0"), "{d:?}");
     assert!(d.range.is_none(), "{d:?}");
+}
+
+#[test]
+fn a_routed_development_link_cancels_only_its_own_press() {
+    use exact_plan::EventKind::{Hover, Press, Resize};
+
+    let (_temp, request) = fixture(
+        r#"routes nav:
+  home "/" render=build
+component App:
+  state w = 0
+  action sized(width: number, height: number):
+    w = width
+  action moved(over: bool):
+    w = over ? 1 : 0
+  action go:
+    w = 0
+  view:
+    column:
+      a href="/" resize=sized hover=moved press=go:
+        text "Home"
+      text `${w}`
+"#,
+    );
+    let site = prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    // Resize and the final hover leave on removal have no preventDefault method.
+    for (event, calls) in [(Resize, 0), (Hover, 0), (Press, 1)] {
+        let (before, _) = html.split_once(&events::event_field(event)).unwrap();
+        let (_, body) = before.rsplit_once("{press:").unwrap();
+        assert_eq!(
+            body.matches("e.preventDefault()").count(),
+            calls,
+            "{event:?} {body}"
+        );
+    }
 }
 
 #[test]
@@ -845,6 +1017,34 @@ component App:
 }
 
 #[test]
+fn route_guards_exclude_constant_prop_comparisons() {
+    let source = r#"routes nav:
+  home "/" render=build
+  about "/about" render=build
+  notfound render=build
+
+component App:
+  derive page = top(nav).name
+  view:
+    column:
+      if page == "home" || page == "about":
+        Drawer(kind="lists")
+
+component Drawer:
+  props:
+    kind: string
+  view:
+    column:
+      if kind == "search":
+        text "search footer"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    assert_eq!(plan.regions.len(), 2);
+    assert_eq!(regions::route_guard_regions(&plan), [0]);
+}
+
+#[test]
 fn regions_reading_local_state_choose_their_publication() {
     let source = r#"component App:
   state rows = [1, 2]
@@ -883,59 +1083,14 @@ pub(crate) const DECIMAL_COUNTER: &str = r#"component App:
       button "Add" press=increment testId="run"
 "#;
 
-#[test]
-fn live_decimal_counter_selects_one_formatter_only_when_needed() {
-    for route in ["", crate::expr_tests::days::BUILD_ROUTE] {
-        let source = format!("{route}{DECIMAL_COUNTER}");
-        let (_temp, request) = fixture(&source);
-        let findings = check_source(&request.app.join("app.contract"), &source);
-        assert!(findings.is_empty(), "{findings:?}");
-        let html = crate::expr_tests::build(&source).unwrap();
-        assert!(html.contains(">999<"));
-        assert_eq!(html.matches("Intl.NumberFormat").count(), 1);
-
-        let fixed = source.replace("  state count", "  state fixed = 1234.5\n  state count");
-        for number in ["1234.5", "fixed"] {
-            let source = fixed.replace("formatNumber(count,", &format!("formatNumber({number},"));
-            let html = crate::expr_tests::build(&source).unwrap();
-            assert!(html.contains(">1,234.5<"));
-            assert!(!html.contains("Intl.NumberFormat"), "{source}");
-        }
-    }
-}
+#[path = "number_format_tests.rs"]
+mod number_format;
 
 fn add_format_locales(request: &Build) {
     let strings = request.app.join("strings");
     std::fs::create_dir(&strings).unwrap();
     for locale in ["en", "de"] {
         std::fs::write(strings.join(format!("{locale}.json")), "{}").unwrap();
-    }
-}
-
-#[test]
-fn seeded_live_decimal_variants_are_refused_by_check_and_build() {
-    for route in ["", crate::expr_tests::days::BUILD_ROUTE] {
-        for style in [
-            r#""compact""#,
-            r#""percent""#,
-            r#""currency", "USD""#,
-            r#""decimal", 0"#,
-            r#""decimal""#,
-        ] {
-            let source = format!("{route}{}", DECIMAL_COUNTER.replace(r#""decimal""#, style));
-            let (_temp, mut request) = fixture(&source);
-            request.development = false;
-            if style == r#""decimal""# {
-                add_format_locales(&request);
-            }
-            let form = r#"formatNumber(n, "decimal")"#;
-            let findings = check_source(&request.app.join("app.contract"), &source);
-            assert!(
-                findings.iter().any(|d| d.message.contains(form)),
-                "{findings:?}"
-            );
-            refused(&request, form);
-        }
     }
 }
 
@@ -959,7 +1114,7 @@ fn an_interactive_day_label_publishes_in_the_scalar_page() {
 
     add_format_locales(&request);
     request.out = request.out.with_file_name("localized");
-    refused(&request, "format locale's table");
+    refused(&request, "Live formatDay needs the default en-US locale");
 }
 
 #[test]
@@ -1221,15 +1376,33 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
 }
 
 #[test]
+fn route_scroll_keeps_declared_and_computed_scrollers() {
+    let source = r#"component App
+  state active = false
+  view
+    column
+      box overflow="hidden" testId="clipped"
+      box overflow="hidden auto" testId="auto"
+      box overflow-x="scroll" testId="x"
+      box overflow-x="hidden" testId="implicit"
+      box overflow="hidden" scrollTop=40 testId="bound"
+      box overflow-y=(active ? "auto" : "hidden") testId="live"
+      list height=80 testId="list"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = plan::Plan::new(&compiled);
+    let ids: Vec<_> = route_scroll::scroll_kinds(&plan)
+        .into_iter()
+        .map(|i| projection::props::literal(&plan, i, exact_kernel_style::PropId::TestId).unwrap())
+        .collect();
+    assert_eq!(ids, ["auto", "x", "implicit", "bound", "live", "list"]);
+}
+
+#[test]
 fn native_scroll_adjustments_emit_no_web_attributes_or_effects() {
     let page = |attrs: &str| {
-        let (_dir, mut req) = fixture(&format!(
-            "component App\n  state mode = \"automatic\"\n  view\n    scroll height=120 {attrs}\n      text \"Body\"\n"
-        ));
-        req.development = false;
-        let result = build(&req);
-        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
-        std::fs::read_to_string(req.out.join("index.html")).unwrap()
+        let source = format!("component App\n  state mode = \"automatic\"\n  view\n    scroll height=120 {attrs}\n      text \"Body\"\n");
+        crate::expr_tests::build(&source).unwrap()
     };
     let plain = page("");
     let declared = page(
@@ -1264,23 +1437,23 @@ component App:
 }
 
 #[test]
-fn translate_transition_prints_as_css() {
-    let (_dir, mut req) = fixture(
+fn translate_and_filter_transitions_print_as_css() {
+    let html = crate::expr_tests::build(
         r#"component App:
   view:
     column translate="10px 0px" transition="translate 200ms ease":
-      text "Hi"
+      text "Hi" filter="blur(4px)" transition="filter 200ms ease"
 "#,
-    );
-    req.development = false;
-    let result = build(&req);
-    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
-    let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
-    assert!(html.contains("translate:10px 0px;"), "{html}");
-    assert!(
-        html.contains("transition:translate 0.2s ease 0s;"),
-        "{html}"
-    );
+    )
+    .unwrap();
+    for css in [
+        "translate:10px 0px;",
+        "transition:translate 0.2s ease 0s;",
+        "filter:blur(4px);",
+        "transition:filter 0.2s ease 0s;",
+    ] {
+        assert!(html.contains(css), "{css} missing from {html}");
+    }
     assert!(!html.contains("<script"), "{html}");
 }
 

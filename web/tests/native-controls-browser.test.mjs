@@ -32,6 +32,18 @@ async function ax(send,selector){
  const {nodes}=await send('Accessibility.getPartialAXTree',{backendNodeId:node.backendNodeId,fetchRelatives:false});
  return nodes.map(n=>({role:n.role?.value,name:n.name?.value,value:n.value?.value,states:Object.fromEntries((n.properties||[]).filter(p=>['disabled','checked','required','multiline','readonly','valuemin','valuemax','selected'].includes(p.name)).map(p=>[p.name,p.value.value]))}));
 }
+test('a native select recovers its implicit role after a menu', async () => {
+  await page('select-roles', async (e, send) => {
+    const roles = () => e(`[...document.querySelectorAll('select,input')].map(n => n.getAttribute('role'))`);
+    expect(await roles()).toEqual([null, null, 'combobox']);
+    await selectByTyping(e, send, 'i', 'image');
+    expect(await roles()).toEqual(['menu', null, 'combobox']);
+    await e("document.querySelector('select').blur()");
+    await selectByTyping(e, send, 't', 'text');
+    expect(await roles()).toEqual([null, null, 'combobox']);
+    expect((await ax(send, 'select[aria-label="Format"]'))[0].role).toBe('combobox');
+  });
+});
 async function select(e,send){
  const read=async()=>({dom:await e(`(()=>{const n=document.querySelector('select');return [n.value,n.selectedIndex,[...n.options].filter(o=>!o.hasAttribute('data-control-blank')).map(o=>[o.text,o.disabled,getComputedStyle(o).display]),document.querySelector('[data-testid=accepted]').textContent,pageErrors]})()`),ax:await ax(send,'select')});
  const rows=[await read()];
@@ -176,6 +188,29 @@ test('press feedback is delivered on the primary down before the action', async 
     await evaluate("navigator.vibrate=undefined");
     await pointer(evaluate,send,'[data-testid=choose]');
     expect(await state()).toEqual([[5,12,12],'2']);
+  });
+});
+test('haptic commands request vibration in order after the action commits', async () => {
+  await page('haptic-command', async (evaluate, send) => {
+    await evaluate(`
+      window.cues = [];
+      window.readCount = () => document.querySelector('[data-testid=count]').textContent;
+      navigator.vibrate = pattern => {
+        cues.push([pattern, readCount()]);
+        return true;
+      };
+    `);
+    const press = async (id, count, patterns) => {
+      await pointer(evaluate, send, `[data-testid=${id}]`);
+      expect(await evaluate("readCount()")).toBe(count);
+      expect(await evaluate("cues.splice(0)")).toEqual(patterns.map(pattern => [pattern, count]));
+    };
+    await press('refuse', '0', []);
+    await press('preview', '0', [5, 12, 12, [12, 60, 12]]);
+    await press('save', '1', [[12, 60, 12]]);
+    await press('save', '2', [[12, 60, 12, 60, 12]]);
+    await evaluate("navigator.vibrate = undefined");
+    await press('save', '3', []);
   });
 });
 test('time uses local dates and updates an inline age at its next minute',async()=>{

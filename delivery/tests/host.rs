@@ -3,6 +3,9 @@
 #[allow(dead_code)]
 mod common;
 
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
 mod host_session {
     use super::common::{self, Fixture, Signed, NOW, SCHEMA};
     use exact_delivery::host::{HostSession, METADATA_JSON_LIMIT};
@@ -655,6 +658,20 @@ mod host_session {
             !slot.mark(1_500),
             "a clean exit must disarm every clone of the slot"
         );
+    }
+
+    #[test]
+    fn opening_a_staged_asset_allocates_the_payload_once() {
+        let fixture = Fixture::new();
+        let mut session = launch(&fixture);
+        let payload = vec![7; 512 * 1024];
+        let id = stage(&mut session, &fixture, 1, &payload);
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+        let session = launch(&fixture);
+        let (bytes, _, allocated, _) = super::allocations::measure(|| asset(&session));
+        assert_eq!(bytes, payload);
+        assert!(allocated < 2 * payload.len(), "allocated {allocated} bytes");
     }
 
     #[test]

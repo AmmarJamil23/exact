@@ -10,6 +10,28 @@ use std::os::unix::fs::symlink;
 use std::{collections::BTreeMap, fs};
 
 #[test]
+fn installed_bytes_retry_interruptions_and_report_read_errors_before_mismatches() {
+    use std::io::{self, ErrorKind, Read};
+
+    struct FailOnce(Option<ErrorKind>);
+    impl Read for FailOnce {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            self.0.take().map_or(Ok(0), |kind| Err(kind.into()))
+        }
+    }
+
+    let matches = |reader, expected: &[u8]| crate::matches_bytes(reader, expected, &mut [0; 2]);
+    let interrupted = || FailOnce(Some(ErrorKind::Interrupted)).chain(&b"abc"[..]);
+    assert!(matches(interrupted(), b"abc").unwrap());
+    for wrong in [b"ab".as_slice(), b"abd", b"abcd"] {
+        assert!(!matches(interrupted(), wrong).unwrap());
+    }
+    let unreadable = (&b"abc"[..]).chain(FailOnce(Some(ErrorKind::Other)));
+    let err = crate::matches_bytes(unreadable, b"xyz", &mut [0; 2]).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Other);
+}
+
+#[test]
 fn seeded_archive_limit_covers_tar_and_gzip_bytes() {
     let tar = [0; 1024];
     let limit = tar.len() as u64;

@@ -182,14 +182,13 @@ fn generated_source_paths_have_a_named_ceiling() {
 
 #[test]
 fn stable_generated_source_names_reach_the_path_group() {
-    assert_eq!(
-        group(
-            "literal string: exact3/generated/exact-kernel/schema.rs",
-            "/lib/catalogue.a(rust.o)",
-            None,
-        ),
-        BUILD_PATHS
-    );
+    let map = b"# Object files:\n[1] /lib/catalogue.a(rust.o)\n\
+        [70000] libcompiler_builtins.a(math.o)\n# Symbols:\n\
+        0x0\t0x10\t[1] literal string: exact3/generated/exact-kernel/schema.rs\n\
+        0x10\t0x08\t[70000] literal string: exact3/generated/math.rs\n";
+    let groups = of_link_map(map, 24).unwrap();
+    assert_eq!(groups[BUILD_PATHS], 16);
+    assert_eq!(groups["rust:compiler_builtins"], 8);
 }
 
 #[test]
@@ -535,9 +534,11 @@ fn forbidden_crate_fast_path_matches_entire_forbidden_table() {
         assert_eq!(forbidden_crate(allowed), None, "{allowed}");
     }
     assert_eq!(SENTINELS.len(), 5);
-    assert!(SENTINELS[0].1.len() >= 11 && SENTINELS[0].1.contains('k'));
-    assert!(SENTINELS[1].1.len() >= 11 && SENTINELS[1].1.contains('k'));
-    assert!(SENTINELS[2].1.len() >= 11 && SENTINELS[2].1.contains('j'));
-    assert!(SENTINELS[3].1.len() >= 11 && SENTINELS[3].1.contains('6'));
-    assert!(SENTINELS[4].1.len() >= 11 && SENTINELS[4].1.contains('6'));
+    for &(group, fragment) in SENTINELS {
+        let hit = seeded(1, fragment);
+        assert_eq!(
+            hit.sentinels,
+            [format!("sentinel of {group}: {fragment} in 1 live symbols")]
+        );
+    }
 }

@@ -777,10 +777,7 @@ impl PaintJob {
         self.ascent = self.ascent.max(extent.above);
         self.descent = self.descent.max(extent.below);
         if c.is_text() {
-            slot.advance += style.letter_spacing.to_f64();
-            if c.ch() == ' ' {
-                slot.advance += style.word_spacing.to_f64();
-            }
+            c.add_spacing(&mut slot.advance, style);
         }
     }
 
@@ -1272,7 +1269,8 @@ impl PaintJob {
     fn justifiable_space(&self, p: PreparedRef<'_>, i: usize) -> bool {
         (self.first..self.fit_end).contains(&i)
             && i != self.skipped_space
-            && p.flow.cells[i].ch() == ' '
+            // A no-break space separates words too (CSS Text 3 §7.1).
+            && matches!(p.flow.cells[i].ch(), ' ' | '\u{a0}')
     }
 
     fn justification_end(&self, cell: usize) -> Option<f64> {

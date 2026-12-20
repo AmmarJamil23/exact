@@ -10,6 +10,8 @@ pub(super) struct Surface<'a> {
     #[cfg(all(feature = "commands", feature = "origin"))]
     pub collection_modal: Option<u64>,
     pub nav: &'a Navigation,
+    // A local host can refill a window and dispatch its press in one turn.
+    pub joins_press: bool,
     pub engine: &'a CoreEngine,
     pub presented: Option<&'a Painted>,
 }
@@ -164,6 +166,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             media: self.media.as_deref(),
             nav: &self.navigation,
             engine: self.engine(),
+            joins_press: true,
             presented: self.presented(),
         }
     }
@@ -253,6 +256,22 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             }
             Action::Size(w, h) => self.resize(worker::dimensions(w, h)?),
             Action::Scroll(t, position) => self.report_scroll(t.node, position),
+            Action::Jump(j) => {
+                let Some(key) = j.key else { return Ok(()) };
+                let target = self.press_after_scroll(
+                    j.owner.node,
+                    j.owner.generation,
+                    j.positions,
+                    j.index,
+                    &key,
+                )?;
+                let _ = j.completion.set(target.map(|(node, generation)| Target {
+                    visit: j.owner.visit,
+                    node,
+                    generation,
+                }));
+                Ok(())
+            }
             Action::Height(_, e) => {
                 let input = if e.deliveries == self.deliveries {
                     e.input

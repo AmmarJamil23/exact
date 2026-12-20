@@ -78,6 +78,49 @@ mod native {
     }
 
     #[test]
+    fn seeded_focus_outlines_preserve_the_label_and_fill() {
+        let app = compile(r##"component App:
+  view:
+    column background-color="#814097" width="100%" height="100%":
+      box tabindex=0 display="flex" align-items="center" justify-content="center" width=100 height=32 border-radius=8 background-color="light-dark(#dee8fc,#283447)":
+        text "B2" color="light-dark(#244996,#b3d1ff)" font-size=16
+      button "Next" tabindex=0 appearance="none" width=100 height=32 background-color="#158970"
+"##).with_directwrite();
+        for (dpi, w, h) in [
+            (96, 100, 32),
+            (120, 125, 40),
+            (144, 150, 48),
+            (192, 200, 64),
+        ] {
+            for dark in [false, true] {
+                let mut display = Display::open(&app, (w * 2, h * 3), dpi, || {}).unwrap();
+                display.host.set_dark(dark);
+                let before = show(&mut display, Expose).frame.clone();
+                let tab = Stroke("Tab", Default::default(), false);
+                let after = &show(&mut display, tab).frame;
+                let (outer, inner) = if dark {
+                    (0xffffffff, 0xff000000)
+                } else {
+                    (0xff000000, 0xffffffff)
+                };
+                let (x, y) = (w as i32 / 2, h as i32 / 2);
+                let edge = (dpi as f32 / 48.).round() as i32;
+                assert_eq!(after.pixel(x, 0), Some(outer));
+                assert_eq!(after.pixel(x, edge), Some(inner));
+                assert_eq!(after.pixel(0, 0), before.pixel(0, 0));
+                for row in y / 2..3 * y / 2 {
+                    for col in 10..2 * x - 10 {
+                        assert_eq!(after.pixel(col, row), before.pixel(col, row));
+                    }
+                }
+                let moved = &show(&mut display, tab).frame;
+                assert_eq!(moved.pixel(x, 0), before.pixel(x, 0));
+                assert_eq!(moved.pixel(x, 2 * y), Some(outer));
+            }
+        }
+    }
+
+    #[test]
     fn seeded_color_glyph_and_click_after_reflow() {
         let open = |plan: &_| Display::open(plan, (620, 460), 96, || {}).unwrap();
         let mut bitmap = open(&program());

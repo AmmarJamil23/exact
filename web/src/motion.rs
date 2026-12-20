@@ -256,6 +256,7 @@ pub(crate) fn dynamic_style(
         Some(StyleId::Height) => ("height", "px"),
         _ => return Ok(None),
     };
+    plan.facts.live_rows.borrow_mut().motion = true;
     let value = census.expression(plan, b.expr, scope, site);
     let expr = if unit.is_empty() {
         format!("$mcss('{prop}',{value})")

@@ -1,8 +1,8 @@
-//! The web target's account sign-in (LLP 1172.009 E5, E15). A backend on the page's own
-//! origin keeps the tokens and sets an `HttpOnly` session cookie, so no script on the page
+//! The web target's account sign-in (LLP 1172.009 E5, E15). One account backend
+//! keeps the tokens and sets an `HttpOnly` session cookie, so no script on the page
 //! reads a credential. The build answers `exactAccount()`, `exactSignIn()` and
 //! `exactSignOut()` as declared requests to the endpoints `auth.web` names, carried by the
-//! page's request runtime with the session cookie (`credentials: 'same-origin'`). The account
+//! page's request runtime with the session cookie. The account
 //! runtime (`auth.js`) is emitted only into a page that declares web sign-in, so every other
 //! page keeps every byte (P9).
 
@@ -17,7 +17,7 @@ const SOURCES: [(&str, &str); 3] = [
 ];
 
 /// Answer `plan`'s account sources from `manifest`'s `auth.web`, after lowering: each becomes
-/// a declared request to the page's own origin. A plan that names no account source, or a
+/// a declared request to the account origin. A plan that names no account source, or a
 /// manifest without `auth.web`, is left as it was.
 pub(crate) fn lower(plan: &mut exact_plan::Plan, manifest: &serde_json::Value) {
     let Ok(Some(web)) = contract::web_auth(manifest) else {
@@ -53,11 +53,16 @@ pub(crate) fn lower(plan: &mut exact_plan::Plan, manifest: &serde_json::Value) {
             start,
             len: plan.fetch_parts.len() as u32 - start,
         };
+        let origin = if web.origin.is_empty() {
+            "this page's origin"
+        } else {
+            &web.origin
+        };
         let row = FetchesRow {
             source: exact_plan::SourcesId(source as u32),
             method: intern(plan, method),
             url: intern(plan, url),
-            origin: intern(plan, "this page's origin"),
+            origin: intern(plan, origin),
             params: FetchPartsRange { start, len: 0 },
             headers,
             body: intern(plan, ""),
@@ -157,15 +162,17 @@ fn account_script(paginated: bool) -> Result<String, String> {
     )
 }
 
-/// Attach the account runtime to the document's request and delivery paths.
-/// Each edit must find exactly one hook in the selected runtime.
+const ACCOUNT_RUNTIME: &str = "/*account.runtime*/";
+
+/// Wire the request template before the view or app modules can supply matching text.
 pub(crate) fn runtime(
     plan: &Plan,
     web: Option<&contract::WebAuth>,
-    activation: &mut String,
-) -> Result<(), String> {
+    mut template: String,
+) -> Result<String, String> {
+    use crate::active::events::replace_once;
     if !declared(plan) {
-        return Ok(());
+        return replace_once(&template, ACCOUNT_RUNTIME, "");
     }
     let web = web.ok_or("account sign-in on the web needs `auth.web`")?;
     let indices = |name: &str| -> Vec<String> {
@@ -184,8 +191,8 @@ pub(crate) fn runtime(
         found.map_or("-1".into(), |i| i.to_string())
     };
     let rows = indices("exactAccount");
-    let template = account_script(!plan.resource_pages.is_empty())?;
-    let mut script = crate::routes::select_template(&template, "routed", plan.router.is_some());
+    let script = account_script(!plan.resource_pages.is_empty())?;
+    let mut script = crate::routes::select_template(&script, "routed", plan.router.is_some());
     for (from, to) in [
         ("/*account.app*/''", crate::resource::quote(&plan.app_id)),
         ("/*account.issuer*/''", crate::resource::quote(&web.issuer)),
@@ -204,12 +211,7 @@ pub(crate) fn runtime(
         script = script.replacen(from, &to, 1);
     }
     let mut edit = |from: &str, to: &str| -> Result<(), String> {
-        if activation.matches(from).count() != 1 {
-            return Err(format!(
-                "Restore the request runtime the account runtime edits: {from}"
-            ));
-        }
-        *activation = activation.replacen(from, to, 1);
+        template = replace_once(&template, from, to)?;
         Ok(())
     };
     // The action can copy a private reply before it asks to change the login.
@@ -239,15 +241,7 @@ pub(crate) fn runtime(
         "const result=turn(apply(decodeReply(entry,reply)));",
         "const result=accountReceive(entry,reply,apply);",
     )?;
-    let anchor = "function turn(";
-    if activation.matches(anchor).count() != 1 {
-        return Err(format!(
-            "Restore the turn the account runtime precedes: {anchor}"
-        ));
-    }
-    let at = activation.find(anchor).expect("counted once");
-    activation.insert_str(at, &script);
-    Ok(())
+    replace_once(&template, ACCOUNT_RUNTIME, &script)
 }
 
 #[cfg(test)]

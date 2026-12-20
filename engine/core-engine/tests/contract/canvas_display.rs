@@ -16,11 +16,15 @@ fn seeded_canvas_display_tracks_the_published_revision() {
     let plan = contract::compile(
         r#"component App:
   state target = "before"
+  state label = "Find"
   action rename:
+    if target == "after":
+      label = "Found"
     target = "after"
   view:
     canvas surface=chart(1) width=120 height=80:
-      button "Find" id=target testId="find" press=rename
+      button id=target testId="find" press=rename:
+        text label
 "#,
     )
     .unwrap();
@@ -63,6 +67,17 @@ fn seeded_canvas_display_tracks_the_published_revision() {
         engine.acknowledge_canvas(&painted.acknowledgement),
         Verdict::Accepted
     );
+    #[cfg(exact_native)]
+    {
+        // Native scenes carry companion metadata on the next visible change.
+        assert!(engine
+            .take_canvas_with_display(&mut display)
+            .unwrap()
+            .is_none());
+        assert_eq!(display.nodes[&node].id.as_deref(), Some("before"));
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
     let renamed = take(&mut engine, &mut display);
     assert_eq!(display.nodes[&node].id.as_deref(), Some("after"));
     assert_eq!(

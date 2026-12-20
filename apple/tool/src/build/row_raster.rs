@@ -122,6 +122,7 @@ pub(super) fn emit_row_raster_hooks(out: &mut String, hooks: &SwiftHooks) {
         );
     }
     if hooks.images {
+        out.push_str(include_str!("../../../row-raster/RowRasterImages.swift"));
         out.push_str(
             "func coordinateImageDecodedBudget(_ view: SessionView, limitBytes: Int) { view.imageLoader.setDecodedLimit(limitBytes) }\n\
              func trimImageDecodedCache(_ view: SessionView, to targetBytes: Int) { view.imageLoader.trimDecodedCache(to: targetBytes) }\n\

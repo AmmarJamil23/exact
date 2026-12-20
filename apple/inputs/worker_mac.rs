@@ -196,7 +196,7 @@ pub(super) fn apply_window(
                 Some(w) => core
                     .loaded
                     .engine
-                    .resize_with_window_insets(viewport, insets, w),
+                    .resize_with_window_insets(viewport, insets, *w),
                 None => core.loaded.engine.resize_with_insets(viewport, insets),
             }
         }
@@ -278,29 +278,22 @@ impl WorkerSession {
     }
 }
 
-/// # Safety
-/// The caller owns this live worker session on the main thread.
-#[cfg(exact_host_appkit)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_text_scale(raw: *mut c_void, scale: f32) -> i32 {
-    let session = &mut *raw.cast::<WorkerSession>();
-    session.post_window("text scale", (0, -1), |worker| worker.set_text_scale(scale))
-}
+worker_ffi! {
+    /// # Safety
+    /// The caller owns this live worker session on the main thread.
+    #[cfg(exact_host_appkit)]
+    unsafe fn exact_worker_text_scale(&mut session, scale: f32) -> i32 {
+        session.post_window("text scale", (0, -1), |worker| worker.set_text_scale(scale))
+    }
 
-/// # Safety
-/// The caller owns this live worker session on the main thread.
-#[cfg(exact_host_appkit)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_window_page(
-    raw: *mut c_void,
-    focused: bool,
-    kept: bool,
-    restores: u16,
-) -> i32 {
-    let session = &mut *raw.cast::<WorkerSession>();
-    session.post_window("window page", (0, -1), |worker| {
-        worker.set_window_page(focused, kept, restores)
-    })
+    /// # Safety
+    /// The caller owns this live worker session on the main thread.
+    #[cfg(exact_host_appkit)]
+    unsafe fn exact_worker_window_page(&mut session, focused: bool, kept: bool, restores: u16) -> i32 {
+        session.post_window("window page", (0, -1), |worker| {
+            worker.set_window_page(focused, kept, restores)
+        })
+    }
 }
 
 #[cfg(exact_native)]
@@ -459,6 +452,7 @@ impl WorkerCore {
 
     // Neither a successful acknowledgement nor a cancel decision needs a new frame.
     fn publish_updates(&self, updates: impl IntoIterator<Item = WindowUpdate>) {
+        // Encoding a command can walk a whole string. Keep that work outside the main-thread lock.
         let batch: Vec<_> = updates.into_iter().collect();
         if batch.is_empty() {
             return;
@@ -478,32 +472,30 @@ impl WorkerCore {
     }
 }
 
-/// # Safety
-/// The caller owns the live session on the main thread.
-#[cfg(exact_native)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_key_needs_wake(raw: *mut c_void, request: u64) -> bool {
-    let worker = &*raw.cast::<WorkerSession>();
-    let mut meta = worker.meta.0.lock().unwrap();
-    meta.appkit.keys.needs_wake(request)
-}
+worker_ffi! {
+    /// # Safety
+    /// The caller owns the live session on the main thread.
+    #[cfg(exact_native)]
+    unsafe fn exact_worker_key_needs_wake(&worker, request: u64) -> bool {
+        let mut meta = worker.meta.0.lock().unwrap();
+        meta.appkit.keys.needs_wake(request)
+    }
 
-/// # Safety
-/// Main supplies the live session, target and authority of the displayed shortcut.
-#[cfg(all(exact_native, exact_host_appkit))]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_shortcut(
-    raw: *mut c_void,
-    target: *const Target,
-    shown: *const ShownIdentity,
-    request: u64,
-) -> bool {
-    let worker = &mut *raw.cast::<WorkerSession>();
-    match worker.queue_signal(WorkerSignal::Shortcut(*target, *shown, request)) {
-        Ok(_) => true,
-        Err(v) => {
-            worker.error = format!("worker shortcut {v:?}");
-            false
+    /// # Safety
+    /// Main supplies the live session, target and authority of the displayed shortcut.
+    #[cfg(all(exact_native, exact_host_appkit))]
+    unsafe fn exact_worker_shortcut(
+        &mut worker,
+        target: *const Target,
+        shown: *const ShownIdentity,
+        request: u64,
+    ) -> bool {
+        match worker.queue_signal(WorkerSignal::Shortcut(*target, *shown, request)) {
+            Ok(_) => true,
+            Err(v) => {
+                worker.error = format!("worker shortcut {v:?}");
+                false
+            }
         }
     }
 }
@@ -528,63 +520,61 @@ pub unsafe extern "C" fn exact_worker_hold_revisions(raw: *mut c_void) -> Option
 #[no_mangle]
 pub extern "C" fn exact_worker_finish_window_updates(_batch: Box<WindowBatch>) {}
 
-/// # Safety
-/// Main owns the worker session. The receiver only copies updates during the call.
-/// A non-null, readable receipt selects just the instant reveals for that scene.
-/// Kind zero carries a dialog command (request zero) or a close decision.
-/// Kind 4 releases a context menu request. Host commands include text commands 61 to 73.
-/// Kind 9 releases input following a keyboard shortcut.
-#[cfg(all(exact_native, exact_host_appkit))]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_take_window_updates(
-    raw: *mut c_void,
-    shown: *const Acknowledgement,
-    ctx: *mut c_void,
-    receive: extern "C" fn(*mut c_void, u32, u32, u32, u64, u32, u32, u32),
-) {
-    let session = &*raw.cast::<WorkerSession>();
-    if let Some(ack) = shown.as_ref() {
-        let wire = session.meta.0.lock().unwrap().appkit.take_reveals(*ack);
-        for (kind, arg) in wire {
-            receive(ctx, kind, arg, 0, 0, 0, 0, 0);
-        }
-        return;
-    }
-    let updates = std::mem::take(&mut session.meta.0.lock().unwrap().appkit.updates);
-    for update in updates {
-        match update {
-            WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, 0, 0, 0, 0, 0),
-            WindowUpdate::Menu(request) => receive(ctx, 4, 0, 0, request, 0, 0, 0),
-            WindowUpdate::Shortcut(request) => receive(ctx, 9, 0, 0, request, 0, 0, 0),
-            WindowUpdate::Dialog(c) => {
-                let (action, generation, source, mount) = c.native_arguments();
-                receive(ctx, 0, c.target, action, 0, generation, source, mount)
+worker_ffi! {
+    /// # Safety
+    /// Main owns the worker session. The receiver only copies updates during the call.
+    /// A non-null, readable receipt selects just the instant reveals for that scene.
+    /// Kind zero carries a dialog command (request zero) or a close decision.
+    /// Kind 4 releases a context menu request. Host commands include text commands 61 to 73.
+    /// Kind 9 releases input following a keyboard shortcut.
+    #[cfg(all(exact_native, exact_host_appkit))]
+    unsafe fn exact_worker_take_window_updates(
+        &session,
+        shown: *const Acknowledgement,
+        ctx: *mut c_void,
+        receive: extern "C" fn(*mut c_void, u32, u32, u32, u64, u32, u32, u32),
+    ) {
+        if let Some(ack) = shown.as_ref() {
+            let wire = session.meta.0.lock().unwrap().appkit.take_reveals(*ack);
+            for (kind, arg) in wire {
+                receive(ctx, kind, arg, 0, 0, 0, 0, 0);
             }
-            WindowUpdate::Decision(d) => {
-                receive(ctx, 0, d.node, d.allowed, d.request, d.generation, 0, 0)
+            return;
+        }
+        let updates = std::mem::take(&mut session.meta.0.lock().unwrap().appkit.updates);
+        for update in updates {
+            match update {
+                WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, 0, 0, 0, 0, 0),
+                WindowUpdate::Menu(request) => receive(ctx, 4, 0, 0, request, 0, 0, 0),
+                WindowUpdate::Shortcut(request) => receive(ctx, 9, 0, 0, request, 0, 0, 0),
+                WindowUpdate::Dialog(c) => {
+                    let (action, generation, source, mount) = c.native_arguments();
+                    receive(ctx, 0, c.target, action, 0, generation, source, mount)
+                }
+                WindowUpdate::Decision(d) => {
+                    receive(ctx, 0, d.node, d.allowed, d.request, d.generation, 0, 0)
+                }
             }
         }
     }
-}
 
-/// # Safety
-/// The session is live. A nonempty stack supplies count readable node IDs.
-#[cfg(exact_native)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_set_presented_dialogs(
-    raw: *mut c_void,
-    nodes: *const u32,
-    count: usize,
-) -> i32 {
-    let session = &mut *raw.cast::<WorkerSession>();
-    session.post_window("dialog stack", (0, -1), |worker| {
-        let open = if count == 0 {
-            Vec::new()
-        } else {
-            slice::from_raw_parts(nodes, count).to_vec()
-        };
-        worker.set_presented_dialogs(open)
-    })
+    /// # Safety
+    /// The session is live. A nonempty stack supplies count readable node IDs.
+    #[cfg(exact_native)]
+    unsafe fn exact_worker_set_presented_dialogs(
+        &mut session,
+        nodes: *const u32,
+        count: usize,
+    ) -> i32 {
+        session.post_window("dialog stack", (0, -1), |worker| {
+            let open = if count == 0 {
+                Vec::new()
+            } else {
+                slice::from_raw_parts(nodes, count).to_vec()
+            };
+            worker.set_presented_dialogs(open)
+        })
+    }
 }
 
 #[cfg(exact_mac_reader)]
@@ -595,7 +585,7 @@ use reader::Readers;
 mod reader {
     use super::*;
 
-    #[derive(Clone)]
+    #[derive(Clone, PartialEq)]
     struct Document {
         since: u64,
         generation: u32,
@@ -607,26 +597,29 @@ mod reader {
     pub(super) struct Readers {
         session: u64,
         revision: u64,
-        documents: BTreeMap<u32, Document>,
+        documents: Arc<BTreeMap<u32, Document>>,
     }
 
     impl Readers {
         pub(super) fn project(engine: &CoreEngine, previous: Option<&Frame>, r: &Revision) -> Self {
+            let previous = previous.filter(|f| f.readers.session == r.header.session);
             let mut next = Self {
                 session: r.header.session,
                 revision: r.header.revision,
-                ..Self::default()
+                documents: previous
+                    .filter(|_| r.header.whole == 0)
+                    .map(|f| f.readers.documents.clone())
+                    .unwrap_or_default(),
             };
-            let previous = previous.filter(|f| f.readers.session == next.session);
-            if let Some(last) = previous.filter(|_| r.header.whole == 0) {
-                next.documents.clone_from(&last.readers.documents);
-            }
             if !next.documents.is_empty() {
                 for removed in &r.removals {
                     if removed.table == exact_scene::Table::Node as u32
                         || removed.table == exact_scene::Table::WebViewSource as u32
                     {
-                        next.documents.remove(&(removed.key as u32));
+                        let id = removed.key as u32;
+                        if next.documents.contains_key(&id) {
+                            Arc::make_mut(&mut next.documents).remove(&id);
+                        }
                     }
                 }
                 for node in &r.nodes {
@@ -649,23 +642,23 @@ mod reader {
             if let Some((target, number, source)) = engine.webview_grant(node) {
                 let since = previous
                     .and_then(|frame| frame.readers.documents.get(&node))
-                    .filter(|doc| {
-                        doc.generation == target.generation
-                            && doc.number == number
-                            && doc.source == source
+                    .filter(|d| {
+                        d.generation == target.generation
+                            && d.number == number
+                            && d.source == source
                     })
-                    .map_or(self.revision, |doc| doc.since);
-                self.documents.insert(
-                    node,
-                    Document {
-                        since,
-                        generation: target.generation,
-                        number,
-                        source,
-                    },
-                );
-            } else {
-                self.documents.remove(&node);
+                    .map_or(self.revision, |d| d.since);
+                let doc = Document {
+                    since,
+                    generation: target.generation,
+                    number,
+                    source,
+                };
+                if self.documents.get(&node) != Some(&doc) {
+                    Arc::make_mut(&mut self.documents).insert(node, doc);
+                }
+            } else if self.documents.contains_key(&node) {
+                Arc::make_mut(&mut self.documents).remove(&node);
             }
         }
 
@@ -735,51 +728,45 @@ mod reader {
         }
     }
 
-    /// # Safety
-    /// Main owns the live worker session and target is readable.
-    #[no_mangle]
-    pub unsafe extern "C" fn exact_worker_webview_policy(
-        raw: *mut c_void,
-        session: u64,
-        target: *const Target,
-    ) -> u32 {
-        let worker = &*raw.cast::<WorkerSession>();
-        worker.frame_value(|frame| {
-            frame
-                .readers
-                .lookup(session, *target)
-                .map_or(0, |doc| doc.number)
-        })
-    }
+    worker_ffi! {
+        /// # Safety
+        /// Main owns the live worker session and target is readable.
+        unsafe fn exact_worker_webview_policy(&worker, session: u64, target: *const Target) -> u32 {
+            worker.frame_value(|frame| {
+                frame
+                    .readers
+                    .lookup(session, *target)
+                    .map_or(0, |doc| doc.number)
+            })
+        }
 
-    /// # Safety
-    /// The session and target are live. A full queue leaves the observation with the caller.
-    #[no_mangle]
-    pub unsafe extern "C" fn exact_worker_webview_sizes(
-        raw: *mut c_void,
-        session: u64,
-        target: *const Target,
-        document: u32,
-        width: f32,
-        height: f32,
-    ) -> i32 {
-        let worker = &*raw.cast::<WorkerSession>();
-        let target = *target;
-        let current = worker.frame_value(|frame| frame.readers.lookup(session, target).cloned());
-        let Some(document) = current.filter(|doc| doc.number == document) else {
-            return 0;
-        };
-        let size = ReaderSize {
-            session,
-            target,
-            document,
-            width,
-            height,
-        };
-        match worker.queue_signal(WorkerSignal::ReaderSize(size)) {
-            Ok(_) => 1,
-            Err(Verdict::QueueFull) => -1,
-            Err(_) => 0,
+        /// # Safety
+        /// The session and target are live. A full queue leaves the observation with the caller.
+        unsafe fn exact_worker_webview_sizes(
+            &worker,
+            session: u64,
+            target: *const Target,
+            document: u32,
+            width: f32,
+            height: f32,
+        ) -> i32 {
+            let target = *target;
+            let current = worker.frame_value(|frame| frame.readers.lookup(session, target).cloned());
+            let Some(document) = current.filter(|doc| doc.number == document) else {
+                return 0;
+            };
+            let size = ReaderSize {
+                session,
+                target,
+                document,
+                width,
+                height,
+            };
+            match worker.queue_signal(WorkerSignal::ReaderSize(size)) {
+                Ok(_) => 1,
+                Err(Verdict::QueueFull) => -1,
+                Err(_) => 0,
+            }
         }
     }
 }
@@ -907,8 +894,12 @@ pub(super) fn project<T: Copy + PartialEq>(
     let mut matched = 0;
     for row in rows.by_ref() {
         if old.get(matched) != Some(&row) {
-            let prefix = old[..matched].iter().copied();
-            return prefix.chain([row]).chain(rows).collect();
+            let (lower, _) = rows.size_hint();
+            let mut out = Vec::with_capacity(old.len().max(matched + 1 + lower));
+            out.extend_from_slice(&old[..matched]);
+            out.push(row);
+            out.extend(rows);
+            return Arc::from(out);
         }
         matched += 1;
     }
@@ -927,18 +918,14 @@ impl Frame {
     }
 }
 
-/// # Safety
-/// The AppKit thread supplies its live worker handle and uses the returned
-/// CTFont only until it takes the next frame or closes this window.
-#[cfg(all(exact_core_product, exact_tier2_text))]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_font_ref(
-    raw: *mut c_void,
-    face: u32,
-    size_bits: u32,
-) -> *const c_void {
-    let s = &*raw.cast::<WorkerSession>();
-    s.frame_value(|frame| frame.fonts.get(face, size_bits))
+worker_ffi! {
+    /// # Safety
+    /// The AppKit thread supplies its live worker handle and uses the returned
+    /// CTFont only until it takes the next frame or closes this window.
+    #[cfg(all(exact_core_product, exact_tier2_text))]
+    unsafe fn exact_worker_font_ref(&s, face: u32, size_bits: u32) -> *const c_void {
+        s.frame_value(|frame| frame.fonts.get(face, size_bits))
+    }
 }
 
 impl Projection {
@@ -1044,7 +1031,12 @@ impl WorkerCore {
                 prior.map(|f| &f.clearance),
                 engine.navigation_scroll_clearances().into_iter(),
             ),
-            ..Frame::default()
+            #[cfg(test)]
+            identifier_visits: 0,
+            fixed_identifiers: false,
+            reader_stamp: None,
+            stamp: None,
+            rows: None,
         };
         #[cfg(all(exact_core_product, exact_tier2_text))]
         names.fonts.project(engine, revision);
@@ -1089,48 +1081,42 @@ impl WorkerCore {
     }
 }
 
-/// Older frames must not replace newer native text or reset its undo history.
-/// # Safety
-/// The main thread owns the live session.
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_field_settled(
-    raw: *mut c_void,
-    node: u32,
-    generation: u32,
-) -> bool {
-    let s = &*raw.cast::<WorkerSession>();
-    let meta = s.meta.0.lock().unwrap();
-    !matches!(meta.appkit.edits.get(&node), Some(&(g, _)) if g == generation)
-}
+worker_ffi! {
+    /// Older frames must not replace newer native text or reset its undo history.
+    /// # Safety
+    /// The main thread owns the live session.
+    unsafe fn exact_worker_field_settled(&s, node: u32, generation: u32) -> bool {
+        let meta = s.meta.0.lock().unwrap();
+        !matches!(meta.appkit.edits.get(&node), Some(&(g, _)) if g == generation)
+    }
 
-/// The store can be idle while an edit is still turning into a checkpoint.
-/// Saves include outstanding native requests. Opening keys only need local turns.
-/// # Safety
-/// The main thread owns the live session.
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_settled(raw: *mut c_void, _modules: bool) -> bool {
-    let s = &*raw.cast::<WorkerSession>();
-    if !s.error.is_empty()
-        || !s.pending_replies.is_empty()
-        || !s.worker.as_ref().is_some_and(|worker| worker.is_settled())
-    {
-        return false;
+    /// The store can be idle while an edit is still turning into a checkpoint.
+    /// Saves include outstanding native requests. Opening keys only need local turns.
+    /// # Safety
+    /// The main thread owns the live session.
+    unsafe fn exact_worker_settled(&s, _modules: bool) -> bool {
+        if !s.error.is_empty()
+            || !s.pending_replies.is_empty()
+            || !s.worker.as_ref().is_some_and(|worker| worker.is_settled())
+        {
+            return false;
+        }
+        let meta = s.meta.0.lock().unwrap();
+        #[cfg(exact_mac_modules)]
+        if _modules && !meta.appkit.modules.settled() {
+            return false;
+        }
+        #[cfg(exact_mac_calls)]
+        if !meta.appkit.calls.is_empty() {
+            return false;
+        }
+        // A focus command can still commit another field after the frame is acknowledged.
+        #[cfg(exact_native)]
+        if !meta.appkit.updates.is_empty() {
+            return false;
+        }
+        !meta.closed && meta.error.is_none() && meta.appkit.pending.is_none()
     }
-    let meta = s.meta.0.lock().unwrap();
-    #[cfg(exact_mac_modules)]
-    if _modules && !meta.appkit.modules.settled() {
-        return false;
-    }
-    #[cfg(exact_mac_calls)]
-    if !meta.appkit.calls.is_empty() {
-        return false;
-    }
-    // A focus command can still commit another field after the frame is acknowledged.
-    #[cfg(exact_native)]
-    if !meta.appkit.updates.is_empty() {
-        return false;
-    }
-    !meta.closed && meta.error.is_none() && meta.appkit.pending.is_none()
 }
 
 /// # Safety
@@ -1287,68 +1273,62 @@ unsafe fn post_viewport(
     status
 }
 
-/// # Safety
-/// The caller owns this live worker session on the main thread.
-#[cfg(exact_native)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_viewport_cover(raw: *mut c_void) -> bool {
-    let session = &*raw.cast::<WorkerSession>();
-    session.frame_value(|frame| frame.cover)
-}
-
-/// The geometry flag belongs to the frame being placed. AppKit may
-/// already have queued a newer window size or safe area.
-///
-/// # Safety
-/// The caller owns this live worker session on the main thread.
-#[cfg(all(exact_host_appkit, exact_native))]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_frame_resized(raw: *mut c_void) -> bool {
-    let session = &*raw.cast::<WorkerSession>();
-    session.frame_value(|frame| frame.resized)
-}
-
-/// # Safety
-/// The session is live and out is writable for one clearance result.
-#[cfg(exact_native)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_navigation_clearance(
-    raw: *mut c_void,
-    revision: u64,
-    node: u32,
-    out: *mut exact_apple_session::NavigationClearance,
-) -> bool {
-    let session = &*raw.cast::<WorkerSession>();
-    session.frame_value(|frame| {
-        if frame.revision != revision {
-            return false;
-        }
-        let Some((_, value)) = frame.clearance.iter().find(|(id, _)| *id == node) else {
-            return false;
-        };
-        *out = *value;
-        true
-    })
-}
-
-/// # Safety
-/// The caller owns the live AppKit worker. A non-null sample is readable
-/// for the call. Only the copied value reaches the engine thread.
-#[cfg(all(exact_native, exact_host_appkit))]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_update_owner(
-    raw: *mut c_void,
-    owner: ContentOwnerId,
-    sample: *const OwnerSample,
-) -> i32 {
-    let session = &mut *raw.cast::<WorkerSession>();
-    let status = session.post_window("owner update", (-1, -2), |worker| {
-        worker.update_owner(owner, sample.as_ref().copied())
-    });
-    if sample.is_null() && status > 0 {
-        session.meta.0.lock().unwrap().appkit.clears_sent += 1;
+worker_ffi! {
+    /// # Safety
+    /// The caller owns this live worker session on the main thread.
+    #[cfg(exact_native)]
+    unsafe fn exact_worker_viewport_cover(&session) -> bool {
+        session.frame_value(|frame| frame.cover)
     }
-    status
+
+    /// The geometry flag belongs to the frame being placed. AppKit may
+    /// already have queued a newer window size or safe area.
+    ///
+    /// # Safety
+    /// The caller owns this live worker session on the main thread.
+    #[cfg(all(exact_host_appkit, exact_native))]
+    unsafe fn exact_worker_frame_resized(&session) -> bool {
+        session.frame_value(|frame| frame.resized)
+    }
+
+    /// # Safety
+    /// The session is live and out is writable for one clearance result.
+    #[cfg(exact_native)]
+    unsafe fn exact_worker_navigation_clearance(
+        &session,
+        revision: u64,
+        node: u32,
+        out: *mut exact_apple_session::NavigationClearance,
+    ) -> bool {
+        session.frame_value(|frame| {
+            if frame.revision != revision {
+                return false;
+            }
+            let Some((_, value)) = frame.clearance.iter().find(|(id, _)| *id == node) else {
+                return false;
+            };
+            *out = *value;
+            true
+        })
+    }
+
+    /// # Safety
+    /// The caller owns the live AppKit worker. A non-null sample is readable
+    /// for the call. Only the copied value reaches the engine thread.
+    #[cfg(all(exact_native, exact_host_appkit))]
+    unsafe fn exact_worker_update_owner(
+        &mut session,
+        owner: ContentOwnerId,
+        sample: *const OwnerSample,
+    ) -> i32 {
+        let status = session.post_window("owner update", (-1, -2), |worker| {
+            worker.update_owner(owner, sample.as_ref().copied())
+        });
+        if sample.is_null() && status > 0 {
+            session.meta.0.lock().unwrap().appkit.clears_sent += 1;
+        }
+        status
+    }
 }
 
 /// # Safety
@@ -1370,37 +1350,35 @@ pub unsafe extern "C" fn exact_worker_update_sheet(
     })
 }
 
-/// # Safety
-/// The session is live, cursor initialized, and all outputs writable.
-#[cfg(all(exact_native, exact_host_appkit))]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_next_scroll_geometry(
-    raw: *mut c_void,
-    cursor: *mut usize,
-    out: *mut ContentOwnerId,
-    fields: *mut u8,
-    prior: *mut ScrollMeasurement,
-) -> i32 {
-    let session = &*raw.cast::<WorkerSession>();
-    let Some(target) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied()) else {
-        return 0;
-    };
-    *cursor += 1;
-    exact_apple_session::write_scroll_target(target, out, fields, prior)
-}
+worker_ffi! {
+    /// # Safety
+    /// The session is live, cursor initialized, and all outputs writable.
+    #[cfg(all(exact_native, exact_host_appkit))]
+    unsafe fn exact_worker_next_scroll_geometry(
+        &session,
+        cursor: *mut usize,
+        out: *mut ContentOwnerId,
+        fields: *mut u8,
+        prior: *mut ScrollMeasurement,
+    ) -> i32 {
+        let Some(target) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied()) else {
+            return 0;
+        };
+        *cursor += 1;
+        exact_apple_session::write_scroll_target(target, out, fields, prior)
+    }
 
-/// # Safety
-/// The caller owns this live worker and a non-null sample is readable.
-#[cfg(all(exact_native, exact_host_appkit))]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_update_scroll_geometry(
-    raw: *mut c_void,
-    revision: u64,
-    id: ContentOwnerId,
-    sample: *const ScrollMeasurement,
-) -> i32 {
-    let session = &mut *raw.cast::<WorkerSession>();
-    session.post_window("scroll geometry", (-1, -2), |worker| {
-        worker.update_scroll_geometry(revision, id, sample.as_ref().copied())
-    })
+    /// # Safety
+    /// The caller owns this live worker and a non-null sample is readable.
+    #[cfg(all(exact_native, exact_host_appkit))]
+    unsafe fn exact_worker_update_scroll_geometry(
+        &mut session,
+        revision: u64,
+        id: ContentOwnerId,
+        sample: *const ScrollMeasurement,
+    ) -> i32 {
+        session.post_window("scroll geometry", (-1, -2), |worker| {
+            worker.update_scroll_geometry(revision, id, sample.as_ref().copied())
+        })
+    }
 }

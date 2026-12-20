@@ -254,14 +254,14 @@ impl CoreSession {
     fn merge_overlay(&mut self) -> Result<(), CoreFault> {
         let next = self.protocol.next_revision(self.evaluation.revision)?;
         self.end_scope(0)?;
-        let mut buffer = core::mem::take(&mut self.evaluation.overlay.0);
-        for (index, &(id, value)) in buffer.iter().enumerate() {
+        for index in 0..self.evaluation.overlay.0.len() {
+            let (id, value) = self.evaluation.overlay.0[index];
             if let Err(fault) = self.merge_source(id, value) {
-                buffer.drain(..index);
-                self.evaluation.overlay.0 = buffer;
+                self.evaluation.overlay.0.drain(..index);
                 return Err(fault);
             }
         }
+        self.evaluation.overlay.0.clear();
         self.evaluation.phase = TurnPhase::IntoView;
         self.evaluation.revision = next;
         Ok(())
@@ -402,7 +402,7 @@ impl CoreSession {
         for change in &self.evaluation.changes {
             self.demand.counters.notifications += u64::from(change.count);
         }
-        self.demand.changes = core::mem::take(&mut self.evaluation.changes);
+        core::mem::swap(&mut self.demand.changes, &mut self.evaluation.changes);
     }
 }
 

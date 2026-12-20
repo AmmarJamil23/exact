@@ -1,7 +1,7 @@
 use crate::admit::*;
 
 #[test]
-fn macos_refuses_pull_to_refresh_even_when_unrelated_styling_enables_native_hints() {
+fn macos_presents_refresh_with_and_without_other_native_hints() {
     let source = r#"component App
   state count = 0
   action tick
@@ -10,16 +10,21 @@ fn macos_refuses_pull_to_refresh_even_when_unrelated_styling_enables_native_hint
     scroll refresh=tick opacity=0.9 height=200
       text `${count}`
 "#;
-    let plan = contract::compile(source).expect("compile pull-to-refresh contract");
-    let dir = tempfile::tempdir().expect("tempdir");
-    let refusals = admit_plan(&plan, dir.path(), false)
-        .expect_err("macOS must refuse <scroll refresh=tick opacity=0.9>");
-    assert!(
-        refusals
-            .iter()
-            .any(|r| r.key.as_deref() == Some("host.macos.pull-to-refresh")),
-        "expected host.macos.pull-to-refresh refusal, got {refusals:?}"
-    );
+    for view in [source.to_string(), source.replace(" opacity=0.9", "")] {
+        let plan = contract::compile(&view).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        admit_plan(&plan, dir.path(), false).unwrap();
+        let config = crate::MacosAppConfig::defaults_for("refresh");
+        let selected = crate::build::select_for_plan(&plan, &config, true);
+        assert!(selected.native_hints && selected.native_events && selected.scroll);
+        let (_, links) = crate::build::emit_links(&selected);
+        assert!(links.contains("class MacRefreshControl"));
+        assert!(!links.contains("postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }"));
+    }
+    let plain = contract::compile("component App\n  view\n    scroll height=120\n").unwrap();
+    let cfg = crate::MacosAppConfig::defaults_for("scroll");
+    let (_, links) = crate::build::emit_links(&crate::build::select_for_plan(&plain, &cfg, true));
+    assert!(!links.contains("class MacRefreshControl"));
 }
 
 /// A standalone AppKit product links the placement consumer and admits a list that opens at

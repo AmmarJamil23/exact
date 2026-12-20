@@ -4,6 +4,27 @@ use exact_core::{
     style_ir::{StyleOperand, StylePropId, StyleValue},
 };
 
+impl CoreLeaf {
+    pub(crate) fn new(
+        kind: LayoutKind,
+        text: DriverText,
+        font: FontSize,
+        measurer: Rc<RefCell<TextSource>>,
+        asked: Rc<Cell<u64>>,
+    ) -> Self {
+        Self::with_natural(kind, text, None, font, None, None, measurer, asked)
+    }
+}
+
+/// The leaf a node with these measurement typography rows is given.
+pub(crate) fn styled(base: CoreLeaf, typography: TypographyRows) -> Rc<dyn MeasureLeaf> {
+    Rc::new(TypographicLeaf {
+        base,
+        typography: Some(typography),
+        runs: None,
+    })
+}
+
 #[test]
 fn plain_text_leaf_attaches_only_measurement_typography() {
     assert_eq!(std::mem::size_of::<FontSize>(), 24);

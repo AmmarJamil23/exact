@@ -83,12 +83,7 @@ where
         let projection = match &self.view.last {
             Some(last) if !self.view.status.dirty() => last,
             _ => {
-                let mut numbers = self.view.numbers.clone();
-                let Ok(live) = self.view.sites.project::<EDITS>(
-                    &session.style_reader(),
-                    &self.view.entries,
-                    &mut numbers,
-                ) else {
+                let Ok((live, _)) = self.view.project::<EDITS>(&session.style_reader()) else {
                     return hidden;
                 };
                 pending = live;

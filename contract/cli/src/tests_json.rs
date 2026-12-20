@@ -343,6 +343,12 @@ fn step_json(step: &Step, s: &mut String) {
                 None => s.push_str(",\"times\":null"),
             }
         }
+        Step::AnswerCall { source, body, .. } => {
+            s.push_str("{\"op\":\"answer-call\",\"source\":");
+            q(source, s);
+            s.push_str(",\"body\":");
+            q(body, s);
+        }
         Step::FailCall {
             source,
             kind,

@@ -75,3 +75,7 @@ component App:
         view testId="shadowMaterial" width=48 height=40 margin-left=14 backgroundMaterial="regular":
           view width=48 height=40 box-shadow="inset 0 0 0 4px light-dark(#14673d, #ffdd20)"
       button "Add inset" press=showInset
+      text (stage == 0 ? "**bold** and `code`\n- item one\n- item two" : "`bold` and **code**\n- item one\n- item two") markup=(stage < 2 ? "markdown" : "none") testId="reply"
+      text testId="nestedReply":
+        text "Read "
+        text "🌲 **tree**" markup="markdown"

@@ -243,8 +243,9 @@ fn expand_style_list_attrs(
 
     // Fast path: single static `style=[Card]` -> `class=Card` only.
     if static_class.is_some() && start_idx == items.len() {
-        let mut out = explicit;
-        out.insert(0, static_class.unwrap());
+        let mut out = Vec::with_capacity(explicit.len() + 1);
+        out.push(static_class.unwrap());
+        out.extend(explicit);
         return Ok(out);
     }
 

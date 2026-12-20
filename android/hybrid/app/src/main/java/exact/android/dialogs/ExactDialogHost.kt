@@ -28,7 +28,6 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import exact.android.images.ImageStore
 import java.nio.ByteBuffer
-import java.nio.charset.StandardCharsets
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -114,7 +113,9 @@ internal class ExactDialogHost(
         val detents: String = "",
         val message: String,
         val actions: List<AlertActionSpec>,
-    )
+    ) {
+        fun syncSheet(state: SheetDetentState): Boolean = state.sync(detents, grabber, closedby != 0)
+    }
 
     private class PreservedRestore(
         val parentDialogId: Int,
@@ -1080,13 +1081,11 @@ internal class ExactDialogHost(
             context = activity,
             detentState = detentState,
             canDrag = {
-                val r = recordRef
-                r != null && presented[spec.node] === r && detentState != null &&
-                    (detentState.canDragDetents || (detentState.grabberVisible && r.spec.closedby == 2))
+                recordRef != null && presented[spec.node] === recordRef && detentState?.canDrag == true
             },
             canDismiss = {
                 val r = recordRef
-                r != null && presented[spec.node] === r && r.spec.closedby == 2 &&
+                r != null && presented[spec.node] === r && detentState?.canDismiss == true &&
                     r.predictiveBack?.phase != SheetPredictiveBackState.Phase.COMMITTING
             },
             isBlockedByPredictiveBack = { recordRef?.predictiveBack?.isActive == true },
@@ -1192,14 +1191,7 @@ internal class ExactDialogHost(
                 }
             }
         }
-        card.isClickable = true
-        card.content.addView(
-            sheetCanvas,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
+        card.mountCanvas(sheetCanvas, restoring = recreatedSameSheet)
         backdrop.addView(card)
         dialog.setContentView(
             backdrop,
@@ -1264,7 +1256,7 @@ internal class ExactDialogHost(
                 }
             }
             if (recreatedSameSheet && detentState != null) {
-                detentState.sync(spec.detents, spec.grabber)
+                spec.syncSheet(detentState)
                 detentState.selectIndex(preserved!!.ownSelectedDetentIndex)
             }
             presented[spec.node] = record
@@ -1316,11 +1308,7 @@ internal class ExactDialogHost(
             record.lastAvailW = availW
             record.lastAvailH = availH
             val detentState = record.detentState
-            val detentsChanged = if (spec.kind == 1 && detentState != null) {
-                detentState.sync(spec.detents, spec.grabber)
-            } else {
-                false
-            }
+            val detentsChanged = spec.kind == 1 && detentState != null && spec.syncSheet(detentState)
             if (detentsChanged) {
                 card.cancelDetentAnimation()
             }
@@ -1354,6 +1342,7 @@ internal class ExactDialogHost(
                     visible = detentState.grabberVisible,
                     pillArgb = grabberPillArgb(themeState.onSurfaceArgb(darkMode)),
                     canCycle = detentState.canCycle(node.height, availH, density),
+                    insetPx = detentState.handleInsetPx(node.height, availH, density),
                 )
             } else {
                 card.syncGrabber(visible = false, pillArgb = 0, canCycle = false)

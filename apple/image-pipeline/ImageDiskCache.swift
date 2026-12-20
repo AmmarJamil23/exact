@@ -418,6 +418,19 @@ final class ImageDiskCache: @unchecked Sendable {
     return part
   }
 
+  static func noStore(_ response: HTTPURLResponse) -> Bool {
+    guard var value = response.value(forHTTPHeaderField: "Cache-Control") else { return false }
+    return value.withUTF8 { noStore($0[...]) }
+  }
+
+  private static func noStore(_ bytes: Bytes) -> Bool {
+    var parts = bytes
+    while let part = nextPart(&parts) {
+      if matches(trimmed(part), "no-store") { return true }
+    }
+    return false
+  }
+
   private static func deltaMs(_ bytes: Bytes) -> Int64? {
     guard !bytes.isEmpty else { return nil }
     var seconds: UInt64 = 0
@@ -458,6 +471,7 @@ final class ImageDiskCache: @unchecked Sendable {
               }
             }
           } else if matches(key[...], "cache-control") {
+            if noStore(bytes[...]) { return false }
             hasCacheControl = true
             var parts = bytes[...]
             while let part = nextPart(&parts) {
@@ -466,7 +480,6 @@ final class ImageDiskCache: @unchecked Sendable {
               if matches(directive, "no-cache") {
                 ccNoCache = true
               } else if eq == part.endIndex {
-                if matches(directive, "no-store") { return false }
                 if matches(directive, "must-revalidate") { ccMustRevalidate = true }
                 if matches(directive, "immutable") { ccImmutable = true }
               } else if let ms = deltaMs(trimmed(part[(eq + 1)...], quotes: true)) {

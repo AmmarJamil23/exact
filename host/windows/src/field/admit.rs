@@ -178,12 +178,12 @@ fn inspect(
     if plan.type_(state.ty).kind != TypeKind::String {
         return Err("bind the field to a string".into());
     }
-    if !multiline {
-        if let Some(id) = direct(plan.code(state.init), Opcode::Str) {
-            check_input(plan.str(exact_plan::StrId(id)))?;
-        } else {
+    match direct(plan.code(state.init), Opcode::Str) {
+        Some(id) if !multiline => check_input(plan.str(exact_plan::StrId(id)))?,
+        None if !multiline || matches!(surface, Surface::Display) => {
             computed_inputs.push(plan.str(state.name).to_owned());
         }
+        _ => {}
     }
     if read_only {
         return Ok(Some(slot));
@@ -200,24 +200,36 @@ fn inspect(
             if submit || embedded || !handler.args.is_empty() || action.params.len != 0 {
                 return Err("use one submit action without arguments on an ordinary input".into());
             }
-            let Surface::Form(actions) = &mut surface else {
-                return Err("remove submit from a display input".into());
-            };
-            actions.insert(handler.action);
+            if let Surface::Form(actions) = &mut surface {
+                actions.insert(handler.action);
+            } else if multiline {
+                return Err("use a single-line input for submit".into());
+            }
             submit = true;
-        } else if !input
-            && handler.event == EventKind::Input
-            && handler.args.is_empty()
-            && action.params.len == 1
-            && (plan.code(action.body) == assign
-                || (matches!(surface, Surface::Display)
-                    && resets(plan, plan.code(action.body), &assign, slot)))
+            continue;
+        }
+        if input
+            || handler.event != EventKind::Input
+            || !handler.args.is_empty()
+            || action.params.len != 1
         {
-            input = true;
-        } else {
-            return Err(
-                "use one input action that assigns its argument to the field's own state".into(),
-            );
+            return Err("use one input action with one string parameter".into());
+        }
+        let body = plan.code(action.body);
+        match surface {
+            Surface::Form(_) if body != assign => {
+                return Err(format!(
+                    "assign the input argument only to the field's own state `{}`",
+                    plan.str(state.name)
+                ));
+            }
+            Surface::Display if !resets(plan, body, &assign, slot) => {
+                return Err(format!(
+                    "first assign the input argument directly to `{}`. Use only literals to reset other local, nonpersistent state",
+                    plan.str(state.name)
+                ));
+            }
+            _ => input = true,
         }
     }
     if !input {
@@ -242,8 +254,11 @@ fn resets(plan: &Plan, body: &[u8], assign: &[u8], field: SlotsId) -> bool {
         let Some(Ok(store)) = ops.next() else {
             return false;
         };
+        if store.op != Opcode::StoreSlot {
+            return false;
+        }
         let target = SlotsId(store.args[0] as u32);
-        if store.op != Opcode::StoreSlot || target == field || plan.slot(target).persist {
+        if target == field || plan.slot(target).persist {
             return false;
         }
     }
@@ -271,9 +286,9 @@ pub(crate) fn single(plan: &Plan) -> Result<(), String> {
         .nodes
         .iter()
         .filter(|n| n.node_type == NodeType::TextInput as u8);
-    let node = fields.next().ok_or("include one single-line input")?;
-    if fields.next().is_some() || node.arm.is_some() || node.handlers.len != 1 {
-        return Err("use one permanent input with only an input action".into());
+    let node = fields.next().ok_or("include one input or textarea")?;
+    if fields.next().is_some() || node.arm.is_some() {
+        return Err("use one permanent input".into());
     }
     let mut parent = node.parent;
     while let Some(id) = parent {
@@ -283,13 +298,18 @@ pub(crate) fn single(plan: &Plan) -> Result<(), String> {
         }
         parent = row.parent;
     }
-    let handler = plan.handler(node.handlers.iter().next().unwrap());
     let mut computed = Vec::new();
     let slot = inspect(plan, node, false, false, Surface::Display, &mut computed)?
         .ok_or("use an editable input")?;
-    if !computed.is_empty() || plan.slot(slot).persist || handler.event != EventKind::Input {
+    if !computed.is_empty() || plan.slot(slot).persist {
         return Err("use a local string with a constant initial value".into());
     }
+    let handler = node
+        .handlers
+        .iter()
+        .map(|id| plan.handler(id))
+        .find(|h| h.event == EventKind::Input)
+        .ok_or("supply an input action")?;
     if plan
         .handlers
         .iter()

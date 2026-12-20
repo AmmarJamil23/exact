@@ -64,13 +64,6 @@ impl AnimationPlay {
     }
 }
 
-/// How a play joins its clock timeline (LLP 1055.002).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Join {
-    Started,
-    Resumed,
-}
-
 impl Engine {
     /// Set a node's `animation` row (CSS Animations 1 §3). Validates first;
     /// on error nothing changes.
@@ -95,131 +88,144 @@ impl Engine {
         // A timeline-bound play keeps its held time: the timeline, not the
         // row's play state, holds it (LLP 1057.003 D2).
         let bound = self.timeline_bound(node);
-        let old = self.animations.remove(&node).unwrap_or_default();
-        if old.is_empty() && animations.0.is_empty() {
+        if animations.0.is_empty() {
+            if let Some(old) = self.animations.remove(&node) {
+                self.dirty_mask(node, plays_mask(&old, false));
+                self.animating.remove(&node);
+            }
             return Ok(());
         }
-        // CSS Animations 2 §4.3: walk the new list from its end, pairing each
-        // name with the last unmatched old animation of that name, so two
-        // entries of one name are two animations and a reorder restarts none.
-        // Exit plays can extend the old list, but each new entry matches at most once.
-        let mut used = [usize::MAX; MAX_ANIMATIONS];
-        let mut plays = Vec::with_capacity(animations.0.len());
-        // On a clock timeline a play that starts or resumes joins its phase
-        // (LLP 1055.002 D4, D6), from now until the clock picks its start.
         let on_clock = self.animation_clock(node).is_some();
-        let mut joins = if on_clock {
-            Vec::with_capacity(animations.0.len())
+        let culled = self.culled.contains(&node);
+        let mut started_ids = [0usize; MAX_ANIMATIONS];
+        let mut started_len = 0usize;
+        let mut resumed_ids = [0usize; MAX_ANIMATIONS];
+        let mut resumed_len = 0usize;
+        // With the same names in the same order, pairing from the end
+        // matches every play to its own slot, even for repeated names.
+        let mask = if let Some(plays) = self.animations.get_mut(&node).filter(|p| {
+            p.len() == animations.0.len()
+                && p.iter()
+                    .zip(&animations.0)
+                    .all(|(o, a)| o.animation.name == a.name)
+        }) {
+            let (mut any_resumed, mut all_same, mut mask) = (false, !bound, 0u32);
+            for (i, (prior, a)) in plays.iter_mut().zip(&animations.0).enumerate() {
+                let (old_local, old_held) = (prior.local(now), prior.hold.is_some());
+                prior.animation.paused = a.paused;
+                let same = prior.animation == *a;
+                mask |= prior.animation.keyframes.property_mask();
+                let (start, hold, pending) =
+                    step_play_timing(prior, a.paused, now, pend, bound, on_clock);
+                if on_clock && !bound && old_held && !a.paused {
+                    resumed_ids[resumed_len] = i;
+                    resumed_len += 1;
+                }
+                prior.start = start;
+                prior.hold = hold;
+                prior.clock_wait = prior.clock_wait && pending.is_some();
+                prior.pending = pending;
+                if !same {
+                    let current = &mut prior.animation;
+                    current.duration = a.duration;
+                    current.delay = a.delay;
+                    current.iterations = a.iterations;
+                    current.direction = a.direction;
+                    current.fill = a.fill;
+                    if current.easing != a.easing {
+                        current.easing.clone_from(&a.easing);
+                    }
+                    current.keyframes.clone_from(&a.keyframes);
+                    if !culled || a.end_time().is_finite() {
+                        mask |= a.keyframes.property_mask();
+                    }
+                }
+                any_resumed |= old_held && prior.hold.is_none();
+                all_same &= same && old_local == prior.local(now);
+            }
+            // Resuming at the held value needs no new presentation (LLP 1055 D13).
+            if any_resumed && all_same {
+                0
+            } else {
+                mask
+            }
         } else {
-            Vec::new()
-        };
-        for a in animations.0.iter().rev() {
-            let matched = old
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(i, p)| p.animation.name == a.name && !used[..plays.len()].contains(i))
-                .map(|(i, _)| i);
-            let play = match matched {
-                Some(i) => {
-                    used[plays.len()] = i;
-                    let prior = &old[i];
-                    // A pending play keeps waiting; a pause takes the
-                    // local time it waits at; a resume waits at its held one
-                    // (LLP 1003.001 D3). A clock's join decides for its own.
-                    let (start, hold, pending) = match (prior.hold, a.paused) {
-                        (hold, _) if bound => (prior.start, hold, None),
-                        (None, true) => (prior.start, Some(prior.local(now)), None),
-                        // A play on a clock timeline rejoins its phase
-                        // (LLP 1055.002 D6); any other continues.
-                        (Some(_), false) if on_clock => (now, None, None),
-                        (Some(held), false) => (now - held, None, pend),
-                        (hold, _) => (prior.start, hold, prior.pending),
-                    };
-                    if on_clock {
-                        let resumed = !bound && prior.hold.is_some() && !a.paused;
-                        joins.push(resumed.then_some(Join::Resumed));
+            let old = self.animations.remove(&node).unwrap_or_default();
+            // CSS Animations 2 §4.3: walk the new list from its end, pairing each
+            // name with the last unmatched old animation of that name, so two
+            // entries of one name are two animations and a reorder restarts none.
+            // Exit plays can extend the old list, but each new entry matches at most once.
+            let mut used = [usize::MAX; MAX_ANIMATIONS];
+            let count = animations.0.len();
+            let mut plays = Vec::with_capacity(count);
+            for (rev_i, a) in animations.0.iter().rev().enumerate() {
+                let idx = count - 1 - rev_i;
+                let matched = old
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(i, p)| p.animation.name == a.name && !used[..plays.len()].contains(i))
+                    .map(|(i, _)| i);
+                let play = match matched {
+                    Some(i) => {
+                        used[plays.len()] = i;
+                        let prior = &old[i];
+                        let (start, hold, pending) =
+                            step_play_timing(prior, a.paused, now, pend, bound, on_clock);
+                        if on_clock && !bound && prior.hold.is_some() && !a.paused {
+                            resumed_ids[resumed_len] = idx;
+                            resumed_len += 1;
+                        }
+                        AnimationPlay {
+                            animation: a.clone(),
+                            start,
+                            hold,
+                            dark: prior.dark,
+                            clock_wait: prior.clock_wait && pending.is_some(),
+                            pending,
+                        }
                     }
-                    AnimationPlay {
-                        animation: a.clone(),
-                        start,
-                        hold,
-                        dark: prior.dark,
-                        clock_wait: prior.clock_wait && pending.is_some(),
-                        pending,
+                    None => {
+                        if on_clock {
+                            started_ids[started_len] = idx;
+                            started_len += 1;
+                        }
+                        AnimationPlay {
+                            animation: a.clone(),
+                            start: now,
+                            hold: a.paused.then_some(0.0),
+                            dark: self.dark_of(node),
+                            pending: pend.filter(|_| !a.paused && !bound && !on_clock),
+                            clock_wait: false,
+                        }
                     }
-                }
-                None => {
-                    if on_clock {
-                        joins.push(Some(Join::Started));
-                    }
-                    AnimationPlay {
-                        animation: a.clone(),
-                        start: now,
-                        hold: a.paused.then_some(0.0),
-                        dark: self.dark_of(node),
-                        pending: pend.filter(|_| !a.paused && !bound && !on_clock),
-                        clock_wait: false,
-                    }
-                }
-            };
-            plays.push(play);
-        }
-        plays.reverse();
-        if on_clock {
-            joins.reverse();
-        }
-        // A resume from where it was held (an animation that waited for its
-        // list row, LLP 1055 D13) shows what it showed: nothing to present.
-        let resumed = !bound
-            && old.len() == plays.len()
-            && old
-                .iter()
-                .zip(&plays)
-                .any(|(o, n)| o.hold.is_some() && n.hold.is_none())
-            && old.iter().zip(&plays).all(|(o, n)| {
-                o.local(now) == n.local(now)
-                    && o.dark == n.dark
-                    && o.animation.name == n.animation.name
-                    && o.animation.duration == n.animation.duration
-                    && o.animation.delay == n.animation.delay
-                    && o.animation.iterations == n.animation.iterations
-                    && o.animation.direction == n.animation.direction
-                    && o.animation.fill == n.animation.fill
-                    && o.animation.easing == n.animation.easing
-                    && o.animation.keyframes == n.animation.keyframes
-            });
-        if !resumed {
-            let culled = self.culled.contains(&node);
-            let mut mask = 0u32;
-            for play in &old {
-                mask |= play.animation.keyframes.property_mask();
-            }
-            for play in &plays {
-                if culled && !play.animation.end_time().is_finite() {
-                    continue;
-                }
-                mask |= play.animation.keyframes.property_mask();
-            }
-            for property in properties_in_mask(mask) {
-                self.dirty.insert((node, property));
-            }
-        }
-        if plays.is_empty() {
-            self.animating.remove(&node);
-        } else {
-            self.animations.insert(node, plays);
-            self.schedule_animations(node);
-            self.seek_bound(node);
-            if on_clock {
-                let of = |join| {
-                    let at = joins.iter().enumerate().filter(|(_, j)| **j == Some(join));
-                    at.map(|(i, _)| i).collect::<Vec<_>>()
                 };
-                self.join_clock(node, &of(Join::Started), &of(Join::Resumed));
+                plays.push(play);
             }
+            plays.reverse();
+            started_ids[..started_len].reverse();
+            resumed_ids[..resumed_len].reverse();
+            let mask = plays_mask(&old, false) | plays_mask(&plays, culled);
+            self.animations.insert(node, plays);
+            mask
+        };
+        self.dirty_mask(node, mask);
+        self.schedule_animations(node);
+        self.seek_bound(node);
+        if on_clock && (started_len > 0 || resumed_len > 0) {
+            self.join_clock(
+                node,
+                &started_ids[..started_len],
+                &resumed_ids[..resumed_len],
+            );
         }
         Ok(())
+    }
+
+    fn dirty_mask(&mut self, node: u64, mask: u32) {
+        for property in properties_in_mask(mask) {
+            self.dirty.insert((node, property));
+        }
     }
 
     /// Keep the clock running for `node` while a play of it is live and
@@ -327,18 +333,9 @@ impl Engine {
         if !changed {
             return;
         }
-        let culled = self.culled.contains(&node);
         if let Some(plays) = self.animations.get(&node) {
-            let mut mask = 0u32;
-            for play in plays {
-                if culled && !play.animation.end_time().is_finite() {
-                    continue;
-                }
-                mask |= play.animation.keyframes.property_mask();
-            }
-            for property in properties_in_mask(mask) {
-                self.dirty.insert((node, property));
-            }
+            let mask = plays_mask(plays, self.culled.contains(&node));
+            self.dirty_mask(node, mask);
         }
         self.schedule_animations(node);
     }
@@ -382,13 +379,11 @@ impl Engine {
             .map_err(|_| EngineError::InvalidAnimation)?;
         let (now, dark) = (self.sample_time(), self.dark_of(node));
         let pending = self.start_on_frame.then_some(now);
-        let mut mask = 0u32;
-        for a in &exit.0 {
-            mask |= a.keyframes.property_mask();
-        }
-        for property in properties_in_mask(mask) {
-            self.dirty.insert((node, property));
-        }
+        let mask = exit
+            .0
+            .iter()
+            .fold(0u32, |m, a| m | a.keyframes.property_mask());
+        self.dirty_mask(node, mask);
         let plays = self.animations.entry(node).or_default();
         plays.extend(exit.0.iter().map(|animation| AnimationPlay {
             animation: animation.clone(),
@@ -412,14 +407,10 @@ impl Engine {
         if !playing {
             return;
         }
-        let nodes: Vec<u64> = self
-            .animations
-            .keys()
-            .copied()
-            .filter(|n| !self.node_dark.contains_key(n))
-            .collect();
-        for node in nodes {
-            self.redark(node, dark);
+        for (&node, plays) in &mut self.animations {
+            if !self.node_dark.contains_key(&node) {
+                redark_plays(node, plays, dark, &mut self.dirty);
+            }
         }
     }
 
@@ -433,26 +424,15 @@ impl Engine {
             None => self.node_dark.remove(&node),
         };
         if playing {
-            self.redark(node, self.dark_of(node));
+            let resolved = self.dark_of(node);
+            if let Some(plays) = self.animations.get_mut(&node) {
+                redark_plays(node, plays, resolved, &mut self.dirty);
+            }
         }
     }
 
     fn dark_of(&self, node: u64) -> bool {
         self.node_dark.get(&node).copied().unwrap_or(self.dark)
-    }
-
-    fn redark(&mut self, node: u64, dark: bool) {
-        let Some(plays) = self.animations.get_mut(&node) else {
-            return;
-        };
-        for p in plays.iter_mut().filter(|p| p.dark != dark) {
-            p.dark = dark;
-            for frame in p.animation.keyframes.0.iter() {
-                for (property, _) in &frame.dark {
-                    self.dirty.insert((node, *property));
-                }
-            }
-        }
     }
 
     /// Mark every property of every live sampled animation dirty, and retire
@@ -501,5 +481,48 @@ impl Engine {
             .map(|p| p.end_at(self.sample_time()))
             .filter(|t| *t > self.sample_time())
             .fold(None, |acc, t| Some(acc.map_or(t, |a: f64| a.max(t))))
+    }
+}
+
+fn step_play_timing(
+    prior: &AnimationPlay,
+    paused: bool,
+    now: f64,
+    pend: Option<f64>,
+    bound: bool,
+    on_clock: bool,
+) -> (f64, Option<f64>, Option<f64>) {
+    match (prior.hold, paused) {
+        (hold, _) if bound => (prior.start, hold, None),
+        (None, true) => (prior.start, Some(prior.local(now)), None),
+        (Some(_), false) if on_clock => (now, None, None),
+        (Some(held), false) => (now - held, None, pend),
+        (hold, _) => (prior.start, hold, prior.pending),
+    }
+}
+
+pub(super) fn plays_mask(plays: &[AnimationPlay], culled: bool) -> u32 {
+    plays
+        .iter()
+        .filter(|p| !(culled && !p.animation.end_time().is_finite()))
+        .fold(0u32, |m, p| m | p.animation.keyframes.property_mask())
+}
+
+fn redark_plays(
+    node: u64,
+    plays: &mut [AnimationPlay],
+    dark: bool,
+    dirty: &mut std::collections::HashSet<
+        (u64, Property),
+        std::hash::BuildHasherDefault<super::SlotHasher>,
+    >,
+) {
+    for p in plays.iter_mut().filter(|p| p.dark != dark) {
+        p.dark = dark;
+        for frame in p.animation.keyframes.0.iter() {
+            for &(property, _) in &frame.dark {
+                dirty.insert((node, property));
+            }
+        }
     }
 }

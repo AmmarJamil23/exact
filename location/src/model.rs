@@ -551,7 +551,28 @@ pub fn check_path_patterns(rows: &[PathPattern<'_>]) -> Result<(), Refusal> {
     index_patterns(rows, false, |row| *row, |_| true, |_, _, _| {})
 }
 
-/// Check plain open patterns when earlier literals reserve their exact paths.
+/// A plain literal needs no escaping in a route pattern (RFC 3986 §2.3).
+pub fn plain_literal(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+}
+
+/// All literals must be plain when capture rows overlap (LLP 1172.011 §1).
+pub fn plain_pattern(path: &str) -> bool {
+    path.starts_with('/') && parts(path).all(|p| p.starts_with(':') || plain_literal(p))
+}
+
+/// Only a table with intersecting capture rows needs the wider named-path check.
+pub fn overlapping_captures<'a>(patterns: impl Iterator<Item = &'a str>) -> bool {
+    let mut shapes = Shapes::default();
+    patterns
+        .filter(|p| p.starts_with('/') && p.contains("/:"))
+        .any(|p| overlaps(&mut shapes, &parts(p).collect::<Vec<_>>(), || {}))
+}
+
+/// Check that shared paths follow literal-first order.
 pub fn check_reserved_path_patterns(rows: &[PathPattern<'_>]) -> Result<(), Refusal> {
     index_patterns(rows, true, |row| *row, |_| true, |_, _, _| {})
 }
@@ -628,6 +649,9 @@ fn index_patterns<'a, T>(
     let has_typed_params = rows
         .iter()
         .any(|r| pattern_of(r).params.iter().any(|p| p.kind != Kind::Text));
+    let ordered = reserve_literals
+        && !has_typed_params
+        && rows.iter().all(|r| plain_pattern(pattern_of(r).pattern));
     let mut shapes = Shapes::default();
     for (i, item) in rows.iter().enumerate() {
         let row = pattern_of(item);
@@ -649,7 +673,12 @@ fn index_patterns<'a, T>(
                 || rows[..i].iter().filter(|b| open(b)).any(|b| {
                     let b = pattern_of(b);
                     let y: Vec<_> = parts(b.pattern).collect();
-                    (!after_literals || y.iter().any(|s| s.starts_with(':')))
+                    let captures = |p: &&str| p.starts_with(':');
+                    // The first unequal bit is the edge the trie tries first.
+                    let reserved = after_literals
+                        && (!y.iter().any(captures)
+                            || ordered && y.iter().map(captures).lt(pattern.iter().map(captures)));
+                    !reserved
                         && pattern.len() == y.len()
                         && pattern
                             .iter()
@@ -666,7 +695,8 @@ fn index_patterns<'a, T>(
     Ok(())
 }
 
-pub(crate) fn parts(pattern: &str) -> impl Iterator<Item = &str> {
+/// An absolute route pattern has one part per segment and none at the root.
+pub fn parts(pattern: &str) -> impl Iterator<Item = &str> {
     pattern[1..].split('/').filter(move |_| pattern != "/")
 }
 impl<'a> Routes<'a> {
@@ -712,16 +742,17 @@ impl<'a> Routes<'a> {
         Self::checked(rows, index)
     }
 
-    /// A full literal path declared before a capture reserves that one URL.
-    /// Both the lookup trie and a first-match browser codec select the literal.
-    pub fn with_reserved_literals(rows: &'a [Route<'a>]) -> Result<Self, Refusal> {
-        Self::checked(
-            rows,
-            RouteIndex {
-                reserve_literals: true,
-                ..Default::default()
-            },
-        )
+    /// An earlier row reserves shared paths under LLP 1172.011 §1.
+    pub fn with_reserved_literals(
+        rows: &'a [Route<'a>],
+        pages: impl IntoIterator<Item = (&'a str, StaticPages)>,
+    ) -> Result<Self, Refusal> {
+        let index = RouteIndex {
+            reserve_literals: true,
+            pages: pages.into_iter().collect(),
+            ..Default::default()
+        };
+        Self::checked(rows, index)
     }
 
     fn checked(rows: &'a [Route<'a>], mut index: RouteIndex<'a>) -> Result<Self, Refusal> {
@@ -732,6 +763,8 @@ impl<'a> Routes<'a> {
             rows,
             index: Arc::new(index),
         };
+        let widened =
+            table.index.reserve_literals && overlapping_captures(rows.iter().map(|r| r.pattern));
         for (i, row) in rows.iter().enumerate() {
             if !contract_identifier(row.name)
                 || table.index.names.get(row.name) != Some(&i)
@@ -759,7 +792,9 @@ impl<'a> Routes<'a> {
                     {
                         return Err(invalid_table(row.name));
                     }
-                } else if !identifier(segment.strip_prefix('_').unwrap_or(segment)) {
+                } else if !identifier(segment.strip_prefix('_').unwrap_or(segment))
+                    && !(widened && plain_literal(segment))
+                {
                     return Err(invalid_table(row.name));
                 }
             }
@@ -1098,23 +1133,27 @@ impl<'a> Routes<'a> {
 }
 
 #[cfg(test)]
-#[test]
-fn overlapping_patterns_refuse_the_later_row_in_either_order() {
-    let rows = [("one", "/fixed/:id"), ("two", "/:id/fixed")].map(|(name, pattern)| Route {
+fn test_route<'a>(name: &'a str, pattern: &'a str, params: &'a [Param<'a>]) -> Route<'a> {
+    Route {
         name,
         pattern,
-        params: &[Param {
-            name: "id",
-            kind: Kind::Text,
-            required: true,
-        }],
+        params,
         places: &[Place::Main],
         contexts: &[],
         default_context: None,
         outlets: &[],
         parent: None,
         presentation: Presentation::Column,
-    });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn overlapping_patterns_refuse_the_later_row_in_either_order() {
+    let rows = [
+        test_route("one", "/fixed/:id", &ID),
+        test_route("two", "/:id/fixed", &ID),
+    ];
     for pair in [rows.clone(), [rows[1].clone(), rows[0].clone()]] {
         let error = Routes::new(&pair).unwrap_err();
         assert_eq!(error.reason, Reason::Table);
@@ -1125,119 +1164,63 @@ fn overlapping_patterns_refuse_the_later_row_in_either_order() {
 #[cfg(test)]
 #[test]
 fn disjoint_enum_captures_and_literal_backtracking_both_match() {
+    let required = |name, kind| {
+        [Param {
+            name,
+            kind,
+            required: true,
+        }]
+    };
+    let status = required("status", Kind::Enum(&["open", "closed"]));
+    let kind = required("kind", Kind::Enum(&["book", "pen"]));
     let enum_rows = [
-        Route {
-            name: "by_status",
-            pattern: "/items/:status",
-            params: &[Param {
-                name: "status",
-                kind: Kind::Enum(&["open", "closed"]),
-                required: true,
-            }],
-            places: &[Place::Main],
-            contexts: &[],
-            default_context: None,
-            outlets: &[],
-            parent: None,
-            presentation: Presentation::Column,
-        },
-        Route {
-            name: "by_kind",
-            pattern: "/items/:kind",
-            params: &[Param {
-                name: "kind",
-                kind: Kind::Enum(&["book", "pen"]),
-                required: true,
-            }],
-            places: &[Place::Main],
-            contexts: &[],
-            default_context: None,
-            outlets: &[],
-            parent: None,
-            presentation: Presentation::Column,
-        },
+        test_route("by_status", "/items/:status", &status),
+        test_route("by_kind", "/items/:kind", &kind),
     ];
     let table = Routes::new(&enum_rows).unwrap();
-    let open = table.open("/items/open").unwrap();
-    assert_eq!(open.destination().route(), "by_status");
-    assert_eq!(
-        open.destination().params().get("status"),
-        Some(&Parameter::Enum("open".into()))
-    );
-    let book = table.open("/items/book").unwrap();
-    assert_eq!(book.destination().route(), "by_kind");
-    assert_eq!(
-        book.destination().params().get("kind"),
-        Some(&Parameter::Enum("book".into()))
-    );
+    let check = |table: &Routes<'_>, url: &str, route: &str, key: &str, value: Parameter| {
+        let opened = table.open(url).unwrap();
+        assert_eq!(opened.destination().route(), route);
+        assert_eq!(opened.destination().params().get(key), Some(&value));
+    };
+    for (route, key, value) in [("by_status", "status", "open"), ("by_kind", "kind", "book")] {
+        let path = format!("/items/{value}");
+        check(&table, &path, route, key, Parameter::Enum(value.into()));
+    }
     assert_eq!(table.open("/items/other").unwrap_err().reason, Reason::Type);
 
+    let text = required("a", Kind::Text);
+    let boolean = required("b", Kind::Bool);
     let bt_rows = [
-        Route {
-            name: "text_x",
-            pattern: "/:a/x",
-            params: &[Param {
-                name: "a",
-                kind: Kind::Text,
-                required: true,
-            }],
-            places: &[Place::Main],
-            contexts: &[],
-            default_context: None,
-            outlets: &[],
-            parent: None,
-            presentation: Presentation::Column,
-        },
-        Route {
-            name: "foo_bool",
-            pattern: "/foo/:b",
-            params: &[Param {
-                name: "b",
-                kind: Kind::Bool,
-                required: true,
-            }],
-            places: &[Place::Main],
-            contexts: &[],
-            default_context: None,
-            outlets: &[],
-            parent: None,
-            presentation: Presentation::Column,
-        },
+        test_route("text_x", "/:a/x", &text),
+        test_route("foo_bool", "/foo/:b", &boolean),
     ];
-    let bt_table = Routes::new(&bt_rows).unwrap();
-    let hit = bt_table.open("/foo/x").unwrap();
-    assert_eq!(hit.destination().route(), "text_x");
-    assert_eq!(
-        hit.destination().params().get("a"),
-        Some(&Parameter::Text("foo".into()))
+    let table = Routes::new(&bt_rows).unwrap();
+    check(
+        &table,
+        "/foo/x",
+        "text_x",
+        "a",
+        Parameter::Text("foo".into()),
     );
-    let bool_hit = bt_table.open("/foo/true").unwrap();
-    assert_eq!(bool_hit.destination().route(), "foo_bool");
-    assert_eq!(
-        bool_hit.destination().params().get("b"),
-        Some(&Parameter::Bool(true))
-    );
+    check(&table, "/foo/true", "foo_bool", "b", Parameter::Bool(true));
 }
 
 #[cfg(all(test, debug_assertions))]
 fn typed_rows<'a>(declared: &'a [(String, String)], captured: &'a [Param<'a>]) -> Vec<Route<'a>> {
     declared
         .iter()
-        .map(|(name, pattern)| Route {
-            name,
-            pattern,
-            params: if pattern.contains(':') { captured } else { &[] },
-            places: &[Place::Main],
-            contexts: &[],
-            default_context: None,
-            outlets: &[],
-            parent: None,
-            presentation: Presentation::Column,
+        .map(|(name, pattern)| {
+            test_route(
+                name,
+                pattern,
+                if pattern.contains(':') { captured } else { &[] },
+            )
         })
         .collect()
 }
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 const ID: [Param<'static>; 1] = [Param {
     name: "id",
     kind: Kind::Text,

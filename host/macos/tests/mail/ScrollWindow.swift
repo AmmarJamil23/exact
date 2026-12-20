@@ -103,7 +103,9 @@ private final class RecycledBox: SceneBoxView {
               reads += 1
               return held[$0]
             },
-            oldChildren: { $0 == 1 ? old.map(\.node) : [] })
+            withOldChildren: { id, visit in
+              (id == 1 ? old.map(\.node) : []).withUnsafeBufferPointer(visit)
+            })
         }
       }
     }
@@ -111,6 +113,11 @@ private final class RecycledBox: SceneBoxView {
     let limit = old.count + next.count + 3
     if reads > limit { fatalError("row matching read \(reads) nodes for a limit of \(limit)") }
   }
+
+  var invalid = row(20, .box)
+  invalid.children_offset = .max
+  invalid.children_count = 1
+  check([row(10, .box)], [invalid], [])
 
   let labels = (10..<138).map { row(UInt32($0), .text) }
   let boxes = (200..<328).map { row(UInt32($0), .box) }

@@ -2,8 +2,8 @@
 #[cfg(feature = "quads")]
 pub mod hardware;
 use display::{
-    frame::{Clip, Grid},
-    paint::{finish, Label, Native, Quad, View},
+    frame::{inner, Clip, Grid, Radii},
+    paint::{finish, Label, Native, Palette, Quad, View},
     Frame, Rect,
 };
 use exact_scene::{
@@ -482,6 +482,16 @@ fn blend(pixel: &mut u32, bgra: &[u8], opacity: u32) {
 }
 
 impl Native for Labels {
+    fn focus(&self, frame: &mut Frame, rect: Rect, radii: Radii, clip: Clip, palette: Palette) {
+        let scale = self.grid.scale().1;
+        let width = |dips: f32| [((dips * scale).round() as i32).max(1); 4];
+        let outer = width(2.);
+        let ink = palette.pick([0x000000ff, 0xffffffff]);
+        frame.border(rect, radii, outer, [ink; 4], clip);
+        let (rect, radii) = inner(rect, radii, outer);
+        frame.border(rect, radii, width(1.), [ink ^ 0xffffff00; 4], clip);
+    }
+
     fn grid(&self) -> Grid {
         self.grid
     }

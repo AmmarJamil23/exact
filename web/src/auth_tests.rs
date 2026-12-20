@@ -3,6 +3,25 @@
 const SOURCE: &str = include_str!("../tests/auth-cookie/app.contract");
 const MANIFEST: &str = include_str!("../tests/auth-cookie/app.json");
 
+#[test]
+fn account_hooks_leave_button_captions_intact() {
+    let caption = "function turn(";
+    let source = SOURCE
+        .replace("Sign in", caption)
+        .replace("Sign out", "credentials:'omit'")
+        .replace("Ping", super::ACCOUNT_RUNTIME);
+    for development in [false, true] {
+        let (dir, result) = crate::tests::build_app(MANIFEST, &source, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+        assert!(html.contains(&format!(">{caption}<")));
+        assert!(html.contains(&format!(r#"text:"{caption}""#)));
+        assert!(html.contains("const session=accountId()"));
+        assert!(html.contains(r#"text:"credentials:'omit'""#));
+        assert!(html.contains(r#"text:"/*account.runtime*/""#));
+    }
+}
+
 fn compiled(manifest: &str) -> (tempfile::TempDir, exact_plan::Plan) {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("app.contract"), SOURCE).unwrap();
@@ -12,7 +31,7 @@ fn compiled(manifest: &str) -> (tempfile::TempDir, exact_plan::Plan) {
     (temp, plan)
 }
 
-/// Each account source becomes a request to its `auth.web` path on the page's own origin; a
+/// Each account source becomes a request to its `auth.web` path on the account origin; a
 /// sign-in and a sign-out carry the header a cross-site form cannot send.
 #[test]
 fn lower_answers_each_account_source_from_auth_web() {
@@ -77,6 +96,7 @@ fn page_fence_drops_the_previous_login_even_when_the_query_stays_the_same() {
         ..transaction.find("function schedule(").unwrap()];
     let setup = r#"
 const r={},BroadcastChannel=class{},addEventListener=()=>{},read=()=>[],restore=()=>{};
+const location=new URL("https://app.example.org/");
 const navigator={locks:{request:()=>new Promise(()=>{})}};
 const book=new Map(),cancelled=[],forced=new Set(),mutations=[];
 const feed=pages({pageLimit:3,gate:()=>true,query:()=>[],request:c=>c,next:v=>v[1]});
@@ -122,7 +142,7 @@ if(feed.count||feed.active||feed.enabled||feed.current||feed.hasMore||feed.curso
 }
 
 #[test]
-fn the_raw_reply_field_has_one_template_location() {
+fn account_hooks_require_one_template_location() {
     let manifest = serde_json::from_str(MANIFEST).unwrap();
     let (_temp, mut compiled) = compiled(MANIFEST);
     let template = include_str!("mutation.js");
@@ -134,6 +154,13 @@ fn the_raw_reply_field_has_one_template_location() {
     let plan = super::Plan::new(&compiled);
     let account = super::reply_fields(&plan, template).unwrap();
     assert_eq!(account.matches("raw:parsed").count(), 1);
+    let web = contract::web_auth(&manifest).unwrap().unwrap();
+    let runtime = crate::mutation::full_transaction();
+    let wire = |source| super::runtime(&plan, Some(&web), source);
+    assert!(wire(runtime.clone()).unwrap().contains("const accountApp="));
+    for invalid in [String::new(), super::ACCOUNT_RUNTIME.repeat(2)] {
+        assert!(wire(runtime.replace(super::ACCOUNT_RUNTIME, &invalid)).is_err());
+    }
     for invalid in [String::new(), super::RAW_REPLY.repeat(2)] {
         assert!(super::reply_fields(&plan, &template.replace(super::RAW_REPLY, &invalid)).is_err());
     }

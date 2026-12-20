@@ -155,6 +155,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &self.journal
     }
 
+    /// Innermost repeat input and its current position in the collection.
+    pub fn repeated_item(&self, target: SlotId) -> Option<(&Value, usize)> {
+        self.occurrence(target)?.1.item(0)
+    }
+
     /// Plan declaration node for a mounted `SlotId`, whether static or inside a repeated region.
     pub fn site_of(&self, target: SlotId) -> Option<exact_plan::NodesId> {
         self.occurrence(target)

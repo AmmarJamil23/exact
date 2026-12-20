@@ -2,7 +2,7 @@
 use exact_layout::*;
 use exact_text::{
     items::Items,
-    lines::{Preparation, Prepared, Settings},
+    lines::{BalancePolicy, BalanceSearch, Preparation, Prepared, Settings},
 };
 use std::rc::Rc;
 use std::task::Poll;
@@ -10,6 +10,60 @@ use std::task::Poll;
 #[path = "../../../layout/api/tests/support/allocations.rs"]
 mod allocations;
 use allocations::measure;
+
+#[test]
+fn multiline_ltr_resolves_without_extra_bidi_buffers() {
+    let cost = |text: &str| {
+        let (p, allocations, bytes, _) = measure(|| exact_text::bidi::resolve(text, None));
+        assert!(p.levels.iter().all(|&level| level == Some(0)));
+        (allocations, bytes)
+    };
+    for line in ["Total ($12)", "Cafe\u{301} (12)"] {
+        let text = line.repeat(64);
+        let plain = cost(&text);
+        assert_eq!(plain, cost(&text.replace(' ', "\n")));
+        assert!(plain.0 <= if text.is_ascii() { 3 } else { 4 });
+    }
+}
+
+#[test]
+fn balance_measures_cached_candidates_without_allocating_lines() {
+    struct Probe(Vec<usize>);
+    impl BalanceSearch for Probe {
+        fn poll(
+            &mut self,
+            budget: &mut Budget,
+            width: &mut dyn FnMut(usize, usize, &mut Budget) -> Poll<f64>,
+        ) -> Poll<Vec<usize>> {
+            let (widths, allocations, bytes, _) = measure(|| {
+                [
+                    width(0, self.0[0], budget),
+                    width(self.0[0], self.0[1], budget),
+                ]
+            });
+            assert_eq!(widths, [Poll::Ready(23.), Poll::Ready(20.)]);
+            assert_eq!((allocations, bytes), (0, 0));
+            Poll::Ready(std::mem::take(&mut self.0))
+        }
+    }
+    let mut shaper = DeterministicShaper { em: 10. };
+    let p = Prepared::new(
+        &Items::plain("aa bb"),
+        &[TextStyle::default()],
+        Settings {
+            indent: LayoutUnit::from_raw(3 * 64),
+            width: LayoutUnit::from_raw(25 * 64),
+            ..Default::default()
+        },
+        &mut shaper,
+    )
+    .unwrap();
+    let policy = BalancePolicy {
+        select: |_, greedy, _, _| Box::new(Probe(greedy.to_vec())),
+        max_lines: 2,
+    };
+    assert_eq!(p.balanced(&mut shaper, policy), p.layout(&mut shaper, None));
+}
 
 #[test]
 fn measuring_cached_runs_does_not_allocate() {
@@ -167,4 +221,60 @@ fn bench_text_engine_prepare_allocs() {
         s_allocs <= 21 * lines.len(),
         "{s_allocs} allocations for scheduled text"
     );
+}
+
+#[test]
+fn long_words_do_not_allocate_a_token_per_scalar() {
+    use exact_text::linebreak::opportunities;
+    let text = "e\u{301}".repeat(4096);
+    let (breaks, allocs, bytes, _) = measure(|| opportunities(&text, Default::default()));
+    assert_eq!(breaks.len(), 1);
+    assert_eq!(breaks[0].byte, text.len());
+    println!("{allocs} allocations, {bytes} bytes for a single break");
+    assert!(allocs <= 1 && bytes <= 4096);
+}
+
+#[test]
+fn uniform_shaping_flags_need_no_heap_storage() {
+    use exact_text::{itemize::Run, shaping::CachedRun};
+    let run = Run {
+        bytes: 0..128,
+        level: BidiLevel(0),
+        script: exact_text_tables::Script::Latin,
+        font: FontId::default(),
+        style: 0,
+    };
+    let shaped = |unsafe_flag| ShapedRun {
+        font: run.font,
+        glyphs: (0..128)
+            .map(|cluster| Glyph {
+                cluster,
+                id: 1,
+                advance: 1.,
+                x_offset: 0.,
+                y_offset: 0.,
+            })
+            .collect(),
+        unsafe_to_break: Some(vec![unsafe_flag; 128]),
+        unsafe_to_concat: Some(vec![false; 128]),
+    };
+    for unsafe_flag in [false, true] {
+        let input = shaped(unsafe_flag);
+        let (cached, allocs, _, _) = measure(|| CachedRun::new(run.clone(), input));
+        assert_eq!(cached.safe_at(65), !unsafe_flag);
+        assert_eq!(allocs, 0);
+    }
+    for first in [1, 63, 64, 65, 127] {
+        let mut input = shaped(false);
+        input.unsafe_to_concat.as_mut().unwrap()[first] = true;
+        let cached = CachedRun::new(run.clone(), input);
+        for byte in 1..128 {
+            assert_eq!(cached.safe_at(byte), byte != first);
+        }
+    }
+    let mut short = shaped(false);
+    short.unsafe_to_break.as_mut().unwrap().truncate(65);
+    let cached = CachedRun::new(run, short);
+    assert!(cached.safe_at(64));
+    assert!(!cached.safe_at(65));
 }

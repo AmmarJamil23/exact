@@ -26,12 +26,12 @@ pub struct LocalRequest {
     pub args: Vec<u8>,
 }
 
-struct Host {
+pub(crate) struct Host {
     allowed: Rc<LocalAllowedMap>,
-    pending: BTreeMap<u64, Shape>,
-    requests: Vec<LocalRequest>,
+    pub(crate) pending: BTreeMap<u64, Shape>,
+    pub(crate) requests: Vec<LocalRequest>,
     next: u64,
-    response: Option<String>,
+    pub(crate) response: Option<String>,
 }
 
 impl Host {
@@ -175,20 +175,7 @@ impl LocalCall {
 
     pub fn complete(&mut self, id: u64, result: Result<Vec<u8>, String>) -> Result<(), String> {
         let state = self.running.as_ref().ok_or("app call is no longer live")?;
-        let mut host = state.host.borrow_mut();
-        let shape = host
-            .pending
-            .remove(&id)
-            .ok_or("unknown or duplicate provider completion")?;
-        let payload = result.and_then(|bytes| {
-            let v = Value::from_bytes(&bytes).map_err(|e| e.to_string())?;
-            to_json(&v, &shape).map(|j| j.to_string())
-        });
-        host.response = Some(match payload {
-            Ok(json) => format!("{id}:+{json}"),
-            Err(msg) => format!("{id}:-{msg}"),
-        });
-        drop(host);
+        state.host.borrow_mut().complete(id, result)?;
         self.resume();
         Ok(())
     }
@@ -208,15 +195,45 @@ impl LocalCall {
     }
 }
 
-impl Invocation {
-    fn start(carrier: &IbexAppCarrier, source: &str, args: &[u8]) -> Result<Self, RuntimeFault> {
-        let spec = carrier
+impl IbexAppCarrier {
+    pub(crate) fn local_signature(
+        &self,
+        source: &str,
+        args: &[u8],
+    ) -> Result<&crate::CallSignature, RuntimeFault> {
+        let spec = self
             .sources
             .get(source)
             .ok_or_else(|| RuntimeFault::UnknownExport {
                 name: source.into(),
             })?;
-        crate::wire::validate_plan_args_bytes(args, &carrier.plan, &spec.params)?;
+        crate::wire::validate_plan_args_bytes(args, &self.plan, &spec.params)?;
+        Ok(&spec.signature)
+    }
+}
+
+impl Host {
+    pub(crate) fn complete(
+        &mut self,
+        id: u64,
+        result: Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        let shape = self
+            .pending
+            .remove(&id)
+            .ok_or("unknown or duplicate provider completion")?;
+        let payload = result.and_then(|bytes| {
+            let v = Value::from_bytes(&bytes).map_err(|e| e.to_string())?;
+            to_json(&v, &shape).map(|j| j.to_string())
+        });
+        self.response = Some(match payload {
+            Ok(json) => format!("{id}:+{json}"),
+            Err(msg) => format!("{id}:-{msg}"),
+        });
+        Ok(())
+    }
+
+    pub(crate) fn open(carrier: &IbexAppCarrier) -> Result<Rc<RefCell<Host>>, RuntimeFault> {
         let allowed = match carrier.local_allowed.get() {
             Some(cached) => cached.clone(),
             None => {
@@ -228,8 +245,15 @@ impl Invocation {
                 built
             }
         };
+        Ok(Rc::new(RefCell::new(Host::with_allowed(allowed))))
+    }
+}
+
+impl Invocation {
+    fn start(carrier: &IbexAppCarrier, source: &str, args: &[u8]) -> Result<Self, RuntimeFault> {
+        let signature = carrier.local_signature(source, args)?;
+        let host = Host::open(carrier)?;
         let mut engine = IbexEngine::new(carrier.engine.config.clone())?.with_turn_host();
-        let host = Rc::new(RefCell::new(Host::with_allowed(allowed)));
         let _bound = engine.turn_host.as_ref().unwrap().bind(host.clone());
         let prelude = engine.host_state.clone();
         // Each call's engine is opened alike, so what one kept of the module serves the next.
@@ -246,24 +270,14 @@ impl Invocation {
         let initial = prepared?;
         let vm = engine.pooled_vm.as_mut().unwrap();
         let exports = vm.push_root(initial);
-        let params = decode_plan_bytes_args_to_vm(vm, args, Some(&spec.signature.args))?;
-        let atom = vm.roots.atoms.intern(source);
-        let live = vm.root_at(exports);
-        let callee =
-            get_prop_result(vm, live, atom, None).map_err(|e| thrown(vm, e, &engine.config))?;
-        if !is_callable(vm, callee) {
-            return Err(RuntimeFault::UnknownExport {
-                name: source.into(),
-            });
-        }
-        let ret =
-            call_with_rooted_args(vm, callee, params).map_err(|e| thrown(vm, e, &engine.config))?;
+        let params = decode_plan_bytes_args_to_vm(vm, args, Some(&signature.args))?;
+        let ret = Host::invoke(vm, &engine.config, exports, source, params)?;
         let promise = vm.push_root(ret);
         Ok(Self {
             engine,
             host,
             source: source.into(),
-            result: spec.signature.result.clone(),
+            result: signature.result.clone(),
             exports,
             promise,
             shell_pool: Rc::downgrade(pool),
@@ -303,15 +317,43 @@ impl Invocation {
             }
             result => result?,
         };
+        Host::encode(vm, &engine.config, settled, self.result.as_ref()).map(Some)
+    }
+}
+
+impl Host {
+    pub(crate) fn invoke(
+        vm: &mut Vm,
+        config: &crate::EngineConfig,
+        exports: usize,
+        source: &str,
+        params: std::ops::Range<usize>,
+    ) -> Result<JsValue, RuntimeFault> {
+        let atom = vm.roots.atoms.intern(source);
+        let live = vm.root_at(exports);
+        let callee = get_prop_result(vm, live, atom, None).map_err(|e| thrown(vm, e, config))?;
+        if !is_callable(vm, callee) {
+            return Err(RuntimeFault::UnknownExport {
+                name: source.into(),
+            });
+        }
+        call_with_rooted_args(vm, callee, params).map_err(|e| thrown(vm, e, config))
+    }
+
+    pub(crate) fn encode(
+        vm: &mut Vm,
+        config: &crate::EngineConfig,
+        settled: JsValue,
+        result: Option<&Shape>,
+    ) -> Result<Vec<u8>, RuntimeFault> {
         encode_js_reply_to_plan_bytes(
             vm,
             settled,
-            self.result.as_ref(),
-            engine.config.memory_limit_bytes,
+            result,
+            config.memory_limit_bytes,
             #[cfg(debug_assertions)]
             None,
         )
-        .map(Some)
         .map_err(|e| match e {
             ReplyDecodeErr::Shape(detail) => RuntimeFault::runtime_error(detail),
             ReplyDecodeErr::Fault(fault) => fault,
@@ -419,6 +461,16 @@ mod tests {
         });
         carrier.local_cache.set(entry);
         kind
+    }
+
+    #[test]
+    fn numeric_reply_needs_no_host_access() {
+        let c = open("export function run(id: number) { return id; }");
+        let args = Value::list(vec![Value::Number(1.)]).to_bytes();
+        let mut job = Invocation::start(&c, "run", &args).unwrap();
+        let host = job.host.clone();
+        let _held = host.borrow_mut();
+        assert!(job.pump().unwrap().is_some());
     }
 
     #[test]

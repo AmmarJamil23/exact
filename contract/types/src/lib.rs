@@ -184,6 +184,8 @@ pub struct Shapes {
     pub route_query_kinds: BTreeMap<(String, String), contract_syntax::RouteParamKindAst>,
     /// Declared tab root route names (`LLP 1212` E5).
     pub route_tabs: std::collections::BTreeSet<String>,
+    /// Root resource slot and record type behind the reserved media name.
+    media_viewport: Option<Box<(u32, String)>>,
     /// Shape name → fields in order.
     pub map: BTreeMap<String, Vec<(String, Ty)>>,
     /// Lazily populated field-name → position index per wide shape (`records::ShapeFieldIndexes`).
@@ -522,7 +524,7 @@ impl Types {
     pub fn component_scope(&self, c: &Component, ct: &ComponentTypes) -> Scope {
         #[cfg(test)]
         component::SCOPE_BUILDS.with(|count| count.set(count.get() + 1));
-        let mut names = Vec::new();
+        let mut names = Vec::with_capacity(component::declaration_count(c));
         for (i, p) in c.props.iter().enumerate() {
             names.push((p.name.clone(), Ref::Prop(i as u32), ct.props[i].clone()));
         }
@@ -550,19 +552,22 @@ impl Types {
                 Ty::Option(Box::new(ct.mutations[i].clone())),
             ));
         }
-        if self
-            .shapes
-            .map
-            .contains_key(contract_syntax::EXACT_RM_SHAPE)
-            && !names
+        if let Some((slot, shape)) = self.shapes.media_viewport.as_deref() {
+            // Children type-check before inlining. Only the root owns the answer.
+            if !names
                 .iter()
                 .any(|(n, _, _)| n == contract_syntax::EXACT_RM_RESOURCE)
-        {
-            names.push((
-                contract_syntax::EXACT_RM_RESOURCE.into(),
-                Ref::Resource(u32::MAX),
-                Ty::Record(contract_syntax::EXACT_RM_SHAPE.into()),
-            ));
+            {
+                let root = self
+                    .components
+                    .first()
+                    .is_some_and(|first| first.name == c.name);
+                names.push((
+                    contract_syntax::EXACT_RM_RESOURCE.into(),
+                    Ref::Resource(if root { *slot } else { u32::MAX }),
+                    Ty::Record(shape.clone()),
+                ));
+            }
         }
         if self.shapes.route_components.contains(&c.name) {
             if let Some(slot) = &self.shapes.route_slot {
@@ -926,7 +931,7 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                 }
                 BinOp::Eq | BinOp::Ne => {
                     ids::check_eq(&ta, &tb, a.span(), b.span(), *span, shapes)?;
-                    if ta.unify(&tb).is_none() {
+                    if !ids::can_unify_symmetric(&ta, &tb) {
                         return Err(checks::option_compare_error(&ta, &tb, *span));
                     }
                     Ty::Bool
@@ -1143,6 +1148,7 @@ pub fn check_declarations(
         strings,
         view_events: file.view_events.clone(),
         track_list_maxima: list_maximum::declared_in(file),
+        media_viewport: vnext::media_viewport(file),
         ..Shapes::default()
     };
     for c in &file.components {
@@ -1185,10 +1191,12 @@ pub fn check_declarations(
     check_shape_cycles(file, &shapes)?;
     tagged_enums::declare(file, &mut shapes)?;
     for s in &file.shapes {
-        let mut fields = Vec::new();
+        let mut fields = Vec::with_capacity(s.fields.len());
         for f in &s.fields {
-            let holder = format!("field `{}` of shape `{}`", f.name, s.name);
-            fields.push((f.name.clone(), shapes.resolve_value(&f.ty, &holder)?));
+            let ty = shapes.resolve_value_with(&f.ty, || {
+                format!("field `{}` of shape `{}`", f.name, s.name)
+            })?;
+            fields.push((f.name.clone(), ty));
         }
         shapes.map.insert(s.name.clone(), fields);
     }
@@ -1243,7 +1251,7 @@ pub fn check_declarations(
                 f.span,
             );
         }
-        let mut params = Vec::new();
+        let mut params = Vec::with_capacity(f.params.len());
         for p in &f.params {
             let Some(t) = &p.ty else {
                 return err(
@@ -1253,10 +1261,12 @@ pub fn check_declarations(
                 );
             };
             params.push(
-                shapes.resolve_value(t, &format!("parameter `{}` of `fn {}`", p.name, f.name))?,
+                shapes.resolve_value_with(t, || {
+                    format!("parameter `{}` of `fn {}`", p.name, f.name)
+                })?,
             );
         }
-        let ret = shapes.resolve_value(&f.ret, &format!("the result of `fn {}`", f.name))?;
+        let ret = shapes.resolve_value_with(&f.ret, || format!("the result of `fn {}`", f.name))?;
         shapes.fns.insert(f.name.clone(), (params, ret));
     }
     for f in &file.fns {

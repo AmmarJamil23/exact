@@ -3,7 +3,7 @@
 //! initializer is and evaluated by the runner at each commit.
 
 use crate::{err_one, LowerError, Lowerer};
-use contract_syntax::{Expr, Sequence, Task, TaskKind};
+use contract_syntax::{Expr, File, Sequence, Task, TaskKind};
 use contract_types::Scope;
 use exact_plan::{SequencesRow, Value};
 
@@ -30,16 +30,49 @@ pub fn timer_interval(t: &Task, ms: f64) -> Result<u32, Vec<LowerError>> {
     ))
 }
 
+fn check_duration(t: &Task) -> Result<(), Vec<LowerError>> {
+    if matches!(t.timer.0, Expr::Number(..)) {
+        return Ok(());
+    }
+    if t.kind != TaskKind::After {
+        return Err(err_one(
+            "lower-timer-literal",
+            "`every` needs a literal interval such as `every(1000, …)`. For a delay that changes between attempts, use `after(delay, action)` on a task keyed by the attempt.",
+            t.timer.0.span(),
+        ));
+    }
+    if t.gate.is_none() && t.key.is_none() {
+        return Err(err_one(
+            "lower-timer-computed",
+            format!(
+                "Give `task {}` a `when` or `key=` to read the delay when it arms. For a mount task, write a literal such as `after(1000, …)`.",
+                t.name
+            ),
+            t.timer.0.span(),
+        ));
+    }
+    Ok(())
+}
+
 impl Lowerer<'_> {
-    /// Every task of the root, in declaration order.
-    pub(crate) fn timers(&mut self, tasks: &[Task], scope: &Scope) -> Result<(), Vec<LowerError>> {
+    /// Root tasks in declaration order, followed by one row per child use.
+    pub(crate) fn timers(&mut self, file: &File, scope: &Scope) -> Result<(), Vec<LowerError>> {
+        let tasks = &self.root.tasks;
+        // Check durations as written. Substituting a literal prop can hide
+        // an invalid interval. Only a refused declaration needs a use lookup.
+        let own = file.components[0].tasks.len();
+        if tasks.len() > own {
+            for t in file.components.iter().skip(1).flat_map(|c| &c.tasks) {
+                let Err(errors) = check_duration(t) else {
+                    continue;
+                };
+                if tasks[own..].iter().any(|row| row.span == t.span) {
+                    return Err(errors);
+                }
+            }
+        }
         for t in tasks {
-            let action = self.actions[self
-                .root
-                .actions
-                .iter()
-                .position(|a| a.name == t.timer.1)
-                .unwrap()];
+            let action = self.actions[self.action_names[t.timer.1.as_str()]];
             let id = if t.kind == TaskKind::Change {
                 if t.key.is_none() || !t.options.is_empty() {
                     return Err(err_one(
@@ -55,23 +88,7 @@ impl Lowerer<'_> {
                 let ms = timer_interval(t, *ms)?;
                 self.b.timer(ms, action, t.kind == TaskKind::After)
             } else {
-                if t.kind != TaskKind::After {
-                    return Err(err_one(
-                        "lower-timer-literal",
-                        "`every` needs a literal interval such as `every(1000, …)`. For a delay that changes between attempts, use `after(delay, action)` on a task keyed by the attempt.",
-                        t.timer.0.span(),
-                    ));
-                }
-                if t.gate.is_none() && t.key.is_none() {
-                    return Err(err_one(
-                        "lower-timer-computed",
-                        format!(
-                            "Give `task {}` a `when` or `key=` to read the delay when it arms. For a mount task, write a literal such as `after(1000, …)`.",
-                            t.name
-                        ),
-                        t.timer.0.span(),
-                    ));
-                }
+                check_duration(t)?;
                 let delay = self.expr_code(&t.timer.0, scope, 0).map_err(|e| vec![e])?;
                 self.b.computed_after(delay, action)
             };

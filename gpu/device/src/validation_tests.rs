@@ -95,6 +95,7 @@ fn work(clone_retained: bool) -> bool {
                     bytes: vec![],
                 };
                 table.commit(validate(&frame, &table).unwrap());
+                assert!(table.live.capacity() <= 64, "retained the whole burst");
             }
             for write in [false, true] {
                 let frame = Frame {
@@ -494,7 +495,7 @@ fn portable_draw_visits_the_same_entries_with_large_retained_tables() {
             total - setup_visits,
             start.elapsed()
         );
-        let within_law = |count| (setup_visits, count) == (6, 12);
+        let within_law = |count| (setup_visits, count) == (5, 10);
         assert!(within_law(total));
         let copied = validate_inner(&frame, &table, true, false)
             .unwrap()
@@ -798,10 +799,10 @@ fn indexed_bind_group_layout_and_pass_reads_validate_large_inputs() {
     };
     let changes = validate(&bind_frame, &table).unwrap();
     table.commit(changes);
-    let Some(Live::Layout(indexed, _)) = table.live.get(&(Kind::BindGroupLayout as u32, 0)) else {
+    let Some(Live::Layout(index)) = table.live.get(&(Kind::BindGroupLayout as u32, 0)) else {
         panic!("expected indexed layout entry");
     };
-    let indexed: &BTreeMap<u32, BindingKind> = indexed;
+    let indexed: &BTreeMap<u32, BindingKind> = &index.kinds;
     assert_eq!(indexed.len(), n as usize);
     assert_eq!(indexed.get(&(n - 1)), Some(&BindingKind::Uniform));
 
@@ -1350,4 +1351,46 @@ fn validation_checks_bindings_vertices_and_pass_reads_beyond_inline_capacity() {
     };
     pass.reads.push(color);
     refusal(&frame, &table, 0, "pass samples what it writes");
+}
+
+#[test]
+fn retirement_spans_word_and_sparse_boundaries_until_reset() {
+    let mut table = ResourceTable::new(1, Capabilities::default());
+    let create = |i, generation| {
+        Command::CreateBuffer(
+            Handle::new(i, generation),
+            BufferDesc {
+                size: 4,
+                usage: BufferUsage::COPY_DST,
+            },
+        )
+    };
+    let indices = [63, 64, 65_535, 65_536, u32::MAX];
+    let mut frame = Frame {
+        commands: indices
+            .into_iter()
+            .flat_map(|i| {
+                [
+                    create(i, 1),
+                    Command::Destroy(Kind::Buffer, Handle::new(i, 1)),
+                ]
+            })
+            .collect(),
+        bytes: vec![],
+    };
+    table.commit(validate(&frame, &table).unwrap());
+    for i in indices {
+        frame.commands = vec![create(i, 1)];
+        assert!(
+            validate(&frame, &table)
+                .unwrap_err()
+                .reason
+                .contains("retired")
+        );
+        frame.commands = vec![Command::CreatePipelineLayout(Handle::new(i, 1), vec![])];
+        validate(&frame, &table).unwrap();
+    }
+    table.reset(2);
+    frame.commands = indices.map(|i| create(i, 2)).into();
+    validate(&frame, &table).unwrap();
 }

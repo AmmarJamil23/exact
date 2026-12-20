@@ -1,9 +1,71 @@
 //! Resolve admitted calls and return the waiters their completion wakes.
-use super::{validate_json_value, DoorError, DoorTraceEvent, ModuleDoor, PROTOCOL_VIOLATION};
+use super::{
+    validate_json_value_with_index, DoorError, DoorTraceEvent, ModuleDoor, PROTOCOL_VIOLATION,
+};
 use crate::lease::{HostCoordinatorRegistry, LeaseId};
-use exact_module_schema::{evaluate_response_predicate, ResponsePredicate};
+use exact_module_schema::{
+    effective_resources, evaluate_response_predicate, ModuleSchema, ResourceKey, ResponsePredicate,
+};
 use serde_json::Value as Json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+pub(super) struct PrecomputedOp {
+    pub(super) op_idx: usize,
+    pub(super) slice_idx: Option<usize>,
+    pub(super) resources: Arc<[Arc<ResourceKey>]>,
+    pub(super) allowed_reentrant_ops: Arc<BTreeSet<String>>,
+}
+
+pub(super) struct SchemaIndex {
+    pub(super) ops: HashMap<String, PrecomputedOp>,
+    pub(super) enums: HashMap<String, usize>,
+    pub(super) shapes: HashMap<String, usize>,
+}
+
+impl SchemaIndex {
+    pub(super) fn build(schema: &ModuleSchema) -> Self {
+        let slice_map: HashMap<&str, usize> = schema
+            .slices
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.name.as_str(), i))
+            .collect();
+        let mut ops = HashMap::with_capacity(schema.operations.len());
+        for (op_idx, op) in schema.operations.iter().enumerate() {
+            let eff = effective_resources(schema, op);
+            let resources = eff.into_iter().map(Arc::new).collect();
+            let allowed_reentrant_ops = Arc::new(
+                op.callbacks
+                    .iter()
+                    .flat_map(|cb| cb.allowed_reentrant_ops.iter().cloned())
+                    .collect(),
+            );
+            ops.insert(
+                op.name.clone(),
+                PrecomputedOp {
+                    op_idx,
+                    slice_idx: slice_map.get(op.slice.as_str()).copied(),
+                    resources,
+                    allowed_reentrant_ops,
+                },
+            );
+        }
+        let enums = schema
+            .enums
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.name.clone(), i))
+            .collect();
+        let shapes = schema
+            .shapes
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.name.clone(), i))
+            .collect();
+        Self { ops, enums, shapes }
+    }
+}
 
 /// Inclusive runs of resolved requests. A refusal or cancellation leaves a gap,
 /// so the next run must compact even if that gap never closes.
@@ -117,12 +179,16 @@ impl ModuleDoor {
         let mut result = Ok(());
         if let Some(value) = value {
             let schema = &self.schemas[&call.package_id];
-            let op = schema
-                .operations
-                .iter()
-                .find(|op| op.name == call.operation)
-                .expect("admitted operation");
-            if let Err(error) = validate_json_value(schema, "result", &op.result, value) {
+            let index = &self.schema_indices[&call.package_id];
+            let op_idx = index
+                .ops
+                .get(&call.operation)
+                .expect("admitted operation")
+                .op_idx;
+            let op = &schema.operations[op_idx];
+            if let Err(error) =
+                validate_json_value_with_index(schema, Some(index), "result", &op.result, value)
+            {
                 return (Err(error), Vec::new());
             }
             if let Some(pred) = self

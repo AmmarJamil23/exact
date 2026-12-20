@@ -440,20 +440,9 @@ fn infallible_status_recovery(plan: &Plan) -> bool {
                 .flat_map(|h| crate::active::handler_codes(plan, &h)),
         )
         .collect();
-    !crate::active::walk(plan, inputs).iter().any(|i| {
-        matches!(
-            i.op,
-            Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-        )
-    })
+    !crate::active::walk(plan, inputs)
+        .iter()
+        .any(|i| i.op != Opcode::LoadResource && crate::active::reads_resource(i.op))
 }
 
 fn status_text(plan: &Plan, code: Code) -> bool {

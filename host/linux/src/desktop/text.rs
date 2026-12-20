@@ -21,6 +21,17 @@ pub(super) struct Run {
 }
 
 impl Run {
+    pub(super) fn whole(mut self) -> Self {
+        self.end = u32::MAX;
+        self
+    }
+
+    pub(super) fn attributes(self) -> pango::AttrList {
+        let attrs = pango::AttrList::new();
+        self.apply(&attrs, 0);
+        attrs
+    }
+
     fn apply(&self, attrs: &pango::AttrList, from: u32) {
         let add = |mut attr: pango::Attribute| {
             attr.set_start_index(from);
@@ -316,20 +327,6 @@ impl Measurer {
     }
 }
 
-fn append(text: &mut String, raw: &str, space: u8) {
-    if matches!(space, 2 | 3) {
-        text.push_str(raw);
-        return;
-    }
-    for ch in raw.chars() {
-        if !ch.is_ascii_whitespace() || (ch == '\n' && space == 4) {
-            text.push(ch);
-        } else if !text.is_empty() && !text.ends_with([' ', '\n']) {
-            text.push(' ');
-        }
-    }
-}
-
 pub(super) fn runs(
     scene: &exact_scene::Snapshot,
     companion: &exact_core_engine::TerminalCompanion,
@@ -354,7 +351,7 @@ pub(super) fn runs(
             title.reserve(raw.len());
             runs.reserve_exact(1);
         }
-        append(title, raw, m.white_space);
+        exact_core_plan::presentation::append_caption(title, raw, m.white_space);
         runs.push(from_meta(
             m,
             title.len() as u32,

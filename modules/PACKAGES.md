@@ -9,10 +9,14 @@ before adding a package to `app.json`.
 ## Where packages run
 
 On **iOS, Android, macOS and Linux**, Contract can call
-`writeText(text=value)` from `@exact/clipboard` as a statement. In a
-standalone iOS app without collections, Canvas drawers or `worlds`, it
-can also call `startAudioRecording` and `stopAudioRecording` from
-[`@exact/media`](#exactmedia). Wider iOS and Android support is planned.
+`writeText(text=value)` from `@exact/clipboard` as a statement.
+
+- Standalone iOS apps without collections, Canvas drawers or `worlds`
+  can also call `startAudioRecording` and `stopAudioRecording` from
+  [`@exact/media`](#exactmedia) and `scheduleLocal`, `subscribePush` and
+  `unsubscribePush` from [`@exact/notifications`](#exactnotifications).
+- Standalone macOS apps without collections can also call `scheduleLocal`.
+
 For other device features, check the [built-ins](BUILTINS.md) or supply
 an [app-owned module](AUTHORING.md) for each target.
 
@@ -36,7 +40,7 @@ Check each package's entry for browser requirements.
 | [`@exact/local-auth`](#exactlocal-auth) | Biometric or passcode check | Refused |
 | [`@exact/local-server`](#exactlocal-server) | Listen on a local port | Refused |
 | [`@exact/media`](#exactmedia) | Record audio and take photos | `startAudioRecording`, `stopAudioRecording`, `takePhoto` |
-| [`@exact/notifications`](#exactnotifications) | Local reminders | `scheduleLocal` |
+| [`@exact/notifications`](#exactnotifications) | Local reminders and iOS push registration | `scheduleLocal` |
 | [`@exact/oauth`](#exactoauth) | OAuth 2.0 and OpenID Connect | Refused |
 | [`@exact/photos`](#exactphotos) | Pick photos and videos | `pickMedia` |
 | [`@exact/sign-in`](#exactsign-in) | Sign in with Apple or Google | `signInWithApple` and `signInWithGoogle` with the provider's SDK, plus `getAppleCredentialState` |
@@ -82,10 +86,16 @@ names code that the app ships in its own `modules/` folder, such as a
 custom view tag or the browser code for its app sources. See the [web
 data guide](../web/DATA.md).
 
-Run `exact check` with a target, such as `exact check web` or
-`exact check ios`, to compare `app.json` with the operations the app
-calls. Without a target, `exact check` does not check grants, settings
-or permissions.
+For `app.contract`, `exact check` compares the operations the app calls
+with the grants, settings and permissions in `app.json`. It checks each
+of `web`, `ios`, `macos`, `android` and `linux` listed under `host`, even
+if the host's settings are empty. Run `exact check web`, for example,
+to check only the web.
+
+If the entry file has another name or none of those hosts is configured,
+plain `exact check` can miss a required grant. Name the target you plan
+to build. With no target, `exact check --strict` also checks the preview
+used by `exact open` and `exact test`.
 
 | Diagnostic | Cause |
 |---|---|
@@ -266,24 +276,79 @@ deletes any remaining clips when it ends.
 - On the web, use `await storage.fs.readFile(path)` and
   `await storage.fs.rm(path)` in `implementation({storage})`.
 
-`takePhoto` returns a `blob:` URL for the photo.
+`takePhoto` returns a `blob:` URL for the photo. It fails with
+`CameraUnavailable` when the browser refuses camera access or finds no
+camera.
 
 ### `@exact/notifications`
 
-Only the web supports `scheduleLocal`. Push subscriptions are planned.
-None of the five targets can subscribe or unsubscribe from Contract.
+The web supports `scheduleLocal`, as do standalone macOS apps without
+collections. Standalone iOS apps without collections, Canvas drawers or
+`worlds` support both `scheduleLocal` and registration with Apple Push
+Notification service (APNs).
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
-| `scheduleLocal` | `id: string`, `title: string` | none | `notifications.deliver` |
+| `scheduleLocal` | `id: string`, `title: string`, optional `body: string` and `requestPermission: bool` | none | `notifications.deliver` |
 | `subscribePush` | none | `PushSubscription` | `notifications.push` |
 | `unsubscribePush` | none | none | `notifications.push` |
 
 `PushSubscription` is `{ token: string, apnsEnvironment: string? }`.
-On the web, `scheduleLocal` requires notification permission for the site.
-The package does not request it. The web and Android exclude the push
-operations. On iOS the declarations pass the package check but the host
-has no linked provider. macOS, Linux and Windows exclude the package.
+
+Add `@exact/notifications` to `packages` and `notifications.deliver` to
+`grants` in `app.json`. To ask for permission and show a notification,
+call the operation directly from a button press.
+
+```contract
+use scheduleLocal from "@exact/notifications"
+component App:
+  action remind:
+    scheduleLocal(id="review", title="Read", body="Chapter 3", requestPermission=true)
+  view:
+    button "Notify" press=remind
+```
+
+The body can use up to 4096 UTF-8 bytes. Omit `requestPermission` to post
+without asking. The person can change a prior denial in system or site
+settings. On the web, use a [secure context](https://developer.mozilla.org/en-US/docs/Web/API/Notification/requestPermission_static)
+with support for page notifications. Apple uses the app's
+[notification authorization](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter/requestauthorization%28options%3Acompletionhandler%3A%29).
+The notification belongs to the current session. Closing it removes
+the notifications it posted.
+
+In `exact test`, put `prefer permission.notifications granted` or
+`prefer permission.notifications denied` before the step that calls
+`scheduleLocal`. Put the preference above the first test to set a default
+for the file. A denial fails the call with `PermissionDenied`. You can
+also supply a reply with `answer call "scheduleLocal" with null` or
+`fail call "scheduleLocal" as unavailable times 1`. Without a preference
+or a reply, the test fails when the app calls `scheduleLocal`.
+
+For remote notifications on iOS, enable push on the app identifier,
+use a matching provisioning profile and add `notifications.push` to
+`grants`. Request registration from a button press.
+
+```contract
+use PushSubscription, subscribePush, unsubscribePush from "@exact/notifications"
+component Alerts:
+  mutation registered as shape PushSubscription
+  action enable:
+    send registered = subscribePush()
+  action disable:
+    unsubscribePush()
+  view:
+    column:
+      button "Enable alerts" press=enable
+      button "Stop alerts" press=disable
+```
+
+Send the returned hex token and `apnsEnvironment` to your service
+over HTTPS. The development build uses `sandbox` and a distribution
+build uses `production`. Refresh registration on subsequent launches.
+Unregistering applies to the app on this device. Remove the token
+from your server when the user opts out. The OS delivers visible alerts.
+Silent background wakes and notification actions are outside this API.
+See [Registering your app with APNs](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns).
 
 ### `@exact/oauth`
 
@@ -314,7 +379,8 @@ native targets refuse both calls.
 
 `PhotoAsset` is `{ id: string, kind: string }`, where `kind` is `"image"`
 or `"video"`. `pickMedia` opens the system picker and needs no grant. Call
-it from an action that a person starts.
+it from an action that a person starts. Closing the picker without choosing
+a file fails the call with `Cancelled`.
 
 On iOS, if the images are in Files, use
 `input type="file" accept="image/*" multiple change=picked aria-label="Choose images"`.
@@ -341,7 +407,8 @@ needs `google.serverClientId` in the same object.
 On the web, load Sign in with Apple JS (`AppleID.auth`) or Google Identity
 Services (`google.accounts.id`) before calling the corresponding operation.
 The page includes the client ID for each provider the app uses. A sign-in
-call fails with `Unavailable` if its SDK is missing.
+call fails with `Unavailable` if its SDK is missing, and with `Cancelled`
+when the person closes the provider's prompt.
 `getAppleCredentialState` reports `"authorized"` for a user who signed in
 with Apple in this session and `"not-found"` for an unknown user.
 

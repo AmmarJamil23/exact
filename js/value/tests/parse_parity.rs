@@ -131,3 +131,31 @@ fn utf8_strings_and_wide_key_objects_roundtrip_exactly() {
         }
     }
 }
+
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn declared_replies_skip_unselected_rows_without_allocating_for_them() {
+    use exact_js_value::declared::{http_reason, project};
+    use exact_plan::{builder::PlanBuilder, TypeKind, Value};
+
+    let mut b = PlanBuilder::new(0, 0);
+    let number = b.primitive(TypeKind::Number);
+    let src = b.source("count", &[], number);
+    for body in ["json", "graphql"] {
+        b.fetch(src, "POST", "/", "", &[], &[], body, "", "/data/a~1b");
+    }
+    let plan = b.plan();
+    let ignored = r#"{"escaped":"\uD83D\uDE80","n":0},"#.repeat(400);
+    let body = format!(r#"{{"reason":"ok","data":{{"a/b":7}},"rows":[{ignored}null]}}"#);
+    for row in &plan.fetches {
+        let (value, count, bytes, _) =
+            allocations::measure(|| project(plan, row, number, body.as_bytes()));
+        assert_eq!(value.ok(), Some(Value::Number(7.0)));
+        assert_eq!(count, 0, "{} allocated {bytes} bytes", plan.str(row.body));
+    }
+    let (reason, count, _, _) = allocations::measure(|| http_reason(body.as_bytes()));
+    assert_eq!(reason, "ok");
+    assert_eq!(count, 1, "only the reason needs storage");
+}

@@ -983,45 +983,11 @@ impl CoreTextShaper {
         run: &CtRun,
         max_glyphs: Option<usize>,
     ) -> Option<Vec<Glyph>> {
-        let width = run.width();
-        run.copy_into(
-            &mut self.scratch.glyphs,
-            &mut self.scratch.positions,
-            &mut self.scratch.advances,
-            &mut self.scratch.indices,
-        );
-        let advances_sum: f64 = self.scratch.advances.iter().map(|a| a.width).sum();
-        if (width - advances_sum).abs() > 1e-3 {
+        let (clean, glyphs) = self.scratch.run_glyphs(run, 0, 0, &mut None);
+        if !clean || max_glyphs.is_some_and(|cap| glyphs.len() > cap) {
             return None;
         }
-        let n = self.scratch.glyphs.len();
-        if max_glyphs.is_some_and(|cap| n > cap) {
-            return None;
-        }
-        let first_nz = self
-            .scratch
-            .advances
-            .iter()
-            .position(|a| a.width != 0.0)
-            .unwrap_or(0);
-        let mut pen = self
-            .scratch
-            .positions
-            .get(first_nz)
-            .map_or(0.0, |pos| pos.x);
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            let advance = self.scratch.advances[i].width;
-            out.push(Glyph {
-                id: self.scratch.glyphs[i].into(),
-                advance: advance as f32,
-                x_offset: snap_x_offset(self.scratch.positions[i].x - pen),
-                y_offset: self.scratch.positions[i].y as f32,
-                cluster: self.scratch.utf16.byte(self.scratch.indices[i]) as u32,
-            });
-            pen += advance;
-        }
-        Some(out)
+        Some(glyphs.collect())
     }
 }
 

@@ -12,7 +12,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 68] {
+) -> [(PathBuf, &'static str, bool); 70] {
     [
         ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
@@ -146,9 +146,21 @@ pub fn viewport_seeds(
         ),
         (
             "repeated_list_credit",
-            "let paid = listCredits[id]",
-            "let paid = scrollPaddingHook(self, snapshot!.header.revision, id)?.credit",
+            "let safe = listSides[id]",
+            "scrollPaddingHook(self, snapshot!.header.revision, id) != nil, let safe = listSides[id]",
             "repeated gallery clearance reads",
+        ),
+        (
+            "repeated_list_insets",
+            "let safe = listSides[id]",
+            "listSides[id] != nil, let safe = Optional(parent.safeAreaInsets)",
+            "repeated parent inset reads for eight galleries",
+        ),
+        (
+            "stale_list_insets",
+            "sameLayoutLength(after.left, 0), sameLayoutLength(after.right, 0)",
+            "sameLayoutLength(before.left, 0), sameLayoutLength(before.right, 0)",
+            "a pixel of side clearance clipped the gallery",
         ),
         (
             "short_list_strip",
@@ -418,6 +430,13 @@ pub fn compile_seeds(
     let mut seeds = Vec::new();
     for (name, old, new, expected, ios_27_1_only) in [
         (
+            "s1_fold_host_all_readable",
+            "families == 0 || families & 4 != 0",
+            "true",
+            "margin-only reader sampled unrelated regions",
+            false,
+        ),
+        (
             "s1_fold_host_seed_regions",
             "out.present = true",
             "out.present = false",
@@ -684,6 +703,24 @@ pub fn compile_applier_probe(
 
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
+        (
+            "leaf_rows_only",
+            "sameChildren, let view = views[n.node]",
+            "oldKids.isEmpty, sameChildren, let view = views[n.node]",
+            "translation reconfigured 514 container rows",
+        ),
+        (
+            "ignore_child_order",
+            "sameChildren, let view = views[n.node]",
+            "oldKids.count == children.count, let view = views[n.node]",
+            "child order, row and caption edits need updates",
+        ),
+        (
+            "skip_group_name",
+            "&& (oldKids.isEmpty || !accessCustom.contains(n.node))",
+            "",
+            "translated group kept a stale name",
+        ),
         (
             "vertical_rows_only",
             "old.x != n.x || old.y != n.y",

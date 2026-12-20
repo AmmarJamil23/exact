@@ -9,15 +9,7 @@ use std::time::{Duration, Instant};
 
 mod input;
 use input::Visits;
-pub(super) use input::{watch_parent, Action, Receipt, Target};
-
-pub(super) struct Port {
-    pub extent: (i32, i32),
-    pub hide_bars: bool,
-    pub quiet: Option<(f64, f64)>,
-    pub rows: Option<(i32, i32)>,
-    pub snap: [scroll::Stops; 2],
-}
+pub(super) use input::{watch_parent, Action, Jump, Port, Receipt, Target};
 
 #[cfg(feature = "providers")]
 impl Control {
@@ -206,7 +198,7 @@ fn project<const MOTION: bool>(
     fills: &mut Vec<paint::Quad>,
     host: &Surface<'_>,
     ground: Option<crate::Frame>,
-    visits: Visits,
+    visits: &Visits,
     routed: bool,
     parts: &HashMap<u32, exact_core_engine::ReorderPart>,
     Pictures {
@@ -512,11 +504,14 @@ fn project<const MOTION: bool>(
                     .row::<exact_scene::ScrollExtent>(node)
                     .map(|(e, _)| (e.width.round() as i32, e.height.round() as i32))
                     .unwrap_or_default();
+                let list = host.engine.list_rows(node);
                 port = Some(Port {
                     extent,
                     hide_bars: flags & flag::SCROLLBARHIDDEN != 0,
                     quiet: host.engine.scroll_quiet_interval(node),
-                    rows: host.engine.list_rows(node).and_then(|_| {
+                    joins_press: host.joins_press,
+                    program: visits.program(host.engine, list, extent.1),
+                    rows: list.and_then(|_| {
                         reserve_list(&mut controls, item.children.len());
                         scroll::mounted_rows(scene, &item.children)
                     }),
@@ -1064,7 +1059,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     &mut fills,
                     &surface,
                     ground,
-                    visits,
+                    &visits,
                     interactions.routed,
                     &parts,
                     Pictures {
@@ -1301,6 +1296,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 _ => {}
             }
             let surface = host.surface();
+            let action = visits.validate(surface.engine, action);
             #[cfg(feature = "commands")]
             if let Action::Command(target, key) = &action {
                 if commands
@@ -1367,6 +1363,13 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                 Action::CanvasSize(_) => {}
                 Action::Size(w, h) if dimensions(*w, *h)? != surface.view.size => {}
+                Action::Jump(j) if j.key.is_some() && live(j.owner) => {}
+                Action::Window(t, positions) if live(*t) => {
+                    for position in *positions {
+                        host.input(Action::Scroll(*t, position))?;
+                    }
+                    continue;
+                }
                 Action::Scroll(t, _) | Action::Hover(t, _) if live(*t) => {}
                 Action::Height(t, _) if MOTION && live(*t) => {}
                 Action::Gesture(t, frame, kind)
@@ -1466,10 +1469,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
             {
                 changed |= host.provider().documents().is_some();
             }
-            activated = matches!(
-                action,
-                Action::Press(_) | Action::Menu(..) | Action::Back(_)
-            );
+            activated = action.activates();
             host.input(action)?;
         }
         host.close()

@@ -265,6 +265,17 @@ fn seeded_native_intl_requires_a_provider_for_formatting_but_allows_probes() {
 }
 
 #[test]
+fn snapshot_resolves_a_nested_directory_before_probing_extensions() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("src/helpers")).unwrap();
+    fs::write(root.join("src/app.ts"), "import './helpers/';").unwrap();
+    let paths = snapshot::watch_hoisted_inputs(&root, "src/app.ts");
+    assert!(paths.contains(&root.join("src/helpers/index.ts")));
+    assert!(!paths.contains(&root.join("src/helpers/.ts")));
+}
+
+#[test]
 fn snapshot_skips_unreferenced_assets_and_unimported_broken_sources() {
     let app = tempfile::tempdir().unwrap();
     fs::write(
@@ -740,5 +751,45 @@ fn seeded_checker_uses_the_reachable_graph_and_rechecks_a_changed_dependency() {
         })
         .unwrap_err();
         assert_eq!(err.message, "stop at checker");
+    }
+}
+
+#[test]
+fn native_watch_includes_setting_files_only_for_declared_settings() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path().canonicalize().unwrap();
+    fs::write(root.join("app.ts"), "export function base() {}").unwrap();
+    let watch = || snapshot::watch_hoisted_inputs(&root, "app.ts");
+    assert!(!watch().contains(&root.join(".env")));
+    fs::write(root.join("app.json"), r#"{"env":["TEST_BASE"]}"#).unwrap();
+    let watched = watch();
+    for name in [".env", ".env.local"] {
+        assert!(watched.contains(&root.join(name)), "{name}");
+    }
+}
+
+#[test]
+fn seeded_only_direct_public_setting_reads_are_replaceable() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let env = PublicEnv::for_app(BTreeMap::from([("TEST_BASE".into(), None)]), []);
+    for expr in [
+        "import.meta['env'].TEST_BASE",
+        "import.meta.env?.TEST_BASE",
+        "import.meta?.env.TEST_BASE",
+        "import.meta.env.TEST_BASE = 'other'",
+        "delete import.meta.env.TEST_BASE",
+        "import.meta.env.TEST_BASE++",
+    ] {
+        fs::write(
+            root.join("app.ts"),
+            format!("const a = import.meta.env.TEST_BASE; {expr};"),
+        )
+        .unwrap();
+        let snapshot = snapshot::stage(root, "app.ts", None, None, None).unwrap();
+        assert!(
+            env.declarations(&snapshot.work.env_reads, "").is_err(),
+            "{expr}"
+        );
     }
 }

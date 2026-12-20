@@ -48,7 +48,7 @@ mod containment;
 mod control_roles;
 pub mod controls;
 pub mod cx;
-pub use cx::{LowerCapture, LowerOptions, StopMode};
+pub use cx::{LowerCapture, LowerOptions, LowerReads, StopMode};
 pub mod dataset;
 mod decorations;
 mod disabled_look;
@@ -764,7 +764,7 @@ fn lower_body<'a>(
         );
     }
     l.tools(file)?;
-    l.timers(&root.tasks, &scope)?;
+    l.timers(file, &scope)?;
     l.sequences(&root.sequences, &scope)?;
     // The view, inlined (by `expand`, above).
     let view = &root.view;

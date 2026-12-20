@@ -1,5 +1,6 @@
 //! Compiled-once component helper lookups and validator (`LLP 1243.002` D1).
 
+use super::bytes::SmallStack;
 use super::{
     ActionsId, ArmsId, ComponentDefFramesRow, ComponentDefsId, ComponentUseFramesRow,
     ComponentUsesId, ComponentUsesRow, NodesId, NodesRow, Plan, PlanError, RegionsId,
@@ -16,23 +17,29 @@ enum RegionMap {
 }
 
 impl RegionMap {
-    fn from_pairs(regions: usize, mut pairs: Vec<(u32, u32)>) -> Self {
-        if pairs.is_empty() {
-            return Self::Sparse(pairs);
-        }
-        if regions <= pairs.len().saturating_mul(8).saturating_add(64) {
-            let mut map = vec![EMPTY_REGION; regions];
-            for (k, v) in pairs {
-                map[k as usize] = v;
-            }
-            Self::Dense(map)
+    fn new(regions: usize, expected: usize) -> Self {
+        if expected > 0 && regions <= expected.saturating_mul(8).saturating_add(64) {
+            Self::Dense(vec![EMPTY_REGION; regions])
         } else {
+            Self::Sparse(Vec::with_capacity(expected))
+        }
+    }
+
+    fn insert(&mut self, k: u32, v: u32) {
+        match self {
+            Self::Dense(map) => map[k as usize] = v,
+            Self::Sparse(pairs) => pairs.push((k, v)),
+        }
+    }
+
+    fn finish(mut self) -> Self {
+        if let Self::Sparse(pairs) = &mut self {
             // Keep the last owner of a repeated region, as the dense map does.
             pairs.reverse();
             pairs.sort_by_key(|&(k, _)| k);
             pairs.dedup_by_key(|pair| pair.0);
-            Self::Sparse(pairs)
         }
+        self
     }
 
     #[inline]
@@ -88,7 +95,7 @@ impl Plan {
     /// no calls, and the first call to that definition in plan order.
     pub fn layout_parents(&self) -> impl Fn(&NodesRow) -> Option<NodesId> + '_ {
         let mut by_arm = Vec::new();
-        if !self.component_defs.is_empty() {
+        if !self.component_defs.is_empty() && !self.component_uses.is_empty() {
             let mut first = vec![None; self.component_defs.len()];
             for caller in self.component_uses.iter().rev() {
                 first[caller.def.0 as usize] = Some(caller);
@@ -146,38 +153,77 @@ impl Plan {
     /// Follow action props through component uses, counting the event's scalar arguments.
     /// Only the shortest bound prefix for each action can expose a trailing parameter.
     pub fn takes_event_record(&self, event: super::EventKind, scalars: u32) -> bool {
-        if self.component_def_frames.is_empty() {
+        let mut min_prop = u32::MAX;
+        let mut max_prop = 0u32;
+        for df in self.component_def_frames.iter() {
+            if df.action_props.len > 0 {
+                min_prop = min_prop.min(df.action_props.start);
+                max_prop = max_prop.max(df.action_props.start.saturating_add(df.action_props.len));
+            }
+        }
+        if min_prop >= max_prop {
             return self.handlers.iter().any(|h| {
                 h.event == event
                     && self.action(h.action).params.len > h.args.len.saturating_add(scalars)
             });
         }
-        let mut pending: Vec<_> = self
-            .handlers
-            .iter()
-            .filter(|h| h.event == event)
-            .map(|h| (h.action, h.args.len.saturating_add(scalars)))
-            .collect();
+        const INLINE: usize = 32;
+        let mut pending: SmallStack<(u32, u32, u32, u32), INLINE> = SmallStack::default();
+        let prop_of = |a: ActionsId| {
+            (a.0 >= min_prop && a.0 < max_prop)
+                .then(|| self.component_action_prop(a))
+                .flatten()
+        };
+        for h in self.handlers.iter() {
+            if h.event != event {
+                continue;
+            }
+            let bound = h.args.len.saturating_add(scalars);
+            if let Some((def, slot)) = prop_of(h.action) {
+                pending.push((h.action.0, def.0, slot, bound));
+            } else if self.action(h.action).params.len > bound {
+                return true;
+            }
+        }
         if pending.is_empty() {
             return false;
         }
-        let mut seen = BTreeMap::new();
-        while let Some((action, bound)) = pending.pop() {
-            if seen.get(&action.0).is_some_and(|&prior| prior <= bound) {
-                continue;
+        let mut inline_seen = [(0u32, 0u32); INLINE];
+        let mut seen_len = 0usize;
+        let mut heap_seen: BTreeMap<u32, u32> = BTreeMap::new();
+        while let Some((action, def, slot, bound)) = pending.pop() {
+            if !heap_seen.is_empty() {
+                if heap_seen.get(&action).is_some_and(|&prior| prior <= bound) {
+                    continue;
+                }
+                heap_seen.insert(action, bound);
+            } else if let Some(entry) = inline_seen[..seen_len]
+                .iter_mut()
+                .find(|(k, _)| *k == action)
+            {
+                if entry.1 <= bound {
+                    continue;
+                }
+                entry.1 = bound;
+            } else if seen_len < INLINE {
+                inline_seen[seen_len] = (action, bound);
+                seen_len += 1;
+            } else {
+                heap_seen.extend(inline_seen);
+                heap_seen.insert(action, bound);
             }
-            seen.insert(action.0, bound);
-            if let Some((def, slot)) = self.component_action_prop(action) {
-                for frame in self.component_use_frames.iter() {
-                    if self.component_use(frame.use_id).def == def {
-                        if let Some(id) = frame.action_args.iter().nth(slot as usize) {
-                            let arg = self.component_use_action(id);
-                            pending.push((arg.target, bound.saturating_add(arg.curried.len)));
+            for frame in self.component_use_frames.iter() {
+                if self.component_use(frame.use_id).def.0 == def {
+                    if let Some(id) = frame.action_args.iter().nth(slot as usize) {
+                        let arg = self.component_use_action(id);
+                        let next_bound = bound.saturating_add(arg.curried.len);
+                        if let Some((next_def, next_slot)) = prop_of(arg.target) {
+                            pending.push((arg.target.0, next_def.0, next_slot, next_bound));
+                        } else if self.action(arg.target).params.len > next_bound {
+                            return true;
                         }
                     }
                 }
-            } else if self.action(action).params.len > bound {
-                return true;
             }
         }
         false
@@ -201,6 +247,40 @@ impl Plan {
             let k = derive.checked_sub(d.props.start)?;
             (k < d.props.len).then_some((ComponentDefsId(i as u32), k))
         })
+    }
+
+    fn walk_slot_ancestors<T>(
+        &self,
+        mut node: Option<NodesId>,
+        mut arm: Option<ArmsId>,
+        slot_region_to_use: &RegionMap,
+        visited_slot_regions: &mut Vec<RegionsId>,
+        mut on_region: impl FnMut(RegionsId) -> Result<Option<T>, ()>,
+    ) -> Result<Option<T>, ()> {
+        visited_slot_regions.clear();
+        for _ in 0..=MAX_SITE_DEPTH {
+            if let Some(n) = node {
+                (node, arm) = (self.node(n).parent, self.node(n).arm);
+            } else if let Some(a) = arm {
+                let region = self.arm(a).region;
+                if let Some(found) = on_region(region)? {
+                    return Ok(Some(found));
+                }
+                if let Some(owner_use) = slot_region_to_use.get(region.0) {
+                    if visited_slot_regions.contains(&region) {
+                        return Err(());
+                    }
+                    visited_slot_regions.push(region);
+                    let parent_u = self.component_use(ComponentUsesId(owner_use));
+                    (node, arm) = (parent_u.parent, parent_u.arm);
+                } else {
+                    (node, arm) = (self.region(region).parent, self.region(region).arm);
+                }
+            } else {
+                return Ok(None);
+            }
+        }
+        Err(())
     }
 
     pub(crate) fn validate_components(&self) -> Result<(), PlanError> {
@@ -230,17 +310,22 @@ impl Plan {
         let framed = self.uses_frames_format();
         // An arm can belong to a definition or to a fill whose caller supplies
         // the enclosing definition.
-        let mut carrier_pairs = Vec::with_capacity(self.component_defs.len());
+        let mut carrier_to_def = RegionMap::new(self.regions.len(), self.component_defs.len());
         for (i, d) in self.component_defs.iter().enumerate() {
             let region_id = self.arm(d.arm).region;
             let region = self.region(region_id);
             if region.parent.is_some() || region.arm.is_some() {
                 return Err(bad("component_defs", i, "arm"));
             }
-            carrier_pairs.push((region_id.0, i as u32));
+            carrier_to_def.insert(region_id.0, i as u32);
         }
-        let carrier_to_def = RegionMap::from_pairs(self.regions.len(), carrier_pairs);
-        let mut slot_pairs = Vec::new();
+        let carrier_to_def = carrier_to_def.finish();
+        let slot_count = self
+            .component_use_frames
+            .iter()
+            .filter(|uf| uf.slot_arm.is_some())
+            .count();
+        let mut slot_region_to_use = RegionMap::new(self.regions.len(), slot_count);
         for (i, uf) in self.component_use_frames.iter().enumerate() {
             if let Some(arm) = uf.slot_arm {
                 let region_id = self.arm(arm).region;
@@ -248,50 +333,28 @@ impl Plan {
                 if region.parent.is_some() || region.arm.is_some() {
                     return Err(bad("component_use_frames", i, "slot_arm"));
                 }
-                slot_pairs.push((region_id.0, uf.use_id.0));
+                slot_region_to_use.insert(region_id.0, uf.use_id.0);
             }
         }
-        let slot_region_to_use = RegionMap::from_pairs(self.regions.len(), slot_pairs);
+        let slot_region_to_use = slot_region_to_use.finish();
         let mut raw_edges: Vec<(u32, u32)> = Vec::new();
         let mut visited_slot_regions: Vec<RegionsId> = Vec::new();
         for (i, u) in self.component_uses.iter().enumerate() {
             if u.args.len != self.component_def(u.def).props.len {
                 return Err(bad("component_uses", i, "args"));
             }
-            let (mut node, mut arm) = (u.parent, u.arm);
-            let mut enclosing_def = None;
-            visited_slot_regions.clear();
-            let mut steps = 0usize;
-            loop {
-                if steps > MAX_SITE_DEPTH {
-                    return Err(bad("component_uses", i, "arm"));
-                }
-                steps += 1;
-                if let Some(n) = node {
-                    (node, arm) = (self.node(n).parent, self.node(n).arm);
-                } else if let Some(a) = arm {
-                    let region = self.arm(a).region;
-                    if let Some(owner_def) = carrier_to_def.get(region.0) {
-                        if !framed {
-                            return Err(bad("component_uses", i, "arm"));
-                        }
-                        enclosing_def = Some(owner_def);
-                        break;
-                    }
-                    if let Some(owner_use) = slot_region_to_use.get(region.0) {
-                        if visited_slot_regions.contains(&region) {
-                            return Err(bad("component_uses", i, "arm"));
-                        }
-                        visited_slot_regions.push(region);
-                        let parent_u = self.component_use(ComponentUsesId(owner_use));
-                        (node, arm) = (parent_u.parent, parent_u.arm);
-                        continue;
-                    }
-                    (node, arm) = (self.region(region).parent, self.region(region).arm);
-                } else {
-                    break;
-                }
-            }
+            let enclosing_def = self
+                .walk_slot_ancestors(
+                    u.parent,
+                    u.arm,
+                    &slot_region_to_use,
+                    &mut visited_slot_regions,
+                    |region| match carrier_to_def.get(region.0) {
+                        Some(_) if !framed => Err(()),
+                        found => Ok(found),
+                    },
+                )
+                .map_err(|()| bad("component_uses", i, "arm"))?;
             if let Some(parent_def) = enclosing_def {
                 raw_edges.push((parent_def, u.def.0));
             }
@@ -316,54 +379,53 @@ impl Plan {
                     *next -= 1;
                     targets[*next as usize] = dst;
                 }
-                let mut color = vec![0u8; n];
-                let mut depth = vec![0u8; n];
-                let mut stack: Vec<(usize, usize, u8)> =
-                    Vec::with_capacity(MAX_COMPONENT_DEPTH as usize);
+                // 0 = unvisited, 1 = on stack, d + 1 = finished with depth d.
+                let mut state = vec![0u8; n];
+                let mut stack = [(0usize, 0usize, 0u8); MAX_COMPONENT_DEPTH as usize];
                 for start in 0..n {
-                    if color[start] != 0 {
+                    if state[start] != 0 {
                         continue;
                     }
-                    stack.push((start, offsets[start] as usize, 1));
-                    color[start] = 1;
-                    while let Some((u, edge_idx, best)) = stack.last_mut() {
-                        let u = *u;
+                    stack[0] = (start, offsets[start] as usize, 1);
+                    let mut sp = 1usize;
+                    state[start] = 1;
+                    while sp > 0 {
+                        let (u, edge_idx, best) = stack[sp - 1];
                         let end = offsets[u + 1] as usize;
-                        if *edge_idx == end {
-                            depth[u] = *best;
-                            color[u] = 2;
-                            let finished = *best;
-                            stack.pop();
-                            if let Some((parent, _, parent_best)) = stack.last_mut() {
-                                let d = finished + 1;
+                        if edge_idx == end {
+                            state[u] = best + 1;
+                            sp -= 1;
+                            if sp > 0 {
+                                let d = best + 1;
                                 if d > MAX_COMPONENT_DEPTH {
-                                    return Err(bad("component_defs", *parent, "arm"));
+                                    return Err(bad("component_defs", stack[sp - 1].0, "arm"));
                                 }
-                                if d > *parent_best {
-                                    *parent_best = d;
+                                if d > stack[sp - 1].2 {
+                                    stack[sp - 1].2 = d;
                                 }
                             }
                             continue;
                         }
-                        let v = targets[*edge_idx] as usize;
-                        *edge_idx += 1;
-                        match color[v] {
+                        let v = targets[edge_idx] as usize;
+                        stack[sp - 1].1 = edge_idx + 1;
+                        match state[v] {
                             1 => return Err(bad("component_defs", v, "arm")),
-                            2 => {
-                                let d = depth[v] + 1;
+                            0 => {
+                                if sp >= MAX_COMPONENT_DEPTH as usize {
+                                    return Err(bad("component_defs", u, "arm"));
+                                }
+                                state[v] = 1;
+                                stack[sp] = (v, offsets[v] as usize, 1);
+                                sp += 1;
+                            }
+                            s => {
+                                let d = s;
                                 if d > MAX_COMPONENT_DEPTH {
                                     return Err(bad("component_defs", u, "arm"));
                                 }
-                                if d > *best {
-                                    *best = d;
+                                if d > stack[sp - 1].2 {
+                                    stack[sp - 1].2 = d;
                                 }
-                            }
-                            _ => {
-                                if stack.len() >= MAX_COMPONENT_DEPTH as usize {
-                                    return Err(bad("component_defs", u, "arm"));
-                                }
-                                color[v] = 1;
-                                stack.push((v, offsets[v] as usize, 1));
                             }
                         }
                     }
@@ -376,50 +438,37 @@ impl Plan {
                 }
             }
             // As in def_frame, the first frame determines the arity.
-            let mut arity = vec![0; self.component_defs.len()];
-            for frame in self.component_def_frames.iter().rev() {
-                arity[frame.def.0 as usize] = frame.action_props.len;
-            }
-            for (i, uf) in self.component_use_frames.iter().enumerate() {
-                let u = self.component_use(uf.use_id);
-                if uf.action_args.len != arity[u.def.0 as usize] {
-                    return Err(bad("component_use_frames", i, "action_args"));
+            if !self.component_use_frames.is_empty() {
+                let mut stack_arity = [0u32; 64];
+                let mut heap_arity = Vec::new();
+                let arity: &mut [u32] = if self.component_defs.len() <= stack_arity.len() {
+                    &mut stack_arity[..self.component_defs.len()]
+                } else {
+                    heap_arity.resize(self.component_defs.len(), 0);
+                    &mut heap_arity
+                };
+                for frame in self.component_def_frames.iter().rev() {
+                    arity[frame.def.0 as usize] = frame.action_props.len;
+                }
+                for (i, uf) in self.component_use_frames.iter().enumerate() {
+                    let u = self.component_use(uf.use_id);
+                    if uf.action_args.len != arity[u.def.0 as usize] {
+                        return Err(bad("component_use_frames", i, "action_args"));
+                    }
                 }
             }
             for (i, sl) in self.component_slots.iter().enumerate() {
-                let def_arm = self.component_def(sl.def).arm;
-                let def_region = self.arm(def_arm).region;
-                let (mut node, mut arm) = (sl.parent, sl.arm);
-                let mut inside_def = false;
-                visited_slot_regions.clear();
-                let mut steps = 0usize;
-                loop {
-                    if steps > MAX_SITE_DEPTH {
-                        return Err(bad("component_slots", i, "def"));
-                    }
-                    steps += 1;
-                    if let Some(n) = node {
-                        (node, arm) = (self.node(n).parent, self.node(n).arm);
-                    } else if let Some(a) = arm {
-                        let region = self.arm(a).region;
-                        if region == def_region {
-                            inside_def = true;
-                            break;
-                        }
-                        if let Some(owner_use) = slot_region_to_use.get(region.0) {
-                            if visited_slot_regions.contains(&region) {
-                                return Err(bad("component_slots", i, "def"));
-                            }
-                            visited_slot_regions.push(region);
-                            let parent_u = self.component_use(ComponentUsesId(owner_use));
-                            (node, arm) = (parent_u.parent, parent_u.arm);
-                            continue;
-                        }
-                        (node, arm) = (self.region(region).parent, self.region(region).arm);
-                    } else {
-                        break;
-                    }
-                }
+                let def_region = self.arm(self.component_def(sl.def).arm).region;
+                let inside_def = self
+                    .walk_slot_ancestors(
+                        sl.parent,
+                        sl.arm,
+                        &slot_region_to_use,
+                        &mut visited_slot_regions,
+                        |region| Ok((region == def_region).then_some(())),
+                    )
+                    .map_err(|()| bad("component_slots", i, "def"))?
+                    .is_some();
                 if !inside_def {
                     return Err(bad("component_slots", i, "def"));
                 }

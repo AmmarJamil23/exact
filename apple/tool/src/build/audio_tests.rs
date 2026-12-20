@@ -102,7 +102,7 @@ fn only_audio_products_link_the_audio_row_and_player() {
         .unwrap();
         let mut swift = String::new();
         swift_hooks::SwiftHooks {
-            audio: own.audio,
+            audio: own.config.audio,
             video: hosts.video,
             ..Default::default()
         }

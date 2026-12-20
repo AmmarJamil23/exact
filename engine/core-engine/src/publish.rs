@@ -288,6 +288,7 @@ where
                                         &mut numbers_cell.borrow_mut(),
                                         last_mut,
                                         pushed,
+                                        &sites.plan,
                                     )?;
                                     sites.update_stacking_inputs(last_mut, &removed_slots, fresh);
                                     Ok(())
@@ -300,7 +301,13 @@ where
                         let mut next = last.clone();
                         core.table_work()
                             .count(|c| c.bytes_copied += publication::extent(&last.tables).1);
-                        built.install(core, &mut numbers, &mut next, &self.view.entries.pushed)?;
+                        built.install(
+                            core,
+                            &mut numbers,
+                            &mut next,
+                            &self.view.entries.pushed,
+                            &self.view.sites.plan,
+                        )?;
                         if self.view.sites.navigation {
                             self.view.sites.publish_tab_bars(
                                 &core.reader(),
@@ -582,11 +589,7 @@ where
             }
         }
         // Number a staged copy: a refused publication leaves the host numbers.
-        let mut numbers = self.view.numbers.clone();
-        let projection =
-            self.view
-                .sites
-                .project::<EDITS>(core, &self.view.entries, &mut numbers)?;
+        let (projection, numbers) = self.view.project::<EDITS>(core)?;
         let (entries, _) = publication::extent(&projection.tables);
         let held = self.view.last.as_ref().map(|l| &l.tables);
         core.table_work().count(|c| {
@@ -615,7 +618,7 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
         next: &mut publication::Projection,
     ) -> Result<(), String> {
         let reader = core.reader();
-        let mut order = stacking::Stacking::default();
+        let mut order = stacking::Stacking::with_capacity(next.tables.items.len());
         let mut retained = stacking::Retained::new(&self.stacking_written);
         for item in &next.tables.items {
             let node = item.node.node;
@@ -626,7 +629,7 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
             if stacking::can_change(&self.plan, site) {
                 retained.insert(id, inputs);
             }
-            order.visit(node, inputs);
+            order.visit(inputs);
         }
         order.publish(&mut next.tables, core);
         next.stacking_inputs = (!retained.is_empty()).then(|| alloc::rc::Rc::new(retained));

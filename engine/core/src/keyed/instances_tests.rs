@@ -141,6 +141,18 @@ fn patches_share_the_local_address_and_preserve_other_sites() {
     assert_eq!(next.frames.len(), 2);
     assert!(next.made("/0:1:tab"));
     assert_eq!(live.sites.len(), 8);
+
+    let retained = live.frames.get(address).unwrap().locals.as_ref().unwrap();
+    let current = next.frames.get(address).unwrap().locals.as_ref().unwrap();
+    assert!(Rc::ptr_eq(retained, current));
+    let writes = LocalWrites::from([(address.into(), BTreeMap::from([(0, 42)]))]);
+    let (_, updated) = next
+        .locals(address.into(), &writes, || Err("lost local"))
+        .unwrap();
+    let updated = updated.unwrap();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(*updated[0].1.value.borrow(), 42);
+    assert_eq!(*retained[0].1.value.borrow(), 2);
 }
 
 #[test]

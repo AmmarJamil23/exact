@@ -47,10 +47,10 @@ pub(super) fn recipe_with_options(
     } else {
         Own::Core
     }));
-    selected.images = images;
-    selected.worlds = worlds;
-    selected.gestures = gestures;
-    selected.ibex_carrier = ibex_carrier;
+    selected.config.images = images;
+    selected.config.worlds = worlds;
+    selected.config.gestures = gestures;
+    selected.config.ibex_carrier = ibex_carrier;
     selected.stress_lab = tier2_stress_lab;
     let plan = selected.ios_plan(development, (catalogue, target, piece), false);
     core_archive_recipe(directory, &plan, links).unwrap()
@@ -115,7 +115,7 @@ fn only_a_fixed_literal_uses_the_text_session() {
         (&boxes, false, false, "transport"),
     ] {
         let mut selected = Selected::for_build(&BuildAction::Link, development);
-        selected.delivery_check = updates;
+        selected.config.delivery_check = updates;
         let piece = selected.base_session(plan);
         let (_, registry) = register(
             &mut selected,

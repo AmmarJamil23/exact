@@ -81,6 +81,11 @@ pub(super) const SEEDS: &[(&str, &str, &str)] = &[
             "old route dispatched a moved button",
         ),
         (
+            "if buttons[item.id] == item { continue }",
+            "",
+            "sibling edit interrupted the Settings action",
+        ),
+        (
             "prior.leading.allSatisfy(owns)",
             "true",
             "reactivated tab lost its action",

@@ -12,19 +12,19 @@ impl Selected {
         registry: &mut String,
         sources: &mut Vec<PathBuf>,
     ) -> Result<(), String> {
-        if !self.wakelock && !self.orientationlock {
+        if !self.config.wakelock && !self.config.orientationlock {
             return Ok(());
         }
         if prefix == "exact_worker_" {
             return Err("Screen requests need a main-thread UIKit session. Set apple.workerEngine to false in app.json.".into());
         }
-        if self.wakelock {
+        if self.config.wakelock {
             register(prefix, header, registry);
             let dir = crate::root().join("apple/wakelock");
             sources.push(dir.join("WakeCombiner.swift"));
             sources.push(dir.join("Wakelock.swift"));
         }
-        if self.orientationlock {
+        if self.config.orientationlock {
             writeln!(
                 header,
                 "typedef struct {{ uint8_t manifest, platform, natural, observed; }} ExactOrientationSample;\n\
@@ -38,10 +38,10 @@ impl Selected {
         }
         let mut hook = |name: &str, wake: &str, lock: &str| {
             writeln!(registry, "@MainActor func {name}(_ view: SessionView) {{").unwrap();
-            if self.wakelock {
+            if self.config.wakelock {
                 writeln!(registry, "  {wake}(view)").unwrap();
             }
-            if self.orientationlock {
+            if self.config.orientationlock {
                 writeln!(registry, "  {lock}(view)").unwrap();
             }
             registry.push_str("}\n");
@@ -77,7 +77,7 @@ mod tests {
     fn linked(selected: bool, prefix: &str) -> Result<(String, String, Vec<String>), String> {
         let (mut header, mut registry, mut sources) = (String::new(), String::new(), Vec::new());
         let mut product = Selected::of(&crate::build::BuildAction::Link);
-        product.wakelock = selected;
+        product.config.wakelock = selected;
         product.link_screen_requests(prefix, &mut header, &mut registry, &mut sources)?;
         let names = sources
             .iter()
@@ -131,8 +131,9 @@ mod tests {
             product
                 .select_app_providers(plan, &serde_json::Value::Null, true)
                 .unwrap();
-            assert_eq!(product.wakelock, selected);
-            let (header, registry, sources) = linked(product.wakelock, "exact_session_").unwrap();
+            assert_eq!(product.config.wakelock, selected);
+            let (header, registry, sources) =
+                linked(product.config.wakelock, "exact_session_").unwrap();
             assert_eq!(sources.is_empty(), !selected);
             assert_eq!(header.is_empty() && registry.is_empty(), !selected);
         }
@@ -141,7 +142,7 @@ mod tests {
         ordinary
             .select_app_providers(&player, &serde_json::Value::Null, true)
             .unwrap();
-        assert!(ordinary.is_core() && ordinary.wakelock);
+        assert!(ordinary.is_core() && ordinary.config.wakelock);
         let mut seed = core_product::Selected::of(&BuildAction::LinkOwn(core_product::Own::Seed));
         assert!(seed
             .select_app_providers(&player, &serde_json::Value::Null, true)

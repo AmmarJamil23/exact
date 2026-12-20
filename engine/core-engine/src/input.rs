@@ -155,6 +155,25 @@ where
         }
     }
 
+    pub(super) fn mounted_node(
+        &self,
+        node: u32,
+    ) -> Option<(&Session<DATA, SELECT>, exact_core::SlotId)> {
+        let session = self.session.as_ref()?;
+        let id = self.view.numbers.resolve(&session.reader(), node)?;
+        Some((session, id))
+    }
+
+    pub(super) fn shown_node(
+        &self,
+        node: u32,
+        generation: u32,
+    ) -> Option<(&Session<DATA, SELECT>, exact_core::SlotId)> {
+        let session = self.session.as_ref()?;
+        let id = session.shown_target(&self.view.numbers, node, generation)?;
+        Some((session, id))
+    }
+
     pub(super) fn is_secure_slot(
         &self,
         session: &Session<DATA, SELECT>,
@@ -204,20 +223,17 @@ where
                     Some(exact_scene::Observed::Value | exact_scene::Observed::Composition)
                 ) =>
             {
-                let mounted = self.session.as_ref().and_then(|s| {
-                    s.shown_target(&self.view.numbers, record.node, record.node_generation)
-                });
-                if mounted.is_none() {
+                if self
+                    .shown_node(record.node, record.node_generation)
+                    .is_none()
+                {
                     return true;
                 }
                 record.node
             }
             _ => return false,
         };
-        let Some(session) = &self.session else {
-            return false;
-        };
-        let Some(id) = self.view.numbers.resolve(&session.reader(), node) else {
+        let Some((session, id)) = self.mounted_node(node) else {
             return false;
         };
         self.view
@@ -302,7 +318,8 @@ where
             let field_event = matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
                 || cfg!(exact_selection_events)
                     && matches!(kind, E::SelectionChange | E::RangeReplacement);
-            let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
+            let chrome = kind == E::Activate
+                || kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
                 || field_event && node.kind == Kind::Field as u32;
             let refused = &self.receiver.refused;
             node.flags & exact_scene::flag::DISABLED == 0
@@ -357,8 +374,7 @@ where
         mut target: Target,
         accepts: impl Fn(&exact_scene::Snapshot, &Target) -> bool,
     ) -> Option<exact_core::SlotId> {
-        let s = self.session.as_ref()?;
-        let id = s.shown_target(&self.view.numbers, target.node, target.generation)?;
+        let (s, id) = self.shown_node(target.node, target.generation)?;
         if self.view.status.recovering() || !accepts(&self.view.scene.snapshot(), &target) {
             return None;
         }
@@ -381,23 +397,19 @@ where
                     accepts(scene, &target).then_some(id)
                 })?;
             }
-            let tables = self.view.sites.project::<EDITS>(
-                &s.style_reader(),
-                &self.view.entries,
-                &mut self.view.numbers.clone(),
-            );
+            let (projection, _) = self.view.project::<EDITS>(&s.style_reader()).ok()?;
             #[cfg(exact_native)]
             {
                 let mut producer =
                     Producer::new(self.view.scene.session(), self.view.generation).ok()?;
-                producer.walked(tables.ok()?.tables).ok()?;
+                producer.walked(projection.tables).ok()?;
                 target.revision = producer.snapshot().header.revision;
                 return accepts(producer.snapshot(), &target).then_some(id);
             }
             #[cfg(not(exact_native))]
             {
                 let mut fresh = Scene::new(self.view.scene.session(), self.view.generation).ok()?;
-                fresh.make(None, &tables.ok()?.tables).ok()?;
+                fresh.make(None, &projection.tables).ok()?;
                 let shown = fresh.snapshot();
                 target.revision = shown.header.revision;
                 return accepts(&shown, &target).then_some(id);
@@ -972,7 +984,7 @@ where
             Ok(changed) => changed,
             Err(error) => {
                 self.log.refused.push((
-                    self.log.forgotten + self.log.turns.len() as u64,
+                    self.log.next_index(),
                     refusal::Reason::Action(ActionRefusal::new(
                         session.handler(id, kind),
                         error,
@@ -1113,18 +1125,18 @@ where
         slots: &[exact_plan::SlotsId],
         offset_only: bool,
     ) -> WindowCommit {
-        let session = self.session.as_mut().expect("committed session");
-        let routed = ROUTES && self.plan.router.is_some_and(|id| slots.contains(&id));
+        self.project_window(self.router_changed(slots), offset_only)
+    }
+
+    pub(super) fn router_changed(&self, slots: &[exact_plan::SlotsId]) -> bool {
+        ROUTES && self.plan.router.is_some_and(|id| slots.contains(&id))
+    }
+
+    pub(super) fn project_window(&mut self, routed: bool, offset_only: bool) -> WindowCommit {
         if routed {
-            routing::reproject::<DATA, ROUTES, SELECT>(
-                &self.plan,
-                session,
-                self.window.split_geometry(),
-                &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
-            );
+            self.reproject(self.window.split_geometry());
         }
+        let session = self.session.as_mut().expect("committed session");
         let (reset, opened) =
             Self::collect_window_commit(session, &mut self.view, &mut self.window, &self.plan);
         if offset_only {
@@ -1144,7 +1156,7 @@ where
     }
 
     /// Collect and deliver any host commands on action turns.
-    pub(super) fn collect_window_commit(
+    fn collect_window_commit(
         session: &mut exact_core_plan::Session<DATA, SELECT>,
         view: &mut PublicationState<SELECT>,
         window: &mut WindowState,
@@ -1243,8 +1255,7 @@ where
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn probe_window_position(&self, node: u32) -> Option<ScrollPosition> {
-        let session = self.session.as_ref()?;
-        let id = self.view.numbers.resolve(&session.reader(), node)?;
+        let (session, id) = self.mounted_node(node)?;
         let (offset, maximum) = session.observed_window_position(id)?;
         Some(ScrollPosition { offset, maximum })
     }
@@ -1252,8 +1263,7 @@ where
     /// Safe scroll-offset interval over which active drag/deceleration frames
     /// need not wake the engine.
     pub fn scroll_quiet_interval(&self, node: u32) -> Option<(f64, f64)> {
-        let session = self.session.as_ref()?;
-        let id = self.view.numbers.resolve(&session.reader(), node)?;
+        let (session, id) = self.mounted_node(node)?;
         if !matches!(
             self.view.sites.site(session.core(), id),
             Some((Kind::Scroll, _))

@@ -1287,6 +1287,7 @@ pub(crate) fn runtime(
                 ),
                 ("fragment-match", test),
                 ("fragment-target", target),
+                ("native-link", crate::routes::NATIVE_LINK),
                 (
                     "click-fallback",
                     when(route_links)("if(!window.navigation)"),

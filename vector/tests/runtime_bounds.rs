@@ -272,3 +272,17 @@ fn path_wire_matches_full_encode_and_runtime_validator_matches_decoder() {
     assert_eq!(validate_runtime_wire(&bad_utf8), Err("invalid utf8 label"));
     assert_eq!(decode_runtime(&bad_utf8), Err("invalid utf8 label"));
 }
+
+#[test]
+fn baking_repeated_icons_reuses_binding_and_encoding_storage() {
+    let mut source = String::from("component App:\n  view:\n    column:\n");
+    for _ in 0..64 {
+        source.push_str("      svg width=24 height=24:\n        rect width=10 height=10 fill=\"red\"\n");
+    }
+    let plan = contract::compile(&source).unwrap();
+    let (bytes, count, allocated, ns) = allocations::measure(|| exact_vector::bake(&plan).unwrap());
+    eprintln!("64 repeated icons used {count} allocations, {allocated} bytes and {ns} ns");
+    assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 64);
+    // One node buffer per icon plus shared indexes, scratch and output.
+    assert!(count <= 64 + 32, "{count} allocations for 64 identical rectangles");
+}

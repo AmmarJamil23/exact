@@ -25,14 +25,23 @@ pub(crate) mod shortcut;
 
 #[cfg(feature = "fields")]
 pub(crate) mod entry;
+#[cfg(feature = "system-theme")]
+mod theme;
 
 const STOPPED: u32 = WM_APP + 1;
+const CAPTION: u32 = WM_APP + 4;
 #[cfg(feature = "copy-text")]
 const WRITE: u32 = WM_APP + 2;
 #[cfg(feature = "copy-text")]
 pub(crate) mod copies;
+#[cfg(feature = "folder-drop")]
+mod incoming;
 #[cfg(feature = "player")]
-mod playback;
+pub(super) mod playback;
+#[cfg(feature = "text-export")]
+pub(crate) mod save;
+#[cfg(feature = "player")]
+mod transport;
 const INITIAL: (i32, i32) = (640, 480);
 
 fn error(operation: &str) -> String {
@@ -177,6 +186,8 @@ unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
 }
 
 struct Port {
+    #[cfg(feature = "folder-drop")]
+    folders: Option<incoming::Folders>,
     #[cfg(feature = "player")]
     media_keys: bool,
     #[cfg(feature = "fields")]
@@ -233,9 +244,17 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     let dpi = GetDpiForWindow(hwnd);
     let size = client_size(hwnd)?;
     let handle = hwnd as usize;
-    let targets = Targets::default();
+    let targets = Targets {
+        #[cfg(feature = "player")]
+        playback: (C::SYSTEM_PLAYBACK && C::MEDIA_KEYS && app.calls.audio().is_some())
+            .then(Default::default),
+        caption: app.program.caption.then(Default::default),
+        ..Default::default()
+    };
     let (tx, rx) = channel(256);
     let port = Box::new(Port {
+        #[cfg(feature = "folder-drop")]
+        folders: C::OPEN_FOLDER.map(incoming::Folders::new),
         #[cfg(feature = "player")]
         media_keys: C::MEDIA_KEYS && app.calls.audio().is_some(),
         #[cfg(feature = "fields")]
@@ -249,13 +268,21 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     if GetLastError() != 0 {
         return Err(error("SetWindowLongPtrW"));
     }
-    ShowWindow(hwnd, SW_SHOWNORMAL);
+    #[cfg(feature = "folder-drop")]
+    if port.folders.is_some() {
+        windows::Win32::UI::Shell::DragAcceptFiles(windows::Win32::Foundation::HWND(hwnd), true);
+    }
     // A late answer must not keep the input channel connected after close.
-    let notify = !C::NAMES.is_empty();
+    let notify = cfg!(feature = "system-theme")
+        || !C::NAMES.is_empty()
+        || !app.program.app.plan().fetches.is_empty();
     #[cfg(feature = "player")]
     let notify = notify || app.calls.audio().is_some();
     let notifier = notify.then(|| std::sync::Arc::new(port.tx.clone()));
     let sender = notifier.as_ref().map(std::sync::Arc::downgrade);
+    #[cfg(feature = "system-theme")]
+    let _theme = theme::watch(hwnd, targets.clone(), sender.clone().unwrap());
+    ShowWindow(hwnd, SW_SHOWNORMAL);
     let worker = thread::Builder::new()
         .stack_size(8 << 20)
         .spawn(move || {
@@ -266,6 +293,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
             result.map_err(|_| "engine panicked".to_string())?
         })
         .map_err(|e| format!("engine thread: {e}"))?;
+    #[cfg(feature = "player")]
+    let mut panel = None;
     let mut msg = MSG::default();
     let status = loop {
         match GetMessageW(&mut msg, null_mut(), 0, 0) {
@@ -273,6 +302,10 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
             0 if msg.wParam == 0 => break Ok(()),
             0 if msg.wParam == 2 => break Err("Windows input queue exceeded 256 messages".into()),
             0 => break Err("window procedure failed".into()),
+            #[cfg(feature = "player")]
+            _ if msg.hwnd == hwnd && msg.message == transport::UPDATE => {
+                transport::update(&mut panel, &port);
+            }
             _ => {
                 #[cfg(feature = "fields")]
                 if C::SINGLE_INPUT {
@@ -287,6 +320,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
             }
         }
     };
+    #[cfg(feature = "player")]
+    drop(panel);
     drop(notifier);
     drop(port);
     worker.join().map_err(|_| "worker failed")??;
@@ -309,6 +344,22 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     let sender = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Port;
     if sender.is_null() {
         return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    #[cfg(feature = "folder-drop")]
+    if message == WM_DROPFILES {
+        incoming::receive(hwnd, wparam, (*sender).folders.as_ref());
+        return 0;
+    }
+    if message == CAPTION {
+        if let Some(slot) = &(*sender).targets.caption {
+            let title = slot.lock().unwrap().take();
+            if let Some(title) = title {
+                if SetWindowTextW(hwnd, title.as_ptr()) == 0 {
+                    PostQuitMessage(1);
+                }
+            }
+        }
+        return 0;
     }
     #[cfg(feature = "fields")]
     if let Some(result) = (*sender).field_message(hwnd, message, wparam, lparam) {
@@ -339,7 +390,17 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     #[cfg(feature = "copy-text")]
     match message {
         WM_KILLFOCUS | WM_CANCELMODE | WM_CLOSE | WM_ENDSESSION => {
-            targets.copies.lock().unwrap().cancel();
+            let mut pending = targets.copies.lock().unwrap();
+            pending.cancel();
+            #[cfg(feature = "text-export")]
+            if message == WM_CLOSE || message == WM_ENDSESSION && wparam != 0 {
+                pending.closed = true;
+            }
+        }
+        #[cfg(feature = "text-export")]
+        save::PICK | save::FAILED => {
+            save::handle(&*sender, message, foreground());
+            return 0;
         }
         WRITE => {
             let text = targets.copies.lock().unwrap().take();
@@ -481,6 +542,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 VK_F if held.control => "f",
                 VK_Z if held.control => "z",
                 VK_Y if held.control => "y",
+                #[cfg(feature = "text-export")]
+                VK_S if held.control => "s",
                 #[cfg(feature = "copy-text")]
                 VK_C if held.control => "c",
                 VK_LEFT => "ArrowLeft",
@@ -538,6 +601,19 @@ fn engine<C: crate::Sources>(
     #[cfg(feature = "copy-text")]
     let press = {
         let current = std::rc::Rc::new(std::cell::Cell::new(None));
+        #[cfg(feature = "text-export")]
+        if C::TEXT_EXPORT {
+            let turn = current.clone();
+            let copies = targets.copies.clone();
+            display.host.on_text_export(move |name, text| {
+                copies
+                    .lock()
+                    .unwrap()
+                    .offer(turn.get(), name, text, || unsafe {
+                        PostMessageW(handle as HWND, save::PICK, 0, 0) != 0
+                    });
+            });
+        }
         let turn = current.clone();
         let copies = targets.copies.clone();
         display.host.on_copy(move |text| {
@@ -563,7 +639,25 @@ fn engine<C: crate::Sources>(
     let (results, done) = mpsc::sync_channel(0);
     thread::scope(|scope| {
         #[cfg(feature = "player")]
-        let playback = audio.map(|files| playback::Playback::start(scope, files, wake));
+        let playback = audio.map(|files| {
+            let slot = targets.playback.clone();
+            let publish = move |paused| transport::publish(handle, slot.as_deref(), paused);
+            let playback = playback::Playback::start(
+                scope,
+                files,
+                C::MEDIA_TIME,
+                C::MEDIA_SEEK,
+                wake,
+                publish,
+            );
+            if C::MEDIA_SEEK {
+                display.host.on_media_seek(playback.seeker());
+            }
+            if C::VIDEO {
+                display.host.pictures_with(playback.pictures());
+            }
+            playback
+        });
         scope.spawn(move || {
             let aware =
                 unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -598,7 +692,16 @@ fn engine<C: crate::Sources>(
         let mut input = targets.capture(Input::Tick);
         let mut pending = None;
         let mut minimized = false;
+        let mut caption = String::new();
         loop {
+            #[cfg(feature = "text-export")]
+            if let Some(job) = input.save.take() {
+                job.write(handle, &targets)?;
+            }
+            #[cfg(feature = "system-theme")]
+            display
+                .host
+                .set_dark(targets.dark.load(std::sync::atomic::Ordering::Acquire));
             match input.input {
                 Input::Size(w, h) | Input::Resize((w, h), _) => minimized = w == 0 || h == 0,
                 _ => (),
@@ -623,6 +726,21 @@ fn engine<C: crate::Sources>(
             if !running {
                 break;
             }
+            if let Some(slot) = &targets.caption {
+                let title = display
+                    .host
+                    .title()
+                    .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.contains('\0'))
+                    .unwrap_or("Exact");
+                if title != caption {
+                    title.clone_into(&mut caption);
+                    let wide = title.encode_utf16().chain([0]).collect();
+                    let notify = slot.lock().unwrap().replace(wide).is_none();
+                    if notify && unsafe { PostMessageW(handle as HWND, CAPTION, 0, 0) } == 0 {
+                        return Err(error("posting the window title"));
+                    }
+                }
+            }
             #[cfg(feature = "fields")]
             if C::SINGLE_INPUT && !minimized {
                 entry::publish(handle, &display)?;
@@ -633,12 +751,27 @@ fn engine<C: crate::Sources>(
             }
             #[cfg(feature = "player")]
             if let Some(player) = &playback {
-                let mut tracks = display.host.companion().audio.values();
+                let companion = display.host.companion();
+                let mut tracks = companion.audio.values();
                 let track = tracks.next();
                 if tracks.next().is_some() {
-                    return Err("Windows supports one active audio element.".into());
+                    return Err("Windows supports one active media element.".into());
                 }
-                if let (Some(track), Some(event)) = (track, player.update(track)) {
+                let video = C::VIDEO
+                    && track.is_some_and(|t| {
+                        companion
+                            .nodes
+                            .get(&t.node)
+                            .is_some_and(|meta| meta.semantic_tag.as_deref() != Some("audio"))
+                    });
+                // A clock repaint changes the revision stamped on queued controls.
+                if C::MEDIA_TIME && pending.is_none() {
+                    pending = rx.try_recv().ok();
+                }
+                let idle = C::MEDIA_TIME && pending.is_none() && !display.host.pointer_pressed();
+                if let (Some(track), Some(event)) =
+                    (track, player.update(track, video, minimized, idle))
+                {
                     display.host.audio_event(&track.clone(), event)?;
                     pending.get_or_insert_with(|| targets.capture(Input::Tick));
                 }

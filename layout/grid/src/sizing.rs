@@ -85,11 +85,11 @@ impl FindFr {
         };
     }
 
-    fn step(
+    fn step<const N: usize>(
         &mut self,
         tracks: &mut [Track],
         definite: bool,
-        nonzero_flex: &mut Vec<usize>,
+        nonzero_flex: &mut SmallBuf<u32, N>,
     ) -> Option<Fraction> {
         if let Some(fraction) = self.fraction {
             if self.index == nonzero_flex.len() {
@@ -104,7 +104,7 @@ impl FindFr {
                 self.changed = false;
                 return None;
             }
-            let track_index = nonzero_flex[self.index];
+            let track_index = nonzero_flex[self.index] as usize;
             self.index += 1;
             let track = &mut tracks[track_index];
             let weight = track.weight();
@@ -142,7 +142,7 @@ impl FindFr {
             track.fr_frozen = false;
             self.add_weight(weight, definite);
             if base > 0 {
-                nonzero_flex.push(index);
+                nonzero_flex.push(index as u32);
             }
         } else {
             self.remaining -= base;
@@ -177,10 +177,10 @@ pub(crate) enum ContributionNeed {
 
 #[derive(Clone, Copy, Default)]
 struct TrackPrefix {
-    intrinsic: usize,
-    full_content: usize,
-    flexible: usize,
-    unfixed_max: usize,
+    intrinsic: u32,
+    full_content: u32,
+    flexible: u32,
+    unfixed_max: u32,
     fixed_max: i64,
 }
 
@@ -232,7 +232,7 @@ pub(crate) struct TrackFit {
     flexible: bool,
     flex_items: Vec<(Range<usize>, LayoutUnit)>,
     find_fr: Option<FindFr>,
-    nonzero_flex: Vec<usize>,
+    nonzero_flex: SmallBuf<u32, 8>,
     fraction: Fraction,
     fr_remainder: FrRemainder,
     index: usize,
@@ -521,9 +521,9 @@ impl AxisSizing {
                 let min_only = self.fit.basis.is_some()
                     && track.min == Breadth::Auto
                     && matches!(track.max, Breadth::Fixed(_) | Breadth::Flex(_));
-                prefix.intrinsic += usize::from(!no_content);
-                prefix.full_content += usize::from(!no_content && !min_only);
-                prefix.flexible += usize::from(matches!(track.max, Breadth::Flex(_)));
+                prefix.intrinsic += u32::from(!no_content);
+                prefix.full_content += u32::from(!no_content && !min_only);
+                prefix.flexible += u32::from(matches!(track.max, Breadth::Flex(_)));
                 if let Breadth::Fixed(_) = track.max {
                     prefix.fixed_max += i64::from(track.limit().raw());
                 } else {

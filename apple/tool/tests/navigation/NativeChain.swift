@@ -47,7 +47,8 @@ extension SessionView {
 }
 
 typealias GeometryScrollBase = UIScrollView
-let readsNativeHierarchy = true
+@MainActor func readsNativeHierarchy(_ view: SessionView) -> Bool { true }
+let readsOwnerBand = true
 let readsVerticalBarEdge = true
 
 @MainActor private func expectedBarEdge(_ view: UIView) -> UInt8 {
@@ -133,6 +134,25 @@ extension FoldHostProbeMain {
     check(
       probe_owner().safe_area.top == 80 && probe_band(0).insets.top != 80
         && probe_band(0).insets.top != owner, "guide replaced the live safe area")
+    sheet.presenter = nil
+    root.addChild(sheet)
+    sheet.didMove(toParent: root)
+    report(pane.bounds)
+    let parent = probe_band(1)
+    let named = probe_band(3)
+    check(
+      parent.relation == 0 && named.relation == 3 && parent.insets.top == named.insets.top,
+      "parent and root disagree: \(parent.insets.top) and \(named.insets.top)")
+    var sample = probe_owner()
+    var regions = probe_regions()
+    let allocation = ExactSafeAreaInsets(top: 81, right: 9, bottom: 10, left: 7)
+    sample.safe_area = allocation
+    _ = reportController(
+      host, root, host.session!, ExactContentOwnerId(node: 7, generation: 2), &sample, 0, 0,
+      nil, &regions, allocation)
+    check(
+      probe_band(0).insets.top == 81 && probe_band(2).relation == 3
+        && probe_band(2).insets.top == 81, "root lost the owner's raw inset")
   }
 
   static func verifyNativeChain(_ host: SessionView, _ content: UIView) {
@@ -173,7 +193,9 @@ extension FoldHostProbeMain {
         && probe_band(0).insets.top == Float(child.view.safeAreaInsets.top)
         && probe_band(0).insets.top != parent.insets.top, "controller parent lost")
     check(
-      probe_band(2).relation == 2 && probe_band(3).relation == 3 && probe_band(4).relation == 4
+      probe_band(2).relation == 2 && probe_band(3).relation == 3
+        && probe_band(3).kinds == 0 && probe_band(3).insets.top == parent.insets.top
+        && probe_band(4).relation == 4
         && probe_band(4).available == 1 && probe_band(4).frame.width == Float(window.bounds.width),
       "related views did not follow parents")
     verifyBarWidths()
@@ -359,6 +381,32 @@ extension FoldHostProbeMain {
           regions.present && regions.edges.1.1 == 5 && regions.edges.3.1 == 17.5,
           "view margins and readable region collapsed")
       }
+    }
+    if #available(iOS 26.0, *) {
+      let all = probe_view_regions().edges
+      let zero: (Float, Float, Float, Float) = (0, 0, 0, 0)
+      probe_view_fields(0b101)
+      check(sampleViewGeometry(host), "missing margin-only sample")
+      let margin = probe_view_regions().edges
+      check(
+        margin.1 == all.1 && margin.2 == zero && margin.3 == zero && margin.4 == zero
+          && probe_guide().left == 0,
+        "margin-only reader sampled unrelated regions")
+      probe_view_fields(0b01_0011)
+      check(sampleViewGeometry(host), "missing readable-only sample")
+      let readable = probe_view_regions().edges
+      check(
+        readable.1 == zero && readable.2 == zero && readable.3 == all.3 && readable.4 == zero
+          && probe_guide().left == 30,
+        "readable region and guide lost their independent requests")
+      probe_view_fields(0b01_0111)
+      check(sampleViewGeometry(host), "missing combined regions")
+      let combined = probe_view_regions().edges
+      check(
+        combined.0 == zero && combined.1 == all.1 && combined.2 == zero
+          && combined.3 == all.3 && combined.4 == zero && probe_guide().left == 30,
+        "ordinary regions and guide changed when sampled together")
+      probe_view_fields(3)
     }
     card.frame.size.height = 6
     card.layoutIfNeeded()
@@ -617,17 +665,33 @@ extension FoldHostProbeMain {
     scroll.contentInset.top = 13
     scroll.contentSize = CGSize(width: 240, height: 504.5)
     settle()
+    probe_scroll_mount(2)
     probe_scroll_fields(6)
     sampleScrollGeometry(host)
     settle()
     let initial = probe_scroll()
     check(initial.frame.height == 120 && initial.content.height == 504.5, "lost manual scroll size")
     check(initial.adjusted.top == 0, "sampled unrequested adjustment")
+    let original = scroll.contentSize
+    for size in [CGSize(width: 240, height: 505), CGSize(width: 280, height: 505), .zero, original]
+    {
+      let calls = probe_scroll_calls()
+      scroll.contentSize = size
+      drainOwnerReports()
+      let content = probe_scroll().content
+      check(
+        content.width == Float(size.width) && content.height == Float(size.height)
+          && probe_scroll_calls() == calls + 1, "missed a manual content size change")
+    }
     let before = probe_scroll_calls()
+    scroll.contentSize.height += 30
+    scroll.contentSize = original
+    drainOwnerReports()
+    check(probe_scroll_calls() == before, "reported an intermediate content size")
     scroll.contentOffset.y = 40
     settle()
     check(probe_scroll_calls() == before, "size-only reader followed offset")
-    probe_scroll_fields(31)
+    probe_scroll_fields(127)
     sampleScrollGeometry(host)
     let reported = probe_scroll_calls()
     scroll.contentOffset.y = 80
@@ -666,25 +730,40 @@ extension FoldHostProbeMain {
     scroll.adjustedContentInsetDidChange()
     settle()
     check(probe_scroll().adjusted.top == 13.5, "missed a fractional inset change")
+    scroll.adjustedContentInsetDidChange()
+    host.snapshot?.header.revision += 1
+    host.snapshot?.generation = 3
+    probe_scroll_mount(3)
+    sampleScrollGeometry(host)
+    let mounted = probe_scroll_calls()
+    scroll.contentInset.top = 17.5
+    scroll.adjustedContentInsetDidChange()
+    settle()
+    check(
+      probe_scroll_calls() == mounted + 1 && probe_scroll().adjusted.top == 17.5,
+      "pending adjustment masked the new mount")
     let active = probe_scroll_calls()
     scroll.adjustedContentInsetDidChange()
     host.snapshot?.header.revision += 1
     probe_scroll_fields(0)
     sampleScrollGeometry(host)
+    scroll.contentInset.top = 19
     settle()
     check(probe_scroll_calls() == active, "queued adjustment reached a retired reader")
     scroll.contentOffset.y = 110
     settle()
     check(probe_scroll_calls() == active, "retired reader followed scrolling")
     host.snapshot?.header.revision += 1
-    probe_scroll_fields(31)
+    probe_scroll_fields(127)
     sampleScrollGeometry(host)
-    check(probe_scroll().frame.y == 110, "returning reader missed current position")
+    check(
+      probe_scroll().frame.y == 110 && probe_scroll().adjusted.top == 19,
+      "returning reader missed current geometry")
     let restored = probe_scroll_calls()
     probe_scroll_fields(0)
     host.snapshot?.header.revision += 1
     sampleScrollGeometry(host)
-    probe_scroll_fields(31)
+    probe_scroll_fields(127)
     host.snapshot?.header.revision += 1
     sampleScrollGeometry(host)
     check(probe_scroll_calls() == restored + 1, "lost a fresh reader at an unchanged offset")
@@ -698,5 +777,25 @@ extension FoldHostProbeMain {
     parent.addSubview(scroll)
     settle()
     check(probe_scroll().frame.height == 120, "reattachment lost scroll measurement")
+
+    final class MovingDocument: GeometryScroll {
+      let guide = FakeFoldSafeAreaGuide()
+      override var contentLayoutGuide: UILayoutGuide { guide }
+    }
+    let port = MovingDocument(frame: scroll.frame)
+    port.tag = 94
+    host.views[94] = port
+    parent.addSubview(port)
+    defer { port.removeFromSuperview() }
+    port.guide.overrideFrame = CGRect(x: -3.5, y: 7, width: 200, height: 440)
+    for axes: UInt8 in [0, 32, 64, 96] {
+      probe_scroll_fields(4 | axes)
+      host.snapshot?.header.revision += 1
+      sampleScrollGeometry(host)
+      let value = probe_scroll().content
+      check(
+        value.x == (axes & 32 == 0 ? 0 : -3.5) && value.y == (axes & 64 == 0 ? 0 : 7)
+          && value.height == 440, "wrong content guide axes")
+    }
   }
 }

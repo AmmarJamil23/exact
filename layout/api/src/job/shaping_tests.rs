@@ -67,8 +67,16 @@ fn a_transactional_burst_trims_idle_work_after_commit_or_rollback() {
         }
         let mut work = job.state.work();
         work.stack.reserve(128);
+        work.dirty_prev.reserve(128);
+        work.cold_obs.records.reserve(128);
+        work.cold_obs.bookmarks.reserve(128);
         job.state.shaping = Some(Box::new(ShapeTables::default()));
         job.state.recycle_work(work);
+        let spare = job.state.spare_work.as_ref().unwrap();
+        assert!(spare.stack.capacity() <= 32);
+        assert!(spare.dirty_prev.capacity() <= 64);
+        assert!(spare.cold_obs.records.capacity() <= 64);
+        assert!(spare.cold_obs.bookmarks.capacity() <= 32);
         assert!(job.state.shaping.is_some());
         if rollback {
             while job.rollback_txn(&mut Budget::new(1)).is_none() {}

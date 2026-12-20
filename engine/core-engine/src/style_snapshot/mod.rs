@@ -27,7 +27,7 @@ use exact_plan::{
 use exact_plan_kernel_helpers::bridge;
 pub(crate) use helpers::row_keys_for;
 use helpers::{parse_core_row_keys, static_resources, with_row_address};
-pub use index::PlanIndex;
+pub use index::{IndexTables, PlanIndex};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -1120,8 +1120,7 @@ where
         let mut live_overrides = Vec::new();
         let mut last_addr_buf = String::new();
         let mut last_addr_keys: Option<Rc<[String]>> = None;
-        let mut stack: Vec<_> = self.view.sites.roots.iter().rev().copied().collect();
-        while let Some(slot_id) = stack.pop() {
+        for slot_id in self.mounted_slots(&reader) {
             let pair = self
                 .view
                 .sites
@@ -1200,9 +1199,6 @@ where
                     }
                 }
             }
-            let order = reader.child_order(slot_id);
-            stack.reserve(order.len() as usize);
-            stack.extend((0..order.len()).rev().filter_map(|i| order.get(i)));
         }
         if !live_overrides.is_empty() {
             snap.tree.apply(&live_overrides)?;

@@ -139,8 +139,8 @@ pub struct StrId(pub u32);
 /// string on the wire, as any `str` field (format.json and its digest are
 /// unchanged), but no [`StrId`], so `plan.str()` and the string pool don't
 /// take it. An even-odd icon's path starts `evenodd:`, which only
-/// `exact_kernel::Icon` strips; its one method (below) is the one way
-/// out, called by `exact_runner::icon_of` alone (a guard test holds that).
+/// `exact_schema::Icon` strips; its one method (below) is the one way
+/// out, called by `exact_core_plan::icons::icon_of` alone (a guard test holds that).
 ///
 /// Every way a row's path could be read as a string fails to compile. A sibling field reads as written:
 ///
@@ -218,8 +218,8 @@ impl core::fmt::Debug for IconPathId {
 }
 
 impl IconPathId {
-    /// The path's string id, for `exact_runner::icon_of` to hand
-    /// `exact_kernel::Icon::of_row`, the one reader of the marker. Call it
+    /// The path's string id, for `exact_core_plan::icons::icon_of` to hand
+    /// `exact_schema::Icon::of_row`, the one reader of the marker. Call it
     /// nowhere else.
     pub fn raw_for_icon(self) -> StrId {
         StrId(self.0)
@@ -1431,13 +1431,14 @@ impl Plan {
     /// Root resource indices read transitively by `row.predicate` (`LLP 1212.001` D2),
     /// encoded as comma-separated decimal `u32` indices (`""` when synchronous).
     pub fn route_guard_resources(&self, row: &RouteGuardsRow) -> Vec<u32> {
-        let s = self.str(row.resources);
-        if s.is_empty() {
-            return Vec::new();
-        }
-        s.split(',')
-            .filter_map(|part| part.parse::<u32>().ok())
-            .collect()
+        self.route_guard_resource_ids(row).collect()
+    }
+
+    /// Iterate a guard's resource indices without materializing the list.
+    pub fn route_guard_resource_ids(&self, row: &RouteGuardsRow) -> impl Iterator<Item = u32> + '_ {
+        self.str(row.resources)
+            .split(',')
+            .filter_map(|part| part.parse().ok())
     }
 
     /// The synthesized `@route_hold` root bool slot, if any route guard is resource-backed

@@ -534,8 +534,7 @@ where
     }
 
     pub(super) fn dev_site(&mut self, node: Node) -> Option<Site> {
-        let session = self.session.as_ref()?;
-        let id = self.view.numbers.resolve(&session.reader(), node)?;
+        let (session, id) = self.mounted_node(node)?;
         let (_, site) = self.view.sites.site(session.core(), id)?;
         let declaration = site.declaration;
         if declaration == exact_core_plan::lists::VIEW {
@@ -788,10 +787,7 @@ where
         if let Some(error) = dev.and_then(|d| d.list_error.as_ref()) {
             return Err(error.clone());
         }
-        let mut numbers = view.numbers.clone();
-        let projection =
-            view.sites
-                .project::<EDITS>(&session.style_reader(), &view.entries, &mut numbers)?;
+        let (projection, _) = view.project::<EDITS>(&session.style_reader())?;
         #[cfg(debug_assertions)]
         if let Some(dev) = dev {
             dev.visits

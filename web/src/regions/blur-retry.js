@@ -17,7 +17,7 @@ function regionWait(p,slot,token){
     if(wait?.token!==token)return;
     const {a,again,href,tr}=wait;
     delete turn.waits[slot];
-    if(href!==location.href||!loaded&&!(tr&&again))return;
+    if(tr===true&&href!==location.href||!loaded&&!(tr&&again))return;
     /*field-retry{*/routeBlur.retry=loaded?again:[];/*}else{*/if(tr===true)return turn.receive({navigationType:'traverse'});/*}field-retry*/
     if(tr)traversing=tr;
     try{if(turn(...a)==='Deferred')return}finally{/*field-retry{*/routeBlur.retry=null;/*}else{*//*}field-retry*/if(tr)traversing=false}
@@ -26,7 +26,7 @@ function regionWait(p,slot,token){
   p.then(()=>resume(true),e=>{resume(false);console.error(e)});
 }
 if(globalThis.navigation)globalThis.navigation.addEventListener('currententrychange',e=>{
-  if(e.navigationType&&!(e.navigationType==='replace'&&e.from?.key===historyEntry().key&&e.from.url===location.href))turn.waits=null;
+  if(e.navigationType&&!(e.navigationType==='replace'&&e.from?.key===historyEntry().key&&(publishing||e.from.url===location.href)))turn.waits=null;
 },true);
 else addEventListener('popstate',()=>{turn.waits=null},true);
 addEventListener('pagehide',({persisted})=>{

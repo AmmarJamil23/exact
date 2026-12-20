@@ -16,52 +16,45 @@
   }
 
   private var pending = false
-  private var refused = false
+  private var dirty: Set<UInt32> = []
   private var revision: UInt64?
-  private var reported: [UInt32: Reading] = [:]
+  private typealias Reader = (id: ExactContentOwnerId, fields: UInt8, reported: Reading)
+  private var readers: [UInt32: Reader] = [:]
 
-  func schedule(_ host: SessionView, node: UInt32? = nil) {
+  func schedule(_ host: SessionView, node: UInt32? = nil, fields: UInt8 = .max) {
+    if let node {
+      guard let reader = readers[node], reader.fields & fields != 0 else { return }
+      // The queued callback already carries the first clip.
+      if pending { dirty.insert(node) }
+    }
     guard !pending else { return }
-    if let node, reported[node] == nil { return }
     pending = true
     DispatchQueue.main.async { [weak host] in
       self.pending = false
       guard let host, !host.retired else { return }
-      self.sample(host)
+      self.sample(host, node)
     }
   }
 
   func retry(_ host: SessionView) {
-    if refused { schedule(host) }
+    if !dirty.isEmpty { schedule(host) }
   }
 
-  private func sample(_ host: SessionView) {
+  private func sample(_ host: SessionView, _ first: UInt32?) {
     guard let session = host.session, let current = host.snapshot?.header.revision else { return }
-    if current != revision {
-      revision = current
-      reported.removeAll(keepingCapacity: true)
-    }
-    refused = false
-    var cursor = 0
-    var id = ExactContentOwnerId()
-    var fields: UInt8 = 0
-    var prior = ExactScrollMeasurement()
     var changed = false
-    while true {
-      let target = nextMacScrollGeometry(session, &cursor, &id, &fields, &prior)
-      guard target != 0 else { break }
+    func read(_ reader: Reader) {
+      let (id, fields, reported) = reader
       guard let port = host.views[id.node] as? SceneScrollView,
         host.snapshot?.node(id.node)?.generation == id.generation
-      else { continue }
-      if reported[id.node] == nil {
-        reported[id.node] = target == 2 ? .mounted(prior) : .detached
-      }
+      else { return }
       let reading: Reading
       var sample = ExactScrollMeasurement()
       if port.window != nil {
-        func rect(_ r: CGRect) -> ExactSegmentRect {
+        func rect(_ r: CGRect, axes: UInt8) -> ExactSegmentRect {
           ExactSegmentRect(
-            x: Float(r.origin.x), y: Float(r.origin.y), width: Float(r.width),
+            x: axes & 1 == 0 ? 0 : Float(r.origin.x), y: axes & 2 == 0 ? 0 : Float(r.origin.y),
+            width: Float(r.width),
             height: Float(r.height))
         }
         if fields & 1 != 0 {
@@ -70,16 +63,16 @@
             top: Float(e.top), right: Float(e.right), bottom: Float(e.bottom), left: Float(e.left))
         }
         if fields & 2 != 0 {
-          sample.frame = rect(port.bounds)
-          if fields & 8 == 0 { sample.frame.x = 0 }
-          if fields & 16 == 0 { sample.frame.y = 0 }
+          sample.frame = rect(port.bounds, axes: fields >> 3)
         }
-        if fields & 4 != 0 { sample.content = rect(port.documentView?.frame ?? .zero) }
+        if fields & 4 != 0 {
+          sample.content = rect(port.documentView?.frame ?? .zero, axes: fields >> 5)
+        }
         reading = .mounted(sample)
       } else {
         reading = .detached
       }
-      guard reading != reported[id.node] else { continue }
+      guard reading != reported else { return }
       let status: Int32
       switch reading {
       case .mounted:
@@ -87,9 +80,35 @@
       case .detached:
         status = exact_session_update_scroll_geometry(session, current, id, nil)
       }
-      if status >= 0 { reported[id.node] = reading }
-      if status == -2 { refused = true }
+      if status >= 0 { readers[id.node]?.reported = reading }
+      if status == -2 { dirty.insert(id.node) }
       if status > 0 { changed = true }
+    }
+
+    if current != revision {
+      revision = current
+      readers.removeAll(keepingCapacity: true)
+      dirty.removeAll(keepingCapacity: true)
+      var cursor = 0
+      var id = ExactContentOwnerId()
+      var fields: UInt8 = 0
+      var prior = ExactScrollMeasurement()
+      while true {
+        let target = nextMacScrollGeometry(session, &cursor, &id, &fields, &prior)
+        guard target != 0 else { break }
+        let reported: Reading = target == 2 ? .mounted(prior) : .detached
+        let reader: Reader = (id, fields, reported)
+        readers[id.node] = reader
+        read(reader)
+      }
+    } else {
+      // Layout can enqueue another clip while we read this batch.
+      let nodes = dirty
+      dirty = []
+      if let first, let reader = readers[first] { read(reader) }
+      for node in nodes where node != first {
+        if let reader = readers[node] { read(reader) }
+      }
     }
     if changed && !macCoreOffMain { host.take() }
   }

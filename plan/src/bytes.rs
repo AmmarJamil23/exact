@@ -4,7 +4,7 @@
 //! measured first. The kernel handles EXWF independently.
 
 use crate::PlanError;
-use alloc::{borrow::ToOwned, string::String, vec::Vec};
+use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, vec::Vec};
 #[cfg(not(exact_mac_calls))]
 pub(crate) use core::str::from_utf8;
 #[cfg(exact_mac_calls)]
@@ -268,6 +268,15 @@ impl Writer {
         }
     }
 
+    #[inline]
+    pub(crate) fn push_op(&mut self, op: u8, tail: &[u8]) {
+        if self.buf.is_empty() {
+            self.buf.reserve((1 + tail.len()).max(16));
+        }
+        self.buf.push(op);
+        self.buf.extend_from_slice(tail);
+    }
+
     /// The bytes.
     pub fn into_vec(self) -> Vec<u8> {
         self.buf
@@ -335,5 +344,112 @@ impl Writer {
     pub fn string(&mut self, s: &str) {
         self.u32(s.len() as u32);
         self.bytes(s.as_bytes());
+    }
+}
+
+/// Inline-first stack with heap overflow for small working sets.
+#[derive(Debug)]
+pub(crate) struct SmallStack<T: Copy, const N: usize> {
+    buf: [T; N],
+    len: usize,
+    extra: Vec<T>,
+}
+
+impl<T: Copy + Default, const N: usize> Default for SmallStack<T, N> {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            buf: [T::default(); N],
+            len: 0,
+            extra: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy, const N: usize> SmallStack<T, N> {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0 && self.extra.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, v: T) -> usize {
+        let len = self.len;
+        if len < N {
+            self.buf[len] = v;
+            self.len += 1;
+            len
+        } else {
+            let id = N + self.extra.len();
+            self.extra.push(v);
+            id
+        }
+    }
+
+    #[inline]
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        self.extra.pop().or_else(|| {
+            self.len = self.len.checked_sub(1)?;
+            Some(self.buf[self.len])
+        })
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, i: usize) -> T {
+        if i < N {
+            self.buf[..self.len][i]
+        } else {
+            self.extra[i - N]
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set(&mut self, i: usize, v: T) {
+        if i < N {
+            self.buf[..self.len][i] = v;
+        } else {
+            self.extra[i - N] = v;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+        self.buf[..self.len].iter().chain(&self.extra)
+    }
+}
+
+/// Inline-first set with `BTreeSet` overflow for small deduplication tables.
+pub(crate) struct SmallSet<T: Copy + Ord, const N: usize> {
+    buf: [T; N],
+    len: usize,
+    heap: BTreeSet<T>,
+}
+
+impl<T: Copy + Ord + Default, const N: usize> Default for SmallSet<T, N> {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            buf: [T::default(); N],
+            len: 0,
+            heap: BTreeSet::new(),
+        }
+    }
+}
+
+impl<T: Copy + Ord, const N: usize> SmallSet<T, N> {
+    #[inline]
+    pub(crate) fn insert(&mut self, val: T) -> bool {
+        if !self.heap.is_empty() {
+            self.heap.insert(val)
+        } else if self.buf[..self.len].contains(&val) {
+            false
+        } else if self.len < N {
+            self.buf[self.len] = val;
+            self.len += 1;
+            true
+        } else {
+            self.heap.extend(self.buf);
+            self.heap.insert(val)
+        }
     }
 }

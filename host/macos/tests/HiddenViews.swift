@@ -134,17 +134,21 @@ private func checkHiddenContainer() {
 private func checkInheritedState(_ host: SessionView, _ revNum: inout UInt64) {
   try! host.apply(
     makeRevision(&revNum, whole: true, roots: [1]) { _, add in
-      add(1, .box, 0, 0, 0, 240, 100, [2])
+      add(1, .box, SceneFlag.authoredInert, 0, 0, 240, 100, [2])
       add(2, .box, 0, 0, 0, 240, 100, [3])
-      add(3, .scroll, SceneFlag.scrolls, 0, 0, 240, 100, [4, 5])
+      add(3, .scroll, SceneFlag.scrolls, 0, 0, 240, 100, [4, 5, 6])
       add(4, .text, 0, 0, 0, 40, 20, [])
       add(5, .pressable, SceneFlag.pressable, 0, 30, 80, 30, [])
+      add(6, .pressable, SceneFlag.pressable | SceneFlag.disabled, 0, 30, 80, 30, [])
     })
   let scroller = host.views[3] as! SceneScrollView
   let label = host.views[4] as! SceneTextView
   let action = host.views[5] as! SceneBoxView
-  precondition(host.views[2] == nil)
-  for (blocked, reader) in [(true, false), (false, false), (true, true)] {
+  let top = host.views[6] as! SceneControlView
+  let point = top.convert(NSPoint(x: 40, y: 15), to: scroller.superview)
+  precondition(scroller.hitTest(point) !== top)
+  precondition(host.views[2] == nil && !top.mouseDownCanMoveWindow)
+  for (blocked, reader) in [(false, false), (true, false), (false, false), (true, true)] {
     if reader { label.addSubview(NSView()) }
     try! host.apply(
       makeRevision(&revNum, whole: false, roots: [1]) { _, add in
@@ -156,9 +160,52 @@ private func checkInheritedState(_ host: SessionView, _ revNum: inout UInt64) {
     precondition(
       action.isDisabled == blocked && action.isAccessibilityEnabled() != blocked,
       "button enablement did not follow inertness")
+    precondition(!top.acceptsFirstResponder && !top.isAccessibilityEnabled())
+    let hit = scroller.hitTest(point)
+    precondition((hit === top) != blocked && hit !== action, "click passed a disabled button")
+    if !blocked {
+      top.pointerEventsNone = true
+      precondition(scroller.hitTest(point) === action, "pointer opt-out blocked the lower button")
+      top.pointerEventsNone = false
+    }
     let placements = reader ? 1 : 0
     precondition(
       label.configurations == 1 + placements && host.lastApplyPlacementCount == placements,
       "inherited state caused \(host.lastApplyPlacementCount) placements")
+  }
+}
+
+func macTabContainer(_ snapshot: Snapshot, _ id: UInt32) -> Bool { snapshot.role(id) == .tablist }
+
+@MainActor func syncMacTabs(_ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32]) {
+  MacTabStrip.sync(host, snapshot, ids)
+}
+
+@MainActor
+func checkInertTabs(_ host: SessionView, _ number: inout UInt64) {
+  let snapshot = host.snapshot!
+  snapshot.roles = [2: .tablist, 3: .tab, 4: .tab]
+  snapshot.authored = [3: ExactSceneAuthored(state: macSelectedMask), 4: ExactSceneAuthored()]
+  snapshot.texts = [5: "Day", 6: "Week"]
+  try! host.apply(
+    makeRevision(&number, whole: true, roots: [1]) { _, add in
+      add(1, .box, 0, 0, 0, 200, 32, [2])
+      add(2, .box, 0, 0, 0, 200, 32, [3, 4])
+      add(3, .button, SceneFlag.pressable, 0, 0, 100, 32, [5])
+      add(4, .button, SceneFlag.pressable, 100, 0, 100, 32, [6])
+      add(5, .text, 0, 0, 0, 0, 0, [])
+      add(6, .text, 0, 0, 0, 0, 0, [])
+    })
+  let group = host.views[2]!
+  let strip = MacTabStrip.inGroup(group)!
+  for inert in [true, false] {
+    try! host.apply(
+      makeRevision(&number, whole: false, roots: [1]) { _, add in
+        add(1, .box, inert ? SceneFlag.authoredInert : 0, 0, 0, 200, 32, [2])
+      })
+    precondition(MacTabStrip.inGroup(group) === strip, "inertness replaced the tab strip")
+    precondition(strip.isEnabled != inert && strip.selectedSegment == 0)
+    let hit = group.hitTest(NSPoint(x: 50, y: 16))
+    precondition(inert ? hit == nil : hit === strip, "tab strip hit did not follow inertness")
   }
 }

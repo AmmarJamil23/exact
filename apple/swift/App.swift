@@ -112,6 +112,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     #else
       let window = UIWindow(windowScene: scene)
     #endif
+    applyWindowAccent(window)
     #if ACCEPTANCE
       configureAcceptanceWindow(window)
     #endif
@@ -639,6 +640,7 @@ private func rowAccessElement<T: UIView, N>(_: T, _: N, _ parent: UIView) -> UIA
 {
   UIAccessibilityElement(accessibilityContainer: parent)
 }
+private func applyWindowAccent(_: some UIView) {}
 private func sceneContentDidLayoutHook(_: some UIView, _: UIView) {}
 private func keepsViewportHeight(_: some UIView) -> Bool { false }
 private func installIbexCarrier<S: UIViewController, V: UIView>(_: S, _: V) {}

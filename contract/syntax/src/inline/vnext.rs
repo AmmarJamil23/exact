@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn inline_non_compiled_body_uses(
     called: &mut File,
     compiled: &BTreeSet<String>,
-    sites: Option<&BTreeSet<(String, Span)>>,
+    sites: Option<&super::KeepSite<'_>>,
     capture_callers: bool,
 ) -> (BTreeMap<String, Vec<Instance>>, Vec<SyntaxError>) {
     let mut errors = Vec::new();
@@ -53,6 +53,11 @@ pub(super) fn inline_non_compiled_body_uses(
     }
     called.routes = routes;
     (instances, errors)
+}
+
+/// The nearest element determines whether a retained call needs a popover variant.
+pub fn is_popover(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| a.name == "popover")
 }
 
 #[inline(never)]
@@ -134,6 +139,8 @@ pub(super) fn inline_element(
     } else if has_nav_key {
         ctx.tabs = false;
     }
+    let popover = ctx.popover_child;
+    ctx.popover_child = ctx.compiled_sites.is_some() && is_popover(attrs);
     // @ref LLP 1075.003 §9.14 — a tab panel's contents are made
     // when its tab is first selected: they are one arm, which
     // owns the state of the children used in it, as an `if`'s
@@ -153,6 +160,7 @@ pub(super) fn inline_element(
     } else {
         inline_nodes(children, subst, ctx)
     };
+    ctx.popover_child = popover;
     ctx.tabs = tabs;
     let positional = if positional.is_empty() {
         Vec::new()
@@ -190,7 +198,7 @@ pub(super) fn inline_compiled_use(
         parent: Some(ctx.instance),
         span: ctx.capture_callers.then_some(span),
     });
-    let args = args
+    let mut args: Vec<Attr> = args
         .iter()
         .map(|a| Attr {
             name: a.name.clone(),
@@ -199,6 +207,17 @@ pub(super) fn inline_compiled_use(
             written: a.written,
         })
         .collect();
+    if let Some(&i) = ctx.component_index.get(name) {
+        let c = &ctx.file.components[i];
+        super::use_node::bind_injects(c, span, ctx, true, |name, value| {
+            args.push(Attr {
+                name,
+                value,
+                span,
+                written: false,
+            });
+        });
+    }
     let children = if children.is_empty() {
         Vec::new()
     } else {

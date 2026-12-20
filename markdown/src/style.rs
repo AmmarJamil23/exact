@@ -275,15 +275,14 @@ fn scan_content(
     }
 }
 
-/// Keep every block for list renumbering. Inline syntax cannot cross a
-/// block boundary, so edits and toolbar queries need only the selected blocks.
+/// Inline syntax cannot cross a block boundary. Only style the selected blocks.
 pub(crate) fn analyze_selection(source: &str, sel: &B) -> Analysis {
     analyze(
         source,
         sel,
         None,
         &Atoms::default(),
-        block::scan(source),
+        block::scan_with_selection(source, Some(sel)),
         true,
         true,
     )
@@ -698,8 +697,22 @@ fn styled(source: &str, offsets: &Offsets, analysis: Analysis, atoms: &Atoms) ->
 
 #[test]
 fn editing_only_styles_selected_blocks() {
-    let a = analyze_selection("**one**\n\n**two**\n\n**three**", &(12..12));
-    assert_eq!(a.blocks.len(), 3);
+    let source = "🌊\r\n\r\n1. **one**\n2. **two**\n\nafter";
+    let at = source.find("one").unwrap();
+    let a = analyze_selection(source, &(at..at));
+    assert_eq!(a.blocks.len(), 2);
+    assert_eq!(&source[a.blocks[1].range.clone()], "2. **two**");
     assert_eq!(a.constructs.len(), 1);
-    assert_eq!(a.constructs[0].inner, 11..14);
+    assert_eq!(a.constructs[0].inner, at..at + 3);
+}
+
+#[test]
+fn an_empty_line_in_a_fence_keeps_the_selection_in_code() {
+    for opener in ["~~~", "```", "   ```rust"] {
+        let source = format!("{opener}\n\n**two**\n\n");
+        let at = source.find("two").unwrap();
+        let a = analyze_selection(&source, &(at..at));
+        assert!(a.constructs.is_empty());
+        assert_eq!(a.blocks[1].kind, BlockKind::Code);
+    }
 }

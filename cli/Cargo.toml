@@ -12,6 +12,7 @@ name = "exact"
 path = "src/main.rs"
 
 [dependencies]
+exact-android-tool = { path = "../android/tool" }
 exact-linux-api = { path = "../host/linux/api", features = ["transfers","account","script","providers","query-clock","activity-compiler","signed-updates","signed-live","page-activities"] }
 tempfile = "3"
 png = "0.18"
@@ -52,7 +53,6 @@ sha2 = "0.10"
 exact-filesystem = { path = "../filesystem" }
 
 [target.'cfg(unix)'.dependencies]
-exact-android-tool = { path = "../android/tool" }
 exact-session = { path = "../session" }
 exact-session-host-engine = { path = "../session/host/engine" }
 exact-session-verify = { path = "../session/verify" }

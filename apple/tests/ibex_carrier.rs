@@ -701,6 +701,11 @@ export async function write() {
     assert!(!worker.is_null());
     let wait = || assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(false));
     assert!(take(&mut session).is_empty());
+    assert!(!unsafe {
+        exact_apple_session::mac_calls::take_worker_modules(worker, |_| {
+            panic!("an idle worker locked the module inbox")
+        })
+    });
     assert!(!unsafe { exact_mac_calls_transfer(worker, raw(&mut session)) });
     assert!(unsafe { exact_mac_calls_pump(worker, raw(&mut session)) });
     let revision = session.take().unwrap();

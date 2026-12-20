@@ -5,21 +5,17 @@ import UniformTypeIdentifiers
 private final class LinkDrag: UIDragInteraction {
   let id: UInt32
   let generation: UInt32
-  private var held: NSHashTable<UIDragItem>?
-  private var owner: UInt64 = 0
-  private var epoch: UInt32 = 0
+  private var held: (items: NSHashTable<UIDragItem>, session: UInt64, epoch: UInt32)?
 
   func hold(_ items: [UIDragItem], _ scene: Snapshot) {
     let members = NSHashTable<UIDragItem>(options: [.weakMemory, .objectPointerPersonality])
     for item in items { members.add(item) }
-    held = members
-    owner = scene.header.session
-    epoch = scene.header.generation
+    held = (members, scene.header.session, scene.header.generation)
   }
 
   func carries(_ item: UIDragItem, _ scene: Snapshot) -> Bool {
-    held?.contains(item) == true && owner == scene.header.session
-      && epoch == scene.header.generation
+    held?.items.contains(item) == true && held?.session == scene.header.session
+      && held?.epoch == scene.header.generation
       && scene.node(id)?.generation == generation
   }
 
@@ -36,14 +32,9 @@ func bindDragLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) 
   guard view is UIControl else { return }
   let current = view.interactions.first { $0 is LinkDrag } as? LinkDrag
   let binding: ExactSceneDragOffer? = node.flatMap { host.snapshot?.row($0.node, .dragoffer) }
-  if let current {
-    if binding != nil, current.id == node?.node, current.generation == node?.generation,
-      current.delegate === host
-    {
-      return
-    }
-    view.removeInteraction(current)
-  }
+  let sameLink = current?.id == node?.node && current?.generation == node?.generation
+  if binding != nil && sameLink && current?.delegate === host { return }
+  if let current { view.removeInteraction(current) }
   if let node, binding != nil { view.addInteraction(LinkDrag(host, node)) }
 }
 
@@ -144,26 +135,18 @@ extension LinkOffer {
       }
     }
     let provider = NSItemProvider()
-    if let document {
-      for type in document.types {
-        provider.registerDataRepresentation(
-          forTypeIdentifier: type.identifier, visibility: .all
-        ) { done in
+    let fallback = document == nil ? html : Data()
+    for type in document?.types ?? (fallback.isEmpty ? [] : [.html]) {
+      provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) {
+        [document] done in
+        if let document {
           DispatchQueue.global(qos: .userInitiated).async {
-            if let data = document.render(type) {
-              done(data, nil)
-            } else {
-              done(nil, CocoaError(.fileWriteUnknown))
-            }
+            let data = document.render(type)
+            done(data, data == nil ? CocoaError(.fileWriteUnknown) : nil)
           }
-          return nil
+        } else {
+          done(fallback, nil)
         }
-      }
-    } else if !html.isEmpty {
-      provider.registerDataRepresentation(
-        forTypeIdentifier: UTType.html.identifier, visibility: .all
-      ) { [html] done in
-        done(html, nil)
         return nil
       }
     }

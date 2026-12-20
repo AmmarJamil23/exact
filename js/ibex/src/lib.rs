@@ -706,7 +706,8 @@ impl IbexEngine {
             }
             (verified.grants, Some(verified.ibc))
         };
-        let callbacks = prelude_callbacks(host_state.clone(), grants, self.fixed_now_ms);
+        let fixed = self.fixed_now_ms;
+        let callbacks = prelude_callbacks(host_state.clone(), grants, move || fixed);
         if let Some(CachedModule::Template {
             template,
             prelude_slots,
@@ -787,6 +788,16 @@ impl IbexEngine {
 
         // Fresh-evaluation fallback (also handles modules whose top-level invokes host caps).
         let ibc_bytes = verified_ibc.expect("only template hits skip verification");
+        self.evaluate_fresh(ibc_bytes, grants, host_state, callbacks)
+    }
+
+    fn evaluate_fresh(
+        &mut self,
+        ibc_bytes: &[u8],
+        grants: StatelessGrants,
+        host_state: Rc<RefCell<CallHostState>>,
+        callbacks: [ibex_vm::cap_table::CapCallback; PRELUDE_CAP_COUNT],
+    ) -> Result<JsValue, RuntimeFault> {
         let turn_rng = host_state.borrow().host_rng(grants.crypto_random);
         let mut vm = Vm::new(self.vm_config()).map_err(|e| self.map_vm_error(e, None))?;
         vm.set_runtime_profile(self.runtime_profile);
@@ -977,15 +988,18 @@ impl IbexEngine {
         let exports = self.prepare_turn_vm(module, host_state.clone(), custom_seed.is_some())?;
         let reply = self.invoke(exports, export, args_source, signature, refuse_shape, turn);
         self.finish_turn();
-        let value_bytes = reply?;
+        Ok(self.outcome(reply?, &host_state))
+    }
+
+    fn outcome(&self, value_bytes: Vec<u8>, host_state: &RefCell<CallHostState>) -> CallOutcome {
         let console_lines = std::mem::take(&mut host_state.borrow_mut().console_lines);
-        Ok(CallOutcome {
+        CallOutcome {
             value_bytes,
             entropy_draws: self.counters.entropy_draws.load(Ordering::Relaxed),
             clock_reads: self.counters.clock_reads.load(Ordering::Relaxed),
             console_lines,
             engine_crossings: 1,
-        })
+        }
     }
 
     fn invoke(

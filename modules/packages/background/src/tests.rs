@@ -604,7 +604,7 @@ fn android_destroy_cancels_only_owned_work(src: &str) -> Result<(), &'static str
             "scheduler.enqueueUniqueOneTimeWork(",
             "} catch (failure: Throwable) {",
             "putPrior(restoreOneShot, request.taskId, prior)",
-            "if (!restoreOneShot.commit()) {",
+            "if (!restoreOneShot.commitPreservingInterrupt()) {",
             "throw failure",
         ],
     ) {
@@ -617,7 +617,7 @@ fn android_destroy_cancels_only_owned_work(src: &str) -> Result<(), &'static str
             "scheduler.enqueueUniquePeriodicWork(",
             "} catch (failure: Throwable) {",
             "putPrior(restore, request.taskId, prior)",
-            "if (!restore.commit()) {",
+            "if (!restore.commitPreservingInterrupt()) {",
             "throw failure",
         ],
     ) {

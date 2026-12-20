@@ -1,4 +1,5 @@
 //! App-owned Swift packages (LLP 1172.008.003 D2–D5).
+use crate::build::swift_link;
 use crate::{root, run_swift, strings};
 use exact_module_schema::{codegen, local, Target};
 use exact_plan::Plan;
@@ -227,8 +228,8 @@ fn resolve_packages(
         .into_values()
         .filter(|id| id.starts_with("local/"))
     {
-        let mut provider =
-            local::apple_provider(app, target, plan, id, &root(), exact_pkg_media::schema)?;
+        let schemas = (exact_pkg_media::schema, exact_pkg_notifications::schema);
+        let mut provider = local::apple_provider(app, target, plan, id, &root(), schemas)?;
         let schema = provider.schema;
         if cfg!(test)
             && schema.package_id == local::media::PACKAGE_ID
@@ -252,8 +253,11 @@ fn resolve_packages(
             .map(|name| format!("{name:?}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut bindings =
-            codegen::generate_swift6(&schema, &schema.slices[0].name, "ExactModules")?.content;
+        let mut bindings = String::new();
+        for slice in &schema.slices {
+            bindings
+                .push_str(&codegen::generate_swift6(&schema, &slice.name, "ExactModules")?.content);
+        }
         bindings.push_str("import Foundation\nimport ExactAppModules\n");
         writeln!(
             bindings,
@@ -400,19 +404,13 @@ impl Build<'_> {
         product: Product,
         compiler_flags: &[String],
     ) -> Result<PathBuf, String> {
-        let mut command = strings(&["swiftc", "-parse-as-library"]);
-        command.extend_from_slice(compiler_flags);
-        command.extend(strings(&[
-            "-whole-module-optimization",
-            "-swift-version",
-            "6",
-            "-module-name",
+        let mut command = swift_link::module_command(
             name,
-            "-sdk",
+            "6",
             self.sdk,
-            "-target",
             self.triple,
-        ]));
+            compiler_flags.iter().cloned(),
+        );
         let archive = matches!(product, Product::Archive | Product::PublicAPI);
         let output = if archive {
             command.extend(strings(&[
@@ -427,27 +425,13 @@ impl Build<'_> {
             self.out.join(format!("{name}.o"))
         };
         if !matches!(product, Product::InstalledRegistration) {
-            command.extend(strings(&[
-                "-emit-module",
-                "-emit-module-path",
-                &self
-                    .out
-                    .join(format!("{name}.swiftmodule"))
-                    .display()
-                    .to_string(),
-            ]));
+            swift_link::emit_module(&mut command, self.out, name);
         }
         if matches!(product, Product::PublicAPI | Product::InstalledRegistration) {
             command.push("-enable-library-evolution".into());
         }
         if matches!(product, Product::PublicAPI) {
-            command.extend([
-                "-emit-module-interface-path".into(),
-                self.out
-                    .join(format!("{name}.swiftinterface"))
-                    .display()
-                    .to_string(),
-            ]);
+            swift_link::emit_interface(&mut command, self.out, name);
         }
         command.extend_from_slice(search);
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -479,6 +463,12 @@ enum Composition<'a> {
 }
 
 impl Packages {
+    pub(in crate::build) fn push_notifications(&self) -> bool {
+        self.operations
+            .iter()
+            .any(|op| op.module == "ExactNotifications" && op.name == "subscribePush")
+    }
+
     pub(in crate::build) fn has_module(&self, name: &str) -> bool {
         self.providers.iter().any(|p| p.module == name)
     }

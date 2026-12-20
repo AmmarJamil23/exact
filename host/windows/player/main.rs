@@ -24,7 +24,7 @@ struct Playlist {
 impl Playlist {
     fn open(paths: &[PathBuf]) -> Result<Self, String> {
         if !(1..=MAX_TRACKS).contains(&paths.len()) {
-            return Err("Choose between 1 and 32 audio files.".into());
+            return Err("Choose between 1 and 32 media files.".into());
         }
         let prefix = getrandom::u64().map_err(|e| e.to_string())?;
         let mut remaining = MAX_BYTES;
@@ -36,11 +36,13 @@ impl Playlist {
                 ("WAV", "audio/wav")
             } else if ext.eq_ignore_ascii_case("mp3") {
                 ("MP3", "audio/mpeg")
+            } else if ext.eq_ignore_ascii_case("mp4") {
+                ("MP4", "video/mp4")
             } else {
-                return Err("Choose WAV or MP3 audio files.".into());
+                return Err("Choose WAV, MP3 or MP4 files.".into());
             };
             let bytes =
-                exact_windows::snapshot(path, remaining, "Choose at most 64 MiB of audio.")?;
+                exact_windows::snapshot(path, remaining, "Choose at most 64 MiB of media.")?;
             remaining -= bytes.len() as u64;
             let title = path.file_stem().unwrap_or_default().to_string_lossy();
             let id = format!("{prefix:x}-{i}");
@@ -63,6 +65,10 @@ impl Playlist {
 impl Sources for Playlist {
     const NAMES: &'static [&'static str] = &["playlist"];
     const MEDIA_KEYS: bool = true;
+    const VIDEO: bool = true;
+    const MEDIA_TIME: bool = true;
+    const MEDIA_SEEK: bool = true;
+    const SYSTEM_PLAYBACK: bool = true;
 
     fn audio(&self) -> Option<&AudioFiles> {
         Some(&self.files)
@@ -91,8 +97,11 @@ fn main() -> Result<(), String> {
 fn launch() -> Result<(), String> {
     let mut paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if paths.is_empty() {
-        paths = exact_windows::choose("Open your playlist", Some(("Audio files", "*.wav;*.mp3")))
-            .map_err(|e| e.to_string())?;
+        paths = exact_windows::choose(
+            "Open your playlist",
+            Some(("Media files", "*.wav;*.mp3;*.mp4")),
+        )
+        .map_err(|e| e.to_string())?;
         if paths.is_empty() {
             return Ok(());
         }

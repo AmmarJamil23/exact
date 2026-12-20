@@ -145,6 +145,20 @@ fn length_end(css: &str) -> LengthEnd {
     LengthEnd::Invalid
 }
 
+pub(crate) fn length_template(shape: &str) -> Option<Cow<'_, str>> {
+    // The parser can fold the sample to a single length. The page writes
+    // the original expression, so its final delimiter must survive too.
+    if !matches!(length_end(shape), LengthEnd::Boundary) {
+        return None;
+    }
+    if !shape.contains("-exact-") {
+        return Some(Cow::Borrowed(shape));
+    }
+    let mut css = String::with_capacity(shape.len());
+    exact_kernel_style::style::env::browser_css_text(shape, &mut css);
+    Some(Cow::Owned(css))
+}
+
 fn comparison_css(
     plan: &crate::plan::Plan,
     id: StyleId,
@@ -726,8 +740,8 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::RotateAxis => MergedInto(S::Rotate),
         S::TranslatePercent => MergedInto(S::Translate),
         S::Translate | S::TranslateZ => NotYet("only planar translations have a static printer"),
-        S::AnimationTimeline | S::AnimationRange | S::TimelineScope | S::AnimationTrigger
-        | S::ScrollTimelineName | S::ViewTimelineName | S::ViewTimelineInset => NotYet("timeline values need an animated target and scroll-driven browser cases"),
+        S::AnimationTimeline | S::AnimationRange | S::TimelineScope | S::ScrollTimelineName => Print(Text),
+        S::AnimationTrigger | S::ViewTimelineName | S::ViewTimelineInset => NotYet("timeline values need an animated target and scroll-driven browser cases"),
         S::ShapeOutside => NotYet("a structured value needing a dedicated CSS printer and browser cases"),
     }
 }
@@ -983,6 +997,18 @@ pub(crate) fn value(
         (Printer::Text, RowValue::Placement(v)) => v.css(),
         (Printer::Text, RowValue::Transform(v)) => v.css(),
         (Printer::Text, RowValue::TransformOrigin(v)) => v.css(),
+        (Printer::Text, RowValue::AnimationTimeline(v)) => {
+            if v.clock().is_some() {
+                return Err(format!(
+                    "{} has no CSS equivalent. Use auto for the document timeline or name a scroll timeline.",
+                    v.css()
+                ));
+            }
+            v.css()
+        }
+        (Printer::Text, RowValue::AnimationRange(v)) => v.css(),
+        (Printer::Text, RowValue::TimelineScope(v)) => v.css(),
+        (Printer::Text, RowValue::TimelineName(v)) => v.css(),
         (Printer::Text, RowValue::CornerShape(shape)) => {
             let css = shape.css();
             if css.contains("-exact-") {

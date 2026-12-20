@@ -901,7 +901,7 @@ fn seeded_wrong_lowerings_and_an_unused_helper_are_refused() {
     );
 }
 
-fn helper_rows() -> [(&'static str, &'static str); 12] {
+fn helper_rows() -> [(&'static str, &'static str); 13] {
     use super::expr::Helper::*;
     [
         ("equal", Equal),
@@ -910,6 +910,7 @@ fn helper_rows() -> [(&'static str, &'static str); 12] {
         ("$parsed", Parsed),
         ("$fixed", Fixed),
         ("$decimal", Decimal),
+        ("$styled", Styled),
         ("$range", Range),
         ("$time", Time),
         ("$date", Date),
@@ -1343,6 +1344,9 @@ fn seeded_fixed_buttons_share_only_a_root_press_on_the_rendered_page() {
             r#"<html><body>{}<script>(()=>{{const r=document.currentScript.parentElement;let coldPatch=false;const label="press:j";coldPatch=true;}})();</script></body></html>"#,
             format!(r#"<button data-k="n{id}"></button>"#).repeat(count),
         );
+        census
+            .boots
+            .insert(name.to_owned(), crate::tx_lazy::fixture_boot(&html));
         files.insert(name.to_owned(), html.into_bytes());
     }
     let pages = files.keys().cloned().collect();

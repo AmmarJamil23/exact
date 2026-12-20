@@ -23,7 +23,6 @@ typealias ExactSceneNode = (
   flags: UInt32, generation: UInt32, frame: CGRect, x: CGFloat, y: CGFloat
 )
 struct ExactScenePaint { var background_light: UInt32 = 0, background_dark: UInt32 = 0 }
-enum SceneTable { case paint, scrollplacement, chrome }
 struct ExactSceneScrollPlacement {
   var node, sequence, input_epoch, kind, run: UInt32
   var total: Float
@@ -39,9 +38,6 @@ enum SceneFlag {
   static let stickyTopHeader: UInt32 = 1 << 30
   static let nativeHover: UInt32 = 1, disabled: UInt32 = 2, scrollCompletion: UInt32 = 4
 }
-struct ExactSceneTarget {
-  let revision: UInt64, node: UInt32, generation: UInt32
-}
 final class Snapshot {
   var entries: [InspectorEntry] = []
   var header = (revision: UInt64(1), session: UInt64(1), generation: UInt32(1))
@@ -54,7 +50,9 @@ final class Snapshot {
   func parent(_ id: UInt32) -> Int { parents[id] ?? -1 }
   /// Each row belongs to the node generation that published it: a new mount has its own planner.
   var placements: [UInt32: (generation: UInt32, row: ExactSceneScrollPlacement)] = [:]
+  var refresh: ExactSceneRefresh?
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    if table == .refresh { return refresh as? T }
     if table == .chrome { return ExactSceneChrome(scroll: 8) as? T }
     guard table == .scrollplacement, let held = placements[id], held.generation == generation
     else { return nil }
@@ -81,10 +79,6 @@ func appListRows(
   endSlack?.pointee = host.endSlack
   return host.rowCount
 }
-func postAppNativeEvent(
-  _ raw: UnsafeMutableRawPointer, _ target: ExactSceneTarget,
-  _ kind: UInt32, _ value: String, _ snapshot: Snapshot
-) -> Bool { false }
 struct AppEditorIdle {
   var inputs = 0
   mutating func activity() { inputs += 1 }
@@ -132,8 +126,7 @@ final class SessionView: NSView {
   var rowRecycleAllowed = false
   var scrollReportsStorage: AnyObject?
   var deferredWrites = MacDeferredWrites()
-  var scrollGeometry: SessionView { self }
-  func schedule(_ host: SessionView, node: UInt32) {}
+  let scrollGeometry = RecordingScrollGeometry()
   var hoveredNode: UInt32?
   var snapshot: Snapshot? = Snapshot()
   var testWindow: NSWindow?
@@ -1497,4 +1490,5 @@ MainActor.assumeIsolated {
   precondition(heading.frame == retired)
   checkHeaderTransfer()
   checkNestedWheels(in: root)
+  checkRefresh(in: root)
 }

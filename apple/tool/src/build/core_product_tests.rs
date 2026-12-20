@@ -305,13 +305,9 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         }
     }
     let dev = dynamic_recipe("out", "aarch64-apple-ios", "rust-typography", "inputs", &[]);
-    assert!(dev.iter().any(|a| a.contains(SELECTS)), "{dev:?}");
-    assert!(dev.iter().any(|a| a.contains(DYNAMIC)), "{dev:?}");
-    assert!(dev.iter().any(|a| a.contains("exact_ios_development")));
-    assert!(
-        dev.iter().any(|a| a.contains("exact_typography")),
-        "{dev:?}"
-    );
+    for cfg in [SELECTS, DYNAMIC, IOS_DEVELOPMENT, "exact_typography"] {
+        assert!(dev.iter().any(|a| a.contains(cfg)), "{cfg} in {dev:?}");
+    }
     assert!(!dev.iter().any(|a| a.contains(NO_STD)), "{dev:?}");
     assert!(dev.iter().any(|a| a == "exact-apple-inputs"), "{dev:?}");
     let dev_img = dynamic_recipe(
@@ -329,6 +325,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_typography",
         "exact_native",
         "exact_scene_admission",
+        "exact_apple_markdown",
         "exact_vectors",
         "exact_vector_images",
         "exact_canvas_images",
@@ -472,16 +469,14 @@ fn neither_publisher_of_prebuilt_archives_builds_the_core_product() {
         assert!(text.iter().any(|arg| arg.contains("exact_text_root")));
         assert!(fixed.next().is_none());
     }
-    let resident = [
-        ResidentKind::Core,
-        ResidentKind::Calls,
-        ResidentKind::Canvas,
-        ResidentKind::CanvasCalls,
-    ];
-    for kind in resident {
+    use ResidentKind::{Calls, Canvas, CanvasCalls, Core};
+    for kind in [Core, Calls, Canvas, CanvasCalls] {
         let recipe = prebuilt::Recipe::new(kind);
         for development in [false, true] {
-            let flags = [recipe.rust_flags(development), recipe.archive().to_owned()];
+            let flags = [
+                recipe.rust_flags(development, true),
+                recipe.archive().to_owned(),
+            ];
             assert!(!names(&flags), "{flags:?}");
         }
     }
@@ -526,12 +521,12 @@ fn only_the_observed_link_reports_a_mark() {
     };
     for (own, name) in [(Own::Core, "core"), (Own::Seed, "core-seed")] {
         let shipping = Selected::of(&BuildAction::LinkOwn(own));
-        assert!(!shipping.observed());
+        assert!(!shipping.observed);
         assert_eq!(shipping.suffix(), format!("-{name}"));
         assert_eq!(shipping.named(list()), list());
         assert!(!marks(&shipping));
         let observed = Selected::of(&BuildAction::LinkObserved(own));
-        assert!(observed.observed() && observed.is_some());
+        assert!(observed.observed && observed.is_some());
         assert_eq!(observed.suffix(), format!("-{name}-observed"));
         assert!(marks(&observed));
         let named = observed.named(list());
@@ -952,7 +947,7 @@ fn a_separator_that_stops_a_key_selects_the_route_at_runtime() {
 fn bar_menu_reader_only_enters_selected_products() {
     let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
     for enabled in [false, true] {
-        own.bar_menus = enabled;
+        own.config.bar_menus = enabled;
         let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
         assert_eq!(
@@ -1005,7 +1000,7 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
                 "{element} {file}"
             );
         }
-        own.date_picker = hosts.date_picker.any();
+        own.config.date_picker = hosts.date_picker.any();
         let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
         assert_eq!(
@@ -1080,39 +1075,41 @@ component App:
 }
 
 #[test]
-fn ios_products_link_only_the_control_measurements_they_use() {
+fn ios_products_link_control_measurements_and_markdown_runs_independently() {
     let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
-    let select = contract::compile(
-        r#"component App:
-  view:
-    select aria-label="Mood":
-      option "Calm" value="c"
-"#,
-    )
-    .unwrap();
-    let toggle = contract::compile(
-        "component App:\n  view:\n    input type=\"checkbox\" switch aria-label=\"On\"\n",
-    )
-    .unwrap();
-    let list = contract::compile(
-        "component App:\n  view:\n    list listStyle=\"inset-grouped\":\n      section:\n        row:\n          text \"Map\"\n",
-    ).unwrap();
-    for (app, options, switches, rows) in [
-        (&hello, false, false, false),
-        (&select, true, false, false),
-        (&toggle, false, true, false),
-        (&list, false, false, true),
-    ] {
+    let app =
+        |view: &str| contract::compile(&format!("component App:\n  view:\n    {view}\n")).unwrap();
+    let select = app("select aria-label=\"Mood\":\n      option \"Calm\" value=\"c\"");
+    let toggle = app(r#"input type="checkbox" switch aria-label="On""#);
+    let list = app(
+        "list listStyle=\"inset-grouped\":\n      section:\n        row:\n          text \"Map\"",
+    );
+    let markdown = app(r#"text "**bold**" markup="markdown""#);
+    let cases = [
+        (select, "exact_select_control"),
+        (toggle, "exact_switch_control"),
+        (list, "exact_grouped_rows"),
+        (markdown, "exact_apple_markdown"),
+    ];
+    let plain = native_archive_args(&hello, true);
+    for (app, expected) in &cases {
         let args = native_archive_args(app, true);
-        let has = |flag: &str| args.iter().any(|arg| arg.contains(flag));
-        assert_eq!(has("exact_select_control"), options);
-        assert_eq!(has("exact_switch_control"), switches);
-        assert_eq!(has("exact_grouped_rows"), rows);
+        for &(_, flag) in &cases {
+            assert_eq!(
+                args.iter().any(|arg| arg.contains(flag)),
+                flag == *expected,
+                "{flag} in {args:?}"
+            );
+        }
+        assert!(!plain.iter().any(|arg| arg.contains(expected)));
     }
     let dev = dynamic_recipe("out", "aarch64-apple-ios", "rust-native", "inputs", &[]);
-    assert!(dev.iter().any(|a| a.contains("exact_select_control")));
-    assert!(dev.iter().any(|a| a.contains("exact_switch_control")));
-    assert!(dev.iter().any(|a| a.contains("exact_grouped_rows")));
+    for (_, flag) in cases {
+        assert!(
+            dev.iter().any(|arg| arg.contains(flag)),
+            "{flag} in {dev:?}"
+        );
+    }
 }
 
 fn button_plan(attributes: &str) -> exact_plan::Plan {
@@ -1332,12 +1329,12 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
             true,
         )
         .unwrap();
-    assert!(!unsized_product.button_metrics);
+    assert!(!unsized_product.config.button_metrics);
     let mut promoted = Selected::of(&BuildAction::Link);
     promoted
         .select_app_providers(&button, &serde_json::Value::Null, true)
         .unwrap();
-    assert!(promoted.is_core() && promoted.button_metrics);
+    assert!(promoted.is_core() && promoted.config.button_metrics);
     let mixed = contract::compile(
         r#"component App:
   view:
@@ -1366,7 +1363,7 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
         let before = own.ios_plan(false, ("rust", "aarch64-apple-ios", "session"), false);
         own.select_app_providers(app, &serde_json::Value::Null, true)
             .unwrap();
-        assert_eq!(own.button_metrics, enabled);
+        assert_eq!(own.config.button_metrics, enabled);
         let mut sources = Vec::new();
         swift_link::select_opt_in_hosts(
             app,
@@ -1379,7 +1376,7 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
         )
         .unwrap();
         let (mut header, mut registry) = register(&mut own, app, false, enabled, false, ("", ""));
-        if own.button_metrics {
+        if own.config.button_metrics {
             button_metrics::emit(app, true, &mut sources, &mut header, &mut registry);
         }
         let catalogue = if enabled { "rust-native" } else { "rust" };

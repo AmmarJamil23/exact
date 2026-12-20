@@ -720,6 +720,15 @@ impl Store {
     }
 
     #[cfg(feature = "markdown")]
+    pub fn enter(&self) -> Result<()> {
+        let edit = self.document.borrow().list_break();
+        match edit {
+            Some((at, text)) => self.host_edit(at, &text, Kind::Atomic),
+            None => self.insert_breaks(1),
+        }
+    }
+
+    #[cfg(feature = "markdown")]
     pub fn format(&self, format: crate::Format) -> Result<bool> {
         self.begin_host_action()?;
         if self.is_read_only() || self.is_composing() {

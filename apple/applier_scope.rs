@@ -1,4 +1,4 @@
-// Launch, scheduling and observation are Swift host source, but are not revision application.
+// Launch, scheduling, observation and measurement count toward the Swift host.
 const NON_APPLIER: &[&str] = &[
     "App.swift",
     "AppliedTree.swift",
@@ -25,9 +25,13 @@ const NON_APPLIER: &[&str] = &[
     "DeleteDismissal.swift",
     // Input callbacks read the current scene. TextArea.swift applies the field revision.
     "TextAreaSelection.swift",
+    // Layout sizes private labels. Typography and InlineParagraph update mounted labels.
+    "TextMeasureTypography.swift",
     "LinkOffer.swift",
     // Selection commands post edits through UITextView. They never apply scene revisions.
     "MarkdownMenu.swift",
+    // A pending menu selection waits for Back before sending input to the returning visit.
+    "BarSelection.swift",
     "WindowHost.swift",
     "SplitHost.swift",
     "ArrangementHost.swift",

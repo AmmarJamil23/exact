@@ -179,27 +179,27 @@ impl Dimension {
     /// define is `Auto` — the stand-in for the row's initial value, which
     /// [`StyleProps::to_taffy`] substitutes exactly before lowering.
     pub fn resolve(&self, env: &Env) -> Dimension {
-        match self.clone() {
+        match self {
             Dimension::Env(..) | Dimension::Region(..) => env::resolve_inset(self.clone(), env),
             Dimension::Viewport(unit, n) => Dimension::Points(calc::narrow(
-                f64::from(unit.basis(env)) * f64::from(n) / 100.0,
+                f64::from(unit.basis(env)) * f64::from(*n) / 100.0,
             )),
-            Dimension::Segment(var, x, y, plus) => env::resolve(var, x, y, plus, env),
+            Dimension::Segment(var, x, y, plus) => env::resolve(*var, *x, *y, *plus, env),
             Dimension::Compare(c) if c.undefined(env) => Dimension::Auto,
             Dimension::Compare(c) => match c.substituted(env) {
                 // A tree needs a basis only where it reads a percentage,
                 // and goes to layout with its local insets in it
-                Some(Dimension::Compare(t)) if t == c => match c.value(env, None) {
+                Some(Dimension::Compare(t)) if t == *c => match c.value(env, None) {
                     Some(v) => Dimension::Points(v),
                     None => c
                         .localized(env)
-                        .map_or(Dimension::Compare(c), |d| d.resolve(env)),
+                        .map_or_else(|| Dimension::Compare(c.clone()), |d| d.resolve(env)),
                 },
                 // A text substituted is the row's value it reads as
                 Some(d) => d.resolve(env),
                 None => Dimension::Auto,
             },
-            other => other,
+            other => other.clone(),
         }
     }
 
@@ -1056,16 +1056,18 @@ impl StyleProps {
     pub fn unpadded(&self, env: &Env) -> bool {
         let (down, across) = (cells::ROW, cells::COLUMN);
         [
-            self.padding_top.spaced(env, down),
-            self.padding_right.spaced(env, across),
-            self.padding_bottom.spaced(env, down),
-            self.padding_left.spaced(env, across),
+            (&self.padding_top, down),
+            (&self.padding_right, across),
+            (&self.padding_bottom, down),
+            (&self.padding_left, across),
         ]
         .into_iter()
-        .all(|p| match p.resolve(env) {
+        .all(|(p, step)| match p.spaced(env, step).resolve(env) {
+            Dimension::Auto => true,
             Dimension::Points(v) => v <= 0.0,
             Dimension::Percent(v) => v / 100.0 <= 0.0,
-            _ => p.lp_is_zero(env),
+            Dimension::Intrinsic(_) | Dimension::Calc(..) | Dimension::Compare(_) => false,
+            _ => unreachable!("resolved above"),
         }) && self.border_widths().into_iter().all(|w| w.to_bits() == 0)
     }
 

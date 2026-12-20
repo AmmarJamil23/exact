@@ -926,3 +926,69 @@ fn undimmed_requires_the_live_root_and_an_authored_limit() {
         assert!(scene.inert(base) && !scene.inert(root));
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn requested_sheet_stop_is_scoped_to_the_declared_route_and_survives_edits() {
+    let source = r#"
+routes nav:
+  home "/":
+    detail "/detail" modal detents="large 300"
+component App:
+  state stop = "300"
+  state serial = 0
+  state count = 0
+  action choose(value: string):
+    stop = value
+    serial = serial + 1
+  action bump:
+    count = count + 1
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}`:
+            text "Presenter"
+        if e.name == "detail":
+          column navigationKey=`${e.id}` navigationSelectedDetent=stop navigationDetentRequest=serial navigationGrabber=(count == 0 ? "visible" : "hidden") navigationBar="none" position="absolute" inset=0 testId="detail":
+            text `Count ${count}`
+            button "Grow" press=choose("large") testId="grow"
+            button "Shrink" press=choose("300") testId="shrink"
+            button "Clear" press=choose("") testId="clear"
+            button "Other" press=choose("medium") testId="other"
+            button "Bump" press=bump testId="bump"
+"#;
+    let plan = compile(source);
+    let mut engine = grouped::uikit(&plan, host(sample_at(390., 810.).viewport()));
+    engine.open("/detail").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let root = node_id(&mut engine, "detail");
+    let mut grabber = 1;
+    for (id, expected, request) in [
+        ("", 2, 0),
+        ("grow", 1, 1),
+        ("bump", 1, 1),
+        ("grow", 1, 2),
+        ("other", 0, 0),
+        ("shrink", 2, 4),
+        ("clear", 1, 5),
+    ] {
+        if !id.is_empty() {
+            let node = node_id(&mut engine, id);
+            assert_eq!(
+                engine.post(exact_engine_api::Event::Press { node }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+        }
+        let (chrome, _) = scene.row::<exact_scene::Chrome>(root).unwrap();
+        assert_eq!(chrome.selected_detent, expected, "{id}");
+        assert_eq!(chrome.detent_request, request, "{id}");
+        if id == "bump" {
+            grabber = 2;
+        }
+        assert_eq!(chrome.sheet_grabber, grabber, "{id}");
+    }
+}

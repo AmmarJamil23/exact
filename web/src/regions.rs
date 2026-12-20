@@ -9,15 +9,13 @@ mod cold;
 mod drafts;
 #[path = "literal_regions.rs"]
 pub(crate) mod literal;
-#[path = "local_delivery.rs"]
-mod local_delivery;
 #[path = "press_rows.rs"]
 mod press;
 #[path = "scalar_region.rs"]
 mod scalar;
 use press::PressRows;
 mod data_arms;
-pub(crate) use data_arms::route_test;
+pub(crate) use data_arms::RouteTargets;
 mod data_library;
 pub(crate) mod data_split;
 mod eligibility;
@@ -60,14 +58,9 @@ impl Document {
     pub(crate) fn remap_ranges(
         &mut self,
         map: impl Fn(usize) -> usize,
-        mut resolve: impl FnMut(&str) -> String,
+        mut expand: impl FnMut(&mut String),
     ) {
         self.view = map(self.view.start)..map(self.view.end);
-        let mut expand = |text: &mut String| {
-            if text.contains(crate::css_sheet::Sheet::MARK) {
-                *text = resolve(text);
-            }
-        };
         for edit in &mut self.edits {
             edit.range = map(edit.range.start)..map(edit.range.end);
             // Preserve the independent edit check across CSS expansion.
@@ -163,8 +156,7 @@ struct Handoff<'a> {
     literal_build: bool,
     redirects: bool,
     timers: bool,
-    covering: bool,
-    tabpanel_covering: bool,
+    covering: String,
     keep_covering: bool,
     route_url: &'a str,
     /// The route-to-template manifest, the module's first statement: the host reads it
@@ -220,7 +212,6 @@ fn continuation(
         redirects,
         timers,
         covering,
-        tabpanel_covering,
         keep_covering: _,
         route_url,
         paths,
@@ -309,9 +300,9 @@ fn continuation(
     });
     // A refused view keeps the committed address. Only a failed stamp restores the source entry.
     js.push_str("if(traversing==='stamp'&&verdict==='CommitRefused')return turn.error;");
-    if covering {
+    if !covering.is_empty() {
         js.push_str("if(verdict==='Accepted'&&regionState.needsCover)");
-        js.push_str(&crate::output::covering_script_if(true, tabpanel_covering));
+        js.push_str(&covering);
     }
     js.push_str(if redirects {
         "}finally{traversing=false;}};};}"
@@ -319,7 +310,7 @@ fn continuation(
         "}finally{traversing=false;}};}"
     });
     if local {
-        local_delivery::check(&js)?;
+        crate::mutation::check_local_delivery(&js)?;
     }
     Ok(js)
 }
@@ -605,6 +596,15 @@ fn false_gate_slots(
     plan.facts.publication_work.record_timer_guard(entry);
     // Keep the router evaluation-cache probe active for linear-work verification tests.
     let _ = plan.evaluation_router().ok()?;
+    false_reads(plan, runner, gate, varying_url)
+}
+
+fn false_reads(
+    plan: &Plan,
+    runner: &DevStyleSnapshot,
+    gate: Code,
+    varying_url: bool,
+) -> Option<BTreeSet<u32>> {
     let result = runner.eval_root_tracking(gate).ok()?;
     if result.value != Value::Bool(false) {
         return None;

@@ -1,4 +1,4 @@
-//! Resolve app source ownership before compiling a desktop TypeScript module.
+//! Resolve app source ownership before compiling a native TypeScript module.
 use super::*;
 
 /// Include transitive imports and probes for package resolution in development.
@@ -31,6 +31,7 @@ pub fn compile(
     declarations: &str,
     sources: &[String],
     release: bool,
+    env: &PublicEnv,
 ) -> Result<Vec<u8>, String> {
     let mode = if release {
         BuildMode::Release
@@ -39,17 +40,5 @@ pub fn compile(
             skip_typecheck: false,
         }
     };
-    let app = dir.canonicalize().map_err(|e| e.to_string())?;
-    let request = BuildRequest {
-        app_dir: &app,
-        entry_file: "app.ts",
-        contract_dts: declarations,
-        expected_sources: sources,
-        dep_root: None,
-        grants: Default::default(),
-        mode,
-    };
-    build_with_hoisted_packages(&request)
-        .and_then(|built| compile_to_ibc(&built))
-        .map_err(|e| format!("app.ts [{}]: {e}", e.code()))
+    app_bytecode_with_env(dir, declarations, sources, mode, env)
 }

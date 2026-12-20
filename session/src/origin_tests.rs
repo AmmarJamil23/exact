@@ -71,6 +71,7 @@ impl Door for Counting {
         &self,
         work: Posted<CollectionCapability>,
     ) -> Result<(), Box<NotPosted<CollectionCapability>>> {
+        assert_ne!(self.1.get().pumps, 0, "arm the session wake before posting");
         bump(&self.1, |c| c.posts += 1);
         Door::post(&self.0, work)
     }
@@ -126,14 +127,7 @@ fn launched_at<D: Door>(
     let (tell, inbox) = mpsc::channel();
     let count = Shared::default();
     let shared = count.clone();
-    let engine = launch(
-        &inbox,
-        tell,
-        app,
-        Some(data.into()),
-        || Ok(()),
-        |w| door(w, shared),
-    )?;
+    let engine = launch(tell, app, Some(data.into()), || Ok(()), |w| door(w, shared))?;
     let mut me = Hostless {
         engine,
         inbox,
@@ -405,8 +399,8 @@ fn launch_admits_flat_and_projected_account_envelopes_before_refusing_the_direct
             (Some(app.join("stores/notes")), app.join("stores")),
             (None, app.join(".exact/data")),
         ] {
-            let (send, receive) = mpsc::channel();
-            let reason = launch(&receive, send, &app, data, || Ok(()), |writer| writer)
+            let (send, _receive) = mpsc::channel();
+            let reason = launch(send, &app, data, || Ok(()), |writer| writer)
                 .err()
                 .expect("an installation directory must refuse the account");
             assert!(reason.contains("account-capable directory"), "{reason}");

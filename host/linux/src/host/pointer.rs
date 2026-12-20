@@ -74,6 +74,11 @@ where
         self.settle()
     }
 
+    /// A passive repaint can wait until the current press resolves.
+    pub fn pointer_pressed(&self) -> bool {
+        self.pressed.is_some()
+    }
+
     /// The pointer's button came up at a point: the control it went down on is pressed if
     /// the pointer is still on it.
     pub fn pointer_up(&mut self, x: f32, y: f32) -> Result<(), String> {

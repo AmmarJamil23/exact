@@ -691,7 +691,7 @@
   },
   {
    "property": "navigationGrabber",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "the browser has no native sheet detents or grabber"
   },
   {
    "property": "wakelock",
@@ -840,6 +840,14 @@
   {
    "property": "tabBarMinimize",
    "reason": "the browser draws the authored tabs without a native tab bar"
+  },
+  {
+   "property": "navigationSelectedDetent",
+   "reason": "the browser has no native sheet detents or grabber"
+  },
+  {
+   "property": "navigationDetentRequest",
+   "reason": "the browser has no native sheet detents or grabber"
   }
  ],
  "View": {

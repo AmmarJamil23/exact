@@ -9,7 +9,11 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
-    println!("cargo:rustc-check-cfg=cfg(exact_mac_markdown)");
+    println!("cargo:rustc-check-cfg=cfg(exact_markdown_runs)");
+    let enabled = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
+    if enabled("APPLE_MARKDOWN") || (enabled("TIER2_TEXT") && !enabled("CORE_PRODUCT")) {
+        println!("cargo:rustc-cfg=exact_markdown_runs");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_native)");
     println!("cargo:rustc-check-cfg=cfg(exact_select_control)");
     println!("cargo:rustc-check-cfg=cfg(exact_switch_control)");

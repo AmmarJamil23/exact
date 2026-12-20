@@ -486,7 +486,13 @@ fn build(session: &mut contract::CompileSession, options: &Options) -> ExitCode 
     let built_ts = if has_module {
         let declarations = declarations.as_ref().expect("the module has declarations");
         let source_plan = declarations.widget_sources.as_ref().unwrap_or(&plan);
-        match ts::build(options, source_plan, &module, &declarations.text) {
+        match ts::build(
+            options,
+            source_plan,
+            source_map,
+            &module,
+            &declarations.text,
+        ) {
             Ok(built) => Some(built),
             Err(refusal) => return report_all(session, &[refusal], &warnings, json, 1),
         }

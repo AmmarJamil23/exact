@@ -18,6 +18,151 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    /// Refill a locally drawn list before resolving the press. Only the
+    /// final state is frozen. The list program excludes scroll handlers.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn press_after_scroll(
+        &mut self,
+        owner: u32,
+        generation: u32,
+        positions: [Option<ScrollPosition>; 2],
+        index: usize,
+        key: &str,
+    ) -> Result<Option<(u32, u32)>, String> {
+        if !self.has_scroller(owner) {
+            return Ok(None);
+        }
+        for position in positions.into_iter().flatten() {
+            if self.post_scroll(owner, position) {
+                self.drain_input();
+            }
+        }
+        let target = self.engine.list_press_target(owner, generation, index, key);
+        if let Some((node, _)) = target {
+            self.prevented = false;
+            self.engine.post(Event::Press { node });
+        }
+        self.settle_from(target.is_some())?;
+        Ok(target)
+    }
+
+    fn palette(&self) -> crate::paint::Palette {
+        crate::paint::Palette {
+            dark: self.dark,
+            ..Default::default()
+        }
+    }
+
+    /// Recheck covering panels before the next paint. Their opacity
+    /// can change even when layout and the engine revision stay put.
+    pub fn set_dark(&mut self, dark: bool) {
+        if self.dark != dark {
+            self.dark = dark;
+            self.refresh_navigation();
+            self.stale = true;
+        }
+    }
+
+    /// Field background and text in RGBA order for a native dark editor.
+    pub fn dark_field_colors(&self, node: u32) -> Option<(u32, u32)> {
+        use exact_scene::ColourRole::{Field, FieldText};
+        let colors = self
+            .palette()
+            .at(&self.snapshot, &self.companion, Some(node));
+        if !colors.dark {
+            return None;
+        }
+        Some((colors.role(Field)?, colors.role(FieldText)?))
+    }
+
+    pub(super) fn refresh_navigation(&mut self) {
+        let navigation = crate::navigation::Navigation::read(
+            &self.snapshot,
+            &self.companion,
+            self.engine.selected_tab_orders(),
+            self.palette(),
+        );
+        if (navigation.visit, &navigation.panels)
+            != (self.navigation.visit, &self.navigation.panels)
+        {
+            self.menus.dismiss(0);
+            self.editor = None;
+        } else {
+            self.menus.refresh(&self.snapshot, &self.companion, |n| {
+                navigation.covered(&self.snapshot, n)
+            });
+        }
+        self.navigation = navigation;
+        self.navigation.back = self.engine.back_top_visit().is_some();
+        if self.editor.as_ref().is_some_and(|e| {
+            let field = e.field;
+            self.inert(field.node)
+                || self
+                    .snapshot
+                    .item(field.node)
+                    .is_none_or(|i| i.node.generation != field.generation)
+        }) {
+            self.editor = None;
+        }
+    }
+
+    pub(super) fn command(&mut self, name: &str, arguments: &[Value]) {
+        #[cfg(feature = "commands")]
+        if let Some((id, edit)) = exact_core_engine::EditorCommand::read(name, arguments) {
+            self.aimed.push(Aim::Element(Aimed::Edit(edit), id));
+            return;
+        }
+        let word = |at: usize| arguments.get(at).and_then(Value::as_str);
+        match (name, word(0)) {
+            #[cfg(all(target_os = "linux", feature = "signed-live"))]
+            ("deliveryCheck", _) if arguments.is_empty() => self.delivery = Some(Request::Check),
+            #[cfg(all(target_os = "linux", feature = "signed-live"))]
+            ("deliveryActivate", _) if arguments.is_empty() => {
+                self.delivery = Some(Request::Activate)
+            }
+            #[cfg(feature = "desktop-audio")]
+            ("fastSeek", Some(id)) => {
+                if let (Some(seek), [_, Value::Number(seconds)]) = (&self.seek, arguments) {
+                    if seconds.is_finite() {
+                        if let Some(track) = editor_node(&self.companion, id)
+                            .and_then(|node| self.companion.audio.get(&node))
+                        {
+                            seek(track, *seconds);
+                        }
+                    }
+                }
+            }
+            ("preventDefault", _) => self.prevented = true,
+            ("close", None | Some("")) => self.closed = true,
+            ("close", Some(dialog)) => {
+                self.engine.close_terminal_modal_silently(dialog);
+            }
+            ("blur", _) => {
+                self.blur = self.editor.as_ref().map(|e| e.field);
+                self.stale |= self.blur.is_some();
+            }
+            ("focus", Some(target)) => self
+                .aimed
+                .push(Aim::Element(Aimed::Focus, target.to_string())),
+            #[cfg(feature = "list-seek")]
+            ("scrollIntoView", Some(_)) if arguments.len() == 7 && self.native_aim.is_none() => {
+                self.aimed.push(Aim::Row(arguments.to_vec()));
+            }
+            ("scrollIntoView", Some(target)) => {
+                self.aimed
+                    .push(Aim::Element(Aimed::Reveal, target.to_string()));
+            }
+            _ => {}
+        }
+    }
+
+    /// A seek names a unique element in the committed action's input frame.
+    /// The presenter must still verify the decoder load before seeking.
+    #[cfg(feature = "desktop-audio")]
+    pub fn on_media_seek(&mut self, seek: impl Fn(&crate::AudioTrack, f64) + 'static) {
+        self.seek = Some(Box::new(seek));
+    }
+
     pub(super) fn apply_aims(&mut self) {
         for aim in std::mem::take(&mut self.aimed) {
             let (name, target) = match aim {
@@ -140,6 +285,26 @@ where
         self.copy = Some(Box::new(write));
     }
 
+    /// Receive the first text save of a committed press. The embedding
+    /// checks the grant, foreground window and chosen destination.
+    #[cfg(feature = "text-export")]
+    pub fn on_text_export(&mut self, export: impl Fn(&str, &str) + 'static) {
+        self.export = Some(Box::new(export));
+    }
+
+    #[cfg(feature = "text-export")]
+    pub(super) fn export_text(&self, commands: &[(String, Vec<Value>)]) {
+        let Some(export) = &self.export else { return };
+        let Some((_, args)) = commands.iter().find(|(name, _)| name == "saveFile") else {
+            return;
+        };
+        if let [id, Value::Option(None), name, text] = args.as_slice() {
+            if let (Some(_), Some(name), Some(text)) = (id.as_str(), name.as_str(), text.as_str()) {
+                export(name, text);
+            }
+        }
+    }
+
     pub(super) fn painted_focus(&self) -> (Option<u32>, Option<u32>) {
         let field = self.focus.filter(|&focus| self.editable(focus));
         let ring = self.focus.filter(|_| self.ring).or(field);
@@ -194,7 +359,7 @@ where
         paint_with::<HARDWARE>(
             &self.view(),
             &self.navigation,
-            Default::default(),
+            self.palette(),
             None,
             pixels,
             native,
@@ -240,6 +405,7 @@ where
         crate::paint::paint_static::<HARDWARE>(
             &self.view(),
             &self.navigation,
+            self.palette(),
             pixels,
             quads,
             previous,

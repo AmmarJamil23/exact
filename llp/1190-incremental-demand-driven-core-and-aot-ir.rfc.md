@@ -271,6 +271,8 @@ A write updates each branch count by the change in its edited child’s count. S
 
 `Revision` is a session-wide `u64` evaluation clock. Scene epochs and acknowledgements have their own identities. Each turn obtains a fresh per-slot deduplication stamp from a strictly increasing clock. Per-column first-touch and dedup mark arrays live in non-rollback bookkeeping outside `TxnJournal`, so journal replay never restores burned marks. Neither clock nor its issued marks rewinds on refusal. Reserve sufficient stamp space and bounded protocol outcome storage **before admission consumes the completion**; a failed reservation is an admission refusal that consumes nothing, runs no turn and skips both refusal steps. Retire the issuing session before wraparound.
 
+The session reuses eight demand scratch lists across turns. Commit and rollback clear each list and keep at most 2 KiB of its storage. Only commit swaps the new notification list with the published one. A refused burst leaves the previous notifications intact (`demand_scratch_survives_commit_and_bounds_refused_bursts`).
+
 The chronological phase order of an accepted turn is strictly fixed:
 
 | Phase | Source image and verification rule |
@@ -421,6 +423,9 @@ marker can each take a snapshot without allocating. Adding a second
 entry reserves a slice before changing the order. Removing either
 entry stores the survivor inline
 (`a_single_row_keeps_its_handle_and_width_without_allocating`).
+A move within a small order rotates the affected slice in place. It returns the rendered
+offsets before and after the move, including across zero-width markers
+(`moving_a_small_row_in_place_preserves_rendered_widths`).
 Removing the last entry releases the order arena and the keyed row
 directory. A snapshot keeps its own rows and order until it drops.
 
@@ -697,7 +702,7 @@ A created or updated record shares the current row with the reader. An unpublish
 
 Iterators keep one page handle per level and visit occupied slots in order. The encoder writes the edits and child splices directly into the reserved output. In `encoding_interleaved_children_allocates_only_the_output`, 145 nodes and 49 child orders take one allocation. Synchronous preparation keeps two candidates per hash bucket in each of two 32-bucket tables. One shares entire property records. The other shares equal sections across records with different labels. A hit requires full equality and promotes the matching candidate. A write to a shared record leaves its other readers unchanged.
 
-Each mounted box subscribes to its own inset edges even when it reuses a computed style. A change to the environment clears the mount cache before the next lookup. The journal keeps room for four layout preimages between turns and grows by sixteen per page during a larger turn. Growing the journal preserves the addresses of earlier entries.
+Each mounted box subscribes to its own inset edges even when it reuses a computed style. Both synchronous and asynchronous removal end those subscriptions in the same turn so a later inset change visits only live boxes. A change to the environment clears the mount cache before the next lookup. The journal keeps room for four layout preimages between turns and grows by sixteen per page during a larger turn. Growing the journal preserves the addresses of earlier entries.
 
 **Splice composition.** `coalesce_splices(pending_against_acked, next_turn_edits)` is a pure function. Its first argument names the acknowledged epoch and order roots, the immutable prefix already sent if any, and the projected head after pending edits. Its second names the expected head and gives edits in execution order. A mismatched epoch, head, parent or required anchor, or an output head not past the input head, returns `Err(StaleBase)`, so a list is never taken twice (`1190/splice-replay`). No operand changes. Admission of a source receipt alone does not establish a scene base.
 
@@ -869,7 +874,18 @@ AppKit admits `caret-color` as paint. Its linked operations distinguish an expli
 
 Generate `TableDesc { tag, key_size, row_size, row_align }` from the owning schema, including `scene/tables/scene.json` under LLP 1185.000 D1. Typed accessors validate descriptors at the boundary. One implementation over aligned byte slices performs table lookup, insert, erase, copy and delta encoding. Session-owned instances share the implementation of keyed open addressing. Fixed-width slot addressing covers tables that require no hash. A single descriptor store replaces repeated collection, serializer and formatting instantiations across row shapes.
 
+A key of up to 22 bytes fits in its index entry. A bucket with one key holds
+the entry inline. A slab holds up to 64 rows with at most 4 KiB of row
+storage. A row whose aligned stride exceeds 4 KiB gets its own slab.
+Removing the last row releases the slab. Emptying the table also releases the directory
+and free list (`aligned_slabs_release_empty_pages_and_reuse_their_slots`).
+
 Generate `FieldDesc` with field id, wire kind, offset and bounds, and `TypeDesc` with tag, version and field span. The binary codec uses the owning format's declared byte order, alignment and version. Validate section lengths, limits, discriminants, offset arithmetic and alignment before reserving storage or exposing a typed value. `plan/tables/format.json` remains the plan-format authority. The loader validates supported existing plan versions. In-process scene delivery uses typed slices. The **binary decoder** handles binary plan, value and scene records. The separate HTTP streaming JSON decoder uses the field descriptors to build C3 receipts. Each decoder has its own calibration.
+
+The decoder keeps the first eight fields on the stack during validation. Only a valid
+record reserves its output vector. Longer records read the remaining fields
+again from the validated view
+(`a_long_record_validates_its_last_field_before_allocating`).
 
 The evaluator estimates the size of a join once. Count the separators and cap the estimate for the items at 16 KiB. The value encoder caps its initial estimate for a list or record at 64 KiB plus the five-byte header. Both buffers grow as needed within the operation’s limits. With one 16 KiB string and 4,095 empty strings, `lists_parity` and `value_codec_parity` check that each buffer holds at most twice the output length.
 
@@ -892,6 +908,8 @@ With a 240 px child in a 100 px port, scrolling to the end and moving by −25 a
 A regional row records the paint choice within its own binding. The paint reader uses that binding’s slice of the operation table. A grid-column operand names a typed template in the session's layout driver. Plans with grid templates or safe-area operands enter through session boot, which supplies those layout resources. The product generator emits the templates from authored declarations and supplies their table when it selects the grid layout link. A safe-area operand carries one physical edge and a signed adjustment in layout units. The optional viewport link accepts all four edges as one sample, and each edge has an index of the boxes whose winning declarations read it. The scene's extended layout byte uses bit 2 for typography and bit 3 for pointer events, after border and scroll bounds. Typography is two little-endian words for letter spacing and line clamp followed by bytes for white space, overflow and the node’s authored decoration. Pointer events is one boolean byte.
 
 Component expansion can leave a template with only text, literal strings and finite numbers. The compiler joins these once, spelling numbers as the evaluator does. An expression with a live input still runs at evaluation. Each literal minimum in `repeat(auto-fill, minmax(…px, 1fr))` thus selects a fixed template. The solver chooses the column count from the available content width after padding, including any local safe-area padding.
+
+A column track can take the minimum of two lengths in px, rem or percent. The template keeps both operands until layout knows the root font size and the available width. With `repeat(auto-fit, minmax(min(100%, 140px), 1fr))`, a 320 px grid fits two 160 px columns. The third item starts the second row. A 100 px grid fits one 100 px column. A generated product links the root font reader when a track uses rem, even under a parent with a fixed font size.
 
 The layout driver reads `justify-items` from the computed container. It shares the standard `align-self` keywords except `auto`. A change of alignment alone can move a capped card within its track. The check `adaptive_grid_uses_available_width_and_centers_capped_cards` varies alignment and insets independently in both the generated and dynamic engines.
 
@@ -1114,7 +1132,7 @@ A hostless region mounts a keyed collection at its container and at each repeate
 
 A forest in that interval preserves the authored parents and order of static and repeated nodes. Each keyed row identifies its declaration and layout kind. Nested properties, child order and instance frames commit in the same turn. Its operations and its admission shape check are one generated link; a product whose plan has no region names neither. The subject and the selected arm read the candidate slot image. An each row evaluates the declared key, item and index. Equal keys have distinct occurrence identities in input order. Only changes to the subscribed slots reevaluate the region. A reevaluation runs every row's key and text again, so appending one row to n evaluates n + 1 rows; retained rows keep their scene identity and only changed rows are edited. Its edits and updated subscriptions commit with the slot write. A when selects its corresponding arm; an empty arm contributes no child, and an each still evaluates every key. A text or test-id binding whose evaluation the reference refuses is unset and its turn commits. The bytes a region's rows materialize are bounded together before any row is installed. A mounted container may include a keyed text collection between ordinary siblings. Its marker keeps its place when the collection is empty. An arm occurrence owns its local slots from entry to removal. A retained key keeps those slots across a move. An event evaluates its arguments and action in the frame of the addressed occurrence. Local writes and the replacement set of live occurrences commit with the scene. Static text and nested when and each arms contribute their text nodes at the declared position. A rendered identity includes its declaration and the full chain of enclosing branch and occurrence keys. An at-read derive executes its selected body in the lexical frame of its owner. Its reads subscribe the caller, including reads through other derives. The caller shares its iteration and call budget with nested bodies. An owned frame is available to its descendants and to events on its retained occurrence.
 
-An AppKit image binding can evaluate to a named icon token. If the plan gives that token an SF Symbol, resolve it when writing the image source. Mount, update and repeated rows share the write. A literal icon already carries its source. Other image sources pass through unchanged.
+When an image binding names a Forma icon by token or SF Symbol, the engine writes the same source as a literal on mount and update, including in keyed rows. The plan reader keeps the SF Symbol, SVG asset, path and fill rule together so Apple hosts can select a symbol or template and path renderers can preserve cutouts (LLP 1224.000 D2). Other image sources pass through unchanged. `computed_icon_names_match_literal_symbols_in_the_window_and_its_rows` checks each image before and after a press.
 
 The image-capable catalogue publishes the settled source of a sized image as a URL, bundled asset or resolved system symbol. It uses the same retained property on a full or incremental publication. The property block reserves bit 12 for this UTF-8 string, bit 13 for a link destination and bit 14 for a field placeholder. Both strings use the same length-prefixed encoding. A captured Return targets a published, enabled single-line field with a submit handler. A refused revision cannot authorize Return. A composition retains the displayed value until the matching interaction completes or cancels. A catalogue without image rows refuses the image at admission.
 

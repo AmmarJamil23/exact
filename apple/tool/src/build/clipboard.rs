@@ -68,21 +68,7 @@ pub(in crate::build) fn attach_swift_adapter(
         } else {
             out.to_path_buf()
         };
-        let module_path = module_dir.join(format!("{module}.swiftmodule"));
-        let mut command = strings(&[
-            "swiftc",
-            "-parse-as-library",
-            "-Osize",
-            "-whole-module-optimization",
-            "-swift-version",
-            "6",
-            "-module-name",
-            module,
-            "-sdk",
-            sdk,
-            "-target",
-            triple,
-        ]);
+        let mut command = swift_link::optimized_module(module, "6", sdk, triple);
         if let Some(include) = extra_include {
             command.extend(strings(&["-I", &include.display().to_string()]));
         }
@@ -91,19 +77,12 @@ pub(in crate::build) fn attach_swift_adapter(
             &out.display().to_string(),
             "-emit-library",
             "-static",
-            "-emit-module",
-            "-emit-module-path",
-            &module_path.display().to_string(),
         ]));
+        swift_link::emit_module(&mut command, &module_dir, module);
         command.extend_from_slice(&flags);
         if link.is_some() && module == "ExactModules" {
-            command.extend([
-                "-enable-library-evolution".into(),
-                "-emit-module-interface-path".into(),
-                out.join("ExactModules.swiftinterface")
-                    .display()
-                    .to_string(),
-            ]);
+            command.push("-enable-library-evolution".into());
+            swift_link::emit_interface(&mut command, out, module);
         }
         command.extend(sources.iter().map(|s| s.display().to_string()));
         command.extend(["-o".into(), archive.display().to_string()]);

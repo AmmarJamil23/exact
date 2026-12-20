@@ -38,7 +38,7 @@ fn worker_single_line_cache_matches_uncached_coretext_bit_for_bit() {
     let txt =
         fs::read_to_string(root.join("host/macos/swift/Text.swift")).expect("read Text.swift");
     let cut3 = txt
-        .find("private struct MacLabelText")
+        .find("struct MacLabelText")
         .expect("MacLabelText marker");
     fs::write(dir.join("TextMeasure.swift"), &txt[..cut3]).expect("write TextMeasure.swift");
 

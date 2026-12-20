@@ -19,6 +19,7 @@ mod decorations;
 mod drag;
 mod enums;
 mod expr;
+pub(crate) use expr::MAX_TREE_DEPTH;
 mod json;
 mod keyframes;
 mod layout_step;

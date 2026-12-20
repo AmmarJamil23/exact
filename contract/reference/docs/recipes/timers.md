@@ -1,8 +1,9 @@
 # Recipe: timers
 
-A `task`, the root's ([a child's](timer-in-a-component.md)), is the only timer: `every(ms,
-action)` repeats, `after(ms, action)` fires once, `when cond` arms it while it holds, so
-start and stop are a state. A countdown, its readout and button in the list's first row:
+Declare a `task` in the root or in [a child that stays mounted](timer-in-a-component.md).
+`every(ms, action)` repeats and `after(ms, action)` fires once. Use `when cond` to run
+the timer only while a condition holds. This countdown puts the readout and button in
+the list's first row.
 
 ```contract
 routes nav

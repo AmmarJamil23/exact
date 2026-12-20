@@ -1793,7 +1793,7 @@ component App:
 ```
 
 ```text
-4:3 [route-shadowed] an earlier pattern fully shadows newPerson
+4:3 [route-shadowed] person and newPerson both match /people/new. Choose disjoint patterns.
 ```
 
 ### `route-parent-param`

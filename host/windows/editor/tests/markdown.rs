@@ -9,6 +9,52 @@ const FIELD: Field = Field {
 };
 
 #[test]
+fn seeded_enter_continues_only_the_current_complete_item() {
+    let at_end = |text: &str| {
+        let mut doc = Document::new(FIELD, 1, text).unwrap().with_markdown();
+        doc.select(doc.units()..doc.units()).unwrap();
+        doc
+    };
+    let src = "星\n- [X] 茶🦊\r\n- [x] Leave this alone";
+    let mut doc = at_end(src);
+    let end = src.split('\r').next().unwrap().encode_utf16().count();
+    doc.select(end..end).unwrap();
+    let (at, text) = doc.list_break().unwrap();
+    assert_eq!(at, end..end);
+    assert_eq!(text, "\n- [ ] ");
+    doc.replace(at, &text).unwrap();
+    assert_eq!(doc.list_break(), Some((end + 1..end + 7, String::new())));
+    doc.select(end - 2..end + 7).unwrap();
+    assert_eq!(doc.list_break(), None);
+    let mut ordered = at_end("9. tea\n10. next");
+    ordered.select(6..6).unwrap();
+    assert_eq!(ordered.list_break(), Some((6..6, "\n10. ".into())));
+    ordered.select(5..5).unwrap();
+    assert_eq!(ordered.list_break(), None);
+    let mut task = at_end("- [ ] tea");
+    task.set_limit(task.units() + 6);
+    assert_eq!(task.list_break(), None);
+    task.set_limit(task.units() + 7);
+    assert!(task.list_break().is_some());
+    task.mark(Some(6..9)).unwrap();
+    assert_eq!(task.list_break(), None);
+    for text in [
+        "name",
+        "---",
+        "```\n- list",
+        "title | price\n--- | ---\n- tea | 4",
+    ] {
+        assert_eq!(at_end(text).list_break(), None, "{text}");
+    }
+    let line = format!("* {}", "a".repeat(4094));
+    assert_eq!(
+        at_end(&line).list_break(),
+        Some((4096..4096, "\n* ".into()))
+    );
+    assert_eq!(at_end(&format!("{line}b")).list_break(), None);
+}
+
+#[test]
 fn seeded_fence_edit_restores_multiline_emphasis_and_utf16_positions() {
     let src = "````\r\n\r\n🦊 *one\r\ntwo*\r\n\r\n```\n\n*three*\n";
     let mut doc = Document::new(FIELD, 1, src).unwrap().with_markdown();

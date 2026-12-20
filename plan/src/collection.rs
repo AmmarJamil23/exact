@@ -63,15 +63,14 @@
 //! the repeat identified by the declaration, using its ordinary row and key
 //! code. Row handlers see the same projected values as the presented rows.
 
-use crate::bytes::{Reader, Writer, MAX_COUNT};
+use crate::bytes::{Reader, SmallSet, Writer, MAX_COUNT};
 use crate::{
     table_id, ActionsId, BindingKind, Code, FetchesId, FieldsId, Opcode, Operand, Plan, PlanError,
     RegionKind, RegionsId, SlotsId, Stdlib, StrId, TypeKind, TypesId,
 };
 use alloc::{
-    borrow::ToOwned,
+    borrow::{Cow, ToOwned},
     boxed::Box,
-    collections::{BTreeMap as HashMap, BTreeSet as HashSet},
     string::String,
     vec,
     vec::Vec,
@@ -146,6 +145,25 @@ pub fn served_graphql_pointer(path: &str) -> bool {
         })
 }
 
+#[inline]
+pub(super) fn unescape_pointer_token(token: &str) -> Option<Cow<'_, str>> {
+    if !token.as_bytes().contains(&b'~') {
+        return Some(Cow::Borrowed(token));
+    }
+    let mut parts = token.split('~');
+    let mut unescaped = String::with_capacity(token.len());
+    unescaped.push_str(parts.next().unwrap());
+    for part in parts {
+        unescaped.push(match part.as_bytes().first()? {
+            b'0' => '~',
+            b'1' => '/',
+            _ => return None,
+        });
+        unescaped.push_str(&part[1..]);
+    }
+    Some(Cow::Owned(unescaped))
+}
+
 /// Unescaped RFC 6901 tokens of a non-empty pointer starting with `/`, or `None` if invalid.
 #[inline]
 pub fn parse_field_pointer(p: &str) -> Option<Vec<String>> {
@@ -157,42 +175,45 @@ pub fn parse_field_pointer(p: &str) -> Option<Vec<String>> {
     }
     let mut out = Vec::with_capacity(count);
     for token in segments {
-        let mut parts = token.split('~');
-        let mut unescaped = String::with_capacity(token.len());
-        unescaped.push_str(parts.next().unwrap());
-        for part in parts {
-            unescaped.push(match part.as_bytes().first()? {
-                b'0' => '~',
-                b'1' => '/',
-                _ => return None,
-            });
-            unescaped.push_str(&part[1..]);
-        }
-        out.push(unescaped);
+        out.push(unescape_pointer_token(token)?.into_owned());
     }
     Some(out)
 }
 
 /// The first invalid explicit field pointer or conflict, by field place.
 pub fn invalid_field_pointer(plan: &Plan, shape: TypesId, pointers: &[String]) -> Option<usize> {
-    let mut paths = Vec::with_capacity(pointers.len());
+    let mut tokens: Vec<Cow<'_, str>> = Vec::with_capacity(pointers.len());
+    let mut paths: Vec<(usize, usize, TypeKind, usize)> = Vec::with_capacity(pointers.len());
     for (slot, (id, ptr)) in plan.type_(shape).fields.iter().zip(pointers).enumerate() {
         let field = plan.field(id);
-        let tokens = if ptr.is_empty() {
-            vec![plan.str(field.name).to_owned()]
-        } else if let Some(tokens) = parse_field_pointer(ptr) {
-            tokens
+        let start = tokens.len();
+        if ptr.is_empty() {
+            tokens.push(Cow::Borrowed(plan.str(field.name)));
         } else {
-            return Some(slot);
-        };
+            let Some(rest) = ptr.strip_prefix('/') else {
+                return Some(slot);
+            };
+            let mut count = 0usize;
+            for token in rest.split('/') {
+                count += 1;
+                if count > FIELD_POINTER_DEPTH {
+                    return Some(slot);
+                }
+                let Some(tok) = unescape_pointer_token(token) else {
+                    return Some(slot);
+                };
+                tokens.push(tok);
+            }
+        }
         let kind = row_field(plan, field.ty, true)?.0;
-        paths.push((tokens, kind, slot));
+        paths.push((start, tokens.len(), kind, slot));
     }
-    paths.sort_by(|a, b| a.0.cmp(&b.0));
+    paths.sort_by(|a, b| tokens[a.0..a.1].cmp(&tokens[b.0..b.1]));
     paths.windows(2).find_map(|pair| {
-        let [(a, ak, ai), (b, bk, bi)] = pair else {
+        let [(as0, as1, ak, ai), (bs0, bs1, bk, bi)] = pair else {
             return None;
         };
+        let (a, b) = (&tokens[*as0..*as1], &tokens[*bs0..*bs1]);
         ((a == b && ak != bk) || (a.len() < b.len() && b.starts_with(a)))
             .then_some(if pointers[*bi].is_empty() { *ai } else { *bi })
     })
@@ -502,13 +523,14 @@ impl CollectionPlan {
             None if first.order != [KEY_ASCENDING] => ORIGIN_ORDER_DIGEST,
             None => DIGEST,
         };
-        let mut envelope = Writer::default();
+        let block = block.into_vec();
+        let mut envelope = Writer::with_capacity(20 + block.len() + body.len());
         envelope.bytes(MAGIC);
         envelope.u64(digest);
-        for part in [block.into_vec(), body] {
+        for part in [&block, &body] {
             envelope
                 .u32(u32::try_from(part.len()).map_err(|_| named(&first.name, Refusal::TooLarge))?);
-            envelope.bytes(&part);
+            envelope.bytes(part);
         }
         Ok(envelope.into_vec())
     }
@@ -989,61 +1011,71 @@ impl Declaration {
         wire_code: &[u8],
         sets: SetCheck,
     ) -> Result<(u32, u32), Error> {
+        if self.sites.is_empty() {
+            return Ok((0, 0));
+        }
+        const BIT_SCALAR: u8 = 1;
+        const BIT_DRAFT_CHECKED: u8 = 2;
         let (mut visits, mut instructions) = (0, 0);
         let argument = || named(&self.name, Refusal::Argument);
-        let mut args = HashMap::new();
-        let mut last = 0;
+        let mut unique = Vec::with_capacity(self.sites.len());
         for site in &self.sites {
             visits += 1;
-            let code = site.argument;
-            if args
-                .insert(code.offset, code)
-                .is_some_and(|old| old != code)
-            {
-                return Err(argument());
-            }
-            last = last.max(code.offset);
+            unique.push((site.argument, 0u8));
         }
-        // The arguments whose value is decided as a scalar.
-        let mut scalars = HashMap::new();
+        unique.sort_unstable_by_key(|(code, _)| code.offset);
+        // Keep conflicting lengths at the same offset. Only one can start a unit.
+        unique.dedup();
         // The envelope still owns the validated bytes while we check unit boundaries.
         let mut pool = Reader::new(wire_code);
         let mut code_reader = crate::code_pool::CodeReader::Flat(wire_code);
-        while !args.is_empty() && pool.position() <= last as usize {
-            let expected = args.remove(&(pool.position() as u32));
+        let mut next = 0usize;
+        while next < unique.len() {
+            let pos = pool.position() as u32;
+            let want = unique[next].0;
+            if pos > want.offset {
+                return Err(argument());
+            }
             let before = instructions;
             let (len, scalar) = read_unit(&mut pool, &mut instructions).ok_or_else(argument)?;
-            if let Some(code) = expected {
+            if pos == want.offset {
                 // An empty action can be just Return. An argument leaves a value.
-                if code.len == 1 || len != code.len as usize {
+                if want.len == 1 || len != want.len as usize {
                     return Err(argument());
                 }
-                plan.check_code_in(&mut code_reader, code)
+                plan.check_code_in(&mut code_reader, want)
                     .map_err(|_| argument())?;
                 // The framing check walks the unit's instructions a second time.
                 instructions += instructions - before;
                 if scalar {
-                    scalars.insert(code.offset, code);
+                    unique[next].1 |= BIT_SCALAR;
                 }
+                next += 1;
             }
         }
-        if !args.is_empty() {
-            return Err(argument());
-        }
+        let lookup = |entries: &[(Code, u8)], offset: u32| -> usize {
+            entries
+                .binary_search_by_key(&offset, |(c, _)| c.offset)
+                .expect("every site argument was collected")
+        };
         // A set's argument is read as its draft before any other shape, once
         // however many set sites share it: the check reads only the argument.
-        let mut drafts = HashMap::new();
         for site in &self.sites {
             visits += 1;
-            let code = site.argument;
-            if site.operation == Operation::Set && drafts.insert(code.offset, code).is_none() {
-                sets(self, plan, site, &mut instructions)?;
+            if site.operation == Operation::Set {
+                let idx = lookup(&unique, site.argument.offset);
+                if (unique[idx].1 & BIT_DRAFT_CHECKED) == 0 {
+                    unique[idx].1 |= BIT_DRAFT_CHECKED;
+                    sets(self, plan, site, &mut instructions)?;
+                }
             }
         }
         // A row argument whose value is decided as a scalar can never be a row.
         for site in &self.sites {
             visits += 1;
-            if site.operation != Operation::Remove && scalars.contains_key(&site.argument.offset) {
+            if site.operation != Operation::Remove
+                && (unique[lookup(&unique, site.argument.offset)].1 & BIT_SCALAR) != 0
+            {
                 return Err(argument());
             }
         }
@@ -1089,7 +1121,7 @@ impl Declaration {
                 .ok_or_else(bad);
         }
         let name = |id: FieldsId| plan.str(plan.field(id).name);
-        let mut names = HashSet::new();
+        let mut names = SmallSet::<&str, 16>::default();
         if !shape.iter().all(|id| names.insert(name(id))) {
             return Err(bad());
         }
@@ -1100,7 +1132,7 @@ impl Declaration {
             return Err(bad());
         }
         let mut rest = shape.iter();
-        let mut numbers = Vec::new();
+        let mut numbers = Vec::with_capacity(draft.fields.len.saturating_sub(1) as usize);
         for field in fields {
             let id = rest.find(|&id| same(id, field)).ok_or_else(bad)?;
             if id == self.key {
@@ -1136,15 +1168,21 @@ fn built_record(code: &[u8], visits: &mut u32) -> Option<TypesId> {
 
 // Use the ordinary validator's generated opcode layouts to find boundaries.
 // `visits` counts the instructions read, for the counted checks.
+#[inline]
 fn instruction(reader: &mut Reader<'_>, visits: &mut u32) -> Option<(Opcode, Option<u32>)> {
     *visits += 1;
     let op = Opcode::from_wire(reader.u8().ok()?)?;
     let mut target = None;
     for operand in op.operands() {
-        let width = match operand {
-            Operand::U8 | Operand::Enum(_) => 1,
-            Operand::U16 => 2,
-            Operand::U32
+        match operand {
+            Operand::U8 | Operand::Enum(_) => {
+                reader.u8().ok()?;
+            }
+            Operand::U16 => {
+                reader.u16().ok()?;
+            }
+            Operand::U32 => {
+                let value = reader.u32().ok()?;
                 if matches!(
                     op,
                     Opcode::Jump
@@ -1152,15 +1190,17 @@ fn instruction(reader: &mut Reader<'_>, visits: &mut u32) -> Option<(Opcode, Opt
                         | Opcode::JumpIfNone
                         | Opcode::Map
                         | Opcode::Filter
-                ) =>
-            {
-                target = Some(reader.u32().ok()?);
-                continue;
+                ) {
+                    target = Some(value);
+                }
             }
-            Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
-            Operand::F64 => 8,
-        };
-        reader.bytes(width).ok()?;
+            Operand::Str | Operand::Idx(_) => {
+                reader.u32().ok()?;
+            }
+            Operand::F64 => {
+                reader.f64().ok()?;
+            }
+        }
     }
     Some((op, target))
 }

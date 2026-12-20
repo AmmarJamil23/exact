@@ -311,15 +311,41 @@ pub fn compile_message(text: &str) -> Result<CompiledMessage, String> {
     }
 }
 
-fn collect_placeholders(text: &str) -> Result<BTreeSet<&str>, String> {
-    let mut names = BTreeSet::new();
-    match parse_message(text, |_, pattern| names.extend(placeholders(pattern)))? {
-        ParsedMessage::Simple(pat) => names.extend(placeholders(pat)),
-        ParsedMessage::Match { selector, .. } => {
-            names.insert(selector);
+enum SmallPlaceholders<'a> {
+    Inline([&'a str; 4], u8),
+    Heap(Vec<&'a str>),
+}
+
+impl<'a> SmallPlaceholders<'a> {
+    fn from_sorted(items: &[&'a str]) -> Self {
+        if items.len() <= 4 {
+            let mut buf = [""; 4];
+            buf[..items.len()].copy_from_slice(items);
+            Self::Inline(buf, items.len() as u8)
+        } else {
+            Self::Heap(items.to_vec())
         }
     }
-    Ok(names)
+
+    fn as_slice(&self) -> &[&'a str] {
+        match self {
+            Self::Inline(buf, len) => &buf[..*len as usize],
+            Self::Heap(v) => v,
+        }
+    }
+}
+
+fn collect_placeholders_into<'a>(text: &'a str, out: &mut Vec<&'a str>) -> Result<(), String> {
+    out.clear();
+    match parse_message(text, |_, pattern| out.extend(placeholders(pattern)))? {
+        ParsedMessage::Simple(pat) => out.extend(placeholders(pat)),
+        ParsedMessage::Match { selector, .. } => out.push(selector),
+    }
+    if out.len() > 1 {
+        out.sort_unstable();
+        out.dedup();
+    }
+    Ok(())
 }
 
 impl CompiledMessage {
@@ -457,7 +483,8 @@ pub fn audit_locale_catalogs(
         return issues;
     };
 
-    let mut base_placeholders = BTreeMap::new();
+    let mut base_placeholders: BTreeMap<&str, SmallPlaceholders<'_>> = BTreeMap::new();
+    let mut scratch: Vec<&str> = Vec::new();
     for (key, msg) in base {
         if !referenced_keys.contains(key) {
             issues.push(CatalogIssue::UnusedKey {
@@ -465,9 +492,9 @@ pub fn audit_locale_catalogs(
                 key: key.clone(),
             });
         }
-        match collect_placeholders(msg) {
-            Ok(names) => {
-                base_placeholders.insert(key.as_str(), names);
+        match collect_placeholders_into(msg, &mut scratch) {
+            Ok(()) => {
+                base_placeholders.insert(key.as_str(), SmallPlaceholders::from_sorted(&scratch));
             }
             Err(error) => issues.push(CatalogIssue::InvalidMessage {
                 locale: base_locale.to_string(),
@@ -496,18 +523,19 @@ pub fn audit_locale_catalogs(
                     key: key.clone(),
                 }),
                 Some(translated) => {
-                    match collect_placeholders(translated) {
-                        Ok(found) => {
+                    match collect_placeholders_into(translated, &mut scratch) {
+                        Ok(()) => {
                             if let Some(expected) = base_placeholders.get(key.as_str()) {
-                                if &found != expected {
+                                if scratch.as_slice() != expected.as_slice() {
                                     issues.push(CatalogIssue::PlaceholderMismatch {
                                         locale: locale.clone(),
                                         key: key.clone(),
                                         expected: expected
+                                            .as_slice()
                                             .iter()
                                             .map(|s| (*s).to_string())
                                             .collect(),
-                                        found: found.into_iter().map(str::to_string).collect(),
+                                        found: scratch.iter().map(|s| (*s).to_string()).collect(),
                                     });
                                 }
                             }
@@ -548,21 +576,16 @@ pub fn audit_locale_catalogs(
 pub fn pseudo_localize(text: &str) -> String {
     let mut out = String::with_capacity(text.len().saturating_mul(2).saturating_add(8));
     out.push('[');
-    let mut chars = text.chars().peekable();
     let mut literal_chars = 0usize;
-    while let Some(c) = chars.next() {
+    let mut start = 0;
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
         if c == '{' {
-            out.push(c);
-            for inner in chars.by_ref() {
-                out.push(inner);
-                if inner == '}' {
-                    break;
-                }
-            }
+            chars.find(|&(_, c)| c == '}');
             continue;
         }
         literal_chars += 1;
-        let mapped = match c {
+        let accent = match c {
             'a' => 'á',
             'e' => 'é',
             'i' => 'í',
@@ -573,15 +596,21 @@ pub fn pseudo_localize(text: &str) -> String {
             'I' => 'Í',
             'O' => 'Ó',
             'U' => 'Ú',
-            other => other,
+            _ => continue,
         };
-        out.push(mapped);
+        out.push_str(&text[start..i]);
+        out.push(accent);
+        start = i + c.len_utf8();
     }
+    out.push_str(&text[start..]);
     let extra = (literal_chars * 35).div_ceil(100);
     if extra > 0 {
         out.push(' ');
-        for i in 0..extra {
-            out.push(if i % 2 == 0 { '·' } else { 'x' });
+        for _ in 0..extra / 2 {
+            out.push_str("·x");
+        }
+        if extra % 2 != 0 {
+            out.push('·');
         }
     }
     out.push(']');

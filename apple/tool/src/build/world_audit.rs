@@ -236,60 +236,45 @@ pub(super) fn resolve_renderer_policy(
     }
 }
 
-/// Strips C `/* ... */` and `// ...` comments so mechanical header parsing reads
-/// only live C declarations.
-fn strip_c_comments(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut out = String::with_capacity(source.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                if bytes[i] == b'\n' {
-                    out.push('\n');
-                }
-                i += 1;
+/// Skips whitespace and C `/* ... */` / `// ...` comments starting at `pos`.
+fn skip_ws_and_c_comments(bytes: &[u8], mut pos: usize) -> usize {
+    loop {
+        let rest = &bytes[pos..];
+        match rest {
+            [b'/', b'*', body @ ..] => {
+                let Some(end) = body.windows(2).position(|w| w == b"*/") else {
+                    return bytes.len();
+                };
+                pos += end + 4;
             }
-            i = (i + 2).min(bytes.len());
-        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else {
-            let ch = source[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
+            [b'/', b'/', ..] => pos += rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len()),
+            [b, ..] if b.is_ascii_whitespace() => pos += 1,
+            _ => break,
         }
     }
-    out
+    pos
 }
 
 /// Mechanically derives the exact required Mach-O `_exact_world_*` export set
 /// from `apple/world/include/exact_world.h` (LLP 1225.002 D3, P15).
 pub(super) fn expected_world_exports(header_source: &str) -> Result<BTreeSet<String>> {
-    let clean = strip_c_comments(header_source);
+    let bytes = header_source.as_bytes();
     let mut exports = BTreeSet::new();
-    let needle = "exact_world_";
-    let mut offset = 0;
-    while let Some(rel) = clean[offset..].find(needle) {
-        let start = offset + rel;
-        let preceded_by_ident = start > 0 && clean.as_bytes()[start - 1].is_ascii_alphanumeric()
-            || (start > 0 && clean.as_bytes()[start - 1] == b'_');
-        let mut end = start + needle.len();
-        while end < clean.len() {
-            let b = clean.as_bytes()[end];
-            if b.is_ascii_alphanumeric() || b == b'_' {
-                end += 1;
-            } else {
-                break;
-            }
+    let ident = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    let mut i = 0;
+    while i < bytes.len() {
+        i = skip_ws_and_c_comments(bytes, i);
+        let len = bytes[i..].iter().take_while(|b| ident(b)).count();
+        if len == 0 {
+            i += 1;
+            continue;
         }
-        let after = clean[end..].trim_start();
-        if !preceded_by_ident && end > start + needle.len() && after.starts_with('(') {
-            exports.insert(format!("_{}", &clean[start..end]));
+        let name = &header_source[i..i + len];
+        i = skip_ws_and_c_comments(bytes, i + len);
+        if name.starts_with("exact_world_") && name != "exact_world_" && bytes.get(i) == Some(&b'(')
+        {
+            exports.insert(format!("_{name}"));
         }
-        offset = end;
     }
     if !exports.contains("_exact_world_mount") || !exports.contains("_exact_world_close") {
         return Err(
@@ -406,52 +391,32 @@ fn extract_nm_symbol(line: &str) -> &str {
     line
 }
 
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    let n = needle.len();
-    if n == 0 {
-        return Some(0);
-    }
-    if n > haystack.len() {
-        return None;
-    }
-    if n == 1 {
-        return haystack.iter().position(|&b| b == needle[0]);
-    }
-    let last = n - 1;
-    let last_byte = needle[last];
-    let mut shift = [n; 256];
-    for (i, &b) in needle[..last].iter().enumerate() {
-        shift[b as usize] = last - i;
-    }
-    let mut i = 0;
-    let limit = haystack.len() - n;
-    while i <= limit {
-        let tail = haystack[i + last];
-        if tail == last_byte && haystack[i..i + last] == needle[..last] {
-            return Some(i);
-        }
-        i += shift[tail as usize];
-    }
-    None
-}
-
 /// Finds all exact byte ranges of verified embedded `.shaders` blobs inside an
 /// object/archive buffer so pre-embed/post-embed WGSL scans never false-positive
 /// on verified shader manifest bytes while still checking all other code and rodata.
 pub(super) fn find_embedded_ranges(haystack: &[u8], blobs: &[Vec<u8>]) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     for blob in blobs {
-        if blob.is_empty() || blob.len() > haystack.len() {
+        let n = blob.len();
+        if n == 0 || n > haystack.len() {
             continue;
         }
+        let last = n - 1;
+        let mut shift = [n; 256];
+        for (i, &b) in blob[..last].iter().enumerate() {
+            shift[b as usize] = last - i;
+        }
         let mut start = 0;
-        while start + blob.len() <= haystack.len() {
-            if let Some(rel) = find_bytes(&haystack[start..], blob) {
-                let abs = start + rel;
-                ranges.push(abs..abs + blob.len());
-                start = abs + blob.len();
+        while start + n <= haystack.len() {
+            let tail = haystack[start + last];
+            if tail == blob[last]
+                && haystack[start] == blob[0]
+                && haystack[start..start + n] == blob[..]
+            {
+                ranges.push(start..start + n);
+                start += n;
             } else {
-                break;
+                start += shift[tail as usize];
             }
         }
     }
@@ -467,15 +432,28 @@ pub(super) fn audit_object_bytes(
     dev_markers: &[&str],
 ) -> Result<()> {
     let wgsl_len = FORBIDDEN_WGSL_MARKERS.len();
-    let mut head = [u32::MAX; 256];
-    let mut next = vec![u32::MAX; wgsl_len + dev_markers.len()];
-    let mut needles: Vec<&[u8]> = Vec::with_capacity(next.len());
-    needles.extend_from_slice(&FORBIDDEN_WGSL_MARKERS);
-    needles.extend(dev_markers.iter().map(|m| m.as_bytes()));
+    let needles: Vec<_> = FORBIDDEN_WGSL_MARKERS
+        .iter()
+        .copied()
+        .chain(dev_markers.iter().map(|m| m.as_bytes()))
+        .collect();
+    let mut head = [usize::MAX; 256];
+    let mut next = vec![usize::MAX; needles.len()];
+    // A possible match must end its shortest prefix on a byte with shift zero.
+    let m = needles
+        .iter()
+        .map(|n| n.len())
+        .filter(|&n| n != 0)
+        .min()
+        .unwrap();
+    let mut shift = [m; 256];
     for (p, needle) in needles.iter().enumerate().rev() {
         if let Some(&first) = needle.first() {
-            next[p] = head[first as usize];
-            head[first as usize] = p as u32;
+            next[p] = std::mem::replace(&mut head[first as usize], p);
+            for (j, &byte) in needle[..m].iter().enumerate() {
+                let step = &mut shift[byte as usize];
+                *step = (*step).min(m - 1 - j);
+            }
         }
     }
     let mut sorted: Vec<Range<usize>> = excluded_ranges
@@ -485,29 +463,30 @@ pub(super) fn audit_object_bytes(
         .collect();
     sorted.sort_unstable_by_key(|r| (r.start, r.end));
     sorted.push(bytes.len()..bytes.len());
-    let mut best: Option<(usize, usize)> = None;
-    let mut gap_start = 0usize;
+    let (mut best, mut limit, mut gap_start) = (None, usize::MAX, 0usize);
     'gaps: for ex in sorted {
-        if gap_start < ex.start {
-            let gap = &bytes[gap_start..ex.start];
-            for (i, &b) in gap.iter().enumerate() {
-                let mut idx = head[b as usize];
-                let limit = best.map_or(usize::MAX, |(p, _)| p);
-                while idx != u32::MAX {
-                    let p = idx as usize;
-                    if p >= limit {
-                        break;
-                    }
-                    if gap[i..].starts_with(needles[p]) {
-                        best = Some((p, gap_start + i));
-                        if p == 0 {
-                            break 'gaps;
-                        }
-                        break;
-                    }
-                    idx = next[p];
-                }
+        let gap = &bytes[gap_start.min(ex.start)..ex.start];
+        let mut pos = m - 1;
+        while pos < gap.len() {
+            let s = shift[gap[pos] as usize];
+            if s != 0 {
+                pos += s;
+                continue;
             }
+            let start = pos + 1 - m;
+            let mut p = head[gap[start] as usize];
+            while p < limit {
+                if gap[start..].starts_with(needles[p]) {
+                    best = Some((p, gap_start + start));
+                    limit = p;
+                    if p == 0 {
+                        break 'gaps;
+                    }
+                    break;
+                }
+                p = next[p];
+            }
+            pos += 1;
         }
         gap_start = gap_start.max(ex.end);
     }
@@ -533,31 +512,37 @@ pub(super) fn audit_object_bytes(
 /// caught alongside symbols (LLP 1225.002 D2).
 pub(super) fn derive_world_dev_markers(world_dirs: &[PathBuf]) -> Vec<String> {
     let mut markers = BTreeSet::new();
+    let mut buf = String::new();
     for dir in world_dirs {
         let src = dir.join("src");
-        collect_dev_markers_in_dir(&src, &mut markers);
+        collect_dev_markers_in_dir(&src, &mut buf, &mut markers);
     }
     markers.into_iter().collect()
 }
 
-fn collect_dev_markers_in_dir(dir: &Path, out: &mut BTreeSet<String>) {
+fn collect_dev_markers_in_dir(dir: &Path, buf: &mut String, out: &mut BTreeSet<String>) {
+    use std::io::Read;
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_dev_markers_in_dir(&path, out);
+            collect_dev_markers_in_dir(&path, buf, out);
         } else if path.extension().is_some_and(|e| e == "rs") {
-            let Ok(text) = fs::read_to_string(&path) else {
+            buf.clear();
+            if fs::File::open(&path)
+                .and_then(|mut f| f.read_to_string(buf))
+                .is_err()
+            {
                 continue;
-            };
+            }
             // Find string literals starting with `"exact.dev/` in development-only command definitions.
             let mut offset = 0;
-            while let Some(rel) = text[offset..].find("\"exact.dev/") {
+            while let Some(rel) = buf[offset..].find("\"exact.dev/") {
                 let start = offset + rel + 1;
-                if let Some(end_rel) = text[start..].find('"') {
-                    let topic = &text[start..start + end_rel];
+                if let Some(end_rel) = buf[start..].find('"') {
+                    let topic = &buf[start..start + end_rel];
                     if topic.len() > "exact.dev/".len() && !topic.contains('{') {
                         out.insert(topic.to_string());
                     }

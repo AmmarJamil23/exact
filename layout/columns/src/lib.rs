@@ -16,6 +16,10 @@ use exact_layout_block::BlockMetrics;
 type U = LayoutUnit;
 const ZERO: U = U::ZERO;
 
+fn refuse_step(reason: &'static str) -> FrameStep {
+    FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(reason))
+}
+
 fn fixed_static_block(style: &BoxStyle) -> bool {
     style.display == Display::Block
         && !style.is_scroll_container()
@@ -188,8 +192,10 @@ fn spans(style: &BoxStyle) -> bool {
         )
 }
 
+#[derive(Default)]
 enum Phase {
     FitButton,
+    #[default]
     Start,
     Measure,
     Balance,
@@ -199,6 +205,7 @@ enum Phase {
     Release,
 }
 
+#[derive(Default)]
 struct Columns {
     space: ConstraintSpace,
     measure: bool,
@@ -263,38 +270,10 @@ fn alignment_divisor(style: &BoxStyle) -> i32 {
 
 impl Columns {
     fn new(space: ConstraintSpace, measure: bool) -> Self {
-        Self {
-            space,
-            measure,
-            metrics: BlockMetrics::default(),
-            tracks: None,
-            phase: Phase::Start,
-            size: LayoutSize::default(),
-            available_block: ZERO,
-            sequential_extent: None,
-            content: None,
-            segments: Vec::new(),
-            segment: 0,
-            row: ZERO,
-            resume: Resume::default(),
-            column: 0,
-            retained: None,
-            balancer: None,
-            positioned: Default::default(),
-            position: None,
-            exported: Vec::new(),
-            record: Vec::new(),
-            children: Vec::new(),
-            flow_containers: Default::default(),
-            placed_containers: Vec::new(),
-            static_anchors: Default::default(),
-            refs: Vec::new(),
-            arena: None,
-            scroll: ScrollContent::default(),
-            scrolled: Vec::new(),
-            baselines: Baselines::default(),
-            root: None,
-        }
+        let mut this = Self::default();
+        this.space = space;
+        this.measure = measure;
+        this
     }
 
     /// The unbroken column content: block flow at the column width with an
@@ -409,7 +388,7 @@ impl Columns {
             .enumerate()
             .filter(|(i, _)| segment.contains(i))
             .filter_map(|(_, c)| {
-                let f = ctx.arena.get(c.fragment);
+                let f = ctx.arena.borrow(c.fragment);
                 let child_style = ctx.tree.style(f.node);
                 let mut height = f.size.height;
                 if style.column_style().fill == ColumnFill::Auto && self.metrics.inner(1).is_none()
@@ -422,7 +401,7 @@ impl Columns {
                         .children
                         .iter()
                         .filter_map(|p| {
-                            let child = ctx.arena.get(p.fragment);
+                            let child = ctx.arena.borrow(p.fragment);
                             exact_layout_block::positioned(ctx.tree.style(child.node))
                                 .then(|| p.offset.y + child.size.height)
                         })
@@ -469,7 +448,7 @@ impl Columns {
 
     /// Starts the current row: its first continuation and block size.
     fn start_row(&mut self, ctx: &StepContext<'_>) -> FrameStep {
-        let content = ctx.arena.get(self.content.unwrap());
+        let content = ctx.arena.borrow(self.content.unwrap());
         let segment = self.segments[self.segment].clone();
         let start = match self.segment {
             0 => Resume::default(),
@@ -478,7 +457,9 @@ impl Columns {
                 Err(reason) => return FrameStep::Refuse(reason),
             },
         };
-        match self.row_block_size(ctx, &content, &segment, &start) {
+        let sized = self.row_block_size(ctx, &content, &segment, &start);
+        drop(content);
+        match sized {
             Ok(block) => self.begin_columns(ctx, block, start),
             Err(balancer) => {
                 self.balancer = Some(balancer);
@@ -510,16 +491,14 @@ impl Columns {
     /// The row's block size is known: its columns are cut from `start`.
     fn begin_columns(&mut self, ctx: &StepContext<'_>, block: U, start: Resume) -> FrameStep {
         if self.segments.len() != 1 && alignment_divisor(ctx.tree.style(ctx.node)) != 0 {
-            return FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(
-                "alignment across column spanners",
-            ));
+            return refuse_step("alignment across column spanners");
         }
         self.available_block = block;
         self.resume = start;
         self.column = 0;
         self.phase = Phase::Column;
         if self.segments.len() == 1 {
-            let content = ctx.arena.get(self.content.unwrap());
+            let content = ctx.arena.borrow(self.content.unwrap());
             let width = self.tracks.as_ref().unwrap().width;
             self.retained = record::Retained::new(ctx, &content, width, block);
         }
@@ -569,7 +548,7 @@ impl Columns {
         let tracks = self.tracks.as_ref().unwrap();
         if self.metrics.definite[1] && i64::from(self.column) >= tracks.count && tracks.width > ZERO
         {
-            let origin = self.position(ctx.tree.style(ctx.node));
+            let origin = self.position(style);
             #[cfg(debug_assertions)]
             let before = self.scroll.visits();
             self.scroll.include(
@@ -585,7 +564,6 @@ impl Columns {
                 _budget.layout_work.column_overflow_tracks += self.scroll.visits() - before;
             }
         }
-        let style = ctx.tree.style(ctx.node);
         if (self.column > 0 || self.segments.len() > 1) && style.is_scroll_container() {
             // End padding follows the last anonymous column. A box wider
             // than its track contributes only its visible overflow.
@@ -611,19 +589,17 @@ impl Columns {
         let row_origin = self.row;
         self.row = self.row + used;
         let segment = self.segments[self.segment].clone();
-        let content = ctx.arena.get(self.content.unwrap());
+        let content = ctx.arena.borrow(self.content.unwrap());
         let Some(spanner) = content.children.get(segment.end) else {
             return self.start_positioning(ctx, &content, row_origin, _budget);
         };
-        let node = ctx.arena.get(spanner.fragment).node;
+        let node = ctx.arena.borrow(spanner.fragment).node;
         let style = ctx.tree.style(node);
         if !matches!(
             style.display,
             Display::Block | Display::Flex | Display::Grid
         ) {
-            return FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(
-                "a column spanner that is not a block, flex or grid container",
-            ));
+            return refuse_step("a column spanner that is not a block, flex or grid container");
         }
         let inline = self.metrics.inner(0).unwrap();
         let space = ConstraintSpace {
@@ -652,7 +628,7 @@ impl Columns {
         let Some(Ok(FrameAnswer::Layout(id))) = ctx.child else {
             unreachable!()
         };
-        let fragment = ctx.arena.get(id);
+        let fragment = ctx.arena.borrow(id);
         let spanner = ctx.tree.style(fragment.node);
         let inline = self.metrics.inner(0).unwrap();
         let margin =
@@ -664,6 +640,8 @@ impl Columns {
             Direction::Ltr => margin.left,
             Direction::Rtl => inline - fragment.size.width - margin.right,
         };
+        let height = fragment.size.height;
+        drop(fragment);
         let origin = LayoutPoint {
             x: self.metrics.start.x + x,
             y: self.metrics.start.y + self.row + margin.top,
@@ -673,7 +651,7 @@ impl Columns {
             fragment: id,
         };
         self.place(ctx, origin, placed, budget);
-        self.row = self.row + margin.top + fragment.size.height + margin.bottom;
+        self.row = self.row + margin.top + height + margin.bottom;
         self.segment += 1;
         self.start_row(ctx)
     }
@@ -698,7 +676,8 @@ impl Columns {
         child: PlacedChild,
         _budget: &mut Budget,
     ) {
-        let fragment = ctx.arena.get(child.fragment);
+        ctx.arena.retain(child.fragment);
+        let fragment = ctx.arena.borrow(child.fragment);
         if let Some(height) = &mut self.sequential_extent {
             *height = (*height).max(child.offset.y + fragment.size.height);
         }
@@ -709,7 +688,6 @@ impl Columns {
             y: offset.y + child.offset.y,
         };
         include_baselines(&mut self.baselines, &fragment, child_style, offset.y);
-        ctx.arena.retain(child.fragment);
         self.refs.push(child.fragment);
         self.children.push(PlacedChild { offset, ..child });
         if fragment.index == 0 && child_style.display == Display::Block {
@@ -760,32 +738,26 @@ impl Columns {
         let style = ctx.tree.style(ctx.node);
         let origin = self.metrics.start;
         for e in &content.out_of_flow {
-            let inset = ctx.tree.style(e.node).inset;
+            let tree = ctx.tree;
+            let positioned = tree.style(e.node);
+            let inset = positioned.inset;
             let auto =
                 |a: usize, b: usize| inset[a] == LengthValue::Auto && inset[b] == LengthValue::Auto;
             if self.segments.len() != 1 && (auto(0, 2) || auto(1, 3)) {
-                return FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(
-                    "static position across column spanners",
-                ));
+                return refuse_step("static position across column spanners");
             }
             let mut e = e.clone();
             let y = e.static_position.y;
             let anchor = (auto(0, 2)
                 && auto(1, 3)
                 && e.containing_block.is_none()
-                && ((ctx.tree.children(e.node).is_empty() && ctx.tree.text(e.node).is_empty())
-                    || fixed_static_block(ctx.tree.style(e.node)))
-                && !ctx.tree.style(e.node).establishes_columns()
-                && !ctx
-                    .tree
-                    .style(e.node)
-                    .size
-                    .iter()
-                    .any(|v| v.is_percentage())
-                && ctx
-                    .tree
+                && ((tree.children(e.node).is_empty() && tree.text(e.node).is_empty())
+                    || fixed_static_block(positioned))
+                && !positioned.establishes_columns()
+                && !positioned.size.iter().any(|v| v.is_percentage())
+                && tree
                     .parent(e.node)
-                    .is_none_or(|p| !ctx.tree.style(p).establishes_columns()))
+                    .is_none_or(|p| !tree.style(p).establishes_columns()))
             .then(|| self.static_anchors.get(&e.node))
             .flatten();
             if let Some(&(index, local)) = anchor {
@@ -800,31 +772,24 @@ impl Columns {
                 };
             } else if auto(0, 2) || auto(1, 3) {
                 // A static position exactly at a break belongs to the preceding column.
-                let tree = ctx.tree;
                 let direct = tree.parent(e.node) == Some(ctx.node);
                 let plain =
                     direct && tree.children(e.node).is_empty() && tree.text(e.node).is_empty();
-                let positioned = tree.style(e.node);
-                if positioned.establishes_columns()
-                    && !tree.children(e.node).is_empty()
-                    && auto(0, 2)
-                    && auto(1, 3)
-                    && style.size[1] == LengthValue::Auto
-                    && positioned.size[1] == LengthValue::Auto
-                {
-                    return FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(
-                        "automatic static position of an intrinsically balanced column container",
-                    ));
-                }
                 if positioned.establishes_columns()
                     && positioned.size[1] == LengthValue::Auto
                     && auto(0, 2)
                     && auto(1, 3)
-                    && scope::nested_positioned_height(tree, e.node)
                 {
-                    return FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(
-                        "static column position with a nested position-dependent track height",
-                    ));
+                    if !tree.children(e.node).is_empty() && style.size[1] == LengthValue::Auto {
+                        return refuse_step(
+                            "automatic static position of an intrinsically balanced column container",
+                        );
+                    }
+                    if scope::nested_positioned_height(tree, e.node) {
+                        return refuse_step(
+                            "static column position with a nested position-dependent track height",
+                        );
+                    }
                 }
                 let block_static = fixed_static_block(positioned)
                     && style.column_style().fill == ColumnFill::Auto
@@ -850,9 +815,9 @@ impl Columns {
                         _budget.layout_work.column_static_probes += 1;
                     }
                     if self.record.get(1).is_some_and(|r| y >= r.start) {
-                        return FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(
+                        return refuse_step(
                             "static position of a nested box or subtree past the first column",
-                        ));
+                        );
                     }
                     0
                 };
@@ -1068,21 +1033,20 @@ impl SolverFrame for Columns {
                 ctx.arena.retain(id);
                 self.refs.push(id);
                 self.content = Some(id);
-                let content = ctx.arena.get(id);
+                let content = ctx.arena.borrow(id);
                 if content.lines.is_some() {
-                    return FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(
-                        "the multi-column container's own text",
-                    ));
+                    return refuse_step("the multi-column container's own text");
                 }
                 let mut first = 0;
                 for (i, child) in content.children.iter().enumerate() {
-                    let style = ctx.tree.style(ctx.arena.get(child.fragment).node);
+                    let style = ctx.tree.style(ctx.arena.borrow(child.fragment).node);
                     if spans(style) {
                         self.segments.push(first..i);
                         first = i + 1;
                     }
                 }
                 self.segments.push(first..content.children.len());
+                drop(content);
                 self.start_row(ctx)
             }
             Phase::Balance => self.balance_step(ctx, budget),

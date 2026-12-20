@@ -1,4 +1,4 @@
-use super::{swift_hooks::swift as link_or, swift_if};
+use super::{swift_hooks::swift as link_or, SwiftFiles};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug)]
@@ -154,6 +154,10 @@ impl CapturedInputs {
             (direct, session, "scroll_padding", "bool", &scroll("ExactSafeAreaInsets")),
             (direct, session, "scroll_clearance", "bool", &scroll("ExactScrollClearance")),
             (direct, session, "navigation_clearance", "bool", &scroll("ExactNavigationClearance")),
+            (direct && navigation, session, "inset_readers", "ExactInsetReaders", "void *"),
+            (direct && navigation, session, "sheet_preferences", "void", "void *, void *, void (*)(void *, uint32_t, bool), void (*)(void *, uint32_t, bool, const bool *, const bool *, size_t)"),
+            (direct && navigation, session, "route_stops", "void", "void *, void *, void (*)(void *, uint32_t, size_t, const char *, double)"),
+            (direct, session, "reads_native_hierarchy", "bool", "void *, bool"),
             (direct, session, "viewport_cover", "bool", "void *"),
             (direct, session, "viewport_layout_pass", "uint64_t", "void *"),
             (self.clock, session, "live_clock", "bool", "void *, ExactNow"),
@@ -264,11 +268,11 @@ pub(super) fn add_event_sources(
         && (all_events
             || crate::selection::field_handles(plan, Focus)
             || crate::selection::field_handles(plan, Blur));
-    sources.extend(swift_if(observe, "FieldEvents"));
-    sources.extend(swift_if(
+    sources.swift(observe, "swift/FieldEvents");
+    sources.swift(
         observe || other_native || crate::selection::scroll_drag_start(plan),
-        "NativeInput",
-    ));
+        "swift/NativeInput",
+    );
 }
 
 impl super::swift_hooks::SwiftHooks {
@@ -282,21 +286,17 @@ impl super::swift_hooks::SwiftHooks {
             header && self.field && self.window_host && !self.worker_engine && !self.canvas;
         let detail = self.header_search && self.owner.search_detail;
         let search_insets = self.search_field && self.padded_fields;
-        for (selected, name) in [
-            (self.owner.inspector && self.window_host, "Inspector"),
-            (self.header_search, "HeaderSearch"),
-            (self.header_search, "SearchFont"),
-            (detail, "SearchResults"),
-            (keyboard, "KeyboardHost"),
-            (self.textarea, "TextArea"),
-            (self.growing_textarea, "GrowingTextArea"),
-            (self.textarea_selection, "TextAreaSelection"),
-            (self.padded_fields, "InsetTextField"),
-            (self.search_field, "SearchField"),
-            (search_insets, "InsetSearchTextField"),
-        ] {
-            sources.extend(swift_if(selected, name));
-        }
+        sources.swift(self.owner.inspector && self.window_host, "swift/Inspector");
+        sources.swift(self.header_search, "swift/HeaderSearch");
+        sources.swift(self.header_search, "swift/SearchFont");
+        sources.swift(detail, "swift/SearchResults");
+        sources.swift(keyboard, "swift/KeyboardHost");
+        sources.swift(self.textarea, "swift/TextArea");
+        sources.swift(self.growing_textarea, "swift/GrowingTextArea");
+        sources.swift(self.textarea_selection, "swift/TextAreaSelection");
+        sources.swift(self.padded_fields, "swift/InsetTextField");
+        sources.swift(self.search_field, "swift/SearchField");
+        sources.swift(search_insets, "swift/InsetSearchTextField");
     }
 }
 
@@ -319,7 +319,7 @@ pub(super) fn emit_field_entries(
 ) {
     let root = crate::root();
     sources.push(root.join("apple/swift/Field.swift"));
-    sources.extend(swift_if(fields.submit, "FieldSubmit"));
+    sources.swift(fields.submit, "swift/FieldSubmit");
     let prefix = if let Some(origin) = fields.origin {
         origin
     } else if fields.canvas {
@@ -328,8 +328,8 @@ pub(super) fn emit_field_entries(
         let inputs = fields
             .selected
             .expect("a UIKit field selects the shown-input session");
-        sources.extend(swift_if(fields.commands || fields.autofocus, "FieldFocus"));
-        sources.extend(swift_if(fields.autofocus, "FieldAutofocus"));
+        sources.swift(fields.commands || fields.autofocus, "swift/FieldFocus");
+        sources.swift(fields.autofocus, "swift/FieldAutofocus");
         if fields.commands {
             super::sharing::emit_drain(Some(inputs), fields.companion, sources, header, swift);
         }
@@ -349,7 +349,7 @@ pub(super) fn emit_field_entries(
     if fields.completion && !fields.canvas && !fields.companion {
         assert!(fields.shown);
         sources.push(root.join("apple/swift/FieldCompletion.swift"));
-        sources.extend(swift_if(!fields.submit, "FieldCompletionReturn"));
+        sources.swift(!fields.submit, "swift/FieldCompletionReturn");
         let clock = fields.selected.is_some_and(|inputs| inputs.clock);
         emit_field_completion_entries(header, swift, clock);
     }

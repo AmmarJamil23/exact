@@ -124,7 +124,7 @@ impl Transitions {
             let mut timing = None;
             let mut times = 0;
             for &part in &parts[..nparts] {
-                if let Ok(t) = time(part) {
+                if let Some(t) = word::time(part) {
                     match times {
                         0 => duration = t,
                         1 => delay = t,
@@ -173,6 +173,9 @@ impl Transitions {
             t.validate().map_err(ParseError::Invalid)?;
             if disabled {
                 return Ok(Transitions::NONE);
+            }
+            if !multiple_declarations {
+                return Ok(Transitions(vec![t]));
             }
             out.push(t);
         }
@@ -278,6 +281,9 @@ fn transition_property_ascii_ci(part: &str) -> Option<TransitionProperty> {
     let bytes = part.as_bytes();
     if bytes.len() > 32 || !bytes.is_ascii() {
         return None;
+    }
+    if !bytes.iter().any(u8::is_ascii_uppercase) {
+        return TransitionProperty::from_name(part);
     }
     let mut lower = [0u8; 32];
     for (dst, &src) in lower.iter_mut().zip(bytes) {

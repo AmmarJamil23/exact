@@ -92,7 +92,11 @@ pub(crate) fn order_route_gates(plan: &Plan, source: &mut String) -> Checked<boo
 
 // A transient gate closure would discard a committed prefix even if a later
 // pass reopened it. Settle the inputs first, keeping the request slots fixed.
-pub(super) fn order_page_gates(plan: &Plan, head: &mut String, runtime: String) -> Checked<String> {
+pub(super) fn order_page_gates(
+    plan: &Plan,
+    head: Option<&mut String>,
+    runtime: String,
+) -> Checked<String> {
     use crate::active::events::replace_once;
     let Some(order) = gate_order(plan)? else {
         return Ok(runtime);
@@ -104,7 +108,7 @@ pub(super) fn order_page_gates(plan: &Plan, head: &mut String, runtime: String) 
             &format!("{order:?}.forEach(family=>{{const f=resources[family];"),
         );
     }
-    if head.contains("function routeGates(){") {
+    if let Some(head) = head {
         *head = order_rows(head, "row", &order)?;
     }
     order_rows(&runtime, "r", &order)
@@ -219,13 +223,17 @@ component App:
   view:
     input value=top(nav).url blur=load aria-label="Query"
 "#;
-        let gates = |source: &str| {
-            let compiled = contract::compile(source).unwrap();
-            let mut plan = crate::plan::Plan::new(&compiled);
-            let runtime = crate::routes::session(&plan, Default::default()).unwrap();
+        let route_gates = |plan: &crate::plan::Plan| {
+            let runtime = crate::routes::session(plan, Default::default()).unwrap();
             let start = runtime.find("function routeGates(){").unwrap();
             let tail = &runtime[start..];
             let end = tail.find("navigation.addEventListener(").unwrap();
+            tail[..end].to_owned()
+        };
+        let (dependent, mut routed, app, [direct, covered]) = {
+            let compiled = contract::compile(source).unwrap();
+            let mut plan = crate::plan::Plan::new(&compiled);
+            let plain = route_gates(&plan);
             plan.facts.app_module.asset_path = "app.mjs".into();
             plan.facts
                 .route_blur
@@ -252,13 +260,15 @@ if(verdict!=='Accepted'||({journal}&&cacheUndo!==outer))throw Error('lost field 
 if(!job||$appPending.length!==1||$appPending[0]!==job||job[1]!==moduleRow.seq)throw Error('lost module request');"#)
             });
             (
-                tail[..end].to_owned(),
+                plain,
+                route_gates(&plan),
                 crate::app_data::esm::runtime(&plan),
                 commits,
             )
         };
-        let (dependent, app, [direct, covered]) = gates(source);
-        let (independent, ..) = gates(&source.replace("    when current(other)\n", ""));
+        let independent =
+            contract::compile(&source.replace("    when current(other)\n", "")).unwrap();
+        let independent = route_gates(&crate::plan::Plan::new(&independent));
         assert!(!independent.contains("resource gate cycle"));
         let helpers = crate::resource::sources::page_helpers(false);
         let check = r#"
@@ -302,8 +312,7 @@ if(error!=='resource gate cycle')throw Error('unbounded gates');
         )
         .unwrap();
         let runtime = crate::app_data::esm::wire(&plan, runtime, true).unwrap();
-        let mut routed = crate::app_data::esm::wire_route_gates(dependent.clone(), true);
-        let runtime = super::order_page_gates(&plan, &mut routed, runtime).unwrap();
+        let runtime = super::order_page_gates(&plan, Some(&mut routed), runtime).unwrap();
         let begin = runtime.find("function gates(){").unwrap();
         let end = runtime[begin..].find("function commitView(").unwrap();
         let plain_gates = format!("{app}{}", &runtime[begin..begin + end]);

@@ -187,15 +187,17 @@ impl Publication {
         source: &Path,
         input: Option<BuildInput>,
     ) -> Result<Self> {
-        prebuilt::stamp_with_session(
-            compile_session,
+        prebuilt::stamp_with(
             session,
             || Output::claim(out),
             source,
             &self.data_app,
             |_| Ok(()),
-            Some(self),
-            input,
+            Some(prebuilt::Edit {
+                previous: self,
+                compiler: compile_session,
+                input,
+            }),
         )
     }
 }
@@ -423,7 +425,31 @@ pub fn outcome(product: &Product) -> Result<Outcome> {
     Ok(outcome)
 }
 
-pub(super) fn record_product(
+pub(super) fn stage_font_stacks(bundle: &Path, plan: &exact_plan::Plan) -> Result<()> {
+    let stacks_file = bundle.join("font-stacks.json");
+    if stacks_file.exists() {
+        let _ = fs::remove_file(&stacks_file);
+    }
+    if let Some(stacks_json) = exact_apple_stamp::plist::serialize_custom_font_stacks(plan) {
+        fs::write(&stacks_file, stacks_json).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub(super) fn sign_simulator(bundle: &Path) -> Result<()> {
+    run(
+        "/usr/bin/codesign",
+        &[
+            "--force".into(),
+            "--sign".into(),
+            "-".into(),
+            bundle.display().to_string(),
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn measure_product(
     out: &Path,
     bundle: PathBuf,
     executable: PathBuf,
@@ -432,29 +458,53 @@ pub(super) fn record_product(
     let executable_bytes = fs::metadata(&executable).map_err(|e| e.to_string())?.len();
     let ledger = ledger::of_bundle(&out.join("link.map"), &bundle, &executable)?;
     let bundle_bytes = directory_bytes(&bundle)?;
-    if ledger.values().sum::<u64>() != bundle_bytes {
-        return Err(Failure::Internal(format!(
-            "the ledger attributes {} of the bundle's {bundle_bytes} bytes",
-            ledger.values().sum::<u64>()
-        )));
-    }
-    let product = Product {
+    Ok(Product {
         bundle_bytes,
         bundle,
         executable,
         identifier,
         executable_bytes,
         ledger,
-    };
+    })
+}
+
+pub(super) fn record_product(
+    out: &Path,
+    bundle: PathBuf,
+    executable: PathBuf,
+    identifier: String,
+    device: Option<exact_apple_stamp::plist::Entitlements>,
+) -> Result<Product> {
+    let product = measure_product(out, bundle, executable, identifier)?;
+    let attributed = product.ledger.values().sum::<u64>();
+    if attributed != product.bundle_bytes {
+        return Err(Failure::Internal(format!(
+            "the ledger attributes {attributed} of the bundle's {} bytes",
+            product.bundle_bytes
+        )));
+    }
+    let mut receipt = serde_json::to_value(&product).unwrap();
+    receipt["signed"] = device.is_none().into();
+    if let Some(entitlements) = device {
+        let nested_code =
+            exact_apple_stamp::stamp::nested_code(&product.bundle).map_err(|e| e.message)?;
+        fs::write(out.join("entitlements.plist"), entitlements.plist(false))
+            .map_err(|e| e.to_string())?;
+        receipt["signing_inputs"] = serde_json::to_value(exact_apple_stamp::stamp::SigningInputs {
+            entitlements,
+            nested_code,
+        })
+        .unwrap();
+    }
     fs::write(
         out.join("product.json"),
-        serde_json::to_vec_pretty(&product).unwrap(),
+        serde_json::to_vec_pretty(&receipt).unwrap(),
     )
     .map_err(|e| e.to_string())?;
     Ok(product)
 }
 
-pub(super) fn directory_bytes(path: &Path) -> Result<u64> {
+fn directory_bytes(path: &Path) -> Result<u64> {
     let mut bytes = 0;
     for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -619,21 +669,13 @@ pub(super) fn finalize_bundle(
     executable: PathBuf,
     identifier: String,
     plist: &str,
-    simulator: bool,
+    device: Option<exact_apple_stamp::plist::Entitlements>,
 ) -> Result<Product> {
     crate::run("xcrun", &["strip".into(), executable.display().to_string()])?;
     fs::write(bundle.join("Info.plist"), plist).map_err(|e| e.to_string())?;
-    if simulator {
+    if device.is_none() {
         native_views::sign_frameworks(&bundle, "-", false)?;
-        crate::run(
-            "/usr/bin/codesign",
-            &[
-                "--force".into(),
-                "--sign".into(),
-                "-".into(),
-                bundle.display().to_string(),
-            ],
-        )?;
+        sign_simulator(&bundle)?;
     }
-    record_product(out, bundle, executable, identifier)
+    record_product(out, bundle, executable, identifier, device)
 }

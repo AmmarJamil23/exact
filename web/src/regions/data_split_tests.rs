@@ -142,7 +142,12 @@ fn library_of(runtime: &str) -> Option<&str> {
 /// The top-level statements of an activation body.
 fn statements(body: &str) -> Vec<String> {
     let module = format!("export default function(regionScript){{{body}}}");
-    super::super::data_library::statement_texts(&module).unwrap()
+    let activation = super::super::data_library::read(&module).unwrap();
+    activation
+        .statements
+        .iter()
+        .map(|s| activation.text(s).to_owned())
+        .collect()
 }
 
 /// `text` with each read through a handle written back as the plain name it replaced:
@@ -227,9 +232,14 @@ fn data_split_failures(result: &Envelope, out: &Path) -> Result<Reading, Vec<Str
                 .into_iter()
                 .filter(|statement| statement.len() >= 64)
                 .collect();
-            for url in templates.values() {
+            for (name, url) in &templates {
                 let module = String::from_utf8(read(url)).unwrap();
-                if !module.starts_with("export default function(regionScript,regionLibrary){") {
+                let export = if name.starts_with("$group:") {
+                    super::super::data_arms::ARM_EXPORT
+                } else {
+                    "export default function(regionScript,regionLibrary){"
+                };
+                if !module.starts_with(export) {
                     failures.push(format!("{url} does not receive the shared library"));
                 }
                 if shared
@@ -323,7 +333,11 @@ fn data_split_failures(result: &Envelope, out: &Path) -> Result<Reading, Vec<Str
         Ok(Reading {
             documents: entries.len(),
             modules: modules.len(),
-            views: super::super::data_arms::armed(&runtime),
+            views: runtime
+                .split("(...a){return regionArm(\"")
+                .skip(1)
+                .map(|rest| rest.split_once('"').unwrap().0.to_owned())
+                .collect(),
         })
     } else {
         Err(failures)
@@ -1188,4 +1202,94 @@ component App
         gates(&visible).is_empty(),
         "an ordinary list shows every visit"
     );
+}
+
+#[test]
+fn derived_guards_share_one_authenticated_view_only_on_matching_routes() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"id":"test.group.routes","name":"Tools"}}"#,
+    )
+    .unwrap();
+    let mut source = String::from(
+        r#"routes nav:
+  home "/" render=build
+  research "/research" render=build
+  appraisal "/appraisal" render=build
+  bulkResults "/bulk" render=build
+  generator "/generator" render=build
+  extensions "/extensions" render=build
+  other "/other" render=build
+  extra "/extra" render=build
+component App:
+  state open = false
+  derive page = top(nav).name
+  derive tool = page.endsWith("Results") ? page.slice(0, -7) : page
+  derive valuation = page == "research" || page == "appraisal"
+  action toggle:
+    open = !open
+  action visit(url: string):
+    open = true
+    nav = push(nav, url)
+  view:
+    column:
+      text searchParam(top(nav), "q")
+      link href="/bulk" press=visit("/bulk"):
+        text "Bulk"
+      button "Open" press=toggle
+      button "Research" press=visit("/research")
+      if valuation:
+"#,
+    );
+    for (guard, marker, rows) in [
+        ("", "Valuation", 320),
+        (
+            r#"(page == "appraisal" || page == "research") && open"#,
+            "Details",
+            20,
+        ),
+        (r#"tool == "bulk""#, "Batch", 20),
+        (r#"page == "home" || open"#, "Unrestricted", 20),
+        (r#"page != "bulkResults""#, "Common", 320),
+        (r#"page == "other" || page == "extra""#, "Small group", 20),
+    ] {
+        if !guard.is_empty() {
+            source.push_str(&format!("      if {guard}:\n"));
+        }
+        for row in 0..rows {
+            source.push_str(&format!(
+                "        text \"{marker} workspace entry number {row}\"\n"
+            ));
+        }
+    }
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    let (result, temp) = publish_at(app.path(), ColdEntries::Automatic, Default::default());
+    let out = site(&temp);
+    let reading = data_split_failures(&result, &out).unwrap();
+    let group = "$group:appraisal+research";
+    assert_eq!(
+        reading.views,
+        BTreeSet::from(["bulkResults".into(), group.into()])
+    );
+    let regions = &result.result["regions"];
+    let read = |url: &str| std::fs::read_to_string(out.join(url.trim_start_matches('/'))).unwrap();
+    let path = regions["templates"][group].as_str().unwrap();
+    let shared = read(path);
+    assert_eq!(shared.matches("Valuation workspace").count(), 320);
+    assert_eq!(shared.matches("Details workspace").count(), 20);
+    let runtime = read(regions["continuation"].as_str().unwrap());
+    assert!(
+        runtime.contains("Unrestricted workspace") && runtime.contains("Small group workspace")
+    );
+    assert!(!runtime.contains("Valuation workspace") && !runtime.contains("Details workspace"));
+    for (file, entry) in regions["entries"].as_object().unwrap() {
+        let import = format!("import({:?})", path.trim_start_matches('/'));
+        let member = matches!(entry["route"].as_str(), Some("research" | "appraisal"));
+        assert_eq!(
+            read(file).matches(&import).count(),
+            usize::from(member),
+            "{file}"
+        );
+    }
 }
