@@ -92,15 +92,11 @@ pub(crate) fn exit_animations(
     plan: &exact_plan::Plan,
     map: &contract::SourceMap,
     app: &Path,
-) -> Result<Vec<Diagnostic>, Box<Diagnostic>> {
+) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
     use exact_core_plan::{AdmissionHost, AdmissionSite, StyleColumn};
     use exact_diag::ids::CHECK_FINDING;
     use exact_plan::{BindingKind, NodesId};
     use std::collections::{BTreeMap, BTreeSet};
-    let mut errors = Vec::new();
-    if map.web_exit_nodes().is_empty() {
-        return Ok(errors);
-    }
     let mut sites = BTreeMap::new();
     let admission = exact_core_link::dynamic_images(StyleColumn::Ios)
         .admit_on(AdmissionHost::UIKit, plan, |site, key| {
@@ -113,20 +109,23 @@ pub(crate) fn exit_animations(
                 }
             }
         })
-        .map_err(|why| Diagnostic::new(CHECK_FINDING, why))?;
+        .map_err(|why| vec![Diagnostic::new(CHECK_FINDING, why)])?;
     sites.retain(|_, key| admission.missing.contains_key(key));
-    if sites.is_empty() {
-        return Ok(errors);
-    }
     let mut reported = BTreeSet::new();
-    for &node in map.web_exit_nodes() {
-        for id in plan.node(NodesId(node as u32)).bindings.iter() {
-            let Some(key) = sites.get(&id.0) else {
-                continue;
-            };
-            if !reported.insert((map.node(node), key)) {
-                continue;
-            }
+    let mut ranges = provenance::NodeRanges::new(map);
+    let plan = Plan::new(plan);
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    for node in map.web_exit_nodes() {
+        // A later expansion can fail even when the first one was valid.
+        let bindings = plan.node(NodesId(node as u32)).bindings;
+        let refusal = bindings
+            .iter()
+            .find_map(|id| sites.get(&id.0).map(|key| (id, key)));
+        if !reported.insert((map.node(node), refusal.map(|(_, key)| key))) {
+            continue;
+        }
+        if let Some((id, key)) = refusal {
             let mut error = Diagnostic::new(
                 CHECK_FINDING,
                 format!("Invalid `-exact-exit-animation` ({key}). Use a declared keyframes name with a finite duration and a supported easing such as `ease`."),
@@ -134,11 +133,24 @@ pub(crate) fn exit_animations(
             .actual(key);
             error.range = provenance::binding(map, node, &plan.binding(id), app)
                 .map(|(_, range)| range)
-                .or_else(|| provenance::range(map, node, app).ok());
+                .or_else(|| ranges.range(node, app).ok());
             errors.push(error);
+            continue;
         }
+        let mut note = Diagnostic::new(
+            crate::diagnostic::EXIT_SKIPPED,
+            "During the beta, the web removes this node immediately and skips `-exact-exit-animation`.",
+        );
+        note.range = ranges.range(node, app).ok();
+        note.actual =
+            crate::projection::props::literal(&plan, node, exact_kernel_style::PropId::TestId);
+        note.doc = "web/AUTHORING.md#colors-themes-and-animation".into();
+        warnings.push(note);
     }
-    Ok(errors)
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(warnings)
 }
 
 pub(crate) fn authored_account(manifest: &serde_json::Value) -> Result<(), Box<Diagnostic>> {

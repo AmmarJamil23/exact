@@ -471,13 +471,28 @@ component Banner:
     text "Bye" -exact-exit-animation=exit
 "#;
     compare_exit_release(source, " -exact-exit-animation=exit", &[12]);
+    let bad = source.replace(
+        "Banner()\ncomponent",
+        "Banner(exit=\"leave 1s steps(2)\")\ncomponent",
+    );
+    let (_dir, request) = crate::regressions_tests::fixture(&bad);
+    let errors = crate::prepare(&request).err().unwrap();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0].actual.as_deref(),
+        Some("value.style.exit_animation")
+    );
 }
 
+// The control deletes only the exit declarations and any `when` block left
+// empty. Its now-unused props, state and keyframes stay in the source.
 fn compare_exit_release(source: &str, declaration: &str, lines: &[usize]) {
     let (_dir, mut req) = crate::regressions_tests::fixture(source);
     req.development = false;
     let entry = req.app.join("app.contract");
-    let site = crate::prepare(&req).unwrap();
+    let mut build = crate::census::Census::default();
+    let site = crate::prepare_recorded(&req, &mut build).unwrap();
+    assert_eq!(build.publication_work.compilations.get(), 2);
     for warnings in [crate::check_source(&entry, source), site.warnings] {
         assert_eq!(warnings.len(), lines.len());
         for (warning, &line) in warnings.iter().zip(lines) {
@@ -488,7 +503,9 @@ fn compare_exit_release(source: &str, declaration: &str, lines: &[usize]) {
     let plain = source.replace(declaration, "");
     assert_ne!(plain, source);
     std::fs::write(entry, plain).unwrap();
-    let control = crate::prepare(&req).unwrap();
+    let mut build = crate::census::Census::default();
+    let control = crate::prepare_recorded(&req, &mut build).unwrap();
+    assert_eq!(build.publication_work.compilations.get(), 1);
     assert!(control.warnings.is_empty());
     assert!(
         site.files == control.files,
@@ -583,4 +600,96 @@ component App:
         text "Badge" position="absolute"
 "#;
     compare_exit_release(source, r#" -exact-exit-animation="leave 1s""#, &[7, 9, 11]);
+}
+
+#[test]
+fn exit_animation_argument_is_an_ordinary_unused_prop_after_deletion() {
+    compare_exit_release(
+        r#"keyframes leave:
+  to opacity=0
+type VP = { prefersReducedMotion: bool }
+component App:
+  resource vp = exactViewport() as shape VP
+  view:
+    Banner(exit=(vp.prefersReducedMotion ? "none" : "leave 1s"))
+component Banner:
+  props:
+    exit: string
+  view:
+    text "Bye" -exact-exit-animation=exit
+"#,
+        " -exact-exit-animation=exit",
+        &[12],
+    );
+}
+
+#[test]
+fn exit_animation_does_not_add_a_minute_timer_to_a_locale_read() {
+    compare_exit_release(
+        r#"keyframes leave:
+  to opacity=0
+component App:
+  resource clock = exactTime()
+  view:
+    text clock.locale -exact-exit-animation=(clock.utcOffset > 0 ? "none" : "leave 1s")
+"#,
+        r#" -exact-exit-animation=(clock.utcOffset > 0 ? "none" : "leave 1s")"#,
+        &[6],
+    );
+}
+
+#[test]
+fn exit_animation_viewport_after_clock_leaves_valid_resource_indices() {
+    compare_exit_release(
+        r#"keyframes leave:
+  to opacity=0
+type VP = { prefersReducedMotion: bool }
+component App:
+  resource clock = exactTime()
+  resource vp = exactViewport() as shape VP
+  view:
+    text clock.locale -exact-exit-animation=(vp.prefersReducedMotion ? "none" : "leave 1s")
+"#,
+        r#" -exact-exit-animation=(vp.prefersReducedMotion ? "none" : "leave 1s")"#,
+        &[8],
+    );
+}
+
+#[test]
+fn exit_animation_guard_leaves_only_width_in_the_generated_viewport() {
+    compare_exit_release(
+        r#"keyframes leave:
+  to opacity=0
+style Fade:
+  opacity=0.8
+  @media (min-width: 600px):
+    opacity=1
+  when env.reducedMotion:
+    -exact-exit-animation="leave 1s"
+component App:
+  view:
+    text "Bye" class=Fade
+"#,
+        "  when env.reducedMotion:\n    -exact-exit-animation=\"leave 1s\"\n",
+        &[11],
+    );
+}
+
+#[test]
+fn exit_animation_deletion_keeps_the_other_rows_in_a_guard() {
+    compare_exit_release(
+        r#"keyframes leave:
+  to opacity=0
+style Fade:
+  opacity=0.8
+  when env.reducedMotion:
+    opacity=1
+    -exact-exit-animation="leave 1s"
+component App:
+  view:
+    text "Bye" class=Fade
+"#,
+        "    -exact-exit-animation=\"leave 1s\"\n",
+        &[10],
+    );
 }

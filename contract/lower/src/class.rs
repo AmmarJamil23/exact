@@ -466,10 +466,10 @@ impl Lowerer<'_> {
     /// them (LLP 1074 T1): a `position` that is not a literal `static` or
     /// `relative`, its own or its class's; a component, a slot or a native
     /// view, whose insides aren't seen here; a canvas; a row that exits or
-    /// moves in its layout. A host that skips exits ignores leaving rows. A
+    /// moves in its layout (the web host takes a leaving row out of flow). A
     /// box that clips or transforms with none of these under it is the
     /// containing block of nothing, so it needs no `position: relative`.
-    pub(crate) fn may_hold_absolute(&self, nodes: &[Node], exits: bool) -> bool {
+    pub(crate) fn may_hold_absolute(&self, nodes: &[Node]) -> bool {
         nodes.iter().any(|n| match n {
             Node::Element {
                 tag,
@@ -481,10 +481,13 @@ impl Lowerer<'_> {
                     a.name == "position"
                         && !matches!(&a.value, Expr::Str(v, _) if v == "static" || v == "relative" || v == "sticky")
                 };
-                let relevant = |a: &Attr| {
-                    positioned(a) || a.name == "-exact-layout-transition"
-                        || exits && a.name == "-exact-exit-animation"
+                let moves = |a: &Attr| {
+                    matches!(
+                        a.name.as_str(),
+                        "-exact-exit-animation" | "-exact-layout-transition"
+                    )
                 };
+                let relevant = |a: &Attr| positioned(a) || moves(a);
                 let class_holds = || match attrs.iter().find(|a| a.name == "class").map(|a| &a.value) {
                     None => false,
                     Some(Expr::Ident(name, _)) => self.styles.get(name).is_some_and(|rows| {
@@ -497,7 +500,7 @@ impl Lowerer<'_> {
                     || class_holds()
                     || crate::tags::tag(tag).is_none()
                     || tag == "canvas"
-                    || self.may_hold_absolute(children, exits)
+                    || self.may_hold_absolute(children)
             }
             Node::Use { name, children, .. } => {
                 // If this use targets a compiled def, inspect its actual lowered body + slot fill
@@ -508,14 +511,14 @@ impl Lowerer<'_> {
                     .defs
                     .iter()
                     .find(|((n, _), _)| n == name)
-                    .is_none_or(|(_, def)| self.may_hold_absolute(&def.component.view, exits));
-                def_holds || self.may_hold_absolute(children, exits)
+                    .is_none_or(|(_, def)| self.may_hold_absolute(&def.component.view));
+                def_holds || self.may_hold_absolute(children)
             }
             Node::Children { .. } => true,
             node => node
                 .child_lists()
                 .into_iter()
-                .any(|list| self.may_hold_absolute(list, exits)),
+                .any(|list| self.may_hold_absolute(list)),
         })
     }
 }

@@ -23,11 +23,13 @@ pub(crate) mod binding_elide;
 pub(crate) mod bindings;
 mod build_entry;
 pub(crate) use build_entry::build_for;
+#[cfg(test)]
+use build_entry::compile_publication;
+use build_entry::compile_publication_warned;
 pub use build_entry::{
     build, build_dev, build_in_session, build_recorded, build_recorded_with_measure,
     build_unmeasured, build_with_cold_entries, build_with_page_drawer_for_lab, check, DevSession,
 };
-use build_entry::{compile_publication, compile_publication_warned};
 pub mod build_record;
 pub(crate) mod census;
 pub mod chunk_api;
@@ -237,17 +239,79 @@ fn prepare_for(
     checked: Option<&Compiled>,
     resolve: &mut ResolveInput,
 ) -> Result<Prepared, Vec<Diagnostic>> {
+    let app = options.app.canonicalize().map_err(|e| {
+        vec![diagnostic::refusal(
+            diagnostic::IO,
+            format!("Cannot open app: {e}"),
+            "Pass an existing app directory",
+        )]
+    })?;
+    if options
+        .fragment
+        .as_ref()
+        .is_some_and(|root| !static_pages::valid_root(root))
+    {
+        return Err(vec![diagnostic::refusal(
+            diagnostic::USAGE,
+            "The fragment root must be an element id using letters, digits, _ or -",
+            "Pass an id beginning with an ASCII letter or _",
+        )]);
+    }
+    census.development = options.development;
+    let entry = app.join("app.contract");
+    let diagnostics = |errors: Vec<contract::CompileError>, census: &census::Census| {
+        errors
+            .into_iter()
+            .map(|error| {
+                diagnostic::compiler_refusal(error, &entry, &app, census.compile_session.as_ref())
+            })
+            .collect::<Vec<_>>()
+    };
+    let compiled_here;
+    let (original, layout_warnings) = if let Some(checked) = checked {
+        (checked, Vec::new())
+    } else {
+        let compiling = census.edit_only.then(edit_timing::start).flatten();
+        let (compiled, map, warnings) = compile_publication_warned(&entry, census)
+            .map_err(|errors| diagnostics(errors, census))?;
+        if compiling.is_some() {
+            edit_timing::finish(
+                compiling,
+                "compile source",
+                json!({"nodes":compiled.nodes.len(),"bindings":compiled.bindings.len()}),
+            );
+        }
+        compiled_here = (compiled, map);
+        (&compiled_here, warnings)
+    };
+    let without_exits;
+    let (_, source) = original;
+    let (checked, exit_warnings) = if source.has_web_exits() {
+        let (plan, map) = source.unpruned().unwrap_or(original);
+        let warnings = admission::exit_animations(plan, map, &app)?;
+        #[cfg(test)]
+        census::record_visit(&census.publication_work.compilations);
+        without_exits = source
+            .without_web_exits(options.development)
+            .map_err(|errors| diagnostics(errors, census))?;
+        (&without_exits, warnings)
+    } else {
+        (original, Vec::new())
+    };
     let mut router_cache = plan::RouterCache::default();
-    let mut result = prepare_inner(
-        options,
-        census,
-        &mut router_cache,
-        recording,
-        cold_entries,
-        drawing_transport,
-        checked,
-        resolve,
-    );
+    let mut emit = |census: &mut census::Census, entries| {
+        prepare_inner(
+            options,
+            census,
+            &mut router_cache,
+            recording,
+            entries,
+            drawing_transport,
+            checked,
+            resolve,
+        )
+    };
+    let mut result = emit(census, cold_entries);
     if census.literal_regions
         && (result.is_err() || census.regions.is_none() || !census.refusals.is_empty())
     {
@@ -273,16 +337,7 @@ fn prepare_for(
             census.publication_work = previous.publication_work;
             census.scan_route_patterns = previous.scan_route_patterns;
         }
-        result = prepare_inner(
-            options,
-            census,
-            &mut router_cache,
-            recording,
-            ColdEntries::Full,
-            drawing_transport,
-            checked,
-            resolve,
-        );
+        result = emit(census, ColdEntries::Full);
         if let Ok(prepared) = &mut result {
             prepared.warnings.push(Diagnostic::new(
                 diagnostic::REGION_FALLBACK,
@@ -291,7 +346,9 @@ fn prepare_for(
         }
     }
     match (result, census.refusals.is_empty()) {
-        (Ok(prepared), true) => {
+        (Ok(mut prepared), true) => {
+            prepared.layout_warnings = layout_warnings;
+            prepared.warnings.extend(exit_warnings);
             if census.edit_only && !prepared.assets.is_empty() {
                 census.asset_cache = Some(std::sync::Arc::new(prepared.assets.clone()));
             }
@@ -303,19 +360,8 @@ fn prepare_for(
             Err(errors)
         }
         (result, false) => {
-            let app = options.app.canonicalize().unwrap();
-            let compiled;
-            let (plan, map) = if let Some(checked) = checked {
-                checked
-            } else {
-                compiled = compile_publication(&app.join("app.contract"), census)
-                    .expect("The emission plan already compiled");
-                &compiled
-            };
-            // The binding indices in refusals refer to the projected plan.
-            let mut projected = plan.clone();
-            project_styles(&mut projected, map);
-            let mut errors = census.diagnostics(&plan::Plan::new(&projected), map, &app);
+            let (plan, map) = checked;
+            let mut errors = census.diagnostics(&plan::Plan::new(plan), map, &app);
             if let Err(d) = result {
                 errors.push(*d);
             }
@@ -327,11 +373,6 @@ fn prepare_for(
     }
 }
 
-fn project_styles(plan: &mut exact_plan::Plan, map: &contract::SourceMap) {
-    plan::remove_bindings(plan, map.web_exit_bindings());
-    grouped::neutral(plan);
-}
-
 fn prepare_inner(
     options: &Build,
     census: &mut census::Census,
@@ -339,7 +380,7 @@ fn prepare_inner(
     recording: Option<&build_record::Recording<'_>>,
     cold_entries: ColdEntries,
     drawing_transport: drawing::Transport,
-    checked: Option<&Compiled>,
+    (compiled, map): &Compiled,
     resolve: &mut ResolveInput,
 ) -> Result<Prepared, Box<Diagnostic>> {
     census.development = options.development;
@@ -347,55 +388,10 @@ fn prepare_inner(
     use diagnostic::{refusal, INPUT, IO};
     let edit_measure = census.edit_only;
     let timed = || edit_measure.then(edit_timing::start).flatten();
-    let app = options.app.canonicalize().map_err(|e| {
-        refusal(
-            IO,
-            format!("Cannot open app: {e}"),
-            "Pass an existing app directory",
-        )
-    })?;
+    let app = map.compiled_app_root().to_owned();
     if let Some(root) = &options.fragment {
-        if !static_pages::valid_root(root) {
-            return Err(refusal(
-                diagnostic::USAGE,
-                "The fragment root must be an element id using letters, digits, _ or -",
-                "Pass an id beginning with an ASCII letter or _",
-            )
-            .into());
-        }
         census.fragment_mode = Some(format!("--exact-mode-{root}--"));
     }
-    let entry = app.join("app.contract");
-    let compiled_here;
-    let mut layout_warnings = Vec::new();
-    let (compiled, map) = if let Some(checked) = checked {
-        checked
-    } else {
-        let compiling = timed();
-        let (compiled, map, lw) = compile_publication_warned(&entry, census).map_err(|errors| {
-            let mut diagnostics = errors.into_iter().map(|error| {
-                diagnostic::compiler_refusal(error, &entry, &app, census.compile_session.as_ref())
-            });
-            census.additional_refusals.extend(&mut diagnostics);
-            Box::new(
-                census
-                    .additional_refusals
-                    .pop()
-                    .expect("compiler refused with a diagnostic"),
-            )
-        })?;
-
-        layout_warnings = lw;
-        if compiling.is_some() {
-            edit_timing::finish(
-                compiling,
-                "compile source",
-                json!({"nodes":compiled.nodes.len(),"bindings":compiled.bindings.len()}),
-            );
-        }
-        compiled_here = (compiled, map);
-        &compiled_here
-    };
     if let Some(unpruned) = map.unpruned() {
         // The emitter checks references across arms, including those the
         // caller's arguments exclude from the published document.
@@ -465,11 +461,10 @@ fn prepare_inner(
         );
     }
     admission::account_sources(compiled, map, &app, manifest)?;
-    let mut errors = address_check::diagnostics(compiled, map, &app)
+    let mut addresses = address_check::diagnostics(compiled, map, &app)
         .map_err(|why| refusal(INPUT, why, "Repair the plan expression or URL template"))?;
-    errors.extend(admission::exit_animations(compiled, map, &app)?);
-    if let Some(last) = errors.pop() {
-        census.additional_refusals = errors;
+    if let Some(last) = addresses.pop() {
+        census.additional_refusals = addresses;
         return Err(last.into());
     }
     let authored = compiled;
@@ -478,7 +473,7 @@ fn prepare_inner(
     app_data::delivery(&mut compiled, admitted, !options.development)?;
     admission::authored_data(manifest)?;
     admission::omit_native_hatch_props(&mut compiled);
-    project_styles(&mut compiled, map);
+    grouped::neutral(&mut compiled);
     let reading = timed();
     let compiled_text = map.compiled_sources().collect::<BTreeMap<_, _>>();
     // Reuse the SourceMap's already-loaded sources and design directly instead of
@@ -1146,20 +1141,6 @@ fn prepare_inner(
     }
     let mut ranges = provenance::NodeRanges::new(map);
     let mut warnings = collected.warnings;
-    let mut warned = std::collections::BTreeSet::new();
-    for &site in map.web_exit_nodes() {
-        if map.node(site).is_some_and(|at| !warned.insert(at)) {
-            continue;
-        }
-        let mut note = Diagnostic::new(
-            diagnostic::EXIT_SKIPPED,
-            "During the beta, the web removes this node immediately and skips `-exact-exit-animation`.",
-        );
-        note.range = ranges.range(site, &app).ok();
-        note.actual = projection::props::literal(&plan, site, exact_kernel_style::PropId::TestId);
-        note.doc = "web/AUTHORING.md#colors-themes-and-animation".into();
-        warnings.push(note);
-    }
     for site in readonly_sites {
         warnings.push(control::readonly_diagnostic(ranges.range(site, &app).ok()));
     }
@@ -1204,7 +1185,7 @@ fn prepare_inner(
         static_route_reasons,
         long_list_hints,
         warnings,
-        layout_warnings,
+        layout_warnings: Vec::new(),
         files,
         assets: collected.fingerprints,
         inputs_sha256: hash,

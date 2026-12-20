@@ -1314,21 +1314,22 @@ pub(crate) fn subscription_only(plan: &Plan) -> bool {
         && plan.resources.iter().all(|r| platform(plan, r))
 }
 
-pub(crate) fn platforms(plan: &exact_plan::Plan) -> bool {
+pub(crate) fn platforms(plan: &Plan) -> bool {
     plan.resources.iter().any(|r| platform(plan, r))
 }
 
-/// Projection can leave unreferenced expressions in the bytecode pool.
-/// Only surviving rows can keep a platform subscription alive.
+/// Native and browser names share the runner's field inventory. An unavailable
+/// browser fact is refused before publication rather than guessed.
 pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
     use exact_plan::Operand;
-    if !platforms(plan) {
-        return;
-    }
     let mut bodies = std::collections::BTreeSet::new();
-    plan.each_code(&mut |body| {
-        bodies.insert((body.offset, body.len));
-    });
+    if crate::viewport_pointer::declared(plan) {
+        plan.each_code(&mut |body| {
+            bodies.insert((body.offset, body.len));
+        });
+    } else {
+        bodies.insert((0, plan.code_len() as u32));
+    }
     let code = bodies.into_iter().flat_map(|(start, len)| {
         exact_plan::bytecode::instructions_of(plan.code_at(Code { offset: start, len }))
             .map(move |instruction| instruction.map(|i| (start as usize, i)))

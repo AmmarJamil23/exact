@@ -242,7 +242,7 @@ pub(crate) fn compile_publication_in(
     })?;
     let mut own = Vec::new();
     let collect = warned.is_some().then_some(&mut own);
-    let compiled = loaded.and_then(|(mut file, mut sources)| {
+    let compiled = loaded.and_then(|(mut file, sources)| {
         if let Some(snapshot) = &mut cx.diagnostic_sources {
             snapshot.extend(
                 sources
@@ -252,7 +252,6 @@ pub(crate) fn compile_publication_in(
                     .zip(sources.texts.iter().cloned()),
             );
         }
-        sources.allow_web_options = target == Some("web");
         if matches!(target, Some("ios" | "macos")) && file.collections().is_empty() {
             exact_module_schema::local::bind_apple_calls(&mut file, target == Some("ios"));
         }
@@ -306,7 +305,7 @@ pub(crate) fn compile_loaded(
         profile,
         false,
         ComponentTier::Frames,
-        None,
+        sources.allow_web_options.then_some("web"),
     );
     let compiled = compile_loaded_lowered(
         &mut cx,

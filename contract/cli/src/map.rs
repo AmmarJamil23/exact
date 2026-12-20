@@ -20,6 +20,8 @@ mod plan_map;
 mod selection_sites;
 #[path = "style_sites.rs"]
 mod style_sites;
+#[path = "web_exits.rs"]
+pub(crate) mod web_exits;
 
 pub use component_locations::ComponentLocations;
 

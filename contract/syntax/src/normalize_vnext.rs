@@ -35,6 +35,40 @@ pub const EXACT_RM_SHAPE: &str = "@ExactRM";
 /// Marks a guarded width row until its owner's base rows are known.
 pub(crate) const WIDTH_PREFIX: &str = "@width ";
 
+impl File {
+    /// Visit view and style declarations before normalization. Each guarded
+    /// row owns its condition, so removing its last row removes the guard.
+    pub fn retain_view_styles(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        fn visit(nodes: &mut [Node], keep: &mut impl FnMut(&Attr) -> bool) {
+            for node in nodes {
+                if let Node::Element { attrs, .. }
+                | Node::WithStyle { attrs, .. }
+                | Node::Section { attrs, .. } = node
+                {
+                    attrs.retain(&mut *keep);
+                }
+                for list in node.child_lists_mut() {
+                    visit(list, keep);
+                }
+            }
+        }
+        let mut retain =
+            |attr: &Attr| keep(attr.name.strip_prefix(WIDTH_PREFIX).unwrap_or(&attr.name));
+        for style in &mut self.styles {
+            style.attrs.retain(&mut retain);
+            style.media.retain(&mut retain);
+        }
+        for component in &mut self.components {
+            visit(&mut component.view, &mut retain);
+        }
+        if let Some(vnext) = self.names.vnext.as_deref_mut() {
+            for fragment in vnext.fragments.values_mut() {
+                visit(&mut fragment.body, &mut retain);
+            }
+        }
+    }
+}
+
 /// Normalize all Contract vNext constructs on the merged program in place (`LLP 1223.001` D1).
 /// Returns immediately with zero allocations when no vNext constructs appear.
 pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {

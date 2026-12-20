@@ -19,32 +19,6 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-/// Drop sorted binding indices and remap both the node and look ranges.
-pub(crate) fn remove_bindings(plan: &mut RawPlan, removed: &[u32]) {
-    if removed.is_empty() {
-        return;
-    }
-    let remap = |at| at - removed.partition_point(|&index| index < at) as u32;
-    let ranges = plan
-        .nodes
-        .to_mut()
-        .iter_mut()
-        .map(|n| &mut n.bindings)
-        .chain(plan.looks.iter_mut().map(|look| &mut look.bindings));
-    for range in ranges {
-        let start = remap(range.start);
-        range.len = remap(range.start + range.len) - start;
-        range.start = start;
-    }
-    let mut index = 0;
-    let mut removed = removed.iter().copied().peekable();
-    plan.bindings.to_mut().retain(|_| {
-        let keep = removed.next_if_eq(&index).is_none();
-        index += 1;
-        keep
-    });
-}
-
 pub(crate) fn first_prop(plan: &RawPlan, node: &NodesRow, id: PropId) -> Option<BindingsRow> {
     first_binding(plan, node, BindingKind::Prop, id as u16)
 }

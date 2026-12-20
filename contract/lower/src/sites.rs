@@ -54,15 +54,6 @@ pub struct BindingSpans {
     pub events: std::collections::BTreeMap<(u32, u32), Span>,
 }
 
-/// Bindings used only for exit playback (LLP 1172.012 E4).
-#[derive(Default, Debug, Clone)]
-pub struct WebExits {
-    /// One diagnostic per node, even when a class supplies the exit.
-    pub nodes: Vec<usize>,
-    /// Exit styles and the positions they imply, in plan order.
-    pub bindings: Vec<u32>,
-}
-
 /// Where every row the map describes came from, in plan order.
 #[derive(Debug, Clone)]
 pub struct Sites {
@@ -109,8 +100,6 @@ pub struct Sites {
     pub(crate) sequences: Vec<Span>,
     /// Authored property and event tokens used by host diagnostics.
     pub binding_spans: Option<BindingSpans>,
-    /// The web publisher removes these bindings after validation.
-    pub web_exits: Option<WebExits>,
     /// Names of root tool declarations, in plan order, for host admission.
     pub tool_names: Box<[Span]>,
     /// Authored sheet heights on modal routes, for host admission.
@@ -264,26 +253,14 @@ impl Sites {
         attrs: &[contract_syntax::Attr],
         bindings: &[BindingsRow],
         origins: &[Origin],
-        exit_position: bool,
     ) {
         let Some(spans) = &mut self.binding_spans else {
             return;
         };
-        let start = plan.node(node).bindings.start;
-        for (index, (binding, origin)) in bindings.iter().zip(origins).enumerate() {
-            if binding.kind == BindingKind::Style {
-                if let Some(exits) = &mut self.web_exits {
-                    if binding.id == StyleId::ExitAnimation as u16 {
-                        exits.nodes.push(node.0 as usize);
-                        exits.bindings.push(start + index as u32);
-                    } else if exit_position && binding.id == StyleId::PositionType as u16 {
-                        exits.bindings.push(start + index as u32);
-                    }
-                }
-                continue;
-            }
-            if spans.literal_props
-                || !exact_plan::bytecode::is_literal(plan, plan.code(binding.expr))
+        for (binding, origin) in bindings.iter().zip(origins) {
+            if binding.kind == BindingKind::Prop
+                && (spans.literal_props
+                    || !exact_plan::bytecode::is_literal(plan, plan.code(binding.expr)))
             {
                 if let Some(written) = origin.written() {
                     spans.props.insert((node.0, binding.id), written.span);
@@ -397,7 +374,6 @@ impl Sites {
             capture_uses: capture != CaptureSites::Verification,
             surface_signatures: matches!(capture, CaptureSites::Publication { .. })
                 .then(Default::default),
-            web_exits: matches!(capture, CaptureSites::Publication { .. }).then(Default::default),
             binding_spans: matches!(
                 capture,
                 CaptureSites::Admission | CaptureSites::Publication { .. }

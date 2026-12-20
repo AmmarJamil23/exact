@@ -54,6 +54,7 @@ thread_local! {
 #[derive(Clone)]
 pub(crate) struct Sources {
     pub(crate) allow_web_options: bool,
+    pub(crate) web_exits: Option<Arc<crate::map::web_exits::WebExits>>,
     /// Watch plans share GUI lowering but have their own root and tools.
     pub(crate) watch_entry: bool,
     paths: Vec<PathBuf>,
@@ -378,6 +379,14 @@ impl Loader<'_, '_> {
         let library = library::read(&self.sources, self.app_root);
         match self.scope() {
             Ok((mut file, mut scopes)) => {
+                file.library = library.components;
+                file.library_packages = library.packages;
+                file.design = design;
+                file.package_designs = package_designs;
+                if self.sources.allow_web_options {
+                    self.sources.web_exits =
+                        crate::map::web_exits::WebExits::capture(&mut file, &scopes);
+                }
                 contract_syntax::normalize_merged(&mut file)
                     .map_err(|e| resolve(&self.sources, vec![e.into()]))?;
                 let escaped = contract_lower::params::escaped(&file, &owned);
@@ -385,10 +394,6 @@ impl Loader<'_, '_> {
                     let all = escaped.into_iter().map(CompileError::from).collect();
                     return Err(resolve(&self.sources, all));
                 }
-                file.library = library.components;
-                file.library_packages = library.packages;
-                file.design = design;
-                file.package_designs = package_designs;
                 crate::modules::desugar(&mut file, &scopes)
                     .map_err(|all| resolve(&self.sources, all))?;
                 self.sources.entry_names = std::mem::take(&mut scopes[0].names);
@@ -720,6 +725,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             root_given: path.to_path_buf(),
             sources: Sources {
                 allow_web_options: false,
+                web_exits: None,
                 watch_entry: false,
                 paths: vec![first],
                 origins: vec![Origin::App],

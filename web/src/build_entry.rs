@@ -334,6 +334,7 @@ fn build_for_checked(
     )
 }
 
+#[cfg(test)]
 pub(super) fn compile_publication(
     entry: &Path,
     census: &mut census::Census,
@@ -380,6 +381,7 @@ pub(super) fn compile_publication_warned(
         .collect();
     #[cfg(test)]
     {
+        census::record_visit(&census.publication_work.compilations);
         census.omitted_records += map.omitted_style_record_count();
     }
     Ok((plan, map, layout_warnings))

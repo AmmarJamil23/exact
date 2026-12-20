@@ -435,8 +435,14 @@ impl Lowerer<'_> {
         let expanded = audio.as_deref().unwrap_or(expanded);
         // @ref LLP 1074 T1 — a box that contains its absolutely positioned
         // descendants on every host is lowered `position: relative`.
-        let (relative, exit_position) =
-            self.positioned(&t, expanded, in_svg, *span, *instance, children)?;
+        let relative = contain::positioned(
+            &t,
+            expanded,
+            in_svg,
+            *span,
+            self.host_transforms.contains(&(*span, *instance)),
+            || !self.may_hold_absolute(children),
+        )?;
         let expanded = relative.as_deref().unwrap_or(expanded);
         let first = parent_tag.is_none() && arm.is_none() && order == 0;
         let back = self.nav_place.unnamed(first, expanded, *span);
@@ -1392,7 +1398,7 @@ impl Lowerer<'_> {
                 );
             }
             let origins = origins.as_deref().expect("site origins");
-            sites.record_bindings(id, self.b.plan(), attrs, &bindings, origins, exit_position);
+            sites.record_bindings(id, self.b.plan(), attrs, &bindings, origins);
             debug_assert_eq!(sites.nodes.len(), id.0 as usize);
             let mut site = sites::node_site(
                 *span,
