@@ -287,11 +287,11 @@ fn numeric(expr: &Expression, known: &mut dyn FnMut(ReferenceId) -> bool, depth:
         Expression::NumericLiteral(_)
         | Expression::BigIntLiteral(_)
         | Expression::UpdateExpression(_) => true,
+        Expression::AssignmentExpression(a) if a.operator == Assign => operand(&a.right),
         Expression::AssignmentExpression(a) => {
             numeric_compound(a.operator)
-                || (a.operator.is_assign() && operand(&a.right))
                 || matches!(&a.left, AssignmentTarget::AssignmentTargetIdentifier(id)
-                    if a.operator == Addition && id.reference_id.get().is_some_and(known))
+                    if id.reference_id.get().is_some_and(known))
         }
         Expression::SequenceExpression(seq) => seq.expressions.last().is_some_and(operand),
         Expression::Identifier(id) => id.reference_id.get().is_some_and(known),
@@ -320,7 +320,7 @@ fn preserves_number(
         AstKind::AssignmentExpression(a) if numeric_compound(a.operator) => true,
         AstKind::AssignmentExpression(a) => {
             matches!(a.left, AssignmentTarget::AssignmentTargetIdentifier(_))
-                && (a.operator == Assign || initialized && a.operator == Addition)
+                && (a.operator == Assign || initialized)
                 && numeric(&a.right, known, 0)
         }
         _ => false,
