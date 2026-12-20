@@ -400,6 +400,7 @@ impl<'b, P: Numbers> Reader<'b, P> {
         depth: usize,
         held: Option<&Value>,
     ) -> Result<Got, CoreFault> {
+        let shape = shape.without_default();
         self.json.space();
         let next = self.json.peek().ok_or(Bad)?;
         if let (Shape::Option(inner), false) = (shape, next == b'n') {
@@ -601,35 +602,36 @@ impl<'b, P: Numbers> Reader<'b, P> {
                     },
                     names,
                 )?;
-                // Only a held record of these fields is kept, the empty record included.
-                let same = kept.is_some_and(|kept| {
-                    (found.iter().zip(fields).zip(kept)).all(|((f, (_, shape)), k)| {
-                        match (f, shape) {
-                            (Some(Ok(v)), _) => identical(v, k),
-                            (None, Shape::Option(_)) => identical(&Value::NONE, k),
-                            _ => false,
-                        }
-                    })
-                });
-                if same {
-                    held.cloned()
-                } else {
-                    let mut values = Vec::new();
-                    values.try_reserve(fields.len())?;
-                    for (found, (_, shape)) in found.iter_mut().zip(fields) {
-                        match (found.take(), shape) {
-                            (Some(Ok(v)), _) => values.push(v),
-                            (None, Shape::Option(_)) => values.push(Value::NONE),
-                            (value, shape) => {
-                                if P::FLAT_FAILURE {
-                                    let slot = values.len();
-                                    let kind = value.and_then(Result::err).unwrap_or(0);
-                                    self.wrong_field = Some((slot, scalar_kind(shape), kind));
-                                }
-                                return Ok(None);
+                let mut values = Vec::new();
+                for (slot, (found, (_, shape))) in found.iter_mut().zip(fields).enumerate() {
+                    let omitted = found.is_none();
+                    let v = match (found.take(), shape) {
+                        (Some(Ok(v)), _) => v,
+                        (None, Shape::Default(_, d)) => self.numbers.literal(d.to_value())?,
+                        (None, Shape::Option(_)) => Value::NONE,
+                        (value, shape) => {
+                            if P::FLAT_FAILURE {
+                                let kind = value.and_then(Result::err).unwrap_or(0);
+                                self.wrong_field = Some((slot, scalar_kind(shape), kind));
                             }
+                            return Ok(None);
+                        }
+                    };
+                    if values.is_empty() {
+                        let equal = if omitted { deep_identical } else { identical };
+                        if kept.is_some_and(|row| equal(&v, &row[slot])) {
+                            continue;
+                        }
+                        values.try_reserve(fields.len())?;
+                        if let Some(row) = kept {
+                            values.extend_from_slice(&row[..slot]);
                         }
                     }
+                    values.push(v);
+                }
+                if values.is_empty() && kept.is_some() {
+                    held.cloned()
+                } else {
                     Some(self.built(Value::record(values)))
                 }
             }
@@ -857,12 +859,15 @@ fn deep_identical(a: &Value, b: &Value) -> bool {
 
 pub(super) use exact_js_value::declared::array_index;
 
-fn scalar_kind(shape: &Shape) -> &'static str {
-    let scalar = match shape {
+fn scalar(shape: &Shape) -> &Shape {
+    match shape.without_default() {
         Shape::Option(inner) => inner,
         shape => shape,
-    };
-    match scalar {
+    }
+}
+
+fn scalar_kind(shape: &Shape) -> &'static str {
+    match scalar(shape) {
         Shape::Bool => "boolean",
         Shape::Number => "number",
         Shape::String => "string",

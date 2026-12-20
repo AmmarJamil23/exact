@@ -206,3 +206,24 @@ fn literal_timers_do_not_admit_the_computed_delay_table() {
         );
     }
 }
+
+#[test]
+fn a_source_uses_the_defaults_reader_only_for_defaulted_fields() {
+    for default in ["", " = false"] {
+        let source = format!(
+            r#"type Item = {{ pinned: bool{default} }}
+source item() -> Item:
+  url "https://items.example/current"
+component App:
+  resource current = item()
+  view:
+    text "Item"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let product = exact_core_link::emit(&plan).unwrap();
+        let enabled = !default.is_empty();
+        assert_eq!(product.contains("Decoder::with_defaults"), enabled);
+        assert_eq!(plan.field_defaults.len(), usize::from(enabled));
+    }
+}
