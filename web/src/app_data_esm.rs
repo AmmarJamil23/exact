@@ -983,10 +983,7 @@ pub(crate) fn resource_row(plan: &Plan, row: &ResourcesRow) -> Result<String, St
     let source_name = plan.str(row.source);
     let encoded_args = arguments(plan, row)?;
     let gates = crate::resource::sources::gates(plan, row)?;
-    let reply = crate::resource::sources::Reply {
-        app: true,
-        page: false,
-    };
+    let reply = crate::resource::sources::Reply::Resource { app: true };
     let path = Some(plan.str(row.name));
     let decode = crate::resource::sources::decode_reply(plan, row.ty, "v", path, reply)?;
     // Use the same provider lookup as the dispatcher. Loading app.ts does
