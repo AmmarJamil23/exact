@@ -51,6 +51,10 @@ identity=dict(id=sys.argv[2],name="FirstSave")
 config.update(**identity,app=identity,orientation="any",deploy={"store":{"ios":"0"}})
 p.write_text(json.dumps(config)+"\n")
 PY
+            APP="$app" bun --no-install -e '
+              import {namePlatform} from "./scripts/app-shells.mjs";
+              import assert from "node:assert/strict";
+              assert.deepEqual(namePlatform(Bun.env.APP,"ios"),["host.ios"]);'
         fi
         (
             cd "$app"
@@ -73,6 +77,7 @@ PY
         PYTHONPATH="$method/phone" python3 -c 'import build,pathlib,sys;build.build(*map(pathlib.Path,sys.argv[1:]))' "$app" "$out"
         product=$(jq -r '.result.bundle' "$out/product.json")
     fi
+    cmp "$out/app.json" "$app/app.json"
     cmp "$out/app.contract" "$method/screen$version.contract"
     jq -e '.orientation == "any"' "$out/app.json"
     python3 "$method/rotation.py" "$product" "$id" >"$out/rotation.json"

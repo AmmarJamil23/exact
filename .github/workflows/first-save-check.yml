@@ -14,7 +14,7 @@ jobs:
       max-parallel: 1
       fail-fast: false
       matrix:
-        series: [main]
+        series: [main, reported, two]
     defaults:
       run:
         shell: bash
