@@ -104,6 +104,8 @@ pub(crate) struct SvgState {
     resized: IdSet<ViewId>,
     #[cfg(test)]
     pub(crate) scene_builds: usize,
+    #[cfg(test)]
+    pub(crate) scheme_scans: usize,
     /// The last scene sent per `svg`, and its content box.
     sent: IdMap<ViewId, (SentScene, Rect)>,
     /// SVG roots whose cost-limit warning was logged during this node's lifetime.
@@ -237,22 +239,28 @@ impl SvgState {
         if self.touch(kernel, view) || self.sent.is_empty() {
             return;
         }
-        let affected: Vec<ViewId> = self
-            .sent
-            .keys()
-            .copied()
-            .filter(|&svg| {
-                let mut at = kernel.node(svg).and_then(|n| n.parent);
-                while let Some(id) = at {
-                    if id == view {
-                        return true;
-                    }
-                    at = kernel.node(id).and_then(|n| n.parent);
+        let arena = kernel.arena();
+        let Some(top) = arena.slot_of(view) else {
+            return;
+        };
+        if let Some(nodes) = arena.small_subtree(top, self.sent.len()) {
+            for id in nodes.into_iter().map(|slot| arena.local_id(slot)) {
+                if self.sent.contains_key(&id) {
+                    self.dirty.insert(id);
                 }
-                false
-            })
-            .collect();
-        self.dirty.extend(affected);
+            }
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.scheme_scans += 1;
+        }
+        self.dirty.extend(
+            self.sent
+                .keys()
+                .copied()
+                .filter(|&id| arena.slot_of(id).is_some_and(|s| arena.is_ancestor(top, s))),
+        );
     }
 
     /// Whether an SVG element handles presses, hover, focus or blur; its scene says so.
