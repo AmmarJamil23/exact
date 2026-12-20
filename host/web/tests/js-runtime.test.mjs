@@ -916,38 +916,38 @@ test('a send with nothing preferred answers its declared default, a copy each ti
 });
 
 test.each(['device.geolocation-approximate', 'device.geolocation'])('a precision substitute respects the app grant %s', async grant => {
-  const { modules } = await import(resolve(dir, 'modules.js'));
-  const { data, clock } = await import(resolve(dir, 'rt.js'));
-  const previous = { grants: data.grants, agent: clock.agent };
+  const { data, clock, Origin } = await freshRuntime(grant);
+  const { modules } = await import(resolve(root, `web-js-${grant}`, 'modules.js'));
+  const exact = globalThis.exact, kept = exact && { extensions: exact.extensions, foreground: exact.foreground };
   const declaration = JSON.parse(readFileSync(new URL('../../../packages/geolocation/exact.json', import.meta.url), 'utf8'));
   const type = { available: 'b', state: 's', accuracy: 's' };
   const install = web => {
-    const rows = Object.fromEntries(declaration.names.filter(n => ['geolocationStatus', 'requestPreciseLocation'].includes(n.source ?? n.send)).map(n => {
+    modules(Object.fromEntries(declaration.names.filter(n => ['geolocationStatus', 'requestPreciseLocation'].includes(n.source ?? n.send)).map(n => {
       const name = n.source ?? n.send, sub = { ...n.substitute, permission: declaration.permission, grants: declaration.grants };
       // Exercise the shared raise rule; the web's restriction is checked with the unmodified declaration below.
       if (!web) delete sub.unsupported;
       return [name, [`geolocation.${name}`, !!n.send, sub, type, n.request ? 'always' : 'never', null, !!n.live]];
-    }));
-    modules(rows);
+    })));
     return globalThis.exact.extensions;
   };
   try {
     clock.agent = true;
     data.grants = `${grant} locationPurpose`;
     let api = install(false);
-    const call = () => api.call({ extension: 'geolocation', send: 'requestPreciseLocation', args: { purposeKey: 'forecastPurpose' } });
+    const request = () => api.call({ extension: 'geolocation', send: 'requestPreciseLocation', args: { purposeKey: 'forecastPurpose' } });
+    const call = () => Origin.run('app', request);
+    expect(await request()).toEqual({ error: 'PERMISSION_DENIED' });
     const tap = (capability, choice) => {
       const holds = api.holds();
-      expect(holds).toHaveLength(1);
-      expect(holds[0].device.capability).toBe(capability);
+      expect(holds.map(h => h.device.capability)).toEqual([capability]);
       expect(api.answer({ op: 'tap', ticket: holds[0].ticket, choice }).error).toBeUndefined();
     };
     const first = call();
     tap('permission', 'allow');
     expect(api.holds()).toEqual([]);
-    const accuracy = grant === 'device.geolocation' ? 'precise' : 'approximate';
-    expect(await first).toEqual({ available: true, state: 'granted', accuracy });
-    if (accuracy === 'precise') {
+    const granted = { available: true, state: 'granted', accuracy: grant === 'device.geolocation' ? 'precise' : 'approximate' };
+    expect(await first).toEqual(granted);
+    if (granted.accuracy === 'precise') {
       expect(api.prefer({ extension: { 'geolocation.geolocationStatus': { available: true, accuracy: 'approximate' } } }).error).toBeUndefined();
       for (const choice of ['deny', 'cancel', 'allow']) {
         const pending = call();
@@ -959,11 +959,11 @@ test.each(['device.geolocation-approximate', 'device.geolocation'])('a precision
     }
     const again = call();
     expect(api.holds()).toEqual([]);
-    expect(await again).toEqual({ available: true, state: 'granted', accuracy });
+    expect(await again).toEqual(granted);
     api = install(true);
     expect(await call()).toEqual({ error: 'NotSupportedError' });
     expect(api.holds()).toEqual([]);
-  } finally { data.grants = previous.grants; clock.agent = previous.agent; }
+  } finally { if (kept) Object.assign(globalThis.exact, kept); else delete globalThis.exact; }
 });
 
 // The motion package on the JS target as its declaration says and the runner answers (`modules.rs`): while the
