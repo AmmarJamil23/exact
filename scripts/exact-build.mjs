@@ -2,10 +2,9 @@
 // source into an unsigned IPA, for a machine that cannot build one itself (no Xcode, or Linux without the Apple cross
 // SDK) or asked to with EXACT_BUILD=1. EXACT_BUILD_URL names another instance of the service.
 //
-// The upload is the app's files as git blob ids: the service asks for the ones it lacks. The build uses the SDK
-// snapshot of this checkout's commit on main, and a checkout with changes of its own sends them as a patch against
-// that snapshot. The service's last build of the app is the next one's base (`.exact/exact-build.json`), which it
-// repacks in seconds when nothing native changed. The token, from an Expo device login, is ~/.exact-build-token.
+// The service requests missing app blobs by Git ID and applies local SDK changes to its Exact 2 snapshot.
+// When native inputs match, it can repack the last build in .exact/exact-build.json.
+// Expo device login saves the token in ~/.exact-build-token.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -145,14 +144,13 @@ export async function finishLogin(match, env = process.env) {
 const git = (dir, args, extra = {}) => spawnSync('git', ['-C', dir, ...args], { encoding: 'buffer', maxBuffer: 2 * MAX_PATCH, env: { ...process.env, ...extra } });
 const out = (result) => result.status === 0 ? result.stdout.toString().trim() : '';
 
-/** The checkout's commit on expo/exact main, and its own changes outside `app` as a binary patch against the service's
- *  snapshot of that commit (`lookup`, GET /sdk's answer), or null when it has none (client.py `sdk_checkout`). */
+/** The shared commit on exact2-release and any changes outside `app` relative to its SDK snapshot. */
 export async function sdkSource(checkout, app, lookup) {
   const root = out(git(checkout, ['rev-parse', '--show-toplevel'])) || checkout, head = out(git(root, ['rev-parse', 'HEAD']));
   const remotes = out(git(root, ['remote', '-v'])).split('\n').map((line) => line.split(/\s+/));
-  const remote = remotes.find(([name, url]) => /expo\/exact(\.git)?\/?$/i.test(url ?? '') && out(git(root, ['rev-parse', '-q', '--verify', `refs/remotes/${name}/main`])))?.[0]
-    ?? (out(git(root, ['rev-parse', '-q', '--verify', 'refs/remotes/origin/main'])) ? 'origin' : null);
-  const commit = remote ? out(git(root, ['merge-base', head, `refs/remotes/${remote}/main`])) || head : head;
+  const release = name => `refs/remotes/${name}/exact2-release`;
+  const remote = remotes.find(([name, url]) => /expo\/exact(\.git)?\/?$/i.test(url ?? '') && out(git(root, ['rev-parse', '-q', '--verify', release(name)])))?.[0] ?? 'origin';
+  const commit = out(git(root, ['merge-base', head, release(remote)])) || head;
   const inside = relative(root, app);
   const exclude = inside && !inside.startsWith('..') ? [`:(exclude)${inside.split(sep).join('/')}`] : [];
   const changed = commit !== head || out(git(root, ['status', '--porcelain', '--', '.', ...exclude])) !== '';
@@ -161,7 +159,7 @@ export async function sdkSource(checkout, app, lookup) {
   if (!sdk) throw new Error('this Exact checkout has changes of its own, and the build service takes no SDK patch: share from an unchanged checkout');
   if (typeof sdk.upstream !== 'string' || !COMMIT.test(sdk.upstream)) throw new Error(`Exact Build returned an invalid SDK snapshot commit: ${String(sdk.upstream)}`);
   if (git(root, ['cat-file', '-e', `${sdk.upstream}^{commit}`]).status !== 0) {
-    const fetched = git(root, ['fetch', '-q', remote ?? 'origin', sdk.upstream]);
+    const fetched = git(root, ['fetch', '-q', remote, sdk.upstream]);
     if (fetched.status !== 0) refuseGit(`fetch of the SDK snapshot's commit ${sdk.upstream}`, fetched);
   }
   // The working tree, untracked files too (.gitignore kept), through an index of its own: the checkout's is untouched.

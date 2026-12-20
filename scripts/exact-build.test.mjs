@@ -151,11 +151,9 @@ test.skipIf(!Bun.which('npx') || !Bun.which('node'))('share signs in, builds on 
   }
 }, 240_000);
 
-// A checkout's changes go as a patch whether it is a clone or a linked worktree (whose `.git` is a file naming its Git
-// directory), and a Git step that fails says so instead of sending a wrong patch.
-test('the SDK patch is made in a linked worktree, and a failed Git step refuses', async () => {
+const git = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', cwd, ...args], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
+test('a linked worktree sends both pending and committed changes to the Exact 2 SDK', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-build-worktree-'));
-  const git = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', cwd, ...args], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
   try {
     const main = resolve(dir, 'main'), linked = resolve(dir, 'linked');
     mkdirSync(main);
@@ -166,17 +164,19 @@ test('the SDK patch is made in a linked worktree, and a failed Git step refuses'
     git(main, 'worktree', 'add', '-q', linked);
     expect(statSync(resolve(linked, '.git')).isFile()).toBe(true);
     writeFileSync(resolve(linked, 'sdk.txt'), 'two\n');
-    const { commit, patch } = await sdkSource(linked, resolve(dir, 'app'), async () => ({ upstream: head }));
-    expect(commit).toBe(head);
-    expect(patch.toString()).toContain('+two');
-    // A snapshot commit this checkout lacks and cannot fetch (no remote) refuses by name.
+    const source = () => sdkSource(linked, resolve(dir, 'app'), async () => ({ upstream: head }));
+    const pending = await source();
+    expect(pending.commit).toBe(head);
+    expect(pending.patch.toString()).toContain('+two');
+    git(main, 'update-ref', 'refs/remotes/origin/exact2-release', head);
+    git(linked, 'commit', '-qam', 'two');
+    expect(await source()).toEqual(pending);
     await expect(sdkSource(linked, resolve(dir, 'app'), async () => ({ upstream: 'f'.repeat(40) }))).rejects.toThrow(/git fetch of the SDK snapshot's commit/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('sdkSource rejects option-like or refspec upstream values and buildIpa rejects traversal build ids', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-build-trust-'));
-  const git = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', cwd, ...args], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
   let server;
   try {
     const remote = resolve(dir, 'origin.git'), checkout = resolve(dir, 'checkout'), appDir = resolve(dir, 'app'), marker = resolve(dir, 'ran');
@@ -224,7 +224,6 @@ test('sdkSource rejects option-like or refspec upstream values and buildIpa reje
 // 502, 503 with no Retry-After or 504, or whose connection dropped, may have reached the server: it is never sent twice.
 test('buildIpa rides out a server restart, and never sends a POST again unless it was refused or told when to retry', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-build-restart-'));
-  const git = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', cwd, ...args], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
   const servers = [];
   try {
     const checkout = resolve(dir, 'checkout'), appDir = resolve(dir, 'app'), ipa = new Uint8Array([0x50, 0x4b, 3, 4, 7]);
