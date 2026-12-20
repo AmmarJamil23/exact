@@ -287,7 +287,10 @@ test('a fresh debug compiler takes precedence for dev flags and over an allowed 
     assert.deepEqual(compilerFrom('contract', debug, fetched.env), { path: debug, set: null });
     const kept = resolve(fetched.env.HOME, 'kept-contract');
     assert.deepEqual(compilerFrom('contract', `${debug}-absent`, fetched.env, { kept: () => kept }), { path: kept, set: null });
-    assert.equal(compilerFrom('contract', `${debug}-absent`, fetched.env)?.path, fetched.bin('contract'));
+    const fallback = () => assert.equal(compilerFrom('contract', debug, fetched.env)?.path, fetched.bin('contract'));
+    if (process.platform !== 'win32') { chmodSync(debug, 0o644); fallback(); }
+    rmSync(debug); fallback();
+    mkdirSync(debug); fallback();
   } finally { built.done(); fetched.done(); }
 });
 
@@ -408,8 +411,8 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`);
       assert.match(missing.stderr, /rust-missing.*cargo/);
       assert.doesNotMatch(missing.stderr, /TypeError/);
     }
-    const target = resolve(dir, 'broken target'), broken = debugCompiler(target, 'contract', source, 'invalid executable');
-    if (process.platform !== 'win32') chmodSync(broken, 0o644);
+    // A file with execute permission can still fail at launch when its interpreter is missing.
+    const target = resolve(dir, 'broken target'), broken = debugCompiler(target, 'contract', source, '#!/missing/interpreter\n');
     const refusal = spawnSync(broken, ['test', file], { cwd: ROOT, env: { ...env, CARGO_TARGET_DIR: target }, encoding: 'utf8' });
     assert.notEqual(refusal.status, 0);
     const failed = run({ CARGO_TARGET_DIR: target });

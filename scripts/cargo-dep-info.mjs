@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { EXE, within } from './paths.mjs';
 import { basename, dirname, extname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, statSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readSync, statSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { beside } from '../host/web/beside.mjs';
 const under = (root, file) => {
@@ -1058,7 +1058,9 @@ export function fresh(product, dep, also = [], packages = []) {
       const dir = crateDir(f, packageManifests);
       if (dir) roots.add(dir);
     }
-    const built = statSync(product).mtimeMs;
+    const binary = statSync(product);
+    if (!binary.isFile()) return false;
+    const built = binary.mtimeMs;
     // A build that backdates `product` to its start still lets build scripts write
     // `out/` before Cargo writes `dep`, while catching later edits to `out/` and
     // any source or `rerun-if-changed` edit made during the build.
@@ -1207,6 +1209,7 @@ const compilerPackages = [['contract', resolve(ROOT, 'contract/cli')], ['exact-w
 
 /** Check compiler sources against this checkout, including its workspace manifest and lockfile. */
 export function freshCompiler(product) {
+  try { accessSync(product, constants.X_OK); } catch { return false; }
   return fresh(product, depInfoOf(product), [resolve(ROOT, 'Cargo.lock'), resolve(ROOT, 'Cargo.toml')], compilerPackages);
 }
 
