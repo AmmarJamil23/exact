@@ -299,6 +299,20 @@ export function contractTool({ env = process.env, json = false, file = '', onMis
   return compilerCargo('run', env, targetDir);
 }
 
+const devOnly = dep => Array.isArray(dep?.dep_kinds) && dep.dep_kinds.every(kind => kind?.kind === 'dev');
+
+/** The packages a web build uses, excluding crates it reaches only through dev dependencies. */
+export function webDependencies(metadata, names, missing = () => '') {
+  const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
+  const ids = new Set(names.map(name => {
+    const pkg = metadata.packages.find(pkg => pkg.name === name);
+    if (!pkg) throw new Error(`web build: Cargo has no ${name} package${missing(name)}`);
+    return pkg.id;
+  }));
+  for (const id of ids) for (const dep of nodes.get(id)?.deps ?? []) if (!devOnly(dep)) ids.add(dep.pkg);
+  return ids;
+}
+
 /** Cargo's metadata for `webSourceRoots` and the tool set's input directories. The recorded paths are relative to
  * the checkout so another checkout can read them as its own (`setMetadata`). */
 function recordMetadata(root, env) {
@@ -307,14 +321,7 @@ function recordMetadata(root, env) {
   if (result.status !== 0) throw new Error(`cargo metadata: ${result.stderr}${offlineMiss(result.stderr)}`);
   const metadata = JSON.parse(result.stdout), packages = new Map(metadata.packages.map(pkg => [pkg.id, pkg]));
   const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
-  const reachable = names => {
-    const seenIds = new Set(), pending = names.map(name => metadata.packages.find(pkg => pkg.name === name).id);
-    while (pending.length) {
-      const id = pending.pop(); if (seenIds.has(id)) continue; seenIds.add(id);
-      for (const dep of nodes.get(id)?.deps ?? []) if (dep.dep_kinds.some(kind => kind.kind !== 'dev')) pending.push(dep.pkg);
-    }
-    return [...seenIds].sort();
-  };
+  const reachable = names => [...webDependencies(metadata, names)].sort();
   const local = ids => ids.map(id => packages.get(id)).filter(pkg => !pkg.source && within(root, pkg.manifest_path));
   const ids = reachable(WEB_CRATES);
   const record = {
@@ -342,6 +349,12 @@ export function setMetadata(set, root = ROOT) {
       !WEB_CRATES.every(name => record.packages.some(pkg => pkg.name === name)) ||
       inputs.some(([file, bytes]) => digest(resolve(root, file)) !== bytes)) return null;
   const metadata = JSON.parse(JSON.stringify(record).split('<root>').join(JSON.stringify(root).slice(1, -1)));
+  const ids = new Set(metadata.packages.map(pkg => pkg.id));
+  for (const { id, deps = [] } of metadata.resolve.nodes) {
+    if (!ids.has(id) || !Array.isArray(deps) || deps.some(dep => !ids.has(dep?.pkg) && !devOnly(dep))) return null;
+  }
+  const manifests = new Set(metadata.packages.filter(pkg => !pkg.source).map(pkg => pkg.manifest_path));
+  if (inputs.some(([file]) => file.endsWith('/Cargo.toml') && !manifests.has(resolve(root, file)))) return null;
   return { ...metadata, workspace_root: root, target_directory: resolve(root, 'target') };
 }
 

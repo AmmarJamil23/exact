@@ -43,7 +43,7 @@ function machine(sets, { rust, crates = ['contract'] }) {
 
 const ours = ['rust-toolchain.toml', 'contract/syntax/src'].map(file => [file, digest(resolve(ROOT, file))]);
 
-const record = { packages: WEB_CRATES.map(name => ({ id: name, name, manifest_path: '<root>/Cargo.toml' })), resolve: { nodes: [] } };
+const record = { packages: [...WEB_CRATES, 'web-dependency'].map(name => ({ id: name, name, manifest_path: `<root>/${name}/Cargo.toml` })), resolve: { nodes: [] } };
 
 function debugCompiler(target, name, source = resolve(target, 'compiler source.rs'), contents = '') {
   const debug = resolve(target, 'debug', name + EXE);
@@ -743,6 +743,9 @@ test('web setup accepts a complete matching tool set for a Contract app and keep
     assert.equal(ready.status, 0, ready.stderr);
     assert.match(ready.stdout, /Prebuilt web tools/);
     assert.doesNotMatch(ready.stdout, /rustup|Cargo crates/);
+    const roots = execFileSync(process.execPath, ['-e', `import { webSourceRoots } from './host/web/build.mjs';
+      console.log(JSON.stringify(webSourceRoots({ dir: process.env.HOME, manifest: {} }, true, 'none')));`], { cwd: ROOT, env: m.env });
+    assert.ok(JSON.parse(roots).includes(resolve(ROOT, 'web-dependency')));
     const noBrowser = check(resolve(app, 'absent-chrome'));
     assert.equal(noBrowser.status, 1);
     assert.match(noBrowser.stdout, /MISSING Chrome/);
@@ -752,11 +755,14 @@ test('web setup accepts a complete matching tool set for a Contract app and keep
     rmSync(m.bin('motion.wasm'));
     needsRust();
     writeFileSync(m.bin('motion.wasm'), '');
-    for (const inputs of [[], [null], [[...ours[0], 1]], [[ours[0][0], { toString: 'x' }]]])
+    const missing = 'plan/Cargo.toml';
+    for (const inputs of [[[missing, digest(resolve(ROOT, missing))]], [], [null], [[...ours[0], 1]], [[ours[0][0], { toString: 'x' }]]])
       assert.equal(setMetadata({ manifest: { metadata: { record, inputs } } }), null);
     for (const entry of [null, { ...record, packages: record.packages.slice(1) },
       { ...record, packages: WEB_CRATES.map(name => ({ id: name, name })) },
-      { ...record, packages: [...record.packages, null] }, { ...record, resolve: { nodes: [null] } }])
+      { ...record, packages: [...record.packages, null] }, { ...record, resolve: { nodes: [null] } },
+      { ...record, resolve: { nodes: [{ id: 'lost' }] } },
+      { ...record, resolve: { nodes: [{ id: WEB_CRATES[0], deps: [{ pkg: 'lost', dep_kinds: [{ kind: null }] }] }] } }])
       assert.equal(setMetadata({ manifest: { metadata: { record: entry, inputs: ours } } }), null);
     manifest.metadata.inputs = [[ours[0][0], '0'.repeat(64)]];
     writeFileSync(receipt, JSON.stringify(manifest));

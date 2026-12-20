@@ -47,7 +47,7 @@ import { webAudioSession, webCspFile, webHead } from '../../scripts/web-head.mjs
 import { buildRust, rustFiles, rustCards, rustPackage } from '../../scripts/rust.mjs';
 import { webAppManifest, webDist, copyShaders, bakeOutput, bakeWatchEnv, buildBake, contractLast, readBake, verifyBakeFiles, developmentBuildEnv, resolveApp, webToolchainEnv } from '../../scripts/app.mjs';
 import { buildEditor, buildFlow, compilerSet } from '../web-js/module.mjs';
-import { RustMissing, WEB_CRATES, rustMissing, setMetadata, webToolSet } from '../../scripts/tools.mjs';
+import { RustMissing, WEB_CRATES, rustMissing, setMetadata, webDependencies, webToolSet } from '../../scripts/tools.mjs';
 import { closeFilesystemReader, offlineMiss } from '../../scripts/filesystem.mjs';
 import { guardFlags, reportBuilt } from '../../scripts/help.mjs';
 import { BINARYEN_DOWNLOAD, optimizeWasm, placeholderImports, splitStages, stripWasm, Unsplittable, unsplitReason } from './stages.mjs';
@@ -155,21 +155,10 @@ export function webSourceRoots(app, js, render = 'rust') {
   const roots = new Set([resolve(SDK_ROOT, 'scripts')]), files = new Set(), excluded = new Set();
   const workspaces = [];
   const closure = (metadata, names) => {
-    const packages = new Map(metadata.packages.map(pkg => [pkg.id, pkg]));
-    const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
-    const pending = names.map(name => {
-      const pkg = metadata.packages.find(pkg => pkg.name === name);
-      if (!pkg) throw new Error(`web build: Cargo has no ${name} package${missingWebCrate(app, name)}`);
-      return pkg.id;
-    }), seen = new Set();
-    const local = [];
-    while (pending.length) {
-      const id = pending.pop(); if (seen.has(id)) continue; seen.add(id);
-      const pkg = packages.get(id);
-      if (!pkg.source) local.push(pkg);
-      if (!pkg.source && !dirname(pkg.manifest_path).startsWith(resolve(app.dir, '.shells') + sep)) roots.add(dirname(pkg.manifest_path));
-      for (const dep of nodes.get(id)?.deps ?? []) if (dep.dep_kinds.some(kind => kind.kind !== 'dev')) pending.push(dep.pkg);
-    }
+    // recordMetadata already reduced the tool set to the dependencies of WEB_CRATES.
+    const ids = metadata === recorded ? null : webDependencies(metadata, names, name => missingWebCrate(app, name));
+    const local = metadata.packages.filter(pkg => !pkg.source && (!ids || ids.has(pkg.id)));
+    for (const pkg of local) if (!dirname(pkg.manifest_path).startsWith(resolve(app.dir, '.shells') + sep)) roots.add(dirname(pkg.manifest_path));
     for (const name of ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', '.cargo/config']) files.add(resolve(metadata.workspace_root, name));
     workspaces.push({ metadata, packages: local, rootNames: new Set(names) });
   };
