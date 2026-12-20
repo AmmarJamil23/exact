@@ -4,13 +4,17 @@ use exact_plan::{
     bytes::{Reader, Writer},
     collection::{
         Admission, CollectionPlan, Declaration, Error, Operation, Refusal, ServedPart, WriteSite,
-        DIGEST, KEY_ASCENDING, MAGIC, ORIGIN, ROW_FIELDS, SERVED, SERVED_DIGEST, SERVED_ORDER,
+        DIGEST, KEY_ASCENDING, ORIGIN, ROW_FIELDS, SERVED, SERVED_DIGEST, SERVED_ORDER,
     },
     ActionsId, ArmsId, BindingKind, BindingsRow, Code, FetchesId, FieldsId, FieldsRange, FieldsRow,
     ListMaximaRow, Opcode, Plan, PlanError, RegionKind, RegionsId, SlotsId, StrId, TypeKind,
     TypesId, TypesRow, Value,
 };
 use std::num::NonZeroU32;
+
+#[path = "support/collection_body.rs"]
+mod collection_body;
+use collection_body::{envelope, guarded_body, split};
 
 fn simple_served(source: FetchesId) -> ServedPart {
     ServedPart {
@@ -238,29 +242,6 @@ fn declaration_block(declarations: &[Declaration]) -> Vec<u8> {
     w.into_vec()
 }
 
-fn envelope(block: &[u8], body: &[u8]) -> Vec<u8> {
-    let mut w = Writer::default();
-    w.bytes(MAGIC);
-    w.u64(DIGEST);
-    w.u32(block.len().try_into().unwrap());
-    w.bytes(block);
-    w.u32(body.len().try_into().unwrap());
-    w.bytes(body);
-    w.into_vec()
-}
-
-fn split(bytes: &[u8]) -> (&[u8], &[u8]) {
-    let mut r = Reader::new(bytes);
-    assert_eq!(r.bytes(4).unwrap(), MAGIC);
-    assert_eq!(r.u64().unwrap(), DIGEST);
-    let len = r.u32().unwrap();
-    let block = r.bytes(len as usize).unwrap();
-    let len = r.u32().unwrap();
-    let body = r.bytes(len as usize).unwrap();
-    assert!(r.is_empty());
-    (block, body)
-}
-
 fn named(reason: Refusal) -> Error {
     Error::Collection {
         name: "notes".into(),
@@ -281,40 +262,19 @@ fn assert_refused(reason: Refusal, mutate: impl Fn(&mut Plan, &mut Declaration))
             (expected.clone(), expected.clone()),
             (expected.clone(), expected)
         ],
-        "typed encode and Open for both v6 formats"
+        "typed encode and Open with and without list maxima"
     );
 }
 
 type Outcome = (Plan, Declaration, Option<Error>, Option<Error>);
 
-/// The mutated plan, and its typed encode and Open, in both v6 formats.
+/// The mutated plan, and its typed encode and Open, with and without list maxima.
 fn outcomes(mutate: &dyn Fn(&mut Plan, &mut Declaration)) -> [Outcome; 2] {
-    // The region's guard byte and its offset in the ordinary body.
-    let guard = |plan: &Plan, decl: &Declaration| {
-        let control = CollectionPlan::encode(plan, std::slice::from_ref(decl)).ok()?;
-        let (_, guarded) = split(&control);
-        let at = plan
-            .encode()
-            .iter()
-            .zip(guarded)
-            .position(|(o, g)| o != g)?;
-        Some((at, guarded[at]))
-    };
     [false, true].map(|maxima| {
         let (mut plan, mut decl) = notes(maxima);
-        let before = guard(&plan, &decl).unwrap();
-        let sites = decl.sites.clone();
+        let region = decl.region;
         mutate(&mut plan, &mut decl);
-        // A mutation that grows the plan moves the guard; find it with the original sites.
-        let probe = Declaration {
-            sites,
-            ..decl.clone()
-        };
-        let (guard_at, guarded) = guard(&plan, &probe).unwrap_or(before);
-        let mut body = plan.encode();
-        assert_eq!(Plan::decode(&body), Ok(plan.clone()));
-        assert_eq!(body[guard_at], RegionKind::Each as u8);
-        body[guard_at] = guarded;
+        let body = guarded_body(&plan, region);
         let encoded = CollectionPlan::encode(&plan, std::slice::from_ref(&decl));
         let opened = CollectionPlan::decode(
             &envelope(&declaration_block(std::slice::from_ref(&decl)), &body),
