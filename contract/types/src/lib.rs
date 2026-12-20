@@ -1421,31 +1421,20 @@ fn check_with_sites(
         return (Err(sink.errors), sink.holes);
     }
     vnext::check_children(&called, &mut types, &mut sink);
-    // The root is checked against its inlined view, so a handler's real call
-    // site (behind a child's prop) types the action's parameters.
-    // The expanded root (LLP 1017 P4c): the inlined view plus every stateful
-    // child's own declarations, lifted in — what lowering will lower.
-    // A use that cannot be expanded is refused and left out; the rest of the
-    // root is still checked, what it lacked reading as `?`.
-    // Classify strictly closed-interface components that can stay unexpanded during frontend
-    // checking (`LLP 1243.002` D4 / Wave 4), preventing O(2^D) slot blowup and O(U * |C|)
-    // expansion cost before lowering.
+    // Check the root with children lifted so a handler's actual call site
+    // determines its parameter types (LLP 1017 P4c). Closed interfaces can
+    // stay unexpanded to avoid duplicating slots (LLP 1243.002 D4).
     let unexpanded = if allow_unexpanded && sink.errors.is_empty() {
         closed::select_unexpanded(&called, &types)
     } else {
         std::collections::BTreeSet::new()
     };
-    let (mut expanded, refused) = if !unexpanded.is_empty() {
-        contract_syntax::inline::expand_checked_selective(&called, capture_callers, &unexpanded)
-    } else if capture_callers {
-        contract_syntax::expand_checked(&called, capture_sites)
-    } else {
-        contract_syntax::inline::expand_checked_for_verification(&called)
-    };
+    let (mut expanded, refused) =
+        contract_syntax::inline::calls::lift(called, capture_callers, unexpanded);
     for e in refused {
         sink.push(TypeError::new(e.id, e.message, e.span));
     }
-    owned::host_rows_by_placement(&called, &types, &expanded, &mut sink);
+    owned::host_rows_by_placement(file, &types, &expanded, &mut sink);
     if let Some(collections) = &types.shapes.collections {
         if let Err(e) = collections::check_placements(collections, &expanded, file) {
             sink.push(e);
@@ -1457,12 +1446,12 @@ fn check_with_sites(
         sink.push(e);
     }
     // A comparison in the expanded root is judged where it was written.
-    if called.components.len() > 1 {
+    if file.components.len() > 1 {
         types.shapes.expanded_comparison = Some(Arc::default());
     }
     let independent = vnext::check_root(file, &mut types, &expanded, &mut sink);
     types.components[0].surfaces = sink.surfaces.take().unwrap_or_default();
-    enums::check_authored_root(&called, &expanded, &mut types, &mut sink);
+    enums::check_authored_root(file, &mut expanded, &mut types, &mut sink);
     persist::check(file, &types, &expanded, &mut sink);
     enums::as_written(&mut types, |types| {
         vnext::check_file(file, types, &expanded, &mut sink)

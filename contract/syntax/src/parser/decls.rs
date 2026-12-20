@@ -6,9 +6,8 @@
 use super::*;
 
 impl Parser<'_> {
-    /// `mutation NAME as shape T [queue | parallel] [refreshes a, b] [then action] [on failed(e)]`. The
-    /// clauses after the shape may continue on deeper-indented lines, in the same order
-    /// (`then` on the next line was `syntax-expected-section`).
+    /// After the shape, `queue` or `parallel`, `refreshes`, `then` and `on failed(e):`
+    /// may continue on indented lines in the same order.
     pub(super) fn mutation(&mut self, actions: &mut Vec<Action>) -> R<MutationDecl> {
         let span = self.expect_word("mutation")?;
         let name = self.named_ident(span)?;
@@ -59,47 +58,42 @@ impl Parser<'_> {
         let mut refreshes = Vec::new();
         if self.clause_ahead("refreshes", &mut continued) {
             self.bump();
-            loop {
+            refreshes.push(self.ident()?);
+            while self.eat_punct(",") {
                 refreshes.push(self.ident()?);
-                if !self.eat_punct(",") {
-                    break;
-                }
             }
-        }
-        if !refreshes.is_empty()
-            && matches!(self.peek_kind(), TokenKind::Ident(word)
-                if !matches!(word.as_str(), "queue" | "parallel" | "refreshes" | "then" | "on"))
-        {
-            return self.err(
-                "syntax-expected-newline",
-                "separate refreshed resources with commas: `refreshes board, feed`",
-            );
         }
         let then = if self.clause_ahead("then", &mut continued) {
             let then_span = self.bump();
-            Some(self.named_ident(then_span).map(|name| (name, then_span))?)
+            Some((self.named_ident(then_span)?, then_span))
         } else {
             None
         };
-        if self.at_ident("else") {
-            return self.err(
-                "syntax-expected-newline",
-                "mutations do not take an `else` fallback: only `resource` declares `else <placeholder>`; check `pending(m)` or `failure(m)` in the view instead",
-            );
-        }
-        // A clause out of order (such as `refreshes cards queue`), or
-        // both modes.
-        if let Some(word) = ["queue", "parallel", "refreshes", "then"]
-            .into_iter()
-            .find(|w| self.at_ident(w))
-        {
+        if self.clause_ahead("else", &mut continued) {
             return self.err(
                 "syntax-expected-newline",
                 format!(
-                    "`{word}` is out of place: a mutation's clauses go `as shape T`, then \
-                     `queue` or `parallel`, then `refreshes a, b`, then `then action`, each at most once"
+                    "Only a `resource` takes `else <placeholder>`. To handle each failed send, \
+                     end the mutation with `on failed(e):` and indent its actions. \
+                     On static web, use `if failed({name}):` in the view to show a retry button."
                 ),
             );
+        }
+        if let TokenKind::Ident(word) = self.peek_kind() {
+            match word.as_str() {
+                "queue" | "parallel" | "refreshes" | "then" => return self.err(
+                    "syntax-expected-newline",
+                    format!(
+                        "`{word}` is out of place: a mutation's clauses go `as shape T`, then \
+                         `queue` or `parallel`, then `refreshes a, b`, then `then action`, then `on failed(e):`, each at most once"
+                    ),
+                ),
+                _ if word != "on" && !refreshes.is_empty() && then.is_none() => return self.err(
+                    "syntax-expected-newline",
+                    "separate refreshed resources with commas: `refreshes board, feed`",
+                ),
+                _ => {}
+            }
         }
         let failed = if self.clause_ahead("on", &mut continued) {
             let at = self.bump();
