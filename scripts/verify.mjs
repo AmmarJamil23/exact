@@ -659,8 +659,8 @@ async function tests(host, app, shots, running, selectedFiles = null, { baseline
  * 6 on average; most on an app with its own server, whose tour runs after the rest. */
 const LARGE_TOUR_SCREENS = 12, LARGE_TOUR_MS = 40_000;
 const kindOf = (id) => String(id).replace(/\d+/g, '#');
-async function largeTour(app, running, selectedFiles = null) {
-  const [{ runTests }, { authoredTests }] = await Promise.all([import('./agent-test.mjs'), import('./app.mjs')]);
+async function largeTour(app, shots, running, selectedFiles = null) {
+  const { runTests } = await import('./agent-test.mjs');
   const shown = new Set(), read = [], started = Date.now();
   const spent = () => read.length >= LARGE_TOUR_SCREENS || Date.now() - started > LARGE_TOUR_MS;
   const atStep = async (s, { name, line }) => {
@@ -672,9 +672,9 @@ async function largeTour(app, running, selectedFiles = null) {
     const r = await largestText(s, `line ${line} of ${quoted(name, 24)}`, { manifest: app.manifest });
     if (r && !r.error) read.push(r);
   };
-  for (const file of selectedFiles ?? authoredTests(app.dir)) {
+  for (const [i, file] of (selectedFiles ?? authoredTests(app.dir)).entries()) {
     if (spent()) break;
-    try { await runTests({ host: 'web', file, app: app.selector, running, size: WEB_SIZES[0], storage: 'verify-tour', atStep }); }
+    try { await runTests({ host: 'web', file, app: app.selector, running, size: WEB_SIZES[0], storage: 'verify-tour', replayShots: resolve(shots, 'tour', String(i)), atStep }); }
     catch { /* the tests' own run says what does not compile */ }
   }
   return read;
@@ -1242,7 +1242,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
       await freshServer();
       tested = await tests(host, app, shots, running, selectedFiles, { baseline, touch });
     }
-    else if (host === 'web') [tested, toured, ...firsts] = await Promise.all([tests(host, app, shots, null, selectedFiles), largeTour(app, null, selectedFiles), ...WEB_SIZES.map(launch)]);
+    else if (host === 'web') [tested, toured, ...firsts] = await Promise.all([tests(host, app, shots, null, selectedFiles), largeTour(app, shots, null, selectedFiles), ...WEB_SIZES.map(launch)]);
     else { tested = await tests(host, app, shots, null, selectedFiles, { baseline, touch }); firsts = [await launch(null, 0)]; }
     serverHealth();
     results = tested?.results ?? [];
@@ -1288,7 +1288,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
       if (duo?.failed) duo.failed = duo.failed.filter((t) => passed.has(`${t.file} ${t.index}`));
     }
     // The tour uses the same per-test server restarts as the main test pass.
-    if (running && host === 'web') { serverHealth(); toured = await largeTour(app, running, selectedFiles); serverHealth(); }
+    if (running && host === 'web') { serverHealth(); toured = await largeTour(app, shots, running, selectedFiles); serverHealth(); }
     if (host === 'ios' && firsts.some((runs) => runs.tall)) {
       if (axRestoreError) scrolled = { error: axRestoreError };
       else {

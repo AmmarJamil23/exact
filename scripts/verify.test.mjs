@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve, toNamespacedPath } from 'node:path';
+import { basename, resolve, sep, toNamespacedPath } from 'node:path';
 import { applyPattern, createApp } from '../game/new.mjs';
 import { findings } from '../host/apple/feel/analyze.mjs';
 import { chromium } from './agent-launch.mjs';
@@ -1250,7 +1250,7 @@ function verifyPreload({ dir = null, store = null } = {}) {
     import assert from 'node:assert/strict';
     import { mock, spyOn } from 'bun:test';
     import { appendFileSync, writeFileSync } from 'node:fs';
-    import { resolve } from 'node:path';
+    import { basename, resolve } from 'node:path';
     import * as semantics from ${JSON.stringify(resolve(scripts, 'verify-semantics.mjs'))};
     const scripts = ${JSON.stringify(scripts)}, at = (p) => resolve(scripts, p)${dir ? `, dir = ${JSON.stringify(dir)}` : ''};
     // Before the first await: verify.mjs imports it statically, and Bun runs the entry once this file awaits.
@@ -1310,8 +1310,7 @@ test('a server owner two processes up is found on every platform: the parent tab
 });
 
 // The compiler, test runner and verify orchestration run. Host I/O, build/freshness checks,
-// server lifecycle, semantics checks and evidence writes are substituted; the tour is skipped.
-// The epoch-now case also controls wall time.
+// server lifecycle, semantics and evidence writes are stubbed. Screenshot cases run the tour. The epoch-now case controls wall time.
 test.each(['moved clock', 'resource date', 'pinned date', 'duplicate names', 'extra replay result', 'end screenshot', 'authored screenshot', 'epoch now', 'first screen writes', 'signal exit', 'first screen crash', 'relaunch crash'])('an owned-server relaunch preserves its evidence: %s', (scenario) => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-verify-replay-')), preload = resolve(dir, 'stub.mjs');
   const duplicate = scenario === 'duplicate names', extra = scenario === 'extra replay result';
@@ -1356,11 +1355,11 @@ test.each(['moved clock', 'resource date', 'pinned date', 'duplicate names', 'ex
       return s;
     }});
     await patch('agent-test.mjs', (driven)=>({runTests:async(options)=>{
-      if(options.atStep){if(${scenario === 'relaunch crash'})await options.running.fresh();return {passed:0,failed:0,results:[]};}
+      if(options.atStep && ${!authoredShot}){if(${scenario === 'relaunch crash'})await options.running.fresh();return {passed:0,failed:0,results:[]};}
       const replay = options.only != null || options.testIndex != null;
       if(replay && ${scenario === 'epoch now'})wall+=2000;
       const r = await driven.runTests(options);
-      if(replay){writeFileSync(dir+'/replayed.json',JSON.stringify({file:options.file.split('/').at(-1),index:options.testIndex,results:r.results.map(t=>({index:t.index,skipped:t.skipped}))}));
+      if(replay){writeFileSync(dir+'/replayed.json',JSON.stringify({file:basename(options.file),index:options.testIndex,results:r.results.map(t=>({index:t.index,skipped:t.skipped}))}));
         if(${extra})r.results.push({...r.results[0]});}
       return r;
     }}));
@@ -1391,13 +1390,13 @@ test.each(['moved clock', 'resource date', 'pinned date', 'duplicate names', 'ex
       for (const name of ['android-stale.png', 'web-notes.txt']) assert.equal(readFileSync(resolve(evidence, name), 'utf8'), 'previous run');
       assert.equal(captures[authoredShot],1,'replay must not overwrite an authored screenshot, even if replay fails');
       assert.equal(readFileSync(resolve(dir,'shots','web-t1-authored.png'),'utf8'),'1');
-      assert.ok(Object.keys(captures).some(p=>p.includes('/replay/')), 'replay writes its own screenshot');
+      for (const run of ['replay', 'tour']) assert.ok(Object.keys(captures).some(p => p.startsWith(resolve(evidence, run) + sep)), run + ' writes its own screenshot');
     }
     const originals = Object.entries(captures).filter(([p])=>/web-t\d+-/.test(p));
     assert.equal(originals.length, scenario === 'first screen crash' ? 0 : duplicate ? 3 : 1);
     for (const [path,count] of originals) {
       assert.equal(count,1, 'replay must not overwrite '+path);
-      assert.equal(readFileSync(resolve(dir,'shots',path.split('/').at(-1)),'utf8'),'1');
+      assert.equal(readFileSync(resolve(dir,'shots',basename(path)),'utf8'),'1');
     }
   } finally {rmSync(dir,{recursive:true,force:true});}
 }, 30000);
