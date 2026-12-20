@@ -1138,6 +1138,11 @@ fn platform_ink_selects_the_scheme_of_its_web_colour() {
         ("web #8a5800, light-dark(#000, #fff)", false),
         ("light-dark(#8a5800, #ffd551)", true),
         ("web light-dark(#8a5800, #ffd551), #000", true),
+        ("web color-mix(in srgb, #8a5800 80%, #000), #000", false),
+        (
+            "web color-mix(in srgb,LIGHT-DARK(red,blue),white), #000",
+            true,
+        ),
     ] {
         let html = release_html(&format!(
             "component App:\n  view:\n    text \"Requested\" color=\"-exact-platform-color(ios named:Ink, {colour})\"\n"
