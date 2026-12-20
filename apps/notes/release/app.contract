@@ -95,6 +95,8 @@ component Notes:
     send signOutAttempt = exactSignOut()
   view:
     column gap=8:
+      if account.error != "":
+        text account.error role="status" testId="account-error"
       if !signedIn && !pending(signInAttempt):
         button "Sign in" press=signIn testId="sign-in"
       if !signedIn && pending(signInAttempt):
