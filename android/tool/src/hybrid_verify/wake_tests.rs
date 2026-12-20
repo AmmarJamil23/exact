@@ -6,21 +6,14 @@ fn each_screen_reader_needs_its_own_class_and_export() {
         ("power.WakeNative", "takeDelta"),
         ("OrientationNative", "sample"),
     ];
-    for props in 0..4 {
-        let wake = if props & 1 != 0 {
-            " wakelock=\"screen\""
-        } else {
-            ""
-        };
-        let lock = if props & 2 != 0 {
-            " orientationlock=\"current\""
-        } else {
-            ""
-        };
-        let plan = contract::compile(&format!(
-            "component App:\n  view:\n    column{wake}{lock}\n"
-        ))
-        .unwrap();
+    let wake = r#" wakelock="screen""#;
+    let lock = r#" orientationlock="current""#;
+    for (props, attrs) in ["", wake, lock, &format!("{wake}{lock}")]
+        .into_iter()
+        .enumerate()
+    {
+        let plan =
+            contract::compile(&format!("component App:\n  view:\n    column{attrs}\n")).unwrap();
         for dex in 0..4 {
             let classes = readers
                 .iter()
@@ -29,22 +22,24 @@ fn each_screen_reader_needs_its_own_class_and_export() {
                 .map(|(_, (name, _))| format!("exact.android.{name}"))
                 .collect();
             for exports in 0..4 {
-                let symbols = readers
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (name, method))| {
-                        let kind = if exports & (1 << i) != 0 { "T" } else { "U" };
-                        format!(
-                            "00000100 {kind} Java_exact_android_{}_{method}\n",
-                            name.replace('.', "_")
-                        )
-                    })
-                    .collect::<String>();
-                assert_eq!(
-                    verify(&plan, false, &classes, &symbols).is_ok(),
-                    props == dex && props == exports,
-                    "props {props}, dex {dex}, exports {exports}"
-                );
+                for kinds in [['U', 'T'], ['t', 'W']] {
+                    let table = readers
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (name, method))| {
+                            let kind = kinds[(exports >> i) & 1];
+                            format!(
+                                "00000100 {kind} Java_exact_android_{}_{method}\n",
+                                name.replace('.', "_")
+                            )
+                        })
+                        .collect::<String>();
+                    assert_eq!(
+                        verify(&plan, false, &classes, &table).is_ok(),
+                        props == dex && props == exports,
+                        "props {props}, dex {dex}, exports {exports}\n{table}"
+                    );
+                }
             }
         }
     }

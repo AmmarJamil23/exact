@@ -1,4 +1,4 @@
-use super::{parse_nm_symbol_line, HashSet, Result};
+use super::{nm_symbols, HashSet, Result};
 use exact_plan::Plan;
 
 pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &str) -> Result<()> {
@@ -22,9 +22,7 @@ pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
         ("WallClockNative", wall_clock, &["create", "refresh"]),
         ("OpenUrlNative", open_url, &["take"]),
     ];
-    let exports: HashSet<_> = symbols
-        .lines()
-        .filter_map(parse_nm_symbol_line)
+    let exports: HashSet<_> = nm_symbols(symbols)
         .filter_map(|(ty, name)| matches!(ty, 'T' | 'W').then_some(name))
         .collect();
     for &(class, required, methods) in classes {

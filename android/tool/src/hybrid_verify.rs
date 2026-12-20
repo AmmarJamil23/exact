@@ -353,26 +353,25 @@ pub(crate) fn check_surface_world_isolation(
     Ok(())
 }
 
-fn parse_nm_symbol_line(line: &str) -> Option<(char, &str)> {
-    let mut parts = line.split_whitespace();
-    let (addr, ty, name, extra) = (parts.next()?, parts.next()?, parts.next()?, parts.next());
-    if extra.is_some() || !addr.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let [ch] = ty.as_bytes() else {
-        return None;
-    };
-    (ch.is_ascii_alphabetic() && !matches!(ch, b'U' | b'u')).then_some((*ch as char, name))
+fn nm_symbols(symbols: &str) -> impl Iterator<Item = (char, &str)> {
+    symbols.lines().filter_map(|line| {
+        let mut parts = line.split_whitespace();
+        let (addr, ty, name, extra) = (parts.next()?, parts.next()?, parts.next()?, parts.next());
+        if extra.is_some() || !addr.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let [ch] = ty.as_bytes() else {
+            return None;
+        };
+        (ch.is_ascii_alphabetic() && !matches!(ch, b'U' | b'u')).then_some((*ch as char, name))
+    })
 }
 
 fn check_dynamic_colour_symbols(expect_dynamic_colours: bool, symbols: &str) -> Result<()> {
     let mut parsed_count = 0usize;
     let mut exported = false;
     let mut any_palette = false;
-    for line in symbols.lines() {
-        let Some((ty, name)) = parse_nm_symbol_line(line) else {
-            continue;
-        };
+    for (ty, name) in nm_symbols(symbols) {
         parsed_count += 1;
         if name == DYNAMIC_PALETTE_SYMBOL
             || name.starts_with("Java_exact_android_DynamicPaletteNative_")
@@ -1173,7 +1172,7 @@ pub(crate) fn verify_hybrid_with(
     let android_dynsym = tools.dynamic_symbols(HYBRID_LIB, android_lib.unwrap())?;
     check_dynamic_colour_symbols(options.expect_dynamic_colours, &android_dynsym)?;
     let (mut shipped_has_nv_capability, mut shipped_leaked_nv_symbol) = (false, None::<&str>);
-    for (ty, sym) in android_dynsym.lines().filter_map(parse_nm_symbol_line) {
+    for (ty, sym) in nm_symbols(&android_dynsym) {
         if sym == NATIVE_VIEW_CAPABILITY_SYMBOL {
             shipped_leaked_nv_symbol.get_or_insert(sym);
             shipped_has_nv_capability |= matches!(ty, 'T' | 'W');
