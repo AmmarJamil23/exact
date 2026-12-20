@@ -280,8 +280,7 @@ pub(super) fn release_for(
                 if let Some(first) = audio_owner.replace(*id) {
                     return Err(format!("{first} and {id} both require {CALL_AUDIO}. Choose one provider to own AVAudioSession."));
                 }
-            }
-            if target == Target::Ios
+            } else if target == Target::Ios
                 && ["speech.recognize", "media.microphone"]
                     .iter()
                     .all(|key| approvals.names.iter().any(|name| name == key))
@@ -344,7 +343,7 @@ pub(super) fn release_for(
     })
 }
 
-/// Admit the selected iOS providers before choosing a host or exporting update authority.
+/// Admit the selected iOS providers before choosing a host or importing a product.
 /// The host supplies its video predicate because the plan also represents audio as Video.
 pub fn admit_ios(
     app: &Path,
@@ -354,7 +353,7 @@ pub fn admit_ios(
     if !has_local_provider(app, plan, Target::Ios)? {
         return Ok(None);
     }
-    let record = selection(app, plan, Target::Ios)?;
+    let record = inspect(app, plan, Target::Ios)?;
     if record.requires_call_audio() {
         let recorder = plan.modules.iter().any(|row| {
             provider_interface(plan.str(row.package)) == media::PACKAGE_ID
@@ -401,31 +400,7 @@ pub fn release(
 }
 
 /// The empty candidate remains inspectable when an update removes its last use.
-pub fn inspect_update(
-    app: &Path,
-    plan: &exact_plan::Plan,
-    target: Target,
-    uses_video: fn(&exact_plan::Plan) -> bool,
-) -> Result<Release, String> {
-    if target == Target::Ios {
-        if let Some(record) = admit_ios(app, plan, uses_video)? {
-            return Ok(record);
-        }
-    }
-    inspect(app, plan, target)
-}
-
 pub fn inspect(app: &Path, plan: &exact_plan::Plan, target: Target) -> Result<Release, String> {
-    let record = selection(app, plan, target)?;
-    if record.requires_call_audio() {
-        return Err(format!(
-            "Use iOS admission to check AVAudioSession ownership for {CALL_AUDIO}."
-        ));
-    }
-    Ok(record)
-}
-
-fn selection(app: &Path, plan: &exact_plan::Plan, target: Target) -> Result<Release, String> {
     let packages = plan
         .package_extensions()
         .into_values()

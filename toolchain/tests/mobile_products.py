@@ -367,6 +367,10 @@ class Products(unittest.TestCase):
                 "purpose": {"Info.plist": release.plistlib.dumps(info)},
                 "mode": {"Info.plist": release.plistlib.dumps(dict(approved, UIBackgroundModes=["audio"]))},
                 "receipt": {"ExactModules.json": b'{"grants":[]}'},
+                "qualified": {"Info.plist": release.plistlib.dumps(
+                    {**approved, "UIBackgroundModes~iphone": ["audio"]})},
+                "nested": {"PlugIns/Note.appex/Info.plist": release.plistlib.dumps(
+                    {"UIBackgroundModes~ipad": ["audio"]})},
                 "plan": {},
                 "ok": {},
             }
@@ -381,7 +385,8 @@ class Products(unittest.TestCase):
                     self.assertEqual(result["team"], "T")
                     self.assertTrue((work / "signed.xcarchive.zip").is_file())
                 else:
-                    with self.assertRaisesRegex(ValueError, "export changed"):
+                    reason = "UIBackgroundModes" if name in ("qualified", "nested") else "export changed"
+                    with self.subTest(name=name), self.assertRaisesRegex(ValueError, reason):
                         release.sign_apple(root, meta, work, work)
                 resources = original
             imported = self.root / "imported"
@@ -836,6 +841,65 @@ class Products(unittest.TestCase):
         dwarf.write_bytes(b"debug info")
         return root, meta, app, info
 
+    def test_archive_checks_every_bundle_against_the_selected_call_provider(self):
+        root, meta, bundle, info = self.unsigned_archive()
+        archive = root / "App.xcarchive"
+        voice = self.app / "modules/voice"
+        (voice / "ios").mkdir(parents=True)
+        (voice / "ios/Voice.swift").touch()
+        key = "NSMicrophoneUsageDescription"
+        purpose = "Talk while locked."
+        modes = "UIBackgroundModes"
+        grant = "media.microphone.background"
+        config = {"app": {"id": meta["id"], "name": meta["name"]},
+                  "packages": ["local/voice"], "link": ["local/voice"],
+                  "apple": {"permissions": {key: purpose}}}
+        target = Path(release.os.environ.get("CARGO_TARGET_DIR", worker.ROOT / "target"))
+        cli = target / "debug" / ("exact.exe" if sys.platform == "win32" else "exact")
+        publisher = patch.dict(release.os.environ, EXACT_PUBLISHER_CLI=str(cli.resolve()))
+        publisher.start()
+        self.addCleanup(publisher.stop)
+        info[key] = purpose
+        for call in (False, True):
+            names = ["media.microphone"] + ([grant] if call else [])
+            config["grants"] = names
+            (self.app / "app.json").write_bytes(release.encode(config))
+            (voice / "module.contract").write_text(
+                "module:\n" + "".join(f"  requires {name}\n" for name in names) + "  present join() -> unit\n")
+            receipt = release.inspect_modules(self.app, worker.ROOT)["surface"]
+            (bundle / "ExactModules.json").write_bytes(release.encode(receipt))
+            valid = ["audio"] if call else []
+
+            def verify(fields, accepted):
+                (bundle / "Info.plist").write_bytes(release.plistlib.dumps({**info, **fields}))
+                with self.subTest(call=call, fields=fields):
+                    if accepted:
+                        release.check_apple_access(archive, self.app, config)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "UIBackgroundModes|NSMicrophoneUsageDescription"):
+                            release.check_apple_access(archive, self.app, config)
+
+            for values in (["processing", "audio", "fetch"], "audio", ["audio", "audio"], [], ["audio"]):
+                verify({modes: values}, values == valid)
+            verify({modes: valid, modes + "~iphone": [] if call else ["audio"]}, False)
+            verify({modes: valid, key + "~iphone": "TODO"}, False)
+            verify({modes: valid, key: "$(PURPOSE)."}, False)
+            for path in ("PlugIns/Note.appex", "Watch/Note.app", "Frameworks/Note.framework"):
+                nested = bundle / path / "Info.plist"
+                nested.parent.mkdir(parents=True, exist_ok=True)
+                for suffix in ("", "~ipad"):
+                    nested.write_bytes(release.plistlib.dumps({modes + suffix: ["audio"]}))
+                    with self.subTest(bundle=path, suffix=suffix):
+                        verify({modes: valid}, False)
+                nested.write_bytes(release.plistlib.dumps({modes: ["fetch"]}))
+            verify({modes: valid}, True)
+            config["background_tasks"] = [{"id": "sync", "kind": "refresh", "handler": "sync"},
+                                          {"id": "upload", "kind": "processing", "handler": "upload"}]
+            (self.app / "app.json").write_bytes(release.encode(config))
+            verify({modes: ["processing", *valid, "fetch"]}, True)
+            verify({modes: valid}, False)
+            del config["background_tasks"]
+
     def test_call_audio_matches_the_selected_provider_at_import_and_publication(self):
         root, meta, bundle, info = self.unsigned_archive()
         meta["product"] = "ios-archive"
@@ -863,7 +927,8 @@ class Products(unittest.TestCase):
                                    plan_sha256=meta["plan"], version="1.0", build_number="1", rehearsal=False)
             with patch.object(worker, "run", return_value=meta["compiler"]), \
                  patch.object(release, "apple_archive", return_value=(meta["native"], meta["plan"])), \
-                 patch.object(release, "inspect_modules", return_value=receipt):
+                 patch.object(release, "inspect_modules", return_value={
+                     "surface": receipt, "background_modes": ["audio"] if approved else []}):
                 with self.subTest(approved=approved, modes=modes, stale=stale, step="import"), \
                      self.assertRaisesRegex(ValueError, grant):
                     worker.prepare(args)

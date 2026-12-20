@@ -110,6 +110,43 @@ pub fn classify(req: &ClassifyRequest<'_>) -> Result<PlanClassification, StampEr
     Ok(classify_and_compile(req)?.classification)
 }
 
+fn compile(contract_path: &Path) -> Result<PortCompiled, StampError> {
+    contract::compile_path_ported_for_target(contract_path, "ios").map_err(|errors| {
+        let messages = errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        StampError::new(
+            "stamp.compile-failed",
+            format!("Contract compile failed: {messages}"),
+        )
+    })
+}
+
+/// Use the iOS plan and scheduler for the archive comparison, even on a non-Apple publisher.
+pub fn inspect_modules(
+    app: &Path,
+    manifest: &contract::Manifest,
+) -> Result<(exact_module_schema::local::Release, Vec<String>), StampError> {
+    use exact_module_schema::{local, Target};
+    let compiled = compile(&app.join("app.contract"))?;
+    let plan = match &compiled {
+        PortCompiled::Ordinary(plan, _) => plan,
+        PortCompiled::Collection(c) => c.plan.plan(),
+    };
+    let record = local::admit_ios(app, plan, exact_core_link::plan_uses_video)
+        .and_then(|selected| match selected {
+            Some(record) => Ok(record),
+            None => local::inspect(app, plan, Target::Ios),
+        })
+        .map_err(|message| StampError::new("stamp.manifest-invalid", message))?;
+    let mut opts =
+        PlistOptions::minimal(&manifest.id, &manifest.name).with_background_tasks(manifest)?;
+    opts.add_background_modes(local::ios_background_modes(&record.grants));
+    Ok((record, opts.background_modes))
+}
+
 pub(crate) fn classify_and_compile(
     req: &ClassifyRequest<'_>,
 ) -> Result<ClassifiedCompiled, StampError> {
@@ -123,18 +160,7 @@ pub(crate) fn classify_and_compile(
     let manifest = contract::Manifest::read(req.app_dir)
         .map_err(|e| StampError::new("stamp.manifest-invalid", format!("invalid app.json: {e}")))?;
     let mut reasons = Vec::new();
-    let compiled =
-        contract::compile_path_ported_for_target(&contract_path, "ios").map_err(|errors| {
-            let messages = errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n");
-            StampError::new(
-                "stamp.compile-failed",
-                format!("Contract compile failed: {messages}"),
-            )
-        })?;
+    let compiled = compile(&contract_path)?;
     let (plan, map, is_collection, account) = match compiled {
         PortCompiled::Ordinary(p, m) => (p, m, false, false),
         PortCompiled::Collection(c) => {

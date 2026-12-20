@@ -599,33 +599,45 @@ def inspect_modules(app, checkout):
     report = json.loads(result.stdout)
     if result.returncode:
         raise ValueError(report["findings"][0]["message"])
-    return report["result"]["surface"]
+    return report["result"]
 
 
-def apple_access(bundle):
-    info = plistlib.loads((bundle / "Info.plist").read_bytes())
-    modes = info.get("UIBackgroundModes", [])
-    check(isinstance(modes, list) and all(isinstance(m, str) for m in modes),
+def apple_access(bundle, root):
+    main = bundle / "Info.plist"
+    info = plistlib.loads(main.read_bytes())
+    modes = "UIBackgroundModes"
+    purpose = "NSMicrophoneUsageDescription"
+    for key in info:
+        check(not key.startswith((modes + "~", purpose + "~")),
+              f"Remove {key} from {bundle.name}. Use a single unqualified key for all devices.")
+    for path in root.rglob("Info.plist"):
+        if path == main:
+            continue
+        nested = plistlib.loads(path.read_bytes())
+        for key, values in nested.items():
+            if key == modes or key.startswith(modes + "~"):
+                check(isinstance(values, list) and "audio" not in values,
+                      f"Remove audio from {path.relative_to(root)} {key}. Only the main app may declare call audio.")
+    values = info.get(modes, [])
+    check(isinstance(values, list) and all(isinstance(m, str) for m in values),
           "Use a string array for UIBackgroundModes.")
     receipt = bundle / "ExactModules.json"
     return ({key: value for key, value in info.items() if key.endswith("UsageDescription")},
-            modes, json.loads(receipt.read_bytes()) if receipt.exists() else None)
+            sorted(values), json.loads(receipt.read_bytes()) if receipt.exists() else None)
 
 
 def check_apple_access(archive, app, config, checkout=None):
-    purposes, modes, archived = apple_access(only(archive / "Products/Applications", "*.app"))
+    bundle = only(archive / "Products/Applications", "*.app")
+    purposes, modes, archived = apple_access(bundle, archive)
     grant = "media.microphone.background"
-    check("voip" not in modes and "calls" not in modes, f"Remove unsupported call modes. Use {grant} for active calls.")
-    if ("audio" in modes or grant in (config.get("grants") or []) or archived is not None
+    if (modes or archived is not None or config.get("background_tasks") or grant in (config.get("grants") or [])
             or config.get("host", {}).get("ios", {}).get("backgroundModes")
             or any(name.startswith("local/") for name in (config.get("packages") or []))):
         expected = inspect_modules(app, checkout)
-        capability = {"kind": "capability", "name": grant}
-        approved = capability in expected["grants"]
-        check(modes.count("audio") == int(approved),
-              f"Rebuild the archive so UIBackgroundModes includes audio exactly once with {grant} and never without it.")
-        if approved or (archived and capability in archived["grants"]):
-            check(archived == expected, f"Rebuild the archive with the selected {grant} provider and its ExactModules.json.")
+        check(modes == expected["background_modes"],
+              f"Rebuild with the plan's UIBackgroundModes. Only {grant} adds audio.")
+        if "audio" in modes or (archived and {"kind": "capability", "name": grant} in archived["grants"]):
+            check(archived == expected["surface"], f"Rebuild with the selected {grant} provider and its ExactModules.json.")
     declared = config.get("apple", {}).get("permissions", {})
     check(isinstance(declared, dict), "Use an object for app.json apple.permissions.")
     for key, text in declared.items():
@@ -639,10 +651,10 @@ def check_apple_access(archive, app, config, checkout=None):
                              "use ios-archive to import a signed archive that includes it.")
 
 
-def apple_resources(app):
+def apple_resources(app, root):
     launch = app / "launch.exls"
     return (sha(app / "PrivacyInfo.xcprivacy"), sha(launch) if launch.exists() else None,
-            apple_access(app))
+            apple_access(app, root))
 
 
 def sign_apple(root, meta, work, out):
@@ -652,7 +664,7 @@ def sign_apple(root, meta, work, out):
     unsigned = meta["product"] == "ios"
     check(apple_archive(archive, meta, signed=not unsigned) == expected, "device archive mismatch")
     original = only(archive / "Products/Applications", "*.app")
-    approved = apple_resources(original)
+    approved = apple_resources(original, archive)
     if unsigned:
         identity, profile = sign_archive(archive, meta, work)
         check(apple_archive(archive, meta) == expected, "signing changed the archive")
@@ -680,7 +692,7 @@ def sign_apple(root, meta, work, out):
     check(binary == Path(binary).name, "invalid app executable")
     (app / binary).chmod(0o755)
     check(apple_product(app, meta, True) == expected, "export changed native identity or plan")
-    check(apple_resources(app) == approved,
+    check(apple_resources(app, work / "inspect") == approved,
           "export changed approved launch data, privacy manifest, usage descriptions, modes or module receipt")
     if unsigned:
         shutil.make_archive(str(out / "signed.xcarchive"), "zip", root, archive.name)

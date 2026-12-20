@@ -164,9 +164,9 @@ Without one of the two, a reviewer refuses the change.
   and D6). The panel granted this waiver on 2026-12-19 pending owner
   ratification. The modules and Apple builders may derive `audio` for one
   local provider in the calling app. Keep the waiver and implementation
-  in one revertible squash. Incoming-call wake, system call controls and
-  background capture starts remain deferred. Screen lock on a physical
-  iPhone is unverified.
+  in one revertible squash. The `voip` mode needs a separate proposal.
+  Incoming-call wake, system call controls and background capture starts
+  remain deferred. Screen lock on a physical iPhone is unverified.
 
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,

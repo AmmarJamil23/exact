@@ -61,10 +61,14 @@ fn inspect(app: &Path, name: &str, request: &Request) -> Result<Outcome, String>
         "web" => Target::Web,
         _ => return Err(format!("No app-owned provider host for {name:?}")),
     };
-    let plan = contract::compile_path(&app.join("app.contract")).map_err(|e| e.message)?;
-    let release = local::inspect_update(app, &plan, target, exact_core_link::plan_uses_video)?;
-    let manifest = contract::Manifest::read(app)?.json;
-    let linked = manifest["link"]
+    let manifest = contract::Manifest::read(app)?;
+    let (release, modes) = if target == Target::Ios {
+        exact_apple_stamp::classify::inspect_modules(app, &manifest).map_err(|e| e.message)?
+    } else {
+        let plan = contract::compile_path(&app.join("app.contract")).map_err(|e| e.message)?;
+        (local::inspect(app, &plan, target)?, Vec::new())
+    };
+    let linked = manifest.json["link"]
         .as_array()
         .into_iter()
         .flatten()
@@ -111,10 +115,11 @@ fn inspect(app: &Path, name: &str, request: &Request) -> Result<Outcome, String>
         files.push(output);
         text.push_str(&format!("Wrote {output}\n"));
     }
-    Ok(Outcome::new(
-        json!({"target":name,"link":linked,"linked_capabilities":release.delivery_capabilities(),"surface":release,"files":files}),
-        text,
-    ))
+    let mut result = json!({"target":name,"link":linked,"linked_capabilities":release.delivery_capabilities(),"surface":release,"files":files});
+    if target == Target::Ios {
+        result["background_modes"] = json!(modes);
+    }
+    Ok(Outcome::new(result, text))
 }
 
 fn create(app: &Path, package: &str, files: Vec<(String, String)>) -> Result<Vec<String>, String> {

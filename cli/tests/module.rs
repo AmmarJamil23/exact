@@ -233,11 +233,7 @@ fn installed_build_checks_the_pin_before_planning_or_exporting() {
     }
 }
 
-#[test]
-fn seeded_ios_call_admission_precedes_host_selection_and_receipt_export() {
-    use serde_json::json;
-    let temp = tempfile::tempdir().unwrap();
-    let app = temp.path();
+fn call_app(app: &std::path::Path) -> (&'static str, serde_json::Value) {
     let module = app.join("modules/voice");
     fs::create_dir_all(module.join("ios")).unwrap();
     fs::write(module.join("ios/Voice.swift"), "").unwrap();
@@ -254,12 +250,21 @@ component App:
     column:
       button "Join" press=talk
 "#;
-    let entry = app.join("app.contract");
-    fs::write(&entry, source).unwrap();
-    let mut config = json!({
+    let config = serde_json::json!({
         "app":{"id":"org.example.talk","name":"Talk"},
         "packages":["local/voice"],"grants":["media.microphone","media.microphone.background"]
     });
+    (source, config)
+}
+
+#[test]
+fn seeded_ios_call_admission_precedes_host_selection_and_receipt_export() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    let (source, mut config) = call_app(app);
+    let entry = app.join("app.contract");
+    fs::write(&entry, source).unwrap();
     let run = |cmd: &str| {
         let args = cmd
             .split_whitespace()
@@ -401,5 +406,81 @@ export async function countFiles(): Promise<number> {
         assert_eq!(out.verdict, Verdict::Pass, "{host}: {:?}", out.findings);
         grant(false);
         assert_ne!(check().verdict, Verdict::Pass, "{host}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod call_products {
+    use super::*;
+    use exact_apple_tool::build;
+    use std::path::Path;
+
+    fn check(link: impl FnOnce(&Path) -> std::path::PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path();
+        let (source, mut config) = call_app(app);
+        fs::write(app.join("app.contract"), source).unwrap();
+        config["apple"]["permissions"]["NSMicrophoneUsageDescription"] =
+            "Talk while locked.".into();
+        fs::write(app.join("app.json"), config.to_string()).unwrap();
+        fs::write(
+            app.join("modules/voice/ios/Voice.swift"),
+            r#"import ExactAppModules
+import ExactModules
+final class VoiceModule: ExactModule {
+  func join(context: CallContext, args: LocalVoice_JoinArgs) async throws {}
+}
+"#,
+        )
+        .unwrap();
+        let bundle = link(app);
+        let plist = fs::read_to_string(bundle.join("Info.plist")).unwrap();
+        assert!(
+            plist.contains("<key>UIBackgroundModes</key><array><string>audio</string></array>"),
+            "{plist}"
+        );
+        assert!(plist.contains(
+            "<key>NSMicrophoneUsageDescription</key><string>Talk while locked.</string>"
+        ));
+        let receipt = fs::read(bundle.join("ExactModules.json")).unwrap();
+        let report = exact_cli::run(&["module".into(), "inspect".into(), "ios".into()], app);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&receipt).unwrap(),
+            report.result["surface"]
+        );
+    }
+
+    #[test]
+    #[ignore = "links a simulator app with Xcode"]
+    fn seeded_call_audio_source_link() {
+        check(|app| {
+            build::build_simulator_app("call-audio", &app.join("app.contract"))
+                .unwrap()
+                .bundle
+        });
+    }
+
+    #[test]
+    #[ignore = "builds a simulator host pack and links a local provider with Xcode"]
+    fn seeded_call_audio_module_pack() {
+        let work = tempfile::tempdir().unwrap();
+        let pack = work.path().join("pack");
+        build::dev_host::pack_dev_sim(&pack, &"a".repeat(40)).unwrap();
+        check(|app| {
+            let out = work.path().join("build");
+            let args = [
+                "build",
+                "ios",
+                "--sdk",
+                "simulator",
+                "--host-pack",
+                pack.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ];
+            let result = exact_cli::run(&args.map(str::to_owned), app);
+            assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+            result.result["bundle"].as_str().unwrap().into()
+        });
     }
 }

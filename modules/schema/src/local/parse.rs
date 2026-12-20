@@ -317,9 +317,6 @@ fn member(schema: &mut ModuleSchema, line: &str) -> Result<Option<String>, Strin
             tag
         }
         "requires" => {
-            if text.is_empty() || !text.split('.').all(|s| is_slug(s) || is_ident(s)) {
-                return Err("expected a capability name".into());
-            }
             schema.slices[0].grants.push(capability(text)?);
             return Ok(None);
         }

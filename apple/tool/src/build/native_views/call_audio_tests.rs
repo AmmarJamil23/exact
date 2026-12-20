@@ -109,7 +109,6 @@ fn seeded_call_audio_follows_one_selected_provider() {
     };
     let mut speech = manifest.json.clone();
     speech["packages"] = json!(["local/voice", "local/speech"]);
-    speech["link"] = speech["packages"].clone();
     speech["grants"] = json!(["media.microphone", grant, "speech.recognize"]);
     speech["apple"]["permissions"]["NSSpeechRecognitionUsageDescription"] =
         json!("Transcribe notes.");
@@ -118,6 +117,18 @@ fn seeded_call_audio_follows_one_selected_provider() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
+    let declaration = app.join("modules/voice/module.contract");
+    let voice = fs::read_to_string(&declaration).unwrap();
+    fs::write(
+        &declaration,
+        format!("{voice}  requires speech.recognize\n"),
+    )
+    .unwrap();
+    speech["link"] = json!(["local/voice"]);
+    crate::admit_ios_plan(&compile(&speech), app, false).unwrap();
+    speech["link"] = speech["packages"].clone();
+    conflict(&speech, "local/speech");
+    fs::write(&declaration, voice).unwrap();
     conflict(&speech, "local/speech");
     let mut playback = manifest.json.clone();
     playback["audio_session"] = json!("playback");

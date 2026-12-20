@@ -177,6 +177,31 @@ pub fn check_ios_grants(manifest: &Value, selected: &BTreeSet<GrantSpec>) -> Res
     Ok(())
 }
 
+pub fn ios_background_modes<'a>(
+    grants: impl IntoIterator<Item = &'a GrantSpec>,
+) -> BTreeSet<String> {
+    let mut modes = BTreeSet::new();
+    for grant in grants {
+        let GrantSpec::Capability { name } = grant else {
+            continue;
+        };
+        match name.as_str() {
+            CALL_AUDIO => {
+                let device = exact_plan_analysis::device::DEVICES
+                    .iter()
+                    .find(|d| d.name == "microphone-background")
+                    .expect("microphone-background device row");
+                modes.extend(device.ios_modes.iter().copied().map(String::from));
+            }
+            RECORDING => {
+                modes.insert("location".into());
+            }
+            _ => {}
+        }
+    }
+    modes
+}
+
 pub fn apple_access(
     app: &Path,
     id: &str,
@@ -190,10 +215,6 @@ pub fn apple_access(
     let manifest = release::read_manifest(app)?;
     check_recording(required, target)?;
     let permissions = &manifest["apple"]["permissions"];
-    let call = target == Target::Ios
-        && required
-            .iter()
-            .any(|grant| matches!(grant, GrantSpec::Capability { name } if name == CALL_AUDIO));
     for grant in required {
         if let (Target::Ios, GrantSpec::Capability { name }) = (target, grant) {
             if matches!(name.as_str(), "fs.read" | "fs.write") {
@@ -239,24 +260,11 @@ pub fn apple_access(
                 location_keys(&manifest)?;
                 PURPOSE
             }
-            CALL_AUDIO => {
-                if !manifest["audio_session"].is_null() {
-                    return Err(format!(
-                        "Remove audio_session from app.json. {id} owns AVAudioSession for {CALL_AUDIO}."
-                    ).into());
-                }
-                let device = exact_plan_analysis::device::DEVICES
-                    .iter()
-                    .find(|d| d.name == "microphone-background")
-                    .expect("microphone-background device row");
-                result
-                    .background_modes
-                    .extend(device.ios_modes.iter().copied().map(String::from));
-                continue;
-            }
-            RECORDING => {
-                result.background_modes.insert("location".into());
-                continue;
+            CALL_AUDIO if !manifest["audio_session"].is_null() => {
+                return Err(format!(
+                    "Remove audio_session from app.json. {id} owns AVAudioSession for {CALL_AUDIO}."
+                )
+                .into());
             }
             _ => match USAGE_KEYS.iter().find(|(grant, _)| grant == name) {
                 Some(&(_, key)) => key,
@@ -273,19 +281,23 @@ pub fn apple_access(
                 ),
                 missing_purpose: Some(key),
             })?;
-        if call && name == "media.microphone" && placeholder(purpose) {
+        if target == Target::Ios && name == "media.microphone" && placeholder(purpose) {
             return Err(format!(
-                "Replace the placeholder in app.json apple.permissions.{key} with the reason {id} uses the microphone while locked."
+                "Replace the placeholder in app.json apple.permissions.{key} with the reason {id} uses the microphone."
             ).into());
         }
         result.purposes.insert(key.into(), purpose.into());
+    }
+    if target == Target::Ios {
+        result.background_modes = ios_background_modes(required);
     }
     Ok(result)
 }
 
 fn placeholder(text: &str) -> bool {
+    let text = text.trim_matches(|c: char| !c.is_alphanumeric() && !"$(){}<>".contains(c));
     matches!(
-        text.trim_matches(['.', '…']).to_ascii_lowercase().as_str(),
+        text.to_ascii_lowercase().as_str(),
         "" | "todo" | "tbd" | "placeholder" | "fixme" | "replace me" | "changeme"
     ) || (text.starts_with("$(") && text.ends_with(')'))
         || (text.starts_with("${") && text.ends_with('}'))

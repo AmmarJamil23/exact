@@ -804,11 +804,21 @@ fn seeded_call_audio_requires_both_approvals_and_a_purpose() {
         "Placeholder".into(),
         "TBD".into(),
         "$(PURPOSE)".into(),
+        "$(PURPOSE).".into(),
+        "${MICROPHONE_PURPOSE}.".into(),
+        " <describe the purpose>! ".into(),
+        " TODO ... ".into(),
+        "—".into(),
     ] {
         let mut doc = call_manifest();
         doc["apple"]["permissions"][MIC_KEY] = blank;
-        let error = provider_release(&app, PAIRED, &doc).unwrap_err();
-        assert!(error.contains(MIC_KEY), "{error}");
+        for requires in [PAIRED, MIC] {
+            if requires == MIC {
+                doc["grants"] = serde_json::json!([MIC]);
+            }
+            let error = provider_release(&app, requires, &doc).unwrap_err();
+            assert!(error.contains(MIC_KEY), "{error}");
+        }
     }
     for (requires, missing) in [(CALL, "requires media.microphone "), (MIC, CALL)] {
         let error = provider_release(&app, requires, &call_manifest()).unwrap_err();
@@ -876,13 +886,17 @@ fn seeded_call_audio_requires_a_new_binary_even_with_microphone_access() {
 #[test]
 fn seeded_provider_grant_typo_points_to_the_declaration() {
     let app = App::new();
-    let typo = "media.microphone.backgroud";
-    let mut doc = call_manifest();
-    doc["grants"] = serde_json::json!([MIC, typo]);
-    provider(&app, &format!("{MIC}\n  requires {typo}"), &doc);
-    let error = interface(&app.0, "local/scanner").unwrap_err();
-    for part in ["module.contract", "line 3", typo, CALL] {
-        assert!(error.contains(part), "{error}");
+    for typo in ["media.microphone.backgroud", "media.microphone.background."] {
+        provider(&app, &format!("{MIC}\n  requires {typo}"), &call_manifest());
+        let error = interface(&app.0, "local/scanner").unwrap_err();
+        for part in [
+            "module.contract",
+            "line 3",
+            typo,
+            &format!("requires {CALL}?"),
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
     }
 }
 

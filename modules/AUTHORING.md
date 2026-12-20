@@ -610,16 +610,23 @@ When the app links the provider, the builder adds `audio` once to
 `UIBackgroundModes`. Leave it out of `host.ios.backgroundModes`. Remove
 the extra grant when the app stops linking the provider. Enabling this
 mode requires a new store build even if the installed app has microphone
-access. For an externally signed archive, include the matching
-`ExactModules.json` and the same microphone purpose. Other targets ignore
-the extra requirement.
+access. Other targets ignore the extra requirement.
+
+For an externally signed archive, include the matching `ExactModules.json`,
+the same microphone purpose and exactly the modes the builder derives.
+Omit device-specific variants of the purpose and mode keys. No nested
+bundle may declare background audio. Replaying an approved artifact needs
+no new check because its approval binds the exact bytes. Update delivery
+needs no mode check because an update cannot rewrite the installed
+`Info.plist`.
 
 Request microphone access from the foreground call. The provider owns
 the shared `AVAudioSession`. Set its category, activate it, handle
 interruptions and release it on hangup or session teardown. Omit
 `audio_session` from `app.json`. The built-in `@exact/media` recorder, the
 installed `local/speech` provider and UIKit `video` also configure the session.
-The builder refuses them alongside this grant. The recorder alone adds
+The builder refuses them alongside this grant. The call provider can
+recognize speech from its own audio buffers. The recorder alone adds
 no background mode. Whether an active recording stops when the app goes
 into the background is unverified.
 
