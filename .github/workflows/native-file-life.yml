@@ -1,0 +1,28 @@
+name: Observe native file windows
+on:
+  push:
+    branches: [checks/native-file-life-056e3a]
+    paths: [.github/workflows/native-file-life.yml, '.github/file-window-life/**']
+permissions: {}
+jobs:
+  observe:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 12
+    steps:
+      - name: Open and close the real text file class
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/results"
+          git show "$GITHUB_SHA:.github/file-window-life/build.py" >"$RUNNER_TEMP/test-file-life.py"
+          python3 -Bu "$RUNNER_TEMP/test-file-life.py"
+      - name: Keep both traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: what-the-document-owned
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
+          retention-days: 7
