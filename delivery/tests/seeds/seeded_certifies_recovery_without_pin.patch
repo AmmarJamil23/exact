@@ -1,10 +1,10 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -1013,7 +1013,8 @@
+@@ -1024,6 +1024,8 @@
 
      pub(crate) fn verify_recovery(&self, release: Release) -> Result<record::Lock> {
-         let directory = self.release_directory(release.id.manifest_sha256)?;
--        let pin = pin(&directory)?;
+-        let (directory, pin) = self.pin_release(release)?;
++        let directory = self.release_directory(release.id.manifest_sha256)?;
 +        let file = directory.open_file("manifest.json", false)?.ok_or(Error::StaleRelease)?;
 +        let pin = record::try_lock(file, true)?.ok_or(Error::StaleRelease)?;
          let manifest = Self::manifest_in(
