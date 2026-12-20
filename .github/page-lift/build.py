@@ -9,16 +9,17 @@ import time
 import traceback
 from pathlib import Path
 
+from class_table import classes
 from check import RESULTS, archive, cases, checkout, run, verify, write
 
 PINS = {
     "base": [
-        "078a3a6ce7203a048374acee1cb5f5e51d639049",
-        "cb92e2061b922b9ff11ab2c5d8fa794b5a4143fd"
+        "5e712c4fd6ce2c32e5fa7b9981c59532a8ac39fb",
+        "d68ede2d5a58e80c1618d5d3e74d5eb4932d1b5a"
     ],
     "trial": [
-        "7a3c20f55abc5ba62c215f752ba8cfde41ec7bf1",
-        "aac7ec423b690c956d3cacd53bb657644277cdd5"
+        "454d46e2ef212eac76b6e52fce51b9e2500af755",
+        "36f50b836f295c7525324b29d93731bcf6108631"
     ]
 }
 HELLO = Path("apps/hello")
@@ -105,10 +106,11 @@ def build(path, out):
                                for p in sorted(bundle.rglob("*")) if p.is_file()})
     links = bundle.parent / "Links.swift"
     swift = links.read_bytes() if links.exists() else b""
+    compiled = classes(binary.read_bytes())
     write(out / "swift.json", {"generated": digest(links) if swift else None,
-                              "menu": b"class LinkMenu:" in swift,
+                              "menu": "LinkMenu" in compiled,
                               "preview": b"func linkPreviewTarget(" in swift,
-                              "lift_container": b"class LinkMenuContainer:" in swift})
+                              "lift_container": "LinkMenuContainer" in compiled})
     with (out / "segments.txt").open("w") as f:
         run("xcrun", "size", "-m", binary.name, cwd=bundle, stdout=f)
 

@@ -1,4 +1,4 @@
-"""Try the same native order check with both menu delegates before building apps."""
+"""Try the same new row test with both menu delegates before building apps."""
 import hashlib
 import subprocess as sp
 from pathlib import Path
@@ -35,7 +35,7 @@ def program(arm, sdk):
     files[-1].write_bytes(extract(test))
     binary = OUT / arm
     args = ["xcrun", "--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-whole-module-optimization", "-swift-version", "5",
-            "-sdk", sdk, "-target", "arm64-apple-ios17.0-simulator",
+            "-D", "FIELD", "-sdk", sdk, "-target", "arm64-apple-ios17.0-simulator",
             "-framework", "UIKit", "-framework", "Foundation", *map(str, files), "-o", str(binary)]
     write(OUT / (arm + ".json"), dict(argv=args, inputs={
         file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in files
@@ -62,9 +62,9 @@ def main():
                 failed.append(arm)
                 continue
             write(OUT / (arm + "-run.json"), dict(argv=argv, code=p.returncode, stdout=p.stdout, stderr=p.stderr))
-            markers = {"Link menu passed", "FAIL: the page covered the lifting row"}
+            markers = {"Link menu passed", "FAIL: the link lifted without its neighbouring button"}
             lines = [line for line in (p.stderr + "\n" + p.stdout).splitlines() if line in markers]
-            want = (2, ["FAIL: the page covered the lifting row"]) if arm == "base" else (0, ["Link menu passed"])
+            want = (2, ["FAIL: the link lifted without its neighbouring button"]) if arm == "base" else (0, ["Link menu passed"])
             if (p.returncode, lines) != want:
                 failed.append(arm)
     if failed:
