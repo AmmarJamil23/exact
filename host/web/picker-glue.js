@@ -214,16 +214,6 @@ globalThis.exact.picker = function install(host) {
   // load after a restart); each takes its `since()` before its first await.
   let pinned;
   const since = () => { const g = pinned ?? host.generation?.(); return (id, kind, payload) => { if (host.generation?.() === g) host.dispatch(id, kind, payload); }; };
-  const pickStore = () => fileStore(host.appId).then(async s => {
-    const dir = 'app:/tmp/picked';
-    // Share the first cleanup (D4). Another tab can remove the directory between picks.
-    await (cleanup ??= s?.rm(dir).catch(() => {}) ?? Promise.resolve());
-    await s?.mkdir(dir);
-    return s;
-  }).catch(error => {
-    console.warn('exact: picked files are not stored', String(error));
-    return null;
-  });
   async function describe(file) {
     const size = { width: '', height: '', duration: '' };
     try {
@@ -247,14 +237,21 @@ globalThis.exact.picker = function install(host) {
   }
   const clean = (s) => String(s).replace(/[\t\r\n]/g, ' ');
   async function pickedPayload(files) {
-    const s = await pickStore(), lines = [], entries = [];
+    const dir = 'app:/tmp/picked', lines = [], entries = [];
+    let store = await fileStore(host.appId);
+    await (cleanup ??= store?.rm(dir).catch(() => {}) ?? Promise.resolve());
     for (const file of files) {
       const path = await host.pickedPath(file.name);
       entries.push({ path, blob: file });
       const { width, height, duration } = await describe(file);
       lines.push([path, clean(file.name), clean(file.type || typeFor(file.name)), file.size, width, height, duration].join('\t'));
     }
-    if (s) await s.putBlobs(entries);
+    // Clear once (D4), but create the folder after path and media lookups. Another tab can remove it during either.
+    await store?.mkdir(dir).catch(error => {
+      console.warn('exact: picked files are not stored', String(error));
+      store = null;
+    });
+    if (store) await store.putBlobs(entries);
     else for (const { path, blob } of entries) picked.set(path, { blob, version: blob });
     return lines.join('\n');
   }

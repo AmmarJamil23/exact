@@ -49,8 +49,9 @@ for (const storage of ['available', 'absent', 'refused', 'unopened', 'unprepared
         const { picked } = await import('/picker-glue.js');
         const {assetDelivery} = await import('/gpu-assets.js');
         const sent = [], log = [];
-        const picker = exact.picker({ appId, pickedPath: name => `app:/tmp/picked/${name}`,
-          dispatch: (...args) => sent.push(args), log: line => log.push(line) });
+        const host = { appId, pickedPath: name => dir + '/' + name,
+          dispatch: (...args) => sent.push(args), log: line => log.push(line) };
+        const picker = exact.picker(host);
         const input = document.querySelector('input');
         await picker.change(input, 7);
         if (storage === 'full') return { refused, sent, log, value: input.value,
@@ -125,7 +126,8 @@ for (const storage of ['available', 'absent', 'refused', 'unopened', 'unprepared
             updatedReaders: await readers(),
           });
           // Recreate without an intervening URL lookup, so deletion cannot clear the cache.
-          await store.rm(dir); // Another tab emptied the folder and closed before recreating it.
+          await store.rm(dir); // Another tab can clear the folder before or during path assignment.
+          host.pickedPath = async () => { await store.rm(dir); return path; };
           await picker.answer(9, [{ name: 'notes.txt', bytes: btoa('recreate') }]);
           const recreated = await picker.appURL(path);
           result.updatedRetired = await retirement(updated);
