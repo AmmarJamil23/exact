@@ -197,6 +197,7 @@ pub fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> 
         (s.form_controls && s.native_hints, "FormControls"),
         (shadow, "BoxShadow"),
         (chrome, "Chrome"),
+        (chrome && s.named_sizes, "NamedWindowSizes"),
         (s.field, "DragDrop"),
         (s.origin && s.account.is_none(), "OriginStartup"),
         (s.video, "VideoView"),

@@ -26,20 +26,30 @@ let macLaunchAppearance: NSAppearance? = {
 }()
 
 extension ExactWindow {
-  static let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
-  private static let options =
-    Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any] ?? [:]
-  static let openingRect = NSRect(
-    x: 0, y: 0, width: options["width"] as? Double ?? 900,
-    height: options["height"] as? Double ?? 640)
-  private static let minimumContentSize = NSSize(
-    width: options["minWidth"] as? Double ?? 320, height: options["minHeight"] as? Double ?? 240)
+  struct Dimensions {
+    let opening: NSRect
+    let minimum: NSSize
 
-  convenience init(title: String, contentRect: NSRect, style: StyleMask, named: Bool) {
-    self.init(contentRect: contentRect, styleMask: style, backing: .buffered, defer: Self.headless)
+    init(_ entry: [String: Any]) {
+      opening = NSRect(
+        x: 0, y: 0, width: entry["width"] as? Double ?? 900,
+        height: entry["height"] as? Double ?? 640)
+      minimum = NSSize(
+        width: entry["minWidth"] as? Double ?? 320, height: entry["minHeight"] as? Double ?? 240)
+    }
+  }
+  static let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
+  static let options =
+    Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any] ?? [:]
+  static let primary = Dimensions(options)
+
+  convenience init(title: String, opening: NSRect, minimum: NSSize?, canMinimize: Bool = true) {
+    var style: StyleMask = [.titled, .closable, .resizable]
+    if canMinimize { style.insert(.miniaturizable) }
+    self.init(contentRect: opening, styleMask: style, backing: .buffered, defer: Self.headless)
     self.title = title
     backgroundColor = .windowBackgroundColor
-    if named { contentMinSize = Self.minimumContentSize }
+    if let minimum { contentMinSize = minimum }
     if let macLaunchAppearance { appearance = macLaunchAppearance }
     // Automatic restoration can stall scrolling on the window server.
     // ARC owns the window and the session builds its key-view loop on demand.
@@ -115,9 +125,10 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     let title =
       (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? "Exact"
     let startURL = incoming ?? macLaunchLocation(self, (info["ExactStartURL"] as? String) ?? "/")
+    let size = ExactWindow.primary
     func makeView() -> SessionView {
       SessionView(
-        planData: planData, startURL: startURL, frame: ExactWindow.openingRect,
+        planData: planData, startURL: startURL, frame: size.opening,
         appHandle: appHandle, sessionId: 1, isPrimary: true, rooted: true)
     }
     // The store can open while AppKit builds the window. The engine needs
@@ -127,9 +138,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       NSApp.terminate(nil)
       return
     }
-    let win = ExactWindow(
-      title: title, contentRect: ExactWindow.openingRect,
-      style: [.titled, .closable, .miniaturizable, .resizable], named: true)
+    let win = ExactWindow(title: title, opening: size.opening, minimum: size.minimum)
     let view = earlyView ?? makeView()
     view.autoresizingMask = [.width, .height]
     if let explicitAppearance = win.appearance {
