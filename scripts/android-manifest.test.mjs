@@ -114,10 +114,11 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
     const child = resolve(app, 'child'), local = resolve(child, provider);
     mkdirSync(resolve(child, 'node_modules'), { recursive: true });
     write('child/app.json', { implementations: { [maps]: { android: 'custom' } } });
-    write(local, {});
-    assert.equal(androidImplementations(child, extensions)[0].className, 'Custom');
-    rmSync(local);
-    mkdirSync(local);
+    for (const path of [local, resolve(local, 'package.json')]) {
+      if (path === local) write(path, {}); else mkdirSync(path, { recursive: true });
+      assert.equal(androidImplementations(child, extensions)[0].className, 'Custom');
+      rmSync(path, { recursive: true });
+    }
     write(`child/${provider}/package.json`, { exports: './web.js' });
     assert.throws(() => androidImplementations(child, extensions), /bake-implementation-missing/);
     // USB carries no Android implementation. A dependency can supply the first one.
