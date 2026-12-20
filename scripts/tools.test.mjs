@@ -160,7 +160,7 @@ test('fetch authenticates the whole set before the cache can run it and falls ba
   } finally { server.stop(true); m.done(); }
 }, 60000);
 
-test('the publisher prefers each new tip and resumes skipped commits after failure, restart or branch replacement', async () => {
+test('the publisher follows exact2-release and resumes skipped commits after failure, restart or branch replacement', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-tools-watch-'));
   const repo = resolve(dir, 'repo'), tree = resolve(dir, 'worker'), state = resolve(dir, 'state.json');
   mkdirSync(repo);
@@ -171,45 +171,52 @@ test('the publisher prefers each new tip and resumes skipped commits after failu
   };
   let retry = new Map(), fail;
   const seen = [];
-  const poll = tip => publishWatchedTip(tree, state, tip, (revision, newer) => {
+  const poll = () => publishWatchedTip(tree, state, (revision, newer) => {
     assert.equal(git(tree, 'rev-parse', 'HEAD'), revision);
     if (revision === fail) throw new Error('build failed');
     seen.push([revision, newer]);
   }, retry, () => 1000);
   try {
     git(repo, 'init', '-q', '-b', 'main');
+    commit('Exact 3');
+    git(repo, 'switch', '--orphan', 'exact2-release');
+    git(repo, 'remote', 'add', 'origin', repo);
     const a = commit('a');
     git(repo, 'worktree', 'add', '--detach', tree, a);
-    await poll(a);
-    assert.equal(await poll(a), null);
+    assert.deepEqual(await poll(), { commit: a });
+    assert.equal(await poll(), null);
     const b = commit('b'), c = commit('c'), d = commit('d');
-    await poll(d);
+    await poll();
     const e = commit('e');
-    await poll(e);
+    await poll();
     fail = c;
-    assert.match((await poll(e)).error.message, /build failed/);
-    await poll(e);
-    assert.equal(await poll(e), null);
+    assert.match((await poll()).error.message, /build failed/);
+    await poll();
+    assert.equal(await poll(), null);
     retry = new Map();
     fail = null;
-    await poll(e);
+    await poll();
     assert.deepEqual(seen, [[a, []], [d, []], [e, []], [b, [e, d, c]], [c, [e, d]]]);
-    assert.equal(await poll(e), null);
+    assert.equal(await poll(), null);
 
     commit('discarded');
-    await poll(commit('old tip'));
+    commit('old tip');
+    await poll();
     git(repo, 'switch', '-qc', 'replacement', e);
     const replacement = commit('replacement');
+    git(repo, 'branch', '-f', 'exact2-release', replacement);
     writeFileSync(resolve(tree, 'unfinished'), 'keep');
-    await assert.rejects(poll(replacement), /clean producer checkout/);
+    await assert.rejects(poll(), /clean producer checkout/);
     assert.equal(readFileSync(resolve(tree, 'unfinished'), 'utf8'), 'keep');
     rmSync(resolve(tree, 'unfinished'));
     git(tree, 'switch', '-qc', 'work-in-progress');
-    await assert.rejects(poll(replacement), /detached worktree/);
+    await assert.rejects(poll(), /detached worktree/);
     git(tree, 'switch', '--detach', 'HEAD');
-    assert.deepEqual(await poll(replacement), { commit: replacement });
-    assert.equal(await poll(replacement), null);
+    assert.deepEqual(await poll(), { commit: replacement });
+    assert.equal(await poll(), null);
     assert.equal(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'replacement');
+    git(repo, 'branch', '-D', 'exact2-release');
+    await assert.rejects(poll(), /git fetch/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 60000);
 

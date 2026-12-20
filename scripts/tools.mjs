@@ -726,7 +726,7 @@ async function recordCommit(origin, stream, base, commit, id, newer) {
       const read = await origin.getVersion(path);
       const recent = recentSets(read.bytes);
       // Backfill can finish after a newer set. Keep the eight most recent
-      // distinct input states in main's order, including a tip that reverts.
+      // distinct input states in branch order, including a tip that reverts.
       const ordered = new Set();
       for (const revision of newer) {
         const mapped = await origin.get(`${base}/commits/${revision}.json`);
@@ -919,9 +919,13 @@ async function prune(origin) {
   return pruned;
 }
 
+const toolsBranch = 'exact2-release';
+
 /** One poll of the private producer worktree. Persist skipped commits before
  * checking one out. A build interrupted after publication can reuse its signed set. */
-export async function publishWatchedTip(tree, stateFile, tip, publishOne, retryAt, now = Date.now) {
+export async function publishWatchedTip(tree, stateFile, publishOne, retryAt, now = Date.now) {
+  gitAt(tree, 'fetch', '--quiet', 'origin', `+refs/heads/${toolsBranch}:refs/remotes/origin/${toolsBranch}`);
+  const tip = gitAt(tree, 'rev-parse', `refs/remotes/origin/${toolsBranch}`);
   let state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : { tip: null, pending: [] };
   const save = () => {
     writeFileSync(stateFile + '.tmp', JSON.stringify(state));
@@ -966,15 +970,12 @@ async function watchProducer(tree, origin, privateKey, triple) {
   if (admin === gitAt(ROOT, 'rev-parse', '--absolute-git-dir') || admin === gitAt(tree, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
     throw new Error('tools watch needs its own linked worktree');
   if (gitAt(tree, 'rev-parse', '--abbrev-ref', 'HEAD') !== 'HEAD') throw new Error(`tools watch needs a detached worktree: ${tree}`);
-  const key = sha(JSON.stringify([origin.describe(), triple]));
+  const key = sha(JSON.stringify([origin.describe(), triple, toolsBranch]));
   const state = resolve(admin, `tools-${key}.json`), retryAt = new Map();
   for (;;) {
     try {
-      const attempt = await filesystemLock(admin, 'tools-watch/.lock', async () => {
-        gitAt(tree, 'fetch', '--quiet', 'origin', '+refs/heads/main:refs/remotes/origin/main');
-        const tip = gitAt(tree, 'rev-parse', 'refs/remotes/origin/main');
-        return publishWatchedTip(tree, state, tip, (commit, newer) => publishRevision(tree, origin, privateKey, triple, commit, newer), retryAt);
-      });
+      const attempt = await filesystemLock(admin, 'tools-watch/.lock', () =>
+        publishWatchedTip(tree, state, (commit, newer) => publishRevision(tree, origin, privateKey, triple, commit, newer), retryAt));
       if (attempt?.error) console.error(`tools watch: ${short(attempt.commit)}: ${attempt.error.message}`);
       await prune(origin);
       if (attempt) continue;
@@ -1010,7 +1011,7 @@ publish  sign and publish this revision’s tool set, or record its commit again
          --target x86_64-unknown-linux-gnu runs the Linux executables on expo-build-1000
          over SSH before the Mac signs the set. The verifier uses a clean, detached linked
          worktree at ~/projects/exact-tools-verifier on that machine.
-         --watch follows origin/main in a dedicated detached worktree, publishing the tip first
+         --watch follows origin/${toolsBranch} in a dedicated detached worktree, publishing the tip first
          and filling skipped commits newest first. The default worktree is a sibling named
          <checkout>-tools-producer, suffixed with the triple for a cross build. An existing worktree must be clean and detached.
          It prunes the origin once a day.
