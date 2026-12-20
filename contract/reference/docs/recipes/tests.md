@@ -27,7 +27,10 @@ test "a repeat is refused and keeps its text; the list survives a relaunch"
 | `expect text "id" == "…"` | The displayed text and field values under the target, in order. Only spaces written in the app appear between runs. |
 | `expect name "id" == "…"` | Checks the control's full accessible name in the hostless scene. Supply its test ID and a nonblank name. |
 | `expect tree has "id"` (`missing`) · `expect disabled "id"` (`enabled`) · `expect focused "id"` · `expect state draft == ""` | In the tree or not · its `disabled` · focused · a state, derive or resource. |
-| `clock data` · `clock settle` · `clock +5000` · `reload` | Lands replies · ends transitions · moves virtual time · reloads on the same storage and date: web at its URL, native at a path or scheme `--url`, else its cold launch location. |
+| `clock data` | Waits for app calls and delivers held fixture replies without advancing time. |
+| `clock +1` | Advances virtual time by 1 ms. Use it between saves that need distinct timestamps. |
+| `clock settle` | Waits for data, then advances to the next timer if due within 1 ms, as with `after(1, retry)`. Repeats until no such timer remains. A seventeenth advance fails the step. |
+| `reload` | Restarts with the same storage and date. The web keeps its URL. Native apps use `--url` if supplied or their cold launch location. |
 | `expect layout "row" top == layout "header" bottom + 8 within 0.5` | Compares two boxes from the same hostless scene in viewport points. Each measurement can name an edge, size, center or reported text baseline. A numeric right side also works. |
 | `size 320x480`, `resize 500x600` | Set the opening viewport or change its size during the test. |
 | `back` | The platform's Back: cancels a dialog, else dismisses a sheet, else pops the route. |

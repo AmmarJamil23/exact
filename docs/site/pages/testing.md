@@ -65,7 +65,9 @@ Put `prefer` lines first to set preferences before the app opens, or between ste
 | `pick "photo" cancel` | Cancels the picker and keeps the previous selection. |
 | `back` | Goes Back, as the platform's Back does. |
 | `reload` | Reloads the app on the same storage. |
-| `clock data`, `clock settle`, `clock +5000` | Lands replies, ends transitions, or moves virtual time forward in milliseconds. |
+| `clock data` | Waits for app calls and delivers held fixture replies without advancing time. |
+| `clock +1` | Advances virtual time by 1 ms. Use it between saves that need distinct timestamps. |
+| `clock settle` | Waits for data, then advances to the next timer if due within 1 ms, as with `after(1, retry)`. Repeats until no such timer remains. A seventeenth advance fails the step. |
 | `expect text "id" == "…"` | Checks the text the node shows. |
 | `expect name "increment" == "Add one"` | Checks a control's full accessible name by test ID. Both strings must be nonblank. |
 | `expect focused "search"` | Checks that the node with this test ID has keyboard focus. |
