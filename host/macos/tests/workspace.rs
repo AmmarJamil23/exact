@@ -320,13 +320,10 @@ fn seeded_named_window_bounds_reach_the_bundle_independently() {
     assert!(render_info_plist(&parse(&manifest).unwrap())
         .unwrap()
         .contains("<key>compose&amp;send</key>"));
-    for bad in [
-        json!({"settings":{"width":540}}),
-        json!({"main":size}),
-        json!({"_blank":size}),
-        json!({"window-2":size}),
-    ] {
-        manifest["host"]["macos"]["window"]["named"] = bad;
+    manifest["host"]["macos"]["window"]["named"] = json!({"settings":{"width":540}});
+    assert!(parse(&manifest).unwrap_err().contains("named"));
+    for key in ["main", "_blank", "window-2", "\u{fffe}", "\u{ffff}"] {
+        manifest["host"]["macos"]["window"]["named"] = json!({(key):size});
         assert!(parse(&manifest).unwrap_err().contains("named"));
     }
     manifest["host"]["macos"]["window"]["named"] = json!({});
