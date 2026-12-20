@@ -92,7 +92,7 @@ Each `intents.tools` key names a Contract `tool`. Its entry requires a nonempty 
 
 The Apple descriptor records the tool's inputs, result schema and confirmation requirement. It does not register a shortcut. Use `description` to explain an input and the Contract `fails when` clause to report failure. No manifest key sets a custom Siri prompt for a missing value or offers to open the app on failure.
 
-For a parameter's `prompt`, `apple.openOnFailure`, `apple.systemImage` or `apple.tool`, `exact check` reports `[app-manifest]` with `Remove unknown key` at the field's path. `exact build ios --plan` stops with `build.stamp-refused`. Remove the named key.
+For a parameter's `prompt`, `apple.openOnFailure`, `apple.systemImage` or `apple.tool`, `exact check` reports `[app-manifest]` at the field's path and explains the effect of removing it. `exact build ios --plan` stops with `build.stamp-refused`.
 
 With a valid tool and its metadata, `exact build ios --plan --json` exits 0 with `stampable: false`. The `native_reasons` list identifies two blockers.
 

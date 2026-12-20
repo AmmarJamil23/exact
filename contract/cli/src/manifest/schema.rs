@@ -276,6 +276,10 @@ fn validate(value: &Value, node: &Value, at: &str, issues: &mut Issues<'_>) {
             {
                 validate(member, property, &pointer, issues);
             } else if node["additionalProperties"] == false {
+                if let Some(remedy) = node["x-unknown"][key].as_str() {
+                    issues.named("manifest-unknown-key", pointer, key, remedy);
+                    continue;
+                }
                 issues.unknown(
                     key,
                     known

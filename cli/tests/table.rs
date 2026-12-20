@@ -58,7 +58,7 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
         "intents": {"tools": {"log": {
             "title": "Log",
             "apple": {"systemImage": "pencil", "openOnFailure": true, "tool": "log"},
-            "parameters": {"meal": {"title": "Meal", "prompt": "Which meal?"}}
+            "parameters": {"meal": {"title": "Meal", "prompt": "Which meal?", "tool": false}}
         }}}
     }"#;
     let digest = format!("{:x}", Sha256::digest(manifest));
@@ -88,46 +88,38 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
         .map(|s| s.as_str().unwrap())
         .collect::<Vec<_>>()
         .join("\n");
-    let manifest_steps: Vec<_> = steps
-        .lines()
-        .filter(|s| s.starts_with("app.json"))
-        .collect();
-    assert_eq!(manifest_steps.len(), 4, "{steps}");
-    assert!(
-        manifest_steps.iter().all(|step| !step.contains("Replace")),
-        "{steps}"
-    );
-    for pointer in [
-        "apple/openOnFailure",
-        "apple/systemImage",
-        "apple/tool",
-        "parameters/meal/prompt",
+    let fields = steps.lines().filter(|s| s.starts_with("app.json"));
+    assert_eq!(fields.clone().count(), 5, "{steps}");
+    for (path, guidance) in [
+        ("apple/openOnFailure", "open the app"),
+        ("apple/systemImage", "symbol"),
+        ("apple/tool", "`doors`"),
+        ("parameters/meal/prompt", "Siri"),
+        ("parameters/meal/tool", "Remove unknown key"),
     ] {
+        let prefix = format!("app.json#/intents/tools/log/{path}: ");
+        let remedy = fields
+            .clone()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap();
         assert!(
-            manifest_steps
-                .iter()
-                .any(|s| s.starts_with(&format!("app.json#/intents/tools/log/{pointer}: "))),
+            remedy.contains(guidance) && !remedy.contains("Replace"),
             "{steps}"
         );
     }
-    assert_eq!(
-        std::fs::read(dir.0.join("port/app.json")).unwrap(),
-        manifest
-    );
+    for (file, bytes) in [
+        ("app.json", manifest.as_slice()),
+        ("copy.contract", copy),
+        ("views/welcome.contract", old),
+    ] {
+        assert_eq!(std::fs::read(dir.0.join("port").join(file)).unwrap(), bytes);
+    }
     assert!(steps.contains("views/welcome.contract: ready"), "{steps}");
     assert!(steps.contains("broken.contract:1:"), "{steps}");
     assert!(steps.contains("copy.contract: ready"), "{steps}");
-    assert_eq!(
-        std::fs::read(dir.0.join("port/copy.contract")).unwrap(),
-        copy
-    );
     for absent in ["current.contract", "outside.contract", "node_modules"] {
         assert!(!steps.contains(absent), "{steps}");
     }
-    assert_eq!(
-        std::fs::read(dir.0.join("port/views/welcome.contract")).unwrap(),
-        old
-    );
 }
 
 #[test]

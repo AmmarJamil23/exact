@@ -1346,6 +1346,9 @@
                 "additionalProperties": {
                   "type": "object",
                   "additionalProperties": false,
+                  "x-unknown": {
+                    "prompt": "Remove `prompt` and ask for the missing value in the app. Exact 3 cannot set Siri’s question."
+                  },
                   "properties": {
                     "title": {
                       "type": "string",
@@ -1373,6 +1376,11 @@
               "apple": {
                 "type": "object",
                 "additionalProperties": false,
+                "x-unknown": {
+                  "openOnFailure": "Remove `openOnFailure` and handle retries in the app. Siri cannot offer to open the app on failure in Exact 3.",
+                  "systemImage": "Remove `systemImage`. Exact 3 cannot set the shortcut symbol.",
+                  "tool": "Remove `tool`. Select descriptors with `doors` and declare the matching Contract tool. For a prebuilt iOS preview without Siri, omit `intents` and the Contract `tool` declarations."
+                },
                 "properties": {
                   "phrases": {
                     "type": "array",

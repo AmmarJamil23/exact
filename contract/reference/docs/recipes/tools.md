@@ -88,9 +88,8 @@ and `apple.authentication` (`required`, `local` or `always`). Use a parameter's 
 sets a custom Siri prompt for a missing value or offers to open the app on failure.
 
 Remove `prompt` from parameters and `apple.openOnFailure`, `apple.systemImage` or
-`apple.tool` from the tool. For each of these, `exact check` reports `[app-manifest]`
-with `Remove unknown key` at the field's path. `exact build ios --plan` stops with
-`build.stamp-refused`.
+`apple.tool` from the tool. For each, `exact check` explains the limitation at the
+field's path. `exact build ios --plan` stops with `build.stamp-refused`.
 
 For the example above, `exact build ios --plan --json` exits 0 with `stampable: false`.
 Its `native_reasons` list names both `/intents` in the manifest and `table.tools` from

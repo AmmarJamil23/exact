@@ -40,14 +40,7 @@ app.contract: ready for `contract migrate`.
 
 ## Check Siri and Shortcuts metadata on iOS
 
-Exact 3 has no manifest equivalent for a custom Siri question when a value is missing or an offer to open the app on failure. For a tool named `addItem`, the migration checklist identifies both fields.
-
-```text
-app.json#/intents/tools/addItem/apple/openOnFailure: Remove unknown key `openOnFailure`.
-app.json#/intents/tools/addItem/parameters/name/prompt: Remove unknown key `prompt`.
-```
-
-Remove the parameter's `prompt` and the tool's `apple.openOnFailure`, along with `apple.systemImage` and `apple.tool` if present. For these keys, `exact check` reports `[app-manifest]` and `exact build ios --plan` stops with `build.stamp-refused`.
+Keep the app on Exact 2 if Siri must ask a custom question or offer to open the app on failure. The checklist identifies each unsupported setting by JSON pointer. In the Exact 3 copy, remove the parameter’s `prompt` and the tool’s `apple.openOnFailure`, `apple.systemImage` and `apple.tool` if present. A parameter description cannot set Siri’s question.
 
 If you keep a [tool descriptor](../../@main/contract/reference/APP-JSON.md#system-integration), each entry in `intents.tools` needs a `title`. Explain inputs with parameter `title` and `description`. String parameters can name an `entity` and numbers can specify `"type": "integer"`. The only Apple settings are `apple.phrases` (each phrase includes `${applicationName}`) and `apple.authentication` (`required`, `local` or `always`).
 
