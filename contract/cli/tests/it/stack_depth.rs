@@ -136,7 +136,8 @@ fn expanded_action_calls_fit_a_small_stack() {
     check_stack_pass(chain(340, option).0, "lower".into(), 1536);
     let nested = "if true\n      if true\n        if true\n          ";
     check_stack_pass(chain(255, nested).0, "lower".into(), 1536);
-    let matches = "match \"go\"\n      case _\n        match \"go\"\n          case _\n            ";
+    let matches =
+        "match \"go\"\n      case _\n        match \"go\"\n          case _\n            ";
     check_stack_pass(chain(340, matches).0, "lower".into(), 1536);
     for guard in ["if n < 1\n      ", "match \"go\"\n      case _\n        "] {
         check_stack_pass(chain(510, guard).0, "lower".into(), 2048);
