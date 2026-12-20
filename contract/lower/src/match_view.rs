@@ -36,12 +36,12 @@ const INLINE_TEXT_RUN_TAGS: &[&str] = &["text", "strong", "em", "time"];
 const PARAGRAPH_PARENTS: &[&str] = &["text", "p", "strong", "em", "time"];
 
 /// Resolved subject representation for lowering `Node::MatchArms` / `Stmt::MatchArms` / `Expr::EnumMatch`.
-pub(crate) enum MatchSubject {
+pub(crate) enum MatchSubject<'a> {
     /// Unshadowed root/lifted resource (`is_mutation = false`).
     Resource {
         index: usize,
         ok_ty: Ty,
-        gate: Option<Expr>,
+        gate: Option<&'a Expr>,
     },
     /// Unshadowed root/lifted mutation (`is_mutation = true`).
     Mutation { index: usize, ok_ty: Ty },
@@ -52,13 +52,13 @@ pub(crate) enum MatchSubject {
 }
 
 /// Classify a multi-arm `match` subject for lowering.
-pub(crate) fn classify_subject(
+pub(crate) fn classify_subject<'a>(
     l: &Lowerer<'_>,
     subject: &Expr,
-    outcome: Option<&OutcomeSubject>,
+    outcome: Option<&'a OutcomeSubject>,
     scope: &Scope,
     span: Span,
-) -> Result<MatchSubject, LowerError> {
+) -> Result<MatchSubject<'a>, LowerError> {
     if let Some(o) = outcome {
         if o.is_mutation {
             let Some((Ref::Mutation(i), ty)) = scope.lookup(&o.name) else {
@@ -93,7 +93,7 @@ pub(crate) fn classify_subject(
             return Ok(MatchSubject::Resource {
                 index: i as usize,
                 ok_ty,
-                gate: o.gate.as_deref().cloned(),
+                gate: o.gate.as_deref(),
             });
         }
     }
@@ -119,7 +119,7 @@ pub(crate) fn classify_subject(
 pub(crate) fn emit_pattern_cond(
     l: &mut Lowerer<'_>,
     asm: &mut Asm,
-    kind: &MatchSubject,
+    kind: &MatchSubject<'_>,
     pattern: &MatchPattern,
     scope: &Scope,
     locals: &mut u16,
@@ -319,7 +319,7 @@ pub(crate) enum ArmBindingSource {
 /// Resolve every non-`_` payload binding for `pattern` against `kind`.
 pub(crate) fn resolve_arm_bindings(
     l: &Lowerer<'_>,
-    kind: &MatchSubject,
+    kind: &MatchSubject<'_>,
     pattern: &MatchPattern,
     span: Span,
 ) -> Result<Vec<(String, Ty, ArmBindingSource)>, LowerError> {
@@ -542,7 +542,7 @@ impl Lowerer<'_> {
         span: Span,
         idx: usize,
         arms: &[ViewMatchArm],
-        kind: &MatchSubject,
+        kind: &MatchSubject<'_>,
         subject: &Expr,
         shared_subj: Option<DerivesId>,
         parent: Option<NodesId>,
@@ -649,7 +649,7 @@ impl Lowerer<'_> {
         tag: u32,
         arm_index: usize,
         view_arm: &ViewMatchArm,
-        kind: &MatchSubject,
+        kind: &MatchSubject<'_>,
         subject: &Expr,
         shared_subj: Option<DerivesId>,
         arm_id: ArmsId,

@@ -714,17 +714,21 @@ fn a_mutations_clauses_may_continue_on_indented_lines() {
 }
 
 #[test]
-fn mutation_else_clause_explains_only_resources_take_else() {
-    let src =
-        "component A\n  mutation order as shape string else empty()\n  view\n    text \"a\"\n";
-    let err = parse(src).unwrap_err();
-    assert_eq!(err.id, "syntax-expected-newline", "{}", err.message);
-    assert!(
-        err.message
-            .contains("mutations do not take an `else` fallback"),
-        "{}",
-        err.message
-    );
+fn mutation_else_names_the_failure_arm() {
+    for clause in [
+        "then done else giveUp",
+        "else empty()",
+        "refreshes list else giveUp",
+        "refreshes list\n    else giveUp",
+    ] {
+        let src =
+            format!("component A:\n  mutation m as shape bool {clause}\n  view:\n    text \"a\"\n");
+        let err = parse(&src).unwrap_err();
+        assert_eq!(err.id, "syntax-expected-newline", "{err:?}");
+        assert!(err.message.contains("`else <placeholder>`"), "{err:?}");
+        assert!(err.message.contains("`on failed(e):`"), "{err:?}");
+        assert!(err.message.contains("failed(m)"), "{err:?}");
+    }
 }
 
 /// LLP 1161.000 D1: `parallel` takes `queue`'s place, and excludes it.

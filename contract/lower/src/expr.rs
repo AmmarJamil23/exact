@@ -6,7 +6,7 @@
 use crate::{err, LowerError, Lowerer};
 use contract_syntax::{BinOp, Expr, Span, TemplatePart, UnOp};
 use contract_types::{Ref, Scope, Ty};
-use exact_plan::asm::Asm;
+use exact_plan::asm::{Asm, Label};
 use exact_plan::{Opcode, Stdlib};
 
 pub(crate) struct LocalScope<'a> {
@@ -936,6 +936,29 @@ fn compile_ternary(
     Ok(want.unwrap_or_else(|| ta.unify(&tb).unwrap_or(Ty::Unknown)))
 }
 
+/// Evaluate the option once and bind its payload for the some arm.
+pub(crate) fn bind_some(
+    l: &mut Lowerer<'_>,
+    asm: &mut Asm,
+    subject: &Expr,
+    var: &str,
+    scope: &Scope,
+    locals: &mut u16,
+) -> Result<(Scope, Label, Label), LowerError> {
+    let bound_ty = match compile(l, asm, subject, scope, locals)? {
+        Ty::Option(t) => *t,
+        _ => Ty::Unknown,
+    };
+    let (is_none, end) = (asm.label(), asm.label());
+    asm.jump_if_none(is_none);
+    asm.simple(Opcode::Unwrap);
+    asm.bind_local();
+    let index = crate::next_local(locals, subject.span())?;
+    let mut inner = scope.clone();
+    inner.push_let(var, u32::from(index), bound_ty);
+    Ok((inner, is_none, end))
+}
+
 #[inline(never)]
 fn compile_opt_match(
     l: &mut Lowerer<'_>,
@@ -946,28 +969,11 @@ fn compile_opt_match(
     none: &Expr,
     ValueScope(scope, locals, motion): ValueScope<'_>,
 ) -> Result<Ty, LowerError> {
-    let bound_ty = match compile(l, asm, subject, scope, locals)? {
-        Ty::Option(t) => *t,
-        _ => Ty::Unknown,
-    };
-    let is_none = asm.label();
-    let end = asm.label();
-    asm.jump_if_none(is_none);
-    asm.simple(Opcode::Unwrap);
-    asm.bind_local();
-    let index = crate::next_local(locals, subject.span())?;
-    let mut inner = scope.clone();
-    inner.push(vec![(
-        var.to_owned(),
-        Ref::Local(u32::from(index)),
-        bound_ty,
-    )]);
+    let (inner, is_none, end) = bind_some(l, asm, subject, var, scope, locals)?;
     let ta = compile_value(l, asm, some, &inner, locals, motion)?;
     *locals -= 1;
-    asm.drop_local();
-    asm.jump(end);
-    asm.place(is_none);
-    asm.simple(Opcode::Pop);
+    asm.drop_local().jump(end);
+    asm.place(is_none).simple(Opcode::Pop);
     let tb = compile_value(l, asm, none, scope, locals, motion)?;
     asm.place(end);
     Ok(ta.unify(&tb).unwrap_or(Ty::Unknown))

@@ -45,6 +45,8 @@ impl SubstitutionValue for Expr {
     }
 }
 
+type Callbacks = BTreeMap<String, (String, Vec<Expr>, crate::Span)>;
+
 /// Replacements by name, applied under the binders in force.
 pub(super) struct Subst<'m, T> {
     map: &'m BTreeMap<String, T>,
@@ -68,7 +70,7 @@ pub(super) struct Subst<'m, T> {
     /// `let`s (LLP 1089 D2): nothing, when this substitution is of the
     /// caller's own names, which the callee never reads; the component's
     /// names, when lifting substitutes them into caller and callee alike.
-    callee: Option<&'m BTreeMap<String, T>>,
+    callee: Option<(&'m BTreeMap<String, T>, &'m Callbacks)>,
     /// Route-component resources lifted into visit-keyed root `each` resources:
     /// `pending(r)`, `failed(r)`, `failure(r)` and `refresh r` name the lifted
     /// resource identifier even though value reads of `r` expand to the
@@ -98,6 +100,44 @@ impl<'m, T: SubstitutionValue> Subst<'m, T> {
         self
     }
 
+    fn expressions(&mut self, args: &[Expr]) -> Vec<Expr> {
+        args.iter().map(|a| subst_expr(a, self)).collect()
+    }
+
+    fn command(&mut self, name: &str, args: &[Expr], span: crate::Span) -> Stmt {
+        // Curried arguments already belong to the caller. Only the
+        // arguments supplied by the child need substitution.
+        let target = self.callee.and_then(|(_, callbacks)| callbacks.get(name));
+        let values = args.iter().map(|a| subst_expr(a, self));
+        match target {
+            Some((target, held, binding)) => Stmt::Call {
+                action: format!("{}{target}", super::calls::MARK),
+                args: held.iter().cloned().chain(values).collect(),
+                body: Vec::new(),
+                authored: args.len(),
+                curried: 0,
+                binding: Some(*binding),
+                span,
+            },
+            None => Stmt::Command {
+                name: name.to_owned(),
+                args: values.collect(),
+                span,
+            },
+        }
+    }
+
+    fn resource_target(&self, target: &str) -> String {
+        match self.resource_name(target) {
+            Some(lifted) => lifted.to_owned(),
+            None => match self.get(target) {
+                Some(Replacement::Name(name)) => name.to_owned(),
+                Some(Replacement::Expr(Expr::Ident(name, _))) => name.clone(),
+                _ => target.to_owned(),
+            },
+        }
+    }
+
     fn resource_name(&self, name: &str) -> Option<&str> {
         if self.binders.iter().any(|(b, _)| b == name) {
             return None;
@@ -108,9 +148,9 @@ impl<'m, T: SubstitutionValue> Subst<'m, T> {
     /// The same substitution, and `map` into the bodies of the calls it
     /// meets: the component's own names, which a callee of the same
     /// component reads as its caller does.
-    pub(super) fn into_calls(self, map: &'m BTreeMap<String, T>) -> Self {
+    pub(super) fn into_calls(self, map: &'m BTreeMap<String, T>, callbacks: &'m Callbacks) -> Self {
         Subst {
-            callee: Some(map),
+            callee: Some((map, callbacks)),
             ..self
         }
     }
@@ -204,7 +244,7 @@ pub(super) fn subst_request(
     if let Some(p) = &mut pages {
         p.cursor = s.enter(&p.cursor, &|n| r.args.iter().any(|a| occurs(a, n)));
     }
-    let args = r.args.iter().map(|a| subst_expr(a, s)).collect();
+    let args = s.expressions(&r.args);
     if let Some(p) = &mut pages {
         s.leave();
         p.page = s.enter(&p.page, &|n| occurs(&p.next, n));
@@ -222,26 +262,13 @@ pub(super) fn subst_request(
 
 /// `e` with renamed locals substituted: every reference, but no call's name.
 pub(super) fn renamed_locals(e: &Expr, map: &BTreeMap<String, String>) -> Expr {
-    if map.is_empty() {
-        return e.clone();
-    }
-    // No call's head is replaced here, so no record constructor need be known.
-    let none = BTreeSet::new();
-    let mut s = Subst::new(map, &none);
-    s.calls = false;
-    subst_expr(e, &mut s)
+    subst_expr(e, &mut Subst::values(map, &BTreeSet::new()))
 }
 
 /// Substitute value identifiers in `e` using `map` (never rewriting call heads or
 /// shadowed binders). Used for derive-hygiene template substitution in `a11y-merge`.
 pub fn subst_values(e: &Expr, map: &BTreeMap<String, Expr>) -> Expr {
-    if map.is_empty() {
-        return e.clone();
-    }
-    let none = BTreeSet::new();
-    let mut s = Subst::new(map, &none);
-    s.calls = false;
-    subst_expr(e, &mut s)
+    subst_expr(e, &mut Subst::values(map, &BTreeSet::new()))
 }
 
 /// `e` with `map` substituted, for a one-off substitution; a call naming one
@@ -252,9 +279,6 @@ pub(super) fn substituted<T: SubstitutionValue>(
     map: &BTreeMap<String, T>,
     records: &BTreeSet<String>,
 ) -> Expr {
-    if map.is_empty() {
-        return e.clone();
-    }
     subst_expr(e, &mut Subst::new(map, records))
 }
 
@@ -288,11 +312,7 @@ pub(super) fn subst_expr<T: SubstitutionValue>(e: &Expr, s: &mut Subst<'_, T>) -
                     }
                 }
             }
-            let args: Vec<Expr> = if args.is_empty() {
-                Vec::new()
-            } else {
-                args.iter().map(|a| subst_expr(a, s)).collect()
-            };
+            let args = s.expressions(args);
             if !s.calls || s.value_only.contains(n) || s.records.contains(n) || s.binds_call(n) {
                 return Expr::Call(n.clone(), args, *span);
             }
@@ -312,7 +332,7 @@ pub(super) fn subst_expr<T: SubstitutionValue>(e: &Expr, s: &mut Subst<'_, T>) -
         Expr::Member(o, f, span) => Expr::Member(Box::new(subst_expr(o, s)), f.clone(), *span),
         Expr::RecordUpdate { base, fields, span } => Expr::RecordUpdate {
             base: Box::new(subst_expr(base, s)),
-            fields: fields.iter().map(|a| subst_expr(a, s)).collect(),
+            fields: s.expressions(fields),
             span: *span,
         },
         Expr::Typed(value, ty, span) => {
@@ -374,7 +394,7 @@ pub(super) fn subst_expr<T: SubstitutionValue>(e: &Expr, s: &mut Subst<'_, T>) -
         } => Expr::EnumVariant {
             enum_name: enum_name.clone(),
             variant: variant.clone(),
-            args: args.iter().map(|a| subst_expr(a, s)).collect(),
+            args: s.expressions(args),
             span: *span,
         },
         Expr::OutcomeIs {
@@ -408,13 +428,12 @@ pub(super) fn subst_expr<T: SubstitutionValue>(e: &Expr, s: &mut Subst<'_, T>) -
             let arms = arms
                 .iter()
                 .map(|arm| {
-                    let (pattern, entered) = subst_pattern(&arm.pattern, s, &|n| {
+                    let depth = s.binders.len();
+                    let pattern = subst_pattern(&arm.pattern, s, &|n| {
                         occurs(&arm.body, n) || arm.pattern.bindings().iter().any(|q| q == n)
                     });
                     let body = subst_expr(&arm.body, s);
-                    for _ in 0..entered {
-                        s.leave();
-                    }
+                    s.binders.truncate(depth);
                     EnumMatchArm {
                         pattern,
                         body,
@@ -471,9 +490,7 @@ pub(super) fn subst_expr<T: SubstitutionValue>(e: &Expr, s: &mut Subst<'_, T>) -
                 .collect(),
             *span,
         ),
-        Expr::List(items, span) => {
-            Expr::List(items.iter().map(|x| subst_expr(x, s)).collect(), *span)
-        }
+        Expr::List(items, span) => Expr::List(s.expressions(items), *span),
         Expr::Number(..) | Expr::Str(..) | Expr::Bool(..) | Expr::None(_) | Expr::Hole(_) => {
             e.clone()
         }
@@ -487,14 +504,7 @@ pub(super) fn subst_outcome_subject<T: SubstitutionValue>(
     // A lifted route resource by its lifted name; otherwise the name the
     // subject itself is renamed to, so a child's own mutation or resource
     // matched by outcome names the root row its use owns (`saved#2`).
-    let name = match s.resource_name(&o.name) {
-        Some(lifted) => lifted.to_owned(),
-        None => match s.get(&o.name) {
-            Some(Replacement::Name(name)) => name.to_owned(),
-            Some(Replacement::Expr(Expr::Ident(name, _))) => name.clone(),
-            _ => o.name.clone(),
-        },
-    };
+    let name = s.resource_target(&o.name);
     let gate = o.gate.as_deref().map(|g| Box::new(subst_expr(g, s)));
     Box::new(OutcomeSubject {
         name,
@@ -507,37 +517,38 @@ fn subst_pattern<T: SubstitutionValue>(
     pattern: &MatchPattern,
     s: &mut Subst<'_, T>,
     occurs_fn: &dyn Fn(&str) -> bool,
-) -> (MatchPattern, usize) {
+) -> MatchPattern {
     match pattern {
         MatchPattern::Variant {
             qualifier,
             variant,
             bindings,
-        } => {
-            let mut entered = 0;
-            let new_bindings = bindings
+        } => MatchPattern::Variant {
+            qualifier: qualifier.clone(),
+            variant: variant.clone(),
+            bindings: bindings
                 .iter()
-                .map(|b| {
-                    if b == "_" {
-                        b.clone()
+                .map(|name| {
+                    if name == "_" {
+                        name.clone()
                     } else {
-                        entered += 1;
-                        s.enter(b, occurs_fn)
+                        s.enter(name, occurs_fn)
                     }
                 })
-                .collect();
-            (
-                MatchPattern::Variant {
-                    qualifier: qualifier.clone(),
-                    variant: variant.clone(),
-                    bindings: new_bindings,
-                },
-                entered,
-            )
-        }
-        MatchPattern::StrLits(lits) => (MatchPattern::StrLits(lits.clone()), 0),
-        MatchPattern::Wildcard => (MatchPattern::Wildcard, 0),
+                .collect(),
+        },
+        other => other.clone(),
     }
+}
+
+/// Copy through the same scoped walk as lifting. A derived clone retains
+/// a statement and a vector frame at every level of an expanded call.
+pub(super) fn copy_lifted(body: &[Stmt]) -> Vec<Stmt> {
+    let map = BTreeMap::<String, String>::new();
+    let records = BTreeSet::new();
+    let callbacks = Callbacks::new();
+    let mut copy = Subst::new(&map, &records).into_calls(&map, &callbacks);
+    subst_stmts(body, &mut copy, &map)
 }
 
 /// A child action's body, its names substituted: assignment targets renamed
@@ -545,131 +556,17 @@ fn subst_pattern<T: SubstitutionValue>(
 /// and actions, derives as expressions). A `let` binds for the rest of its
 /// block (LLP 1035.005.000 D2) and is renamed apart, as a `match` binding
 /// is, when a replacement mentions its name.
-pub(super) fn subst_stmts(
+pub(super) fn subst_stmts<T: SubstitutionValue>(
     stmts: &[Stmt],
-    s: &mut Subst<'_, Expr>,
+    s: &mut Subst<'_, T>,
     names: &BTreeMap<String, String>,
 ) -> Vec<Stmt> {
-    let mut lets = 0;
-    let out = stmts
-        .iter()
-        .enumerate()
-        .map(|(i, st)| match st {
-            Stmt::Let { name, expr, span } => {
-                let expr = subst_expr(expr, s);
-                let rest = &stmts[i + 1..];
-                let name = s.enter(name, &|n| rest.iter().any(|st| stmt_occurs(st, n)));
-                lets += 1;
-                Stmt::Let {
-                    name,
-                    expr,
-                    span: *span,
-                }
-            }
-            Stmt::Assign { target, expr, span } => Stmt::Assign {
-                target: names.get(target).cloned().unwrap_or_else(|| target.clone()),
-                expr: subst_expr(expr, s),
-                span: *span,
-            },
-            Stmt::Command { name, args, span } => Stmt::Command {
-                name: name.clone(),
-                args: args.iter().map(|a| subst_expr(a, s)).collect(),
-                span: *span,
-            },
-            Stmt::Send {
-                target,
-                source,
-                args,
-                span,
-            } => Stmt::Send {
-                // A component-owned mutation sends to its use's own row.
-                target: names.get(target).cloned().unwrap_or_else(|| target.clone()),
-                source: source.clone(),
-                args: args.iter().map(|a| subst_expr(a, s)).collect(),
-                span: *span,
-            },
-            Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {
-                st.rename_resource(|target| {
-                    if let Some(lifted) = s.resource_name(target) {
-                        lifted.to_owned()
-                    } else {
-                        match s.get(target) {
-                            Some(Replacement::Name(name)) => name.to_owned(),
-                            Some(Replacement::Expr(Expr::Ident(name, _))) => name.clone(),
-                            _ => target.to_owned(),
-                        }
-                    }
-                })
-            }
-            Stmt::If {
-                cond,
-                then,
-                otherwise,
-                span,
-            } => Stmt::If {
-                cond: subst_expr(cond, s),
-                then: subst_stmts(then, s, names),
-                otherwise: subst_stmts(otherwise, s, names),
-                span: *span,
-            },
-            Stmt::Match {
-                subject,
-                some,
-                none,
-                span,
-            } => {
-                let subject = subst_expr(subject, s);
-                let none = subst_stmts(none, s, names);
-                let var = s.enter(&some.0, &|name| {
-                    some.1.iter().any(|st| stmt_occurs(st, name))
-                });
-                let body = subst_stmts(&some.1, s, names);
-                s.leave();
-                Stmt::Match {
-                    subject,
-                    some: (var, body),
-                    none,
-                    span: *span,
-                }
-            }
-            Stmt::MatchArms {
-                subject,
-                outcome,
-                arms,
-                span,
-            } => {
-                let subject = subst_expr(subject, s);
-                let outcome = outcome.as_ref().map(|o| subst_outcome_subject(o, s));
-                let arms = arms
-                    .iter()
-                    .map(|arm| {
-                        let (pattern, entered) = subst_pattern(&arm.pattern, s, &|n| {
-                            arm.body.iter().any(|st| stmt_occurs(st, n))
-                                || arm.pattern.bindings().iter().any(|q| q == n)
-                        });
-                        let body = subst_stmts(&arm.body, s, names);
-                        for _ in 0..entered {
-                            s.leave();
-                        }
-                        StmtMatchArm {
-                            pattern,
-                            body,
-                            span: arm.span,
-                        }
-                    })
-                    .collect();
-                Stmt::MatchArms {
-                    subject,
-                    outcome,
-                    arms,
-                    span: *span,
-                }
-            }
-            // The arguments, and the parameters' `let`s that bind them, are
-            // the caller's expressions. The rest of the body is the callee's,
-            // closed over the caller's names (LLP 1089 D2), so a
-            // substitution of those stops at the `let`s; lifting carries the
-            // component's own names on into it.
+    let depth = s.binders.len();
+    let mut out = Vec::with_capacity(stmts.len());
+    for (i, st) in stmts.iter().enumerate() {
+        out.push(match st {
+            // Arguments and their parameter bindings use the caller's scope.
+            // Only the component's names enter the callee (LLP 1089 D2).
             Stmt::Call {
                 action,
                 args,
@@ -679,8 +576,8 @@ pub(super) fn subst_stmts(
                 binding,
                 span,
             } => {
-                let params = args.len().min(body.len());
-                let mut inner: Vec<Stmt> = body[..params]
+                let (params, rest) = body.split_at(args.len().min(body.len()));
+                let mut inner: Vec<Stmt> = params
                     .iter()
                     .map(|st| match st {
                         Stmt::Let { name, expr, span } => Stmt::Let {
@@ -692,19 +589,25 @@ pub(super) fn subst_stmts(
                     })
                     .collect();
                 match s.callee {
-                    Some(map) => {
-                        let mut deep = Subst::new(map, s.records)
-                            .with_value_only(s.value_only)
-                            .into_calls(map);
-                        deep.resources = s.resources;
-                        deep.calls = s.calls;
-                        inner.extend(subst_stmts(&body[params..], &mut deep, names));
+                    Some((map, _)) => {
+                        let mut deep = Subst {
+                            map,
+                            free: OnceCell::new(),
+                            binders: Vec::new(),
+                            ..*s
+                        };
+                        let tail = subst_stmts(rest, &mut deep, names);
+                        if inner.is_empty() {
+                            inner = tail;
+                        } else {
+                            inner.extend(tail);
+                        }
                     }
-                    None => inner.extend(body[params..].iter().cloned()),
+                    None => inner.extend_from_slice(rest),
                 }
                 Stmt::Call {
-                    action: names.get(action).cloned().unwrap_or_else(|| action.clone()),
-                    args: args.iter().map(|a| subst_expr(a, s)).collect(),
+                    action: names.get(action).unwrap_or(action).clone(),
+                    args: s.expressions(args),
                     body: inner,
                     authored: *authored,
                     curried: *curried,
@@ -712,12 +615,108 @@ pub(super) fn subst_stmts(
                     span: *span,
                 }
             }
-        })
-        .collect();
-    for _ in 0..lets {
-        s.leave();
+            _ => subst_local(st, &stmts[i + 1..], s, names),
+        });
     }
+    s.binders.truncate(depth);
     out
+}
+
+// Keep the temporary expressions for other statements off the recursive call path.
+fn subst_local<T: SubstitutionValue>(
+    st: &Stmt,
+    rest: &[Stmt],
+    s: &mut Subst<'_, T>,
+    names: &BTreeMap<String, String>,
+) -> Stmt {
+    match st {
+        Stmt::Let { name, expr, span } => Stmt::Let {
+            // The new name is in scope only after the initializer.
+            expr: subst_expr(expr, s),
+            name: s.enter(name, &|n| rest.iter().any(|st| stmt_occurs(st, n))),
+            span: *span,
+        },
+        Stmt::Assign { target, expr, span } => Stmt::Assign {
+            target: names.get(target).unwrap_or(target).clone(),
+            expr: subst_expr(expr, s),
+            span: *span,
+        },
+        Stmt::Command { name, args, span } => s.command(name, args, *span),
+        Stmt::Send {
+            target,
+            source,
+            args,
+            span,
+        } => Stmt::Send {
+            // A component-owned mutation sends to its use's own row.
+            target: names.get(target).unwrap_or(target).clone(),
+            source: source.clone(),
+            args: s.expressions(args),
+            span: *span,
+        },
+        Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {
+            st.rename_resource(|target| s.resource_target(target))
+        }
+        Stmt::If {
+            cond,
+            then,
+            otherwise,
+            span,
+        } => Stmt::If {
+            cond: subst_expr(cond, s),
+            then: subst_stmts(then, s, names),
+            otherwise: subst_stmts(otherwise, s, names),
+            span: *span,
+        },
+        Stmt::Match {
+            subject,
+            some,
+            none,
+            span,
+        } => {
+            let subject = subst_expr(subject, s);
+            let none = subst_stmts(none, s, names);
+            let var = s.enter(&some.0, &|name| {
+                some.1.iter().any(|st| stmt_occurs(st, name))
+            });
+            let body = subst_stmts(&some.1, s, names);
+            s.leave();
+            Stmt::Match {
+                subject,
+                some: (var, body),
+                none,
+                span: *span,
+            }
+        }
+        Stmt::MatchArms {
+            subject,
+            outcome,
+            arms,
+            span,
+        } => Stmt::MatchArms {
+            subject: subst_expr(subject, s),
+            outcome: outcome.as_ref().map(|o| subst_outcome_subject(o, s)),
+            arms: arms
+                .iter()
+                .map(|arm| {
+                    let depth = s.binders.len();
+                    let pattern = subst_pattern(&arm.pattern, s, &|n| {
+                        arm.body.iter().any(|st| stmt_occurs(st, n))
+                            || arm.pattern.bindings().iter().any(|q| q == n)
+                    });
+                    let body = subst_stmts(&arm.body, s, names);
+                    s.binders.truncate(depth);
+                    StmtMatchArm {
+                        pattern,
+                        body,
+                        span: arm.span,
+                    }
+                })
+                .collect(),
+            span: *span,
+        },
+        Stmt::Call { .. } => unreachable!("calls have their own scope in subst_stmts"),
+    }
 }
 
 /// Add the names free in `e` (a call's head included: substitution

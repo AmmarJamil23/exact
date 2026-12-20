@@ -849,6 +849,23 @@ fn gated_device_fact_is_lifted_per_instance_and_hoisted_refreshes_rewrite() {
 }
 
 #[test]
+fn lifting_reuses_the_roots_expanded_action_body() {
+    let app = "component App\n  state n = 0\n  action inc\n    n = n + 1\n  action tap\n    inc()\n  view\n    ";
+    for view in [
+        "text n.toString()",
+        "Child()\ncomponent Child\n  view\n    text \"child\"",
+    ] {
+        let file = crate::parse(&format!("{app}{view}\n")).unwrap();
+        let (called, errors) = super::calls::expand_file(&file);
+        assert!(errors.is_empty());
+        let body = called.components[0].actions[1].body.as_ptr();
+        let (expanded, errors) = super::calls::lift(called, true, Default::default());
+        assert!(errors.is_empty());
+        assert_eq!(expanded.root.actions[1].body.as_ptr(), body, "{view}");
+    }
+}
+
+#[test]
 fn an_oversized_dispatcher_is_explained_before_any_body_is_copied() {
     let mut src = String::from("component App\n  state n = 0\n  action move(by: number)\n");
     src += &"    n = by\n".repeat(61);
@@ -857,9 +874,15 @@ fn an_oversized_dispatcher_is_explained_before_any_body_is_copied() {
         src += &format!("    if k == \"c{i}\"\n      move({i})\n");
     }
     src += "  view\n    column keydown=run\n      text `${n}`\n";
-    let overlapping = src.replace("\"c20\"", "\"c1\"");
-    for (source, dispatcher) in [(&src, true), (&overlapping, false)] {
-        let file = crate::parse(source).unwrap();
+    let chain = src.replace("if k", "elif k").replacen("elif", "if", 1);
+    for (source, total, dispatcher) in [
+        (src.replace("\"c20\"", "\"c1\""), 1260, false),
+        (src.replace("if k == \"c20\"", "else"), 1259, false),
+        (src.replace("k == \"c1\"", "\"c1\" == k"), 1260, true),
+        (chain, 1260, true),
+        (src, 1260, true),
+    ] {
+        let file = crate::parse(&source).unwrap();
         let (out, errors) = super::calls::expand_file(&file);
         assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
         let [error] = errors.as_slice() else {
@@ -870,7 +893,10 @@ fn an_oversized_dispatcher_is_explained_before_any_body_is_copied() {
             source.lines().nth(error.span.line as usize - 1),
             Some("      move(17)")
         );
-        assert!(error.message.contains("1260 statements"), "{error:?}");
+        assert!(
+            error.message.contains(&format!("{total} statements")),
+            "{error:?}"
+        );
         assert!(error.message.contains("20 calls to `move`"), "{error:?}");
         assert_eq!(error.message.contains("`match`"), dispatcher, "{error:?}");
     }
@@ -889,6 +915,11 @@ fn calls_without_locals_keep_later_parameters_and_bindings_numbered() {
     let local = value
     n = local
   action later(value: number):
+    match some(1):
+      some(value):
+        store(value)
+      none:
+        store(7)
     let copy = value
     store(copy)
   view:
@@ -899,11 +930,15 @@ fn calls_without_locals_keep_later_parameters_and_bindings_numbered() {
     let (mut expanded, errors) = super::calls::expand_file(&file);
     assert!(errors.is_empty(), "{errors:?}");
     let actions = &mut expanded.to_mut().components[0].actions;
+    let storage = actions[3].body.as_ptr();
     super::calls::hygiene(actions, &super::record_constructors(&file));
     // The first two callers draw four and three names, including store's local.
     let later = &actions[3];
+    assert_eq!(later.body.as_ptr(), storage, "rename the caller in place");
     assert_eq!(later.params[0].name, "value@c8");
-    assert!(matches!(&later.body[0], crate::ast::Stmt::Let { name, .. } if name == "copy@b9"));
+    assert!(matches!(&later.body[1],
+        crate::ast::Stmt::Let { name, expr: Expr::Ident(read, _), .. }
+        if name == "copy@b10" && read == "value@c8"));
 }
 
 #[test]
@@ -1128,4 +1163,62 @@ fn nested_calls_explain_the_exhausted_action_budget() {
         bindings.contains("257 calls to `put` add 4 argument bindings each"),
         "{bindings}"
     );
+}
+
+#[test]
+fn lifting_a_child_callback_on_a_small_stack() {
+    use crate::Stmt;
+    const DEPTH: usize = super::calls::LIMIT - 2;
+    let mut called = crate::parse(
+        r#"component App
+  state n = 0
+  action save(by: number)
+    n = n + by
+  view
+    Child(done=save)
+component Child
+  props
+    done: action
+  action tap
+    done(1)
+  view
+    button "Go" press=tap
+"#,
+    )
+    .unwrap();
+    // Keep only the longest expanded action. Its prefixes add no depth.
+    let body = &mut called.components[1].actions[0].body;
+    for i in 0..DEPTH {
+        *body = vec![Stmt::Call {
+            action: format!("a{i}"),
+            body: std::mem::take(body),
+            args: vec![],
+            authored: 0,
+            curried: 0,
+            binding: None,
+            span: Span::default(),
+        }];
+    }
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn_scoped(scope, || {
+                let (expanded, errors) = super::expand_checked(&called, true);
+                assert!(errors.is_empty(), "{errors:?}");
+                let mut body = expanded.root.actions.last().unwrap().body.as_slice();
+                for _ in 0..=DEPTH {
+                    let [Stmt::Call { body: inner, .. }] = body else {
+                        panic!("missing call");
+                    };
+                    body = inner;
+                }
+                assert!(matches!(
+                    body,
+                    [Stmt::Let { .. }, Stmt::Assign { target, .. }] if target == "n"
+                ));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    });
 }
