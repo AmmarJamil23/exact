@@ -9,6 +9,7 @@ import { rt } from "./rt-link.js";
 // scope ends, in place of document-wide queries (LLP 1071.001 A7).
 export const Images = new Set(), ScaleDown = new Set();
 const Dirty = new Set(), PendingConnect = new Set();
+export function unwatch(e) { e.$appUnwatch?.(); e.$appUnwatch = null; }
 export const image = e => {
   Dirty.add(e);
   if (!Images.has(e)) {
@@ -19,6 +20,7 @@ export const image = e => {
       PendingConnect.delete(e);
       ScaleDown.delete(e);
       Late?.delete(e);
+      unwatch(e);
       e.$app = null;
       e.$appPending = 0;
       e.$appSeq = (e.$appSeq ?? 0) + 1;

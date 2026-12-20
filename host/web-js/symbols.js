@@ -12,9 +12,9 @@ import { symbolSize, symbolPlaceholder, symbolMask, syncSymbolPlaceholder, symbo
 // symbol or a file (image-source.js). The app fills the runtime link through symbols-link.js before this module runs.
 import { rt } from "./rt-link.js";
 import { loadOnce } from '../web/load-once.js';
-import { Images, ScaleDown, image, template, taken, runFullRefresh, watch, sheet } from "./image-pass.js";
+import { Images, ScaleDown, image, unwatch, template, taken, runFullRefresh, watch, sheet } from "./image-pass.js";
 
-const { PropHooks, Hooks, inflight, journal, clock, data, onMount, onEnd } = rt;
+const { PropHooks, Hooks, inflight, journal, clock, data, onMount } = rt;
 const loads = {}, AppURLs = new Map();
 Hooks.image = e => {
   const s = e.getAttribute("data-symbol-source");
@@ -93,7 +93,7 @@ export function symbols(table, tints) {
     // Drop any previous symbol or app:/ rendering before delegating (including to
     // pictures.js) so a late app-file reply or old symbol mask cannot paint over it.
     if (!v?.startsWith("symbol:")) unsymbol(e);
-    if (e.localName === "img" && e.$app && !v?.startsWith("app:/")) { e.$appUnwatch?.(); e.$appUnwatch = null; e.$app = null; e.$appPending = 0; e.$appSeq = (e.$appSeq ?? 0) + 1; e.removeAttribute("data-app-src"); }
+    if (e.localName === "img" && e.$app && !v?.startsWith("app:/")) { unwatch(e); e.$app = null; e.$appPending = 0; e.$appSeq = (e.$appSeq ?? 0) + 1; e.removeAttribute("data-app-src"); }
     if (prior?.(e, v)) { template(e, null); return true; }
     if (e.localName === "img" && v?.startsWith("app:/")) { appSource(e, v); return true; }
     // A `data:` source past its bound shows nothing, as on every host (LLP 1011 §2; exact_raster::MAX_DATA_URL_BYTES).
@@ -135,18 +135,16 @@ const DATA_LIMIT = 1024 * 1024;
 function appSource(e, v) {
   image(e);
   const changed = e.$app !== v;
-  const unwatch = () => { e.$appUnwatch?.(); e.$appUnwatch = null; };
   e.$app = v;
   const seq = (e.$appSeq = (e.$appSeq ?? 0) + 1);
   if (e.getAttribute("data-app-src") !== v) e.setAttribute("data-app-src", v);
   if (changed) {
-    unwatch();
+    unwatch(e);
     e.removeAttribute("src");
     template(e, null);
     e.$appPending = 0;
     e.$settled = e.$why = null;
   }
-  onEnd?.(() => { if (e.$appSeq === seq) unwatch(); });
   onMount(() => {
     if (e.$appSeq !== seq || e.$app !== v) return;
     const appId = data.appId;
@@ -180,12 +178,11 @@ function appSource(e, v) {
         e.$appPending = 0;
         apply(current);
         if (confirmed) e.$appReady?.forEach(ready => ready());
-        unwatch();
+        unwatch(e);
         if (globalThis.exact?.watchAppURL && e.isConnected) {
           const stop = globalThis.exact.watchAppURL(v, updated => {
             if (e.$appSeq !== seq || e.$app !== v || !e.isConnected) {
-              stop();
-              if (e.$appUnwatch === stop) e.$appUnwatch = null;
+              if (e.$appUnwatch === stop) unwatch(e);
               return;
             }
             apply(updated);

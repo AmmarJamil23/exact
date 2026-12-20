@@ -658,11 +658,9 @@ test('media installation and appSource coalesce pre-mount updates and ignore sta
       media(discarded, { 'data-app-src': 'app:/data/clip.mp4' });
       mediaProp(discarded, 'muted', 'true');
     }, null, true);
-    expect(rafCount).toBe(0);
-    expect(inflight.n).toBe(startInflight);
+    expect([rafCount, inflight.n]).toEqual([0, startInflight]);
     end(s1);
-    expect(rafCount).toBe(0);
-    expect(inflight.n).toBe(startInflight);
+    expect([rafCount, inflight.n]).toEqual([0, startInflight]);
     expect(discarded.$media.retired).toBe(true);
 
     // Cycle app:/a -> app:/b -> app:/a while detached: coalesced to 1 lookup on mount,
@@ -688,8 +686,7 @@ test('media installation and appSource coalesce pre-mount updates and ignore sta
     live.isConnected = true;
     mounted(s2);
     await waitForResolvers(1);
-    expect(resolvers.length).toBe(1);
-    expect(resolvers[0].v).toBe('app:/a');
+    expect(resolvers.map(r => r.v)).toEqual(['app:/a']);
     // Switch live to app:/b and back to app:/a before the first lookup settles.
     mediaProp(live, 'src', 'app:/b');
     mediaProp(live, 'src', 'app:/a');
@@ -1275,16 +1272,17 @@ test('v7 regressions: same-flush GPU order, immediate mount poison, dynamic ghos
     });
     symbols({});
     const styleMap = new Map([['--exact-tint', 'red']]), attrs = new Map(), listeners = { load: [], error: [] };
-    const painted = Promise.withResolvers();
+    const watched = Promise.withResolvers(), readers = new Set();
     const imgCors = {
       localName: 'img', isConnected: true, currentSrc: 'https://other.example/keep.png', classList: [],
       style: { getPropertyValue: k => styleMap.get(k) ?? '', setProperty: (k, v) => styleMap.set(k, v), removeProperty: k => styleMap.delete(k) },
       getAttribute: k => attrs.get(k) ?? null, hasAttribute: k => attrs.has(k), removeAttribute: k => attrs.delete(k),
-      setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'src' && v === 'blob:photo') painted.resolve(); },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
       addEventListener: (k, fn) => { (listeners[k] ??= []).push(fn); },
     };
     const preview = 'app:/data/preview.png', photo = 'app:/data/photo.png', held = Promise.withResolvers();
     globalThis.exact.appURL = globalThis.__mockAppURL = v => v === photo ? 'blob:photo' : held.promise;
+    globalThis.exact.watchAppURL = v => { readers.add(v); watched.resolve(); return () => readers.delete(v); };
     const urlSig = sig('https://other.example/keep.png'), bumpSig = sig(0);
     let corsLoads = 0, corsErrors = 0;
     const sCors = scope(() => {
@@ -1302,8 +1300,7 @@ test('v7 regressions: same-flush GPU order, immediate mount poison, dynamic ghos
     commit(() => W(urlSig, 'app:/data/pic.png'), 'to-app-src');
     expect([imgCors.getAttribute('src'), imgCors.$template]).toEqual([null, false]);
     // Catch-up timer firing after src was cleared for app:/ must not report false load failure.
-    imgCors.complete = true;
-    imgCors.naturalWidth = 0;
+    Object.assign(imgCors, { complete: true, naturalWidth: 0 });
     for (const fn of listeners.load) fn();
     await new Promise(r => setTimeout(r, 10));
     expect([probes.length, corsErrors]).toEqual([1, 0]);
@@ -1312,11 +1309,14 @@ test('v7 regressions: same-flush GPU order, immediate mount poison, dynamic ghos
     commit(() => W(urlSig, preview), 'cached');
     expect(attrs.get('src')).toBe('blob:preview');
     commit(() => W(urlSig, photo), 'uncached');
+    globalThis.exact.appURLCached = v => v === photo ? 'blob:photo' : null;
     held.resolve('');
-    await painted.promise;
+    await watched.promise;
+    expect([attrs.get('src'), ...readers]).toEqual(['blob:photo', photo]);
     listeners.error.forEach(fn => fn()); await Promise.resolve();
     expect([corsLoads, corsErrors]).toEqual([1, 1]);
     end(sCors);
+    expect(readers.size).toBe(0);
 
     // 5. Real media-glue.js: fastSeek(-1) error handler switching src drops queued load(),
     //    while newly appended commands wait for the next update so their props apply first.
