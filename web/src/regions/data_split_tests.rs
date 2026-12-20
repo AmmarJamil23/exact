@@ -655,12 +655,6 @@ fn cold_home(app: &str, work: PublicationWork) -> (String, BTreeMap<String, Stri
 
 #[test]
 fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
-    let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"id":"test.local.routes","name":"Routes"}}"#,
-    )
-    .unwrap();
     let mut source = String::from("routes nav:\n  home \"/\" render=client\n");
     for i in 1..8 {
         source.push_str(&format!("  page{i} \"/page{i}\" render=client\n"));
@@ -686,8 +680,8 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
             source.push_str(&format!("        text \"Screen {i} row {row}\"\n"));
         }
     }
-    std::fs::write(app.path().join("app.contract"), source).unwrap();
-    let (cold, modules) = cold_home(app.path().to_str().unwrap(), Default::default());
+    let (_temp, build) = crate::regressions_tests::fixture(&source);
+    let (cold, modules) = cold_home(build.app.to_str().unwrap(), Default::default());
     assert!(!cold.contains("Screen "), "home fetches another screen");
     assert!(cold.contains("routeRows"));
     for i in 1..8 {
@@ -708,45 +702,48 @@ fn shared_start_keeps_global_reads_outside_the_loaders_scope() {
     assert!(modules.values().all(|module| module == start));
 }
 
-/// A route drawn by two separate branches draws both from its module: neither is in what a
-/// cold `/` fetches. A seed that moves only one arm a route selects is refused.
+fn check_item_views(cold: &str, modules: &BTreeMap<String, String>, markers: &[&str]) {
+    for &marker in markers {
+        assert!(!cold.contains(marker), "a cold / fetches {marker:?}");
+        assert!(modules["item"].contains(marker), "item lacks {marker:?}");
+    }
+}
+
+/// Both item branches move. A query equal to a route name must stay shared.
 #[test]
 fn a_route_draws_every_branch_from_its_module() {
     let markers = ["First item view", "Second item view"];
+    let query = "Asked about: the query names a route";
     let (cold, modules) = cold_home(READ, Default::default());
-    for marker in markers {
-        assert!(!cold.contains(marker), "a cold / fetches {marker:?}");
-        assert!(
-            modules["item"].contains(marker),
-            "the item module draws {marker:?}"
-        );
-    }
-    let seeded = PublicationWork {
+    check_item_views(&cold, &modules, &markers);
+    assert!(cold.contains(query));
+    assert!(modules.values().all(|module| !module.contains(query)));
+
+    let one = PublicationWork {
         one_data_arm: true,
         ..Default::default()
     };
-    let (cold, _) = cold_home(READ, seeded);
-    assert!(
-        markers.iter().any(|marker| cold.contains(marker)),
-        "the seed that moves one arm was not refused"
-    );
+    let (cold, _) = cold_home(READ, one);
+    assert!(markers.iter().any(|marker| cold.contains(marker)));
+
+    let any = PublicationWork {
+        any_route_test: true,
+        ..Default::default()
+    };
+    let (_, modules) = cold_home(READ, any);
+    assert!(modules["about"].contains(query));
 }
 
-/// In a stack view the compiler gives a `notfound` screen, each authored branch stands in the
-/// `else` of that screen and reads its entry one frame out (LLP 1116.009 D2). Both branches
-/// of the item route still draw from its module, and neither is in what a cold `/` fetches. A
-/// seed that reads the entry only from the `each` the branch stands in is refused.
+/// The generated missing-page arm puts the stack entry one frame out (LLP 1116.009 D2).
 #[test]
 fn a_stack_route_behind_the_written_notfound_draws_from_its_module() {
-    let markers = ["First stack item view", "Second stack item view"];
+    let markers = [
+        "First stack item view",
+        "Second stack item view",
+        "Details hidden",
+    ];
     let (cold, modules) = cold_home(STACK_ROUTES, Default::default());
-    for marker in markers {
-        assert!(!cold.contains(marker), "a cold / fetches {marker:?}");
-        assert!(
-            modules["item"].contains(marker),
-            "the item module draws {marker:?}"
-        );
-    }
+    check_item_views(&cold, &modules, &markers);
     let seeded = PublicationWork {
         item_frame_zero: true,
         ..Default::default()
@@ -755,31 +752,6 @@ fn a_stack_route_behind_the_written_notfound_draws_from_its_module() {
     assert!(
         markers.iter().all(|marker| cold.contains(marker)),
         "the seed that reads the entry at frame zero was not refused"
-    );
-}
-
-/// The home view's branch on `query == "about"` compares a query with a route's name and
-/// selects no route: it stays in what every document fetches, and no route module holds it.
-/// A seed that takes every comparison with a route's name for a selector is refused.
-#[test]
-fn a_query_compared_with_a_route_name_selects_no_route() {
-    let marker = "Asked about: the query names a route";
-    let (cold, modules) = cold_home(READ, Default::default());
-    assert!(cold.contains(marker), "a cold / lacks the query's branch");
-    for (route, module) in &modules {
-        assert!(
-            !module.contains(marker),
-            "the {route} module holds the query's branch"
-        );
-    }
-    let seeded = PublicationWork {
-        any_route_test: true,
-        ..Default::default()
-    };
-    let (_, modules) = cold_home(READ, seeded);
-    assert!(
-        modules["about"].contains(marker),
-        "the seed that takes any comparison for a selector was not refused"
     );
 }
 
@@ -1206,12 +1178,6 @@ component App
 
 #[test]
 fn derived_guards_share_one_authenticated_view_only_on_matching_routes() {
-    let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"id":"test.group.routes","name":"Tools"}}"#,
-    )
-    .unwrap();
     let mut source = String::from(
         r#"routes nav:
   home "/" render=build
@@ -1239,32 +1205,30 @@ component App:
         text "Bulk"
       button "Open" press=toggle
       button "Research" press=visit("/research")
-      if valuation:
 "#,
     );
     for (guard, marker, rows) in [
-        ("", "Valuation", 320),
+        ("valuation", "Valuation", 320),
         (
             r#"(page == "appraisal" || page == "research") && open"#,
             "Details",
             20,
         ),
         (r#"tool == "bulk""#, "Batch", 20),
+        (r#"open || top(nav).name == "extra""#, "Either", 20),
         (r#"page == "home" || open"#, "Unrestricted", 20),
         (r#"page != "bulkResults""#, "Common", 320),
         (r#"page == "other" || page == "extra""#, "Small group", 20),
     ] {
-        if !guard.is_empty() {
-            source.push_str(&format!("      if {guard}:\n"));
-        }
+        source.push_str(&format!("      if {guard}:\n"));
         for row in 0..rows {
             source.push_str(&format!(
                 "        text \"{marker} workspace entry number {row}\"\n"
             ));
         }
     }
-    std::fs::write(app.path().join("app.contract"), source).unwrap();
-    let (result, temp) = publish_at(app.path(), ColdEntries::Automatic, Default::default());
+    let (_temp, build) = crate::regressions_tests::fixture(&source);
+    let (result, temp) = publish_at(&build.app, ColdEntries::Automatic, Default::default());
     let out = site(&temp);
     let reading = data_split_failures(&result, &out).unwrap();
     let group = "$group:appraisal+research";
@@ -1279,9 +1243,9 @@ component App:
     assert_eq!(shared.matches("Valuation workspace").count(), 320);
     assert_eq!(shared.matches("Details workspace").count(), 20);
     let runtime = read(regions["continuation"].as_str().unwrap());
-    assert!(
-        runtime.contains("Unrestricted workspace") && runtime.contains("Small group workspace")
-    );
+    for marker in ["Unrestricted", "Small group", "Either"] {
+        assert!(runtime.contains(&format!("{marker} workspace")), "{marker}");
+    }
     assert!(!runtime.contains("Valuation workspace") && !runtime.contains("Details workspace"));
     for (file, entry) in regions["entries"].as_object().unwrap() {
         let import = format!("import({:?})", path.trim_start_matches('/'));
