@@ -2,7 +2,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::{
     ast::{
         AssignmentOperator::{self, Addition, Assign},
-        AssignmentTarget, BinaryOperator, Expression, ForStatementInit, Statement, UnaryOperator,
+        AssignmentTarget, BinaryOperator, Expression, Statement, UnaryOperator,
         VariableDeclarationKind::{Const, Let},
     },
     AstKind,
@@ -338,17 +338,13 @@ fn preserves_number(
 fn initialized_until(semantic: &Semantic<'_>, declaration: NodeId) -> Option<u32> {
     let nodes = semantic.nodes();
     let block_end = |id| match nodes.parent_kind(id) {
-        AstKind::FunctionBody(body) => Some(body.span.end),
-        AstKind::BlockStatement(block) => Some(block.span.end),
+        block @ (AstKind::FunctionBody(_) | AstKind::BlockStatement(_)) => Some(block.span().end),
         _ => None,
     };
     let AstKind::ForStatement(stmt) = nodes.parent_kind(declaration) else {
         return block_end(declaration);
     };
-    let ForStatementInit::VariableDeclaration(init) = stmt.init.as_ref()? else {
-        return None;
-    };
-    (init.node_id.get() == declaration)
+    (stmt.init.as_ref()?.node_id() == declaration)
         .then(|| block_end(nodes.parent_id(declaration)).unwrap_or(stmt.span.end))
 }
 
@@ -359,15 +355,19 @@ fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
     let end = parents.next()?.span().end;
     loop {
         match parents.next()? {
-            BinaryExpression(_) | SequenceExpression(_) | VariableDeclarator(_) => {}
+            BinaryExpression(_)
+            | SequenceExpression(_)
+            | VariableDeclarator(_)
+            | ArrayExpression(_) => {}
+            CallExpression(call) if !call.optional => {}
             ComputedMemberExpression(m) if !m.optional => {}
+            StaticMemberExpression(m) if !m.optional => {}
             AssignmentExpression(a) if end <= a.left.span().end => {}
-            ExpressionStatement(_) | ReturnStatement(_) | VariableDeclaration(_) => {
-                return matches!(parents.next()?, FunctionBody(_)).then_some(end);
-            }
+            ExpressionStatement(_) | ReturnStatement(_) | VariableDeclaration(_) => break,
             _ => return None,
         }
     }
+    matches!(parents.next()?, FunctionBody(_)).then_some(end)
 }
 
 fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
