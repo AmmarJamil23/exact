@@ -24,6 +24,7 @@ export { assertCapturedPackageDependencies, canonicalPath, inside, installedCont
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const snapshotCaptures = new WeakMap();
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const SOURCE_MAX_BUFFER = 512 * 1024 * 1024;
 const MAX_SYMLINK_HOPS = 40;
 const MAX_PATH_STEPS = 4096;
@@ -172,14 +173,11 @@ export function sourcePaths(repo, app, exactRoot, commit) {
   return { pathspec, excluded, agentState, tracked, head, untrackedPathspec: [...pathspec, ...excludeRoots(agentState)] };
 }
 
-function gitResult(repo, args, what, options = {}) {
+function gitText(repo, args, what, options = {}) {
   const result = spawnSync('git', args, { cwd: repo, maxBuffer: SOURCE_MAX_BUFFER, ...options });
   if (result.status !== 0) refuse(`${repo}: ${what}: ${String(result.stderr ?? result.error?.message ?? '').trim()}`);
-  return result;
-}
-
-function gitText(repo, args, what, options = {}) {
-  return gitResult(repo, args, what, { encoding: 'utf8', ...options }).stdout;
+  try { return UTF8.decode(result.stdout); }
+  catch { refuse(`${repo}: ${what}: Git returned invalid UTF-8`); }
 }
 
 export function repoTop(cwd, what = 'source') {
@@ -532,9 +530,8 @@ function validateCapturedTree(source, sources, env, tree, bridges) {
   for (const entry of entries.filter((item) => item.type === 'blob')) {
     if (entry.mode === '100644' || entry.mode === '100755') continue;
     if (entry.mode !== '120000') refuse(`${source.repo}: captured source ${entry.name} has unsupported Git mode ${entry.mode}`);
-    const content = gitResult(source.repo, ['cat-file', 'blob', entry.oid], `could not read captured symlink ${entry.name}`, { env }).stdout;
-    const target = content.toString('utf8');
-    if (!Buffer.from(target).equals(content) || !target || target.includes('\0')) refuse(`${source.repo}: captured symlink ${entry.name} has a non-text target`);
+    const target = gitText(source.repo, ['cat-file', 'blob', entry.oid], `could not read captured symlink ${entry.name}`, { env });
+    if (!target || target.includes('\0')) refuse(`${source.repo}: captured symlink ${entry.name} has a non-text target`);
     symlinks.push(entry.name);
     // Resolve against the captured repository layout only. realpath here
     // would traverse a live sibling link after the tree was frozen and could
@@ -635,7 +632,7 @@ function captureRepository(source, sources, captureRoot, stagedRoot, common, pat
     // A file under an output root is refused whether the index or HEAD tracks it: the capture would drop it unseen.
     const hidden = tracked.find(outputRoot) ?? head.find(outputRoot);
     if (hidden) refuse(`${source.repo}: tracked source ${hidden} conflicts with output root ${outputRoot(hidden)}. Move the source or stop tracking generated output, then commit the change.`);
-    gitResult(source.repo, ['read-tree', source.commit], 'could not start the captured Git tree', { env });
+    gitText(source.repo, ['read-tree', source.commit], 'could not start the captured Git tree', { env });
     // Ignored files can be source too. Git lists nested repositories with a trailing slash.
     const others = gitText(source.repo, ['ls-files', '-z', '--others', '--', ...untrackedPathspec],
       'could not inventory untracked source').split('\0').filter(Boolean).map(path => path.replace(/\/$/, ''));
@@ -646,7 +643,7 @@ function captureRepository(source, sources, captureRoot, stagedRoot, common, pat
       if (!lstatOrNull(file)?.isDirectory() || existsSync(resolve(file, '.git'))) files.add(path);
     }
     // git add would recurse into a directory replacing a tracked file, bringing excluded outputs back in.
-    gitResult(source.repo, ['update-index', '--add', '--remove', '--replace', '-z', '--stdin'],
+    gitText(source.repo, ['update-index', '--add', '--remove', '--replace', '-z', '--stdin'],
       'could not capture source', { env, input: Buffer.from([...files].sort().map(path => path + '\0').join('')) });
     const rawTree = gitText(source.repo, ['write-tree'], 'could not freeze the captured source tree', { env }).trim();
     const status = gitText(source.repo,
@@ -662,7 +659,7 @@ function captureRepository(source, sources, captureRoot, stagedRoot, common, pat
     const destination = resolve(stagedRoot, relative(common, source.repo));
     if (!inside(stagedRoot, destination)) refuse(`${source.repo}: cannot be placed under the private source root`);
     mkdirSync(destination, { recursive: true });
-    gitResult(source.repo, ['checkout-index', '--all', '--force', `--prefix=${destination}${sep}`],
+    gitText(source.repo, ['checkout-index', '--all', '--force', `--prefix=${destination}${sep}`],
       'could not materialize the captured source tree', { env });
     // An absolute link into a captured repository has safe source semantics,
     // but its literal checkout would point back at the live tree and vary the
@@ -679,7 +676,7 @@ function captureRepository(source, sources, captureRoot, stagedRoot, common, pat
         symlinkSync(relTarget, path);
         const oid = gitText(source.repo, ['hash-object', '-w', '--stdin'],
           `could not hash relocated symlink ${link.name}`, { env, input: Buffer.from(unixPath(relTarget)) }).trim();
-        gitResult(source.repo, ['update-index', '--cacheinfo', '120000', oid, link.name],
+        gitText(source.repo, ['update-index', '--cacheinfo', '120000', oid, link.name],
           `could not update relocated symlink ${link.name}`, { env });
       }
       tree = gitText(source.repo, ['write-tree'], 'could not freeze the relocated source tree', { env }).trim();

@@ -166,7 +166,15 @@ test('deploy captures app.contract.d.ts when the index or HEAD tracks it', () =>
 
   git(root, 'add', '--force', 'app/app.contract.d.ts');
   expect(capture).toThrow('A  app/app.contract.d.ts');
+  // Replacing an invalid byte with U+FFFD would hide the second declaration behind the first.
+  write(join(dir, '\ufffd.contract.d.ts'), original);
   commit(root);
+  if (process.platform === 'linux') {
+    const other = Buffer.concat([Buffer.from(dir + '/'), Buffer.from([0xff]), Buffer.from('.contract.d.ts')]);
+    writeFileSync(other, original);
+    expect(capture).toThrow('invalid UTF-8');
+    rmSync(other);
+  }
   const snapshot = capture();
   try {
     expect(snapshot.dirty).toBe(false);
@@ -1053,21 +1061,13 @@ test('snapshotOf captures a third-repository file: package that supplies only a 
 }, 60000);
 
 test('snapshotOf gives two checkouts at the same commits the same id despite different .exact/checkout paths', () => {
-  const compiler = stubCompiler();
-  const git = (cwd, ...args) => {
-    const res = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
-    expect(res.status, res.stderr).toBe(0);
-    return res.stdout;
-  };
+  const { root, compiler, git, write, linkKind } = bridgingHarness('machines-');
   const makeMachine = (label) => {
-    const base = mkdtempSync(join(fixture, `machine-${label}-`));
-    const exact = join(base, 'exact');
-    const appDir = join(base, 'app');
-    mkdirSync(exact, { recursive: true });
+    const exact = join(root, label, 'exact'), appDir = join(root, label, 'app');
     mkdirSync(join(appDir, '.exact'), { recursive: true });
-    writeFileSync(join(exact, 'README.md'), 'exact\n');
-    writeFileSync(join(appDir, 'app.contract'), 'component App\n  view\n    text "ok"\n');
-    writeFileSync(join(appDir, 'app.json'), JSON.stringify({ name: 'App', app: { id: 'com.exact.same', name: 'App' } }) + '\n');
+    write(join(exact, 'README.md'), 'exact\n');
+    write(join(appDir, 'app.contract'), 'component App\n  view\n    text "ok"\n');
+    write(join(appDir, 'app.json'), JSON.stringify({ name: 'App', app: { id: 'com.exact.same', name: 'App' } }) + '\n');
     const commitEnv = {
       ...process.env,
       GIT_AUTHOR_DATE: '2026-12-01T00:00:00Z',
@@ -1081,7 +1081,7 @@ test('snapshotOf gives two checkouts at the same commits the same id despite dif
     };
     initFixed(exact);
     initFixed(appDir);
-    symlinkSync(realpathSync(exact), join(appDir, '.exact/checkout'), process.platform === 'win32' ? 'junction' : 'dir');
+    symlinkSync(realpathSync(exact), join(appDir, '.exact/checkout'), linkKind);
     return { exact, appDir };
   };
   const a = makeMachine('a');
