@@ -2761,10 +2761,7 @@ export class AuthError extends Error {
 // Auth's answers to a refresh token it will never take again.
 const ENDED = ['refresh_token_not_found', 'refresh_token_already_used', 'session_not_found', 'session_expired'];
 
-// The session's changes, one at a time: a refresh, a sign-in and a sign-out each
-// read what is kept inside the lease, so none writes over another's result. A
-// lease whose work throws after a POST forgets the secret (LLP 1146 D5), so the
-// work's error is carried out of the lease and thrown there.
+// Throw outside the lease. A callback that throws after a POST loses the secret (LLP 1146 D5).
 async function exclusive<T>(store: Store, work: () => Promise<T>): Promise<T> {
   type Done = { value: T } | { error: unknown };
   const leased = store as Store & { exclusive(name: string, work: () => Promise<Done>): Promise<Done> };
@@ -2772,10 +2769,10 @@ async function exclusive<T>(store: Store, work: () => Promise<T>): Promise<T> {
   if ('error' in done) throw done.error;
   return done.value;
 }
-// A session kept for another project's URL is not this one's.
-const kept = (store: Store): Session | null => {
+// Check the queued action's owner before spending a refresh token.
+const kept = (store: Store, user?: string): Session | null => {
   const s: Session | null = JSON.parse(store.get(SESSION) ?? 'null');
-  return s?.project === PROJECT ? s : null;
+  return s?.project === PROJECT && (user === undefined || s.user.id === user) ? s : null;
 };
 
 // One Auth (GoTrue) call that answers a session, kept with its expiry on the app's clock.
@@ -2813,15 +2810,15 @@ async function refresh(store: Store, s: Session, now: number): Promise<Session |
 }
 
 // Another tab can sign out or rotate even a fresh token before its storage event arrives.
-export const session = (store: Store, now?: number) =>
+export const session = (store: Store, now?: number, user?: string) =>
   exclusive(store, async () => {
-    const s = kept(store);
+    const s = kept(store, user);
     return due(s, now) ? refresh(store, s, now!) : s;
   });
 
 /** Supabase's own clients, sending the session's access token; given `user`, only that user's. */
 export async function supabase(store: Store, now?: number, user?: string) {
-  const s = await session(store, now);
+  const s = await session(store, now, user);
   if (s === null || (user !== undefined && s.user.id !== user)) throw new AuthError(401, 'signed_out', 'Signed out');
   const headers = { apikey: KEY, Authorization: `Bearer ${s.access_token}` };
   return {
@@ -2839,8 +2836,8 @@ The rest of `supabase.ts`:
 
 ```ts
 export const signOut = (store: Store, now: number, user: string) => exclusive(store, async () => {
-  let s = kept(store);
-  if (s?.user.id === user && due(s, now)) s = await refresh(store, s, now).catch(() => s);
+  let s = kept(store, user);
+  if (due(s, now)) s = await refresh(store, s, now).catch(() => s);
   if (!s || s.user.id !== user) return;
   store.forget(SESSION);
   await fetch(`${PROJECT}/auth/v1/logout?scope=local`, { method: 'POST',
@@ -2850,8 +2847,8 @@ export const signOut = (store: Store, now: number, user: string) => exclusive(st
 // Link only while the user who opened the sheet is still anonymous.
 export const signInWithApple = (store: Store, idToken: string, nonce: string, now: number, user: string, switching = false) =>
   exclusive(store, async () => {
-    let s = kept(store);
-    if (s?.user.id === user && due(s, now)) s = await refresh(store, s, now);
+    let s = kept(store, user);
+    if (due(s, now)) s = await refresh(store, s, now);
     if (s?.user.id !== user) throw new AuthError(401, 'signed_out', 'Signed out');
     const body = { provider: 'apple', id_token: idToken, nonce };
     if (switching) return auth(store, now, 'token?grant_type=id_token', body);

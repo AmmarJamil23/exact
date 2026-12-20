@@ -898,13 +898,14 @@ test('the Supabase recipe sees sign-out, rotation and Apple linking before the s
   const code = transformSync('supabase.ts', source, { define: { 'import.meta.env': '{}' } }).code;
   const requests = [];
   const fetch = async (_, init) => { requests.push(init.body ? JSON.parse(init.body) : init.headers.Authorization); throw Error('sent'); };
-  const { session, signOut, signInWithApple, PROJECT } = runInNewContext(code + '\n({ session, signOut, signInWithApple, PROJECT })', { fetch });
+  const { session, signOut, signInWithApple, supabase, PROJECT } = runInNewContext(code + '\n({ session, signOut, signInWithApple, supabase, PROJECT })', { fetch });
   const kept = token => JSON.stringify({ project: PROJECT, user: { id: 'a', is_anonymous: false }, access_token: token, expires_at: 3600, expires_in: 3600 });
   let local = kept('old'), shared = null;
   const store = { get: () => local, forget: () => { shared = null; }, exclusive: (_, work) => { local = shared; return work(); } };
   expect(await session(store, 0)).toBeNull();
   shared = kept('rotated');
   expect((await session(store)).access_token).toBe('rotated');
+  await expect(supabase(store, 3600000, 'b')).rejects.toMatchObject({ code: 'signed_out' });
   const apple = switching => signInWithApple(store, 'apple', 'nonce', 0, 'a', switching);
   await expect(apple()).rejects.toMatchObject({ code: 'already_linked' });
   expect(requests).toHaveLength(0);
