@@ -221,6 +221,37 @@ fn set_save_guard(app: &Path, guard: &str) {
 }
 
 #[test]
+fn unexpected_acceptance_stops_at_the_replayed_input() {
+    let app = Copy::of("../../apps/notes", "second-save");
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "reject the second press":
+  at "/notes/1"
+  before data
+  type "title" "Tea"
+  tap "save"
+  tap "save" expect refusal
+  tap "unreachable"
+test "reject the edit":
+  at "/notes/1"
+  before data
+  type "title" "Tea" expect refusal
+"#,
+    )
+    .unwrap();
+    let tested = run_any(&app.0, &["test"]);
+    let verified = run(&app.0, &["verify", "--depth", "0"]);
+    for (i, turns) in [4, 2].into_iter().enumerate() {
+        let row = &tested["result"]["tests"][i];
+        let claim = &verified["result"]["properties"][i];
+        assert_eq!(claim["verdict"], "false", "{claim}");
+        assert_eq!(claim["detail"], row["failures"][0]);
+        assert_eq!(claim["counterexample"]["inputs"], row["inputs"]);
+        assert_eq!(row["inputs"].as_array().unwrap().len(), turns);
+    }
+}
+
+#[test]
 fn seeded_fetch_counts_survive_batch_checks_edits_and_reload() {
     let app = Copy::of("../../apps/notes", "fetch-counts");
     std::fs::write(
