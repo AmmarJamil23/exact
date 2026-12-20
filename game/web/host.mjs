@@ -102,14 +102,14 @@ export async function open(canvas, options = {}) {
     const action = keys[event.code]; if (!action) return; event.preventDefault();
     if (!event.repeat && !held.has(event.code)) { const already = [...held].some(code => keys[code] === action); held.add(event.code); if (BRIDGE) { if (buttons.has(action)) return; } if (!already) postInput({ name: 'Pressed', 0: action }, event); }
   });
-  const releaseKey = (code, e) => {
-    const action = keys[code];
+  const releaseKey = (code, e, action = keys[code]) => {
     if (held.delete(code) && ![...held].some(c => keys[c] === action) && (!BRIDGE || !buttons.has(action))) postInput({ name: 'Released', 0: action }, e);
   };
   listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keyup', e => { if (held.has(e.code)) { e.preventDefault(); releaseKey(e.code, e); } });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusin', e => { if (editing(e.target)) for (const code of held) releaseKey(code, e); });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusout', event => { if (!(options.keyTarget ?? canvas).contains(event.relatedTarget)) release(event); }); else listen(canvas, 'blur', release); listen(window, 'blur', release);
-  for (const event of ['pointercancel', 'lostpointercapture']) listen(canvas, event, e => cancel(e.pointerId, e));
+  for (const [target, event] of [[canvas, 'pointercancel'], [canvas, 'lostpointercapture'], [document, 'lostpointercapture']])
+    listen(target, event, e => { if (e.target === target) cancel(e.pointerId, e); });
   for (const [event, phase] of [['pointerdown', 'Down'], ['pointermove', 'Move'], ['pointerup', 'Up']]) listen(canvas, event, e => {
     if (resting() || (contacts.size && !contacts.has(e.pointerId))) return;
     if (phase === 'Down') { canvas.focus(); canvas.setPointerCapture(e.pointerId); }

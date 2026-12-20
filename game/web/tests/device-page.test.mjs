@@ -40,13 +40,14 @@ const cases = {
   async cancel(mutate) {
     const page = await devicePage({ mutate });
     const box = page.canvas.getBoundingClientRect();
-    for (const end of ['pointercancel', 'lostpointercapture']) {
+    for (const [target, end] of [[page.canvas, 'pointercancel'], [page.canvas, 'lostpointercapture'], [page.doc, 'lostpointercapture']]) {
+      page.clear();
       page.canvas.getBoundingClientRect = () => box;
       page.canvas.dispatch('pointerdown', pointer(1, 1));
       page.canvas.getBoundingClientRect = () => ({ ...box, left: 60 });
-      page.canvas.dispatch(end, pointer(1, 0));
+      target.dispatch(end, pointer(1, 0));
+      assert.deepEqual(page.events(), [contact(0), button(0, true), contact(3), button(0, false)]);
     }
-    assert.deepEqual(page.events(), [contact(0), button(0, true), contact(3), button(0, false), contact(0), button(0, true), contact(3), button(0, false)]);
   },
   // A second button pressed and released while the first is held arrives as moves whose `buttons` change.
   async chord(mutate) {
@@ -117,10 +118,12 @@ const cases = {
     const box = page.canvas.getBoundingClientRect();
     page.canvas.getBoundingClientRect = () => ({ ...box, left: 60 });
     send('pointercancel', 2, 300);
+    send('pointerdown', 3, 100);
+    page.doc.dispatch('lostpointercapture', touch(3, 0));
     await turns();
     const sent = page.sent.filter(m => m.type === 'input').map(m => [m.kind[0].phase.name, m.kind[0].position.map(v => v / 64)]);
-    assert.deepEqual(sent, [['Down', [90, 30]], ['Move', [130, 30]], ['Up', [130, 30]], ['Down', [290, 30]], ['Cancel', [290, 30]]]);
-    assert.deepEqual(captured, [1, 2]);
+    assert.deepEqual(sent, [['Down', [90, 30]], ['Move', [130, 30]], ['Up', [130, 30]], ['Down', [290, 30]], ['Cancel', [290, 30]], ['Down', [40, 30]], ['Cancel', [40, 30]]]);
+    assert.deepEqual(captured, [1, 2, 3]);
   },
   // The page's own control holds its action through the device rules; a loss of focus lets go of it, so a press after it is sent.
   async controls(mutate) {
@@ -327,11 +330,11 @@ async function unlockedModules(game) {
 const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lock|motion|wheel|wants)/i;
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
-    host: '3921ac03d2e4e0cd13d54ab9c42f7582a88235eec250e7a5b388b9d58e186ce4',
+    host: '912fb562402a969c74b0730c91f09804a2647231466390dbc47a734e9483befd',
     worker: 'c939ee6c5a968c8b45496b6be2f5def3aaeb50716a8f00958586442946e48880',
   }],
   ['device page', { devices: true, startText: '{}' }, {
-    host: 'f8fea948ef74ef88e968247500b0beaf8ecc1efb1bbb18170ab3f7090f0dd30d',
+    host: '0aacddd4e558416893108f895c30f9e5da787809a510446654dd6a13c67cdc7d',
     worker: 'a4531fdc0bb9a39b79b6958ccc7e5d7a3ca3f0125e9464775e992b388f89e384',
   }],
 ]) {

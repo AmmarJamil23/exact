@@ -19,12 +19,9 @@ ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game
     device({ name: 'Focus', 0: true }, e);
   });
   listen(window, 'blur', release);
-  // The page's button number of each of \`buttons\`' bits; a contact that ends lets go of every button it held.
+  const sample = ({ clientX, clientY }, { left, top } = canvas.getBoundingClientRect()) => [clientX, clientY, left, top];
   const BUTTONS = [0, 2, 1, 3, 4], point = (phase, e) => {
-    if (phase !== 3) {
-      const box = canvas.getBoundingClientRect();
-      last = [e.clientX, e.clientY, box.left, box.top];
-    }
+    if (phase !== 3) last = sample(e);
     device({ name: 'Pointer', 0: [...last, phase] }, e);
   };
   for (const [name, phase] of [['pointerdown', 0], ['pointermove', 1], ['pointerup', 2], ['pointercancel', 3], ['lostpointercapture', 3]]) {
@@ -39,6 +36,7 @@ ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game
       for (let bit = 0; bit < 5; bit++) if ((now ^ pressed) >> bit & 1) device({ name: 'Button', 0: BUTTONS[bit], 1: !!(now >> bit & 1), ...(touch ? {touch:true} : {}) }, event);
       pressed = now; if (phase > 1) owner = null;
     };
+    if (name === 'lostpointercapture') listen(document, name, e => { if (e.target === document) handle(e); });
     listen(canvas, name, handle);${game.pointerLock ? `
     if (${game.touch ? 'phase' : 'phase === 1 || phase === 2'}) window.addEventListener(name, event => {
       ${game.touch ? `if (event.target !== canvas && contacts.has(event.pointerId)) return handle(event);
@@ -46,8 +44,7 @@ ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game
       ` : ''}if (event.target !== canvas && event.pointerId === owner && !absolute && !touch) handle(event);
     }, { signal: abort.signal, capture: true });` : ''}
   }`;
-// Only a down can assign a finger. A null mapping there keeps the original
-// contact path for a game that already has a stick or a picking gesture.
+// A null mapping on down leaves that finger on the game's original pointer path.
 const TOUCH_PAGE = `  const virtualTouch = (event, phase) => {
     const id = event.pointerId, previous = contacts.get(id);
     if (!previous && (phase || owner === id || event.pointerType !== 'touch')) return false;
@@ -111,7 +108,7 @@ ${withWheel ? wheelPage('!captured || !owns()') : ''}  const cancelContact = () 
   const settle = (event, reason) => {
     const notify = event === 'change' || event === 'refused' || event === 'loss';
     const active = captured || requesting?.eligible;
-    const hold = event === 'change' && playing() && owns() && (captured || requesting?.eligible);
+    const hold = event === 'change' && playing() && owns() && active;
     if (owns() || event === 'refused') requesting = null;
     else if (requesting) requesting.eligible = false;
     if (captured !== !!hold) {
@@ -149,8 +146,7 @@ ${withWheel ? "      if (captured) canvas.addEventListener('wheel', wheel, {pass
     }, reject); }
     catch (error) { reject(error); }
   };
-  // Only a mouse's click asks for capture: a touch or a pen plays the field without it. A click names its pointer where the
-  // browser's click is a pointer event; elsewhere the canvas's last pointer down does.
+  // A click without a pointer type inherits the last press for mouse capture.
   let pressedBy = 'mouse';
   listen(canvas, 'pointerdown', e => { pressedBy = e.pointerType || ''; });
   listen(canvas, 'click', e => { if ((e.pointerType || pressedBy) === 'mouse') grab(); });
