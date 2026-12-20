@@ -20,8 +20,8 @@ function popoverCommand([method,id,source],key){
   e.preventDefault();
   if(menu.contains(menu.getRootNode().activeElement))return;
   const items=menu.querySelectorAll('button,a[href],[tabindex="0"]');
-  [...items].find(n=>!n.matches(':disabled')&&!n.closest('[aria-disabled=true],[inert]')&&
-    n.checkVisibility({visibilityProperty:true}))?.focus();
+  [...items].find(n=>!n.matches(':disabled')&&!n.closest('[aria-disabled=true]')&&
+    !n.closest('[inert],dialog:modal')?.inert&&n.checkVisibility({visibilityProperty:true}))?.focus();
 }
 r.addEventListener('contextmenu',contextPopover);
 /*}else{*//*}context*/
