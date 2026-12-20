@@ -9,12 +9,20 @@ component App:
   state who = ""
   action pick:
     who = account.subject
+  state note = ""
+  mutation saved as shape bool
+    on failed(e):
+      saved = none
+      note = e.message
+  action save:
+    send saved = saveNote(account.subject)
   resource account = exactAccount() as shape Account
   resource notes = notesFor(account.subject) as shape Note
   resource gated = signedInNotes() when account.state == "signed-in" as shape Note
   derive owner = notes.subject
   resource shared = sharedNotes(owner) as shape Note
   resource picked = pickedNotes(who) as shape Note
+  resource retry = retryNotes(note) as shape Note
   resource publicNote = publicNotes() as shape Note
   view:
     column:
@@ -22,4 +30,5 @@ component App:
       text gated.subject
       text shared.subject
       text picked.subject
+      text retry.subject
       text publicNote.subject

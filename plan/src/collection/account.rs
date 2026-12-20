@@ -266,32 +266,6 @@ impl Plan {
         let mut raw_edges: Vec<(u32, u32)> = Vec::new();
         let mut code_reader = self.code.reader();
         let reply = |m: u32| slots + self.mutation(MutationsId(m)).slot.0 as usize;
-        for (i, row) in self.actions.iter().enumerate() {
-            let bytes = code_reader.get(row.body).expect("validated code range");
-            let mut reader = Reader::new(&bytes);
-            let mut visits = 0;
-            while !reader.is_empty() {
-                let pc = reader.position();
-                let Some((op, _)) = instruction(&mut reader, &mut visits) else {
-                    break;
-                };
-                if op != Opcode::Send {
-                    continue;
-                }
-                let slot = reply(word(&bytes, pc + 1));
-                raw_edges.push(((actions + i) as u32, slot as u32));
-                // The host's reply is account data whatever the arguments read.
-                let name = self.str(StrId(word(&bytes, pc + 5)));
-                if (crate::is_account_source(name) || is_credentialed(name))
-                    && !core::mem::replace(&mut scoped_nodes[slot - derives], true)
-                {
-                    scoped.push(slot);
-                }
-            }
-        }
-        if scoped.is_empty() {
-            return Vec::new();
-        }
         // A code unit owned by an arm reads the frames of the regions around
         // it: an item, a binding or a position `depth` frames out is a read of
         // that region's node. Each unit is scanned once.
@@ -305,6 +279,18 @@ impl Plan {
                     break;
                 };
                 let read = match (op, op.operands()) {
+                    (Opcode::Send, _) => {
+                        let slot = reply(word(&bytes, pc + 1));
+                        raw_edges.push((dependent as u32, slot as u32));
+                        // An account source scopes its reply even with constant arguments.
+                        let name = self.str(StrId(word(&bytes, pc + 5)));
+                        if (crate::is_account_source(name) || is_credentialed(name))
+                            && !core::mem::replace(&mut scoped_nodes[slot - derives], true)
+                        {
+                            scoped.push(slot);
+                        }
+                        continue;
+                    }
                     (Opcode::Refresh | Opcode::MoreResource | Opcode::RetryResource, _) => continue,
                     (_, [Operand::Idx("resources")]) => word(&bytes, pc + 1) as usize,
                     (_, [Operand::Idx("derives")]) => derives + word(&bytes, pc + 1) as usize,
@@ -406,6 +392,9 @@ impl Plan {
                 edges(action, code, None);
             }
         }
+        if scoped.is_empty() {
+            return Vec::new();
+        }
         for (i, row) in self.actions.iter().enumerate() {
             let src = (actions + i) as u32;
             raw_edges.extend(
@@ -421,6 +410,12 @@ impl Plan {
                     (actions + then.0 as usize) as u32,
                 ));
             }
+        }
+        for handler in &self.mutation_failures {
+            raw_edges.push((
+                reply(handler.mutation.0) as u32,
+                (actions + handler.action.0 as usize) as u32,
+            ));
         }
         for (i, row) in self.resources.iter().enumerate() {
             if let Some(placeholder) = row.placeholder {
