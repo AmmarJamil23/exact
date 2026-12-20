@@ -847,12 +847,8 @@ fn a_component_file_imports_from_its_app_when_run_standalone() {
 fn hostless_test_runs_type_and_request_assertions_on_notes() {
     let notes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes");
     let outcome = exact_test(&notes, "app.test.contract");
-    assert!(
-        outcome.findings.is_empty(),
-        "apps/notes tests must pass under exact test: {:?}",
-        outcome.findings
-    );
-    assert_eq!(outcome.text, "4 tests, 0 failed");
+    assert!(outcome.findings.is_empty(), "{:?}", outcome.findings);
+    assert_eq!(outcome.text, "5 tests, 0 failed");
 }
 
 #[test]
