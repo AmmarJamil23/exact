@@ -169,15 +169,14 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
 }
 
 fn known_name(expr: &Expression<'_>) -> bool {
-    let expr = expr.without_parentheses();
-    let Expression::ConditionalExpression(choice) = expr else {
-        return matches!(expr, Expression::UnaryExpression(op) if op.operator.is_typeof());
-    };
-    let allowed = |arm: &Expression<'_>| {
-        matches!(arm.without_parentheses(), Expression::StringLiteral(s)
-            if s.value.as_str().is_some_and(|n| !super::restricted_member(n) && !locale_method(n)))
-    };
-    allowed(&choice.consequent) && allowed(&choice.alternate)
+    match expr.get_inner_expression() {
+        Expression::UnaryExpression(op) => op.operator.is_typeof(),
+        Expression::ConditionalExpression(c) => [&c.consequent, &c.alternate].iter().all(|arm| {
+            matches!(arm.get_inner_expression(), Expression::StringLiteral(s)
+                if s.value.as_str().is_some_and(|n| !super::restricted_member(n) && !locale_method(n)))
+        }),
+        _ => false,
+    }
 }
 
 fn locale_call(name: &str) -> bool {
