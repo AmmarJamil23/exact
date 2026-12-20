@@ -39,29 +39,30 @@ final class SessionView {
   func runPosted(shown: Bool) { precondition(shown && events.count == 2) }
 }
 
-@MainActor final class Delegate: UIResponder, UIApplicationDelegate {
+@main final class CalendarApp: UIResponder, UIApplicationDelegate {}
+
+@objc(CalendarScene) final class CalendarScene: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
   let owner = UIViewController()
   let host = SessionView()
-  let scene = Snapshot()
+  let snapshot = Snapshot()
   let picker = SceneDatePicker()
-  func application(
-    _ app: UIApplication,
-    didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?
-  ) -> Bool {
+  func scene(
+    _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
+  ) {
+    guard let scene = scene as? UIWindowScene else { return }
     UIView.setAnimationsEnabled(false)
-    let win = UIWindow(frame: UIScreen.main.bounds)
+    let win = UIWindow(windowScene: scene)
     window = win
     win.rootViewController = owner
     owner.view.backgroundColor = .white
     win.makeKeyAndVisible()
-    host.snapshot = scene
+    host.snapshot = snapshot
     picker.tag = 7
     host.views[7] = picker
     owner.view.addSubview(picker)
     picker.frame = CGRect(x: 24, y: 90, width: 192, height: 44)
     Task { await run() }
-    return true
   }
   func wait(_ condition: () -> Bool) async {
     let deadline = Date().addingTimeInterval(10)
@@ -87,7 +88,7 @@ final class SessionView {
     await wait { self.owner.presentedViewController == nil }
   }
   func update(_ day: String) {
-    scene.day = day
+    snapshot.day = day
     picker.apply(host, 7)
   }
   func run() async {
@@ -131,13 +132,13 @@ final class SessionView {
     precondition(host.events == ["controlinput " + label, "controlchange " + label])
     host.events.removeAll()
     let stale = await open()
-    scene.generation += 1
+    snapshot.generation += 1
     picker.dateSelection(stale, didSelectDate: today)
     precondition(host.events.isEmpty)
     let blocked = await open()
-    scene.blocked = true
+    snapshot.blocked = true
     picker.dateSelection(blocked, didSelectDate: today)
-    scene.blocked = false
+    snapshot.blocked = false
     let disabled = await open()
     picker.isEnabled = false
     picker.dateSelection(disabled, didSelectDate: today)
@@ -148,7 +149,7 @@ final class SessionView {
     host.views[7] = picker
     precondition(host.events.isEmpty)
     let earlier = await open()
-    scene.limits = .init(flags: 24, min: 19723, max: 19723)
+    snapshot.limits = .init(flags: 24, min: 19723, max: 19723)
     update("")
     await wait { self.owner.presentedViewController == nil }
     picker.dateSelection(earlier, didSelectDate: DateComponents(year: 2024, month: 1, day: 1))
@@ -161,17 +162,17 @@ final class SessionView {
     precondition(host.events == ["controlinput 2024-01-01", "controlchange 2024-01-01"])
     host.events.removeAll()
     await wait { self.owner.presentedViewController == nil }
-    scene.limits = .init(flags: 24, min: -141437, max: -141428)
+    snapshot.limits = .init(flags: 24, min: -141437, max: -141428)
     update("1582-10-10")
     picker.sendActions(for: .primaryActionTriggered)
     precondition(owner.presentedViewController == nil && host.events.isEmpty)
-    scene.limits = nil
+    snapshot.limits = nil
     update("1582-10-10")
     let cutover = await open()
     precondition(cutover.selectedDate == nil)
     picker.dateSelection(cutover, didSelectDate: DateComponents(year: 1582, month: 10, day: 15))
     precondition(host.events == ["controlinput 1582-10-15", "controlchange 1582-10-15"])
-    scene.limits = .init(flags: 8, min: 1_100_000, max: 0)
+    snapshot.limits = .init(flags: 8, min: 1_100_000, max: 0)
     update("9999-12-31")
     let far = await open()
     precondition(far.selectedDate?.year == 9999)
@@ -181,4 +182,3 @@ final class SessionView {
     exit(0)
   }
 }
-UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(Delegate.self))
