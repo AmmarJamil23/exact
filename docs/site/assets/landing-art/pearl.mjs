@@ -20,10 +20,10 @@ function studioReflection(renderer, lightMode) {
         vec3 n = normalize(direction);
         float longitude = atan(n.x, n.z);
         float latitude = asin(clamp(n.y, -1.0, 1.0));
-        float left = exp(-pow(abs((longitude + 1.18) / 0.60), 4.0))
-          * exp(-pow(abs((latitude - 0.25) / 1.05), 4.0));
-        float right = exp(-pow(abs((longitude - 1.55) / 0.68), 4.0))
-          * exp(-pow(abs((latitude + 0.10) / 0.95), 4.0));
+        float left = exp(-pow(abs((longitude + 1.18) / 0.60), 10.0))
+          * exp(-pow(abs((latitude - 0.25) / 1.05), 10.0));
+        float right = exp(-pow(abs((longitude - 1.55) / 0.68), 10.0))
+          * exp(-pow(abs((latitude + 0.10) / 0.95), 10.0));
         float ceiling = smoothstep(0.20, 0.95, n.y);
         float surround = smoothstep(0.10, 0.90, -n.z);
         vec3 ambient = vec3(mix(0.008, 0.035, lightMode) + ceiling * 0.25 + surround * 0.38);
@@ -36,7 +36,7 @@ function studioReflection(renderer, lightMode) {
   studio.add(new Mesh(geometry, material));
   const generator = new PMREMGenerator(renderer);
   try {
-    return generator.fromScene(studio, 0.012);
+    return generator.fromScene(studio);
   } finally {
     generator.dispose(); geometry.dispose(); material.dispose();
   }
@@ -50,7 +50,7 @@ export function pearl(renderer) {
   // Its perspective silhouette spans the inner guides, 195.708 of the grid's 522 units.
   const geometry = new SphereGeometry(102.29, 96, 64);
   const material = new MeshPhysicalMaterial({
-    color: 0xe9e9ed, metalness: 0.94, roughness: 0.10,
+    color: 0xe9e9ed, metalness: 0.98, roughness: 0.05,
     transparent: true,
     clearcoat: 0.5, clearcoatRoughness: 0.035,
     iridescence: 0.38, iridescenceIOR: 1.35,
@@ -71,9 +71,11 @@ export function pearl(renderer) {
       uniform float flowTime;
       varying vec3 vLiquidFlow;
       varying float vFilmThickness;
+      varying vec3 vPearlPosition;
     ` + shader.vertexShader.replace('#include <begin_vertex>', `
       #include <begin_vertex>
       vec3 p = normalize(position);
+      vPearlPosition = p;
       vec3 q = p * 1.5;
       float t = flowTime * 0.18;
       vec3 flow = sin(q.yzx + 0.7 * sin(q.zxy + vec3(t, -t * 0.7, t * 0.6)));
@@ -84,6 +86,7 @@ export function pearl(renderer) {
     shader.fragmentShader = `
       varying vec3 vLiquidFlow;
       varying float vFilmThickness;
+      varying vec3 vPearlPosition;
       uniform float revealProgress;
       uniform float edgeProgress;
       uniform float lightMode;
@@ -117,9 +120,15 @@ export function pearl(renderer) {
     `);
     shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
       float facing = clamp(dot(nonPerturbedNormal, geometryViewDir), 0.0, 1.0);
-      float edgeFlow = 0.5 + 0.5 * sin(vFilmThickness * 0.035 - flowTime * 0.85);
-      float rim = pow(1.0 - facing, mix(2.0, 4.0, edgeFlow));
-      float film = vFilmThickness + 140.0 * sin(vFilmThickness * 0.025 - flowTime * 0.6);
+      vec3 p = normalize(vPearlPosition);
+      float t = flowTime * 0.22;
+      vec3 warped = p * 2.0 + 0.38 * sin(p.yzx * 2.7 + vec3(t * 0.6, -t * 0.43, t * 0.31));
+      float flow = 0.65 * sin(dot(warped, vec3(2.1, -0.9, 1.3)) + t)
+        + 0.35 * sin(dot(warped.zxy, vec3(-1.2, 2.3, 1.7)) - t * 0.7);
+      float edge = 1.0 - facing;
+      float boundary = 0.40 + 0.15 * flow;
+      float rim = smoothstep(boundary, boundary + 0.16, edge) * pow(edge, 1.6);
+      float film = 360.0 + 150.0 * flow + 45.0 * sin(warped.x + warped.z - t * 0.4);
       vec3 spectrum = evalIridescence(1.0, 1.35, 0.55, film, vec3(0.22));
       outgoingLight += spectrum * rim * edgeProgress * 2.2;
       #include <opaque_fragment>
