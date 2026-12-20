@@ -332,6 +332,8 @@ impl MacosAppConfig {
         if let Some(workspace) = &self.workspace {
             workspace.validate()?;
         }
+        let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+        let mut names = std::collections::BTreeSet::new();
         for (name, bounds) in &self.named_windows {
             exact_apple_tool::build::validate_plist_xml_string("host.macos.window.named", name)?;
             if !exact_core_plan::native_tables::appkit_window_name(name)
@@ -340,6 +342,9 @@ impl MacosAppConfig {
                 || name.contains(char::is_control)
             {
                 return Err(format!("Invalid name in host.macos.window.named: {name:?}"));
+            }
+            if !names.insert(nfd.normalize(name)) {
+                return Err(format!("Rename duplicate window.named key {name:?}"));
             }
             bounds
                 .validate()
