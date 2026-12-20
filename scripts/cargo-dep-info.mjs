@@ -325,7 +325,7 @@ function digestWatches(paths, roots, { inventory = false, since = Infinity, snap
   const visit = (path, top = false, atRoot = false, output, entry = {}) => {
     let info, link;
     try {
-      info = lstatSync(path);
+      info = lstatSync(path, {bigint:!!hashes});
       if (top || info.isSymbolicLink()) {
         // A trailing slash can make lstat follow a directory link. Only share parents of regular files.
         const parent = parents && info.isFile() ? dirname(path) : null;
@@ -337,7 +337,7 @@ function digestWatches(paths, roots, { inventory = false, since = Infinity, snap
         link = info;
         entry.link = readlinkSync(path);
         row(path, 'link', entry.link);
-        info = statSync(path);
+        info = statSync(path, {bigint:!!hashes});
       }
       if (inventory && atRoot && basename(path).startsWith('.') && info.isDirectory()) return;
       const real = realpathSync(path);
@@ -368,8 +368,8 @@ function digestWatches(paths, roots, { inventory = false, since = Infinity, snap
       } else if (inventory) {
         if (/\.(rs|ts|[cm]?js|json|contract|ttf|otf)$/.test(path)) row(path, 'source');
       } else if (info.isFile()) {
-        const digest = hashes ? inputDigest(path, hashes) : sha256(path);
-        row(path, 'file', buildMode(info.mode), digest);
+        const digest = inputDigest(path, hashes, info);
+        row(path, 'file', buildMode(Number(info.mode)), digest);
         if (snapshots) Object.assign(entry, {identity:inputIdentity(info), sha256:digest});
       } else row(path, info.isSocket() ? 'socket' : info.isFIFO() ? 'fifo'
         : info.isBlockDevice() ? 'block-device' : info.isCharacterDevice() ? 'character-device' : 'other');
@@ -409,8 +409,11 @@ function digestWatches(paths, roots, { inventory = false, since = Infinity, snap
         }
       }
       // Directory watches include unused files. The baker decides which must be readable.
-      else if (error.code === 'EACCES' || error.code === 'EPERM')
+      else if (error.code === 'EACCES' || error.code === 'EPERM') {
+        // The receipt keeps fractional milliseconds even when the digest cache uses bigint stats.
+        if (hashes && info) info = (info === link ? lstatSync : statSync)(path);
         row(path, 'unreadable', info?.mode, info?.size, info?.mtimeMs, info?.ctimeMs);
+      }
       else throw error;
     }
   };
@@ -439,8 +442,7 @@ export function bakeSourceInputs(app, paths, outputs) {
 
 // An editor can restore the modification time after a same-size write.
 // Reuse a digest only while the file identity and change time also match.
-export function inputDigest(path, hashes) {
-  const info = statSync(path, { bigint: !!hashes });
+export function inputDigest(path, hashes, info = statSync(path, { bigint: !!hashes })) {
   if (!info.isFile()) throw new Error(`expected a file at ${path}`);
   if (!hashes || !info.ino || !info.ctimeNs) return sha256(path);
   const identity = inputIdentity(info), prior = hashes.get(path);

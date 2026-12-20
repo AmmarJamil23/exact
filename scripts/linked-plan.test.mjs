@@ -974,22 +974,21 @@ test('Windows watches trace a shared parent once per launch and pick up source a
   try {
     const app = {dir, manifest:{}}, output = resolve(dir, 'output');
     const first = resolve(dir, 'first'), second = resolve(dir, 'second');
-    const paths = [first, second].map(path => {
-      mkdirSync(path);
-      const source = resolve(path, 'entry.contract');
-      writeFileSync(source, 'source');
-      return source;
+    const sources = root => ['entry.contract', 'other.ts'].map(name => resolve(root, name));
+    const paths = [first, second].map(root => {
+      mkdirSync(root);
+      for (const file of sources(root)) writeFileSync(file, 'source');
+      return sources(root)[0];
     });
     const linkOutput = target => symlinkSync(target, output, process.platform === 'win32' ? 'junction' : 'dir');
     // Identical bytes on both sides. Only the parent link changes.
-    for (const root of [first, second]) writeFileSync(resolve(root, 'other.ts'), 'source');
-    const siblings = ['entry.contract', 'other.ts'].map(name => resolve(output, name));
-    const hashes = new Map();
+    const siblings = sources(output), hashes = new Map();
     linkOutput(second);
     const shared = bakeSourceInputs({dir:first, manifest:{}}, siblings, []);
     {
-      using reads = spyOn(fs, 'readlinkSync');
+      using reads = spyOn(fs, 'readlinkSync'), stats = spyOn(fs, 'statSync');
       expect(pendingSourceInputs(shared, hashes)).toEqual([]);
+      expect(stats.mock.calls.some(([path]) => siblings.includes(path))).toBe(false);
       expect(reads.mock.calls.filter(([path]) => path === output)).toHaveLength(1);
     }
     rmSync(output); linkOutput(first);
