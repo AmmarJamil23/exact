@@ -182,6 +182,9 @@ pub fn apple_access(
             "speech.recognize" => "NSSpeechRecognitionUsageDescription",
             "photos.library" => "NSPhotoLibraryUsageDescription",
             "media.microphone" => "NSMicrophoneUsageDescription",
+            "device.health-read" => "NSHealthShareUsageDescription",
+            "device.health-write" => "NSHealthUpdateUsageDescription",
+            "device.photos-add" => "NSPhotoLibraryAddUsageDescription",
             "geolocation" if target == Target::Ios => {
                 location_keys(&manifest)?;
                 PURPOSE
