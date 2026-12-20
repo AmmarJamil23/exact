@@ -173,7 +173,10 @@ export function sourcePaths(repo, app, exactRoot, commit) {
 }
 
 function gitResult(repo, args, what, options = {}) {
-  const result = spawnSync('git', args, { cwd: repo, maxBuffer: SOURCE_MAX_BUFFER, ...options });
+  // Deploy supplies its own globs and literal paths, independent of the caller's Git defaults.
+  const env = { ...(options.env ?? process.env) };
+  for (const key of Object.keys(env)) if (/^GIT_.*_PATHSPECS$/i.test(key)) delete env[key];
+  const result = spawnSync('git', args, { cwd: repo, maxBuffer: SOURCE_MAX_BUFFER, ...options, env });
   if (result.status !== 0) refuse(`${repo}: ${what}: ${String(result.stderr ?? result.error?.message ?? '').trim()}`);
   return result;
 }
