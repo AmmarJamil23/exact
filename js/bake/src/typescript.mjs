@@ -560,7 +560,7 @@ function packageOf(file, installed, entries=false) {
 function installedAt(name, dir) {
   for (let at=dir;;) {
     const candidate=join(at,'node_modules',name);
-    if (statSync(candidate,{throwIfNoEntry:false})) return candidate;
+    if (existsSync(candidate)) return candidate;
     const up=dirname(at);
     if (up===at) return null;
     at=up;
