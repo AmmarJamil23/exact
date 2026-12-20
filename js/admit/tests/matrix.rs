@@ -794,6 +794,7 @@ fn seeded_numeric_indices() {
         "function f(a) { for (let i = a.length - 1; i >= 0; i--) a[i]; }",
         "function f(a, i) { a[i = 0] = a[(i = 1, 2)]; }",
         "function f(a, cursor) { const j = cursor.at = a.length - 1; return a[j]; }",
+        "function f(a, x) { const i = +x; a[i || 1] = a[(i && 2) ?? 0]; }",
         "function f(a, flag) { return a[flag ? a.length - 1 : 0]; }",
         "function f(a, flag) { if (flag) { var i = 1; a[i] = 2; } }",
         "function f(a, flag) { if (flag) { for (var i = 0; i < 2; i++) {} return a[i]; } }",
@@ -801,6 +802,8 @@ fn seeded_numeric_indices() {
         "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
     ];
     let unknown = [
+        "function f(a, key) { return a[key || 1]; }",
+        "function f(a, key) { return a[1 && key]; }",
         "function f(a, key) { let i = 0, j = 0, n = 1; n = key; i = j = n; return a[j]; }",
         "function f(a, x, y) { let j = x % y; j += x; return a[j]; }",
         "function f(a, x, y) { return a[a[x] * y]; }",

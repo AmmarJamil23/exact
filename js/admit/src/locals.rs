@@ -302,13 +302,12 @@ fn numeric(expr: &Expression, known: &mut dyn FnMut(ReferenceId) -> bool, depth:
         }
         Expression::SequenceExpression(seq) => seq.expressions.last().is_some_and(operand),
         Expression::Identifier(id) => id.reference_id.get().is_some_and(known),
-        Expression::UnaryExpression(unary) => {
-            unary.operator.is_arithmetic() || unary.operator.is_bitwise()
-        }
+        Expression::UnaryExpression(u) => u.operator.is_arithmetic() || u.operator.is_bitwise(),
         Expression::BinaryExpression(binary) => match binary.operator {
             BinaryOperator::Addition => operand(&binary.left) && operand(&binary.right),
             op => op.is_arithmetic() || op.is_bitwise(),
         },
+        Expression::LogicalExpression(e) => operand(&e.left) && operand(&e.right),
         Expression::ConditionalExpression(c) => operand(&c.consequent) && operand(&c.alternate),
         _ => false,
     }
