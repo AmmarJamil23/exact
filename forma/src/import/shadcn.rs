@@ -65,37 +65,30 @@ fn targets(selectors: &[String], dark: bool) -> Result<Vec<WeightedTarget>, Stri
 /// `None` for a selector that names neither a root nor a theme.
 fn target(selector: &str, dark: bool) -> Result<Option<WeightedTarget>, String> {
     let (mut theme, mut is_dark, mut rooted) = (None, dark, false);
-    for word in selector.split_whitespace() {
-        for part in engine::split_compound(word) {
-            match part {
-                ".dark" => is_dark = true,
-                ":root" | ".light" | "html" | "body" => rooted = true,
-                p => {
-                    let name = p.strip_prefix(".theme-").map(str::to_string).or_else(|| {
-                        let inner = p.strip_prefix("[data-theme=")?.strip_suffix(']')?;
-                        Some(inner.trim_matches(|c| c == '"' || c == '\'').to_string())
-                    });
-                    match name {
-                        Some(name) => theme = Some(name),
-                        // A component, a state, a combinator: some elements
-                        // only, which no theme block is.
-                        None => {
-                            return Err(format!(
-                                "`{selector}` sets the variables on some elements only, not a theme"
-                            ))
-                        }
-                    }
+    for part in selector.split_whitespace().flat_map(engine::split_compound) {
+        match part {
+            ".dark" => is_dark = true,
+            ":root" | ".light" | "html" | "body" => rooted = true,
+            _ => {
+                theme = part.strip_prefix(".theme-").or_else(|| {
+                    let inner = part.strip_prefix("[data-theme=")?.strip_suffix(']')?;
+                    Some(inner.trim_matches(['"', '\'']))
+                });
+                if theme.is_none() {
+                    return Err(format!(
+                        "`{selector}` sets the variables on some elements only, not a theme"
+                    ));
                 }
             }
         }
     }
     let theme = match theme {
         // The default theme by its own name.
-        Some(t) if t == "default" => None,
-        Some(t) if !crate::lex::is_ident(&t) => {
+        Some("default") => None,
+        Some(t) if !crate::lex::is_ident(t) => {
             return Err(format!("the theme `{t}` is no axis value (an identifier)"))
         }
-        Some(t) => Some(t),
+        Some(t) => Some(t.to_string()),
         None if rooted || is_dark => None,
         None => return Ok(None),
     };
