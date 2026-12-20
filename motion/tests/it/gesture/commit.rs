@@ -88,113 +88,42 @@ fn seeded_gesture_commit_projection_and_cancel_refusal() {
     seed_all(&mut engine, 1, None);
     rt.register_dsl(1, "swipe(both, knee=64)").unwrap();
 
-    // Drag left past knee (-80), dwell 120ms so velocity ~= 0, then release -> SwipeLeft!
-    rt.step_down(
-        PointerSample::new(1, PointerPhase::Down, 200.0, 50.0, 0.0),
-        &[1],
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(1, PointerPhase::Move, 180.0, 50.0, 0.01),
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(1, PointerPhase::Move, 110.0, 50.0, 0.04),
-        &mut engine,
-    )
-    .unwrap();
-    let evs = rt
-        .step(
-            PointerSample::new(1, PointerPhase::Up, 110.0, 50.0, 0.20),
-            &mut engine,
-        )
-        .unwrap();
-    let cs = commits(&evs);
+    use PointerPhase::{Cancel, Down, Move, Up};
+    let mut drag = |trace: &[_]| contact_trace(&mut rt, &mut engine, 1, trace).0;
+    let cs = drag(&[
+        (1, Down, 200., 50., 0.),
+        (1, Move, 180., 50., 0.01),
+        (1, Move, 110., 50., 0.04),
+        (1, Up, 110., 50., 0.20),
+    ]);
     assert_eq!(cs.len(), 1);
     assert_eq!(cs[0].node, 1);
     assert_eq!(cs[0].kind, GestureCommitKind::SwipeLeft);
     assert_eq!(cs[0].wire_id(), COMMIT_WIRE_SWIPE_LEFT);
     assert_eq!(cs[0].format_payload(), "");
 
-    // Sub-knee release -> ZERO commits!
-    rt.step_down(
-        PointerSample::new(2, PointerPhase::Down, 200.0, 50.0, 0.50),
-        &[1],
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(2, PointerPhase::Move, 210.0, 50.0, 0.51),
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(2, PointerPhase::Move, 235.0, 50.0, 0.52),
-        &mut engine,
-    )
-    .unwrap();
-    let sub = rt
-        .step(
-            PointerSample::new(2, PointerPhase::Up, 235.0, 50.0, 0.54),
-            &mut engine,
-        )
-        .unwrap();
-    assert!(commits(&sub).is_empty(), "sub-knee swipe must never commit");
+    let sub = drag(&[
+        (2, Down, 200., 50., 0.50),
+        (2, Move, 210., 50., 0.51),
+        (2, Move, 235., 50., 0.52),
+        (2, Up, 235., 50., 0.54),
+    ]);
+    assert!(sub.is_empty(), "sub-knee swipe must never commit");
 
-    // Cancel past knee -> ZERO commits!
-    rt.step_down(
-        PointerSample::new(3, PointerPhase::Down, 200.0, 50.0, 1.00),
-        &[1],
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(3, PointerPhase::Move, 212.0, 50.0, 1.01),
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(3, PointerPhase::Move, 320.0, 50.0, 1.03),
-        &mut engine,
-    )
-    .unwrap();
-    let cancelled = rt
-        .step(
-            PointerSample::new(3, PointerPhase::Cancel, 320.0, 50.0, 1.05),
-            &mut engine,
-        )
-        .unwrap();
-    assert!(
-        commits(&cancelled).is_empty(),
-        "Cancel must never emit GestureCommit"
-    );
+    let cancelled = drag(&[
+        (3, Down, 200., 50., 1.00),
+        (3, Move, 212., 50., 1.01),
+        (3, Move, 320., 50., 1.03),
+        (3, Cancel, 320., 50., 1.05),
+    ]);
+    assert!(cancelled.is_empty(), "Cancel must never emit GestureCommit");
 
-    // Swipe right past knee -> SwipeRight!
-    rt.step_down(
-        PointerSample::new(4, PointerPhase::Down, 200.0, 50.0, 1.50),
-        &[1],
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(4, PointerPhase::Move, 212.0, 50.0, 1.51),
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(4, PointerPhase::Move, 290.0, 50.0, 1.53),
-        &mut engine,
-    )
-    .unwrap();
-    let right = rt
-        .step(
-            PointerSample::new(4, PointerPhase::Up, 290.0, 50.0, 1.55),
-            &mut engine,
-        )
-        .unwrap();
-    let cs_r = commits(&right);
+    let cs_r = drag(&[
+        (4, Down, 200., 50., 1.50),
+        (4, Move, 212., 50., 1.51),
+        (4, Move, 290., 50., 1.53),
+        (4, Up, 290., 50., 1.55),
+    ]);
     assert_eq!(cs_r.len(), 1);
     assert_eq!(cs_r[0].kind, GestureCommitKind::SwipeRight);
     assert_eq!(cs_r[0].wire_id(), COMMIT_WIRE_SWIPE_RIGHT);
@@ -293,8 +222,7 @@ fn seeded_gesture_commit_projection_and_cancel_refusal() {
     seed_all(&mut engine, 4, None);
     rt.register_dsl(4, "photo-transform(min-scale=0.6, max-scale=3.0)")
         .unwrap();
-    use PointerPhase::{Down, Move, Up};
-    let (tc, _) = photo_trace(
+    let (tc, _) = contact_trace(
         &mut rt,
         &mut engine,
         4,
@@ -418,7 +346,7 @@ fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
             (id, PointerPhase::Down, x, 50., t),
             (id, PointerPhase::Up, x, 50., t + 0.04),
         ];
-        photo_trace(&mut rt, &mut engine, 5, &trace).0
+        contact_trace(&mut rt, &mut engine, 5, &trace).0
     };
     assert!(tap(1, 50., 1.00).is_empty(), "single tap committed");
     let two_tap = tap(2, 51., 1.12);
@@ -496,7 +424,7 @@ fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
     );
 }
 
-fn photo_trace(
+fn contact_trace(
     rt: &mut GestureRuntime,
     engine: &mut Engine,
     node: u64,
@@ -519,6 +447,33 @@ fn photo_trace(
 }
 
 #[test]
+fn a_short_pan_cannot_arm_the_next_pinch() {
+    use PointerPhase::{Down, Move, Up};
+
+    let mut engine = Engine::new();
+    let mut rt = GestureRuntime::new();
+    for (node, dsl, expected) in [
+        (1, "pan(x,slop=1)", 1),
+        (2, "pan(x,slop=1); photo-transform(); simultaneous(0,1)", 0),
+    ] {
+        seed_all(&mut engine, node, None);
+        rt.register_dsl(node, dsl).unwrap();
+        let t = node as f64;
+        let (releases, _) = contact_trace(
+            &mut rt,
+            &mut engine,
+            node,
+            &[
+                (1, Down, 150., 50., t),
+                (1, Move, 148., 50., t + 0.05),
+                (1, Up, 148., 50., t + 0.10),
+            ],
+        );
+        assert_eq!(releases.len(), expected);
+    }
+}
+
+#[test]
 fn photo_paging_reports_a_single_finger_before_the_transform() {
     use GestureCommitKind::{PanRelease, TransformRelease};
     use PointerPhase::{Cancel, Down, LostCapture, Move, Up};
@@ -530,7 +485,7 @@ fn photo_paging_reports_a_single_finger_before_the_transform() {
         rt.register_dsl(1, "pan(x); photo-transform(); simultaneous(0,1)")
             .unwrap();
         let mut run = |trace: &[_]| {
-            let (events, peak) = photo_trace(&mut rt, &mut engine, 1, trace);
+            let (events, peak) = contact_trace(&mut rt, &mut engine, 1, trace);
             (events.into_iter().map(|c| c.kind).collect::<Vec<_>>(), peak)
         };
         let drag = |t: f64| {

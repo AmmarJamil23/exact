@@ -275,16 +275,14 @@ impl GestureRuntime {
             let pid = match clause {
                 GestureClause::Program(prog) => self.register(prog.with_node(node))?,
                 GestureClause::Recognizer { mut spec, scroll } => {
-                    if let Some(feel) = self.feel {
-                        match &mut spec {
-                            GestureSpec::Pan { min_distance, .. } => {
-                                *min_distance = min_distance.max(feel.slop);
-                            }
-                            GestureSpec::Tap { max_slop, .. } => {
-                                *max_slop = max_slop.max(feel.slop);
-                            }
-                            _ => {}
+                    let photo = parsed.shares_transform(i);
+                    let slop = self.feel.map(|f| f.slop);
+                    match (&mut spec, slop) {
+                        (GestureSpec::Pan { min_distance, .. }, s) if photo || s.is_some() => {
+                            *min_distance = min_distance.max(s.unwrap_or(super::SLOP));
                         }
+                        (GestureSpec::Tap { max_slop, .. }, Some(s)) => *max_slop = max_slop.max(s),
+                        _ => {}
                     }
                     let next = self
                         .next_program_id
@@ -292,7 +290,7 @@ impl GestureRuntime {
                         .ok_or(GestureError::RecognizerLimitExceeded)?;
                     let gid = self.arena.register(node, spec, scroll)?;
                     // The photo owns Translate. Its simultaneous pan only reports a release.
-                    let release_only = parsed.shares_transform(i) && self.arena.observe_photo(gid);
+                    let release_only = photo && self.arena.observe_photo(gid);
                     self.next_program_id = next;
                     let pid = ProgramId(next);
                     self.by_gesture.insert(gid, pid);
