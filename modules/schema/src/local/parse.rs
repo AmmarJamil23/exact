@@ -190,6 +190,53 @@ fn view_member(
     Ok(())
 }
 
+// Only local declarations use this vocabulary. Standard packages supply typed grants.
+fn capability(name: &str) -> Result<GrantSpec, String> {
+    const NAMES: &[&str] = &[
+        "auth.callback",
+        "auth.redirect",
+        "background.sync",
+        "background.transfer",
+        "clipboard.read",
+        "clipboard.write",
+        "fs.read",
+        "fs.write",
+        "geolocation",
+        apple::RECORDING,
+        "ipc.listen",
+        "local-auth",
+        "media.camera",
+        "media.microphone",
+        CALL_AUDIO,
+        "net.listen.loopback",
+        "notifications.deliver",
+        "notifications.push",
+        "photos.library",
+        "signin.apple",
+        "signin.google",
+        "webview.partition.admin",
+        "webview.partition.attach",
+    ];
+    if NAMES.contains(&name) {
+        return Ok(GrantSpec::Capability { name: name.into() });
+    }
+    let hint = match name {
+        "calls" | "voip" => format!("For an active call use media.microphone and {CALL_AUDIO}."),
+        "geolocation-background"
+        | "geolocation-always"
+        | "geolocation.background"
+        | "geolocation.always" => "Use geolocation for When In Use location only.".into(),
+        _ => {
+            let nearest = NAMES
+                .iter()
+                .min_by_key(|key| contract_syntax::edit_distance(name, key))
+                .unwrap();
+            format!("Did you mean requires {nearest}?")
+        }
+    };
+    Err(format!("Unknown provider grant {name:?}. {hint}"))
+}
+
 fn member(schema: &mut ModuleSchema, line: &str) -> Result<Option<String>, String> {
     let (kind, text) = line
         .split_once(' ')
@@ -272,9 +319,7 @@ fn member(schema: &mut ModuleSchema, line: &str) -> Result<Option<String>, Strin
             if text.is_empty() || !text.split('.').all(|s| is_slug(s) || is_ident(s)) {
                 return Err("expected a capability name".into());
             }
-            schema.slices[0]
-                .grants
-                .push(GrantSpec::Capability { name: text.into() });
+            schema.slices[0].grants.push(capability(text)?);
             return Ok(None);
         }
         _ => return Err(format!("unknown module member {kind}")),

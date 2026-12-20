@@ -152,6 +152,8 @@ pub(crate) fn classify_and_compile(
             (c.plan.plan().clone(), c.map, true, account)
         }
     };
+    exact_module_schema::local::admit_ios(req.app_dir, &plan, exact_core_link::plan_uses_video)
+        .map_err(|message| StampError::new("stamp.manifest-invalid", message))?;
     if let Err(errors) = contract::check_plan_target(&plan, "ios", Some(&map), &contract_path) {
         for err in errors {
             contract_reason(&mut reasons, "target_unsupported", err.to_string());

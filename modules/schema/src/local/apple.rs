@@ -59,7 +59,7 @@ impl From<String> for AppleAccessError {
 }
 
 pub const CALL_AUDIO: &str = "media.microphone.background";
-const RECORDING: &str = "geolocation.background-updates";
+pub(super) const RECORDING: &str = "geolocation.background-updates";
 const PURPOSE: &str = "NSLocationWhenInUseUsageDescription";
 
 pub(super) fn check_recording(grants: &[GrantSpec], target: Target) -> Result<(), String> {
@@ -76,11 +76,6 @@ pub(super) fn check_recording(grants: &[GrantSpec], target: Target) -> Result<()
             ));
         }
         return Ok(());
-    }
-    for name in ["calls", "voip"] {
-        if requires(name) {
-            return Err(format!("Remove requires {name} from module.contract. For an active call use media.microphone and {CALL_AUDIO}."));
-        }
     }
     for (extra, base) in [(RECORDING, "geolocation"), (CALL_AUDIO, "media.microphone")] {
         if requires(extra) && !requires(base) {
@@ -120,9 +115,40 @@ fn location_keys(manifest: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Only the scheduler knows which modes the declared tasks emit.
+pub fn check_scheduled_modes(manifest: &Value, derived: &[String]) -> Result<(), String> {
+    for mode in manifest["host"]["ios"]["backgroundModes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if matches!(mode.as_str(), Some("fetch" | "processing"))
+            && !derived.iter().any(|d| mode == d)
+        {
+            return Err(format!("Remove {mode} from host.ios.backgroundModes or declare the corresponding task in background_tasks."));
+        }
+    }
+    Ok(())
+}
+
 /// App approvals cover the union of selected providers, including an empty selection.
 pub fn check_ios_grants(manifest: &Value, selected: &BTreeSet<GrantSpec>) -> Result<(), String> {
     location_keys(manifest)?;
+    if let Some(raw) = manifest["host"]["ios"].get("backgroundModes") {
+        for mode in raw
+            .as_array()
+            .ok_or("Use an array for host.ios.backgroundModes.")?
+        {
+            let hint = match mode.as_str() {
+                Some("fetch" | "processing") => continue,
+                Some("audio" | "calls" | "voip") => format!("For an active call, require media.microphone and {CALL_AUDIO} on one iOS provider and approve both in app.json grants."),
+                _ => "The builder derives modes from background_tasks and selected provider grants.".into(),
+            };
+            return Err(format!(
+                "Remove {mode} from host.ios.backgroundModes. {hint}"
+            ));
+        }
+    }
     for grant in manifest["grants"]
         .as_array()
         .into_iter()
@@ -153,6 +179,10 @@ pub fn apple_access(
     let manifest = release::read_manifest(app)?;
     check_recording(required, target)?;
     let permissions = &manifest["apple"]["permissions"];
+    let call = target == Target::Ios
+        && required
+            .iter()
+            .any(|grant| matches!(grant, GrantSpec::Capability { name } if name == CALL_AUDIO));
     for grant in required {
         if let (Target::Ios, GrantSpec::Capability { name }) = (target, grant) {
             if matches!(name.as_str(), "fs.read" | "fs.write") {
@@ -220,14 +250,6 @@ pub fn apple_access(
                 result.background_modes.insert("location".into());
                 continue;
             }
-            "geolocation-background"
-            | "geolocation-always"
-            | "geolocation.background"
-            | "geolocation.always"
-                if target == Target::Ios =>
-            {
-                return Err(format!("{id} cannot request {name} on iOS. Use geolocation for When In Use location only.").into());
-            }
             _ => continue,
         };
         let purpose = permissions[key]
@@ -240,9 +262,23 @@ pub fn apple_access(
                 ),
                 missing_purpose: Some(key),
             })?;
+        if call && name == "media.microphone" && placeholder(purpose) {
+            return Err(format!(
+                "Replace the placeholder in app.json apple.permissions.{key} with the reason {id} uses the microphone while locked."
+            ).into());
+        }
         result.purposes.insert(key.into(), purpose.into());
     }
     Ok(result)
+}
+
+fn placeholder(text: &str) -> bool {
+    matches!(
+        text.trim_matches(['.', '…']).to_ascii_lowercase().as_str(),
+        "" | "todo" | "tbd" | "placeholder" | "fixme" | "replace me" | "changeme"
+    ) || (text.starts_with("$(") && text.ends_with(')'))
+        || (text.starts_with("${") && text.ends_with('}'))
+        || (text.starts_with('<') && text.ends_with('>'))
 }
 
 pub struct AppleProvider {

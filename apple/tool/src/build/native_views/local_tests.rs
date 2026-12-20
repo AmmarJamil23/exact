@@ -1180,7 +1180,7 @@ component App:
     assert!(!pkg.background_calls);
     assert!(pkg.background_modes.is_empty());
 
-    call_provider(app.path(), "voice");
+    super::call_audio_tests::call_provider(app.path(), "voice");
     let mut mixed = app_json.clone();
     mixed["packages"] = serde_json::json!([PACKAGE_ID, "local/voice"]);
     mixed["link"] = serde_json::json!(["local/voice"]);

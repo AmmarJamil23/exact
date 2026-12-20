@@ -819,6 +819,42 @@ class Products(unittest.TestCase):
         dwarf.write_bytes(b"debug info")
         return root, meta, app, info
 
+    def test_call_audio_matches_the_selected_provider_at_import_and_publication(self):
+        root, meta, bundle, info = self.unsigned_archive()
+        meta["product"] = "ios-archive"
+        meta["rehearsal"] = False
+        info["NSMicrophoneUsageDescription"] = "Talk while locked."
+        (bundle / "_CodeSignature").mkdir()
+        for name in ("embedded.mobileprovision", "_CodeSignature/CodeResources"):
+            (bundle / name).write_bytes(b"signed")
+        grant = "media.microphone.background"
+        for approved, modes, stale in [(False, ["audio"], False), (True, [], False),
+                                       (True, ["audio", "audio"], False), (True, ["audio"], True)]:
+            names = ["media.microphone"] + ([grant] if approved else [])
+            receipt = {"grants": [{"kind": "capability", "name": n} for n in names],
+                       "implementations": {"local/voice": "current"}}
+            manifest = {"app": {"id": meta["id"], "name": meta["name"]}, "grants": names,
+                        "apple": {"permissions": {"NSMicrophoneUsageDescription": "Talk while locked."}}}
+            (self.app / "app.json").write_bytes(release.encode(manifest))
+            meta["source"] = release.source_id(self.app)
+            info["UIBackgroundModes"] = modes
+            (bundle / "Info.plist").write_bytes(release.plistlib.dumps(info))
+            archived = dict(receipt, implementations={"local/voice": "old"}) if stale else receipt
+            (bundle / "ExactModules.json").write_bytes(release.encode(archived))
+            args = SimpleNamespace(app=self.app, out=self.root / f"imported-{approved}-{len(modes)}", kind="ios-archive",
+                                   archive=root / "App.xcarchive", compiler=meta["compiler"],
+                                   plan_sha256=meta["plan"], version="1.0", build_number="1", rehearsal=False)
+            with patch.object(worker, "run", return_value=meta["compiler"]), \
+                 patch.object(release, "apple_archive", return_value=(meta["native"], meta["plan"])), \
+                 patch.object(release, "inspect_modules", return_value=receipt):
+                with self.subTest(approved=approved, modes=modes, stale=stale, step="import"), \
+                     self.assertRaisesRegex(ValueError, grant):
+                    worker.prepare(args)
+                for mode in ("plan", "inspect", "export"):
+                    with self.subTest(approved=approved, modes=modes, stale=stale, step=mode), \
+                         self.assertRaisesRegex(ValueError, grant):
+                        self.preview(root, meta, self.root / "output" if mode == "export" else "", mode)
+
     def test_store_checks_declared_apple_purposes_without_a_provider(self):
         root, meta, app, info = self.unsigned_archive()
         key = "NSMicrophoneUsageDescription"

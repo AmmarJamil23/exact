@@ -59,10 +59,8 @@ fn inspect(app: &Path, name: &str, request: &Request) -> Result<Outcome, String>
         _ => return Err(format!("No app-owned provider host for {name:?}")),
     };
     let plan = contract::compile_path(&app.join("app.contract")).map_err(|e| e.message)?;
-    let release = local::inspect(app, &plan, target)?;
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(app.join("app.json")).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    let release = local::inspect_update(app, &plan, target, exact_core_link::plan_uses_video)?;
+    let manifest = contract::Manifest::read(app)?.json;
     let linked = manifest["link"]
         .as_array()
         .into_iter()

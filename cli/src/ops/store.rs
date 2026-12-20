@@ -113,6 +113,7 @@ pub(super) fn export(
     };
     let output = (|| -> std::io::Result<_> {
         let mut cmd = Command::new("python3");
+        cmd.env("EXACT_PUBLISHER_CLI", std::env::current_exe()?);
         cmd.current_dir(&request.cwd).args(["-I", "-B", "-c"]);
         // Load only the two shipped modules, even when the app has files of the same name.
         let scripts;

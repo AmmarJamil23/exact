@@ -216,7 +216,6 @@ fn build_at(
         None => return Err("app source needs a parent directory".into()),
     };
     let manifest = contract::Manifest::read(app_dir).map_err(Failure::check)?;
-    crate::admit::background_modes(&manifest).map_err(Failure::check)?;
     let manifest_id = publication::manifest_id(&action, &manifest, options)?;
     let versions = manifest_id
         .as_ref()

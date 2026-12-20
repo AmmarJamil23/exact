@@ -797,7 +797,14 @@ fn seeded_call_audio_requires_both_approvals_and_a_purpose() {
         let error = provider_release(&app, PAIRED, &doc).unwrap_err();
         assert!(error.contains(&format!("Add {missing} ")), "{error}");
     }
-    for blank in [Value::Null, "   ".into()] {
+    for blank in [
+        Value::Null,
+        "   ".into(),
+        " TODO ".into(),
+        "Placeholder".into(),
+        "TBD".into(),
+        "$(PURPOSE)".into(),
+    ] {
         let mut doc = call_manifest();
         doc["apple"]["permissions"][MIC_KEY] = blank;
         let error = provider_release(&app, PAIRED, &doc).unwrap_err();
@@ -839,7 +846,8 @@ fn seeded_call_audio_requires_a_new_binary_even_with_microphone_access() {
     let mut doc = call_manifest();
     let call = provider_release(&app, PAIRED, &doc).unwrap();
     let reject = |old: &Release| {
-        assert!(old.check(&call).is_err());
+        let error = old.check(&call).unwrap_err();
+        assert!(error.contains("new store build"), "{error}");
         assert!(!call
             .delivery_capabilities()
             .is_subset(&old.delivery_capabilities()));
@@ -863,4 +871,17 @@ fn seeded_call_audio_requires_a_new_binary_even_with_microphone_access() {
     let empty = release_for(&app.0, Target::Ios, "map", &[]).unwrap();
     reject(&empty);
     call.check(&empty).unwrap();
+}
+
+#[test]
+fn seeded_provider_grant_typo_points_to_the_declaration() {
+    let app = App::new();
+    let typo = "media.microphone.backgroud";
+    let mut doc = call_manifest();
+    doc["grants"] = serde_json::json!([MIC, typo]);
+    provider(&app, &format!("{MIC}\n  requires {typo}"), &doc);
+    let error = interface(&app.0, "local/scanner").unwrap_err();
+    for part in ["module.contract", "line 3", typo, CALL] {
+        assert!(error.contains(part), "{error}");
+    }
 }

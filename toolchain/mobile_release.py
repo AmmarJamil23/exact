@@ -584,17 +584,44 @@ def apple_archive(archive, meta, signed=True):
     return native, plan
 
 
-def apple_purposes(bundle):
+def inspect_modules(app, checkout):
+    # The publisher uses its own installed CLI. Only the checkout worker builds tools.
+    command = (["cargo", "run", "--locked", "--offline", "--quiet", "-p", "exact-cli", "--bin", "exact", "--"]
+               if checkout else [require("EXACT_PUBLISHER_CLI")])
+    result = subprocess.run([*command, "module", "inspect", "ios", "--app", app, "--json"],
+                            cwd=checkout, stdout=subprocess.PIPE, check=False)
+    report = json.loads(result.stdout)
+    if result.returncode:
+        raise ValueError(report["findings"][0]["message"])
+    return report["result"]["surface"]
+
+
+def apple_access(bundle):
     info = plistlib.loads((bundle / "Info.plist").read_bytes())
-    return {key: value for key, value in info.items() if key.endswith("UsageDescription")}
+    modes = info.get("UIBackgroundModes", [])
+    check(isinstance(modes, list) and all(isinstance(m, str) for m in modes),
+          "Use a string array for UIBackgroundModes.")
+    receipt = bundle / "ExactModules.json"
+    return ({key: value for key, value in info.items() if key.endswith("UsageDescription")},
+            modes, json.loads(receipt.read_bytes()) if receipt.exists() else None)
 
 
-def check_apple_purposes(archive, config):
+def check_apple_access(archive, app, config, checkout=None):
+    purposes, modes, archived = apple_access(only(archive / "Products/Applications", "*.app"))
+    grant = "media.microphone.background"
+    check("voip" not in modes and "calls" not in modes, f"Remove unsupported call modes. Use {grant} for active calls.")
+    if ("audio" in modes or grant in config.get("grants", []) or archived is not None
+            or config.get("host", {}).get("ios", {}).get("backgroundModes")
+            or any(name.startswith("local/") for name in config.get("packages", []))):
+        expected = inspect_modules(app, checkout)
+        capability = {"kind": "capability", "name": grant}
+        approved = capability in expected["grants"]
+        check(modes.count("audio") == int(approved),
+              f"Rebuild the archive so UIBackgroundModes includes audio exactly once with {grant} and never without it.")
+        if approved or (archived and capability in archived["grants"]):
+            check(archived == expected, f"Rebuild the archive with the selected {grant} provider and its ExactModules.json.")
     declared = config.get("apple", {}).get("permissions", {})
     check(isinstance(declared, dict), "Use an object for app.json apple.permissions.")
-    if not declared:
-        return
-    purposes = apple_purposes(only(archive / "Products/Applications", "*.app"))
     for key, text in declared.items():
         field = f"app.json apple.permissions.{key}"
         check(isinstance(text, str) and text.strip(), f"Supply a nonblank purpose in {field}.")
@@ -609,7 +636,7 @@ def check_apple_purposes(archive, config):
 def apple_resources(app):
     launch = app / "launch.exls"
     return (sha(app / "PrivacyInfo.xcprivacy"), sha(launch) if launch.exists() else None,
-            apple_purposes(app))
+            apple_access(app))
 
 
 def sign_apple(root, meta, work, out):
@@ -648,7 +675,7 @@ def sign_apple(root, meta, work, out):
     (app / binary).chmod(0o755)
     check(apple_product(app, meta, True) == expected, "export changed native identity or plan")
     check(apple_resources(app) == approved,
-          "export changed approved launch data, privacy manifest or usage descriptions")
+          "export changed approved launch data, privacy manifest, usage descriptions, modes or module receipt")
     if unsigned:
         shutil.make_archive(str(out / "signed.xcarchive"), "zip", root, archive.name)
     shutil.make_archive(str(out / "symbols"), "zip", archive, "dSYMs")
@@ -682,7 +709,7 @@ def approve(app, root, approval, platform, version, build):
         check(all(name.startswith("App.xcarchive/") for name in meta["files"]), "extra worker files")
         check(re.fullmatch(r"[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", meta["native"]),
               "invalid archive UUID")
-        check_apple_purposes(root / "App.xcarchive", config)
+        check_apple_access(root / "App.xcarchive", app, config)
     origin = "local-unattested"
     if os.getenv("EXACT_WORKER_PUBLIC_KEY") or os.getenv("EXACT_WORKER_SIGNATURE"):
         run("openssl", "dgst", "-sha256", "-verify", require("EXACT_WORKER_PUBLIC_KEY"),

@@ -242,12 +242,6 @@ fn resolve_packages(
             return Err(format!("Swift target {module} belongs to both {first} and {id}").into());
         }
         let access = provider.access;
-        if access.background_modes.contains("audio") && exact_core_link::plan_uses_video(plan) {
-            return Err(format!(
-                "UIKit video playback can change AVAudioSession. Remove video or the {} requirement from {id}.",
-                local::CALL_AUDIO
-            ).into());
-        }
         result.temporary_files |= provider.temporary_files;
         result.purposes.extend(access.purposes);
         result.background_modes.extend(access.background_modes);
@@ -357,7 +351,14 @@ fn resolve_packages(
     result
         .routes
         .retain(|scheme, _| !result.callbacks.contains(scheme));
-    result.receipt = local::release(app, plan, target)?;
+    result.receipt = if target == Target::Ios {
+        local::admit_ios(app, plan, exact_core_link::plan_uses_video)?
+            .map(|release| serde_json::to_vec_pretty(&release))
+            .transpose()
+            .map_err(|e| e.to_string())?
+    } else {
+        local::release(app, plan, target)?
+    };
     Ok(result)
 }
 

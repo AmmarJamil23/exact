@@ -232,3 +232,78 @@ fn installed_build_checks_the_pin_before_planning_or_exporting() {
         assert!(!app.join(".exact/build").exists());
     }
 }
+
+#[test]
+fn seeded_ios_call_admission_precedes_host_selection_and_receipt_export() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    let module = app.join("modules/voice");
+    fs::create_dir_all(module.join("ios")).unwrap();
+    fs::write(module.join("ios/Voice.swift"), "").unwrap();
+    fs::write(
+        module.join("module.contract"),
+        "module:\n  requires media.microphone\n  requires media.microphone.background\n  present join() -> unit\n",
+    )
+    .unwrap();
+    let source = r#"use join from "local/voice"
+component App:
+  action talk:
+    join()
+  view:
+    column:
+      button "Join" press=talk
+"#;
+    let entry = app.join("app.contract");
+    fs::write(&entry, source).unwrap();
+    let mut config = json!({
+        "app":{"id":"org.example.talk","name":"Talk"},
+        "packages":["local/voice"],"grants":["media.microphone","media.microphone.background"]
+    });
+    let run = |cmd: &str| {
+        let args = cmd
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        exact_cli::run(&args, app)
+    };
+    let commands = [
+        "check ios",
+        "build ios --sdk simulator --plan",
+        "build ios --unsigned --profile app-drop --plan",
+        "build ios --sdk device --plan",
+        "build ios --release --plan",
+        "module inspect ios",
+    ];
+    let mut failures = vec![];
+    let mut refuse = |doc: &serde_json::Value, reason: &str| {
+        fs::write(app.join("app.json"), doc.to_string()).unwrap();
+        let signing =
+            "build ios --sign-identity Test --provisioning-profile missing.mobileprovision";
+        for cmd in commands
+            .into_iter()
+            .chain(cfg!(target_os = "macos").then_some(signing))
+        {
+            let out = run(cmd);
+            if out.verdict == Verdict::Pass
+                || !out.findings.iter().any(|f| f.message.contains(reason))
+            {
+                failures.push(format!("{cmd} expected {reason}, got {:?}", out.findings));
+            }
+        }
+    };
+    let key = "NSMicrophoneUsageDescription";
+    refuse(&config, key);
+    config["apple"]["permissions"][key] = json!("Talk while locked.");
+    fs::write(app.join("app.json"), config.to_string()).unwrap();
+    for cmd in commands {
+        let out = run(cmd);
+        assert_eq!(out.verdict, Verdict::Pass, "{cmd}: {:?}", out.findings);
+    }
+    let mut manual = config.clone();
+    manual["host"]["ios"]["backgroundModes"] = json!(["audio"]);
+    refuse(&manual, "media.microphone.background");
+    fs::write(entry, format!("{source}      video \"assets/demo.mp4\"\n")).unwrap();
+    refuse(&config, "AVAudioSession");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

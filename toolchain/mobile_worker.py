@@ -264,6 +264,7 @@ def prepare(args):
             release.inventory(args.archive)
             archive = dest / "App.xcarchive"
             shutil.copytree(args.archive, archive)
+            release.check_apple_access(archive, app, json.loads((app / "app.json").read_bytes()), ROOT)
             meta["native"], meta["plan"] = release.apple_archive(archive, meta)
             check(meta["plan"] == args.plan_sha256, "archive differs from approved plan")
         check(release.source_id(app) == meta["source"], "app changed during build")

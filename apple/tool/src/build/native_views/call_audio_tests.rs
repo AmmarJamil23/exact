@@ -1,7 +1,7 @@
 use super::*;
 use std::fs;
 
-fn call_provider(app: &Path, slug: &str) {
+pub(super) fn call_provider(app: &Path, slug: &str) {
     let dir = app.join("modules").join(slug);
     fs::create_dir_all(dir.join("ios")).unwrap();
     fs::write(dir.join("ios/Provider.swift"), "").unwrap();
@@ -147,4 +147,22 @@ fn seeded_call_audio_refuses_undeclared_background_modes() {
         {"id":"upload","kind":"processing","handler":"upload"}
     ]);
     check(&doc).unwrap();
+}
+
+#[test]
+fn seeded_resident_refuses_manual_call_audio_before_publication() {
+    use crate::build::resident::Resident;
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    fs::write(
+        app.join("app.contract"),
+        "component App:\n  view:\n    text \"Hello\"\n",
+    )
+    .unwrap();
+    fs::write(app.join("app.json"), r#"{"app":{"id":"org.example.talk","name":"Talk"},"host":{"ios":{"backgroundModes":["audio"]}}}"#).unwrap();
+    let error = Resident::preflight("talk", app).unwrap_err();
+    assert!(
+        error.to_string().contains("media.microphone.background"),
+        "{error}"
+    );
 }

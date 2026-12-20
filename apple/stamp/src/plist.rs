@@ -512,14 +512,12 @@ impl PlistOptions {
     ) -> Result<Self, StampError> {
         let tasks = background_tasks_from_manifest(&self.bundle_id, manifest)?;
         let slots = ios_background_slots(&tasks);
-        self.add_background_modes(slots.iter().map(|slot| {
-            if slot.processing {
-                "processing"
-            } else {
-                "fetch"
-            }
-            .to_owned()
+        self.add_background_modes(slots.iter().map(|slot| match slot.processing {
+            true => "processing".into(),
+            false => "fetch".into(),
         }));
+        exact_module_schema::local::check_scheduled_modes(&manifest.json, &self.background_modes)
+            .map_err(|error| StampError::new("stamp.manifest-invalid", error))?;
         self.background_task_identifiers = slots.into_iter().map(|s| s.identifier).collect();
         Ok(self)
     }

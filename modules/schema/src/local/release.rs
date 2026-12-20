@@ -61,6 +61,22 @@ impl Release {
     /// A candidate can drop a package or use a public sibling. Native changes
     /// always require a fresh artifact, even with an unchanged public schema.
     pub fn check(&self, candidate: &Self) -> Result<(), String> {
+        self.check_native(candidate).map_err(|reason| {
+            if self.target == Target::Ios && candidate.requires_call_audio() {
+                format!("{reason}. Call audio through lock needs a new store build.")
+            } else {
+                reason
+            }
+        })
+    }
+
+    fn requires_call_audio(&self) -> bool {
+        self.grants.contains(&GrantSpec::Capability {
+            name: CALL_AUDIO.into(),
+        })
+    }
+
+    fn check_native(&self, candidate: &Self) -> Result<(), String> {
         let id = &self.surface.artifact_id;
         if self.target == Target::Web {
             return Err("web providers require a new immutable publication".into());
@@ -317,20 +333,50 @@ pub(super) fn release_for(
     })
 }
 
+/// Admit the selected iOS providers before choosing a host or exporting update authority.
+/// The host supplies its video predicate because the plan also represents audio as Video.
+pub fn admit_ios(
+    app: &Path,
+    plan: &exact_plan::Plan,
+    uses_video: fn(&exact_plan::Plan) -> bool,
+) -> Result<Option<Release>, String> {
+    if !has_local_provider(plan) {
+        check_ios_grants(&read_manifest(app)?, &BTreeSet::new())?;
+        return Ok(None);
+    }
+    let record = selection(app, plan, Target::Ios)?;
+    if record.requires_call_audio() {
+        let recorder = plan.modules.iter().any(|row| {
+            provider_interface(plan.str(row.package)) == media::PACKAGE_ID
+                && matches!(plan.str(row.declared), media::START | media::STOP)
+        });
+        let conflict = if recorder {
+            Some(media::PACKAGE_ID)
+        } else if uses_video(plan) {
+            Some("UIKit video")
+        } else {
+            None
+        };
+        if let Some(owner) = conflict {
+            return Err(format!("{owner} also configures AVAudioSession. Remove it or the provider requiring {CALL_AUDIO}."));
+        }
+    }
+    Ok(Some(record))
+}
+
+fn has_local_provider(plan: &exact_plan::Plan) -> bool {
+    plan.package_extensions()
+        .values()
+        .any(|pkg| provider_interface(pkg).starts_with("local/"))
+}
+
 /// No release record and no file for apps without a selected local provider.
 pub fn release(
     app: &Path,
     plan: &exact_plan::Plan,
     target: Target,
 ) -> Result<Option<Vec<u8>>, String> {
-    if !plan
-        .package_extensions()
-        .values()
-        .any(|pkg| provider_interface(pkg).starts_with("local/"))
-    {
-        if target == Target::Ios {
-            check_ios_grants(&read_manifest(app)?, &BTreeSet::new())?;
-        }
+    if !has_local_provider(plan) {
         return Ok(None);
     }
     let record = inspect(app, plan, target)?;
@@ -340,7 +386,31 @@ pub fn release(
 }
 
 /// The empty candidate remains inspectable when an update removes its last use.
+pub fn inspect_update(
+    app: &Path,
+    plan: &exact_plan::Plan,
+    target: Target,
+    uses_video: fn(&exact_plan::Plan) -> bool,
+) -> Result<Release, String> {
+    if target == Target::Ios {
+        if let Some(record) = admit_ios(app, plan, uses_video)? {
+            return Ok(record);
+        }
+    }
+    inspect(app, plan, target)
+}
+
 pub fn inspect(app: &Path, plan: &exact_plan::Plan, target: Target) -> Result<Release, String> {
+    let record = selection(app, plan, target)?;
+    if record.requires_call_audio() {
+        return Err(format!(
+            "Use iOS admission to check AVAudioSession ownership for {CALL_AUDIO}."
+        ));
+    }
+    Ok(record)
+}
+
+fn selection(app: &Path, plan: &exact_plan::Plan, target: Target) -> Result<Release, String> {
     let packages = plan
         .package_extensions()
         .into_values()
@@ -353,17 +423,5 @@ pub fn inspect(app: &Path, plan: &exact_plan::Plan, target: Target) -> Result<Re
         .as_str()
         .or_else(|| manifest["id"].as_str())
         .ok_or("local modules need an app.id for a release")?;
-    let record = release_for(app, target, id, &packages)?;
-    if target == Target::Ios
-        && plan.modules.iter().any(|row| {
-            provider_interface(plan.str(row.package)) == media::PACKAGE_ID
-                && matches!(plan.str(row.declared), media::START | media::STOP)
-        })
-        && record.grants.contains(&GrantSpec::Capability {
-            name: CALL_AUDIO.into(),
-        })
-    {
-        return Err(format!("{} also configures AVAudioSession. Remove its recording operations or the provider requiring {CALL_AUDIO}.", media::PACKAGE_ID));
-    }
-    Ok(record)
+    release_for(app, target, id, &packages)
 }

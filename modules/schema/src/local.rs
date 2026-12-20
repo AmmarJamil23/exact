@@ -9,8 +9,8 @@ pub mod media;
 
 mod apple;
 pub use apple::{
-    apple_access, apple_provider, bind_apple_calls, check_ios_grants, provider_interface,
-    AppleAccess, AppleAccessError, AppleProvider, CALL_AUDIO,
+    apple_access, apple_provider, bind_apple_calls, check_ios_grants, check_scheduled_modes,
+    provider_interface, AppleAccess, AppleAccessError, AppleProvider, CALL_AUDIO,
 };
 mod linux;
 pub use linux::{linux_access, LinuxAccess};
@@ -18,7 +18,7 @@ mod parse;
 mod release;
 #[cfg(test)]
 use release::release_for;
-pub use release::{inspect, protocol_routes, release, Release};
+pub use release::{admit_ios, inspect, inspect_update, protocol_routes, release, Release};
 
 fn valid_scheme(scheme: &str) -> bool {
     scheme

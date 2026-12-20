@@ -180,33 +180,6 @@ pub(crate) fn fresh_entry(
         .map_err(|error| format!("/start_url {error}"))
 }
 
-pub(crate) fn background_modes(manifest: &contract::Manifest) -> Result<(), String> {
-    let Some(raw) = manifest.json["host"]["ios"].get("backgroundModes") else {
-        return Ok(());
-    };
-    let modes = raw
-        .as_array()
-        .ok_or("Use an array for host.ios.backgroundModes.")?;
-    let scheduled = exact_apple_stamp::plist::PlistOptions::minimal(&manifest.id, &manifest.name)
-        .with_background_tasks(manifest)
-        .map_err(|error| error.message)?;
-    for mode in modes {
-        // Provider admission explains how to avoid a fatal location configuration.
-        if mode == "location" || scheduled.background_modes.iter().any(|m| mode == m) {
-            continue;
-        }
-        let hint = match mode.as_str() {
-            Some("fetch" | "processing") => "Declare the corresponding task in background_tasks.",
-            Some("audio" | "voip" | "calls") => "For an active call, require media.microphone and media.microphone.background on one iOS provider and approve both in app.json grants.",
-            _ => "The builder derives background modes from background_tasks and selected provider grants.",
-        };
-        return Err(format!(
-            "Remove {mode} from host.ios.backgroundModes. {hint}"
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn audio(
     plan: &Plan,
     manifest: &serde_json::Value,
@@ -312,13 +285,13 @@ pub fn check_ios_plan(
         check(exact_apple_stamp::classify::unlinked_wakelock(plan));
         check(exact_apple_stamp::classify::unlinked_orientationlock(plan));
     }
-    if let Err(message) = background_modes(&manifest) {
-        refusals.push(app_error(
-            Some("host.ios.backgroundModes".into()),
-            message,
-            None,
-        ));
-    } else if let Err(message) = audio(plan, &manifest.json, standalone) {
+    if manifest.json.pointer("/host/ios/backgroundModes").is_some() {
+        let options = exact_apple_stamp::plist::PlistOptions::minimal(&manifest.id, &manifest.name);
+        if let Err(error) = options.with_background_tasks(&manifest) {
+            check(Some(("host.ios.backgroundModes", &error.message)));
+        }
+    }
+    if let Err(message) = audio(plan, &manifest.json, standalone) {
         refusals.push(app_error(
             Some("node.Audio".into()),
             message.into(),
@@ -400,53 +373,29 @@ pub fn check_ios_plan(
         .map(|entries| entries.keys().cloned().collect::<Vec<_>>())
         .unwrap_or_default();
     let mut has_hatches = false;
-    let legacy = local::legacy_requests(plan, exact_module_schema::Target::Ios);
-    let check_packages = if is_origin {
-        !legacy.hatches.is_empty()
-    } else {
-        !legacy.uses.is_empty()
-            || !legacy.hatches.is_empty()
-            || exact_core_link::plan_uses_native_views(plan)
-            || local::has_calls(plan)
-            || local::has_views(plan)
-    };
-    if check_packages {
-        let requests = if is_origin {
-            local::LegacyRequests {
-                uses: Vec::new(),
-                hatches: legacy.hatches,
-            }
-        } else {
-            legacy
-        };
-        match local::check_with_requests(plan, app_dir, exact_module_schema::Target::Ios, requests)
-        {
-            Ok(packages) => {
-                omitted.retain(|key| !packages.purposes.contains_key(key));
-                has_hatches = packages.has_hatches();
-                if has_hatches && !standalone {
-                    refusals.push(app_error(
-                        Some("host.ios.hatches.standalone".into()),
-                        "UIKit element hatches require a standalone UIKit app".into(),
-                        Some(
-                            "remove `modules/apple/*.swift` hatches or build a standalone UIKit app"
-                                .into(),
-                        ),
-                    ));
-                }
-            }
-            Err(errors) => refusals.extend(errors.into_iter().map(IosAdmissionRefusal::from)),
-        }
-    } else if let Err(message) =
-        exact_module_schema::local::check_ios_grants(&manifest.json, &BTreeSet::new())
-    {
-        refusals.push(app_error(None, message, None));
-    }
+    let target = exact_module_schema::Target::Ios;
+    let mut requests = local::legacy_requests(plan, target);
     if is_origin {
-        return refusals.is_empty().then_some(omitted).ok_or(refusals);
+        requests.uses.clear();
     }
-
-    if !check_links {
+    match local::check_with_requests(plan, app_dir, target, requests) {
+        Ok(packages) => {
+            omitted.retain(|key| !packages.purposes.contains_key(key));
+            has_hatches = packages.has_hatches();
+            if has_hatches && !standalone {
+                refusals.push(app_error(
+                    Some("host.ios.hatches.standalone".into()),
+                    "UIKit element hatches require a standalone UIKit app".into(),
+                    Some(
+                        "remove `modules/apple/*.swift` hatches or build a standalone UIKit app"
+                            .into(),
+                    ),
+                ));
+            }
+        }
+        Err(errors) => refusals.extend(errors.into_iter().map(IosAdmissionRefusal::from)),
+    }
+    if is_origin || !check_links {
         return refusals.is_empty().then_some(omitted).ok_or(refusals);
     }
     let vectors = crate::selection::native(plan, "Svg");

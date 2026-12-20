@@ -248,6 +248,11 @@ fn inspect(
             message
         }
     };
+    if let Err(message) =
+        exact_module_schema::local::admit_ios(source_app, plan, exact_core_link::plan_uses_video)
+    {
+        admission.push(message.clone().into(), message);
+    }
     if let Err(error) = crate::admit::product_menus(plan) {
         let message = error.to_string();
         admission.push(error, message);
