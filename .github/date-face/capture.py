@@ -65,16 +65,17 @@ def prepare(src, bundle, out):
     write(out / "source.json", dict(product=PIN, inputs=inputs, plist=sha(bundle / "Info.plist"),
                                     recipe=sha(Path(__file__)), requestedLocales=LOCALES))
 
-def logged(path, *argv, timeout):
+def logged(path, *argv, timeout, cwd=None):
     start = time.time()
     rc = None
     try:
         with path.open("xb") as file:
-            rc = sp.run(argv, stdout=file, stderr=sp.STDOUT, timeout=timeout).returncode
+            rc = sp.run(argv, cwd=cwd, stdout=file, stderr=sp.STDOUT, timeout=timeout).returncode
             if rc:
                 raise sp.CalledProcessError(rc, argv)
     finally:
-        write(path.with_suffix(".step.json"), dict(argv=list(map(str, argv)), exit=rc, start=start, end=time.time()))
+        write(path.with_suffix(".step.json"), dict(argv=list(map(str, argv)), exit=rc, start=start,
+              end=time.time(), cwd=str(cwd or Path.cwd())))
 
 def save_visit(source, dest):
     with dest.open("xb") as f:
