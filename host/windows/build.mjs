@@ -301,8 +301,15 @@ export function assertNoVcRuntimeImports(path, bytes = readFileSync(path)) {
   }
 }
 
-function readWindowsReceipt(path) {
-  try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; }
+function readWindowsReceipt(path, run) {
+  try {
+    // Recheck the full text on each launch. A replacement can preserve both size and mtime.
+    const text = readFileSync(path, 'utf8');
+    if (run?.receipt?.text === text) return run.receipt.build;
+    const build = JSON.parse(text);
+    if (run && build?.trust === 'development') run.receipt = { text, build };
+    return build;
+  } catch { return null; }
 }
 
 const hasPaths = rows => Array.isArray(rows) && rows.every(row => typeof row?.path === 'string');
@@ -314,8 +321,8 @@ export function readPackagedBuild(output) {
   return hasDigests(build?.products) ? build : null;
 }
 
-export function readWindowsCompilerBuild(path, app) {
-  const build = readWindowsReceipt(path);
+export function readWindowsCompilerBuild(path, app, run) {
+  const build = readWindowsReceipt(path, run);
   if (build?.version !== 1) return null;
   const { binary, sourceInputs: sources, compat, products, settings } = build;
   if (compat?.inputs?.platform !== 'windows' || compat.inputs.app !== app.id || sources?.inventory?.paths?.[0] !== app.dir) return null;

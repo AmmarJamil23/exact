@@ -1019,19 +1019,21 @@ test('private Windows tests share input reads across sessions and reloads only w
       settings: { dir, env: { PROBE_ENDPOINT: { source: 'environment', value: 'built', launch: true } } },
       products: [{ path: exe, sha256: digest(exe) }],
     };
-    write(receipt, JSON.stringify(build));
+    const original = JSON.stringify(build);
+    write(receipt, original);
     const app = apps.resolveApp(dir), save = () => writePackagedReceipt(app, build, output, [{ path: web, sha256: digest(web) }]);
     save();
     const authored = { properties: [], tests: [{ name: 'first', steps: [{ op: 'reload', line: 1 }] }, { name: 'second', steps: [] }] };
     const run = atResult => runTests({ host: 'windows', app: dir, env, authored, file: resolve(dir, 'app.test.contract'), atResult });
+    using parses = spyOn(JSON, 'parse');
+    const parsed = () => parses.mock.calls.filter(([text]) => text === original).length;
     reads.mockClear();
     expect(await run()).toMatchObject({ passed: 2, failed: 0 });
-    expect(launch).toHaveBeenCalledTimes(3);
-    expect([count(input), count(source)]).toEqual([1, 1]);
+    expect([count(receipt), parsed(), count(input), count(source)]).toEqual([3, 1, 1, 1]);
+    expect([launch.mock.calls.length, count(exe), count(web)]).toEqual([3, 3, 3]);
     expect(triple).toHaveBeenCalledTimes(1);
-    expect([count(exe), count(web)]).toEqual([3, 3]);
     await expect(run(() => {
-      expect([count(input), count(source)]).toEqual([2, 2]);
+      expect([count(input), count(source), parsed()]).toEqual([2, 2, 2]);
       write(input, 'two');
       write(source, 'two');
     })).rejects.toThrow(/build is stale: helper\.rs, .*data\.txt/);
@@ -1044,7 +1046,7 @@ test('private Windows tests share input reads across sessions and reloads only w
       delete env.PROBE_ENDPOINT;
       write(receipt, JSON.stringify({ ...build, settings: { env: build.settings.env } }));
     })).rejects.toThrow(/invalid compiler build receipt/);
-    write(receipt, JSON.stringify(build));
+    write(receipt, original);
     env.PROBE_ENDPOINT = 'launch';
     for (const path of [exe, web]) {
       await expect(run(() => write(path, 'two'))).rejects.toThrow(`build is stale: ${path}`);
@@ -1055,9 +1057,9 @@ test('private Windows tests share input reads across sessions and reloads only w
     await expect(run(() => writePackagedReceipt(app, build, output))).rejects.toThrow(/package receipt/);
     save();
     const incomplete = { ...build, binary: { ...build.binary, directories: null } };
-    for (const invalid of ['{}', 'null', '{', JSON.stringify(incomplete)]) {
+    for (const invalid of ['{}', 'null', '{', JSON.stringify(incomplete), original.replace('test.probe', 'test.other')]) {
       await expect(run(() => write(receipt, invalid))).rejects.toThrow(/invalid compiler build receipt/);
-      write(receipt, JSON.stringify(build));
+      write(receipt, original);
     }
     write(receipt, JSON.stringify({ ...build, trust: 'production' }));
     reads.mockClear();

@@ -141,7 +141,7 @@ export async function openStdio({ host, plan, world, size, app, appServerUrl, en
     check.target ??= bakeTarget('windows');
     const receipt = resolve(bakeOutput(a, childEnv), `windows-${check.target}.build.json`);
     const packaged = readPackagedBuild(dirname(bin));
-    const changed = packagedBuildChanges(receipt, dirname(bin), a, { launch: childEnv, hashes: check.hashes, packaged, exe: basename(bin) });
+    const changed = packagedBuildChanges(receipt, dirname(bin), a, { launch: childEnv, run: windowsCheck, packaged, exe: basename(bin) });
     refuseStale('windows', bin, changed, rebuild);
     refuseBackendOrigin(packaged, a, rebuild);
   }

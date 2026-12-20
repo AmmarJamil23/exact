@@ -872,8 +872,8 @@ export function depInfoChanges(bin, app = null) {
 }
 
 /** Compare the Windows package and its sources with the private compiler receipt. */
-export function packagedBuildChanges(receipt, directory, app, { launch, hashes, packaged = readPackagedBuild(directory), exe = executableName(app) + '.exe' } = {}) {
-  const build = readWindowsCompilerBuild(receipt, app);
+export function packagedBuildChanges(receipt, directory, app, { launch, run, hashes = run?.hashes, packaged = readPackagedBuild(directory), exe = executableName(app) + '.exe' } = {}) {
+  const build = readWindowsCompilerBuild(receipt, app, run);
   if (!build) return [existsSync(receipt) ? 'invalid compiler build receipt' : 'missing compiler build receipt'];
   if (build.trust !== 'development') hashes = undefined;
   const changed = pendingBuildInputs(build, { includeSources: true, launch, hashes });
