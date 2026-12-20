@@ -1401,7 +1401,7 @@ fn check_with_sites(
     posts::check_targets(file, &types.shapes.ambiguous, &mut sink);
     // Each component's calls of its own actions, expanded in its own scope
     // before any body is checked (LLP 1089 D7): a child's body holds them.
-    let (mut called, refused) = contract_syntax::inline::calls::expand_file(file);
+    let (called, refused) = contract_syntax::inline::calls::expand_file(file);
     if !refused.is_empty() {
         for e in refused {
             sink.push(TypeError::new(e.id, e.message, e.span));
@@ -1418,19 +1418,12 @@ fn check_with_sites(
     } else {
         std::collections::BTreeSet::new()
     };
-    // Only the comparison check for inlined children needs the expanded
-    // declarations again. For a lone root we can move its actions into place.
-    let prepared = if called.components.len() == 1 {
-        std::mem::replace(&mut called, std::borrow::Cow::Borrowed(file))
-    } else {
-        std::borrow::Cow::Borrowed(&*called)
-    };
     let (mut expanded, refused) =
-        contract_syntax::inline::calls::lift(prepared, capture_callers, unexpanded);
+        contract_syntax::inline::calls::lift(called, capture_callers, unexpanded);
     for e in refused {
         sink.push(TypeError::new(e.id, e.message, e.span));
     }
-    owned::host_rows_by_placement(&called, &types, &expanded, &mut sink);
+    owned::host_rows_by_placement(file, &types, &expanded, &mut sink);
     if let Some(collections) = &types.shapes.collections {
         if let Err(e) = collections::check_placements(collections, &expanded, file) {
             sink.push(e);
@@ -1442,12 +1435,12 @@ fn check_with_sites(
         sink.push(e);
     }
     // A comparison in the expanded root is judged where it was written.
-    if called.components.len() > 1 {
+    if file.components.len() > 1 {
         types.shapes.expanded_comparison = Some(Arc::default());
     }
     let independent = vnext::check_root(file, &mut types, &expanded, &mut sink);
     types.components[0].surfaces = sink.surfaces.take().unwrap_or_default();
-    enums::check_authored_root(&called, &expanded, &mut types, &mut sink);
+    enums::check_authored_root(file, &mut expanded, &mut types, &mut sink);
     persist::check(file, &types, &expanded, &mut sink);
     enums::as_written(&mut types, |types| {
         vnext::check_file(file, types, &expanded, &mut sink)

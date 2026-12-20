@@ -434,13 +434,13 @@ fn expand_prepared(
     compiled: Option<&BTreeSet<String>>,
     compiled_sites: Option<&BTreeSet<(String, crate::Span)>>,
 ) -> (Expanded, Vec<SyntaxError>) {
-    // With no children, lifting needs the expanded actions only in the
-    // result. Keep the original declarations for child uses (LLP 1268.000).
+    // Child actions are appended after the root's own actions (LLP 1268.000).
     let actions = match &mut called {
-        Cow::Owned(file) if file.components.len() == 1 => {
-            Some(std::mem::take(&mut file.components[0].actions))
-        }
-        _ => None,
+        Cow::Owned(file) => file
+            .components
+            .first_mut()
+            .map(|c| std::mem::take(&mut c.actions)),
+        Cow::Borrowed(_) => None,
     };
     let file = &*called;
     let Some(source) = file.components.first() else {

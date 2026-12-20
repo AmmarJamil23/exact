@@ -244,8 +244,7 @@ pub fn expand_file(file: &File) -> (Cow<'_, File>, Vec<SyntaxError>) {
     (out, errors)
 }
 
-/// Lift the result of [`expand_file`] after checking the children. The type
-/// checker can give up the expanded file when there are no children.
+/// Lift the result of [`expand_file`] after checking the children.
 pub fn lift(
     called: Cow<'_, File>,
     capture_callers: bool,
