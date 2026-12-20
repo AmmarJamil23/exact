@@ -99,6 +99,8 @@ pub struct MacosAppConfig {
     #[serde(default)]
     pub accessory: bool,
     #[serde(default)]
+    pub dock_when_open: bool,
+    #[serde(default)]
     pub store: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rust_package: Option<String>,
@@ -125,20 +127,18 @@ pub struct MacosAppConfig {
 
 // A client_mode list uses the first recognized preference.
 fn launches_documents(manifest: &serde_json::Value) -> bool {
-    let Some(mode) = manifest.pointer("/launch_handler/client_mode") else {
-        return false;
-    };
-    mode.as_array()
-        .map_or(std::slice::from_ref(mode), Vec::as_slice)
-        .iter()
-        .filter_map(serde_json::Value::as_str)
-        .find(|s| {
-            matches!(
-                *s,
-                "auto" | "navigate-new" | "navigate-existing" | "focus-existing"
-            )
-        })
-        == Some("navigate-new")
+    let mode = &manifest["launch_handler"]["client_mode"];
+    let modes = mode
+        .as_array()
+        .map_or(std::slice::from_ref(mode), Vec::as_slice);
+    for choice in modes {
+        match choice.as_str() {
+            Some("navigate-new") => return true,
+            Some("auto" | "navigate-existing" | "focus-existing") => return false,
+            _ => continue,
+        }
+    }
+    false
 }
 
 fn default_worker_engine() -> bool {
@@ -177,10 +177,8 @@ impl MacosAppConfig {
             ("version", &mut config.version),
             ("buildNumber", &mut config.build_number),
         ] {
-            if let Some(s) = field(key)
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-            {
+            let s = field(key).and_then(|v| v.as_str()).unwrap_or_default();
+            if !s.trim().is_empty() {
                 s.clone_into(target);
             }
         }
@@ -188,12 +186,10 @@ impl MacosAppConfig {
             config.build_number = n.to_string();
         }
         for handler in value["protocol_handlers"].as_array().into_iter().flatten() {
-            let scheme = handler["protocol"].as_str().unwrap_or_default().trim();
-            if !scheme.is_empty() {
-                let scheme = scheme.trim_end_matches(':');
-                if !config.url_schemes.iter().any(|s| s == scheme) {
-                    config.url_schemes.push(scheme.to_owned());
-                }
+            let raw = handler["protocol"].as_str().unwrap_or_default().trim();
+            let scheme = raw.trim_end_matches(':');
+            if !raw.is_empty() && !config.url_schemes.iter().any(|s| s == scheme) {
+                config.url_schemes.push(scheme.to_owned());
             }
         }
         if let Some(url) = value["start_url"].as_str().filter(|s| !s.is_empty()) {
@@ -207,12 +203,12 @@ impl MacosAppConfig {
         if let Some(os) = macos["minimumOS"].as_str().filter(|s| !s.trim().is_empty()) {
             os.clone_into(&mut config.minimum_os);
         }
-        config.accessory = match macos.get("activationPolicy") {
-            None => false,
-            Some(p) if p == "regular" => false,
-            Some(p) if p == "accessory" => true,
-            _ => return Err("host.macos.activationPolicy must be regular or accessory".into()),
-        };
+        let policy = macos.get("activationPolicy");
+        config.dock_when_open = policy.is_some_and(|p| p == "regularWhenOpen");
+        config.accessory = config.dock_when_open || policy.is_some_and(|p| p == "accessory");
+        if !config.accessory && policy.is_some_and(|p| p != "regular") {
+            return Err("Use regular, accessory or regularWhenOpen for activationPolicy".into());
+        }
         if config.accessory && launches_documents(&value) {
             return Err(
                 "manifest-accessory-documents: accessory apps cannot use navigate-new".into(),
@@ -252,7 +248,7 @@ impl MacosAppConfig {
         w.min_width = size("minWidth", w.min_width);
         w.min_height = size("minHeight", w.min_height);
         if let Some(named) = win.get("named") {
-            config.named_windows = Deserialize::deserialize(named)
+            config.named_windows = std::collections::BTreeMap::deserialize(named)
                 .map_err(|e| format!("host.macos.window.named: {e}"))?;
             for (name, size) in &config.named_windows {
                 if named[name].as_object().map(|o| o.len()) != Some(size.dimensions().len()) {
@@ -280,6 +276,7 @@ impl MacosAppConfig {
             window: DEFAULT_WINDOW,
             named_windows: Default::default(),
             accessory: false,
+            dock_when_open: false,
             store: false,
             rust_package: None,
             store_sources: Vec::new(),
@@ -316,11 +313,8 @@ impl MacosAppConfig {
         launch::validate(&self.launch)?;
         let mut seen = std::collections::BTreeSet::new();
         for name in &self.store_sources {
-            if !self.store
-                || name.is_empty()
-                || name.contains(char::is_whitespace)
-                || !seen.insert(name.as_str())
-            {
+            let invalid = name.is_empty() || name.contains(char::is_whitespace);
+            if !self.store || invalid || !seen.insert(name.as_str()) {
                 return Err(
                     "host.macos.storeSources requires store=true and distinct, nonempty names"
                         .into(),

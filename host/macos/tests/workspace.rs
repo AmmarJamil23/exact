@@ -61,6 +61,7 @@ fn window_flags_are_independent_and_opt_in() {
         }
         let (_, links) = emit_links(&select_for_plan(&plan, &config, true));
         assert_eq!(links.contains("applicationShouldHandleReopen"), keep);
+        assert_eq!(links.matches("func refreshMacDock(").count(), 1);
         assert!(!links.contains("unifiedCompact"));
     }
     for key in ["keepRunning", "compactToolbar"] {
@@ -84,12 +85,14 @@ fn accessory_launch_is_explicit_and_excludes_document_windows() {
         (json!({}), false),
         (json!({"activationPolicy":"regular"}), false),
         (json!({"activationPolicy":"accessory"}), true),
+        (json!({"activationPolicy":"regularWhenOpen"}), true),
     ] {
+        let dynamic = policy["activationPolicy"] == "regularWhenOpen";
         let config = parse(policy, json!(["navigate-existing", "navigate-new"])).unwrap();
+        let plist = render_info_plist(&config).unwrap();
+        assert_eq!(plist.contains("<key>ExactDockWhenOpen</key>"), dynamic);
         assert_eq!(
-            render_info_plist(&config)
-                .unwrap()
-                .contains("<key>LSUIElement</key>\n  <true/>"),
+            plist.contains("<key>LSUIElement</key>\n  <true/>"),
             expected
         );
     }
@@ -99,9 +102,11 @@ fn accessory_launch_is_explicit_and_excludes_document_windows() {
             .contains("activationPolicy"));
     }
     for new in [json!("navigate-new"), json!(["unknown", "navigate-new"])] {
-        assert!(parse(json!({"activationPolicy":"accessory"}), new.clone())
-            .unwrap_err()
-            .contains("manifest-accessory-documents"));
+        for policy in ["accessory", "regularWhenOpen"] {
+            assert!(parse(json!({"activationPolicy":policy}), new.clone())
+                .unwrap_err()
+                .contains("manifest-accessory-documents"));
+        }
         assert!(parse(json!({}), new).is_ok());
     }
 }
@@ -315,6 +320,16 @@ fn seeded_named_window_bounds_reach_the_bundle_independently() {
         invalid["host"]["macos"]["window"]["named"]["settings"][key] = bad;
         assert!(parse(&invalid).unwrap_err().contains("named"));
     }
+    manifest["host"]["macos"]["activationPolicy"] = json!("regularWhenOpen");
+    let config = parse(&manifest).unwrap();
+    let dynamic = render_info_plist(&config).unwrap();
+    assert!(dynamic.contains("<key>ExactDockWhenOpen</key>"));
+    assert_eq!(dynamic.split_once(key).unwrap().1, settings);
+    let plan = contract::compile(include_str!("menus/links/app.contract")).unwrap();
+    let selected = exact_macos::build::select_for_plan(&plan, &config, true);
+    let (_, links) = exact_macos::build::emit_links(&selected);
+    assert!(links.contains("@MainActor func drainAppWindowIntents("));
+    assert!(links.contains("ExactDockWhenOpen"));
     let size = manifest["host"]["macos"]["window"]["named"]["settings"].take();
     let mut plist = |named| {
         manifest["host"]["macos"]["window"]["named"] = named;

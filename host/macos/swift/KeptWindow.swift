@@ -5,7 +5,24 @@ struct MacKeptWindow {
   @MainActor var active: Bool { window?.sessionView?.retired == false }
 }
 
+// A minimized document still has a session. Status popovers and panels do not.
+@MainActor func macDockPolicy(_ app: ExactMacAppDelegate) -> NSApplication.ActivationPolicy {
+  appLiveWindowCount(app) > (app.keptWindow.active ? 1 : 0) ? .regular : .accessory
+}
+
+@MainActor func refreshMacDock() {
+  guard macAccessory, !ExactWindow.headless,
+    Bundle.main.object(forInfoDictionaryKey: "ExactDockWhenOpen") as? Bool == true,
+    let app = NSApp.delegate as? ExactMacAppDelegate
+  else { return }
+  let policy = macDockPolicy(app)
+  if NSApp.activationPolicy() != policy && !NSApp.setActivationPolicy(policy) {
+    NSLog("AppKit refused the Dock policy change")
+  }
+}
+
 @MainActor func clearMacReopen(_ window: ExactWindow) {
+  defer { refreshMacDock() }
   guard let app = NSApp.delegate as? ExactMacAppDelegate, app.keptWindow.window === window
   else { return }
   app.keptWindow.window = nil
@@ -16,20 +33,20 @@ struct MacKeptWindow {
 @MainActor func hideMacWindowIfKept(_ window: ExactWindow) -> Bool {
   guard let host = window.sessionView, host.isPrimaryWindow, !host.retired,
     let delegate = NSApp.delegate as? ExactMacAppDelegate,
-    let options = Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any],
-    (!macAccessory && options["keepRunning"] as? Bool == true) || hasMacStatusItems(host)
+    (!macAccessory && ExactWindow.keepsRunning)
+      || hasMacStatusItems(host)
   else { return false }
   if delegate.keptWindow.window === window { return true }
   delegate.keptWindow.window = window
   let wasKey = host.isWindowKey
   window.orderOut(nil)
+  refreshMacDock()
   // An inactive window can hide without a resignKey callback.
   if wasKey == host.isWindowKey { publishWindowPage(host) }
   return true
 }
 
-// An accessory has no Dock tile. Decide after status placement and before
-// launch commands, so an explicit focus can still show the first window.
+// Settle status placement before launch commands so explicit focus can show the first window.
 @MainActor func settleMacAccessory(_ host: SessionView) {
   guard macAccessory, host.isPrimaryWindow, !host.retired,
     let window = host.window as? ExactWindow,
@@ -62,11 +79,7 @@ extension ExactMacAppDelegate: NSWindowDelegate {
     _ sender: NSApplication, hasVisibleWindows flag: Bool
   ) -> Bool {
     guard keptWindow.active, let window = keptWindow.window else { return true }
-    clearMacReopen(window)
-    if !ProcessInfo.processInfo.arguments.contains("--exact-background") {
-      if window.isMiniaturized { window.deminiaturize(nil) }
-      window.makeKeyAndOrderFront(nil)
-    }
+    showMacWindow(window, activate: false)
     return false
   }
 }
