@@ -294,9 +294,10 @@ pub(crate) fn admitted(
                     content.is_some_and(|content| {
                         content.links_allowed(|href| {
                             !repeated
-                                && href.starts_with('/')
-                                && !href.starts_with("//")
-                                && table.matches_pattern(href).is_some()
+                                && (crate::routes::external(plan, href)
+                                    || href.starts_with('/')
+                                        && !href.starts_with("//")
+                                        && table.matches_pattern(href).is_some())
                         })
                     })
                 }))

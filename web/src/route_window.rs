@@ -117,10 +117,11 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census, data_module: 
         (String::new(), "")
     };
     let link_click = if has_link_window(plan) {
-        "r.addEventListener('click',e=>{if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const a=(e.composedPath?e.composedPath():[e.target]).find(n=>n&&n.nodeType===1&&n.tagName==='A'&&n.dataset&&n.dataset.routeWindow);if(!a)return;const m=a.dataset.routeWindow,h=a.getAttribute('href');if(!h)return;e.preventDefault();routeOpenWindow(h,m==='reuse'?true:m==='new'?false:undefined);});"
+        "r.addEventListener('click',e=>{if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const a=(e.composedPath?e.composedPath():[e.target]).find(n=>n&&n.nodeType===1&&n.tagName==='A'&&n.dataset&&n.dataset.routeWindow);if(!a)return;const m=a.dataset.routeWindow,h=a.getAttribute('href');if(!h)return;/*external*/e.preventDefault();routeOpenWindow(h,m==='reuse'?true:m==='new'?false:undefined);});"
     } else {
         ""
     };
+    let link_click = link_click.replace("/*external*/", &crate::routes::external_guard(plan, "a"));
     format!(
         "const routeWinPolicies={policies},routeWinIdQ={id_q},routeWinOrigin={origin_js},routeWins=new Map(),routeWinAcks=new Map();\
 const routeWinEnc=typeof TextEncoder==='function'?new TextEncoder():null;\

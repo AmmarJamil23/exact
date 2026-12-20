@@ -594,10 +594,14 @@ length grammar, and each distinct reachable string is checked once.
 The publisher keeps up to 16 distinct numeric stops for a bound length.
 Offsets, box dimensions, flex basis, flex factors and scale can also read
 continuous numbers. Offsets and scale allow negative values. Sizes and flex
-factors must be nonnegative. Each number must be finite. A length may also
-interpolate a number followed by a fixed `px` or `%` unit. For example,
-`width=pct(progress)` can use a function that returns `` `${round(progress)}%` ``.
-The page checks the number before applying the unit.
+factors must be nonnegative. Each number must be finite.
+
+A length may interpolate one number followed by `px`, `%`, `em`, `rem`, `vw`,
+`vh`, `vmin`, `vmax`, `svw`, `svh`, `lvw`, `lvh`, `dvw` or `dvh`. The property
+must accept that unit as a literal. For example, `` width=`${size}em` ``
+scales with the element's font size, and `width=pct(progress)` can use a
+function that returns `` `${round(progress)}%` ``. The page checks the number
+before applying the unit.
 
 In `calc()`, `min()`, `max()` and `clamp()`, each slot supplies the entire
 number before `px`. For example, `` width=`calc(100% - ${gap}px)` `` leaves

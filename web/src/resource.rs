@@ -738,9 +738,9 @@ fn nested(
             let link = tag == "a" && h.event == EventKind::Press;
             if tag == "a" && plan.router.is_some() {
                 if plan.facts.route_options.client_shell && link {
-                    body.insert_str(0, &format!("if({})e.preventDefault();", plain_link()));
+                    body.insert_str(0, &format!("if({})e.preventDefault();", plain_link(plan)));
                 } else if census.development && !plan.facts.route_options.client_shell {
-                    body.insert_str(0, "e.preventDefault();");
+                    body.insert_str(0, &crate::routes::dev_link_press(plan));
                 }
             }
             let routed_input =
@@ -781,7 +781,7 @@ fn nested(
                 body = crate::expr::event_arguments(plan, census, &action_scope, &h, &site, body);
                 let mut turn = format!("turn(({mode_arg})=>{{{body}}})");
                 if census.data_regions && link {
-                    turn = format!("/*split-blur{{*/if(/*}}split-blur*/{turn}/*split-blur{{*/==='Deferred'&&{})e.preventDefault();/*}}split-blur*/", plain_link());
+                    turn = format!("/*split-blur{{*/if(/*}}split-blur*/{turn}/*split-blur{{*/==='Deferred'&&{})e.preventDefault();/*}}split-blur*/", plain_link(plan));
                 }
                 if !(census.development || transactional(plan)) {
                     if scope.guarded_resource

@@ -353,24 +353,26 @@ fn compile_loaded_lowered_with_holes(
     cx: &mut CompileCx<'_>,
     path: &Path,
     app_root: &Path,
-    file: File,
+    mut file: File,
     mut sources: sources::Sources,
     (capture, surfaces, profile, port, tier, host): Target<'_>,
     mut warned: Option<&mut Vec<CompileError>>,
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
+    let invalid_manifest = |message, file: &Path| {
+        vec![CompileError {
+            pass: "app",
+            id: "app-manifest".into(),
+            message,
+            file: Some(file.into()),
+            span: Span::default(),
+            related: Box::new([]),
+        }]
+    };
     if sources.manifest.is_none() {
-        let (manifest, bytes) = Manifest::read_with_source(app_root).map_err(|message| {
-            vec![CompileError {
-                pass: "app",
-                id: "app-manifest".into(),
-                message,
-                file: Some(path.into()),
-                span: Span::default(),
-                related: Box::new([]),
-            }]
-        })?;
+        let (manifest, bytes) = Manifest::read_with_source(app_root)
+            .map_err(|message| invalid_manifest(message, path))?;
         sources.manifest = Some(manifest);
         sources.manifest_bytes = bytes;
     }
@@ -378,6 +380,10 @@ fn compile_loaded_lowered_with_holes(
         .manifest
         .as_ref()
         .expect("compiler holds its manifest");
+    if sources.allow_web_options {
+        manifest::admit_external_paths(&mut file, &manifest.json)
+            .map_err(|message| invalid_manifest(message, &app_root.join("app.json")))?;
+    }
     if !sources.allow_web_options && manifest.json.get("event_streams").is_some() {
         return Err(vec![CompileError {
             pass: "app",

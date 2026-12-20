@@ -242,6 +242,7 @@ pub(crate) struct Facts {
     viewport_reads: Rc<OnceCell<exact_plan_analysis::viewport_reads::Reads>>,
     pub(crate) route_options: crate::routes::codec::Options,
     pub(crate) url_prelude: OnceCell<String>,
+    pub(crate) wake_door: OnceCell<String>,
     /// Single-session transactional route-template splitting.
     pub(crate) tx_split: bool,
     /// Unified release single-session optimization predicate.

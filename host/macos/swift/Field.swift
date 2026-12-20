@@ -414,6 +414,8 @@ class SceneTextAreaView: NSTextView {
   weak var host: SessionView?
   let editorUndo = UndoManager()
   var formatting: (any SceneAreaFormatting)?
+  // NSTextView can report the font and color of a hidden Markdown delimiter.
+  var authoredStyle: (font: NSFont, color: NSColor)?
   var writingValue = false
   var pendingValue: String?
   var lastAuthoredValue: String = ""
@@ -421,6 +423,13 @@ class SceneTextAreaView: NSTextView {
   var placeholderField: NSTextField?
   private var placeholderCache: MacPlaceholderCache?
   private var contentEdges: NSEdgeInsets?
+
+  func applyPlainStyle(_ face: NSFont, _ ink: NSColor) {
+    if let authoredStyle, authoredStyle == (face, ink) { return }
+    if authoredStyle?.font != face { font = face }
+    if authoredStyle?.color != ink { textColor = ink }
+    authoredStyle = (face, ink)
+  }
 
   override var textContainerOrigin: NSPoint {
     guard let edges = contentEdges else { return super.textContainerOrigin }
@@ -492,7 +501,7 @@ class SceneTextAreaView: NSTextView {
       colour
       ?? ((superview != nil ? macViewIsDark(self) : (host?.isDarkAppearance ?? macViewIsDark(self)))
         ? macAreaDark : macAreaLight)
-    let targetFont = font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+    let targetFont = authoredStyle?.font ?? font ?? .systemFont(ofSize: NSFont.systemFontSize)
     let key = MacPlaceholderCache(
       alignment: alignment, lineBreakMode: .byWordWrapping, color: resolved, font: targetFont,
       text: MacLabelText(value: text))

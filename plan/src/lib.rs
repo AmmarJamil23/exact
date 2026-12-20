@@ -139,8 +139,8 @@ pub struct StrId(pub u32);
 /// string on the wire, as any `str` field (format.json and its digest are
 /// unchanged), but no [`StrId`], so `plan.str()` and the string pool don't
 /// take it. An even-odd icon's path starts `evenodd:`, which only
-/// `exact_kernel::Icon` strips; its one method (below) is the one way
-/// out, called by `exact_runner::icon_of` alone (a guard test holds that).
+/// `exact_schema::Icon` strips; its one method (below) is the one way
+/// out, called by `exact_core_plan::icons::icon_of` alone (a guard test holds that).
 ///
 /// Every way a row's path could be read as a string fails to compile. A sibling field reads as written:
 ///
@@ -218,8 +218,8 @@ impl core::fmt::Debug for IconPathId {
 }
 
 impl IconPathId {
-    /// The path's string id, for `exact_runner::icon_of` to hand
-    /// `exact_kernel::Icon::of_row`, the one reader of the marker. Call it
+    /// The path's string id, for `exact_core_plan::icons::icon_of` to hand
+    /// `exact_schema::Icon::of_row`, the one reader of the marker. Call it
     /// nowhere else.
     pub fn raw_for_icon(self) -> StrId {
         StrId(self.0)

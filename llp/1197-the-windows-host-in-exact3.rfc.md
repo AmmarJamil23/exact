@@ -90,10 +90,16 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   decoding. Strip one leading byte order mark. Reject control characters
   except tabs and line endings. Render plain text. Close the preview
   when the filter or selection changes. Retire previous keys on a
-  successful directory read. Sort the full name list before
-  requesting metadata for up to 128 entries. Keep a selection on the
+  successful directory read. **Search folder** submits a term of up
+  to 128 UTF-16 units. Match immediate names by lowercase substring
+  before sorting and paging. Return the applied term, count and page
+  with the rows. Clamp the page if the directory shrinks. Request
+  metadata for up to 128 entries. Keep a selection on the
   current page by entry key. Clear it when the listing changes.
   Filter that page in Contract without another directory read.
+  Edits during a read filter the incoming page. Paging and refresh
+  keep the submitted term. Navigation and **End search** clear the
+  term and leave the live filter in place.
   Key the results by the lowercase search term. Start a new set
   of matches at the top, keeping the filter editor mounted.
   Match the row highlight by the same key. Filtering changes the row
@@ -527,6 +533,15 @@ the value. Admit LF only in a textarea. Normalize pasted line endings
 in the native control. [Check row breaks and tabs](../host/windows/tests/window.rs)
 across edits from the same frame. While the
 field has focus, send only Tab traversal through desktop key handling.
+An optional single-line `submit` action takes no arguments and cannot
+write the draft. On plain Enter outside composition, flush the edits
+then post `Targets::submit` in order. Skip key repeats. Require the
+same window and permanently mounted field, a displayed frame, current
+focus and the exact accepted draft revision. A newer list frame may
+have arrived while typing. Keep the [host](../host/linux/src/host.rs)
+checks for enabled and inert state. Grant no button privileges.
+In Files both Enter and **Search folder** ignore a pending read or
+an unchanged term.
 [Filter a virtual list](../host/windows/tests/window.rs) with two edits
 from the same displayed frame and check the results after each.
 Outside the editor, send Ctrl+F through desktop key handling. Files

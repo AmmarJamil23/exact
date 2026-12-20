@@ -247,3 +247,169 @@ component App
     assert!(!out.parent().unwrap().exists());
     assert_eq!(std::fs::read_to_string(asset).unwrap(), "referenced bytes");
 }
+
+#[test]
+fn seeded_external_paths_do_not_publish_cold_documents() {
+    let source = r#"routes nav:
+  home "/" render=build
+  item "/items/:id" render=request
+  notfound render=build
+component App:
+  view:
+    column:
+      head title=top(nav).name
+      link href="/docs/read?lang=fr#start":
+        text "Read"
+      link href="/items/one":
+        text "Item"
+"#;
+    let (_tmp, mut request) = crate::regressions_tests::fixture(source);
+    std::fs::write(request.app.join("app.json"), r#"{"app":{"id":"dev.exact.paths","name":"Paths"},"web_routes":{"external_paths":["/docs","/provenance.json"]}}"#).unwrap();
+    let refused = crate::build_unmeasured(&request);
+    assert!(refused.findings[0]
+        .message
+        .contains("external_paths covers /provenance.json"));
+    assert!(!request.out.exists());
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let table = std::str::from_utf8(&site.files["routes.json"]).unwrap();
+    assert!(table.contains("/items/one"), "{table}");
+    assert!(!table.contains("docs"), "{table}");
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert!(html.contains(r#"href="/docs/read?lang=fr#start""#));
+}
+
+#[test]
+fn seeded_external_paths_skip_only_sibling_markdown_links_in_discovery() {
+    let (_tmp, request) = crate::regressions_tests::fixture(
+        r#"component App:
+  view:
+    text "[Outside](/outside) [Local](/b#start)" markup="markdown"
+"#,
+    );
+    let (compiled, map) = contract::compile_path_mapped(&request.app.join("app.contract")).unwrap();
+    let runner = crate::projection::boot(compiled, "/").unwrap();
+    let mut plan = crate::plan::Plan::new(runner.plan());
+    plan.facts
+        .route_options
+        .external_paths
+        .push("/outside".into());
+    let mut census = crate::census::Census::default();
+    census.split_regions = true;
+    let page = crate::projection::project_plan(
+        plan,
+        &runner,
+        &map,
+        &request.app,
+        &[],
+        &mut census,
+        (false, false),
+    )
+    .unwrap();
+    assert_eq!(page.region_links, ["/b"]);
+}
+
+#[test]
+fn seeded_external_paths_agree_across_browser_and_publisher() {
+    external_cases(false);
+}
+
+#[test]
+#[ignore = "requires Chromium and Playwright"]
+fn seeded_external_paths_stay_on_origin_in_chromium() {
+    external_cases(true);
+}
+
+fn external_cases(browser: bool) {
+    use contract_types::routes::external_link;
+    let paths = ["/docs", "/app/page/docs", "/api/v1.0_~-"].map(str::to_owned);
+    let mut cases = Vec::new();
+    for (name, raw, expected) in [
+        ("deferred startup", "/docs/intro", true),
+        ("cross-origin window", "https://other.example/docs", false),
+        ("leading backslash", r"\docs?q=1#start", false),
+        ("relative at canonical page", "docs", false),
+        ("published index", "/about/index.html", false),
+        ("prefetch", "/docs/two?x=%20#next", true),
+        ("shell typo", "typo", false),
+        ("query only", "?bogus=1", false),
+        ("alternate document", "./docs", false),
+        ("space before fragment", "/docs #start", false),
+        ("space after dots", "/docs/.. #start", false),
+        ("drive into prefix", "/x:/../docs?q=1", false),
+        ("drive beyond prefix", "/docs/x:/../../typo", false),
+        ("template backslash", r"/docs\two", false),
+        ("keyboard", "/docs#start", true),
+        ("same-origin absolute", "https://app.example/docs", false),
+        ("encoded segment", "/d%6fcs", false),
+        ("encoded child", "/docs/a%2fb", false),
+        ("partial", "/docs2", false),
+        ("redirect", "/old", false),
+        ("dot", "/docs/.", false),
+        ("double slash", "//docs", false),
+        ("nested", "/api/v1.0_~-/a", true),
+    ] {
+        assert_eq!(external_link(&paths, raw), expected, "{name}");
+        cases.push((raw.to_owned(), expected));
+    }
+    let mut seed = 7067u32;
+    let mut next = |n| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % n
+    };
+    let starts = [
+        "", "/", "/doc", "/docs", "/docs/", "/docs/..", &paths[1], &paths[2],
+    ];
+    let alphabet = b"/\\.%?#: \t\n\x00\x7f/./abcdefghijklmnopqrstuvwxyz";
+    for _ in 0..100_000 {
+        let mut raw = starts[next(starts.len())].to_owned();
+        for _ in 0..8 + next(23) {
+            raw.push(alphabet[next(alphabet.len())] as char);
+        }
+        let answer = external_link(&paths, &raw);
+        cases.push((raw, answer));
+    }
+    let script = format!(
+        r#"
+function check(pairs) {{
+  const external = {}, prefixes = {};
+  const routes = ['', '/app/page', '/app/docs', '/local', '/old', '/order', '/about', '/catering', '/detail', '/other'];
+  const bases = new Set(routes.flatMap(p => [p||'/',p+'/',p+'/index.html']).concat('/404.html'));
+  const origin = 'https://app.example';
+  let accepted = 0;
+  for (const [s,rust] of pairs) {{
+    if (external(s)!==rust) throw Error('Decision for '+JSON.stringify(s));
+    if (!rust) continue;
+    accepted++;
+    const prefix = prefixes.find(p=>s.startsWith(p));
+    for (const base of bases) {{
+      const u = new URL(s,origin+base);
+      if (!prefix || u.origin!==origin || !(u.pathname===prefix || u.pathname.startsWith(prefix+'/')))
+        throw Error(JSON.stringify([s,base,u.href]));
+    }}
+  }}
+  if (!accepted) throw Error('No sibling links');
+  return [pairs.length,accepted,accepted*bases.size];
+}}
+const pairs = {};
+if ({browser}) {{
+  const {{suiteBrowser}} = await import('../tools/browser/launch.mjs');
+  const host = await suiteBrowser();
+  try {{
+    const page = await host.newPage();
+    console.log(await page.evaluate('('+check+')('+JSON.stringify(pairs)+')'));
+  }} finally {{await host.browser.close()}}
+}} else console.log(check(pairs));
+"#,
+        crate::routes::external_test(&paths).unwrap(),
+        serde_json::json!(paths),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let output = crate::tests::bun::run(&script);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    println!("{}", String::from_utf8_lossy(&output.stdout));
+}

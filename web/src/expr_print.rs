@@ -1,6 +1,5 @@
 use super::{
-    entry, function, function_helper, known, opcode, Checked, Condition, Disposition, Entry,
-    Helper, Scope,
+    call_form, entry, known, opcode, Checked, Condition, Disposition, Entry, Helper, Scope,
 };
 use crate::plan::Plan;
 use crate::resource::{guarded, quote};
@@ -439,18 +438,10 @@ fn page_list_call(plan: &Plan, f: Stdlib, args: &[Entry]) -> Checked<Entry> {
     Ok(value)
 }
 
-/// The compiler supplies an empty string for the default locale and omitted digits.
+/// The compiler supplies an empty string for the default locale.
 pub(crate) fn check_format<'a>(f: Stdlib, text: impl Fn(usize) -> Option<&'a str>) -> Checked<()> {
-    if !f.localized() {
-        return Ok(());
-    }
-    let default_locale = text(f.arity() - 1) == Some("");
-    if f == Stdlib::FormatNumber {
-        if !default_locale || text(1) != Some("decimal") || text(2) != Some("") {
-            return Err(r#"For changing numbers on the web, use formatNumber(n, "decimal") with the default en-US locale"#.into());
-        }
-    } else if !default_locale {
-        return Err(format!("{f:?} in a format locale's table"));
+    if f.localized() && text(f.arity() - 1) != Some("") {
+        return Err(format!("Live {} needs the default en-US locale", f.name()));
     }
     Ok(())
 }
@@ -506,7 +497,8 @@ pub(super) fn call(
             });
         }
     }
-    check_format(f, |i| args[i].value.as_ref()?.as_str())?;
+    let text = |i: usize| args[i].value.as_ref()?.as_str();
+    check_format(f, text)?;
     let lists = [
         Stdlib::Concat,
         Stdlib::Flat,
@@ -515,12 +507,13 @@ pub(super) fn call(
         Stdlib::Range,
         Stdlib::SortBy,
     ];
-    let mut value = match function(f) {
+    let (disposition, helper) = call_form(f, text);
+    let mut value = match disposition {
         Disposition::Lowered(_) if f == Stdlib::ToString && args[0].needs_resource_projection => {
             Err("resource text needs a scalar projection".into())
         }
         Disposition::Lowered(form) => {
-            if let Some(helper) = function_helper(f) {
+            if let Some(helper) = helper {
                 *traps |= matches!(helper, Helper::Range);
                 helper.require(plan);
             }

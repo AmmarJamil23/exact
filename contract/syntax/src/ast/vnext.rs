@@ -166,6 +166,8 @@ pub struct VNextSyntax {
     pub data_decls: Vec<DataDecl>,
     /// Evaluated static route page slugs keyed by route name (`pages=<pure-expr>`, `LLP 1235`).
     pub route_static_pages: BTreeMap<String, Vec<String>>,
+    /// Same-origin prefixes admitted after merging a web entry's source files.
+    pub external_paths: Vec<String>,
 }
 
 impl VNextSyntax {

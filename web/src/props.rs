@@ -780,27 +780,33 @@ fn expression(
         return Ok("...{}".into());
     }
     if id == PropId::Href && namespace == super::nodes::HTML && crate::routes::enabled(plan) {
-        let value = match serde_json::from_str::<String>(value) {
-            Ok(raw) => {
-                href_url(&raw)?;
-                if raw.contains('#') {
-                    plan.facts.fragment_href.set(true);
-                }
-                crate::resource::quote(&if crate::routes::is_path_href(&raw) {
-                    crate::routes::href(plan, &raw)?
-                } else {
-                    raw
-                })
+        use crate::routes;
+        if let Ok(raw) = serde_json::from_str::<String>(value) {
+            href_url(&raw)?;
+            if raw.contains('#') {
+                plan.facts.fragment_href.set(true);
             }
-            Err(_) => {
-                plan.facts.route_href.set(true);
-                if !plan.facts.fragment_href.get() && crate::routes::fragment_link(plan, code) {
-                    plan.facts.fragment_href.set(true);
-                }
-                format!("routeHref({value})")
+            let base = raw.trim_start_matches(' ');
+            let href = if base.starts_with(['/', '\\']) && !routes::is_scheme_relative(base) {
+                routes::href(plan, &raw)?
+            } else {
+                return Ok(format!("href:{}", crate::resource::quote(&raw)));
+            };
+            let mut attrs = format!("href:{}", crate::resource::quote(&href));
+            if raw != href && routes::external(plan, &href) {
+                attrs.push_str(",'data-exact-local':1");
             }
-        };
-        return Ok(format!("href:{value}"));
+            return Ok(attrs);
+        }
+        plan.facts.route_href.set(true);
+        if !plan.facts.fragment_href.get() && routes::fragment_link(plan, code) {
+            plan.facts.fragment_href.set(true);
+        }
+        return Ok(if plan.facts.route_options.external_paths.is_empty() {
+            format!("href:routeHref({value})")
+        } else {
+            format!("...((s,h=routeHref(s))=>({{href:h,'data-exact-local':+(s!==h)}}))({value})")
+        });
     }
     let (name, printer) = row(id, tag, namespace)?;
     if matches!(printer, Printer::Reference | Printer::References) {
@@ -828,20 +834,16 @@ fn expression(
             }
             Err(_) => format!("String({value}).trim().split(/\\s+/).join(' ')"),
         }
-    } else if printer == Printer::Image {
+    } else if matches!(printer, Printer::Image | Printer::Media) {
         match serde_json::from_str::<String>(value) {
             Ok(source) => {
-                image_url(&source)?;
+                match printer {
+                    Printer::Image => image_url(&source)?,
+                    _ => media_url(&source)?,
+                }
                 crate::resource::quote(&crate::assets::url_for(plan, &source))
             }
-            Err(_) => format!("$image({value})"),
-        }
-    } else if printer == Printer::Media {
-        match serde_json::from_str::<String>(value) {
-            Ok(source) => {
-                media_url(&source)?;
-                crate::resource::quote(&crate::assets::url_for(plan, &source))
-            }
+            Err(_) if printer == Printer::Image => format!("$image({value})"),
             Err(_) => format!("$media({value})"),
         }
     } else if printer == Printer::Href {
@@ -860,10 +862,7 @@ fn expression(
     } else {
         value.into()
     };
-    // Keep the established value/type spelling so unused features cost no bytes.
-    let name = if matches!(name, "value" | "type") {
-        name.into()
-    } else if name.contains('-') {
+    let name = if name.contains('-') {
         format!("'{name}'")
     } else {
         name.into()

@@ -201,6 +201,7 @@ html[data-theme="dark"] #landing [data-testid="agent-prompt-copy"] img { filter:
   #landing-platforms > img:nth-of-type(4) { animation-delay: 1250ms; }
   #landing-platforms > img:nth-of-type(5) { animation-delay: 1300ms; }
   #landing-platforms > img:nth-of-type(6) { animation-delay: 1350ms; }
+  #landing-platforms > img:nth-of-type(7) { animation-delay: 1400ms; }
   #landing:focus-within #landing-copy,
   #landing:focus-within [data-testid="placeholder-start-link"],
   #landing:focus-within [data-testid="agent-prompt-copy"],

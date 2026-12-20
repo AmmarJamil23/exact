@@ -607,7 +607,7 @@ test('numeric styles reject unknown units and keep the last valid width', async 
   expect(result.stdout.toString() + result.stderr.toString()).toContain('grid-template-columns needs numeric slots');
   const unknown = build('bad-length-unit', source.replace('width=pct(size + delta)', 'width=\`\${size}qu\`'), false).result;
   expect(unknown.exitCode).toBe(1);
-  expect(unknown.stdout.toString()).toContain('numeric slot followed by px or %');
+  expect(unknown.stdout.toString()).toContain('numeric slot followed by px, %, em, rem or a viewport unit');
   await visit(publish('numeric-domain', source, false), async (page, url) => {
     await page.goto(url.href);
     const widths = () => page.getByTestId(/^(box|percent|calc|remaining|choice|meter)$/)

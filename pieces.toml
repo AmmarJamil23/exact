@@ -3873,6 +3873,8 @@ grow = [
   [97, "Publish four thumbnails per window and retire their reads independently of the full preview (LLP 1197 D1)."],
   [270, "Present bounded video frames on the existing playback and picture paths (LLP 1197 D1)."],
   [9, "Share task commands between the Windows field menu and keyboard (LLP 1197 D2)."],
+  [13, "Search immediate folder names before paging and report the applied term and available page (LLP 1197 D1)."],
+  [28, "Deliver native Enter with the accepted display draft and the same field identity checks as edits (LLP 1197 D2)."],
 ]
 
 [[piece]]

@@ -42,19 +42,11 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
 
 @MainActor final class MacMarkdownEditor: NSObject, SceneAreaFormatting {
   private weak var area: SceneTextAreaView?
-  private var font: NSFont
-  private var color: NSColor
   private var paragraphs = false
   private var pending = false
   private var generation = 0
   private var paragraph: NSRange?
   private var presented: (String, MacMarkdownStyle)?
-
-  private init(_ area: SceneTextAreaView, _ font: NSFont, _ color: NSColor) {
-    self.area = area
-    self.font = font
-    self.color = color
-  }
 
   static func configure(
     _ area: SceneTextAreaView, _ font: NSFont, _ color: NSColor, enabled: Bool,
@@ -69,14 +61,13 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     let current = area.formatting as? MacMarkdownEditor
     if enabled, let current {
       current.paragraphs = paragraphs
-      if current.font != font || current.color != color {
-        current.font = font
-        current.color = color
+      if area.authoredStyle?.font != font || area.authoredStyle?.color != color {
+        area.authoredStyle = (font, color)
         // Appearance changes must repaint the same frame, even before the parser runs again.
         if !area.hasMarkedText(), let (source, style) = current.presented,
           source.utf8.elementsEqual(area.string.utf8)
         {
-          current.apply(style, to: area)
+          current.paint(style)
         } else {
           current.refresh()
         }
@@ -93,10 +84,10 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
       }
       area.typingAttributes = base
     }
-    if area.font != font { area.font = font }
-    if area.textColor != color { area.textColor = color }
+    area.applyPlainStyle(font, color)
     if enabled {
-      let editor = MacMarkdownEditor(area, font, color)
+      let editor = MacMarkdownEditor()
+      editor.area = area
       editor.paragraphs = paragraphs
       area.formatting = editor
       (area as? MacMarkdownArea)?.collapseImages()
@@ -134,16 +125,10 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
         guard area.formatting === self, !area.hasMarkedText(), let style = result else { return }
         if version != self.generation || !source.utf8.elementsEqual(area.string.utf8) { continue }
         self.presented = (source, style)
-        self.apply(style, to: area)
+        self.paint(style)
         return
       }
     }
-  }
-
-  private func apply(_ style: MacMarkdownStyle, to area: SceneTextAreaView) {
-    guard let storage = area.textStorage else { return }
-    paint(style, storage)
-    area.typingAttributes = [.font: font, .foregroundColor: color]
   }
 
   func renderedSelection(_ range: NSRange) -> NSAttributedString? {
@@ -151,7 +136,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
       let style = MacMarkdownStyle(storage.string, nil)
     else { return nil }
     let copy = NSMutableAttributedString(attributedString: storage)
-    paint(style, copy)
+    paint(style, copy: copy)
     return copy.attributedSubstring(from: range)
   }
 
@@ -159,7 +144,10 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     .font: NSFont.systemFont(ofSize: 0.01), .foregroundColor: NSColor.clear,
   ]
 
-  private func paint(_ style: MacMarkdownStyle, _ storage: NSMutableAttributedString) {
+  private func paint(_ style: MacMarkdownStyle, copy: NSMutableAttributedString? = nil) {
+    guard let area, let (font, color) = area.authoredStyle,
+      let storage = copy ?? area.textStorage
+    else { return }
     let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
     let mono = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
     let secondary = NSColor.secondaryLabelColor
@@ -225,6 +213,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
         Self.hiddenAttributes, range: NSRange(location: pair[0], length: pair[1] - pair[0]))
     }
     storage.endEditing()
+    if copy == nil { area.typingAttributes = base }
   }
 
   func handle(_ event: NSEvent) -> Bool {

@@ -696,11 +696,8 @@ pub(crate) fn prove(
                 });
             }
         }
-        if let Some(href) = node.props.str(PropId::Href) {
-            let target = href.split('#').next().unwrap();
-            if target.starts_with('/') && !target.starts_with("//") {
-                targets.insert(target.to_string());
-            }
+        if let Some(target) = crate::routes::local_target(plan, node.props.str(PropId::Href)) {
+            targets.insert(target.to_string());
         }
     }
     for region in &plan.regions {

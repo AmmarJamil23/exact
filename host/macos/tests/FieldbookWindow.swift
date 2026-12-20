@@ -559,13 +559,30 @@ extension ExactMacAppDelegate {
       "<ol reversed><li>Sky</li><li>Sea<ul>\n<li>Foam</li>\n</ul></li></ol>",
       "2. Sky\n1. Sea\n  - Foam")
     let scratch = MacMarkdownArea(nodeId: id, frame: editor.frame)
-    MacMarkdownEditor.configure(scratch, NSFont.systemFont(ofSize: 14), .labelColor, enabled: true)
+    let face = NSFont.systemFont(ofSize: 14)
+    MacMarkdownEditor.configure(scratch, face, .labelColor, enabled: true)
     scratch.applyControlledValue("**Report**\n\n" + table)
     func pastedFont(_ offset: Int) -> NSFont {
       scratch.textStorage!.attribute(.font, at: offset, effectiveRange: nil) as! NSFont
     }
     until { NSFontManager.shared.traits(of: pastedFont(2)).contains(.boldFontMask) }
     precondition(pastedFont(15).isFixedPitch, "pipe table lost fixed pitch")
+    let runs = NSAttributedString(attributedString: scratch.textStorage!)
+    MacMarkdownEditor.configure(scratch, face, .labelColor, enabled: true)
+    precondition(runs.isEqual(to: scratch.textStorage!), "unchanged style replaced editor runs")
+    scratch.typingAttributes[.kern] = 2
+    let renderer = scratch.formatting as! MacMarkdownEditor
+    let copy = renderer.renderedSelection(NSRange(location: 0, length: runs.length))!
+    precondition(scratch.typingAttributes[.kern] as? Int == 2, "copy changed typing attributes")
+    let plain = MacMarkdownArea(nodeId: id, frame: editor.frame)
+    MacMarkdownEditor.configure(plain, face, .labelColor, enabled: false)
+    plain.insertText(copy, replacementRange: plain.selectedRange())
+    let inserted = NSAttributedString(attributedString: plain.textStorage!)
+    MacMarkdownEditor.configure(plain, face, .labelColor, enabled: false)
+    precondition(inserted.isEqual(to: plain.textStorage!), "plain style replaced inserted runs")
+    scratch.applyPlaceholder("Title", colour: nil)
+    scratch.applyControlledValue("")
+    precondition(scratch.placeholderField?.font == face, "prompt inherited a hidden marker's font")
     for literal in [
       "`" + picture + "`", "![bad](data:image/png;base64,AA==)",
       "![local](file:///example.png)", "![remote](https://example.org/picture.png)",
@@ -586,9 +603,9 @@ extension ExactMacAppDelegate {
     precondition(scratch.editorRange(forSourceRange: raw) == visible)
     precondition(scratch.editorRange(forSourceRange: NSRange(location: 3, length: 1)) == nil)
     scratch.setSelectedRange(NSRange(location: 3, length: 1))
-    MacMarkdownEditor.configure(scratch, NSFont.systemFont(ofSize: 14), .labelColor, enabled: false)
+    MacMarkdownEditor.configure(scratch, face, .labelColor, enabled: false)
     precondition(scratch.string == pair && scratch.selectedRange().length == picture.utf16.count)
-    MacMarkdownEditor.configure(scratch, NSFont.systemFont(ofSize: 14), .labelColor, enabled: true)
+    MacMarkdownEditor.configure(scratch, face, .labelColor, enabled: true)
     precondition(scratch.selectedRange() == NSRange(location: 3, length: 1))
     let start = bold + "\n🌊 "
     let annotated = start + picture + " Cove"

@@ -197,16 +197,22 @@ fn numeric_css(
             || crate::bindings::styles::margin(id);
         let (number, unit) = match length_template {
             Some(template) => {
-                let unit = match template.shape.as_str() {
-                    "#%" => {
-                        // A percent alternative on the document root selects its viewport basis.
-                        map(&Value::str("1%"))?;
-                        "%"
+                let unit = match template.shape.strip_prefix('#') {
+                    Some("px") => "px",
+                    // The row checks one probe in the unit, as for a literal: a percent
+                    // alternative on the document root selects its viewport basis.
+                    Some(unit)
+                        if ["%", "em", "rem"].contains(&unit)
+                            || exact_kernel_style::ViewportUnit::ALL
+                                .iter()
+                                .any(|u| u.name() == unit) =>
+                    {
+                        map(&Value::str(&format!("1{unit}")))?;
+                        unit
                     }
-                    "#px" => "px",
                     _ => {
                         return Err(format!(
-                            "{prop} needs a number or a numeric slot followed by px or %"
+                            "{prop} needs a number or a numeric slot followed by px, %, em, rem or a viewport unit"
                         ))
                     }
                 };

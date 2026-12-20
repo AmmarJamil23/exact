@@ -732,9 +732,7 @@ func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?)
       area, font, color, enabled: (row?.markdown ?? 0) != 0, paragraphs: row?.markdown == 2)
 "#
         } else {
-            r#"    if area.font != font { area.font = font }
-    if area.textColor != color { area.textColor = color }
-"#
+            "    area.applyPlainStyle(font, color)\n"
         },
         r#"    applyMacFieldBox(areaScroll, node, snapshot, dark, growing: hints?.contentSizing == 1)
     if macFieldSettled(host, node) { area.applyControlledValue(snapshot.text(id)) }

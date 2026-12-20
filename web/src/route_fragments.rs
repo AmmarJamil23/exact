@@ -262,7 +262,3 @@ fn fragment_sources(
     }
     Some(output)
 }
-
-pub(super) fn fragment_href(source: &str) -> Result<String, String> {
-    crate::sanitize::wrap_fragment_href(source)
-}

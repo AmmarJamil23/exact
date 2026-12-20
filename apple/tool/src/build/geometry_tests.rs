@@ -282,6 +282,57 @@ component App
 }
 
 #[test]
+fn a_reloaded_plan_can_start_reading_native_view_guides() {
+    for (source, resident, dynamic_core) in [
+        (
+            include_str!("../../../development/app.contract"),
+            true,
+            false,
+        ),
+        (
+            include_str!("../../../../apps/hello/app.contract"),
+            false,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        for (reload, canvas) in [(true, false), (false, false), (true, true)] {
+            let mut owner = owner_policy(&plan);
+            let fold_env =
+                owner.select_geometry(&plan, resident && reload, dynamic_core && reload, canvas);
+            let hooks = crate::build::swift_hooks::SwiftHooks {
+                owner,
+                fold_env,
+                canvas,
+                resident: resident && reload,
+                development: reload,
+                scroll: true,
+                viewport: true,
+                ..Default::default()
+            };
+            let mut out = String::new();
+            hooks.emit(&mut out);
+            for entry in [
+                "exact_session_next_view_geometry(",
+                "exact_session_update_view_geometry(",
+                "FoldHost.sampleRegions(of: view",
+                "exact_session_next_scroll_sample(",
+            ] {
+                assert_eq!(
+                    out.contains(entry),
+                    reload && !canvas,
+                    "{entry} resident={resident} reload={reload} canvas={canvas}"
+                );
+            }
+            if !canvas {
+                assert_eq!(out.contains("func usesDocumentRegions("), reload);
+                assert_eq!(out.contains("func sendViewportSample("), reload);
+            }
+        }
+    }
+}
+
+#[test]
 fn view_observations_select_only_requested_native_measurements() {
     for (field, selected) in [
         ("safeArea", false),

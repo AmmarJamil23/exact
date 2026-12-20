@@ -13,7 +13,6 @@ exact-core-plan = { path = "../../engine/core-plan" }
 exact-schema = { path = "../../kernel/schema" }
 exact-module-schema = { path = "../../modules/schema" }
 exact-plan = { path = "../../plan" }
-exact-plan-kernel-helpers = { path = "../../plan/kernel-helpers" }
 exact-scene = { path = "../../scene" }
 exact-scene-images = { path = "../../scene/images", features = ["native_headers"] }
 exact-session-host = { path = "../../session/host" }

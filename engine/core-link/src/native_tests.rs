@@ -89,6 +89,13 @@ fn capped_bodies_check_jump_targets_after_selecting_the_handlers() {
     assert!(err.contains("backward jump"), "{err}");
 }
 
+fn android_targets() -> [NativeTarget; 2] {
+    [AdmissionHost::AndroidCanvas, AdmissionHost::AndroidHybrid].map(|host| NativeTarget {
+        host,
+        scene_admission: None,
+    })
+}
+
 #[test]
 fn android_links_both_colours_of_a_grouped_button_with_bound_disabled() {
     let plan = contract::compile(
@@ -117,11 +124,7 @@ fn android_links_both_colours_of_a_grouped_button_with_bound_disabled() {
                 && b.id == exact_kernel_style::StyleId::TextColor as u16
         })
         .unwrap();
-    for host in [AdmissionHost::AndroidCanvas, AdmissionHost::AndroidHybrid] {
-        let target = NativeTarget {
-            host,
-            scene_admission: None,
-        };
+    for target in android_targets() {
         let (links, _) = emit_for(&plan, false, false, false, Some(target), false, false).unwrap();
         for (name, role) in [
             ("-exact-tertiary-label", "-exact-tertiary-label"),
@@ -181,11 +184,7 @@ fn android_links_refuse_missing_canvas_effects() {
 "#
         ))
         .unwrap();
-        for host in [AdmissionHost::AndroidCanvas, AdmissionHost::AndroidHybrid] {
-            let target = NativeTarget {
-                host,
-                scene_admission: None,
-            };
+        for target in android_targets() {
             let message = require_presenters(&plan, Some(target)).expect_err(style);
             assert!(message.contains(reason), "{style} received {message}");
         }
@@ -209,17 +208,9 @@ fn android_placement_keeps_the_screen_and_clipboard_providers() {
         exact_core_plan::WAKELOCK | exact_core_plan::CLIPBOARD_WRITER
     );
     // A build without screen support must refuse the same plan on both targets.
-    let links = |host| {
-        let target = NativeTarget {
-            host,
-            scene_admission: None,
-        };
-        emit_for(&plan, false, false, false, Some(target), false, false)
-    };
-    assert_eq!(
-        links(AdmissionHost::AndroidCanvas),
-        links(AdmissionHost::AndroidHybrid)
-    );
+    let [canvas, hybrid] = android_targets()
+        .map(|target| emit_for(&plan, false, false, false, Some(target), false, false));
+    assert_eq!(canvas, hybrid);
 }
 
 #[test]

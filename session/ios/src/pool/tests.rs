@@ -836,8 +836,7 @@ fn ignored_ios_library_shards_cover_the_harness() {
         "cargo test -p exact-session-ios --lib",
         &[
             "resident_tests::crash_holder_child",
-            // Awaited secure-field scenarios run on demand.
-            "control_session_tests::secure_fields::refused_open_after_secure_typing_keeps_the_live_session",
+            // The held-capture case still runs on demand.
             "control_session_tests::secure_fields::revealed_held_capture_masks_listener_replies",
         ],
     );

@@ -239,9 +239,9 @@ Exact 3 runtimes do not yet execute all of them:
   the compiler refuses `sin`, `cos`, `depth`, `params`,
   `formatDecimal`, `calendarDiff`, `t`, `elementFromPoint`,
   `elementsFromPoint`, and `sharedFiles`.
-  Live `formatNumber` calls support only `formatNumber(n, "decimal")` without
-  a digit count. This form requires the default `en-US` format locale, as do
-  `formatTime`, `formatDate`, and `formatDay`.
+  Live `formatNumber` calls support all four styles, including an optional
+  fraction digit count for `"decimal"`. Like `formatTime`, `formatDate` and
+  `formatDay`, they require the default `en-US` format locale.
 
 ### Formatting by locale
 

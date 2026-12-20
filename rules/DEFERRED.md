@@ -188,6 +188,16 @@ Without one of the two, a reviewer refuses the change.
   in the default `en-US` locale. Explicit fraction digits, other styles and
   other format locales remain deferred for live calls.
 
+- **Live number styles on the web** (LLP 1172.011 E1 and E10). On
+  2026-12-20 the panel extended the live decimal waiver, pending owner
+  ratification. Live `formatNumber` calls may use currency, percent, compact
+  and decimal with explicit fraction digits in the default `en-US` locale.
+  Other format locales remain deferred. The contributor reports a shipping
+  app that displays changing prices, percentages and compact counts. The
+  app is unnamed and unverified. The Contract reference uses currency and percent
+  in its [dashboard pattern](../contract/reference/docs/patterns/dashboard/app.contract)
+  and [money recipe](../contract/reference/docs/recipes/money.md).
+
 - **Manual iOS update checks** (LLP 1207 D8, LLP 1172.014 E8), granted 2026-12-18 under the owner's delegation, pending ratification.
   The food log settings screen can call `deliveryCheck()` when the app
   links signed delivery. It reads the result through `exactDelivery()`.
@@ -250,6 +260,10 @@ Without one of the two, a reviewer refuses the change.
   editor can use the panel’s typed colors in `::backdrop`, inline or in a
   reusable style, so a scheme change preserves the open draft. Native
   backdrop painting remains deferred.
+
+- **Sites sharing a web origin** (LLP 1172.011 E6). The panel granted a beta
+  waiver on 2026-12-19 pending owner ratification. It covers only root-relative
+  links under `web_routes.external_paths`. Local query rules stay unchanged.
 
 - **Web editor controls** (owner waiver, LLP 1172.011). The web host may draw authored keyboard
   outlines on native checkboxes, ranges and selects, position opt-in tooltips on resize and

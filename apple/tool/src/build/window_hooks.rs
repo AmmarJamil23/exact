@@ -461,6 +461,21 @@ pub(crate) struct OwnerPolicy {
 }
 
 impl OwnerPolicy {
+    pub(crate) fn select_geometry(
+        &mut self,
+        plan: &exact_plan::Plan,
+        resident: bool,
+        dynamic_core: bool,
+        canvas: bool,
+    ) -> bool {
+        let reloadable = resident || dynamic_core;
+        self.document_regions |= reloadable;
+        // The starter plan has no readers. A later plan can measure a view or scroll port.
+        self.scroll_geometry |= reloadable && !canvas;
+        self.view_geometry |= reloadable && !canvas;
+        self.enabled || resident || self.view_geometry || crate::selection::fold_env(plan)
+    }
+
     pub(crate) fn samples_bands(self) -> bool {
         self.chain || self.bar_width || self.vertical_bar || self.sidebar || self.keyboard_guide
     }

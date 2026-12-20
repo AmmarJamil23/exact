@@ -156,7 +156,7 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
 
 #[path = "expr_helpers.rs"]
 mod helpers;
-pub(crate) use helpers::{checked_concat, concat_fits, function_helper, Helper, Helpers};
+pub(crate) use helpers::{call_form, checked_concat, concat_fits, Helper, Helpers};
 
 /// The names the rows and arms around an expression bind, outermost first,
 /// one frame a row or arm, as the runner pushes them (LoadItem, LoadIndex and

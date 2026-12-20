@@ -99,7 +99,7 @@ impl Page {
     }
 }
 
-pub(crate) fn record_region_link(links: &mut Vec<String>, href: &str) {
+fn record_region_link(links: &mut Vec<String>, href: &str) {
     if href.starts_with('/') && !href.starts_with("//") {
         links.push(href.split('#').next().unwrap().into());
     }
@@ -1124,7 +1124,9 @@ fn emit_checked(
                         unsupported(format!("Unreachable link {raw}: {why}")).range(range.clone())
                     })?;
                     let target = href.split('#').next().unwrap();
-                    if href.starts_with('/')
+                    let sibling = crate::routes::external(plan, raw);
+                    if !sibling
+                        && href.starts_with('/')
                         && !href.starts_with("//")
                         && (!runner.route_matches(target)
                             || (!*live
@@ -1140,7 +1142,11 @@ fn emit_checked(
                     } else {
                         attrs.push_str(&format!(" href=\"{}\"", escape(&href)));
                     }
-                    if collect_links {
+                    // Formatting a local link can make it look like a sibling.
+                    if !sibling && crate::routes::external(plan, &href) {
+                        attrs.push_str(" data-exact-local=\"1\"");
+                    }
+                    if collect_links && !sibling {
                         region_link = Some(href);
                     }
                 }
@@ -1394,7 +1400,7 @@ fn emit_checked(
     if tag == "textarea" {
         crate::control::textarea_markup(&mut page.html, node.props.str(PropId::Value));
     } else if let Some(markup) = markup {
-        let links = collect_links.then_some(&mut page.region_links);
+        let links = collect_links.then_some((*plan, &mut page.region_links));
         page.html
             .push_str(&markup.html(live.then_some(site.0 as usize), links));
     } else if matches!(

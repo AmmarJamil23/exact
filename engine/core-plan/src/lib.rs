@@ -53,6 +53,7 @@ pub use exact_core_data::{
 };
 pub use exact_core_eval::{untyped, ReadSite, Trap};
 mod field;
+pub mod icons;
 pub use field::style_refusal;
 pub mod live_time;
 mod panels;

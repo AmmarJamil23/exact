@@ -40,12 +40,14 @@ component Landing:
                 text "" testId="landing-copy-feedback" role="status" aria-live="polite" aria-atomic=true data-markdown-ignore="true"
               text prompt.text testId="agent-prompt-text" display="none"
           row id="landing-platforms" align-items="center" gap=12 role="group" aria-label="Build for":
+            image "/assets/landing/web.svg" alt="Web" tabindex=0 aria-controls="platform-web-hint" width=16 height=16
             image "/assets/landing/apple.svg" alt="iOS" tabindex=0 aria-controls="platform-ios-hint" width=16 height=16
             image "/assets/landing/macos.svg" alt="macOS" tabindex=0 aria-controls="platform-macos-hint" width=16 height=16
             image "/assets/landing/android.svg" alt="Android" tabindex=0 aria-controls="platform-android-hint" width=16 height=16
             image "/assets/landing/windows.svg" alt="Windows" tabindex=0 aria-controls="platform-windows-hint" width=12.8 height=12.8
             image "/assets/landing/linux.svg" alt="Linux" tabindex=0 aria-controls="platform-linux-hint" width=13.641 height=16
             image "/assets/landing/terminal.svg" alt="Terminal" tabindex=0 aria-controls="platform-terminal-hint" width=16 height=16
+            text "Web" id="platform-web-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
             text "iOS" id="platform-ios-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
             text "macOS" id="platform-macos-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
             text "Android" id="platform-android-hint" role="tooltip" popover="manual" data-markdown-ignore="true"

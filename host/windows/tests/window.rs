@@ -1090,6 +1090,57 @@ mod entry {
     }
 
     #[test]
+    fn seeded_submit_uses_the_current_draft_without_becoming_a_writer() {
+        let source = SOURCE
+            .replace(
+                "  action update",
+                "  state term = \"Waiting\"\n  action search:\n    term = query\n  action update",
+            )
+            .replace("input=update", "submit=search input=update")
+            .replace("text query", "text term");
+        let open = |s: &str| {
+            Display::with_calls(contract::compile(s).unwrap(), App, (360, 200), 96, || {})
+        };
+        let mut app = open(&source).unwrap();
+        assert!(open(&source.replace("term = query", "query = \"\"")).is_err());
+        assert!(contract::compile(&source.replace("input value", "textarea value")).is_err());
+        let show = |frame, _| Ok(frame);
+        app.dispatch(Expose, show).unwrap();
+        let (face, shown) = app.input_face().unwrap();
+        assert!(face.submit);
+        let field = face.field;
+        let mut draft = exact_windows_editor::Document::new(field, shown, "").unwrap();
+        let targets = app.targets();
+        let edit = draft.replace(0..0, "海🦊").unwrap().unwrap();
+        let submit = targets.submit(field, shown, edit.revision);
+        app.dispatch(FieldFocus(true), show).unwrap();
+        app.deliver(targets.edit(edit), show).unwrap();
+        assert!(app.input_face().unwrap().1 > shown);
+        let mut replaced = field;
+        replaced.generation += 1;
+        for invalid in [
+            targets.submit(field, shown, 0),
+            targets.submit(field, shown, 2),
+            targets.submit(field, 0, 1),
+            targets.submit(field, u64::MAX, 1),
+            targets.submit(replaced, shown, 1),
+            exact_windows::Targets::default().submit(field, shown, 1),
+        ] {
+            app.deliver(invalid, show).unwrap();
+        }
+        app.dispatch(FieldFocus(false), show).unwrap();
+        app.deliver(targets.submit(field, shown, 1), show).unwrap();
+        assert_eq!(app.host.text("result").as_deref(), Some("Waiting"));
+        app.dispatch(FieldFocus(true), show).unwrap();
+        app.deliver(submit, show).unwrap();
+        assert_eq!(app.host.text("result").as_deref(), Some("海🦊"));
+        let clear = draft.replace(0..3, "").unwrap().unwrap();
+        app.deliver(targets.edit(clear), show).unwrap();
+        app.deliver(targets.submit(field, shown, 1), show).unwrap();
+        assert_eq!(app.host.text("result").as_deref(), Some("海🦊"));
+    }
+
+    #[test]
     fn seeded_persistent_input_keeps_one_draft_while_results_change() {
         let plan = contract::compile(SOURCE).unwrap();
         assert!(Display::boot(plan.clone(), (360, 200), 96).is_err());

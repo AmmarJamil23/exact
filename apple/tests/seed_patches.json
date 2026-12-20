@@ -1334,8 +1334,8 @@
         "field-reports-reverted-change"
       ],
       "infrastructure": false,
-      "find": "        let draft = changeDrafts.removeValue(forKey: id),\n        let owner = draft.owner\n      else { return }\n      let value = readTextInput(id, input)\n      if draft.original?.utf8.elementsEqual(value.utf8) == true {\n        settleFields()\n",
-      "replace": "        let draft = changeDrafts.removeValue(forKey: id),\n        let owner = draft.owner,\n        !seeded(\"field-drops-change\")\n      else { return }\n      let value = readTextInput(id, input)\n      if draft.original?.utf8.elementsEqual(value.utf8) == true\n        && !seeded(\"field-reports-reverted-change\")\n      {\n        settleFields()\n"
+      "find": "        let draft = changeDrafts.removeValue(forKey: id),\n        var shown = draft.owner\n      else { return }\n      let value = readTextInput(id, input)\n      if draft.original?.utf8.elementsEqual(value.utf8) == true {\n        settleFields()\n",
+      "replace": "        let draft = changeDrafts.removeValue(forKey: id),\n        var shown = draft.owner,\n        !seeded(\"field-drops-change\")\n      else { return }\n      let value = readTextInput(id, input)\n      if draft.original?.utf8.elementsEqual(value.utf8) == true\n        && !seeded(\"field-reports-reverted-change\")\n      {\n        settleFields()\n"
     },
     {
       "file": "Field.swift",

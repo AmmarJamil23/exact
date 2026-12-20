@@ -1473,7 +1473,6 @@ dependencies = [
  "exact-core-plan",
  "exact-module-schema",
  "exact-plan",
- "exact-plan-kernel-helpers",
  "exact-scene",
  "exact-scene-images",
  "exact-schema",
@@ -3278,6 +3277,7 @@ name = "exact-plan-kernel-helpers"
 version = "0.1.0"
 dependencies = [
  "exact-core-eval",
+ "exact-core-plan",
  "exact-data-seam",
  "exact-grants",
  "exact-kernel-style",

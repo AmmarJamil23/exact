@@ -1,13 +1,11 @@
-use super::{PropId, PropValue};
+use super::PropId;
 use std::collections::BTreeMap;
 
 /// Portable web artwork is declared in the schema under the repository's MIT licence.
 /// Opaque platform names with no web row remain a named build refusal.
 pub(crate) fn symbol(plan: &exact_plan::Plan, source: &str) -> Result<(String, String), String> {
-    let icon = (!plan.icons.is_empty()).then(|| {
-        exact_plan_kernel_helpers::bridge::icon_source(plan, PropId::ImageSource, source.into())
-    });
-    let source = icon.as_ref().and_then(PropValue::as_str).unwrap_or(source);
+    let icon = exact_core_plan::icons::resolve_source(plan, source);
+    let source = icon.as_deref().unwrap_or(source);
     let name = source
         .strip_prefix("symbol:")
         .ok_or("symbol source needs its namespace")?;
