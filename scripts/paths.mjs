@@ -2,7 +2,7 @@
 // never matches a path `resolve` made there, whose separator is `\`; these take
 // the platform's path module, a parameter so a test can pass `path.win32`.
 import nodePath, { basename, delimiter, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync as nativePath, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,15 @@ export const isLauncher = () => launcher;
 export function contractLauncherEnv(script, env = process.env) {
   const bun = env.EXACT_CONTRACT_BUN ?? (/^bun(?:\.exe)?$/i.test(process.argv0) ? process.argv0 : process.execPath);
   return { EXACT_CONTRACT_SCRIPT: script, EXACT_CONTRACT_BUN: bun };
+}
+
+// Bun's realpath can read a POSIX name containing a backslash as two directories.
+export { realpathSync as realPath };
+function realpathSync(path) {
+  if (sep !== '/' || !path?.includes('\\')) return nativePath(path);
+  const file = physicalPath(path);
+  if (!file) throw new Error(`Cannot resolve ${path}`);
+  return file;
 }
 
 const sameFile = (a, b) => {
@@ -141,7 +150,7 @@ export function writtenPath(path) {
 export function physicalPath(path) {
   if (!path) return null;
   const written = writtenPath(path), { root } = parse(written);
-  if (process.platform === 'win32') try { return realpathSync.native(resolve(written)); } catch { return null; }
+  if (process.platform === 'win32') try { return nativePath.native(resolve(written)); } catch { return null; }
   let at = root, hops = 0, steps = 0, wantDir = written.endsWith('/') && written !== '/';
   const queue = written.slice(root.length).split(/\/+/).filter(Boolean).reverse();
   try {

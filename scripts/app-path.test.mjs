@@ -4,8 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
-import { authoredTests, resolveApp, webDist } from './app.mjs';
-import { ensureShells } from './app-shells.mjs';
+import { appSourceKey, authoredTests, resolveApp, webDist } from './app.mjs';
+import { authoredWorkspace, claimTargetCrates } from './cargo-check.mjs';
+import { ensureGpuShells, ensureShells } from './app-shells.mjs';
 import { runTests } from './agent-test.mjs';
 import { traceLocators } from './agent-launch.mjs';
 mkdirSync(resolve(import.meta.dir, '../target'), { recursive: true });
@@ -54,18 +55,33 @@ test('EXACT_APP_DIR and a path selector resolve the app before reading file depe
   } finally { rmSync(parent, { recursive: true, force: true }); }
 });
 
-test('app selection resolves ancestor and final directory symlinks', () => {
+test('app selection follows links but keeps distinct directories and bake keys', () => {
   const parent = realpathSync(mkdtempSync(resolve(ROOT, 'target/app-ancestor-link-')));
   try {
-    const repo = resolve(parent, 'repo'), alias = resolve(parent, 'alias');
-    mkdirSync(resolve(repo, 'mobile'), { recursive: true });
-    writeFileSync(resolve(repo, 'mobile/app.contract'), 'component App\n  view\n');
+    const repo = resolve(parent, 'repo'), app = resolve(repo, 'mobile'), alias = resolve(parent, 'alias');
+    const dirs = process.platform === 'win32' ? [app] : [app, resolve(parent, 'repo\\mobile')];
+    for (const dir of dirs) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(resolve(dir, 'app.contract'), 'component App\n  view\n');
+    }
     symlinkSync(repo, alias, 'dir');
     symlinkSync('mobile', resolve(repo, 'linked-mobile'), 'dir');
-    for (const name of ['mobile', 'linked-mobile']) {
-      process.env.EXACT_APP_DIR = resolve(alias, name);
-      expect(resolveApp().dir).toBe(resolve(repo, 'mobile'));
-      expect(resolveApp(resolve(alias, name)).dir).toBe(resolve(repo, 'mobile'));
+    for (const dir of [resolve(alias, 'mobile'), resolve(alias, 'linked-mobile'), ...dirs]) {
+      process.env.EXACT_APP_DIR = dir;
+      const expected = dirs.includes(dir) ? dir : app;
+      expect([resolveApp().dir, resolveApp(dir).dir]).toEqual([expected, expected]);
+    }
+    expect(new Set(dirs.map(dir => appSourceKey(resolveApp(dir)))).size).toBe(dirs.length);
+    if (dirs.length === 2) {
+      const literal = dirs[1], gpu = resolve(app, '.exact/gpu');
+      mkdirSync(gpu, { recursive: true });
+      writeFileSync(resolve(app, 'Cargo.toml'), '[workspace]\n');
+      ensureShells(literal, {}, 'mobile');
+      ensureGpuShells(literal, 'mobile');
+      expect([authoredWorkspace(literal), existsSync(resolve(literal, '.exact/shells/Cargo.toml')),
+        existsSync(resolve(app, '.exact/shells')), existsSync(gpu)]).toEqual([null, true, false, true]);
+      claimTargetCrates(parent, 'mobile', literal);
+      expect(() => claimTargetCrates(parent, 'mobile', app)).toThrow(/holds the crates/);
     }
   } finally { rmSync(parent, { recursive: true, force: true }); }
 });

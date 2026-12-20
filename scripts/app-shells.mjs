@@ -9,11 +9,11 @@
 // `resolveApp` takes instead (scripts/cargo-check.mjs `authoredWorkspace`; LLP 1153.003 D3).
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargoCheckout, cargoEnvironment, checkoutPathRefusal, lockedMetadata, pathFrom, patchLines, readManifest as readAppManifest } from './app.mjs';
-import { checkoutHead, dependencyTables, pathWithin, useShellCheckout } from './paths.mjs';
+import { checkoutHead, dependencyTables, pathWithin, realPath, useShellCheckout } from './paths.mjs';
 import { baseManifest } from './variants.mjs';
 import { directDependencies, nativePackages } from './package-libraries.mjs';
 import { MEMBER_OF, appCrates, authoredWorkspace, gpuShellsDir, notAMember, readToml, shellsDir } from './cargo-check.mjs';
@@ -671,7 +671,7 @@ function refreshShells(dir, write) {
  * re-resolved offline when possible. A build resolves the seed in `settleLock` after `before_build` can prepare
  * dependencies. */
 export function ensureShells(dir, manifest, name) {
-  dir = realpathSync(dir);
+  dir = realPath(dir);
   const shells = shellsDir(dir);
   return refreshShells(dir, () => writeShells(dir, manifest, name, shells, stampOf(shells)));
 }
@@ -790,7 +790,7 @@ export const GPU_LOCK = 'Cargo.gpu.lock';
  * `Cargo.gpu.lock` when it has one, else exact2's, which `settleLock` resolves for these members. Returns the
  * workspace, or null when the app has no GPU crate (and removes a workspace written before). */
 export function ensureGpuShells(dir, name = null) {
-  dir = realpathSync(dir);
+  dir = realPath(dir);
   return refreshShells(dir, () => writeGpuShells(dir, name));
 }
 
@@ -981,7 +981,7 @@ export function packageGpuManifest(manifest, dir) {
       owners.set(surface, pkg);
     }
     if (gpu.targets !== undefined && (!Array.isArray(gpu.targets) || gpu.targets.some(t => !GPU_PLATFORMS.includes(t)))) fail(`targets may name only ${GPU_PLATFORMS.join(', ')}`);
-    modules.push({ name, surfaces: Object.keys(gpu.surfaces).sort(), package: pkg, root: realpathSync(root), declaration,
+    modules.push({ name, surfaces: Object.keys(gpu.surfaces).sort(), package: pkg, root: realPath(root), declaration,
       crate: gpu.crate, exactGpu: gpu.exactGpu, declarations: gpu.surfaces, targets: gpu.targets, limits: gpu.limits, features: gpu.features });
   }
   manifest[packageModules] = modules; manifest[packageDeclarations] = declarations;
@@ -1133,7 +1133,7 @@ export function ensurePackageGpu(app, module) {
       if (!req || spec.path || spec.git || spec.workspace || !gpuVersionMatches(version, req)) throw new Error(`${module.package}: exact-gpu must require the checkout's ${version} from crates.io, without a path, git or workspace dependency`);
       usesGpu = true;
     } else if (dep.startsWith('exact-') || dep === 'contract' || dep.startsWith('contract-') || SDK_CRATES.has(dep)) {
-      const path = typeof spec === 'object' && spec.path && realpathSync(resolve(source, spec.path));
+      const path = typeof spec === 'object' && spec.path && realPath(resolve(source, spec.path));
       const own = path && (path === module.root || path.startsWith(`${module.root}/`)) && !SDK_CRATES.has(dep);
       if (!own) throw new Error(`${module.package}: a GPU package may depend on exact-gpu, not ${dep}`);
     }
@@ -1165,7 +1165,7 @@ export function ensurePackageGpu(app, module) {
   }
   if (metadata.status !== 0) throw new Error(`${module.package}: ${metadata.stderr || metadata.error?.message}`);
   const packages = JSON.parse(metadata.stdout).packages, gpu = packages.filter(p => p.name === 'exact-gpu');
-  if (gpu.length !== 1 || gpu[0].source !== null || realpathSync(gpu[0].manifest_path) !== resolve(ROOT, 'gpu/Cargo.toml')) throw new Error(`${module.package}: exact-gpu must resolve only from this checkout, never from a registry or another source`);
+  if (gpu.length !== 1 || gpu[0].source !== null || realPath(gpu[0].manifest_path) !== resolve(ROOT, 'gpu/Cargo.toml')) throw new Error(`${module.package}: exact-gpu must resolve only from this checkout, never from a registry or another source`);
   writeChanged(stamp, fingerprint);
   return dir;
 }
@@ -1174,7 +1174,7 @@ export function ensurePackageGpu(app, module) {
  * them. `name` is the app's crate prefix (`resolveApp`'s `name`). A deploy's capture has none until this runs
  * (scripts/deploy.mjs `materializeSnapshot`). */
 export function settlePackageGpu(dir, name) {
-  const app = { dir: realpathSync(dir), crate: kind => `${name}-${kind}` };
+  const app = { dir: realPath(dir), crate: kind => `${name}-${kind}` };
   return gpuModules(packageGpuManifest({}, app.dir)).map(module => ensurePackageGpu(app, module));
 }
 

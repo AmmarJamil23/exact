@@ -21,7 +21,7 @@ import { spawnSync } from '../host/apple/toolchain.mjs';
 import { checkDesignName } from './forma-design-path.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, relative, resolve, sep, toNamespacedPath } from 'node:path';
-import { assertOwnTarget, checkShellCheckout, parseManifest, pathFrom, preservePaths, samePath, useShellCheckout, within } from './paths.mjs';
+import { assertOwnTarget, checkShellCheckout, parseManifest, pathFrom, preservePaths, realPath, samePath, useShellCheckout, within } from './paths.mjs';
 import { parseColour, schemeColours } from './scheme-colours.mjs';
 export { INHERITING_KEYS, assertOwnTarget, cargoCheckout, checkoutPathDependencies, checkoutPathRefusal, parseManifest, pathFrom } from './paths.mjs';
 import { homedir, tmpdir } from 'node:os';
@@ -392,7 +392,7 @@ export function resolveApp(nameOrCrate, { useOutput = true } = {}) {
   if (!outside && !existsSync(resolve(dir, 'app.contract')) && existsSync(resolve(ROOT, 'game/games', name, 'app.contract'))) dir = resolve(ROOT, 'game/games', name);
   if (!existsSync(resolve(dir, 'app.contract'))) throw new Error(`no app at ${dir} (no app.contract)${outside ? '' : '; set EXACT_APP_DIR for an app outside this repo'}`);
   preservePaths(dir);
-  dir = realpathSync(dir);
+  dir = realPath(dir);
   // The bake runs this checkout's TypeScript compiler and bundler (partial
   // fixture copies carry no package.json, as PINNED_BUN says).
   if (useOutput) {
@@ -758,7 +758,7 @@ export function rebuildPolicy(manifest) {
 export const developmentURLScheme = (appId) => 'exact2-' + createHash('sha256').update(appId).digest('hex').slice(0, 32);
 
 /** Canonical source ownership, including external apps and shared targets. */
-export const appSourceKey = (app) => createHash('sha256').update(realpathSync(app.dir)).digest('hex').slice(0, 24);
+export const appSourceKey = (app) => createHash('sha256').update(realPath(app.dir)).digest('hex').slice(0, 24);
 /** The private directory receiving documents emitted by actual app build scripts. */
 export function bakeOutput(app, env = process.env) {
   return env.EXACT_BAKE_OUTPUT ?? resolve(app.target, 'bake', appSourceKey(app), app.id, env.EXACT_UPDATE_TRUST ?? 'development');
@@ -1230,7 +1230,7 @@ export function claimBuildOutput(app, path) {
     let held = 'another build'; try { held = readFileSync(path, 'utf8').trim(); } catch {}
     throw new Error(`Apple build busy for ${app.id}: ${held} (${path})`);
   }
-  try { writeFileSync(path, JSON.stringify({ pid: process.pid, app: app.id, source: realpathSync(app.dir), started: new Date().toISOString() }) + '\n'); }
+  try { writeFileSync(path, JSON.stringify({ pid: process.pid, app: app.id, source: realPath(app.dir), started: new Date().toISOString() }) + '\n'); }
   catch (error) { unlock(); throw error; }
   let held = true;
   const release = () => {
