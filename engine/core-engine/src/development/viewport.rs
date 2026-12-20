@@ -130,10 +130,7 @@ where
                 .map(|bits| f64::from(f32::from_bits(bits)));
             let w = (width - l - r - bl - br).max(0.);
             let h = (height - t - b - bt - bb).max(0.);
-            let mount = session
-                .style_reader()
-                .list_generation(id)
-                .unwrap_or(row.mount_generation);
+            let (_, mount) = mount(&row, &session.style_reader());
             let size = (mount, [w, h]);
             next.insert(id, size);
             if sizes.reported.get(&id) == Some(&size) {

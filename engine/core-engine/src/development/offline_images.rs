@@ -1,6 +1,6 @@
 //! Geometry and offline image results for authored tests (LLP 1172.025.000).
 use super::*;
-use exact_core::scene_delta::{Text, TextNode};
+use exact_core::scene_delta::Text;
 use exact_core::SlotId;
 
 type Source = (u32, Text);
@@ -11,12 +11,9 @@ pub(super) struct Images {
     reported: BTreeMap<SlotId, Source>,
 }
 
-fn source(reader: &exact_core_plan::paint::Reader<'_>, row: &TextNode) -> Option<Source> {
+fn source(reader: &Reader<'_>, row: &TextNode) -> Option<Source> {
     let url = row.properties.string(StringProperty::ImageSource)?;
-    let generation = reader
-        .list_generation(row.id)
-        .unwrap_or(row.mount_generation);
-    Some((generation, url))
+    Some((mount(row, reader).1, url))
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
