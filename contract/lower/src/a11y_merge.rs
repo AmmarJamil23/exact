@@ -216,17 +216,9 @@ fn extract_node(
                 return Ok(Some(lbl));
             }
             if matches!(tag.as_str(), "text" | "p" | "strong" | "em" | "time") {
-                let mut segs: Vec<Expr> = Vec::new();
-                for p in positional.iter() {
-                    segs.push(as_string_expr(p, *el_span));
-                }
-                if let Some(child_expr) = extract_nodes(children, *el_span, templates)? {
-                    segs.push(child_expr);
-                }
-                if segs.is_empty() {
-                    return Ok(None);
-                }
-                if !interactive {
+                let mut segs: Vec<_> = positional.iter().map(|p| as_string_expr(p, *el_span)).collect();
+                segs.extend(extract_nodes(children, *el_span, templates)?);
+                if !interactive && !segs.is_empty() {
                     mark_aria_hidden(attrs, *el_span);
                 }
                 return Ok(join_parts(segs, *el_span));
@@ -282,9 +274,7 @@ fn extract_node(
             let mut expr_arms = Vec::with_capacity(arms.len());
             for arm in arms.iter_mut() {
                 let extracted = extract_nodes(&mut arm.body, arm.span, templates)?;
-                if extracted.is_some() {
-                    any = true;
-                }
+                any |= extracted.is_some();
                 expr_arms.push(EnumMatchArm {
                     pattern: arm.pattern.clone(),
                     body: extracted.unwrap_or_else(|| Expr::Str(String::new(), arm.span)),
@@ -306,17 +296,12 @@ fn extract_node(
             value,
             body,
             span: lspan,
-        } => {
-            let Some(inner) = extract_nodes(body, *lspan, templates)? else {
-                return Ok(None);
-            };
-            Ok(Some(Expr::Let {
-                name: name.clone(),
-                value: Box::new(value.clone()),
-                body: Box::new(inner),
-                span: *lspan,
-            }))
-        }
+        } => Ok(extract_nodes(body, *lspan, templates)?.map(|inner| Expr::Let {
+            name: name.clone(),
+            value: Box::new(value.clone()),
+            body: Box::new(inner),
+            span: *lspan,
+        })),
         Node::WithStyle { body, span: wspan, .. } => extract_nodes(body, *wspan, templates),
         Node::Each { span: espan, .. } => err(
             "lower-a11y-merge-dynamic-list",
@@ -389,13 +374,21 @@ fn as_string_expr(e: &Expr, span: Span) -> Expr {
     }
 }
 
-/// A separator needs a name on each side, even when a binding changes.
-fn join_parts(parts: Vec<Expr>, span: Span) -> Option<Expr> {
+/// Join in reading order. Halving the range bounds the depth of generated bindings.
+fn join_parts(mut parts: Vec<Expr>, span: Span) -> Option<Expr> {
+    fn join(parts: &mut impl Iterator<Item = Expr>, count: usize, span: Span) -> Option<Expr> {
+        if count <= 1 {
+            return parts.next();
+        }
+        let left = join(parts, count / 2, span)?;
+        let right = join(parts, count - count / 2, span)?;
+        Some(join_two(left, right, span))
+    }
+
     let blank = |text: &str| text.chars().all(|c| c.is_whitespace() || c == '\u{feff}');
-    parts
-        .into_iter()
-        .filter(|e| !matches!(e, Expr::Str(s, _) if blank(s)))
-        .reduce(|left, right| join_two(left, right, span))
+    parts.retain(|e| !matches!(e, Expr::Str(s, _) if blank(s)));
+    let count = parts.len();
+    join(&mut parts.into_iter(), count, span)
 }
 
 fn equals(value: &Expr, text: &str, span: Span) -> Expr {

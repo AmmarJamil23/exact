@@ -658,8 +658,10 @@ component P:
         "lower-chrome-tab-bar-literal"
     );
 
-    // 4. Post-inlining control-flow-aware `a11y-merge=true` with empty-branch separator elision.
-    let a11y_src = r#"
+    // Wide cards must not turn into equally deep label expressions.
+    let gaps = [r#"        text((badge == "" ? " " : ""))"#; 256].join("\n");
+    let a11y_src = format!(
+        r#"
 component App:
   state badge = ""
   state __a11y_l = "Regular"
@@ -670,7 +672,7 @@ component App:
       button(press=setBadge, a11y-merge=true, testId="card-btn"):
         PriceTag(label="Kettle")
         text(" ")
-        text((badge == "" ? " " : ""))
+{gaps}
         row(display=(badge == "" ? "flex" : "none")):
           image("symbol:lock", alt=__a11y_l)
         image("symbol:bag", testId="tag", alt="Discount", aria-hidden=(badge == ""))
@@ -679,8 +681,9 @@ component App:
 component PriceTag(label: string):
   view:
     text(label)
-"#;
-    let (_p, mut r) = boot(a11y_src, EmptySource);
+"#
+    );
+    let (_p, mut r) = boot(&a11y_src, EmptySource);
     let check_label = |r: &Runner<EmptySource>, expected: &str| {
         let kernel = r.kernel();
         let button = kernel
