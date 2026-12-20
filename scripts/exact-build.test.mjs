@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { buildIpa, exactBuildReason, sdkSource } from './exact-build.mjs';
 import { createApp } from '../game/new.mjs';
 
@@ -287,7 +287,8 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
       if (line.startsWith('POST /build')) whole(socket, JSON.stringify({ id: 'b1', missing: [] }));
       else if (line === 'GET /b1/' && n === 1) cut(socket, 'timeout', 408);
       else if (line === 'GET /b1/' && n <= 3) socket.end('HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n' + (n === 2 ? '{"status":' : ''));
-      else if (line === 'GET /b1/') (n === 4 ? cut : whole)(socket, status);
+      else if (line === 'GET /b1/' && n === 4) socket.end(Buffer.concat([Buffer.from('HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Encoding: gzip\r\n\r\n'), gzipSync(status).subarray(0, 15)]));
+      else if (line === 'GET /b1/') (n === 5 ? cut : whole)(socket, status);
       else if (line === 'GET /b1.ipa') (n === 1 ? cut : whole)(socket, file);
       else socket.end('HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
     });
@@ -297,8 +298,8 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
       .mockReturnValueOnce(AbortSignal.abort(new DOMException('poll expired', 'TimeoutError')));
     try { await run(readPort, readSaid); } finally { clock.mockRestore(); }
     expect(new Uint8Array(readFileSync(resolve(dir, 'out.ipa')))).toEqual(ipa);
-    expect(reads.map((line) => line.split('?')[0])).toEqual(['POST /build', ...Array(5).fill('GET /b1/'), 'GET /b1.ipa', 'GET /b1.ipa']);
-    expect(readSaid.filter(line => line.includes('unreachable'))).toHaveLength(6);
+    expect(reads.map((line) => line.split('?')[0])).toEqual(['POST /build', ...Array(6).fill('GET /b1/'), 'GET /b1.ipa', 'GET /b1.ipa']);
+    expect(readSaid.filter(line => line.includes('unreachable'))).toHaveLength(7);
     for (const drop of [socket => socket.destroy(), socket => cut(socket, JSON.stringify({ id: 'b1', missing: [] }))]) {
       let posts = 0;
       const port = await raw((line, socket) => { posts++; drop(socket); });

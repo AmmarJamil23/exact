@@ -78,13 +78,12 @@ async function call(base, path, { token, body, type, say, encoding, download } =
       if (response.ok && read) return download ? await response.bytes() : JSON.parse(await response.text());
       if (response.ok) return response;
     } catch (error) {
-      // Bun puts the system error's code on the error, Node's fetch on its cause. Bun on macOS names a refused
-      // connection ConnectionRefused.
+      // Node reports the cause. Bun on macOS calls a refused connection ConnectionRefused.
       const raw = error.code ?? error.cause?.code, code = raw === 'ConnectionRefused' ? 'ECONNREFUSED' : raw;
-      // With a close-delimited reply, only the JSON parser can tell that a status may be incomplete.
-      const incomplete = error instanceof SyntaxError && response?.ok && !response.headers.has('content-length') && !response.headers.has('transfer-encoding');
-      const interrupted = read && (signal.aborted || incomplete || code === 'ECONNRESET');
-      if ((interrupted || code === 'ECONNREFUSED') && await restarting(incomplete ? 'incomplete JSON' : signal.aborted ? 'timeout' : code)) continue;
+      // Without a length or chunk framing, a dropped reply can fail in the decompressor or JSON parser.
+      const unframed = response?.ok && !response.headers.has('content-length') && !response.headers.has('transfer-encoding');
+      const interrupted = read && (signal.aborted || unframed || code === 'ECONNRESET');
+      if ((interrupted || code === 'ECONNREFUSED') && await restarting(signal.aborted ? 'timeout' : code ?? 'incomplete reply')) continue;
       throw error;
     }
     const { status } = response, wait = Number(response.headers.get('retry-after'));
