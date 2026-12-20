@@ -280,7 +280,7 @@ fn links_select_window_support_only_when_the_target_can_open_a_window() {
     let config = MacosAppConfig::defaults_for("Links");
     let plain = app
         .replace(r#" target="_blank""#, "")
-        .replace(r#" target="compose""#, "")
+        .replace(r#" target="\u{301}compose""#, "")
         .replace(r#" target="settings""#, "");
     let local = "/preferences";
     for (href, target, windows) in [

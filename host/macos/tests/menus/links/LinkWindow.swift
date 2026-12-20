@@ -151,7 +151,7 @@ extension ExactMacAppDelegate {
     click("compose")
     guard registry.liveCount == 4, let compose = registry.findWindow(sessionId: 6, targetId: nil)
     else { fatalError("expected a distinct named window at the same URL") }
-    checkName(compose, "compose")
+    checkName(compose, "\u{301}compose")
     precondition(compose.contentView?.bounds.size == minimum)
     precondition(compose.styleMask.contains(.miniaturizable))
     click("compose")

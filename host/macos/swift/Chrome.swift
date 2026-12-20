@@ -176,9 +176,9 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   }
 
   private func name(of target: String?) -> String? {
-    let prefix = "exact:window:"
-    guard let target, target.hasPrefix(prefix) else { return nil }
-    return String(target.dropFirst(prefix.count))
+    let prefix = "exact:window:".utf8
+    guard let bytes = target?.utf8, bytes.starts(with: prefix) else { return nil }
+    return String(decoding: bytes.dropFirst(prefix.count), as: UTF8.self)
   }
 
   func windowName(_ sessionId: UInt64) -> String {
@@ -193,11 +193,9 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     }
     for (id, request) in requests where request.target == targetId {
       guard let win = windows[id], let host = win.sessionView else { continue }
-      if host.snapshot == nil || targetId.hasPrefix("exact:window:") { return win }
-      if let session = host.session, stringBytes({ exact_session_url(session, $0) }) == request.url
-      {
-        return win
-      }
+      if host.snapshot == nil || name(of: targetId) != nil { return win }
+      guard let session = host.session else { continue }
+      if stringBytes({ exact_session_url(session, $0) }) == request.url { return win }
     }
     return nil
   }
