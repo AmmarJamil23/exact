@@ -153,8 +153,20 @@ fn extract_nodes(
 ) -> Result<Option<Expr>, LowerError> {
     let mut parts: Vec<Expr> = Vec::new();
     for node in nodes {
+        // Capture the author's condition before the merge hides passive leaves.
+        let hidden = match node {
+            Node::Element { attrs, .. } => attrs
+                .iter()
+                .rev()
+                .find(|a| a.name == "aria-hidden")
+                .map(|a| a.value.clone()),
+            _ => None,
+        };
         if let Some(part) = extract_node(node, span, templates)? {
-            parts.push(part);
+            parts.push(match hidden {
+                None | Some(Expr::Str(..) | Expr::Bool(..)) => part,
+                Some(cond) => conditional(cond, None, Some(part), node.span()),
+            });
         }
     }
     Ok(join_parts(parts, span))
@@ -227,27 +239,10 @@ fn extract_node(
         } => {
             let t = extract_nodes(then, *wspan, templates)?;
             let f = extract_nodes(otherwise, *wspan, templates)?;
-            match (t, f) {
-                (None, None) => Ok(None),
-                (Some(t), Some(f)) => Ok(Some(Expr::Ternary(
-                    Box::new(cond.clone()),
-                    Box::new(t),
-                    Box::new(f),
-                    *wspan,
-                ))),
-                (Some(t), None) => Ok(Some(Expr::Ternary(
-                    Box::new(cond.clone()),
-                    Box::new(t),
-                    Box::new(Expr::Str(String::new(), *wspan)),
-                    *wspan,
-                ))),
-                (None, Some(f)) => Ok(Some(Expr::Ternary(
-                    Box::new(cond.clone()),
-                    Box::new(Expr::Str(String::new(), *wspan)),
-                    Box::new(f),
-                    *wspan,
-                ))),
+            if t.is_none() && f.is_none() {
+                return Ok(None);
             }
+            Ok(Some(conditional(cond.clone(), t, f, *wspan)))
         }
         Node::Match {
             subject,
@@ -368,14 +363,19 @@ fn is_hidden_from_a11y(attrs: &[Attr]) -> bool {
 }
 
 fn mark_aria_hidden(attrs: &mut Vec<Attr>, span: Span) {
-    if !attrs.iter().any(|a| a.name == "aria-hidden") {
-        attrs.push(Attr {
-            name: "aria-hidden".into(),
-            value: Expr::Str("true".into(), span),
-            span,
-            written: false,
-        });
-    }
+    // Keep the authored binding for type checking. The merged leaf stays hidden.
+    attrs.push(Attr {
+        name: "aria-hidden".into(),
+        value: Expr::Bool(true, span),
+        span,
+        written: false,
+    });
+}
+
+fn conditional(cond: Expr, yes: Option<Expr>, no: Option<Expr>, span: Span) -> Expr {
+    let branch =
+        |label: Option<Expr>| Box::new(label.unwrap_or_else(|| Expr::Str(String::new(), span)));
+    Expr::Ternary(Box::new(cond), branch(yes), branch(no), span)
 }
 
 fn as_string_expr(e: &Expr, span: Span) -> Expr {
@@ -398,18 +398,21 @@ fn join_parts(parts: Vec<Expr>, span: Span) -> Option<Expr> {
 }
 
 fn join_two(left: Expr, right: Expr, span: Span) -> Expr {
+    let empty = |value: &Expr| {
+        Expr::Binary(
+            BinOp::Eq,
+            Box::new(value.clone()),
+            Box::new(Expr::Str(String::new(), span)),
+            span,
+        )
+    };
     match (&left, &right) {
         (Expr::Str(a, _), Expr::Str(b, _)) => Expr::Str(format!("{a}, {b}"), span),
         (Expr::Str(a, _), _) if !a.is_empty() => {
             // Left is statically non-empty; guard only right against `""`.
             let r_name = "__a11y_r".to_string();
             let r_ref = Expr::Ident(r_name.clone(), span);
-            let is_empty = Expr::Binary(
-                BinOp::Eq,
-                Box::new(r_ref.clone()),
-                Box::new(Expr::Str(String::new(), span)),
-                span,
-            );
+            let is_empty = empty(&r_ref);
             let joined = Expr::Template(
                 vec![
                     TemplatePart::Text(format!("{a}, ")),
@@ -433,12 +436,7 @@ fn join_two(left: Expr, right: Expr, span: Span) -> Expr {
             // Right is statically non-empty; guard only left against `""`.
             let l_name = "__a11y_l".to_string();
             let l_ref = Expr::Ident(l_name.clone(), span);
-            let is_empty = Expr::Binary(
-                BinOp::Eq,
-                Box::new(l_ref.clone()),
-                Box::new(Expr::Str(String::new(), span)),
-                span,
-            );
+            let is_empty = empty(&l_ref);
             let joined = Expr::Template(
                 vec![
                     TemplatePart::Expr(l_ref),
@@ -464,18 +462,8 @@ fn join_two(left: Expr, right: Expr, span: Span) -> Expr {
             let r_name = "__a11y_r".to_string();
             let l_ref = Expr::Ident(l_name.clone(), span);
             let r_ref = Expr::Ident(r_name.clone(), span);
-            let l_empty = Expr::Binary(
-                BinOp::Eq,
-                Box::new(l_ref.clone()),
-                Box::new(Expr::Str(String::new(), span)),
-                span,
-            );
-            let r_empty = Expr::Binary(
-                BinOp::Eq,
-                Box::new(r_ref.clone()),
-                Box::new(Expr::Str(String::new(), span)),
-                span,
-            );
+            let l_empty = empty(&l_ref);
+            let r_empty = empty(&r_ref);
             let joined = Expr::Template(
                 vec![
                     TemplatePart::Expr(l_ref.clone()),

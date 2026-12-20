@@ -668,6 +668,7 @@ component App:
     column:
       button(press=setBadge, a11y-merge=true, testId="card-btn"):
         PriceTag(label="Kettle")
+        image("symbol:bag", testId="tag", alt="Discount", aria-hidden=(badge == ""))
         if badge != "":
           text(badge, testId="badge-txt")
 component PriceTag(label: string):
@@ -675,36 +676,30 @@ component PriceTag(label: string):
     text(label)
 "#;
     let (_p, mut r) = boot(a11y_src, EmptySource);
-    let btn_node = r
-        .kernel()
-        .node_by_key(r.kernel().find_by_test_id("card-btn")[0])
-        .unwrap();
-    assert_eq!(
-        btn_node.props.str(PropId::AccessibilityLabel),
-        Some("Kettle"),
-        "empty conditional branch must not leave a trailing `, `"
-    );
+    let check_label = |r: &Runner<EmptySource>, expected: &str| {
+        let kernel = r.kernel();
+        let button = kernel
+            .node_by_key(kernel.find_by_test_id("card-btn")[0])
+            .unwrap();
+        assert_eq!(button.props.str(PropId::AccessibilityLabel), Some(expected));
+    };
+    check_label(&r, "Kettle");
     let card_btn = view_id(&r, "card-btn");
     r.dispatch(card_btn, Event::Press).unwrap();
-    let btn_node2 = r
-        .kernel()
-        .node_by_key(r.kernel().find_by_test_id("card-btn")[0])
-        .unwrap();
-    assert_eq!(
-        btn_node2.props.str(PropId::AccessibilityLabel),
-        Some("Kettle, Sale")
-    );
-    let badge_node = r
-        .kernel()
-        .node_by_key(r.kernel().find_by_test_id("badge-txt")[0])
-        .unwrap();
-    assert_eq!(
-        badge_node.props.bool(PropId::AccessibilityElementsHidden),
-        Some(true),
-        "merged passive text leaf must be marked aria-hidden=true"
-    );
+    check_label(&r, "Kettle, Discount, Sale");
+    for id in ["tag", "badge-txt"] {
+        let kernel = r.kernel();
+        let leaf = kernel.node_by_key(kernel.find_by_test_id(id)[0]).unwrap();
+        assert_eq!(
+            leaf.props.bool(PropId::AccessibilityElementsHidden),
+            Some(true),
+            "{id}"
+        );
+    }
 
     // Seeded `a11y-merge` refusals.
+    let bad = a11y_src.replace(r#"aria-hidden=(badge == "")"#, "aria-hidden=badge");
+    assert_eq!(contract::compile(&bad).unwrap_err().id, "lower-attr-type");
     let a11y_conflict = r#"
 component App:
   action go:
