@@ -534,14 +534,16 @@ export async function compareBox(s, box, path) {
   const { png, w, h, capture } = await viewportPixels(s);
   if (!(box.w > 0 && box.h > 0 && box.x >= 0 && box.y >= 0 && box.x + box.w <= w && box.y + box.h <= h))
     throw new Error('the full border box must be visible in the viewport to compare it');
-  const pos = (v, pixels, points) => Math.round(v * pixels / points);
-  const x = pos(box.x + capture.x, png.width, capture.w), y = pos(box.y + capture.y, png.height, capture.h);
-  const width = pos(box.x + capture.x + box.w, png.width, capture.w) - x;
-  const height = pos(box.y + capture.y + box.h, png.height, capture.h) - y;
-  if (x < 0 || y < 0 || x + width > png.width || y + height > png.height)
-    throw new Error('the target falls outside the capture');
-  const cols = Math.round(box.w), rows = Math.round(box.h);
-  if (cols < 1 || rows < 1 || width < cols || height < rows) throw new Error('the capture needs at least one pixel per point of the target');
+  const axis = (start, size, pixels, points) => {
+    const first = Math.round(start * pixels / points), end = Math.round((start + size) * pixels / points);
+    if (first < 0 || end > pixels) throw new Error('the target falls outside the capture');
+    // At 1× the rounded edges can span one fewer pixel than the rounded size.
+    const span = end - first, cells = Math.round(size);
+    if (!span || !cells || (span < cells && pixels < points)) throw new Error('the capture needs at least one pixel per point of the target');
+    return [first, span, Math.min(span, cells)];
+  };
+  const [x, width, cols] = axis(box.x + capture.x, box.w, png.width, capture.w);
+  const [y, height, rows] = axis(box.y + capture.y, box.h, png.height, capture.h);
   const ref = decodePng(readFileSync(path));
   // Rounding the box to points can change its shape. A reference the exact size of the pixel crop already fits.
   if (ref.width !== width || ref.height !== height) referenceScale(ref, cols, rows);

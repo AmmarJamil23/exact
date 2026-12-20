@@ -101,11 +101,8 @@ test('samplePoints and compareBox map viewport points through capture after keyb
     // - focus ring at viewport y in [232, 234.5) => screen y in [268, 270.5) (red)
     // - white field interior at viewport y in [234.5, 288) => screen y in [270.5, 324) (white)
     // - page background elsewhere above keyboard (grey), keyboard below y=545 (black)
-    const width = 780, height = 1688;
-    const data = Buffer.alloc(width * height * 4);
-    const fill = (y0, y1, rgba) => {
-      for (let y = y0; y < y1; y++) for (let x = 0; x < width; x++) data.set(rgba, (y * width + x) * 4);
-    };
+    const width = 780, height = 1688, data = Buffer.alloc(width * height * 4);
+    const fill = (y0, y1, rgba) => data.fill(Buffer.from(rgba), y0 * width * 4, y1 * width * 4);
     fill(0, 72, [0, 0, 255, 255]);
     fill(72, 1090, [220, 220, 220, 255]);
     fill(536, 541, [200, 40, 20, 255]);
@@ -113,13 +110,10 @@ test('samplePoints and compareBox map viewport points through capture after keyb
     fill(1090, 1688, [16, 16, 16, 255]);
     const pngBytes = encodePng({ width, height, data });
 
-    const session = (capture) => ({
-      host: 'android',
-      async screenshot(path) {
-        writeFileSync(path, pngBytes);
-        return { screenshot: path, device: true, w: 390, h: 509, ...(capture ? { capture } : {}) };
-      },
-    });
+    const session = capture => ({ host: 'android', async screenshot(path) {
+      writeFileSync(path, pngBytes);
+      return { screenshot: path, device: true, w: 390, h: 509, capture };
+    } });
 
     const field = session({ x: 0, y: 36, w: 390, h: 844 });
     const got = await samplePoints(field, [[100, 232.75], [100, 240]]);
@@ -132,10 +126,13 @@ test('samplePoints and compareBox map viewport points through capture after keyb
       .rejects.toThrow('the window changed size under the capture');
 
     const refPath = join(dir, 'ref.png');
-    for (const [w, width, height] of [[40, 40, 20], [40.4, 81, 40]]) {
+    const check = async (screen, y, w, h, width, height) => {
       writeFileSync(refPath, encodePng({ width, height, data: Buffer.alloc(width * height * 4, 255) }));
-      expect(await compareBox(field, { x: 80, y: 240, w, h: 20 }, refPath)).toBeNull();
-    }
+      expect(await compareBox(screen, { x: 80, y, w, h }, refPath)).toBeNull();
+    };
+    await check(field, 240, 40, 20, 40, 20);
+    await check(field, 240, 40.4, 20, 81, 40);
+    await check(session({ x: 0, y: 480, w: width, h: height }), 97.6, 120, 28.8, 120, 28);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
