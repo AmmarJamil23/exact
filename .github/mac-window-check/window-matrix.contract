@@ -1,0 +1,35 @@
+routes nav:
+  home "/"
+  preferences "/preferences"
+  compose "/compose"
+
+component WindowChecks:
+  action follow(url: string):
+    nav = go(nav, url)
+  action bringBack:
+    focus()
+  action putAway:
+    hideWindow()
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%":
+      if top(nav).name == "home":
+        button press=bringBack -exact-menu="status" testId="show":
+          text "Show notes"
+        button id="tray" -exact-menu="status" commandfor="panel" command="toggle-popover" testId="tray":
+          text "Info"
+        column id="panel" popover="auto" width=240 height=96 padding=12 gap=8:
+          text "Notes stays in the menu bar."
+          button commandfor="panel" command="hide-popover":
+            text "Dismiss"
+        column width=360 padding=24 gap=18:
+          text "Notes" font-size=22
+          link href="/preferences" target="settings" width=260 height=40 testId="settings":
+            text "Open Settings"
+          link href="/compose" target="compose" width=260 height=40 testId="compose":
+            text "New document"
+          button press=putAway testId="hide":
+            text "Hide main window"
+      else:
+        column width=400 padding=24 gap=18:
+          text (top(nav).name == "preferences" ? "Settings" : "Document") role="heading" aria-level=1 font-size=22
+          text "This window has its own session."

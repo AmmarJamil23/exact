@@ -1,0 +1,70 @@
+# Build fixtures only on the check branch. Omit this commit from the review.
+name: Check the Dock with multiple Mac windows
+on:
+  push:
+    branches: [review/macos-window-matrix-build]
+    paths: [.github/workflows/review-mac-window-matrix.yml, '.github/mac-window-check/**']
+permissions: {}
+jobs:
+  check:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      BASE: a5040cd000ace49a03f5155b2e67ac285a8ee6bb
+      HEAD: 8826fe6476bf243d7df61aa44de79f0cb240ba4e
+    steps:
+      - name: Verify the host and fixture inputs
+        run: |
+          set -eu
+          sw_vers
+          uname -m
+          xcodebuild -version
+          git init -q .
+          git remote add origin https://github.com/expo/exact.git
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA" "$HEAD" "$BASE"
+          git checkout -q --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/fixture"
+          cp .github/mac-window-check/* "$RUNNER_TEMP/fixture/"
+          cp host/macos/tests/menus/links/app.json "$RUNNER_TEMP/fixture/window-matrix.json"
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update --target wasm32-unknown-unknown --component rustfmt --component clippy
+          rustc +1.100.1 -Vv
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Exercise the status app in AppKit on both revisions
+        run: |
+          set -eu
+          for version in "$HEAD" "$BASE"; do
+            git checkout -q --detach "$version"
+            test "$(git rev-parse HEAD)" = "$version"
+            git log -1 --format='%H %T %s'
+            bun install --frozen-lockfile
+            cargo fetch --locked
+            python3 "$RUNNER_TEMP/fixture/fixture.py"
+            git diff --exit-code "$version" -- host/macos/src host/macos/swift
+            policies=accessory
+            export WINDOW_SIZES=false
+            if test "$version" = "$HEAD"; then
+              policies="regularWhenOpen accessory"
+              export WINDOW_SIZES=true
+            fi
+            for policy in $policies; do
+              echo "Checking $policy on $version"
+              WINDOW_POLICY="$policy" cargo test --locked -p exact-macos --test appkit_hardware -- --ignored --exact menu_window_matrix
+            done
+            git restore host/macos/tests/appkit_hardware.rs
+          done
+      - name: Check the named window and fixed accessory policies in AppKit
+        run: |
+          git checkout -q --detach "$HEAD"
+          cargo test --locked -p exact-macos --test appkit_hardware -- --ignored --test-threads=1 --exact menus::settings_link_opens_and_reuses_its_own_window menus::accessory_status_window_on_main menus::accessory_status_window_on_worker
