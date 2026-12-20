@@ -334,21 +334,6 @@ where
     Ok(())
 }
 
-fn bind_caps<M>(
-    make: M,
-    caps: exact_gpu_device::Capabilities,
-) -> impl FnOnce(&str, Option<&[u8]>, WallTime) -> Result<Made<AppleDeviceEvent>, Refusal>
-where
-    M: FnOnce(
-        &str,
-        Option<&[u8]>,
-        WallTime,
-        exact_gpu_device::Capabilities,
-    ) -> Result<Made<AppleDeviceEvent>, Refusal>,
-{
-    move |args, kept, at| make(args, kept, at, caps)
-}
-
 impl WorldSession {
     /// Mounts `HostedWorld<S>` on a frame thread with the headless host. Returns
     /// at once; the first record arrives through the wake.
@@ -553,25 +538,26 @@ impl WorldSession {
             shared.opened(store);
             Ok::<_, Refusal>(bytes)
         };
-        const EMPTY_ARGS: &str = "{}";
+        // A suspension can queue while the frame thread opens the store.
+        // End the previous absence before any such notification (A12).
+        let launch = move |window, caps| Launch {
+            make: move |args: &str, kept: Option<&[u8]>, at| make(args, kept, at, caps),
+            args: "{}",
+            at: WallTime(clocks.launch_wall_ns),
+            kept: None,
+            window,
+            facts,
+        };
+        let ending = (shared.clone(), wake.clone());
         let body: Box<dyn FnOnce() -> Result<(), Refusal> + Send> = match window {
             #[cfg(any(feature = "fixture", not(target_vendor = "apple")))]
-            AppleWindow::Headless => {
-                let (shared, wake) = (shared.clone(), wake.clone());
-                Box::new(move || {
-                    let kept = opened(&shared)?;
-                    let host = HeadlessHost::new(clocks, shared.clone(), wake.clone());
-                    let launch = Launch {
-                        make: bind_caps(make, exact_gpu_device::Capabilities::default()),
-                        args: EMPTY_ARGS,
-                        at: clocks.wall(),
-                        kept: kept.as_deref(),
-                        window: AppleWindow::Headless,
-                        facts,
-                    };
-                    run(host, NullDevice::new(1), notices, launch, &shared, &*wake)
-                })
-            }
+            AppleWindow::Headless => Box::new(move || {
+                let kept = opened(&shared)?;
+                let host = HeadlessHost::new(clocks, shared.clone(), wake.clone());
+                let mut launch = launch(AppleWindow::Headless, Default::default());
+                launch.kept = kept.as_deref();
+                run(host, NullDevice::new(1), notices, launch, &shared, &*wake)
+            }),
             #[cfg(not(any(feature = "fixture", not(target_vendor = "apple"))))]
             AppleWindow::Headless => {
                 return Err(
@@ -580,46 +566,36 @@ impl WorldSession {
                 );
             }
             #[cfg(target_vendor = "apple")]
-            window => {
-                let (shared, wake) = (shared.clone(), wake.clone());
-                Box::new(move || {
-                    let host_layer = match &window {
-                        AppleWindow::Host(layer) => Some(layer.clone()),
-                        _ => None,
-                    };
-                    let opened_device = exact_game_host::negotiate_capabilities(
-                        host::CAPABILITIES,
-                        host::OPTIONAL_CAPABILITIES,
-                        |caps| match &window {
-                            AppleWindow::Host(layer) => {
-                                exact_gpu_metal::MetalDevice::for_host(layer, caps)
-                            }
-                            _ => exact_gpu_metal::MetalDevice::new(caps),
-                        },
-                    );
-                    let (device, granted_caps) = opened_device.map_err(Refusal)?;
-                    let kept = opened(&shared)?;
-                    let host = AppleMetalHost::new(
-                        clocks,
-                        host_layer,
-                        granted_caps,
-                        shared.clone(),
-                        wake.clone(),
-                    );
-                    let launch = Launch {
-                        make: bind_caps(make, granted_caps),
-                        args: EMPTY_ARGS,
-                        at: clocks.wall(),
-                        kept: kept.as_deref(),
-                        window,
-                        facts,
-                    };
-                    run(host, device, notices, launch, &shared, &*wake)
-                })
-            }
+            window => Box::new(move || {
+                let host_layer = match &window {
+                    AppleWindow::Host(layer) => Some(layer.clone()),
+                    _ => None,
+                };
+                let opened_device = exact_game_host::negotiate_capabilities(
+                    host::CAPABILITIES,
+                    host::OPTIONAL_CAPABILITIES,
+                    |caps| match &window {
+                        AppleWindow::Host(layer) => {
+                            exact_gpu_metal::MetalDevice::for_host(layer, caps)
+                        }
+                        _ => exact_gpu_metal::MetalDevice::new(caps),
+                    },
+                );
+                let (device, granted_caps) = opened_device.map_err(Refusal)?;
+                let kept = opened(&shared)?;
+                let host = AppleMetalHost::new(
+                    clocks,
+                    host_layer,
+                    granted_caps,
+                    shared.clone(),
+                    wake.clone(),
+                );
+                let mut launch = launch(window, granted_caps);
+                launch.kept = kept.as_deref();
+                run(host, device, notices, launch, &shared, &*wake)
+            }),
         };
         // Whatever ended the frame thread, the view is told once it has.
-        let ending = (shared, wake);
         #[cfg(test)]
         let marks = seed != hosted::Seed::SilentEnd;
         #[cfg(not(test))]
