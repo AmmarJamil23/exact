@@ -1003,9 +1003,18 @@ component App:
                   button role="menuitemcheckbox" aria-checked=(saved == aimed) press=save popovertarget=`inner-${e.id}` popovertargetaction="hide" testId=trip:
                     text trip
 "#;
-    let (dir, plan) = compile_ios_plan(source);
-    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    // Removing the wrapper puts a menu in each row of the same visit.
+    let wrapper = "          column:\n";
+    let single = source.replace(wrapper, "").replacen(", \"City\"", "", 1);
+    for valid in [source, &single] {
+        let (dir, plan) = compile_ios_plan(valid);
+        admit_ios_plan(&plan, dir.path(), false).unwrap();
+    }
     for (from, to) in [
+        (wrapper, ""),
+        ("id=`card-", "navigationKey=\"other\" id=`card-"),
+        ("`inner-${e.id}`", "\"\""),
+        ("`card-${e.id}`", "(saved == \"\" ? \"\" : \"menu\")"),
         ("link href=\"/\"", "column"),
         ("contextPopover=`card-${e.id}`", "contextPopover=\"other\""),
         (
