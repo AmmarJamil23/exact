@@ -87,7 +87,7 @@ class WorldView: UIView, WorldGamepadHost {
   private(set) var handle: OpaquePointer?
   private let audio = WorldAudioController()
   private var lifecycleObservers: LifecycleObservers?
-  private var gamepads = WorldGamepadMount()
+  var gamepads = WorldGamepadMount()
   private var gamepadFocus: LifecycleObservers?
   private var gamepadVisibility: [NSKeyValueObservation] = []
   private(set) var sceneFocused = true
@@ -477,27 +477,23 @@ class WorldView: UIView, WorldGamepadHost {
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    if acceptsInput, activeTouch == nil, let primary = touches.first {
-      activeTouch = primary
-      forwardTouch(primary, phase: 0, event: event)
+    guard acceptsInput, handle != nil, activeTouch == nil, let primary = touches.first else {
+      return
     }
+    activeTouch = primary
+    forwardTouch(touches, phase: 0, event: event)
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-    guard let primary = activeTouch, touches.contains(primary) else { return }
-    forwardTouch(primary, phase: 1, event: event)
+    forwardTouch(touches, phase: 1, event: event)
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-    guard let primary = activeTouch, touches.contains(primary) else { return }
-    forwardTouch(primary, phase: 2, event: event)
-    activeTouch = nil
+    forwardTouch(touches, phase: 2, event: event)
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-    guard let primary = activeTouch, touches.contains(primary) else { return }
-    forwardTouch(primary, phase: 3, event: event)
-    activeTouch = nil
+    forwardTouch(touches, phase: 3, event: event)
   }
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -518,19 +514,27 @@ class WorldView: UIView, WorldGamepadHost {
     }
   }
 
-  private func forwardTouch(_ touch: UITouch, phase: UInt8, event: UIEvent?) {
+  private func forwardTouch(_ touches: Set<UITouch>, phase: UInt8, event: UIEvent?) {
+    guard let touch = activeTouch, touches.contains(touch) else { return }
+    if phase >= 2 { activeTouch = nil }
     guard let handle else { return }
     let samples = event?.coalescedTouches(for: touch) ?? [touch]
     for sample in samples {
       let pt = sample.location(in: self)
       let timestamp = sample.timestamp > 0 ? sample.timestamp : (event?.timestamp ?? 0)
-      exact_world_pointer(handle, phase, Double(pt.x), Double(pt.y), timestamp)
+      guard let at = gamepads.stamp(handle, timestamp) else {
+        activeTouch = nil
+        return
+      }
+      exact_world_pointer(handle, phase, Double(pt.x), Double(pt.y), at)
     }
   }
 
   private func forwardPresses(_ presses: Set<UIPress>, down: Bool, timestamp: TimeInterval) -> Bool
   {
-    guard let handle else { return false }
+    guard acceptsInput, let handle, let timestamp = gamepads.stamp(handle, timestamp) else {
+      return false
+    }
     var handled = false
     for press in presses {
       guard let key = press.key else { continue }
