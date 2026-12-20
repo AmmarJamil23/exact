@@ -205,7 +205,6 @@ pub fn validate_tap_url(
 pub struct NativeNotificationsHost {
     session_id: u64,
     generation: u64,
-    destroyed: bool,
     allowed_schemes: Vec<String>,
     allowed_hosts: Vec<String>,
     core: NotificationCenterCore,
@@ -225,7 +224,6 @@ impl NativeNotificationsHost {
         Self {
             session_id,
             generation,
-            destroyed: false,
             allowed_schemes,
             allowed_hosts,
             core: NotificationCenterCore::default(),
@@ -245,7 +243,7 @@ impl NativeNotificationsHost {
     }
 
     pub fn is_destroyed(&self) -> bool {
-        self.destroyed
+        self.core.destroyed
     }
 
     /// Namespaced OS request identifier isolating this `(session_id, generation)` instance.
@@ -261,9 +259,6 @@ impl NativeNotificationsHost {
         sound: Option<String>,
         apply_hatch: bool,
     ) -> Result<(), NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
         self.core
             .upsert_channel(id, name, importance, sound, apply_hatch)?;
         Ok(())
@@ -271,9 +266,7 @@ impl NativeNotificationsHost {
 
     /// Schedules a local reminder after validating its trigger, channel, and optional tap URL.
     pub fn schedule_reminder(&mut self, reminder: LocalReminder) -> Result<(), NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+        self.core.ensure_live()?;
         if reminder.id.trim().is_empty() || reminder.id.len() > 128 {
             return Err(NotificationError::InvalidTrigger(
                 "reminder id must be 1..=128 non-empty bytes".into(),
@@ -298,9 +291,7 @@ impl NativeNotificationsHost {
 
     /// Cancels a scheduled reminder owned by this session.
     pub fn cancel_reminder(&mut self, id: &str) -> Result<bool, NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+        self.core.ensure_live()?;
         let removed_sched = self.scheduled.remove(id).is_some();
         let removed_core = self.core.clear_delivered(id);
         Ok(removed_sched || removed_core)
@@ -319,9 +310,7 @@ impl NativeNotificationsHost {
         foreground: bool,
         navigate_override: Option<String>,
     ) -> Result<Option<String>, NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+        self.core.ensure_live()?;
         let reminder = self.scheduled.get(id);
         let raw_navigate = navigate_override.or_else(|| reminder.and_then(|r| r.tap_url.clone()));
         let validated_navigate = raw_navigate
@@ -361,7 +350,7 @@ impl NativeNotificationsHost {
         owner: u64,
         origin: CallOrigin,
     ) -> Result<DoorCallOutcome, DoorError> {
-        if self.destroyed {
+        if self.is_destroyed() {
             return Err(DoorError::SessionDestroyed {
                 session_id: self.session_id,
             });
@@ -402,7 +391,7 @@ impl NativeNotificationsHost {
                 }
                 continue;
             };
-            let outcome = if self.destroyed {
+            let outcome = if self.is_destroyed() {
                 Err(DoorError::SessionDestroyed {
                     session_id: self.session_id,
                 })
@@ -502,7 +491,6 @@ impl NativeNotificationsHost {
     /// Deterministic teardown cancelling this session's scheduled reminders and
     /// clearing streams and tap routes without affecting other sessions (P12, E9).
     pub fn destroy(&mut self) {
-        self.destroyed = true;
         self.scheduled.clear();
         self.routed_taps.clear();
         self.core.destroy();
