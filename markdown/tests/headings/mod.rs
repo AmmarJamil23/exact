@@ -36,6 +36,11 @@ fn toggling_an_empty_heading_preserves_the_indent_and_crlf() {
         [ParagraphKind::Heading(2), ParagraphKind::Body]
     );
     assert_eq!(hidden(source, None), ["   ##"]);
+    let caret = Range::caret(6);
+    assert_eq!(selection(source, caret).formats, "heading2");
+    assert!(hidden(source, Some(caret)).is_empty());
+    assert!(hidden(source, Some(Range::new(6, 7))).is_empty());
+    assert_eq!(hidden(source, Some(Range::caret(7))), ["   ##"]);
     assert_eq!(run("   |\r\nnext", Command::Heading(2)), "   ## |\r\nnext");
     assert_eq!(run("   ##|\r\nnext", Command::Heading(2)), "   |\r\nnext");
 }

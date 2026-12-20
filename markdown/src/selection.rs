@@ -99,7 +99,7 @@ pub(crate) fn samples<'a>(source: &str, sel: &B, a: &'a Analysis) -> Vec<Sample<
 /// Read common formatting and link facts at a source-relative UTF-16 selection.
 /// Mixed selections report only common formats, and a mixed link has no target.
 pub fn selection(source: &str, selection: Range) -> Selection {
-    let sel = Offsets::new(source).range8(selection);
+    let sel = Offsets::new(source).active(source, selection);
     let a = crate::style::analyze_selection(source, &sel);
     let samples = samples(source, &sel, &a);
     let Some(&(mut flags, mut link, first)) = samples.first() else {

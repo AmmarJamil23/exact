@@ -146,17 +146,6 @@ pub(crate) struct Analysis {
     pub atoms: Vec<atoms::Found>,
 }
 
-fn touches(reveal: &Option<B>, construct: &B) -> bool {
-    reveal.as_ref().is_some_and(|r| {
-        r.start <= construct.end
-            && (if r.is_empty() {
-                construct.start <= r.end
-            } else {
-                construct.start < r.end
-            })
-    })
-}
-
 #[derive(Default)]
 struct FlattenScratch {
     events: Vec<(usize, i8, usize)>,
@@ -410,7 +399,9 @@ fn analyze(
         reusable_out.clear();
         let is_cached = cached_out.is_some();
         let out = cached_out.as_mut().unwrap_or(&mut reusable_out);
-        let revealed = touches(&reveal, &block.group);
+        let revealed = reveal.as_ref().is_some_and(|r| {
+            r.start <= block.group.end && block.group.start < r.end.max(r.start + 1)
+        });
         let first_hidden = analysis.hidden.len();
         for (range, kind) in &block.markers {
             let dim = || Mark {
@@ -561,7 +552,7 @@ fn in_atom(found: &[atoms::Found], r: &B) -> bool {
 /// How to draw `source` with `atoms` recognized (LLP 1045.000 D1).
 pub fn style_with(source: &str, reveal: Option<Range>, atoms: &Atoms) -> Styled {
     let offsets = Offsets::new(source);
-    let analysis = analyze_with(source, reveal.map(|r| offsets.range8(r)), atoms);
+    let analysis = analyze_with(source, reveal.map(|r| offsets.active(source, r)), atoms);
     styled(source, &offsets, analysis, atoms)
 }
 

@@ -54,4 +54,15 @@ impl Offsets {
         let start = self.to8(range.start);
         start..self.to8(range.end).max(start)
     }
+
+    // AppKit can put the caret between CR and LF. Both belong to the
+    // preceding paragraph. Keep edit ranges in the original source.
+    pub(crate) fn active(&self, source: &str, selection: Range) -> std::ops::Range<usize> {
+        let mut r = self.range8(selection);
+        if source[..r.start].ends_with('\r') && source[r.start..].starts_with('\n') {
+            r.end -= usize::from(r.is_empty());
+            r.start -= 1;
+        }
+        r
+    }
 }
