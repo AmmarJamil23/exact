@@ -24,7 +24,16 @@ extension ExactMacAppDelegate {
     }
     func id(_ name: String) -> UInt32 { host.testIds.first { $0.value == name }!.key }
     func choose(_ name: String) async {
-      macStatusButton(host, id("status"))!.performClick(nil)
+      let button = macStatusButton(host, id("status"))!
+      // The host can draw its first frame before macOS places the item in the menu bar.
+      await until("place the status item on screen") {
+        guard let w = button.window, let screen = w.screen else { return false }
+        let rect = w.convertToScreen(button.convert(button.bounds, to: nil))
+        let bar = screen.frame.divided(atDistance: w.frame.height, from: .maxYEdge).slice
+        return w.occlusionState.contains(.visible)
+          && bar.contains(NSPoint(x: rect.midX, y: rect.midY))
+      }
+      button.performClick(nil)
       await until("keep the status popover out of the Dock") {
         host.views[id("tray")]?.window?.isVisible == true && parked(.accessory)
       }
