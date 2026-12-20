@@ -581,7 +581,8 @@ impl Lowerer<'_> {
                 _ => None,
             })
             .collect();
-        let fields = self.types.shapes.map[&decl.shape].clone();
+        let shapes = &self.types.shapes;
+        let fields = &shapes.map[&decl.shape];
         let mut asm = Asm::new();
         for (name, field_ty) in fields
             .iter()
@@ -591,7 +592,11 @@ impl Lowerer<'_> {
             {
                 self.origin.as_mut().unwrap().work.argument_fields += 1;
             }
-            let Some(arg) = authored.get(name.as_str()) else {
+            let Some(arg) = authored
+                .get(name.as_str())
+                .copied()
+                .or_else(|| shapes.field_default(&decl.shape, name))
+            else {
                 return err(
                     "lower-collection-argument",
                     format!("supply the {name} field"),

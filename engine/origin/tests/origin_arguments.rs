@@ -92,6 +92,21 @@ fn posted(world: &mut World) -> String {
 }
 
 #[test]
+fn record_defaults_fill_the_title_while_add_generates_each_key() {
+    let rows = once(ROWS, "id: string", r#"id: string = "draft""#);
+    let rows = once(&rows, "title: string", r#"title: string = "New note""#);
+    let mut world = World::new(&once(&rows, "WRITE", "notes.add(Note())"), counting(1));
+    world.open();
+    world.serve();
+    for _ in 0..2 {
+        assert_eq!(world.press("go"), Verdict::Accepted);
+        world.serve();
+    }
+    let expected = ["01", "02"].map(|key| (format!("{key:0<32}"), String::from("New note")));
+    assert_eq!(world.window(), expected);
+}
+
+#[test]
 fn a_measure_read_only_in_a_remove_argument_removes_the_measured_row() {
     let mut world = seeded(r#"notes.remove(measure("box").width.toString())"#);
     assert_eq!(world.press("go"), Verdict::Accepted);
