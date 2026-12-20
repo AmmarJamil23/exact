@@ -120,7 +120,12 @@ def drive(unit, want, apps, visit, last, dest):
     finally:
         if raw.is_file():
             shutil.copyfile(raw.with_suffix(".step.json"), d / "run.json")
-            steps, shots, pending = observations(raw.read_text(errors="replace").splitlines())
+            log = raw.read_text(errors="replace")
+            matches = re.findall(r"(?:^|\s)NOTES DONE (\d+) (\d+) (\d+)\r?$", log, re.M)
+            if matches:
+                (all_buttons, keyboard, editor), = matches
+                write(d/"done.json", dict(buttons=int(all_buttons), keyboard=int(keyboard), editor=int(editor)))
+            steps, shots, pending = observations(log.splitlines())
             write(d / "seen.json", dict(steps=steps, snapshots=shots, pending=pending))
             passed = [s for _, s in steps]
             assert visit.steps[:len(passed)] == passed
@@ -154,7 +159,7 @@ def journey(unit, want, apps, visits, dest):
                 offline()
 
 
-def main(suite):
+def main(suite, part="all"):
     assert suite in ("account", "local")
     OUT.mkdir()
     want = json.loads((HERE / "packs.json").read_bytes())["suites"][suite]
@@ -172,6 +177,8 @@ def main(suite):
     runs = {"titles": titles(suite == "account")}
     if suite == "local":
         runs["priorities"] = priorities()
+    if part != "all":
+        runs = {part: runs[part]}
     errors = {}
     runtime = ios["identifier"]
     with fresh_phone(OUT/"template", runtime, used) as template:

@@ -13,6 +13,15 @@ extension Observe {
     switch verb {
     case "quit":
       return app.state == .runningForeground && markLastScreen()
+    case "finish":
+      let editor = NSPredicate(format: "identifier == 'done' AND label == 'Done'")
+      let name = NSPredicate(format: "label == 'Done' OR identifier == 'Done'")
+      let count = app.buttons.matching(editor).count
+      let all = app.buttons.matching(name).count
+      let keyboard = app.keyboards.buttons.matching(name).count
+      print("NOTES DONE \(all) \(keyboard) \(count)")
+      guard count == 1 else { return false }
+      app.buttons.matching(editor).element.tap()
     case "open":
       let first = app.buttons.matching(NSPredicate(format: "label == %@", rest)).firstMatch
       guard first.waitForExistence(timeout: Self.bound) else { return false }
@@ -35,7 +44,8 @@ extension Observe {
       let result = XCTWaiter.wait(for: [ready], timeout: Self.bound)
       print("NOTES AX " + String(decoding: try JSONEncoder().encode(actual), as: UTF8.self))
       guard result == .completed, app.state == .runningForeground,
-        app.sheets.count == 0, app.alerts.count == 0 else { return false }
+        app.sheets.count == 0, app.alerts.count == 0
+      else { return false }
       let image = XCTAttachment(screenshot: app.screenshot())
       image.name = "Notes-" + goal.name
       image.lifetime = .keepAlways
@@ -74,7 +84,8 @@ extension Observe {
     defer { close(server) }
     var limit = timeval(tv_sec: 240, tv_usec: 0)
     for option in [SO_SNDTIMEO, SO_RCVTIMEO] {
-      if setsockopt(server, SOL_SOCKET, option, &limit, socklen_t(MemoryLayout<timeval>.size)) != 0 {
+      if setsockopt(server, SOL_SOCKET, option, &limit, socklen_t(MemoryLayout<timeval>.size)) != 0
+      {
         return false
       }
     }

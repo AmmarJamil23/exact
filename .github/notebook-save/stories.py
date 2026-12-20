@@ -20,9 +20,12 @@ ALL = dict.fromkeys([
 
 
 def check(name, *titles, editor=None):
+    rows = ALL | Counter(titles) if titles or not editor else {}
+    if not editor:
+        rows |= {"Add note": 1, "Save": 0, "Done": 0}
     return "book " + json.dumps({
         "name": name,
-        "rows": {} if editor else ALL | Counter(titles) | {"Add note": 1, "Save": 0, "Done": 0},
+        "rows": rows,
         "fields": {"Title": editor} if editor else {},
     }, separators=(",", ":"), ensure_ascii=False)
 
@@ -44,14 +47,16 @@ def titles(account):
         check("first", "Monday", "New note"), "tap Add note",
         check("twins", "Monday", "New note", "New note"), "quit",
     ], film=True, login=a)
+    saved = ("Monday", "New note", "New notes")
+    visible = () if account else saved
     yield Visit("edit", "defaults", [
         "activate", check("reopened", "Monday", "New note", "New note"), "open New note",
         check("opened", editor="New note"), "append Title=s",
-        check("edit", editor="New notes"), "tap Save", "tap Done",
-        check("saved", "Monday", "New note", "New notes"), "open New notes",
+        check("edit", editor="New notes"), "tap save",
+        check("after-save", *visible, editor="New notes"), "finish",
+        check("saved", *saved), "open New notes",
         "append Title=!", check("unsaved", editor="New notes!"), "quit",
     ], film=True, login=a, abrupt=True)
-    saved = ("Monday", "New note", "New notes")
     exit_account = ["tap Sign out", "wait Sign in"] if account else []
     yield Visit("offline", "defaults", ["activate", check("offline", *saved), *exit_account, "quit"], film=True)
     if account:

@@ -48,7 +48,7 @@ jobs:
           path: ${{ runner.temp }}/packs/17364212665
       - name: Save a note, reopen it and install each upgrade
         id: drive
-        run: python3 -u "$RUNNER_TEMP/visit/reopen.py" local
+        run: python3 -u "$RUNNER_TEMP/visit/reopen.py" local titles
       - name: Keep the screens and process checks
         if: ${{ !cancelled() && (steps.drive.outcome == 'success' || steps.drive.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
