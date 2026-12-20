@@ -1204,6 +1204,9 @@ fn derived_guards_share_one_authenticated_view_only_on_matching_routes() {
 component App:
   state open = false
   derive page = top(nav).name
+  derive current = top(nav)
+  derive screen = current.name
+  derive choice = open ? "home" : "extensions"
   derive tool = page.endsWith("Results") ? page.slice(0, -7) : page
   derive valuation = page == "research" || page == "appraisal"
   action toggle:
@@ -1218,15 +1221,14 @@ component App:
       button "Research" press=visit("/research")
 "#,
     );
+    let details = r#"(page == "appraisal" || page == "research") && open"#;
     for (guard, marker, rows) in [
         ("valuation", "Valuation", 320),
-        (
-            r#"(page == "appraisal" || page == "research") && open"#,
-            "Details",
-            20,
-        ),
+        (details, "Details", 20),
         (r#"tool == "bulk""#, "Batch", 20),
+        (r#"open && screen == "extensions""#, "Editor", 20),
         (r#"open || top(nav).name == "extra""#, "Either", 20),
+        (r#"open && choice == "home""#, "Choice", 20),
         (r#"page == "home" || open"#, "Unrestricted", 20),
         (r#"page != "bulkResults""#, "Common", 320),
         (r#"page == "other" || page == "extra""#, "Small group", 20),
@@ -1243,10 +1245,8 @@ component App:
     let out = site(&temp);
     let reading = data_split_failures(&result, &out).unwrap();
     let group = "$group:appraisal+research";
-    assert_eq!(
-        reading.views,
-        BTreeSet::from(["bulkResults".into(), group.into()])
-    );
+    let views = ["bulkResults", "extensions", group].map(String::from);
+    assert_eq!(reading.views, BTreeSet::from(views));
     let regions = &result.result["regions"];
     let read = |url: &str| std::fs::read_to_string(out.join(url.trim_start_matches('/'))).unwrap();
     let path = regions["templates"][group].as_str().unwrap();
@@ -1254,17 +1254,14 @@ component App:
     assert_eq!(shared.matches("Valuation workspace").count(), 320);
     assert_eq!(shared.matches("Details workspace").count(), 20);
     let runtime = read(regions["continuation"].as_str().unwrap());
-    for marker in ["Unrestricted", "Small group", "Either"] {
+    for marker in ["Unrestricted", "Small group", "Either", "Choice"] {
         assert!(runtime.contains(&format!("{marker} workspace")), "{marker}");
     }
     assert!(!runtime.contains("Valuation workspace") && !runtime.contains("Details workspace"));
+    let import = format!("import({:?})", path.trim_start_matches('/'));
     for (file, entry) in regions["entries"].as_object().unwrap() {
-        let import = format!("import({:?})", path.trim_start_matches('/'));
         let member = matches!(entry["route"].as_str(), Some("research" | "appraisal"));
-        assert_eq!(
-            read(file).matches(&import).count(),
-            usize::from(member),
-            "{file}"
-        );
+        let requests = read(file).matches(&import).count();
+        assert_eq!(requests, usize::from(member), "{file}");
     }
 }

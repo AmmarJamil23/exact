@@ -98,54 +98,63 @@ pub(super) fn direct_name_guard<'a>(
     region: &exact_plan::RegionsRow,
     split: bool,
 ) -> Option<&'a str> {
-    use Opcode as O;
+    use crate::route_scroll::{entry_tabs, router_projection};
+    use std::option::Option::{None, Some};
+    use Opcode::*;
     let router = u64::from(plan.router?.0);
-    let ops = exact_plan::bytecode::instructions(plan.code(region.subject))
-        .map(|op| op.ok().map(|i| (i.op, i.args[0])))
-        .collect::<Option<Vec<_>>>()?;
+    let read = |code| {
+        exact_plan::bytecode::instructions(plan.code(code))
+            .map(|op| op.ok().map(|i| (i.op, i.args[0])))
+            .collect::<Option<Vec<_>>>()
+    };
+    let ops = read(region.subject)?;
     // In a conjunction, every operand must hold. Each && saves its left
     // value and jumps over the right one on false. An || has an extra Not.
-    let body = ops.strip_suffix(&[(O::Return, 0)])?;
+    let body = ops.strip_suffix(&[(Return, 0)])?;
     let mut test = None;
-    for (i, part) in body.split(|op| split && op.0 == O::BindLocal).enumerate() {
+    for (i, part) in body.split(|op| split && op.0 == BindLocal).enumerate() {
         let mut term = match (i, part) {
             (0, first) => first,
-            (_, [(O::LoadLocal, 0), (O::JumpIfFalse, _), (O::DropLocal, _), right @ ..]) => right,
+            (_, [(LoadLocal, 0), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => right,
             _ => return None,
         };
-        while let [rest @ .., (O::Jump, _), (O::LoadLocal, 0), (O::DropLocal, _)] = term {
+        while let [rest @ .., (Jump, _), (LoadLocal, 0), (DropLocal, _)] = term {
             term = rest;
         }
-        match term.strip_suffix(&[(O::Not, 0)]).unwrap_or(term) {
-            [(O::LoadSlot | O::LoadDerive, _)] => {}
-            _ if test.is_none() => test = Some(term),
+        match term {
+            [(LoadSlot | LoadDerive, _)] | [(LoadSlot | LoadDerive, _), (Not, _)] => {}
+            [entry @ .., (Str, n), (Eq, _)] | [(Str, n), entry @ .., (Eq, _)] if test.is_none() => {
+                test = Some((entry, plan.strings.get(*n as usize)?))
+            }
             _ => return None,
         }
     }
-    let (entry, index) = match test? {
-        [entry @ .., (O::Str, n), (O::Eq, _)] | [(O::Str, n), entry @ .., (O::Eq, _)] => {
-            (entry, *n as usize)
-        }
-        _ => return None,
-    };
-    let name = plan.strings.get(index)?;
-    if let [(O::LoadSlot, slot), (O::Call, top), (O::Field, 1)] = entry {
-        return (*slot == router && *top == Stdlib::Top as u64).then_some(name);
-    }
-    if !split {
-        return None;
-    }
+    let (entry, name) = test?;
     #[cfg(test)]
-    if plan.facts.publication_work.any_route_test {
+    if split && plan.facts.publication_work.any_route_test {
         return Some(name);
     }
-    let router =
-        |code, f: Stdlib| crate::route_scroll::router_projection(plan, code, O::Call, f as u64);
-    if let [(O::LoadDerive, id), (O::Field, 1)] = entry {
+    // Each alias must supply exactly the prefix its caller omits from top(nav).name.
+    let top = (Call, Stdlib::Top as u64);
+    let mut expected = &[(LoadSlot, router), top, (Field, 1)][..];
+    let mut operand = entry;
+    let mut body;
+    for _ in 0..=plan.derives.len() {
+        if operand == expected {
+            return Some(name);
+        }
+        let [(LoadDerive, id), suffix @ ..] = operand else {
+            break;
+        };
         let d = &plan.derives[*id as usize];
-        return (d.owner.is_none() && router(d.body, Stdlib::Top)).then_some(name);
+        if !split || d.owner.is_some() {
+            return None;
+        }
+        expected = expected.strip_suffix(suffix)?;
+        body = read(d.body)?;
+        operand = body.strip_suffix(&[(Return, 0)])?;
     }
-    let [(O::LoadItem, depth), (O::Field, 1)] = entry else {
+    let (true, [(LoadItem, depth), (Field, 1)]) = (split, entry) else {
         return None;
     };
     #[cfg(test)]
@@ -156,8 +165,8 @@ pub(super) fn direct_name_guard<'a>(
     let each = crate::expr::Scope::at_arm(plan, arm).frame_region(*depth)?;
     let row = plan.region(each);
     (row.kind == RegionKind::Each
-        && (router(row.subject, Stdlib::Stack)
-            || crate::route_scroll::entry_tabs(plan, each).is_some()))
+        && (router_projection(plan, row.subject, Call, Stdlib::Stack as u64)
+            || entry_tabs(plan, each).is_some()))
     .then_some(name)
 }
 
