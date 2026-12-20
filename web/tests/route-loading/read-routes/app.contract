@@ -1,7 +1,4 @@
-// The routed fixture with nothing to send: URL state is read from the router, the item route
-// reads its resource, and only the item route owns local state. Clear empties the draft. The item route draws in two
-// separate branches, and the home view has a branch on the query that compares it with a
-// route's name, which selects no route.
+// Two branches draw an item. A matching query selects neither. About owns a bound preview.
 routes nav:
   home "/":
     about "/about"
@@ -38,6 +35,10 @@ component Routes:
   action write(value: string):
     draft = value
   state clicks = ""
+  state marked = false
+  action mark(value: bool):
+    marked = value
+    clicks = clicks + (value ? "Y" : "N")
   action clear(e: MouseEvent):
     clicks = clicks + e.detail.toString()
     draft = ""
@@ -64,6 +65,7 @@ component Routes:
       button press=openTo(destination) testId="open":
         text "Open"
       input value=draft input=write testId="draft" aria-label="Draft"
+      input type="checkbox" checked=marked change=mark testId="mark" aria-label="Mark"
       text clicks testId="clicks"
       button press=clear testId="clear":
         text "Clear"
@@ -73,6 +75,7 @@ component Routes:
         text "Home" testId="heading"
       if entry.name == "about":
         text "About" testId="heading"
+        iframe src=destination sandbox="" title="Preview"
       if entry.name == "person":
         text entry.params.person testId="heading"
       if entry.name == "item":

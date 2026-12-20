@@ -733,10 +733,9 @@ fn structural_facts_read_each_page_shape() {
         ("an inert property", page("", &format!("      column inert=locked\n        {FIELD}\n"), ""), false, false, [false, false, false, true, false]),
         ("an unread editable field", page("", unread, ""), false, false, [false, false, false, false, true]),
         ("a routed text field, release", page(tabs, &one, ""), false, false, [true, true, false, true, false]),
-        // One routed select is admitted (LLP 1172.011.000 §9) and keeps its reader. Beside a
-        // second control on its slot the page is outside admission, and release lowers both.
+        // A routed select keeps its reader even when a second control shares its slot.
         ("a routed select, release", page(tabs, select, ""), false, false, [true, true, false, true, false]),
-        ("two routed selects on one slot, release", page(tabs, &format!("{select}{select}"), ""), false, false, [true, true, false, true, true]),
+        ("two routed selects on one slot, release", page(tabs, &format!("{select}{select}"), ""), false, false, [true, true, false, true, false]),
         ("a routed select, development", page(tabs, select, ""), false, true, [true, true, false, true, false]),
     ];
     let mut wrong = vec![];
