@@ -164,7 +164,9 @@ component Chapters:
 
 ### Pull to refresh
 
-`refresh` on a `list` or a `scroll` calls an action when the person pulls down, and `refreshing` shows the spinner while it is true. Only iOS draws pull to refresh. The web, macOS and Linux refuse it, and Android accepts it but draws nothing yet.
+On iOS, macOS and the web, set `refresh=reload` on a `list` or `scroll` to run `reload` when someone pulls down from the top and releases. Set `refreshing` to `true` while the request is running and clear it on success or failure. Use a trackpad on macOS or a touch screen on the web.
+
+Android has no pull-to-refresh control. `exact check android` and the APK build reject either attribute, even `refreshing=false`. For a screen shared with Android or Linux, omit both attributes and call the same action from a button, such as `button "Refresh" press=reload`.
 
 ## Long and grouped lists
 

@@ -164,6 +164,29 @@ fn android_links_refuse_range_inputs_even_without_explicit_bounds() {
 }
 
 #[test]
+fn android_links_refuse_either_pull_to_refresh_attribute() {
+    for owner in ["scroll refresh=reload", "list refreshing=false"] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state count = 0
+  action reload:
+    count = count + 1
+  view:
+    {owner} height=120
+"#
+        ))
+        .unwrap();
+        for target in android_targets() {
+            let error = require_presenters(&plan, Some(target)).expect_err(owner);
+            assert!(
+                error.contains("refresh") && error.contains("button"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn android_links_refuse_missing_canvas_effects() {
     for (style, reason) in [
         (r#"transition="translate -exact-spring()""#, "translate"),
