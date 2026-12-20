@@ -802,83 +802,73 @@ fn seeded_multi_owner_recipes_and_transform_pair() {
             "scale_rubber_band inverse mismatch for {s}: {inv}"
         );
     }
+}
 
-    // 3. TransformPair photo_transform: simultaneous pan + pinch with focal-point coupling,
-    //    log-space scale clamping/rubber-band, and clean release of both tokens.
-    let mut photo_eng = Engine::new();
-    observe_val(
-        &mut photo_eng,
-        30,
-        Property::Translate,
-        Value::four(0.0, 0.0, 5.0, -5.0),
-        0.0,
-    );
-    observe_val(&mut photo_eng, 30, Property::Scale, Value::scalar(1.0), 0.0);
-    let mut photo_rt = GestureRuntime::new();
-    photo_rt
-        .register(GestureProgram::photo_transform(
-            30,
-            [200.0, 200.0],
-            1.0,
-            4.0,
-        ))
-        .unwrap();
-
-    // Pinch centered off-origin at (300, 200) (100px right of center [200, 200]), expanding 1x -> 2x.
-    let pinch_script = GestureScript::new().two_finger(
-        1,
-        2,
-        &[30],
-        [300.0, 200.0],
-        40.0,
-        80.0,
-        0.0,
-        0.0,
-        0.0,
-        0.16,
-        8,
-        true,
-    );
-    let evs = pinch_script
-        .run_runtime(&mut photo_rt, &mut photo_eng)
-        .unwrap();
-    let last_scale = evs
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            GestureProgramEvent::Present {
-                property: Property::Scale,
-                value,
-                ..
-            } => Some(value.x),
-            _ => None,
-        })
-        .expect("scale Present event");
-    let last_tr = evs
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            GestureProgramEvent::Present {
-                property: Property::Translate,
-                value,
-                ..
-            } => Some(*value),
-            _ => None,
-        })
-        .expect("translate Present event");
-    assert!(
-        last_scale > 1.8 && last_scale <= 2.1,
-        "expected ~2.0 scale, got {last_scale}"
-    );
-    assert!(
-        (last_tr.x + 100.0 * (last_scale - 1.0)).abs() < 1e-6 && last_tr.y.abs() < 1e-6,
-        "the contact midpoint must stay fixed while scaling around (300,200), got {:?}",
-        last_tr
-    );
-    assert_eq!(last_tr.z, 5.0, "Translate px (z) preserved");
-    assert_eq!(last_tr.w, -5.0, "Translate py (w) preserved");
-    assert!(!photo_eng.is_held(30, Property::Translate));
-    assert!(!photo_eng.is_held(30, Property::Scale));
+#[test]
+fn pinch_midpoint_survives_crossing_pan_slop_on_the_first_sample() {
+    for (offset, radius, angle, steps) in [
+        (100., 80., 0., 8),
+        (0., 88., 0., 1),
+        // The twist starts before the span crosses the pinch threshold.
+        (0., 42., std::f64::consts::FRAC_PI_4, 3),
+        (100., 240., 0., 12),
+        (-50., 20., 0., 12),
+    ] {
+        let mut engine = Engine::new();
+        let translate = Value::four(0., 0., 5., -5.);
+        observe_val(&mut engine, 30, Property::Translate, translate, 0.);
+        observe_val(&mut engine, 30, Property::Scale, Value::scalar(1.), 0.);
+        observe_val(&mut engine, 30, Property::Rotate, Value::ZERO, 0.);
+        let mut rt = GestureRuntime::new();
+        rt.register(GestureProgram::photo_transform(30, [200.; 2], 1., 4.))
+            .unwrap();
+        let focal = [200. + offset, 200.];
+        let events = GestureScript::new()
+            .two_finger(
+                1,
+                2,
+                &[30],
+                focal,
+                40.,
+                radius,
+                0.,
+                angle,
+                0.,
+                0.16,
+                steps,
+                true,
+            )
+            .run_runtime(&mut rt, &mut engine)
+            .unwrap();
+        let last = |p| {
+            events
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    GestureProgramEvent::Present {
+                        property, value, ..
+                    } if *property == p => Some(*value),
+                    _ => None,
+                })
+                .expect("presented value")
+        };
+        let raw = radius / 40.;
+        let check = |t: Value, scale: f64, expected: f64| {
+            assert!((scale - expected).abs() < 1e-6, "scale {scale}");
+            assert!(
+                (t.x + offset * (scale - 1.)).abs() < 1e-6 && t.y.abs() < 1e-6,
+                "{t:?}"
+            );
+            assert_eq!((t.z, t.w), (translate.z, translate.w));
+        };
+        let stretch = scale_rubber_band(raw, 1., 4., SWIPE_RESISTANCE);
+        check(last(Property::Translate), last(Property::Scale).x, stretch);
+        let end = |p| engine.target(30, p).unwrap();
+        let settled = raw.clamp(1., 4.);
+        check(end(Property::Translate), end(Property::Scale).x, settled);
+        assert!(!engine.is_held(30, Property::Translate));
+        assert!(!engine.is_held(30, Property::Scale));
+    }
 }
 
 #[test]

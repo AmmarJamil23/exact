@@ -282,6 +282,8 @@ struct Recognizer {
     ended_with_survivor: bool,
     /// This recognizer belongs to a clipped photo handle.
     photo_handle: bool,
+    single_contact: bool,
+    photo_pair: Option<[GestureId; 2]>,
 }
 
 impl Recognizer {
@@ -477,17 +479,49 @@ impl GestureArena {
                 last_payload: None,
                 ended_with_survivor: false,
                 photo_handle: false,
+                single_contact: false,
+                photo_pair: None,
             },
         );
         self.by_node.entry(node).or_default().push(id);
         Ok(id)
     }
 
-    pub(super) fn pinch_anchor(&self, id: GestureId) -> Option<[f64; 2]> {
-        match &self.recognizers.get(&id)?.spec_state {
-            SpecState::Pinch { anchor, .. } => anchor.map(|(_, focal)| focal),
-            _ => None,
+    pub(super) fn observe_photo(&mut self, id: GestureId) -> bool {
+        let rec = self
+            .recognizers
+            .get_mut(&id)
+            .expect("registered recognizer");
+        let GestureSpec::Pan { max_pointers, .. } = rec.spec else {
+            return false;
+        };
+        rec.single_contact = max_pointers == 1;
+        true
+    }
+
+    pub(super) fn pinch_anchor(&self, pinch: GestureId, pan: GestureId) -> Option<[f64; 2]> {
+        let SpecState::Pinch {
+            anchor: Some((_, mut focal)),
+            ..
+        } = self.recognizers.get(&pinch)?.spec_state
+        else {
+            return None;
+        };
+        // A running pan already moved the photo by its displacement since
+        // the second contact. A pan just past slop has applied nothing.
+        let rec = self.recognizers.get(&pan)?;
+        if let SpecState::Pan {
+            anchor_centroid,
+            cur_centroid,
+            ..
+        } = &rec.spec_state
+        {
+            if rec.state.is_active() {
+                focal[0] += cur_centroid[0] - anchor_centroid[0];
+                focal[1] += cur_centroid[1] - anchor_centroid[1];
+            }
         }
+        Some(focal)
     }
 
     pub(super) fn register_photo_pair(
@@ -520,11 +554,12 @@ impl GestureArena {
                 return Err(e);
             }
         }
-        for id in &ids {
-            self.recognizers
-                .get_mut(id)
-                .expect("registered gesture")
-                .photo_handle = clipped;
+        if clipped {
+            for id in &ids {
+                self.recognizers.get_mut(id).unwrap().photo_handle = true;
+            }
+        } else {
+            self.recognizers.get_mut(&ids[0]).unwrap().photo_pair = Some([ids[1], ids[2]]);
         }
         Ok((ids[0], ids[1], ids.get(2).copied()))
     }
