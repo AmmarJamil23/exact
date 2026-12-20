@@ -125,9 +125,6 @@ impl BoxStyle {
                 }
                 if let Some(v) = v {
                     result.apply(p, v);
-                    if let Some(key) = p.admission_gap(v, kind.control && !kind.button) {
-                        gap(key.into());
-                    }
                 }
             }
             if b.text && !kind.text {
