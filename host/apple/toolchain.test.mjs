@@ -1106,7 +1106,7 @@ for (const [phase, kept] of [['setup', false], ['handoff', false], ['test and cl
   else expect(reported).toBe(failure);
 }));
 
-test('EXACT_EXPERIMENTAL=1 alone turns on experimental features, and only a development archive compiles Swift unoptimized', () => {
+test('Swift optimizes production archives and keeps debug info for dsymutil even with --development', () => {
   const development = ['bun', 'host/apple/build.mjs', '--device', '--archive', 'a.ipa', '--unsigned', '--development'];
   for (const value of [undefined, '', '0', 'true', 'yes', ' 1']) {
     expect(experimental({ EXACT_EXPERIMENTAL: value })).toBe(false);
@@ -1121,10 +1121,11 @@ test('EXACT_EXPERIMENTAL=1 alone turns on experimental features, and only a deve
     expect(swiftOptimization(on, args)).toBe('-O');
     expect(swiftOptimizationKey(on, args)).toEqual([]);
   }
-  // A distributed development archive bakes production trust, which build.mjs sets: it compiles optimized.
-  expect(swiftOptimization(on, [...development, '--distribution'])).toBe('-O');
-  expect(swiftOptimization({ ...on, EXACT_UPDATE_TRUST: 'production' }, development)).toBe('-O');
-  expect(swiftOptimizationKey({ ...on, EXACT_UPDATE_TRUST: 'production' }, development)).toEqual([]);
+  for (const [env, args] of [[on, [...development, '--distribution']], [{ ...on, EXACT_UPDATE_TRUST: 'production' }, development]]) {
+    expect(swiftOptimization(env, args)).toBe('-O');
+    expect(swiftOptimizationKey(env, args)).toEqual([]);
+    expect(swiftDebugInfo(env, args)).toEqual([]);
+  }
 });
 
 test('the widget reload dylib compiles and is kept as before without EXACT_EXPERIMENTAL, and unoptimized beside it with it in a development archive', () => {

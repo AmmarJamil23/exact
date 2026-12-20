@@ -23,17 +23,14 @@ export function appleLLVMTool(name, env = process.env) {
 export const ipaZip = (payload, ipa) => ['-c', '-k', '--norsrc', '--keepParent', payload, ipa];
 
 export const experimental = (env = process.env) => env.EXACT_EXPERIMENTAL === '1';
-/** The optimization the Swift a build compiles itself (app modules, packages, extensions) takes. Experimental: `-Onone`
- *  in a `--development` archive, a build to iterate on rather than ship, since an optimized whole-module compile runs
- *  mostly on one core and takes minutes for some packages and extensions. Otherwise `-O`, and so for what bakes
- *  production trust, which build.mjs sets for every distributed build (`--distribution` with `--development` too).
- *  Intents stay `-O`: on Linux their cache key hashes intents.mjs's own source, so any edit there invalidates it. */
+// Distribution sets production trust even with --development. Keep the debug map until dsymutil reads it.
+const swiftDevelopmentArchive = (env, args) =>
+  args.includes('--development') && !args.includes('--distribution') && env.EXACT_UPDATE_TRUST !== 'production';
+/** Experimental: skip whole-module optimization for iteration builds. Intents stay optimized. */
 export const swiftOptimization = (env = process.env, args = process.argv) =>
-  experimental(env) && args.includes('--development') && !args.includes('--distribution') && env.EXACT_UPDATE_TRUST !== 'production' ? '-Onone' : '-O';
-/** `swift build`'s debug info: none where nothing reads it, which saves writing it (~5 s a product). A development archive
- *  (--development) ships no dSYM for dsymutil to gather. Experimental: an iOS or tvOS simulator build installed on
- *  nothing here (--no-install, as every Linux build is) runs where the objects its debug map names are not. */
-export const swiftDebugInfo = (env = process.env, args = process.argv) => args.includes('--development')
+  experimental(env) && swiftDevelopmentArchive(env, args) ? '-Onone' : '-O';
+/** Skip debug info when no dSYM ships or an experimental simulator build runs away from its object files. */
+export const swiftDebugInfo = (env = process.env, args = process.argv) => swiftDevelopmentArchive(env, args)
   || (experimental(env) && (args.includes('--ios') || args.includes('--tvos')) && !args.includes('--device') && args.includes('--no-install')) ? ['-debug-info-format', 'none'] : [];
 /** `swiftOptimization()` as part of a cache key: empty for `-O`, so a key without the experiment is unchanged. */
 export const swiftOptimizationKey = (env = process.env, args = process.argv) => swiftOptimization(env, args) === '-O' ? [] : [swiftOptimization(env, args)];
