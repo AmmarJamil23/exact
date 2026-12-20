@@ -100,13 +100,23 @@ pub(super) fn direct_name_guard<'a>(
 ) -> Option<&'a str> {
     use Opcode as O;
     let router = u64::from(plan.router?.0);
-    let ops = exact_plan::bytecode::instructions(plan.code(region.subject))
-        .map(|op| op.ok().map(|i| (i.op, i.args[0])))
-        .collect::<Option<Vec<_>>>()?;
+    let decode = |code| {
+        exact_plan::bytecode::instructions(plan.code(code))
+            .map(|op| op.ok().map(|i| (i.op, i.args[0])))
+    };
+    let ops = decode(region.subject).collect::<Option<Vec<_>>>()?;
+    let top = (O::Call, Stdlib::Top as u64);
+    let current = [(O::LoadSlot, router), top, (O::Field, 1)];
+    let page = |id: u64| {
+        let d = &plan.derives[id as usize];
+        d.owner.is_none()
+            && decode(d.body).eq(current.into_iter().chain([(O::Return, 0)]).map(Some))
+    };
     // In a conjunction, every operand must hold. Each && saves its left
     // value and jumps over the right one on false. An || has an extra Not.
     let body = ops.strip_suffix(&[(O::Return, 0)])?;
     let mut test = None;
+    let mut alias = None;
     for (i, part) in body.split(|op| split && op.0 == O::BindLocal).enumerate() {
         let mut term = match (i, part) {
             (0, first) => first,
@@ -118,6 +128,12 @@ pub(super) fn direct_name_guard<'a>(
         }
         match term {
             [(O::LoadSlot | O::LoadDerive, _)] | [_, (O::Not, _)] => {}
+            [(O::LoadDerive, id), (O::Str, n), (O::Eq, _)]
+            | [(O::Str, n), (O::LoadDerive, id), (O::Eq, _)]
+                if split && page(*id) =>
+            {
+                alias = plan.strings.get(*n as usize)
+            }
             [_, _, (O::Eq | O::Ne, _)] if term.len() < body.len() => {}
             [entry @ .., (O::Str, n), (O::Eq, _)] | [(O::Str, n), entry @ .., (O::Eq, _)]
                 if test.is_none() =>
@@ -127,9 +143,11 @@ pub(super) fn direct_name_guard<'a>(
             _ => return None,
         }
     }
-    let (entry, name) = test?;
-    if let [(O::LoadSlot, slot), (O::Call, top), (O::Field, 1)] = entry {
-        return (*slot == router && *top == Stdlib::Top as u64).then_some(name);
+    let Some((entry, name)) = test else {
+        return alias;
+    };
+    if entry == current {
+        return Some(name);
     }
     if !split {
         return None;
