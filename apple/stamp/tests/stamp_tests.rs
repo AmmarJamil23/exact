@@ -959,6 +959,11 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
             "deploy": { "store": { "ios": "0" } }
         }),
     );
+    fs::write(
+        app.path().join("app.forma"),
+        "forma probe\n\ntheme\n  AccentColor = light-dark(#c8102e, #ff453a)\n",
+    )
+    .unwrap();
     fs::create_dir_all(app.path().join("assets")).unwrap();
     fs::write(app.path().join("assets/readme.txt"), b"bundled").unwrap();
 
@@ -1008,6 +1013,10 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
     assert!(res.build_record_path.is_file());
 
     let plist = fs::read_to_string(res.bundle_path.join("Info.plist")).unwrap();
+    assert!(plist.contains(&format!(
+        "<key>ExactAccentColor</key><array><integer>{}</integer><integer>{}</integer></array>",
+        0xc8102eff_u32, 0xff453aff_u32
+    )));
     assert!(plist
         .contains("<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>"));
     assert!(

@@ -103,6 +103,24 @@ pub enum Geometry {
     Rect { x: f32, y: f32, w: f32, h: f32, rx: f32, ry: f32 },
 }
 
+impl Geometry {
+    pub(crate) fn wire_kind(&self) -> u8 {
+        match self {
+            Geometry::Path(_) => 1,
+            Geometry::Ellipse { .. } => 2,
+            Geometry::Rect { .. } => 3,
+        }
+    }
+
+    pub(crate) fn write(&self, o: &mut Vec<u8>) {
+        match self {
+            Geometry::Path(segs) => write_segs(o, segs.iter().copied()),
+            Geometry::Ellipse { cx, cy, rx, ry } => push_f32s(o, &[*cx, *cy, *rx, *ry]),
+            Geometry::Rect { x, y, w, h, rx, ry } => push_f32s(o, &[*x, *y, *w, *h, *rx, *ry]),
+        }
+    }
+}
+
 /// One absolute segment. Relative and shorthand commands, implicit repeats,
 /// quadratics (elevated exactly) and arcs (as cubics of at most 90°) are
 /// resolved by the build.
@@ -366,12 +384,7 @@ pub(crate) fn try_encode_into(r: &Record, o: &mut Vec<u8>) -> Result<(), String>
         }
         o.extend(n.parent.unwrap_or(u16::MAX).to_le_bytes());
         let s = n.shape.as_ref();
-        let kind = match s.map(|s| &s.geometry) {
-            None => 0,
-            Some(Geometry::Path(_)) => 1,
-            Some(Geometry::Ellipse { .. }) => 2,
-            Some(Geometry::Rect { .. }) => 3,
-        };
+        let kind = s.map_or(0, |shape| shape.geometry.wire_kind());
         let stroke = s.is_some_and(|s| s.stroke != Paint::None);
         let bits = n.transform.is_some() as u8
             | ((n.opacity != 1.0) as u8) << 1
@@ -406,11 +419,7 @@ pub(crate) fn try_encode_into(r: &Record, o: &mut Vec<u8>) -> Result<(), String>
                 push_f32s(o, &[s.stroke_opacity]);
             }
         }
-        match &s.geometry {
-            Geometry::Path(segs) => write_segs(o, segs.iter().copied()),
-            Geometry::Ellipse { cx, cy, rx, ry } => push_f32s(o, &[*cx, *cy, *rx, *ry]),
-            Geometry::Rect { x, y, w, h, rx, ry } => push_f32s(o, &[*x, *y, *w, *h, *rx, *ry]),
-        }
+        s.geometry.write(o);
     }
     for row in &r.rows {
         o.extend(row.site.to_le_bytes());

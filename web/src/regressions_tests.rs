@@ -1438,23 +1438,23 @@ component App:
 }
 
 #[test]
-fn translate_transition_prints_as_css() {
-    let (_dir, mut req) = fixture(
+fn translate_and_filter_transitions_print_as_css() {
+    let html = crate::expr_tests::build(
         r#"component App:
   view:
     column translate="10px 0px" transition="translate 200ms ease":
-      text "Hi"
+      text "Hi" filter="blur(4px)" transition="filter 200ms ease"
 "#,
-    );
-    req.development = false;
-    let result = build(&req);
-    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
-    let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
-    assert!(html.contains("translate:10px 0px;"), "{html}");
-    assert!(
-        html.contains("transition:translate 0.2s ease 0s;"),
-        "{html}"
-    );
+    )
+    .unwrap();
+    for css in [
+        "translate:10px 0px;",
+        "transition:translate 0.2s ease 0s;",
+        "filter:blur(4px);",
+        "transition:filter 0.2s ease 0s;",
+    ] {
+        assert!(html.contains(css), "{css} missing from {html}");
+    }
     assert!(!html.contains("<script"), "{html}");
 }
 

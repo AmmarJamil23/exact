@@ -26,12 +26,7 @@ pub fn summary(file: &File) -> FileRefSummary {
         out.bound
             .extend(style.params.iter().map(|p| p.name.clone()));
         collect_attrs(&style.attrs, false, &mut out.bound, &mut out.called);
-        collect_attrs(
-            &style.reduced_motion,
-            false,
-            &mut out.bound,
-            &mut out.called,
-        );
+        collect_attrs(&style.media, false, &mut out.bound, &mut out.called);
     }
     for decoration in &file.decorations {
         collect_attrs(&decoration.attrs, false, &mut out.bound, &mut out.called);

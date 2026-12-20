@@ -808,6 +808,7 @@ fn document_region_padding_selects_scroll_clearance_without_owner_regions() {
     SwiftHooks {
         owner: owner_policy(&plan),
         viewport: true,
+        fold_env: true,
         window_host: true,
         scroll: true,
         ..Default::default()
@@ -815,8 +816,38 @@ fn document_region_padding_selects_scroll_clearance_without_owner_regions() {
     .emit(&mut links);
     assert!(links.contains("func usesScrollPadding("));
     assert!(links.contains("exact_session_scroll_clearance("));
+    assert!(links.contains("func usesDocumentRegions("));
     assert!(!links.contains("func usesOwnerRegions("));
     assert!(!links.contains("exact_session_next_view_geometry("));
+}
+
+#[test]
+fn document_regions_follow_readers_even_without_a_mounted_controller() {
+    for (padding, expected) in [
+        ("var(--exact-safe-area-inset-top)", false),
+        ("env(safe-area-inset-top)", false),
+        ("var(--exact-layout-margins-inset-top)", true),
+        ("max(12px, env(-exact-readable-content-inset-top))", true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    main padding-top=\"{padding}\"\n      text \"Body\"\n"
+        ))
+        .unwrap();
+        let mut links = String::new();
+        super::super::SwiftHooks {
+            owner: owner_policy(&plan),
+            viewport: true,
+            fold_env: true,
+            ..Default::default()
+        }
+        .emit(&mut links);
+        assert_eq!(
+            links.contains("func usesDocumentRegions("),
+            expected,
+            "{padding}"
+        );
+        assert!(!links.contains("func usesOwnerRegions("));
+    }
 }
 
 #[test]

@@ -218,7 +218,7 @@ class ExactActivity : PageActivity() {
             appHandle = sharedApp
             val keptBytes = if (primaryArg && !rootedArg) keptStore.read() else null
             val h = ExactIbexBoot.createSessionHandle(
-                assets, sharedApp, sidArg, primaryArg, rootedArg, initialUrl, savedNav,
+                this@ExactActivity, sharedApp, sidArg, primaryArg, rootedArg, initialUrl, savedNav,
                 plan, keptBytes, initialWindow, measurer, waker,
             )
             if (EXACT_OPEN_URL) check(h != 0L) { "Could not open the URL app session" }

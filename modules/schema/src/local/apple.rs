@@ -3,6 +3,8 @@ use super::*;
 
 const NOTIFICATIONS: &str = "@exact/notifications";
 const SCHEDULE: &str = "scheduleLocal";
+const SUBSCRIBE: &str = "subscribePush";
+const UNSUBSCRIBE: &str = "unsubscribePush";
 
 /// A scoped name after `local/` is reserved for a linked Swift provider.
 /// It cannot collide with an app-owned slug. Keep the declaration identity
@@ -26,6 +28,7 @@ pub fn bind_apple_calls(file: &mut contract_syntax::File, ios: bool) {
         let linked = match (m.package.as_str(), slice, m.declared.as_str()) {
             (media::PACKAGE_ID, media::AUDIO, media::START | media::STOP) => ios,
             (NOTIFICATIONS, "local", SCHEDULE) => true,
+            (NOTIFICATIONS, "push", SUBSCRIBE | UNSUBSCRIBE) => ios,
             _ => false,
         };
         if linked {
@@ -316,8 +319,7 @@ pub fn apple_provider(
             plan,
             id,
             media_schema(),
-            media::AUDIO,
-            &[media::START, media::STOP],
+            &[(media::AUDIO, &[media::START, media::STOP])],
             include_bytes!("../../../registry/declarations/media.json"),
         )?;
         let folder = root.join("modules/packages/media/swift");
@@ -326,18 +328,30 @@ pub fn apple_provider(
     } else if matches!(target, Target::Ios | Target::Macos)
         && provider_interface(id) == NOTIFICATIONS
     {
+        let mut allowed: Vec<(&str, &[&str])> = vec![("local", &[SCHEDULE])];
+        if target == Target::Ios {
+            allowed.push(("push", &[SUBSCRIBE, UNSUBSCRIBE]));
+        }
         let schema = linked_slice(
             plan,
             id,
             notification_schema(),
-            "local",
-            &[SCHEDULE],
+            &allowed,
             include_bytes!("../../../registry/declarations/notifications.json"),
         )?;
         let folder = root.join("modules/packages/notifications/swift");
-        let sources = ["ExactNotifications.swift", "NotificationProvider.swift"]
-            .map(|name| folder.join(name));
-        (schema, folder, sources.into())
+        let mut sources = if schema.operations.iter().any(|op| op.name == SCHEDULE) {
+            vec![
+                folder.join("ExactNotifications.swift"),
+                folder.join("NotificationProvider.swift"),
+            ]
+        } else {
+            vec![folder.join("PushOnly.swift")]
+        };
+        if schema.operations.iter().any(|op| op.name == SUBSCRIBE) {
+            sources.push(folder.join("PushProvider.swift"));
+        }
+        (schema, folder, sources)
     } else {
         let schema = load(app, id, target)?;
         let folder = app.join("modules").join(slug(id)?);
@@ -349,7 +363,12 @@ pub fn apple_provider(
             .collect();
         (schema, folder, sources)
     };
-    let access = apple_access(app, &schema.package_id, target, &schema.slices[0].grants)?;
+    let grants: Vec<_> = schema
+        .slices
+        .iter()
+        .flat_map(|s| s.grants.iter().cloned())
+        .collect();
+    let access = apple_access(app, &schema.package_id, target, &grants)?;
     let temporary_files = recording
         || (target == Target::Ios
             && access
@@ -371,25 +390,37 @@ fn linked_slice(
     plan: &exact_plan::Plan,
     id: &str,
     mut schema: ModuleSchema,
-    slice: &str,
-    names: &[&str],
+    allowed: &[(&str, &[&str])],
     declaration: &[u8],
 ) -> Result<ModuleSchema, String> {
     use sha2::{Digest, Sha256};
-    let request = format!("schema:{slice}:{:x}", Sha256::digest(declaration));
+    let digest = Sha256::digest(declaration);
+    let mut selected = BTreeSet::new();
     for row in plan.modules.iter().filter(|m| plan.str(m.package) == id) {
-        if !row.send
-            || row.live
-            || plan.str(row.request) != request
-            || !names.contains(&plan.str(row.declared))
-        {
+        let Some(&(slice, _)) = allowed
+            .iter()
+            .find(|(_, names)| names.contains(&plan.str(row.declared)))
+        else {
+            return Err(format!(
+                "{id} has no provider for {}",
+                plan.str(row.declared)
+            ));
+        };
+        if !row.send || row.live || plan.str(row.request) != format!("schema:{slice}:{digest:x}") {
             return Err(format!("Recompile {id} with the installed {slice} schema"));
         }
+        selected.insert(slice);
     }
-    schema.slices.retain(|s| s.name == slice);
-    schema
-        .operations
-        .retain(|op| op.slice == slice && names.contains(&op.name.as_str()));
+    schema.slices.retain(|s| selected.contains(s.name.as_str()));
+    schema.operations.retain(|op| {
+        selected.contains(op.slice.as_str())
+            && allowed
+                .iter()
+                .any(|(slice, names)| *slice == op.slice && names.contains(&op.name.as_str()))
+    });
+    if schema.slices.is_empty() {
+        return Err(format!("No linked operations in {id}"));
+    }
     schema.streams.clear();
     schema.views.clear();
     Ok(schema)

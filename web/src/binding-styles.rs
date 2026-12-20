@@ -228,10 +228,8 @@ impl Site<'_> {
             declared.set(style);
             return Ok(());
         }
-        let link_color_fallback = |census: &mut Census,
-                                   styles: &mut Vec<String>,
-                                   link_ink: &mut Option<String>|
-         -> Result<(), String> {
+        let is_link_color = crate::resource::link_color(plan, b, tag);
+        if is_link_color && !b.written {
             let native = exact_plan::Value::str("LinkText");
             let (color, _) = mode::leaf(plan, b, &native, &[0].into(), census)?;
             let color = demand.color(plan, ink, color.text, None)?;
@@ -249,11 +247,7 @@ impl Site<'_> {
             *link_ink = Some(ink.clone());
             styles.push(ink);
             census.record(format!("binding {}", id.0), "script");
-            Ok(())
-        };
-        let is_link_color = crate::resource::link_color(plan, b, tag);
-        if is_link_color && !b.written {
-            return link_color_fallback(census, styles, link_ink);
+            return Ok(());
         }
         let mut color_scope = scope.clone();
         color_scope.numeric_style = numeric(b);
@@ -263,8 +257,13 @@ impl Site<'_> {
         color_scope.root_background = root_background && style == StyleId::BackgroundColor;
         let icon_tint =
             matches!(tag, "svg" | "img") && style == StyleId::TextColor && !demand.resets;
-        color_scope.swatch =
-            (!document_root && (style == StyleId::BackgroundColor || icon_tint)).then_some(style);
+        color_scope.swatch = if is_link_color {
+            // A raw hex value must clear inherited theme ink just as a literal does.
+            Some((style, demand.color(plan, ink, String::new(), None)?))
+        } else {
+            (!document_root && (style == StyleId::BackgroundColor || icon_tint))
+                .then(|| (style, String::new()))
+        };
         let stops = if length {
             plan.facts
                 .length_stops
@@ -343,13 +342,7 @@ impl Site<'_> {
         } else if let Some(stops) = stops {
             super::stops::print(plan, b.expr, &color_scope, &stops, &mut leaf)?
         } else {
-            match crate::expr::finite(plan, b.expr, &color_scope, &mut leaf) {
-                Ok((css, _)) => css,
-                Err(_) if is_link_color => {
-                    return link_color_fallback(census, styles, link_ink);
-                }
-                Err(err) => return Err(err),
-            }
+            crate::expr::finite(plan, b.expr, &color_scope, &mut leaf)?.0
         };
         if declares_defaults {
             declared.set(style);

@@ -237,17 +237,18 @@ pub(super) fn native_view_payload(
         }
         let set = properties.carried()?;
         let hatch = column_text(set.as_ref(), PropId::Hatch)?;
-        let data = column_text(set.as_ref(), PropId::Dataset)?;
+        let data = column_text(set.as_ref(), PropId::Dataset);
         if *hatch == "navigation-bar" {
-            return data.with_str(|dataset| Some(format!("navigation-bar\0{dataset}")));
+            return data?.with_str(|dataset| Some(format!("navigation-bar\0{dataset}")));
         }
         if *hatch != "arranged-panes" {
             return None;
         }
-        return data.with_str(|dataset| {
-            exact_core_plan::presentation::pane_layout(dataset)?;
-            Some(format!("arranged-panes\0{dataset}"))
-        });
+        let panes = |dataset: &str| {
+            exact_core_plan::presentation::uses_native_panes(dataset)
+                .then(|| format!("arranged-panes\0{dataset}"))
+        };
+        return data.map_or_else(|| panes("{}"), |data| data.with_str(panes));
     }
     let set = properties.carried()?;
     let tag = column_text(set.as_ref(), PropId::NativeViewModuleName)?
@@ -943,7 +944,7 @@ pub(super) fn pointer_target(
     }
 }
 
-#[cfg(exact_mac_markdown)]
+#[cfg(exact_markdown_runs)]
 pub(crate) mod markdown;
 
 #[cfg(not(exact_core_no_std))]

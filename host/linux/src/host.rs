@@ -294,8 +294,8 @@ pub struct Host<
 
 #[cfg(feature = "loopback")]
 impl<C: Calls> Host<C> {
-    pub fn loopback_with(&mut self, url: &str) -> Result<(), String> {
-        self.loopback = Some(Box::new(crate::Loopback::open(url)?));
+    pub fn loopback_with(&mut self, plan: &Arc<Plan>) -> Result<(), String> {
+        self.loopback = Some(Box::new(crate::Loopback::open(plan)?));
         Ok(())
     }
 }
@@ -528,6 +528,10 @@ where
                         }
                     }
                     Mail::Fetched(capability, reply) => {
+                        #[cfg(feature = "loopback")]
+                        if let Some(local) = &mut self.loopback {
+                            local.finished(&capability);
+                        }
                         self.http.finished(&capability);
                         self.engine.deliver(&capability, reply);
                     }
@@ -546,8 +550,11 @@ where
             for item in work {
                 let answer = HttpAnswer::to(item.capability.clone(), &self.mailbox);
                 #[cfg(feature = "loopback")]
-                if let Some(reads) = &self.loopback {
-                    reads.submit(&item, answer, single);
+                if let Some(local) = &mut self.loopback {
+                    let owner = single
+                        .then(|| self.engine.http_owner(&item.capability))
+                        .flatten();
+                    local.submit(&item, answer, owner);
                     continue;
                 }
                 self.http.submit(&item, answer);

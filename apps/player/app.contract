@@ -60,20 +60,27 @@ component Player:
       if failed(queue):
         text "Could not open your playlist" font-size=20 color="light-dark(#972d20, #ffa897)"
       if track.id != "":
-        audio track.id paused=paused ended=finish error=reject testId="audio"
-        row align-items="center" gap=16 height=140 flex-shrink=0 padding=18 box-sizing="border-box" border-radius=12 background-color="#153431":
-          row height=94 width=94 flex-shrink=0 align-items="center" justify-content="center" gap=4 background-color="#f2ab70" border-radius=6:
-            column height=16 width=6 border-radius=3 background-color="#642b3d"
-            column height=36 width=6 border-radius=3 background-color="#642b3d"
-            column height=68 width=6 border-radius=3 background-color="#642b3d"
-            column height=48 width=6 border-radius=3 background-color="#642b3d"
-            column height=24 width=6 border-radius=3 background-color="#642b3d"
-            column height=38 width=6 border-radius=3 background-color="#642b3d"
-            column height=14 width=6 border-radius=3 background-color="#642b3d"
-          column flex=1 min-width=0 gap=5:
-            text (paused ? notice : "Now playing") color="#99e0ce" font-weight=600 font-size=14 testId="status"
-            text track.title color="#ffffff" font-size=25 font-weight=700 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="title"
-            text `${track.format}    /    Track ${position + 1} of ${queue.tracks.length}` color="#c2d8d3" font-size=14
+        if track.format == "MP4":
+          column height=222 flex-shrink=0 width="100%" background-color="#101819":
+            video track.id paused=paused ended=finish error=reject testId="video" width="100%" height=190 object-fit="contain"
+            row align-items="center" height=32 padding-left=12 padding-right=12 gap=10:
+              text track.title color="#ffffff" font-size=16 font-weight=600 white-space="nowrap" text-overflow="ellipsis" overflow="hidden" flex=1 min-width=0 testId="title"
+              text (paused ? notice : "Now playing") color="#99e0ce" font-size=14 testId="status"
+        else:
+          audio track.id paused=paused ended=finish error=reject testId="audio"
+          row align-items="center" gap=16 height=140 flex-shrink=0 padding=18 box-sizing="border-box" border-radius=12 background-color="#153431":
+            row height=94 width=94 flex-shrink=0 align-items="center" justify-content="center" gap=4 background-color="#f2ab70" border-radius=6:
+              column height=16 width=6 border-radius=3 background-color="#642b3d"
+              column height=36 width=6 border-radius=3 background-color="#642b3d"
+              column height=68 width=6 border-radius=3 background-color="#642b3d"
+              column height=48 width=6 border-radius=3 background-color="#642b3d"
+              column height=24 width=6 border-radius=3 background-color="#642b3d"
+              column height=38 width=6 border-radius=3 background-color="#642b3d"
+              column height=14 width=6 border-radius=3 background-color="#642b3d"
+            column flex=1 min-width=0 gap=5:
+              text (paused ? notice : "Now playing") color="#99e0ce" font-weight=600 font-size=14 testId="status"
+              text track.title color="#ffffff" font-size=25 font-weight=700 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="title"
+              text `${track.format}    /    Track ${position + 1} of ${queue.tracks.length}` color="#c2d8d3" font-size=14
         row align-items="center" justify-content="center" gap=12 height=44 flex-shrink=0:
           button "Previous" press=previous aria-keyshortcuts="Control+ArrowLeft MediaTrackPrevious" testId="previous" width=96 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
           button (paused ? "Play" : "Pause") press=toggle aria-keyshortcuts="Space MediaPlayPause" testId="toggle" width=110 height=44 appearance="none" display="flex" justify-content="center" align-items="center" font-size=16 font-weight=700 border-radius=22 color="light-dark(#ffffff, #102b28)" background-color="light-dark(#066755, #8ce2c7)"

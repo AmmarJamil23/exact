@@ -506,12 +506,24 @@ impl Lowerer<'_> {
     ) -> Result<Ty, LowerError> {
         use contract_types::routes::PathPart;
         use exact_plan::{Opcode, Stdlib};
+        let lower = |e: contract_types::TypeError| LowerError {
+            id: e.id,
+            message: e.message,
+            span: e.span,
+        };
         let parts = contract_types::routes::expand_path(args, span, scope, &self.types.shapes)
-            .map_err(|e| LowerError {
-                id: e.id,
-                message: e.message,
-                span: e.span,
-            })?;
+            .map_err(lower)?;
+        let reservations = if self.cx.reserve_literals {
+            contract_types::routes::reservations(
+                self.types.shapes.routes.as_ref().unwrap(),
+                args,
+                span,
+            )
+            .map_err(lower)?
+        } else {
+            Vec::new()
+        };
+        let base = *locals;
         for (i, part) in parts.iter().enumerate() {
             match part {
                 PathPart::Text(s) => {
@@ -524,17 +536,76 @@ impl Lowerer<'_> {
                     {
                         asm.call(Stdlib::ToString);
                     }
-                    asm.call(match part {
-                        PathPart::Segment(_) => Stdlib::EncodeRouteSegment,
-                        _ => Stdlib::EncodeURIComponent,
-                    });
+                    if matches!(part, PathPart::Segment(_)) {
+                        if !reservations.is_empty() {
+                            let value = next_local(locals, span)?;
+                            asm.bind_local();
+                            self.guard_segment(asm, base, value, &reservations);
+                        }
+                        asm.call(Stdlib::EncodeRouteSegment);
+                    } else {
+                        asm.call(Stdlib::EncodeURIComponent);
+                    }
                 }
             }
             if i != 0 {
                 asm.simple(Opcode::Concat);
             }
         }
+        while *locals > base {
+            asm.drop_local();
+            *locals -= 1;
+        }
         Ok(Ty::String)
+    }
+
+    // Check each conjunction at its last argument. Bound values let multiple
+    // reservations inspect the same argument without evaluating it again.
+    fn guard_segment(
+        &mut self,
+        asm: &mut Asm,
+        base: u16,
+        value: u16,
+        rows: &[contract_types::routes::Reservation<'_>],
+    ) {
+        let mut ends = Vec::new();
+        for row in rows {
+            if row
+                .last()
+                .is_none_or(|&(i, _)| i != usize::from(value - base))
+            {
+                continue;
+            }
+            let mut conditions = Vec::new();
+            for (i, literal) in row {
+                let slot = base + *i as u16;
+                asm.load_local(slot)
+                    .str(self.b.str(literal))
+                    .simple(exact_plan::Opcode::Eq);
+                if slot != value {
+                    let no = asm.label();
+                    asm.jump_if_false(no);
+                    conditions.push(no);
+                }
+            }
+            for no in conditions.into_iter().rev() {
+                let end = asm.label();
+                asm.jump(end).place(no).bool(false).place(end);
+            }
+            // Empty has no URL spelling. The normal segment encoder
+            // refuses the call before any navigation.
+            let free = asm.label();
+            let end = asm.label();
+            asm.jump_if_false(free)
+                .str(self.b.str(""))
+                .jump(end)
+                .place(free);
+            ends.push(end);
+        }
+        asm.load_local(value);
+        for end in ends.into_iter().rev() {
+            asm.place(end);
+        }
     }
 }
 

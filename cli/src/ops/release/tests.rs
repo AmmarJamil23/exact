@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn migration_locates_child_tasks_in_the_authored_app() {
+fn migration_locates_only_child_tasks_that_need_a_root_timer() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let app = r#"use Clock as Face from "./clock.contract"
@@ -13,7 +13,9 @@ component Dashboard
   view
     column
       Face()
-      Face()
+      if true
+        Face()
+        Face()
       Badge()
 component Badge
   task expire mount
@@ -44,11 +46,10 @@ component Clock
     migration::migration_checklist(root, &mut steps).unwrap();
     let warnings: Vec<_> = steps
         .iter()
-        .filter(|s| s.contains("type-child-resource"))
+        .filter(|s| s.contains("syntax-child-request-place"))
         .collect();
-    assert_eq!(warnings.len(), 3, "{steps:?}");
+    assert_eq!(warnings.len(), 2, "{steps:?}");
     for (site, child, task) in [
-        ("app.contract:13:3", "Badge", "expire"),
         ("clock.contract:5:3", "Clock", "pulse"),
         ("clock.contract:7:3", "Clock", "stop"),
     ] {

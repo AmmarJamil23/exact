@@ -152,6 +152,10 @@ impl World {
     /// The app launched as the production entry begins it: the origin's start thread reads the
     /// envelope, opens the store and reads it, and wakes the host; nothing is pumped yet.
     pub fn begin(&self) -> Host {
+        self.begin_with_script(None)
+    }
+
+    pub fn begin_with_script(&self, _script: Option<Vec<u8>>) -> Host {
         let signal = Arc::new(Signal::default());
         let carrier = Arc::new(Loopback::default());
         let wake = signal.clone();
@@ -162,6 +166,8 @@ impl World {
         let prepare = move || {
             let backend = KeychainBackend::in_directory(keychain, APP, SERVICE, &dir);
             Ok(Prepared {
+                #[cfg(feature = "app-sources")]
+                script: _script,
                 envelope,
                 backend: backend.map_err(|error| error.to_string())?,
                 auth: read,

@@ -12,7 +12,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 68] {
+) -> [(PathBuf, &'static str, bool); 70] {
     [
         ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
@@ -146,9 +146,21 @@ pub fn viewport_seeds(
         ),
         (
             "repeated_list_credit",
-            "let paid = listCredits[id]",
-            "let paid = scrollPaddingHook(self, snapshot!.header.revision, id)?.credit",
+            "let safe = listSides[id]",
+            "scrollPaddingHook(self, snapshot!.header.revision, id) != nil, let safe = listSides[id]",
             "repeated gallery clearance reads",
+        ),
+        (
+            "repeated_list_insets",
+            "let safe = listSides[id]",
+            "listSides[id] != nil, let safe = Optional(parent.safeAreaInsets)",
+            "repeated parent inset reads for eight galleries",
+        ),
+        (
+            "stale_list_insets",
+            "sameLayoutLength(after.left, 0), sameLayoutLength(after.right, 0)",
+            "sameLayoutLength(before.left, 0), sameLayoutLength(before.right, 0)",
+            "a pixel of side clearance clipped the gallery",
         ),
         (
             "short_list_strip",

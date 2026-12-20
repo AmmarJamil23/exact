@@ -1,8 +1,8 @@
-//! The web target's account sign-in (LLP 1172.009 E5, E15). A backend on the page's own
-//! origin keeps the tokens and sets an `HttpOnly` session cookie, so no script on the page
+//! The web target's account sign-in (LLP 1172.009 E5, E15). One account backend
+//! keeps the tokens and sets an `HttpOnly` session cookie, so no script on the page
 //! reads a credential. The build answers `exactAccount()`, `exactSignIn()` and
 //! `exactSignOut()` as declared requests to the endpoints `auth.web` names, carried by the
-//! page's request runtime with the session cookie (`credentials: 'same-origin'`). The account
+//! page's request runtime with the session cookie. The account
 //! runtime (`auth.js`) is emitted only into a page that declares web sign-in, so every other
 //! page keeps every byte (P9).
 
@@ -17,7 +17,7 @@ const SOURCES: [(&str, &str); 3] = [
 ];
 
 /// Answer `plan`'s account sources from `manifest`'s `auth.web`, after lowering: each becomes
-/// a declared request to the page's own origin. A plan that names no account source, or a
+/// a declared request to the account origin. A plan that names no account source, or a
 /// manifest without `auth.web`, is left as it was.
 pub(crate) fn lower(plan: &mut exact_plan::Plan, manifest: &serde_json::Value) {
     let Ok(Some(web)) = contract::web_auth(manifest) else {
@@ -53,11 +53,16 @@ pub(crate) fn lower(plan: &mut exact_plan::Plan, manifest: &serde_json::Value) {
             start,
             len: plan.fetch_parts.len() as u32 - start,
         };
+        let origin = if web.origin.is_empty() {
+            "this page's origin"
+        } else {
+            &web.origin
+        };
         let row = FetchesRow {
             source: exact_plan::SourcesId(source as u32),
             method: intern(plan, method),
             url: intern(plan, url),
-            origin: intern(plan, "this page's origin"),
+            origin: intern(plan, origin),
             params: FetchPartsRange { start, len: 0 },
             headers,
             body: intern(plan, ""),

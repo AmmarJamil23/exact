@@ -151,6 +151,24 @@ macro_rules! entry {
     };
 }
 
+#[cfg(exact_canvas_images)]
+entry!(exact_account_view_image_sizes(v, records: *const exact_scene::NaturalImageSize, n: usize, arena: *const u8, len: usize) -> bool {
+    let sizes = match exact_apple_session::decode_image_sizes(records, n, arena, len) {
+        Ok(sizes) => sizes,
+        Err(why) => {
+            v.error = why.into();
+            return false;
+        }
+    };
+    let ok = v.verdict("report sizes for the shown image", |engine| engine.image_sizes(&sizes),
+        &[Verdict::Accepted, Verdict::Idle, Verdict::Dropped]);
+    v.prune();
+    if ok {
+        v.origin().woke();
+    }
+    ok
+});
+
 entry!(exact_account_view_development_sites(v, bytes: *const u8, len: usize) -> bool {
     let table = if len == 0 { &[] } else { slice::from_raw_parts(bytes, len) };
     v.call(|engine| engine.development_sites(table)).is_some()

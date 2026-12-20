@@ -168,12 +168,12 @@ final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate, MacDraftEdi
     deferredValue = nil
     // Only a settled frame reaches here. Assigning its echo to objectValue
     // would turn the unfinished address under the caret into a token.
-    if awaitingEcho && sameMacFieldValue(published, value) {
+    if awaitingEcho && macSameUTF8(published, value) {
       authored = value
       awaitingEcho = false
       return
     }
-    guard !sameMacFieldValue(value, authored) else { return }
+    guard !macSameUTF8(value, authored) else { return }
     if editor?.hasMarkedText() == true {
       deferredValue = value
       return
@@ -191,13 +191,13 @@ final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate, MacDraftEdi
   func commitDraft(to host: SessionView, id: UInt32) -> Bool {
     guard id == nodeId, host.views[nodeId] === self else { return false }
     let value = entries.flatMap(split).joined(separator: ", ")
-    guard !sameMacFieldValue(value, published) else { return true }
+    guard !macSameUTF8(value, published) else { return true }
     let previous = published
     let wasAwaitingEcho = awaitingEcho
     published = value
     awaitingEcho = true
     if host.deliverFieldText(nodeId: nodeId, value: value) { return true }
-    if awaitingEcho && sameMacFieldValue(published, value) {
+    if awaitingEcho && macSameUTF8(published, value) {
       published = previous
       awaitingEcho = wasAwaitingEcho
     }

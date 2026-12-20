@@ -37,7 +37,7 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacAccessibilityLe
     (selectedRange, selectionAnchor) = (nil, nil)
     if wire == nil { (host, ink, cachedGlyphBounds) = (nil, nil, nil) }
     // The wire includes font, positions and run paint. Only the selection belongs to the old row.
-    if wire.map({ $0.utf8.elementsEqual(wireString.utf8) }) != true {
+    if wire.map({ macSameUTF8($0, wireString) }) != true {
       (wireString, document, cachedGlyphBounds) = ("", .empty, nil)
       clearDisplay()
       if window != nil && !isHiddenOrHasHiddenAncestor { needsDisplay = true }
@@ -49,14 +49,14 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacAccessibilityLe
 
   func apply(wire: String, lightInk: UInt32, darkInk: UInt32, hasInk: Bool, host: SessionView) {
     let nextInk = hasInk ? (lightInk, darkInk) : nil
-    let sameGlyphs = wire.utf8.elementsEqual(wireString.utf8)
+    let sameGlyphs = macSameUTF8(wire, wireString)
     if sameGlyphs && ink?.0 == nextInk?.0 && ink?.1 == nextInk?.1 && self.host === host { return }
     if self.host !== host { cachedGlyphBounds = nil }
     (self.host, ink) = (host, nextInk)
     if !sameGlyphs {
       let old = sourceText
       (wireString, document, cachedGlyphBounds) = (wire, ExglWire.decodeWire(wire) ?? .empty, nil)
-      if selectedRange != nil || selectionAnchor != nil, !old.utf8.elementsEqual(sourceText.utf8) {
+      if selectedRange != nil || selectionAnchor != nil, !macSameUTF8(old, sourceText) {
         (selectedRange, selectionAnchor) = (nil, nil)
       }
     }
@@ -118,10 +118,13 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacAccessibilityLe
     if let cached = cachedGlyphBounds, cached.session == session {
       return cached.end >= full ? full : cached.right
     }
-    var (maxLineEnd, right): (CGFloat, CGFloat) = (0, 0)
+    var maxLineEnd: CGFloat = 0
     for line in decodedLines {
       maxLineEnd = max(maxLineEnd, line.originX + line.used)
       if maxLineEnd >= full { return full }
+    }
+    var right: CGFloat = 0
+    for line in decodedLines {
       for run in line.runs where !run.glyphs.isEmpty {
         guard run.decorations == 0, let ref = macTier2FontRef(session, run.faceIndex, run.sizeBits)
         else { return full }

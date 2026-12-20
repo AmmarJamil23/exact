@@ -282,3 +282,57 @@ component App:
     assert!(html.contains("animation-range:normal 50%;"), "{html}");
     assert!(html.contains("animation-range:normal;"), "{html}");
 }
+
+#[test]
+fn a_routed_link_takes_a_live_authored_colour() {
+    let app = r##"theme:
+  ink="#771177"
+routes nav:
+  home "/"
+    about "/about"
+component App:
+  state c = "#ff0000"
+  action follow(u: string):
+    nav = go(nav, u)
+    c = "#0000ff"
+  view:
+"##;
+    let root = r#"    link navigationKey=top(nav).id.toString() navigate=follow href=path("about") color=c:
+      text "About"
+"#;
+    let nested = r#"    column color="ink" navigationKey=top(nav).id.toString() navigate=follow:
+      link href=path("about") color=c:
+        text "About"
+      link href=path("about") color=c:
+        text "About" color-scheme="dark"
+"#;
+    let html = crate::expr_tests::build(&format!("{app}{nested}")).unwrap();
+    let (snapshot, _) = html.rsplit_once("<script>").unwrap();
+    assert!(snapshot.contains("color:#ff0000ff;"), "{snapshot}");
+
+    let view = |body: &str| {
+        let compiled = contract::compile(&format!("{app}{body}")).unwrap();
+        crate::resource::children(&Plan::new(&compiled), None, None, &mut Default::default())
+            .unwrap()
+    };
+    let root = view(root);
+    let nested = view(nested);
+    let probe = format!(
+        r#"import assert from 'node:assert/strict';
+const k = '';
+const links = s0 => [({root})[0], ...({nested})[0].children];
+for (const colour of ['#ff0000', '#0000FF']) {{
+  const rows = links(colour);
+  for (const link of rows) assert(link.attrs.style.includes('color:' + colour + ';'));
+  assert(rows[2].attrs.style.includes('--exact-mode-c:initial;'));
+}}
+assert.throws(() => links('blue'), /Expected #RRGGBB/);
+"#
+    );
+    let output = crate::tests::bun::run(&probe);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

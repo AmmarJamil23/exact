@@ -255,6 +255,16 @@ class Products(unittest.TestCase):
                 other = dict(profile, Entitlements={**grants, key: value})
                 with self.assertRaises(ValueError):
                     release.profile_grants(other, meta)
+            push = dict(meta, push=True)
+            for env in (None, "development", "production"):
+                permissions = {**grants, "aps-environment": env}
+                other = dict(profile, Entitlements=permissions)
+                self.assertNotIn("aps-environment", release.profile_grants(other, meta))
+                if env == "production":
+                    self.assertEqual(release.profile_grants(other, push)["aps-environment"], env)
+                else:
+                    with self.assertRaisesRegex(ValueError, "aps-environment"):
+                        release.profile_grants(other, push)
             shared = {**grants, "keychain-access-groups": ["T.shared"]}
             profile["Entitlements"] = shared
             imported = dict(meta, product="ios-archive")

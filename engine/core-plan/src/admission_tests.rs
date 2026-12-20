@@ -576,7 +576,7 @@ fn seeded_desktop_audio_requires_its_own_presenter() {
         native: Some(&native_tables::NativeTables::DESKTOP_AUDIO),
         ..DYNAMIC
     };
-    let admits = |links: Links, leaf| {
+    let admits = |links: Links, leaf: &str| {
         links
             .admit_on(AdmissionHost::Portable, &compile(leaf), |_, _| {})
             .unwrap()
@@ -586,6 +586,16 @@ fn seeded_desktop_audio_requires_its_own_presenter() {
     assert!(!admits(DYNAMIC, audio));
     assert!(admits(links, audio));
     assert!(admits(links, r#"audio "track""#));
+    let movies = Links {
+        native: Some(&native_tables::NativeTables::DESKTOP_VIDEO),
+        ..DYNAMIC
+    };
+    assert!(admits(movies, audio));
+    let video = audio.replace("audio ", "video ");
+    assert!(admits(movies, &video));
+    for option in ["controls=true", "loop=true", "muted=true", "playbackRate=2"] {
+        assert!(!admits(movies, &format!("{video} {option}")));
+    }
     for leaf in [
         &format!("{audio} controls=true"),
         &format!("{audio} volume=0.5"),

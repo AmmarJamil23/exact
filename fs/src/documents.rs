@@ -18,7 +18,7 @@ pub fn open_local_directory(path: &std::path::Path) -> std::io::Result<File> {
         .to_str()
         .ok_or_else(|| std::io::Error::other("Choose a folder with a Unicode path."))?;
     let path = NativePath::parse(text, false)?;
-    let mut directory = Directory::native_drive(path.drive)?;
+    let mut directory = Directory::selected_drive(path.drive)?;
     for name in &path.parts {
         directory = directory.child(name, false)?;
     }

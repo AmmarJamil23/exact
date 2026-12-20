@@ -2,6 +2,67 @@ use super::*;
 use exact_windows::{AudioEvent, Display, Held, Input};
 
 #[test]
+fn seeded_video_frames_belong_to_the_active_clip() {
+    use display::Picture;
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["Intro.wav", "Harbor.MP4", "Outro.mp3"].map(|name| root.path().join(name));
+    for path in &paths {
+        std::fs::write(path, [0; 8]).unwrap();
+    }
+    let queue = Playlist::open(&paths).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    let track = |app: &Display<Playlist>| {
+        let tracks = &app.host.companion().audio;
+        assert_eq!(tracks.len(), 1);
+        tracks.values().next().unwrap().clone()
+    };
+    app.dispatch(Input::Expose, show).unwrap();
+    app.dispatch(Input::Stroke(" ", Held::default(), false), show)
+        .unwrap();
+    let first = track(&app);
+    app.host.audio_event(&first, AudioEvent::Ended).unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    let clip = track(&app);
+    assert_eq!(app.host.find("video"), Some(clip.node));
+    assert!(!clip.paused);
+    assert_eq!(app.host.title(), Some("Harbor — Player"));
+    let source = clip.source.clone();
+    app.host.pictures_with(Box::new(move |key| {
+        assert_eq!(key, source);
+        Some(Picture {
+            width: 2,
+            height: 1,
+            pixels: vec![0xb825caff; 2],
+        })
+    }));
+    let painted = |app: &Display<Playlist>| {
+        app.host
+            .presented()
+            .unwrap()
+            .frame
+            .pixels
+            .contains(&0xffb825ca)
+    };
+    app.dispatch(Input::Tick, show).unwrap();
+    assert!(painted(&app));
+    app.dispatch(Input::Stroke(" ", Held::default(), false), show)
+        .unwrap();
+    assert!(track(&app).paused);
+    assert!(painted(&app));
+    app.dispatch(Input::Stroke(" ", Held::default(), false), show)
+        .unwrap();
+    app.host.audio_event(&clip, AudioEvent::Ended).unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert!(!painted(&app));
+    assert_eq!(app.host.title(), Some("Outro — Player"));
+    app.host.audio_event(&clip, AudioEvent::Error).unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert!(!track(&app).paused);
+    assert!(!painted(&app));
+}
+
+#[test]
 fn seeded_player_advances_and_rejects_a_late_end() {
     let root = tempfile::tempdir().unwrap();
     let paths = ["Night.wav", "海.mp3"].map(|name| root.path().join(name));

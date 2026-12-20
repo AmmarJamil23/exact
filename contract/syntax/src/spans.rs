@@ -239,7 +239,7 @@ structs! {
     PlatformWords { platform, package, words }
     UseDecl { names, path, span }
     UseName { name, alias, span }
-    StyleDecl { name, base, params, attrs, reduced_motion, span }
+    StyleDecl { name, base, params, attrs, media, span }
     ShapeDecl { name, fields, span }
     EnumDecl { name, variants, span }
     VariantDecl { name, fields, span }

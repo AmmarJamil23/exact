@@ -157,7 +157,8 @@ fn seeded_sheet_retains_error_cells_and_rejects_invalid_tables() {
         );
     }
     for text in [
-        "a\tb\tc\td\te\tf\tg".into(),
+        "\t".repeat(26),
+        format!("{}\n{}", "\t".repeat(25), "a\n".repeat(118)),
         "a\n".repeat(513),
         "x".repeat(257),
         "hello\0world".into(),
@@ -166,6 +167,91 @@ fn seeded_sheet_retains_error_cells_and_rejects_invalid_tables() {
         assert!(display.host.text("error").is_some());
         assert!(display.host.find("grid").is_none());
     }
+}
+
+#[test]
+fn seeded_wide_sheet_keeps_global_addresses_and_ranges_while_browsing() {
+    let row = format!("1\t2\t3\t4\t5\t6\t=SUM(A1:F1){}=G1*2", "\t".repeat(19));
+    let (mut app, rx) = open_with_wake(&vec![row; 118].join("\n"));
+    let (copy, out) = mpsc::channel();
+    app.host
+        .on_copy(move |text| copy.send(text.to_owned()).unwrap());
+    let send = |app: &mut Display<Table>, key, shift| {
+        let held = Held {
+            shift,
+            ..Default::default()
+        };
+        app.dispatch(Input::Stroke(key, held, false), |f, _| Ok(f))
+            .unwrap();
+    };
+    assert_eq!(app.host.text("columns").as_deref(), Some("A–F"));
+    assert!(app.host.find("G1").is_none());
+    for _ in 0..6 {
+        send(&mut app, "ArrowRight", true);
+    }
+    assert_eq!(app.host.text("columns").as_deref(), Some("B–G"));
+    assert_eq!(app.host.text("value-G1").as_deref(), Some("21"));
+    assert!(app.host.find("A1").is_none());
+    for _ in 0..4 {
+        click(&mut app, "next-columns");
+    }
+    assert_eq!(app.host.text("columns").as_deref(), Some("U–Z"));
+    assert_eq!(app.host.text("value-Z1").as_deref(), Some("42"));
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:G1"));
+    click(&mut app, "copy");
+    assert_eq!(out.try_recv().unwrap(), "1\t2\t3\t4\t5\t6\t21");
+    click(&mut app, "show-active");
+    assert_eq!(app.host.text("columns").as_deref(), Some("G–L"));
+    click(&mut app, "G1");
+    assert_eq!(app.host.text("address").as_deref(), Some("G1"));
+    assert_eq!(app.host.unanswered(), 0);
+    send(&mut app, "Home", false);
+    click(&mut app, "next-columns");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "10").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-A1").as_deref(), Some("10"));
+    send(&mut app, "End", false);
+    assert_eq!(app.host.text("value-Z118").as_deref(), Some("60"));
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-Z118").as_deref(), Some("42"));
+    click(&mut app, "all");
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:Z118"));
+    assert_eq!(app.host.text("columns").as_deref(), Some("A–F"));
+    assert!(app.host.presented().unwrap().controls.len() < 192);
+}
+
+#[test]
+fn seeded_paste_across_visible_columns_preserves_hidden_sources() {
+    let (mut app, rx) = open_with_wake("=SUM(F1:G1)\t2\t3\t4\t5\t6\t7");
+    click(&mut app, "F1");
+    let (face, frame) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    let edit = draft.replace(0..0, "8\t=F1+1").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert_eq!(app.host.text("destination").as_deref(), Some("F1:G1"));
+    click(&mut app, "next-columns");
+    assert_eq!(app.host.field_text(face.field.node), "8\t=F1+1");
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-G1").as_deref(), Some("9"));
+    let (tx, saved) = mpsc::channel();
+    app.host
+        .on_text_export(move |_, text| tx.send(text.to_owned()).unwrap());
+    click(&mut app, "export");
+    let text = saved.try_recv().unwrap();
+    assert_eq!(text, "=SUM(F1:G1)\t2\t3\t4\t5\t8\t=F1+1");
+    let mut reopened = open(&text);
+    assert_eq!(reopened.host.text("value-A1").as_deref(), Some("17"));
+    click(&mut reopened, "next-columns");
+    click(&mut reopened, "G1");
+    assert_eq!(reopened.host.text("expression").as_deref(), Some("=F1+1"));
+    click(&mut reopened, "prev-columns");
+    assert_eq!(reopened.host.text("address").as_deref(), Some("G1"));
 }
 
 #[test]

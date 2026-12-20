@@ -32,14 +32,14 @@ const SEEDS: &[Seed] = &[
     },
     Seed {
         name: "naive_srgb_luma",
-        file: GLASS,
+        file: CONFIGURATION,
         find: "let crossover: CGFloat = 0.179128784747792",
         replace: "let crossover: CGFloat = 0.72",
         expected: "initial light green chose non-black foreground on bright green",
     },
     Seed {
         name: "no_srgb_linearize",
-        file: GLASS,
+        file: CONFIGURATION,
         find: "return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)",
         replace: "return c",
         expected: "midtone #666666 must select white foreground via linear sRGB luminance",

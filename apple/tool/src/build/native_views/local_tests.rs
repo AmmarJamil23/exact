@@ -1394,6 +1394,7 @@ component App:
         assert!(pkg.calls && !pkg.temporary_files);
         assert_eq!(pkg.operations.len(), 1);
         assert_eq!(pkg.operations[0].name, "scheduleLocal");
+        assert!(!pkg.push_notifications());
         check(host, &pkg);
         fs::write(&manifest, granted.replace("\"notifications.deliver\"", "")).unwrap();
         assert!(load().err().unwrap().contains("notifications.deliver"));
@@ -1427,4 +1428,64 @@ fn standalone_reminders_compile_for_both_apple_hosts() {
         };
         pkg.attach_swift(&ctx, &mut Vec::new(), false).unwrap();
     });
+}
+
+#[test]
+fn apns_registration_needs_its_own_grant_and_can_share_local_reminders() {
+    use exact_pkg_notifications::PACKAGE_ID;
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    let manifest = app.path().join("app.json");
+    for local in [false, true] {
+        let (additional, schedule) = if local {
+            (
+                ", scheduleLocal",
+                "    scheduleLocal(id=\"test\", title=\"Ready\")\n",
+            )
+        } else {
+            ("", "")
+        };
+        let source = format!(
+            r#"use PushSubscription, subscribePush, unsubscribePush{additional} from "{PACKAGE_ID}"
+component App:
+  mutation registered as shape PushSubscription
+  action enable:
+{schedule}    send registered = subscribePush()
+  action disable:
+    unsubscribePush()
+  view:
+    column:
+      button "Enable" press=enable
+      button "Disable" press=disable
+"#
+        );
+        fs::write(&entry, source).unwrap();
+        let mut grants = vec!["notifications.push"];
+        if local {
+            grants.push("notifications.deliver");
+        }
+        let mut json = serde_json::json!({
+            "app":{"name":"Reader","id":"dev.exact.reader"},
+            "packages":[PACKAGE_ID], "grants":grants
+        });
+        fs::write(&manifest, json.to_string()).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+        else {
+            panic!()
+        };
+        let package = ios(&plan, app.path()).unwrap();
+        assert!(package.push_notifications());
+        assert_eq!(package.operations.len(), if local { 3 } else { 2 });
+        assert!(package
+            .operations
+            .iter()
+            .any(|op| op.name == "subscribePush"));
+        json["grants"] = serde_json::json!(["notifications.deliver"]);
+        fs::write(&manifest, json.to_string()).unwrap();
+        assert!(ios(&plan, app.path())
+            .err()
+            .unwrap()
+            .contains("notifications.push"));
+    }
 }

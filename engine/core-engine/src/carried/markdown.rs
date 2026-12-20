@@ -1,9 +1,17 @@
-//! AppKit measures and displays the same resolved Markdown runs (LLP 1186.005 D1).
+//! AppKit and the inline solver lay out the reader’s Markdown runs (LLP 1186.005 D1).
 use exact_core::layout_seam::{font_size, run_decorations, LayoutKind, OwnedTextRun};
 use exact_core::style_ir::ComputedStyle;
 
 pub(crate) fn runs(text: &str, style: &ComputedStyle) -> Vec<OwnedTextRun> {
-    styled(exact_markdown::pieces(text), style)
+    let mut runs = styled(exact_markdown::pieces(text), style);
+    // Clearing the runs restores the source. A lone opening fence displays nothing.
+    if runs.is_empty() {
+        runs.push(OwnedTextRun {
+            size: font_size(LayoutKind::Text, style).points().max(1.0),
+            ..Default::default()
+        });
+    }
+    runs
 }
 
 fn styled(pieces: Vec<exact_markdown::Piece>, style: &ComputedStyle) -> Vec<OwnedTextRun> {
@@ -42,6 +50,7 @@ fn styled(pieces: Vec<exact_markdown::Piece>, style: &ComputedStyle) -> Vec<Owne
         .collect()
 }
 
+#[cfg(exact_mac_markdown)]
 pub(crate) fn publish(
     pieces: Vec<exact_markdown::Piece>,
     core: &exact_core::CoreSession,

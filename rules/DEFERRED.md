@@ -123,6 +123,13 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-19)
 
+- **Web workspace routes** (LLP 1172.011 §1, LLP 1212.002 D3). The panel
+  granted a narrow beta waiver on 2026-12-19 pending owner ratification.
+  With `web_routes.reserved_literals`, two capture patterns may overlap in a
+  table of plain literals and untyped captures. The earlier row must hold
+  the literal at the first literal versus capture position. It owns the
+  shared URLs. Redirects and static pages remain excluded.
+
 - **Web session admission** (LLP 1172.025 A2a). Granted on 2026-12-19
   under the owner's delegation, pending ratification. The CLI and session
   implementers may start a web session from the development publication

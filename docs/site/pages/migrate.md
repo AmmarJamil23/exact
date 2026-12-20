@@ -118,12 +118,13 @@ The column keeps the chart's size even when the list is empty. Give every SVG th
 
 ## Move app logic and data
 
-On the web, iOS, Android, macOS and Linux, replace the `answer` dispatcher with [one named export per app source](typescript.md#export-a-function) in `app.ts`. Declare HTTP reads and writes in Contract `source` blocks. Check each combination you use. For example, standalone iOS and macOS builds with a collection cannot also run an `app.ts` worker.
+On the web, iOS, Android, macOS and Linux, replace the `answer` dispatcher with [one named export per app source](typescript.md#export-a-function) in `app.ts`. Declare HTTP reads and writes in Contract `source` blocks. A standalone iOS account app can run TypeScript and display images. Keep private records in its account collection. The macOS collection host still refuses `app.ts`.
 
 | Exact 2 feature | What to use in Exact 3 |
 | --- | --- |
-| Authenticated requests | The web uses a same-origin cookie session. The iOS and single-window macOS account builds can fill a `{secret:name}` header from the data protection Keychain. macOS sign-in is unverified for distribution. Linux account requests are limited to the issuer's `GET /api/me`. Android refuses account reads. See [Sign-in and secrets](sign-in.md). |
+| Authenticated requests | Web pages use a cookie session. A static site can set [`auth.web.origin`](sign-in.md#sign-in-on-the-web) to a separate account server. The iOS and single-window macOS account builds can fill a `{secret:name}` header from the data protection Keychain. macOS sign-in is unverified for distribution. Linux account requests are limited to the issuer's `GET /api/me`. Android refuses account reads. See [Sign-in and secrets](sign-in.md). |
 | A live feed | The web supports [declared server-sent events](../../@main/web/DATA.md#follow-a-declared-stream). The four native targets refuse `event_streams`. The old `fetch` option `exactStream` cannot open a WebSocket in an Exact 3 app source. WebSocket support for data actors is planned for web, iOS and Android. |
+| Files for a named source | On iOS, macOS and Android, [install the storage module](../../@main/modules/AUTHORING.md#keep-files-between-launches). On the web, enable `app-sources` and use `import.meta.storage.fs`. |
 | A setting or draft | Declare [root state with `persist`](data.md#save-a-small-value). Web, iOS, Android and macOS can save it. Linux starts from the declared value on each launch. On the web, `web_settings.slots` can [import an older key](../../@main/web/DATA.md#offline-data-on-the-web) on the same origin. |
 | Durable rows | macOS and Linux support local collections. iOS, Linux and single-window macOS apps support account collections. [macOS sign-in](sign-in.md#try-sign-in-on-macos) is unverified for distribution. Local iOS collections are limited to a qualification build. Web and Android refuse both forms. See [offline web storage](../../@main/web/DATA.md#offline-data-on-the-web) for alternatives. |
 

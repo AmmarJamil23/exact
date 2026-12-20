@@ -11,7 +11,9 @@ use core::ops::Range;
 use exact_layout::{
     BidiLevel, Direction, FontId, LayoutUnit, NodeKey, Shaper, TextStyle, VerticalAlign,
 };
-use exact_text_tables::{bidi_bracket, script, script_extensions, BidiBracketType, Script};
+#[cfg(test)]
+use exact_text_tables::bidi_bracket;
+use exact_text_tables::{script, script_extensions, BidiBracketType, Script};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
@@ -174,17 +176,18 @@ impl Scripts {
 
 async fn scripts(flow: &Flow, work: &mut crate::work::Work) -> (Scripts, usize) {
     if flow.is_ascii() {
-        let mut last_alpha = None;
-        for (n, chunk) in flow.text.as_bytes().chunks(256).enumerate() {
+        let bytes = flow.text.as_bytes();
+        let mut end = bytes.len();
+        while end > 0 {
+            let start = end.saturating_sub(256);
+            let chunk = &bytes[start..end];
             charge_chunk!(work, chunk.len());
             if let Some(pos) = chunk.iter().rposition(u8::is_ascii_alphabetic) {
-                last_alpha = Some(n * 256 + pos);
+                return (Scripts::Uniform(Script::Latin), start + pos + 1);
             }
+            end = start;
         }
-        return match last_alpha {
-            Some(pos) => (Scripts::Uniform(Script::Latin), pos + 1),
-            None => (Scripts::Uniform(Script::Common), 0),
-        };
+        return (Scripts::Uniform(Script::Common), 0);
     }
     let total = flow.cells.len();
     let mut out: Vec<Script> = Vec::new();
@@ -194,35 +197,32 @@ async fn scripts(flow: &Flow, work: &mut crate::work::Work) -> (Scripts, usize) 
     for (i, c) in flow.cells.iter().enumerate() {
         charge!(work);
         let ch = c.ch();
-        let mut paired_script = None;
-        let bracket = if ch.is_ascii() {
-            crate::bidi::ascii_bidi_bracket(ch as u8).map(|(p, k)| (p as char, k))
+        let completed = if ch.is_ascii_alphabetic() {
+            choices.apply_one(Script::Latin)
         } else {
-            bidi_bracket(ch)
-        };
-        if let Some((partner, kind)) = bracket {
-            match kind {
-                BidiBracketType::Open => open.push(partner, i),
-                BidiBracketType::Close => {
-                    if let Some((j, k)) = open.closed_by(ch) {
-                        open.pop();
-                        while open.stack.len() > j {
-                            charge!(work);
+            let mut paired_script = None;
+            if let Some((partner, kind)) = crate::bidi::char_bidi_bracket(ch) {
+                match kind {
+                    BidiBracketType::Open => open.push(partner, i),
+                    BidiBracketType::Close => {
+                        if let Some((j, k)) = open.closed_by(ch) {
                             open.pop();
+                            while open.stack.len() > j {
+                                charge!(work);
+                                open.pop();
+                            }
+                            paired_script = out.get(k).copied().filter(|&s| specific(s));
                         }
-                        paired_script = out.get(k).copied().filter(|&s| specific(s));
                     }
                 }
             }
-        }
-        let completed = if let Some(s) = paired_script {
-            choices.apply_one(s)
-        } else if ch.is_ascii_alphabetic() {
-            choices.apply_one(Script::Latin)
-        } else if ch.is_ascii() {
-            continue;
-        } else {
-            choices.apply_extensions(script_extensions(ch))
+            if let Some(s) = paired_script {
+                choices.apply_one(s)
+            } else if ch.is_ascii() {
+                continue;
+            } else {
+                choices.apply_extensions(script_extensions(ch))
+            }
         };
         if let Some(previous) = completed {
             if out.is_empty() {
@@ -253,11 +253,13 @@ fn same_metrics(a: &TextStyle, b: &TextStyle) -> bool {
 /// A cell that is a run of its own. An undecorated empty inline box is not:
 /// its paint position is invisible to shaping, so a run (and a ligature)
 /// continues across it.
+#[inline(always)]
 fn special(c: &Cell) -> bool {
-    c.is_atomic()
-        || (c.is_empty_inline() && !c.is_undecorated_empty())
-        || c.is_tab()
-        || c.is_forced_break()
+    !c.is_text()
+        && (c.is_atomic()
+            || (c.is_empty_inline() && !c.is_undecorated_empty())
+            || c.is_tab()
+            || c.is_forced_break())
 }
 async fn edges(flow: &Flow, work: &mut crate::work::Work) -> Vec<Edge> {
     let mut stack = vec![];
@@ -332,11 +334,11 @@ pub(crate) async fn itemize_steps(
         }
     }
     let mut boxes = crate::work::Parts::<InlineBox>::default();
-    let mut contexts = if flow.edges.is_empty() {
-        Vec::new()
+    let mut contexts = Vec::with_capacity(if flow.edges.is_empty() {
+        0
     } else {
-        Vec::with_capacity(flow.cells.len())
-    };
+        flow.cells.len()
+    });
     let mut active = None;
     for edge in &flow.edges {
         charge!(work);
@@ -401,7 +403,7 @@ pub(crate) async fn itemize_steps(
     if boxes.is_empty() {
         contexts = Vec::new();
     }
-    let mut runs = crate::work::Parts::default();
+    let mut runs = crate::work::Parts::with_capacity(1);
     // Removed format characters belong to the surrounding shaping run. In
     // particular, a discretionary hyphen inside a joining word stays invisible.
     let mut preceding = bidi.base;
@@ -417,13 +419,7 @@ pub(crate) async fn itemize_steps(
         )
         .await
     };
-    let level_at = |idx: usize| -> u8 {
-        if levels.is_empty() {
-            bidi.base
-        } else {
-            levels[idx]
-        }
-    };
+    let level_at = |idx: usize| levels.get(idx).copied().unwrap_or(bidi.base);
     let mut i = 0;
     let mut split_at = 0usize;
     let uniform_single = levels.is_empty() && styles.len() == 1 && splits.is_empty();
@@ -610,11 +606,9 @@ async fn fallback_runs(
                     charge!(work);
                     cell_cursor += 1;
                 }
-                seg_script = if cell_cursor < cells.end {
-                    scripts.get(cell_cursor)
-                } else {
-                    run.script
-                };
+                seg_script = (cell_cursor < cells.end)
+                    .then(|| scripts.get(cell_cursor))
+                    .unwrap_or(run.script);
                 while cell_cursor < cells.end && flow.cells[cell_cursor].byte() < abs_end {
                     charge!(work);
                     let c_byte = flow.cells[cell_cursor].byte();

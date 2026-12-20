@@ -42,9 +42,16 @@ fn step(index: number, size: number, key: string, back: string, forward: string)
 fn bytesAt(rows: SheetRow[], r: number, c: number, formulas: bool) -> number:
   r < 0 || c < 0 ? 0 : formulas ? readCell(rows, r, c).sourceBytes : readCell(rows, r, c).valueBytes
 
+fn reveal(start: number, column: number) -> number:
+  min(column, max(start, column - 5))
+
+fn letterAt(columns: string[], index: number) -> string:
+  match columns.at(index) { case some(letter) => letter, case none => "" }
+
 component SheetApp:
   state activeRow = 0
   state activeColumn = 0
+  state firstColumn = 0
   state anchorRow = 0
   state anchorColumn = 0
   state showFormulas = false
@@ -54,6 +61,8 @@ component SheetApp:
   resource input = tableText() as shape string
   resource sheet = calculate(input, revisions.slice(0, applied)) when !pending(input) && !failed(input) as shape Sheet else empty()
   derive active = readCell(sheet.rows, activeRow, activeColumn)
+  derive visible = sheet.columns.slice(firstColumn, firstColumn + 6)
+  derive outside = activeColumn < firstColumn || activeColumn >= firstColumn + 6
   derive top = min(activeRow, anchorRow)
   derive bottom = max(activeRow, anchorRow)
   derive left = min(activeColumn, anchorColumn)
@@ -76,6 +85,13 @@ component SheetApp:
   derive tooLarge = bytesThroughBottom - bytesAboveTop - 1 > 65536
   action typeValue(value: string):
     draft = value
+  action browse(delta: number):
+    firstColumn = max(0, min(firstColumn + delta, sheet.columns.length - 6))
+    focus("selection")
+  action showActive:
+    firstColumn = reveal(firstColumn, activeColumn)
+    scrollIntoView("grid", activeRow, block="nearest")
+    focus("selection")
   action retry:
     if failed(input):
       refresh input
@@ -83,6 +99,7 @@ component SheetApp:
       refresh sheet
   action apply:
     if canApply:
+      firstColumn = reveal(firstColumn, activeColumn)
       revisions = revisions.slice(0, applied).concat([Edit(row=top, column=left, text=replacement)])
       applied = applied + 1
       focus("selection")
@@ -103,6 +120,7 @@ component SheetApp:
   action toggle:
     showFormulas = !showFormulas
   action selectAll:
+    firstColumn = 0
     activeRow = 0
     activeColumn = 0
     anchorRow = sheet.rows.length - 1
@@ -117,6 +135,7 @@ component SheetApp:
       saveFile("export", text=sheet.tsv, suggestedName="Table.tsv")
   action move(key: string, event: KeyboardEvent):
     if key == "Escape":
+      firstColumn = reveal(firstColumn, activeColumn)
       anchorRow = activeRow
       anchorColumn = activeColumn
     if sheet.rows.length > 0 && (key == "Home" || key == "End" || key == "ArrowRight" || key == "ArrowLeft" || key == "ArrowDown" || key == "ArrowUp"):
@@ -127,6 +146,7 @@ component SheetApp:
         anchorColumn = c
       activeRow = r
       activeColumn = c
+      firstColumn = reveal(firstColumn, c)
       focus("selection")
       scrollIntoView("grid", r, block="nearest")
       preventDefault()
@@ -160,12 +180,19 @@ component SheetApp:
             row height=36 align-items="center" gap=12 flex-shrink=0 background-color="light-dark(#ffffff, #283447)" border-radius=5 padding-left=12:
               box display="flex" width=52 height=28 border-radius=4 justify-content="center" align-items="center" tabindex=0 testId="selection" aria-label=`Cell ${active.address}, ${active.value}`:
                 text active.address color="light-dark(#244996, #b3d1ff)" font-size=16 font-weight=700 testId="address"
-              text active.source color="light-dark(#203956, #deecff)" font-size=15 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="expression"
+              text active.source color="light-dark(#203956, #deecff)" font-size=15 flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="expression"
               text active.value color="light-dark(#244996, #b3d1ff)" font-weight=600 max-width="35%" padding-right=12 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="result"
+              if sheet.columns.length > 6:
+                row align-items="center" gap=6 padding-right=4 flex-shrink=0:
+                  if outside:
+                    button `Show ${active.address}` press=showActive testId="show-active" appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=92 border-radius=4 font-size=14 color="light-dark(#244996, #b3d1ff)" background-color="light-dark(#e4ebf6, #38475c)"
+                  button "‹" press=browse(-5) disabled=(firstColumn == 0) aria-label="Previous columns" testId="prev-columns" appearance="none" display="flex" justify-content="center" align-items="center" width=32 height=28 font-size=20 border-radius=4 color="light-dark(#244996, #b3d1ff)" background-color="light-dark(#e4ebf6, #38475c)"
+                  text `${letterAt(visible, 0)}–${letterAt(visible, 5)}` testId="columns" font-size=14 font-weight=600 text-align="center" width=44 color="light-dark(#324d75, #c9d7eb)"
+                  button "›" press=browse(5) disabled=(firstColumn + 6 >= sheet.columns.length) aria-label="Next columns" testId="next-columns" appearance="none" display="flex" justify-content="center" align-items="center" width=32 height=28 font-size=20 border-radius=4 color="light-dark(#244996, #b3d1ff)" background-color="light-dark(#e4ebf6, #38475c)"
             column flex=1 gap=1 min-height=0 background-color="light-dark(#dce3ee, #38475c)":
               row height=28 gap=1 flex-shrink=0:
                 button "All" press=selectAll tabindex=-1 aria-label="Select all cells" aria-keyshortcuts="Control+A" testId="all" width=40 height=28 padding=0 appearance="none" display="flex" align-items="center" justify-content="center" background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)" font-size=13 font-weight=600
-                for letter in sheet.columns key=letter:
+                for letter in visible key=letter:
                   column justify-content="center" align-items="center" flex=1 background-color="light-dark(#e4ebf6, #283447)":
                     text letter color="light-dark(#324d75, #c9d7eb)" font-size=14 font-weight=600
               list id="grid" flex=1 virtualized=true estimated-item-height=35 min-height=0 testId="grid":
@@ -173,9 +200,9 @@ component SheetApp:
                   row height=35 gap=1 padding-bottom=1 box-sizing="border-box":
                     column width=40 justify-content="center" align-items="center" background-color="light-dark(#e4ebf6, #283447)":
                       text `${line.index + 1}` color="light-dark(#324d75, #c9d7eb)" font-size=13
-                    for cell, i in line.cells key=cell.address:
-                      button press=choose(line.index, i) tabindex=-1 appearance="none" aria-label=`${cell.address} ${cell.value}` flex=1 min-width=0 height=34 padding=0 testId=cell.address:
-                        column width="100%" height=34 box-sizing="border-box" justify-content="center" padding-left=9 padding-right=9 background-color=(active.address == cell.address ? "light-dark(#abcafa, #315f9a)" : line.index >= top && line.index <= bottom && i >= left && i <= right ? "light-dark(#dceafe, #254779)" : "light-dark(#ffffff, #1c2837)"):
+                    for cell, i in line.cells.slice(firstColumn, firstColumn + 6) key=cell.address:
+                      button press=choose(line.index, firstColumn + i) tabindex=-1 appearance="none" aria-label=`${cell.address} ${cell.value}` flex=1 min-width=0 height=34 padding=0 testId=cell.address:
+                        column width="100%" height=34 box-sizing="border-box" justify-content="center" padding-left=9 padding-right=9 background-color=(active.address == cell.address ? "light-dark(#abcafa, #315f9a)" : line.index >= top && line.index <= bottom && firstColumn + i >= left && firstColumn + i <= right ? "light-dark(#dceafe, #254779)" : "light-dark(#ffffff, #1c2837)"):
                           text (showFormulas ? cell.source : cell.value) text-align=(cell.numeric && (!showFormulas || cell.source == cell.value) ? "right" : "left") font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color=(cell.issue ? "light-dark(#a33025, #ffafa9)" : "light-dark(#152f4d, #e3edff)") testId=`value-${cell.address}`
             if pending(sheet):
               text "Recalculating…" height=22 font-size=14 color="light-dark(#445a78, #b7cbe5)"

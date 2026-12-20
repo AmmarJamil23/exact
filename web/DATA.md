@@ -14,7 +14,7 @@ With the TypeScript tools installed, `exact check web` and static publication ch
 
 ### Calling an API after web sign-in
 
-For a page at `https://app.example.org` whose API requires a bearer token, expose the API through a backend on `https://app.example.org`. Configure `auth.web.kind` as `cookie-session` and set its `session`, `signIn` and `signOut` paths. The backend holds the token and sets an `HttpOnly`, `Secure`, `SameSite=Lax` session cookie. The browser sends that cookie to the page’s own origin. The backend checks the session and adds the bearer header when it calls the upstream API.
+For a page at `https://app.example.org` whose API requires a bearer token, expose the API through a backend on `https://app.example.org`. Configure `auth.web.kind` as `cookie-session` and set its `session`, `signIn` and `signOut` paths. The backend holds the token and sets an `HttpOnly`, `Secure`, `SameSite=Lax` session cookie. For a static site, set `auth.web.origin` to a separate HTTPS backend such as `https://api.example.org`, configure credentialed CORS there and change the source URL to that origin. The backend checks the session and adds the bearer header when it calls the upstream API.
 
 ```contract
 type Profile = { name: string }
@@ -25,7 +25,7 @@ source me() -> Profile:
 
 Read `exactAccount()` in a resource named `account` and gate the `me()` resource on `account.state == "signed-in"`. The manifest alone leaves requests anonymous. Send writes to the same backend using a declared source and mutation. The web publisher refuses a `{secret:…}` source header.
 
-All routes in a live, whole document share the session. A routed account page keeps drafts in memory and refuses `persist`. Use the [login middleware](tests/auth-cookie/login.mjs) on every same-origin source and both account POSTs. It checks the reserved `Exact-Login` header against the cookie before calling the API and confirms the same login on every accepted answer. Follow the [backend contract](../contract/reference/APP-JSON.md#web-cookie-sessions) even on pages without routes. See the [account manifest](tests/auth-cookie/app.json), [Contract reads and writes](tests/auth-cookie/app.contract) and [two-route example](tests/auth-cookie/routed.contract).
+All routes in a live, whole document share the session. A routed account page keeps drafts in memory and refuses `persist`. Use the [login middleware](tests/auth-cookie/login.mjs) on every source on the account origin and both account POSTs. It checks the reserved `Exact-Login` header against the cookie before calling the API and confirms the same login on every accepted answer. Follow the [backend contract](../contract/reference/APP-JSON.md#web-cookie-sessions) even on pages without routes. See the [account manifest](tests/auth-cookie/app.json), [Contract reads and writes](tests/auth-cookie/app.contract) and [two-route example](tests/auth-cookie/routed.contract).
 
 ### Porting an Exact 2 data module
 

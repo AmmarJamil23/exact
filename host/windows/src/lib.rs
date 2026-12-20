@@ -172,6 +172,10 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     fn local_get(&self) -> Option<&LocalGet> {
         None
     }
+    #[cfg(feature = "loopback")]
+    fn local_post(&self) -> Option<&str> {
+        None
+    }
     /// One explicitly requested snapshot at a time, shared with this window's worker.
     #[cfg(feature = "picture-preview")]
     fn preview(&self) -> Option<&PicturePreview> {
@@ -183,6 +187,9 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// Route Windows play, pause, toggle, previous and next commands to this audio window.
     #[cfg(feature = "player")]
     const MEDIA_KEYS: bool = false;
+    /// A packaged playlist may present video from the same window-local map.
+    #[cfg(feature = "player")]
+    const VIDEO: bool = false;
     /// Publish play and pause for this window in the system media panel.
     /// Requires MEDIA_KEYS. Other apps can observe playback status.
     #[cfg(feature = "player")]
@@ -224,25 +231,68 @@ impl Sources for LocalGet {
     }
 }
 
+/// A permanent editor, a catalogue GET and a separate JSON submission on the same origin.
+#[cfg(feature = "local-form")]
+pub struct LocalForm {
+    pub read: LocalGet,
+    pub post: String,
+}
+
+#[cfg(feature = "local-form")]
+impl Calls for LocalForm {
+    fn call(&mut self, source: &str, args: &[exact_plan::Value], answer: Answer) {
+        ().call(source, args, answer);
+    }
+}
+
+#[cfg(feature = "local-form")]
+impl Sources for LocalForm {
+    const NAMES: &'static [&'static str] = &[];
+    const SINGLE_INPUT: bool = true;
+    fn local_get(&self) -> Option<&LocalGet> {
+        Some(&self.read)
+    }
+    fn local_post(&self) -> Option<&str> {
+        Some(&self.post)
+    }
+}
+
 #[cfg(feature = "loopback")]
 impl LocalGet {
-    fn admit(&self, plan: &Plan) -> Result<(), String> {
+    fn admit(&self, plan: &Plan, mut post: Option<&str>) -> Result<(), String> {
         let origin = display::Loopback::origin(&self.url)?;
-        let read = &plan.fetches[0];
-        let source = plan
-            .sources
-            .get(read.source.0 as usize)
-            .ok_or("missing GET source")?;
-        if plan.fetches.len() != 1
-            || plan.str(read.method) != "GET"
-            || plan.str(read.url) != self.url
-            || plan.str(read.origin) == Plan::SERVING_ORIGIN
-            || !plan.str(read.body).is_empty()
-            || !read.headers.is_empty()
-            || !read.params.is_empty()
-            || plan.resources.iter().any(|r| r.source == source.name)
-        {
-            return Err("use one fixed loopback GET from a button action".into());
+        let mut get = Some(self.url.as_str());
+        for row in plan.fetches.iter() {
+            let source = plan
+                .sources
+                .get(row.source.0 as usize)
+                .ok_or("missing loopback source")?;
+            let url = plan.str(row.url);
+            let valid = match plan.str(row.method) {
+                "GET" => {
+                    get.take() == Some(url)
+                        && plan.str(row.body).is_empty()
+                        && row.params.is_empty()
+                }
+                "POST" if cfg!(feature = "local-form") => {
+                    post.take() == Some(url)
+                        && url != self.url
+                        && display::Loopback::origin(url)? == origin
+                        && plan.str(row.body) == "json"
+                        && !row.params.is_empty()
+                }
+                _ => false,
+            };
+            if !valid
+                || plan.str(row.origin) == Plan::SERVING_ORIGIN
+                || !row.headers.is_empty()
+                || plan.resources.iter().any(|r| r.source == source.name)
+            {
+                return Err("use a fixed loopback GET or JSON POST from a button action".into());
+            }
+        }
+        if get.is_some() || post.is_some() {
+            return Err("declare each packaged loopback operation once".into());
         }
         let manifest: serde_json::Value =
             serde_json::from_str(&self.manifest).map_err(|e| format!("app.json: {e}"))?;
@@ -305,7 +355,7 @@ impl Program {
             _calls
                 .local_get()
                 .ok_or("Windows preview has no HTTP carrier")?
-                .admit(&plan)?;
+                .admit(&plan, _calls.local_post())?;
         }
         let links = if C::NAMES.is_empty() && offline {
             LINKS
@@ -328,9 +378,16 @@ impl Program {
         #[cfg(feature = "player")]
         let mut audio = _calls.audio().is_some();
         #[cfg(feature = "player")]
+        let mut video = C::VIDEO && audio && !pictures;
+        #[cfg(feature = "player")]
         let links = if audio {
+            use exact_core_plan::native_tables::NativeTables;
             Links {
-                native: Some(&exact_core_plan::native_tables::NativeTables::DESKTOP_AUDIO),
+                native: Some(if video {
+                    &NativeTables::DESKTOP_VIDEO
+                } else {
+                    &NativeTables::DESKTOP_AUDIO
+                }),
                 ..links
             }
         } else {
@@ -405,6 +462,10 @@ impl Program {
                 #[cfg(feature = "player")]
                 Some(Video) if audio && exact_core_plan::native_tables::is_audio(&plan, &node) => {
                     audio = false;
+                }
+                #[cfg(feature = "player")]
+                Some(Video) if video && !exact_core_plan::native_tables::is_audio(&plan, &node) => {
+                    video = false;
                 }
                 #[cfg(feature = "fields")]
                 Some(TextInput) if C::SINGLE_INPUT => (),
@@ -693,8 +754,8 @@ impl<C: Sources> Display<C> {
                 host.pictures_with(Box::new(move |key| preview.take(key)));
             }
             #[cfg(feature = "loopback")]
-            if let Some(read) = program.app.plan().fetches.iter().next() {
-                host.loopback_with(program.app.plan().str(read.url))?;
+            if !program.app.plan().fetches.is_empty() {
+                host.loopback_with(program.app.plan())?;
             }
             host.wake_with(Box::new(move || {
                 if let Some(wake) = notify.upgrade() {

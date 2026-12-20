@@ -330,3 +330,53 @@ MainActor.assumeIsolated {
   pane.layoutSubtreeIfNeeded()
   precondition(NSEdgeInsetsEqual(clip.contentInsets, credit))
 }
+
+MainActor.assumeIsolated {
+  // Removing the top inset shortens the inspector's travel at fixed size.
+  let frame = NSMakeRect(40, 40, 600, 400)
+  let window = NSWindow(
+    contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+  let host = SessionView(frame: frame)
+  window.contentView = host
+  host.snapshot?.entries = [InspectorEntry()]
+  applyMacPageZoom(host, 74, 0)
+  applyMacPageZoom(host, 75, UInt32(2.0.bitPattern >> 32))
+  let list = SceneScrollView(nodeId: 8, frame: host.bounds)
+  let clip = list.contentView
+  list.host = host
+  host.views[8] = list
+  host.addSubview(list)
+  list.updateExtent(CGSize(width: host.bounds.width, height: 900))
+  list.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets())
+  let fixed = MacScrollPolicy(
+    manual: false, automaticIndicators: false, content: NSEdgeInsets(),
+    track: NSEdgeInsets(top: 5, left: 7, bottom: 9, right: 11))
+  func toolbar(_ height: CGFloat) {
+    host.additionalSafeAreaInsets.top = height
+    host.layoutSubtreeIfNeeded()
+    precondition(clip.contentInsets.top == height / 2)
+  }
+  for policy in [fixed, nil] {
+    list.setScrollPolicy(policy)
+    toolbar(80)
+    // Count host reads before AppKit tiles its own scrollers.
+    let start = clip.scrollRange.height - 12
+    for distance: CGFloat in [60, 0, start] {
+      clip.scrollToPosition(CGPoint(x: 0, y: distance))
+      host.layoutSubtreeIfNeeded()
+      list.safeReads = 0
+      list.readsBeforeTiling = -1
+      list.layout()
+      let expected = policy != nil || distance == start ? 1 : 0
+      precondition(
+        list.readsBeforeTiling == expected,
+        "safe area reads \(list.readsBeforeTiling), expected \(expected) at \(distance)")
+      precondition(clip.scrollPosition.y == distance && clip.contentInsets.top == 40)
+    }
+    toolbar(0)
+    precondition(clip.scrollPosition.y == start - 28, "did not clamp to the shorter range")
+    toolbar(80)
+    precondition(clip.scrollPosition.y == start, "lost inspector row when the toolbar returned")
+    clip.scrollToPosition(.zero)
+  }
+}

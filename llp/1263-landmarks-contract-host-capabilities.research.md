@@ -824,6 +824,8 @@ Hold Mount Fuji in the Asia row on the iPhone 17 Pro simulator with iOS 27.2. Th
 
 Target the enclosing controller and convert the live center and axes as for a drag. Both edges and the shadow clear the row during the initial lift. In the link menu probe, scroll and scale the strip between configuration and highlight. Require the original control, a clear background and the transformed target outside the clipping strip. Disable the link and require no custom highlight.
 
+On a 440 by 956 point display at 3×, compare frames at the same horizontal expansion. At rest, the first photo starts at x = 84 and spans pixel rows 1470 through 2022. With the left edge at x = 63, a clipped lift still occupies those 553 rows. On the iPhone 17 Pro Max simulator with iOS 26.5 and 27.2 the photo reached rows 1455 through 2037 before the menu appeared. Both ends gained 15 pixels. Measure before the menu crosses the photo. The menu can hide a corner briefly even when the strip no longer clips the lift.
+
 ### R108. Can the gallery fill the bottom band without moving a card?
 
 On the iOS 27.2 simulator the gallery cut off the second row at y = 840 on a 402 by 874 phone and at y = 635 on a 951 by 669 open Duo. Extend the page through the bottom band. Leave the scroll view on automatic adjustment and give the stationary badge overlay its own local bottom padding. In a nested controller the window can report zero while the overlay needs 34 points.

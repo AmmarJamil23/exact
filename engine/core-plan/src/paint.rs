@@ -167,9 +167,9 @@ pub struct PaintInputs<'a> {
     pub opacity: Option<f32>,
     pub fill: Option<VectorColor>,
     pub stroke: Option<VectorColor>,
-    /// Radius, stroke width and stroke opacity on an individual shape.
+    /// Radius, stroke width, stroke opacity, cx, cy, x, y, rx and ry, in field order.
     #[cfg(any(not(exact_core_product), exact_vectors))]
-    pub vector_metrics: [f32; 3],
+    pub vector_metrics: [f32; 9],
     pub translate: Option<[f32; 2]>,
     pub translate_percent: Option<[f32; 2]>,
     pub translate_z: Option<f32>,
@@ -537,7 +537,7 @@ impl Op {
             Declaration::Paint(op) => {
                 let mut detail = match op.field {
                     #[cfg(any(not(exact_core_product), exact_vectors))]
-                    F::VectorMetric(i) if i < 3 => [u32::from(i), 0],
+                    F::VectorMetric(i) if i < 9 => [u32::from(i), 0],
                     F::Border(i) | F::Corner(i) if i < 4 => [u32::from(i), 0],
                     F::VectorMetric(_)
                     | F::Border(_)

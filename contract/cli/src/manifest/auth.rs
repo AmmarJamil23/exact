@@ -248,14 +248,15 @@ fn authorization_query(
     Ok(())
 }
 
-/// The web target's account sign-in, from `auth.web`: a same-origin cookie
+/// The web target's account sign-in, from `auth.web`: a cookie
 /// session a backend for the page sets `HttpOnly`, so no script on the page
-/// reads a token (LLP 1172.009 E5). Each path is on the page's own origin;
+/// reads a token (LLP 1172.009 E5). All paths share one account origin.
 /// `issuer` is the configured `auth.issuer`, which keys each account's
 /// partition and is the one other origin a sign-in may continue to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct WebAuth {
+    pub origin: String,
     pub issuer: String,
     pub session: String,
     pub sign_in: String,
@@ -265,12 +266,10 @@ pub struct WebAuth {
 /// The fix for a web build of an account app without `auth.web`.
 pub const WEB_FIX: &str = "Add `auth.web` with kind `cookie-session` and same-origin `session`, `signIn` and `signOut` paths, remove the account declaration, or build for a native host";
 /// The fix for an `auth.web` path the web target refuses.
-pub const WEB_PATHS: &str =
-    "Give `auth.web` paths on the page's own origin, such as `/auth/session`";
+pub const WEB_PATHS: &str = "Give `auth.web` paths on the account origin, such as `/auth/session`";
 
 /// `auth.web` read from the manifest `json`: none when absent, or why it is
-/// refused. An endpoint on another origin, or under any scheme, is refused
-/// at build (P13): the session cookie is sent only to the page's origin.
+/// refused. All three endpoints share one cookie origin.
 pub fn web_auth(json: &serde_json::Value) -> Result<Option<WebAuth>, String> {
     let Some(web) = json.pointer("/auth/web") else {
         return Ok(None);
@@ -279,6 +278,14 @@ pub fn web_auth(json: &serde_json::Value) -> Result<Option<WebAuth>, String> {
         .as_object()
         .ok_or("app.json auth.web must be an object")?
         .clone();
+    let origin = match web.remove("origin") {
+        None => String::new(),
+        Some(serde_json::Value::String(value)) if endpoint_ok(&value)
+            && value.split_once("://").is_some_and(|(_,authority)| {
+                !authority.strip_suffix('/').unwrap_or(authority).contains(['/', '?', '%', '{', '}'])
+            }) => value.trim_end_matches('/').to_string(),
+        _ => return Err("app.json auth.web.origin needs an HTTPS origin without a path or query (HTTP only on loopback)".into()),
+    };
     let mut string = |key: &str| match web.remove(key) {
         Some(serde_json::Value::String(text)) if !text.is_empty() => Ok(text),
         _ => Err(format!("app.json auth.web.{key} needs a nonempty string")),
@@ -289,9 +296,9 @@ pub fn web_auth(json: &serde_json::Value) -> Result<Option<WebAuth>, String> {
     let mut path = |key: &str| {
         let url = string(key)?;
         if !same_origin_path(&url) {
-            return Err(format!("app.json auth.web.{key} needs a path on the page's own origin, such as `/auth/session`, without a scheme, host, `//`, `\\`, percent escape, `.` or `..` segment, or fragment"));
+            return Err(format!("app.json auth.web.{key} needs a path on the account origin, such as `/auth/session`, without a scheme, host, `//`, `\\`, percent escape, `.` or `..` segment, or fragment"));
         }
-        Ok(url)
+        Ok(format!("{origin}{url}"))
     };
     let issuer = json
         .pointer("/auth/issuer")
@@ -303,6 +310,7 @@ pub fn web_auth(json: &serde_json::Value) -> Result<Option<WebAuth>, String> {
         session: path("session")?,
         sign_in: path("signIn")?,
         sign_out: path("signOut")?,
+        origin,
     };
     if let Some(key) = web.keys().next() {
         return Err(format!(
@@ -312,7 +320,7 @@ pub fn web_auth(json: &serde_json::Value) -> Result<Option<WebAuth>, String> {
     Ok(Some(auth))
 }
 
-/// A path the browser resolves against the page's own origin and no other.
+/// A path the browser resolves against the configured origin.
 fn same_origin_path(url: &str) -> bool {
     let path = url.split('?').next().unwrap_or_default();
     url.starts_with('/')

@@ -55,6 +55,21 @@ fn seeded_same_track_replay_retires_the_first_load() {
     assert!(state.update(Some(&first)));
     assert_eq!(state.session(true), Some(false));
     let old = state.load;
+    let pixel = || display::Picture {
+        width: 1,
+        height: 1,
+        pixels: vec![0xffffffff],
+    };
+    assert!(!state.frame(old, pixel()));
+    state.video = true;
+    state.minimized = true;
+    assert!(!state.frame(old, pixel()));
+    state.minimized = false;
+    assert!(state.frame(old, pixel()));
+    assert!(!state.wants_frame(old));
+    assert!(state.take_frame("b").is_none());
+    assert!(state.take_frame("a").is_some());
+    assert!(state.frame(old, pixel()));
     assert!(!state.update(Some(&first)));
     assert!(state.update(Some(&pause)));
     assert_eq!(state.load, old);
@@ -68,8 +83,11 @@ fn seeded_same_track_replay_retires_the_first_load() {
     assert_eq!(state.session(false), Some(true));
     state.update(Some(&first));
     assert!(!state.complete(old, AudioEvent::Ended));
+    assert!(!state.frame(old, pixel()));
+    assert!(state.take_frame("a").is_none());
     let new = state.load;
     assert!(state.complete(new, AudioEvent::Error));
+    assert!(!state.frame(new, pixel()));
     assert!(!state.complete(new, AudioEvent::Ended));
     assert!(matches!(state.event.take(), Some(AudioEvent::Error)));
     state.update(Some(&pause));

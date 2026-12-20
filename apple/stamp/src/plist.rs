@@ -383,6 +383,7 @@ pub struct PlistOptions {
     pub status_bar_hidden: bool,
     pub orientations: Vec<String>,
     pub user_interface_style: Option<String>,
+    pub app_accent: Option<[u32; 2]>,
     pub category: Option<String>,
     pub query_schemes: Vec<String>,
     pub url_schemes: Vec<String>,
@@ -607,6 +608,9 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     }
     w.nl();
     w.str_array("ExactAuthenticationSchemes", &opts.authentication_schemes);
+    if let Some([light, dark]) = opts.app_accent {
+        let _ = writeln!(w.0, "<key>ExactAccentColor</key><array><integer>{light}</integer><integer>{dark}</integer></array>");
+    }
     if !opts.url_schemes.is_empty() {
         w.0.push_str(
             "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array>",
@@ -730,6 +734,8 @@ pub struct Entitlements {
         skip_serializing_if = "Vec::is_empty"
     )]
     associated_domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aps_environment: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain_access_groups: Vec<String>,
 }
@@ -758,6 +764,7 @@ impl Entitlements {
             application_identifier,
             team: "$(TeamIdentifier)".into(),
             get_task_allow: device && development,
+            aps_environment: None,
             associated_domains: manifest.json["host"]["ios"]["associatedDomains"]
                 .as_array()
                 .into_iter()
@@ -765,6 +772,17 @@ impl Entitlements {
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect(),
         }
+    }
+
+    pub fn enable_push(&mut self, development: bool) {
+        self.aps_environment = Some(
+            if development {
+                "development"
+            } else {
+                "production"
+            }
+            .into(),
+        );
     }
 
     // The device profile supplies the two identity entitlements. Simulator
@@ -781,6 +799,9 @@ impl Entitlements {
                 "com.apple.developer.associated-domains",
                 &self.associated_domains,
             );
+        }
+        if let Some(environment) = &self.aps_environment {
+            w.str_entry("aps-environment", environment);
         }
         w.str_array("keychain-access-groups", &self.keychain_access_groups);
         format!("{PLIST_HEADER}\n<dict>\n{}</dict>\n</plist>\n", w.0)

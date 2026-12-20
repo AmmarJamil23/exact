@@ -35,7 +35,7 @@ use crate::CompileError;
 use contract_syntax::scope::{rescope, Elsewhere, Kind, Scope, STATUS_CALLS};
 use contract_syntax::{File, NameSpans, Span, UseDecl};
 use load::digest;
-pub(crate) use load::{load_partial_in, load_partial_with_sources, migration_components};
+pub(crate) use load::{load_partial_in, load_partial_with_sources};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},

@@ -59,6 +59,16 @@ extension MacWheelState {
 }
 
 class RecordingScrollView: NSScrollView {
+  var safeReads = 0
+  var readsBeforeTiling = 0
+  override var safeAreaInsets: NSEdgeInsets {
+    safeReads += 1
+    return super.safeAreaInsets
+  }
+  override func layout() {
+    readsBeforeTiling = safeReads
+    super.layout()
+  }
   var insetWrites = 0
   override var contentInsets: NSEdgeInsets { didSet { insetWrites += 1 } }
   override var scrollerInsets: NSEdgeInsets { didSet { insetWrites += 1 } }

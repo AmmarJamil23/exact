@@ -6,14 +6,16 @@ The [website guide](AUTHORING.md) shows how to publish an app. Each row below gi
 
 Use `clip-path="inset(50%)"` to clip a whole box while preserving its layout size. A binding such as `clip-path=(clipped ? "inset(50%)" : "none")` changes which points can receive pointer input. The button keeps its accessible name and keyboard focus behavior.
 
-For an inline link in a `text` paragraph, put `href` on the `text` run.
+For an inline link in a `text` paragraph, put `href` on the `text` run. That run renders as an `<a>` element. Use `rel` on the same run to specify HTML link types.
 
 ```contract
 text:
   text("See ")
-  text("details", href="https://example.org/details")
+  text("details", href="https://example.org/details", rel="noopener noreferrer")
   text(" here.")
 ```
+
+The web publisher rejects `rel` on a run without `href` (`<span>`) and on standalone `text` (`<div>`), even with `role="tab"`.
 
 <!-- Generated admission table -->
 

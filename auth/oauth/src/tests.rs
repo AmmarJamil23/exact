@@ -160,6 +160,39 @@ mod expiry;
 mod refresh;
 
 #[test]
+fn rfc_9207_rejects_a_different_or_duplicate_issuer_before_exchange() {
+    struct NoExchange;
+    impl TokenTransport for NoExchange {
+        fn exchange(&self, _: &Url, _: &str) -> Result<TokenResponse, AuthError> {
+            panic!("unexpected exchange")
+        }
+    }
+    for (issuer, expected) in [
+        ("https%3A%2F%2Fother.test", AuthError::IssuerMismatch),
+        ("https%3A%2F%2Fissuer.test%2F", AuthError::IssuerMismatch),
+        (
+            "https%3A%2F%2Fissuer.test&iss=https%3A%2F%2Fissuer.test",
+            AuthError::InvalidCallback,
+        ),
+    ] {
+        let backend = OAuthMemoryStore::new();
+        let mut session = AuthSessionController::new(settings(), &backend, NoExchange).unwrap();
+        let step = session.begin_sign_in().unwrap();
+        assert!(step.authorize_url.contains("code_challenge_method=S256"));
+        let callback = format!(
+            "fixture://login/callback?state={}&code=fixture-code&iss={issuer}",
+            step.state
+        );
+        assert_eq!(
+            session
+                .complete_callback(step.nonce_generation, &callback)
+                .unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn resource_follows_the_code_and_refresh_but_prompt_stays_in_the_browser() {
     struct Provider;
     impl TokenTransport for Provider {

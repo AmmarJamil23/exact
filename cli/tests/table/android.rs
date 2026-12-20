@@ -47,14 +47,14 @@ component App:
           text e.name
 "#;
 
-fn routed(command: &str, source: &str) -> exact_op::Envelope {
+fn run_app(command: &str, source: &str) -> exact_op::Envelope {
     run(
         command,
         &[
             ("app.contract", source.as_bytes()),
             (
                 "app.json",
-                br#"{"app":{"id":"org.exact.sheets","name":"Sheets"}}"#,
+                br#"{"app":{"id":"org.exact.test","name":"Test"}}"#,
             ),
         ],
     )
@@ -62,11 +62,46 @@ fn routed(command: &str, source: &str) -> exact_op::Envelope {
 }
 
 #[test]
+fn android_locates_range_inputs_and_accepts_buttons_for_the_same_action() {
+    let source = r#"component App:
+  state level = 3
+  action update(value: number):
+    level = value
+  view:
+    column:
+      text `Level ${level}`
+      button "Set seven" press=update(7)
+      input type="range" min=0 max=10 step=1 value=level input=update aria-label="Level"
+      input type="range" bind=level aria-label="Other level"
+"#;
+    let (buttons, _) = source.split_once("      input").unwrap();
+    for command in [
+        "exact check android --strict",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let out = run_app(command, source);
+        assert_eq!(out.exit_code, 1, "{command}: {:?}", out.findings);
+        assert_eq!(
+            finding_sites(&out, "input.range"),
+            [("app.contract", 9), ("app.contract", 10)]
+        );
+        let issue = finding(&out, "input.range").unwrap();
+        assert!(issue.expected.as_deref().unwrap().contains("button"));
+        let fixed = run_app(command, buttons);
+        assert_eq!(fixed.exit_code, 0, "{command}: {:?}", fixed.findings);
+    }
+    for command in ["exact check ios", "exact check web"] {
+        let other = run_app(command, source);
+        assert_eq!(other.exit_code, 0, "{command}: {:?}", other.findings);
+    }
+}
+
+#[test]
 fn route_detent_refusal_gives_a_working_android_repair() {
     let attr = r#"navigationDetent="medium large" "#;
     let source = ROUTED.replace("column ", &format!("column {attr}"));
     let key = "prop.navigationDetent";
-    let bad = routed("exact check android", &source);
+    let bad = run_app("exact check android", &source);
     assert_eq!(bad.exit_code, 1);
     assert_eq!(finding_sites(&bad, key), [("app.contract", 9)]);
     let issue = finding(&bad, key).unwrap();
@@ -82,22 +117,22 @@ fn route_detent_refusal_gives_a_working_android_repair() {
         "exact check android",
         "exact build android --profile app-drop --plan",
     ] {
-        let ok = routed(command, &fixed);
+        let ok = run_app(command, &fixed);
         assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
         assert!(ok.findings.is_empty(), "{:?}", ok.findings);
     }
-    let ios = routed("exact check ios", &source);
+    let ios = run_app("exact check ios", &source);
     assert!(finding(&ios, key)
         .unwrap()
         .message
         .contains("declare `detents`"));
-    assert!(routed("exact check web", &source).findings.is_empty());
+    assert!(run_app("exact check web", &source).findings.is_empty());
 }
 
 #[test]
 fn route_detents_warn_only_on_android_and_keep_the_build_admitted() {
     let source = ROUTED.replace("modal", r#"modal detents="medium large""#);
-    let checked = routed("exact check android", &source);
+    let checked = run_app("exact check android", &source);
     assert_eq!(checked.exit_code, 0, "{:?}", checked.findings);
     assert_eq!(checked.result["errors"], 0);
     let [warning] = checked.findings.as_slice() else {
@@ -110,20 +145,20 @@ fn route_detents_warn_only_on_android_and_keep_the_build_admitted() {
     let range = warning.range.as_ref().unwrap();
     assert_eq!(&source[range.start..range.end], "detents");
 
-    let build = routed(
+    let build = run_app(
         "exact build android --profile app-drop --plan --strict",
         &source,
     );
     assert_eq!(build.exit_code, 0, "{:?}", build.findings);
     for command in ["exact check ios", "exact check web", "exact check"] {
-        let other = routed(command, &source);
+        let other = run_app(command, &source);
         assert!(other.findings.is_empty(), "{command}: {:?}", other.findings);
     }
 
     let both = source
         .replace("modal", "modal-on-compact")
         .replace("column ", r#"column navigationDetent="medium" "#);
-    let mixed = routed("exact check android", &both);
+    let mixed = run_app("exact check android", &both);
     assert_eq!(mixed.exit_code, 1);
     assert_eq!(mixed.result["errors"], 1);
     assert_eq!(

@@ -178,6 +178,38 @@ fn forced_break_and_wide_lines_match_full_state_machine() {
 }
 
 #[test]
+fn cached_probes_check_the_glyph_budget_before_visiting_a_cluster() {
+    let mut shaper = DeterministicShaper { em: 10. };
+    let mut p = Prepared::new(
+        &Items::plain("a"),
+        &[TextStyle::default()],
+        Settings::default(),
+        &mut shaper,
+    )
+    .unwrap();
+    let run = &mut alloc::rc::Rc::get_mut(&mut p.core).unwrap().runs[0];
+    let count = STEPS_PER_CHARGE + 1;
+    run.glyphs = vec![run.glyphs[0]; count].into_boxed_slice();
+    let b = *p.breaks.last().unwrap();
+    for limit in [count, STEPS_PER_CHARGE] {
+        let mut visited = 0;
+        let line = check_simple_ltr(
+            p.as_ref(),
+            0,
+            1,
+            0,
+            1,
+            b,
+            shaper.capabilities(),
+            limit,
+            |(_, glyphs)| visited += glyphs.len(),
+        );
+        assert_eq!(line.is_some(), limit == count);
+        assert_eq!(visited, if limit == count { count } else { 0 });
+    }
+}
+
+#[test]
 fn fast_paint_charges_for_every_cell_including_the_newline() {
     let mut shaper = DeterministicShaper { em: 13.3 };
     let style = TextStyle {

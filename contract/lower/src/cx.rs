@@ -29,6 +29,8 @@ pub enum StopMode {
 /// Optional controls passed into a lowering run (`LLP 1243.003` D1).
 #[derive(Clone, Default)]
 pub struct LowerOptions {
+    /// Recheck named paths after expansion for opted-in web tables.
+    pub reserve_literals: bool,
     /// Declared package views for this compilation, keyed by tag.
     pub declared_views: BTreeMap<String, DeclaredView>,
     /// Optional early-stop mode for design-server builds.
@@ -65,6 +67,7 @@ pub struct LowerCapture {
 /// Per-compilation design/theme/icon/view state threaded explicitly through lowering and checks.
 #[derive(Default)]
 pub(crate) struct LowerCx {
+    pub reserve_literals: bool,
     pub style_cache: std::cell::RefCell<StyleValidationCache>,
     /// Resolved icons for this design, and the targets the app ships.
     pub icons: Vec<ResolvedIcon>,
@@ -124,6 +127,7 @@ impl LowerCx {
     /// Build a fresh compilation context from `options`.
     pub(crate) fn from_options(options: LowerOptions) -> Self {
         Self {
+            reserve_literals: options.reserve_literals,
             icon_paths: options.observe_icon_paths.then(Vec::new),
             declared_views: options.declared_views,
             stop: options.stop,

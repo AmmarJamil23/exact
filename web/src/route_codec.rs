@@ -99,11 +99,8 @@ pub(crate) fn read_options(plan: &mut Plan, manifest: &Json) -> Result<(), Strin
 impl CodecSpec {
     /// Build a codec specification from a compiled [`Plan`].
     pub(crate) fn from_plan(plan: &Plan) -> Self {
-        let shared_queries: Vec<String> = plan
-            .query_params
-            .iter()
-            .map(|q| plan.str(q.name).to_owned())
-            .collect();
+        let query_name = |q: &exact_plan::QueryParamsRow| plan.str(q.name).to_owned();
+        let shared_queries = plan.query_params.iter().map(query_name).collect();
         let stack_parent = super::stack_parent(plan);
         let mut routes: Vec<_> = plan
             .routes
@@ -158,7 +155,6 @@ impl CodecSpec {
                 let param_map = plan
                     .str(rd.param_map)
                     .split(',')
-                    .filter(|s| !s.is_empty())
                     .filter_map(|pair| pair.split_once('='))
                     .map(|(d, s)| (d.to_owned(), s.to_owned()))
                     .collect();
@@ -209,11 +205,9 @@ impl CodecSpec {
 
     fn all_query_names(&self) -> Vec<String> {
         let mut names = self.shared_queries.clone();
-        for r in &self.routes {
-            for q in &r.query_params {
-                if !names.iter().any(|n| n == &q.name) {
-                    names.push(q.name.clone());
-                }
+        for q in self.routes.iter().flat_map(|r| &r.query_params) {
+            if !names.contains(&q.name) {
+                names.push(q.name.clone());
             }
         }
         names
@@ -258,8 +252,7 @@ pub(crate) fn emit_guards(plan: &Plan, reached: &[u32]) -> Result<String, String
     if plan.route_guards.is_empty() {
         return Ok(String::new());
     }
-    let mut by_route: std::collections::BTreeMap<&str, Vec<String>> =
-        std::collections::BTreeMap::new();
+    let mut by_route = std::collections::BTreeMap::<&str, Vec<String>>::new();
     let mut has_settled = false;
     let mut forwards_next = false;
     for g in &plan.route_guards {
@@ -413,17 +406,15 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     let tab_contexts: Vec<&str> = spec
         .routes
         .iter()
-        .filter(|r| {
-            !r.notfound
-                && r.tab
-                && r.path_params().next().is_none()
-                && !r.query_params.iter().any(|q| q.required)
-        })
+        .filter(|r| r.tab && !r.notfound && r.path_params().next().is_none())
+        .filter(|r| !r.query_params.iter().any(|q| q.required))
         .map(|r| r.name.as_str())
         .collect();
     let destinations = spec.routes.iter().filter(|r| !r.notfound && !r.tab).count();
     let has_tab_contexts = tab_contexts.len() >= 2 && destinations > 0;
     let share_contexts = has_tab_contexts && destinations > 1;
+    let shared = spec.reserve_literals
+        && exact_location::overlapping_captures(spec.routes.iter().map(|r| r.pattern.as_str()));
     let rows: Vec<Json> = spec
         .routes
         .iter()
@@ -432,14 +423,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
             let spell: Vec<String> = parts
                 .iter()
                 .map(|p| {
-                    if p.starts_with(':')
-                        || (!p.is_empty()
-                            && *p != "."
-                            && *p != ".."
-                            && p.bytes().all(|b| {
-                                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~')
-                            }))
-                    {
+                    if p.starts_with(':') || exact_location::plain_literal(p) {
                         (*p).to_owned()
                     } else {
                         exact_location::url::canonical(&format!("/{p}"))[1..].to_owned()
@@ -473,17 +457,12 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
                     row["defaultContext"] = json!(default);
                 }
             }
+            use exact_plan::RoutePresentation::*;
             match r.presentation {
-                exact_plan::RoutePresentation::Push => {}
-                exact_plan::RoutePresentation::Sheet => {
-                    row["presentation"] = json!("sheet");
-                }
-                exact_plan::RoutePresentation::FullScreen => {
-                    row["presentation"] = json!("fullscreen");
-                }
-                exact_plan::RoutePresentation::ModalOnCompact => {
-                    row["presentation"] = json!("modalOnCompact");
-                }
+                Push => {}
+                Sheet => row["presentation"] = json!("sheet"),
+                FullScreen => row["presentation"] = json!("fullscreen"),
+                ModalOnCompact => row["presentation"] = json!("modalOnCompact"),
             }
             if spell.iter().zip(&parts).any(|(a, b)| a != b) {
                 row["spell"] = json!(spell);
@@ -597,7 +576,14 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         let path = format!(
             "'/'+{parts_expr}.map(p=>params&&p.startsWith(':')?urlEncode(params[p.slice(1)]):p).join('/')"
         );
-        if spec.reserve_literals {
+        if shared {
+            js.push_str(&format!("const formatPath=(row,params)=>{path};"));
+            js.push_str(concat!(
+                "function routePathname(row,params){const path=formatPath(row,params),owner=routeURL(path).row;",
+                "if(owner!==row)urlRefuse('UnknownRoute',row.name,path+' belongs to '+owner.name+'. Choose a different path value.');",
+                "return path;}",
+            ));
+        } else if spec.reserve_literals {
             js.push_str(concat!(
                 "const reservedPaths=new Map(routeRows.filter(r=>!r.notfound&&!r.parts.some(p=>p.startsWith(':')))",
                 ".map(r=>['/'+r.parts.join('/'),r]));",
@@ -797,11 +783,18 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     }
     js.push_str("for(const [name,value]of outlets){routeURL(value);urlRefuse('Placement',name.slice(8),'declare this outlet on its owning destination');}");
 
-    let path_expr = if has_fallback {
-        "unmatched?new URL('http://x/'+segments.map(urlEncode).join('/')).pathname:routePathname(row,params)"
+    // Opening already selected the owner. Only named construction needs the check.
+    let formatter = if shared {
+        "formatPath"
     } else {
-        "routePathname(row,params)"
+        "routePathname"
     };
+    let fallback = if has_fallback {
+        "unmatched?new URL('http://x/'+segments.map(urlEncode).join('/')).pathname:"
+    } else {
+        ""
+    };
+    let path_expr = format!("{fallback}{formatter}(row,params)");
     let url_expr = if has_tab_contexts && !has_queries && spec.numbered_queries.is_empty() {
         format!("({path_expr})+(ctxUrl===undefined?'':'?_context='+urlEncode(ctxUrl))")
     } else if has_queries || has_tab_contexts {
@@ -821,14 +814,12 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         }
         format!("({path_expr})+(suffix?'?'+suffix:'')")
     } else {
-        path_expr.to_owned()
+        path_expr
     };
-    let extra = if opening {
-        ""
-    } else if has_redirects {
-        ",fragment,redirected,status"
-    } else {
-        ",fragment"
+    let extra = match (opening, has_redirects) {
+        (true, _) => "",
+        (_, true) => ",fragment,redirected,status",
+        _ => ",fragment",
     };
     let ctx_extra = if has_tab_contexts {
         ",ctx:ctxParsed"
@@ -843,4 +834,4 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
 
 #[cfg(test)]
 #[path = "route_codec_tests.rs"]
-mod tests;
+pub(super) mod tests;

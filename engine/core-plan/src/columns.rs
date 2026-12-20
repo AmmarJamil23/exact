@@ -268,9 +268,7 @@ pub fn needs_columns(p: &Plan) -> bool {
     crate::lists::uses_window(p)
         || authored_columns(p)
         || (crate::sites::BUTTON_METRICS && crate::needs_button_metrics(p))
-        || p.nodes.iter().any(|n| {
-            crate::sites::form_control(p, &n) == Some(exact_core::layout_seam::LayoutKind::Range)
-        })
+        || crate::range_inputs(p).next().is_some()
 }
 
 fn authored_columns(p: &Plan) -> bool {

@@ -1391,23 +1391,57 @@ component App:
         text "Reply"
 
 test "fold":
-  size 466x678
+  size 440x680
+  prefer safe-area "19 3 12 7"
   fold 0
   expect text "status" == "continuous 1x1"
-  expect layout "pane" width == 466
-  resize 952x670
+  expect layout "pane" width == 440
+  resize 640x960
   fold 130
-  expect text "status" == "folded 2x1"
-  expect layout "pane" left == 496
-  rotate portrait
+  expect layout "pane" top == 480
+  prefer hinge "390 24"
   expect text "status" == "folded 1x2"
-  expect layout "pane" top == 496
+  expect layout "pane" top == 414
+  rotate landscapeLeft
+  expect text "status" == "folded 2x1"
+  expect layout "pane" left == 414
+  rotate portraitUpsideDown
+  expect layout "pane" top == 570
+  rotate landscapeRight
+  expect layout "pane" left == 570
   reload
-  expect layout "pane" height == 456
+  expect layout "pane" width == 390
+  rotate portrait
+  expect layout "pane" top == 414
   fold 180
   expect text "status" == "continuous 1x1"
-  expect layout "pane" height == 952
+  expect layout "pane" height == 960
+
+test "square":
+  size 600x600
+  fold 130
+  expect text "status" == "folded 1x2"
+  expect layout "pane" top == 300
+  rotate landscapeLeft
+  expect text "status" == "folded 2x1"
+  expect layout "pane" left == 300
+  prefer hinge "210 24"
+  rotate portraitUpsideDown
+  expect layout "pane" top == 390
+  reload
+  expect layout "pane" top == 390
+  rotate landscapeRight
+  expect layout "pane" left == 390
+  rotate portrait
+  expect layout "pane" top == 234
+  fold 180
+  expect layout "pane" height == 600
+  rotate landscapeRight
+  reload
+  fold 130
+  expect layout "pane" left == 390
+  expect layout "pane" width == 210
 "#).unwrap();
     let out = exact_test(&dir.0, "app.contract");
-    assert_eq!(out.text, "1 tests, 0 failed", "{:?}", out.findings);
+    assert_eq!(out.text, "2 tests, 0 failed", "{:?}", out.findings);
 }

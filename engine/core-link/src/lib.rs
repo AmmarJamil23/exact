@@ -26,15 +26,16 @@ use layout::driver;
 pub use layout::layout_link;
 mod native;
 pub use native::{
-    admit_ios, admit_ios_account, android_style_refusals, app_clipboard_writer, clipboard_writer,
-    emit_appkit, emit_appkit_development, emit_module_development, emit_native,
+    admit_ios, admit_ios_account, android_presenter_refusals, app_clipboard_writer,
+    clipboard_writer, emit_appkit, emit_appkit_development, emit_module_development, emit_native,
     emit_native_with_colours, emit_uikit, emit_uikit_development, emit_uikit_with_sites,
-    enable_plan_updates, AndroidStyleRefusal, UIKIT_PAINT_REPAIR,
+    enable_plan_updates, AndroidPresenterRefusal, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod predicates;
 pub mod reader;
 mod style;
+pub use style::app_accent;
 pub mod tier2;
 
 pub use development::development;
@@ -1119,6 +1120,10 @@ fn style_entries(
             if !paint {
                 continue;
             }
+        }
+        if exact_core_plan::native_tables::rectangle_dimension(p, &b) {
+            painted_edges.insert(b.id);
+            open_edge = true;
         }
         let edge = style_operand(id)
             .is_some_and(|p| p.border_width_side().is_some() || p.border_style_side().is_some());

@@ -16,19 +16,20 @@ struct MacInspectorReader {
     if !matches(clip, clip.scrollPosition.y - held.expected, pixels: 0.5) { self.held = nil }
   }
 
-  // The clip can lose travel at either edge without a change in pane size.
-  @MainActor mutating func beforeInsetChange(
-    _ scroll: SceneScrollView, to inset: NSEdgeInsets? = nil
-  ) {
+  // Removing both insets is the most travel the clip can lose at fixed size.
+  @MainActor mutating func beforeInsetChange(_ scroll: SceneScrollView, to inset: NSEdgeInsets?) {
     guard held == nil, !scroll.isLiveScrolling else { return }
     let clip = scroll.contentView
     let current = clip.contentInsets
-    guard current.top > 0 || current.bottom > 0 else { return }
+    let band = current.top + current.bottom
+    guard band > 0 else { return }
+    if let inset, inset.top + inset.bottom >= band { return }
+    let metrics = clip.scrollMetrics(insets: current)
+    let y = metrics.position.y
+    guard y > 0, y + band >= metrics.range.height else { return }
     let next = inset ?? scroll.safeAreaInsets
-    let loss = (current.top + current.bottom) - (next.top + next.bottom)
-    if loss > 0, clip.scrollPosition.y + loss >= clip.scrollRange.height {
-      _ = beforeResize(scroll)
-    }
+    let loss = band - (next.top + next.bottom)
+    if loss > 0, y + loss >= metrics.range.height { _ = beforeResize(scroll) }
   }
 
   @MainActor mutating func beforeResize(_ scroll: SceneScrollView, leaving: Bool = false)

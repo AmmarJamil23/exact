@@ -718,7 +718,7 @@ const OPENS: &str = "func appLinks(_ openAtCreation: Bool = true) -> UnsafeMutab
 /// Core products with images publish `ImageSource` and `ImageStyle` directly through the
 /// primary scene tables, so `ImageHost.swift` reads sources from `exact_snapshot_side_text`
 /// without linking the companion image archive.
-const CORE_IMAGE_SHIMS: &str = "\
+pub(super) const CORE_IMAGE_SHIMS: &str = "\
 func exact_images_snapshot_source(_ raw: UnsafeRawPointer?, _ id: UInt32, _ count: UnsafeMutablePointer<Int>?) -> UnsafePointer<UInt8>? {
   exact_snapshot_side_text(raw, SceneTable.imagesource.rawValue, UInt64(id), count)
 }

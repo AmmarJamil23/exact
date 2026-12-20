@@ -30,6 +30,12 @@ fn entryAt(entries: Entry[], index: number) -> Entry:
 fn moveTo(key: string, index: number, count: number) -> number:
   key == "Home" ? 0 : key == "End" ? count - 1 : key == "ArrowDown" ? min(index + 1, count - 1) : max(index - 1, 0)
 
+fn isPicture(name: string) -> bool =
+  name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp")
+
+fn sourceAt(sources: string[], index: number) -> string:
+  match sources.at(index) { case some(source) => source, case none => "" }
+
 component Files:
   state folderId = ""
   state page = 0
@@ -37,19 +43,27 @@ component Files:
   state query = ""
   state picked = ""
   state reading = ""
+  state photoPage = 0
   resource listing = folder(folderId, page, revision) as shape Directory else empty()
   derive needle = query.toLowerCase()
   derive entries = needle == "" ? listing.entries : listing.entries.filter(item => item.name.toLowerCase().includes(needle))
   derive cursor = entries.map(item => item.id).indexOf(picked)
   derive selected = entryAt(entries, cursor)
-  derive name = selected.name.toLowerCase()
-  derive picture = name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp")
+  derive picture = isPicture(selected.name.toLowerCase())
+  derive pictures = entries.filter(item => item.file && isPicture(item.name.toLowerCase()))
+  derive position = pictures.map(item => item.id).indexOf(picked)
+  derive showing = photoPage > 0
+  derive start = max(0, photoPage - 1) * 4
+  derive group = pictures.slice(start, start + 4)
+  resource tiles = thumbnails(group.map(item => item.id)) when showing && group.length > 0 as shape string[] else empty()
   resource content = fileText(reading) when reading != "" && !picture as shape string
   resource photo = filePicture(reading) when reading != "" && picture as shape Photo
   action filterPage(value: string):
     query = value
+    photoPage = 0
     reading = ""
   action browse(id: string, number: number):
+    photoPage = 0
     reading = ""
     folderId = id
     page = number
@@ -71,6 +85,15 @@ component Files:
     scrollIntoView("entries", item.id, block="nearest")
   action copyName:
     copyText(selected.name)
+  action showPhotos(index: number):
+    reading = ""
+    photoPage = floor(index / 4) + 1
+    picked = entryAt(pictures, index).id
+  action showList:
+    reading = ""
+    photoPage = 0
+    scrollIntoView("entries", picked, block="nearest")
+    focus("selection")
   action preview:
     reading = reading == "" ? picked : ""
   action enter:
@@ -80,20 +103,36 @@ component Files:
       page = 0
     picked = ""
   action navigate(key: string, event: KeyboardEvent):
-    if key == "Escape" && reading != "":
-      reading = ""
-      focus("selection")
-      preventDefault()
     if key == "f" && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey:
       focus("filter")
       preventDefault()
-    if entries.length > 0 && (key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown"):
-      reading = ""
+    if key == "Escape" && (reading != "" || showing):
+      if reading != "":
+        reading = ""
+        focus("selection")
+      else:
+        showList()
       preventDefault()
-      focus("selection")
-      let item = entryAt(entries, moveTo(key, cursor, entries.length))
-      scrollIntoView("entries", item.id, block="nearest")
-      picked = item.id
+    else:
+      if showing:
+        let next = key == "PageDown" ? start + 4 : start - 4
+        if !event.ctrlKey && (key == "PageDown" || key == "PageUp") && next >= 0 && next < pictures.length:
+          showPhotos(next)
+          preventDefault()
+        else:
+          if key == "ArrowLeft" || key == "ArrowRight" || key == "Home" || key == "End":
+            let index = moveTo(key == "ArrowRight" ? "ArrowDown" : key, position - start, group.length)
+            showPhotos(start + index)
+            focus("preview")
+            preventDefault()
+      else:
+        if entries.length > 0 && (key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown"):
+          reading = ""
+          preventDefault()
+          focus("selection")
+          let item = entryAt(entries, moveTo(key, cursor, entries.length))
+          scrollIntoView("entries", item.id, block="nearest")
+          picked = item.id
   view:
     column keydown=navigate width="100%" height="100%" background-color="light-dark(#f6f8fa, #182027)" padding=18 gap=10 box-sizing="border-box":
       head title=(pending(listing) || failed(listing) ? "Files" : `${listing.location} — Files`)
@@ -113,9 +152,25 @@ component Files:
           text "The folder may have moved or access may have changed. Use Home to return to the chosen folder." color="light-dark(#34515d, #c1d2dd)"
         else:
           text listing.location font-size=16 font-weight=600 color="light-dark(#147563, #79d7c0)" height=24 flex-shrink=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="location"
-          if entries.length == 0:
+          if showing:
+            column flex=1 min-height=0 gap=8 width="100%":
+              if pending(tiles) || failed(tiles):
+                text (pending(tiles) ? "Opening pictures…" : "Couldn’t open pictures. Return to the list and try again.") color="light-dark(#49616b, #adc7d3)" flex=1 testId="loading-photos"
+              else:
+                row flex=1 min-height=0 width="100%" gap=8:
+                  for item, i in group key=item.id:
+                    button press=showPhotos(start + i) appearance="none" padding=0 flex=1 min-width=0 height="100%" aria-label=item.name testId=`tile-${i}`:
+                      column height="100%" width="100%" gap=6 padding=8 box-sizing="border-box" border-radius=6 background-color=(picked == item.id ? "light-dark(#daeee9, #194b45)" : "light-dark(#ffffff, #202b34)"):
+                        if sourceAt(tiles, i) != "":
+                          image sourceAt(tiles, i) width="100%" flex=1 min-height=0 object-fit="contain" aria-label=item.name testId=`thumb-${i}`
+                        else:
+                          column flex=1 min-height=0 justify-content="center" align-items="center":
+                            text "Unavailable" font-size=14 color="light-dark(#88391c, #ffb7a0)"
+                        text item.name height=20 flex-shrink=0 font-size=14 font-weight=600 color="light-dark(#19313e, #e5f4fc)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`label-${i}`
+                        column height=3 flex-shrink=0 background-color=(picked == item.id ? "light-dark(#147563, #79d7c0)" : "light-dark(#ffffff, #202b34)")
+          if !showing && entries.length == 0:
             text (listing.total == 0 ? "This folder is empty." : "No matches on this page. Change the filter or try another page.") font-size=16 color="light-dark(#526374, #c1d2dd)" flex=1 testId="empty-filter"
-          else:
+          if !showing && entries.length > 0:
             for term in [needle] key=term:
               list id="entries" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=42 background-color="light-dark(#ffffff, #202b34)" testId="entries":
                 for item in entries key=item.id:
@@ -158,18 +213,28 @@ component Files:
                       text (content == "" ? "This file is empty." : content) font-size=15 white-space="pre-wrap" color="light-dark(#19313e, #e5f4fc)" testId="content"
             row height=32 flex-shrink=0 align-items="center" gap=8:
               text (selected.folder ? `${selected.name}    /    Enter to open` : selected.file ? `${selected.name}    /    ${selected.size} ${selected.size == 1 ? "byte" : "bytes"}` : "This item is unavailable.") color="light-dark(#1a594f, #97e4d9)" flex=1 min-width=0 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"
-              button (selected.folder ? "Open" : "Clear") press=enter contextPopover="file-actions" width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
+              if showing:
+                button "List" press=showList width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
+              else:
+                button (selected.folder ? "Open" : "Clear") press=enter contextPopover="file-actions" width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
               if selected.file:
                 button (reading == "" ? "Preview" : "Hide") press=preview width=84 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="preview"
               button "Copy name" press=copyName aria-keyshortcuts="Control+C" width=100 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 background-color="light-dark(#146657, #8cdeca)" color="light-dark(#ffffff, #173643)" font-size=14 font-weight=600 testId="copy"
           row height=34 align-items="center" gap=8 flex-shrink=0:
-            text (needle != "" ? entries.length == 1 ? "1 match on this page" : `${entries.length} matches on this page` : listing.total == 1 ? "1 item" : `${listing.total} items`) color="light-dark(#425765, #c0cdd4)" font-size=14 flex=1 testId="count"
-            if page != 0:
-              button "Previous" press=browse(folderId, page - 1) height=32 width="5.5rem" aria-keyshortcuts="Control+PageUp" testId="previous"
-            if page != 0 || listing.more:
-              text `Page ${page + 1}` font-size=14 color="light-dark(#425765, #c0cdd4)"
-            if listing.more:
-              button "Next" press=browse(folderId, page + 1) height=32 width="4rem" aria-keyshortcuts="Control+PageDown" testId="next"
+            if showing:
+              text (group.length == 1 ? `Photos ${start + 1} of ${pictures.length}` : `Photos ${start + 1}–${start + group.length} of ${pictures.length}`) color="light-dark(#173643, #e7f0f4)" flex=1 font-size=15 font-weight=600 testId="range"
+              button "Previous" press=showPhotos(start - 4) disabled=(start < 4) height=30 width=84 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color=(start < 4 ? "light-dark(#627774, #92aaa6)" : "light-dark(#1a594f, #97e4d9)") aria-keyshortcuts="PageUp" testId="previous-photos"
+              button "Next" press=showPhotos(start + 4) disabled=(start + 4 >= pictures.length) height=30 width=68 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color=(start + 4 >= pictures.length ? "light-dark(#627774, #92aaa6)" : "light-dark(#1a594f, #97e4d9)") aria-keyshortcuts="PageDown" testId="more-photos"
+            else:
+              text (needle != "" ? entries.length == 1 ? "1 match on this page" : `${entries.length} matches on this page` : listing.total == 1 ? "1 item" : `${listing.total} items`) color="light-dark(#425765, #c0cdd4)" font-size=14 flex=1 testId="count"
+              if pictures.length > 0:
+                button "Photos" press=showPhotos(max(0, position)) height=32 width=84 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 background-color="light-dark(#146657, #8cdeca)" color="light-dark(#ffffff, #173643)" font-size=14 font-weight=600 testId="photos"
+              if page != 0:
+                button "Previous" press=browse(folderId, page - 1) height=32 width="5.5rem" aria-keyshortcuts="Control+PageUp" testId="previous"
+              if page != 0 || listing.more:
+                text `Page ${page + 1}` font-size=14 color="light-dark(#425765, #c0cdd4)"
+              if listing.more:
+                button "Next" press=browse(folderId, page + 1) height=32 width="4rem" aria-keyshortcuts="Control+PageDown" testId="next"
       column id="file-actions" popover="auto" role="menu":
         button "Open folder" press=enter disabled=(cursor < 0 || !selected.folder) popovertarget="file-actions" popovertargetaction="hide"
         button "Copy name" press=copyName disabled=(cursor < 0) popovertarget="file-actions" popovertargetaction="hide"

@@ -771,7 +771,7 @@ pub(super) fn stamp_with_session<'a>(
         return Err("background_tasks require a linked iOS app with pre-scene launch registration; build a standalone iOS app instead".into());
     }
     let app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app, &plan);
-    let opts = publication::plist_options(
+    let mut opts = publication::plist_options(
         &identifier,
         &manifest.name,
         true,
@@ -781,6 +781,7 @@ pub(super) fn stamp_with_session<'a>(
         &manifest,
     )?
     .with_protocol_routes(exact_module_schema::local::protocol_routes(app)?);
+    opts.app_accent = exact_core_link::app_accent(&plan);
     let plist = exact_apple_stamp::plist::render_info_plist(&opts);
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;

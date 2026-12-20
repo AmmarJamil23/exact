@@ -4,6 +4,9 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 publish = false
+# Keep the generator inside both packages. Cargo records outside sources
+# by absolute path, so a shared target can reuse another checkout's script.
+build = "images/generator/build.rs"
 
 [features]
 default = []

@@ -292,6 +292,7 @@ pub fn assemble(
     let bundle_name = format!("{stem}.app");
     let bundle_path = output.path().join(&bundle_name);
     let mut plist_opts = compiled.plist;
+    plist_opts.app_accent = exact_core_link::app_accent(&compiled.plan);
     if let Some(linker) = link {
         fs::create_dir(&bundle_path).map_err(|e| StampError::new("stamp.io", e.to_string()))?;
         plist_opts.executable_name = stem.clone();

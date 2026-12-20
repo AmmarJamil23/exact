@@ -880,8 +880,14 @@ breaking can still depend on earlier text.
 
 ### 5.3 Bidi and itemization (E7)
 
-Without explicit formatting, isolates, boundary neutrals or paragraph
-separators, the paragraph is one level run. Resolve it in place using
+Split the flow at hard breaks before resolving paragraph direction.
+In a uniformly left-to-right paragraph, a separator or nonspacing mark
+can keep level zero. Replacing spaces with line feeds in 64 copies of
+`Total ($12)` leaves the allocation count at three in
+`multiline_ltr_resolves_without_extra_bidi_buffers`.
+
+Without explicit formatting, isolates or boundary neutrals, the
+paragraph is one level run. Resolve it in place using
 the same weak, neutral and bracket rules as an isolating run sequence.
 Record brackets in opening order and fill in their closing positions
 as they match. This keeps a long sort out of a single layout poll.

@@ -892,6 +892,21 @@ impl Control {
         if (key == VK_DELETE && shift && !ctrl) || (key == VK_RETURN && !self.multiline) {
             self.resume(window, true)?;
         }
+        #[cfg(feature = "field-markdown")]
+        if let Some(style) = match (ctrl, shift, key) {
+            (true, false, VK_B) => Some(Format::Bold),
+            (true, false, VK_I) => Some(Format::Italic),
+            (true, true, VK_T) => Some(Format::Task),
+            (true, true, VK_RETURN) => Some(Format::ToggleTask),
+            _ => None,
+        } {
+            if self.store().markdown()?.is_some() {
+                if msg.lParam.0 & (1 << 30) == 0 {
+                    self.edit_key(window, EditKey::Format(style), 1)?;
+                }
+                return Ok(true);
+            }
+        }
         match key {
             #[cfg(feature = "field-markdown")]
             VK_S if ctrl && !shift && self.multiline && self.private.is_none() => {
@@ -904,17 +919,6 @@ impl Control {
                         || (key == VK_F3 && !ctrl && GetKeyState(VK_MENU.0.into()) >= 0)) =>
             {
                 return window.find(self, key == VK_F, shift, msg.lParam.0 & (1 << 30) != 0);
-            }
-            #[cfg(feature = "field-markdown")]
-            VK_B | VK_I if ctrl && !shift && self.store().markdown()?.is_some() => {
-                if msg.lParam.0 & (1 << 30) == 0 {
-                    let style = if key == VK_B {
-                        Format::Bold
-                    } else {
-                        Format::Italic
-                    };
-                    self.edit_key(window, EditKey::Format(style), 1)?;
-                }
             }
             VK_C | VK_INSERT if ctrl => self.transfer(window, WM_COPY)?,
             VK_X if ctrl => self.transfer(window, WM_CUT)?,

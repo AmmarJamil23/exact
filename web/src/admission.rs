@@ -387,7 +387,7 @@ pub(crate) fn account_sources(
         }) {
             return Err(refusal(
                 STATIC,
-                "the `Exact-Login` header is reserved: `auth.web` sets it on every request to the page's origin",
+                "the `Exact-Login` header is reserved: `auth.web` sets it on every request to the account origin",
                 "Remove the `Exact-Login` header from the source",
             )
             .into());

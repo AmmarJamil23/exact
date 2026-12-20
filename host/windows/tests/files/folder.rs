@@ -212,6 +212,168 @@ fn seeded_open_a_local_folder_without_following_a_junction() {
     assert!(Folder::open(&link).is_err());
 }
 
+fn press(display: &mut exact_windows::Display<DirectoryCalls>, name: &str) {
+    use exact_windows::Input;
+    let show = |frame, _| Ok(frame);
+    let node = display
+        .host
+        .find(name)
+        .unwrap_or_else(|| panic!("Missing {name}"));
+    let button = display
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .find(|c| c.node == node)
+        .unwrap()
+        .rect;
+    let (x, y) = (button.x + 8, button.y + 8);
+    display.dispatch(Input::Down(x, y), show).unwrap();
+    display.dispatch(Input::Up(x, y), show).unwrap();
+}
+
+#[test]
+fn seeded_retiring_photos_stops_the_next_read_and_discards_the_first() {
+    use exact_windows::{Display, Input};
+    let preview = PicturePreview::default();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut app = Display::with_calls(
+        plan().unwrap(),
+        DirectoryCalls(tx, preview.clone()),
+        (640, 480),
+        96,
+        || {},
+    )
+    .unwrap();
+    let show = |frame, _| Ok(frame);
+    app.dispatch(Input::Expose, show).unwrap();
+    let (Request::Folder(..), listing) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.png", "b.png"] {
+        fs::write(dir.path().join(name), b"").unwrap();
+    }
+    let page = Folder::open(dir.path()).unwrap().read("", 0).unwrap();
+    listing.give(Ok(page.value()));
+    app.dispatch(Input::Tick, show).unwrap();
+    assert!(rx.try_recv().is_err());
+    press(&mut app, "photos");
+    let (Request::Thumbnails(ids), answer) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(ids.len(), 2);
+    let mut reads = 0;
+    let retired = preview.thumbnails(answer.key(), &ids, |_| {
+        reads += 1;
+        app.dispatch(Input::Stroke("Escape", Default::default(), false), show)
+            .unwrap();
+        Ok(sample(1, 1))
+    });
+    assert_eq!(reads, 1);
+    assert!(retired.is_err());
+    answer.give(retired);
+    app.dispatch(Input::Tick, show).unwrap();
+    assert!(app.host.find("range").is_none());
+    assert!(rx.try_recv().is_err());
+    preview.begin_thumbnails(5);
+    let ids: Vec<_> = (0..5).map(|n| n.to_string()).collect();
+    assert!(preview
+        .thumbnails(5, &["a".into(), "a".into()], |_| panic!())
+        .is_err());
+    assert!(preview.thumbnails(5, &ids, |_| panic!()).is_err());
+    preview.cancel_thumbnails(Some(4));
+    assert!(preview
+        .thumbnails(5, &ids[..1], |_| Ok(sample(1, 1)))
+        .is_ok());
+}
+
+#[test]
+fn seeded_thumbnails_follow_the_visible_group_and_keep_bad_files_in_place() {
+    use exact_windows::{Display, Input};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, bytes: &[u8]| fs::write(dir.path().join(name), bytes).unwrap();
+    write("00.txt", b"non-image");
+    let png = sample(417, 126);
+    for name in ["1.PNG", "2.png", "3.png", "4.png", "5.png"] {
+        write(name, &png);
+    }
+    let (tx, rx) = mpsc::channel();
+    let mut app = Display::with_calls(
+        plan().unwrap(),
+        Folder::open(dir.path()).unwrap().worker().unwrap(),
+        (640, 480),
+        96,
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    let show = |frame, _| Ok(frame);
+    let settle = |app: &mut Display<DirectoryCalls>| {
+        while app.host.unanswered() > 0 {
+            rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            app.dispatch(Input::Tick, show).unwrap();
+        }
+    };
+    app.dispatch(Input::Expose, show).unwrap();
+    settle(&mut app);
+    assert!(app.host.find("thumb-0").is_none());
+    write("2.png", b"broken since listing");
+    press(&mut app, "photos");
+    settle(&mut app);
+    assert_eq!(app.host.text("label-0").as_deref(), Some("1.PNG"));
+    assert!(app.host.find("thumb-0").is_some());
+    assert!(app.host.find("thumb-1").is_none());
+    assert!(app.host.find("thumb-3").is_some());
+    assert!(app.host.find("thumb-4").is_none());
+    press(&mut app, "tile-3");
+    assert_eq!(app.host.unanswered(), 0);
+    assert!(app.host.text("detail").unwrap().starts_with("4.png"));
+    press(&mut app, "preview");
+    settle(&mut app);
+    assert_eq!(app.host.text("dimensions").as_deref(), Some("417 × 126"));
+    let tile = app.host.find("tile-0").unwrap();
+    let frame = app.host.presented().unwrap();
+    let rect = frame
+        .controls
+        .iter()
+        .find(|button| button.node == tile)
+        .unwrap()
+        .rect;
+    let center = rect.x + rect.w / 2;
+    let lines = (rect.y..rect.y + rect.h)
+        .filter(|&y| matches!(frame.frame.pixel(center, y), Some(0xff366ba0 | 0xff073e75)))
+        .count();
+    assert!(lines >= 24, "first thumbnail has {lines} visible rows");
+    let key = |app: &mut Display<DirectoryCalls>, key| {
+        app.dispatch(Input::Stroke(key, Default::default(), false), show)
+            .unwrap()
+    };
+    key(&mut app, "Escape");
+    assert!(app.host.find("photo").is_none());
+    key(&mut app, "ArrowLeft");
+    assert_eq!(app.host.unanswered(), 0);
+    assert!(app.host.text("detail").unwrap().starts_with("3.png"));
+    press(&mut app, "more-photos");
+    settle(&mut app);
+    assert_eq!(app.host.text("label-0").as_deref(), Some("5.png"));
+    assert_eq!(app.host.text("range").as_deref(), Some("Photos 5 of 5"));
+    assert!(app.host.find("thumb-0").is_some());
+    assert!(app.host.find("thumb-1").is_none());
+    press(&mut app, "previous-photos");
+    key(&mut app, "Escape");
+    settle(&mut app);
+    assert!(app.host.find("thumb-0").is_none());
+    assert_eq!(app.host.text("entry-0").as_deref(), Some("00.txt"));
+    press(&mut app, "open-5");
+    press(&mut app, "photos");
+    settle(&mut app);
+    assert_eq!(app.host.text("label-0").as_deref(), Some("5.png"));
+}
+
 #[test]
 fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     use exact_windows::{Display, Input};
@@ -350,19 +512,7 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
         .unwrap()
         .starts_with("Ticket 120"));
     let click = |display: &mut Display<DirectoryCalls>, name: &str| {
-        let node = display.host.find(name).unwrap();
-        let button = display
-            .host
-            .presented()
-            .unwrap()
-            .controls
-            .iter()
-            .find(|c| c.node == node)
-            .unwrap()
-            .rect;
-        let (x, y) = (button.x + 8, button.y + 8);
-        display.dispatch(Input::Down(x, y), show).unwrap();
-        display.dispatch(Input::Up(x, y), show).unwrap();
+        press(display, name);
         settle(display);
         (display.host.text("entry-0"), display.host.text("detail"))
     };

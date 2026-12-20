@@ -720,6 +720,11 @@ pub(super) fn dev(r: &Request) -> Outcome {
 }
 
 fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
+    if r.flag("lan") {
+        return Err(
+            "Linux dev has no web server. Run `exact dev --lan` to share the web preview.".into(),
+        );
+    }
     if r.flag("pick") || r.string("sim").is_some() || r.integer("port").is_some() {
         return Err("Linux dev takes no simulator, picker or port".into());
     }

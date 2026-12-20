@@ -49,9 +49,24 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
         .args([
             "--has-images",
             "--tier2-text",
+            "--has-markdown",
             "--has-video",
             "--has-list-placement",
         ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let reader = contract::compile(
+        r#"component App:
+  state plain = true
+  view:
+    text "Water **level**" markup=(plain ? "none" : "markdown")
+"#,
+    )
+    .unwrap();
+    std::fs::write(&path, reader.encode()).unwrap();
+    let markup = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+        .args(["--tier2-text", "--has-markdown"])
         .arg(&path)
         .output()
         .unwrap();
@@ -69,7 +84,9 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
     assert!(placement.status.success(), "{placement:?}");
     assert_eq!(placement.stdout, b"1\n");
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"0 1 0 0\n");
+    assert_eq!(result.stdout, b"0 1 0 0 0\n");
+    assert!(markup.status.success(), "{markup:?}");
+    assert_eq!(markup.stdout, b"0 1\n");
     assert!(String::from_utf8(result.stderr)
         .unwrap()
         .contains("balance"));

@@ -82,13 +82,12 @@ fn every_windowed_list_needs_the_complete_placement_bridge_and_plain_apps_omit_i
 }
 
 #[test]
-fn wall_clock_needs_both_sides_only_when_exact_time_is_read() {
-    for reads in [false, true] {
-        let source = if reads {
-            "component App:\n  resource wall = exactTime()\n  view:\n    text wall.timeZone\n"
-        } else {
-            "component App:\n  view:\n    text \"Hello\"\n"
-        };
+fn launch_facts_need_both_sides_for_time_or_installed_version() {
+    for (reads, source) in [
+        (false, "component App:\n  view:\n    text \"Hello\"\n"),
+        (true, "component App:\n  resource wall = exactTime()\n  view:\n    text wall.timeZone\n"),
+        (true, "type Build = { buildNumber: string }\ncomponent App:\n  resource release = exactDelivery() as shape Build\n  view:\n    text release.buildNumber\n"),
+    ] {
         let plan = contract::compile(source).unwrap();
         for class in [false, true] {
             let classes = class

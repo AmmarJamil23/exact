@@ -14,6 +14,10 @@ fn main() {
     let product = enabled("CORE_PRODUCT");
     let development = env::var_os("CARGO_FEATURE_DEVELOPMENT").is_some();
     let general = !no_std && !product;
+    println!("cargo:rustc-check-cfg=cfg(exact_markdown_runs)");
+    if enabled("MAC_MARKDOWN") || (general && enabled("TIER2_TEXT")) {
+        println!("cargo:rustc-cfg=exact_markdown_runs");
+    }
     if general && development {
         println!("cargo:rustc-cfg=exact_engine_development");
     }

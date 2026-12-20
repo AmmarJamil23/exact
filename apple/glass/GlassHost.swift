@@ -439,7 +439,9 @@ private final class GlassHost {
         if foreground != nil || keepFill {
           let fill = config.baseBackgroundColor
           let ink = { [weak button] in
-            foreground ?? GlassHost.contrastingFilledForeground(fill: fill, button: button)
+            foreground
+              ?? (fill ?? button?.tintColor ?? .tintColor)
+              .contrastingForeground(with: button?.traitCollection ?? .current)
           }
           let title = config.titleTextAttributesTransformer
           config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
@@ -457,36 +459,6 @@ private final class GlassHost {
     // when the control state itself did not change.
     if button.configurationUpdateHandler != nil { button.setNeedsUpdateConfiguration() }
   }
-
-  #if VISUAL_STYLE
-    private static func linearizeSRGB(_ channel: CGFloat) -> CGFloat {
-      let c = min(max(channel, 0), 1)
-      return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-    }
-
-    private static func contrastingFilledForeground(fill: UIColor?, button: UIButton?) -> UIColor {
-      let traits = button?.traitCollection ?? .current
-      let base = (fill ?? button?.tintColor ?? .tintColor).resolvedColor(with: traits)
-      var r: CGFloat = 0
-      var g: CGFloat = 0
-      var b: CGFloat = 0
-      var a: CGFloat = 0
-      // Relative luminance crossover where black contrast (L+0.05)/0.05 > white 1.05/(L+0.05).
-      let crossover: CGFloat = 0.179128784747792
-      if base.getRed(&r, green: &g, blue: &b, alpha: &a) {
-        if a < 0.01 { return UIColor.label.resolvedColor(with: traits) }
-        let lum =
-          0.2126 * linearizeSRGB(r) + 0.7152 * linearizeSRGB(g) + 0.0722 * linearizeSRGB(b)
-        return lum > crossover ? .black : .white
-      }
-      var w: CGFloat = 0
-      if base.getWhite(&w, alpha: &a) {
-        if a < 0.01 { return UIColor.label.resolvedColor(with: traits) }
-        return linearizeSRGB(w) > crossover ? .black : .white
-      }
-      return .white
-    }
-  #endif
 
   private func tintPair(_ row: ExactSceneMaterial) -> (light: UInt32, dark: UInt32)? {
     guard row.tinted != 0, (row.tint_light | row.tint_dark) & 255 != 0 else { return nil }

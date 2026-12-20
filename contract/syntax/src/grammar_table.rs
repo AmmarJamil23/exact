@@ -126,6 +126,12 @@ macro_rules! known_units {
 
 known_units!["px", "ms", "s", "deg", "rem", "em", "vh", "vw", "dvh", "dvw", "fr", "ch",];
 
+/// Inclusive pixel bounds admitted in a style or element `@media` block.
+pub(crate) const WIDTH_FEATURES: &[(&str, crate::BinOp)] = &[
+    ("min-width", crate::BinOp::Ge),
+    ("max-width", crate::BinOp::Le),
+];
+
 /// Compound and single-character punctuation/operators, ordered longest-first.
 pub const OPERATORS: &[&str] = &[
     "===", "!==", "/-", "??", "?.", "::", "==", "!=", "<=", ">=", "&&", "||", "=>", "->", "..",

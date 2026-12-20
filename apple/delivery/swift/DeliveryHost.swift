@@ -283,6 +283,7 @@ public final class DeliveryHost: @unchecked Sendable {
   private var status = CheckStatus.idle
   private var staged = false
   private var checkedLaunch = false
+  private var originDirectories = [URL]()
   private var firstPixelRequested = false
   private var healthTimer: DispatchWorkItem?
   public var onError: ((Error) -> Void)?
@@ -428,15 +429,28 @@ public final class DeliveryHost: @unchecked Sendable {
   public static func originPlanPath(
     attachedTo owner: AnyObject,
     name: String = "origin.plan",
+    withScript: Bool = false,
     directory: URL = FileManager.default.temporaryDirectory,
     open: () -> DeliveryHost? = DeliveryHost.launchBundled
   ) -> String? {
     if attached(to: owner) == nil { attach(open(), to: owner) }
+    let names = withScript ? [name, "app.ibc"] : [name]
     guard let host = attached(to: owner), host.runsStaged,
-      let plan = loadPlan(attachedTo: owner, name: name)
+      let files = launchAssets(owner, plan: name, names: names),
+      let plan = files[name]
     else { return nil }
-    let file = directory.appendingPathComponent("ExactDelivery-\(name)")
     do {
+      let file: URL
+      if withScript {
+        guard let script = files["app.ibc"] else { throw Self.err("missing app.ibc") }
+        let root = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        host.queue.sync { host.originDirectories.append(root) }
+        try script.write(to: root.appendingPathComponent("app.ibc"), options: .atomic)
+        file = root.appendingPathComponent("origin.plan")
+      } else {
+        file = directory.appendingPathComponent("ExactDelivery-\(name)")
+      }
       try plan.write(to: file, options: .atomic)
       return file.path
     } catch {
@@ -778,6 +792,7 @@ public final class DeliveryHost: @unchecked Sendable {
   deinit {
     cancelGate.cancelAll()
     healthTimer?.cancel()
+    for directory in originDirectories { try? FileManager.default.removeItem(at: directory) }
     if let h = raw { exact_delivery_close(h) }
     if let marker { exact_delivery_crash_marker_release(marker) }
   }

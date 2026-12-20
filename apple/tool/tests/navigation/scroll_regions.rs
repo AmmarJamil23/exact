@@ -109,6 +109,9 @@ fn document_regions_and_scroll_extents_keep_clipped_ports_stationary() {
     );
     assert_ne!(seed_fold, fold_src);
 
+    let seed_unread = fold_src.replacen("if usesDocumentRegions(view) {", "if true {", 1);
+    assert_ne!(seed_unread, fold_src);
+
     let seed_app_margin = margin_method.replacen("view.setNeedsLayout()", "", 1);
     assert_ne!(seed_app_margin, margin_method);
 
@@ -133,7 +136,7 @@ fn document_regions_and_scroll_extents_keep_clipped_ports_stationary() {
     );
     assert_ne!(seed_late_plain, viewport_src);
 
-    let variants: [(&str, &str, &str, &str, &str, &str, bool, &str); 6] = [
+    let variants: [(&str, &str, &str, &str, &str, &str, bool, &str); 7] = [
         (
             "clean",
             &fold_src,
@@ -153,6 +156,16 @@ fn document_regions_and_scroll_extents_keep_clipped_ports_stationary() {
             margin_method,
             false,
             "controller document margins lost",
+        ),
+        (
+            "seed_unread",
+            &seed_unread,
+            &viewport_src,
+            extents,
+            refit,
+            margin_method,
+            false,
+            "safe-area-only session sampled document regions",
         ),
         (
             "seed_app_margin",

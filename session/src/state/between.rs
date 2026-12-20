@@ -1,4 +1,4 @@
-use crate::api::Op;
+use crate::api::{Op, TestOrientation};
 use exact_engine_api::{Arrival, SafeAreaInsets, SegmentRect, Verdict, Viewport, ViewportFold};
 
 pub(crate) enum Between {
@@ -39,7 +39,7 @@ pub(super) fn resize(
 ) -> (Verdict, Option<Arrival>) {
     match *op {
         Op::Resize(size) => engine.resize_recorded(size, at),
-        Op::TestViewport(size, edges, folded) => {
+        Op::TestViewport(size, edges, folded, hinge, orientation) => {
             let mut sample = engine.read_engine().viewport_sample();
             if !folded && edges.is_none() && sample.fold.posture == 0 {
                 return engine.resize_recorded(size, at);
@@ -56,7 +56,7 @@ pub(super) fn resize(
                 };
             }
             sample.fold = if folded {
-                duo_fold(size)
+                duo_fold(size, hinge, orientation)
             } else {
                 ViewportFold::continuous()
             };
@@ -70,30 +70,28 @@ pub(super) fn resize(
     }
 }
 
-// The hostless Duo fixture uses the 40 point gap measured at 130 degrees.
-// Recompute from the authored size on every turn so rotation also moves the hinge.
-fn duo_fold(size: Viewport) -> ViewportFold {
+fn duo_fold(size: Viewport, hinge: Option<[f32; 2]>, orientation: TestOrientation) -> ViewportFold {
     let (w, h) = (size.width, size.height);
+    let [start, gap] = hinge.unwrap_or([w.max(h) / 2., 0.]);
+    let end = start + gap;
     let mut fold = ViewportFold {
         posture: 1,
         separating: true,
         segment_count: 2,
         ..ViewportFold::continuous()
     };
-    if w >= h {
+    if orientation.columns(size) {
         fold.cols = 2;
-        fold.hinge_w = w.min(40.);
-        let pane = (w - fold.hinge_w) / 2.;
-        fold.hinge_x = pane;
-        fold.segments[0] = SegmentRect::new(0., 0., pane, h);
-        fold.segments[1] = SegmentRect::new(w - pane, 0., pane, h);
+        fold.hinge_x = start;
+        fold.hinge_w = gap;
+        fold.segments[0] = SegmentRect::new(0., 0., start, h);
+        fold.segments[1] = SegmentRect::new(end, 0., w - end, h);
     } else {
         fold.rows = 2;
-        fold.hinge_h = h.min(40.);
-        let pane = (h - fold.hinge_h) / 2.;
-        fold.hinge_y = pane;
-        fold.segments[0] = SegmentRect::new(0., 0., w, pane);
-        fold.segments[1] = SegmentRect::new(0., h - pane, w, pane);
+        fold.hinge_y = start;
+        fold.hinge_h = gap;
+        fold.segments[0] = SegmentRect::new(0., 0., w, start);
+        fold.segments[1] = SegmentRect::new(0., end, w, h - end);
     }
     fold
 }

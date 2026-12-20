@@ -5,7 +5,7 @@ type Cell = {
 type Row = { index: number, cells: Cell[] }
 type Sheet = { columns: string[], rows: Row[], formulas: number, error: string, tsv: string }
 
-const letters = "ABCDEF"
+const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
 
 const aggregates = ["SUM", "AVERAGE", "MIN", "MAX", "COUNT"]
@@ -134,11 +134,14 @@ export function calculate(input: string, edits: readonly Edit[]): Sheet {
   const data = lines.map(line => line.split("\t"))
   let width = 1
   for (const row of data) {
-    if (row.length > letters.length) return empty("Open a table with up to six columns.")
+    if (row.length > letters.length) return empty("Open a table with up to 26 columns (A–Z).")
     width = Math.max(width, row.length)
     for (const cell of row) {
       if (cell.length > 256) return empty("Keep each cell within 256 characters.")
     }
+  }
+  if (data.length * width > 3072) {
+    return empty(`This table has ${data.length} rows and ${width} columns. Open up to 3,072 cells including blanks.`)
   }
   for (const edit of edits) {
     const block = edit.text.split("\n").map(line => line.split("\t"))

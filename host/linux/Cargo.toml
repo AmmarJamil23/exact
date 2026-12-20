@@ -153,6 +153,7 @@ origin = ["desktop", "dep:exact-store-api", "dep:exact-engine-origin", "dep:exac
 desktop = ["dep:memmap2", "dep:exact-image-api", "dep:exact-vector", "gtk4", "gtk4/v4_14", "dep:pangocairo", "dep:exact-linux-api"]
 http-tls = ["dep:ureq", "ureq/rustls", "ureq/platform-verifier"]
 loopback = ["dep:ureq"]
+loopback-post = ["loopback"]
 reads = ["desktop", "http-tls"]
 sends = ["reads", "dep:exact-store-sqlite", "dep:exact-store-api", "dep:serde_json"]
 local = ["desktop", "dep:exact-store-sqlite", "dep:exact-store-api", "dep:serde_json"]

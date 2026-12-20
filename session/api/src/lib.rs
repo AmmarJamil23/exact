@@ -63,6 +63,27 @@ pub enum DragFormat {
     File(String, String),
 }
 
+/// A square test viewport has no long axis. Turn its split with the safe edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestOrientation {
+    Portrait = 0,
+    #[default]
+    LandscapeLeft = 1,
+    PortraitUpsideDown = 2,
+    LandscapeRight = 3,
+}
+
+impl TestOrientation {
+    pub fn landscape(self) -> bool {
+        matches!(self, Self::LandscapeLeft | Self::LandscapeRight)
+    }
+
+    pub fn columns(self, size: Viewport) -> bool {
+        size.width > size.height || (size.width == size.height && self.landscape())
+    }
+}
+
 /// The engine's methods (LLP 1172.005), one each, then what the session adds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -134,8 +155,15 @@ pub enum Op {
     TakeRevision,
     Resize(Viewport),
     /// Set the authored size and optional top, right, bottom and left insets.
-    /// The last field selects a separating hinge. The host supplies the font size.
-    TestViewport(Viewport, Option<[f32; 4]>, #[serde(default)] bool),
+    /// A fold may supply the hinge start and gap along the long axis.
+    /// Older calls without orientation split square windows into columns.
+    TestViewport(
+        Viewport,
+        Option<[f32; 4]>,
+        #[serde(default)] bool,
+        #[serde(default)] Option<[f32; 2]>,
+        #[serde(default)] TestOrientation,
+    ),
     Acknowledge(Acknowledgement),
     Refuse(Acknowledgement),
     Open(String),

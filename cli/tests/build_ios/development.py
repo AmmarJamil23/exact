@@ -259,8 +259,15 @@ class Signing(Identity):
                 with self.assertRaisesRegex(dev.Refusal, key):
                     dev.grants(dict(self.profile, Entitlements={**allowed, **replacement}),
                                REQUIRED, None, self.now)
-        with self.assertRaisesRegex(dev.Refusal, "aps-environment"):
-            dev.grants(self.profile, {**REQUIRED, "aps-environment": "development"}, None, self.now)
+        push = "aps-environment"
+        required = {**REQUIRED, push: "development"}
+        self.assertEqual(dev.grants(self.profile, required, None, self.now)[push], "development")
+        for requested, granted in [("development", "production"), ("development", None),
+                                   ("production", "production")]:
+            allowed = {**self.profile["Entitlements"], push: granted}
+            with self.assertRaisesRegex(dev.Refusal, push):
+                dev.grants(dict(self.profile, Entitlements=allowed),
+                           {**REQUIRED, push: requested}, None, self.now)
 
     def test_leaf(self):
         # Only the test admits a self-signed leaf from this private keychain.

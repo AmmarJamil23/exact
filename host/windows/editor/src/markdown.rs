@@ -14,6 +14,8 @@ pub enum Format {
     Italic,
     Code,
     Strike,
+    Task,
+    ToggleTask,
 }
 
 #[cfg(windows)]
@@ -341,6 +343,8 @@ impl Markdown {
             Format::Italic => md::Command::Italic,
             Format::Code => md::Command::Code,
             Format::Strike => md::Command::Strike,
+            Format::Task => md::Command::Task,
+            Format::ToggleTask => md::Command::ToggleTask,
         };
         let local = md::Range::new((at.start - base) as u32, (at.end - base) as u32);
         let edit = md::edit(&source, local, command);

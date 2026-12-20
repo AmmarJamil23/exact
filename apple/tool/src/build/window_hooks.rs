@@ -440,6 +440,7 @@ pub(crate) struct OwnerPolicy {
     pub bar_width: bool,
     pub view_geometry: bool,
     pub regions: bool,
+    pub document_regions: bool,
     pub inspector: bool,
     pub search_detail: bool,
     pub inset_padding: bool,
@@ -584,6 +585,10 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             // Fitted sheets need the controller's safe area before their content resizes.
             || fitted_routes(&route_detent_specs(plan)).next().is_some(),
         regions,
+        document_regions: regions
+            || crate::selection::style_reads(plan, |_, _, s| {
+                crate::selection::reads_layout_region(s)
+            }),
         routed,
         owner_keyboard: owner_keyboard || keyboard_reader,
         keyboard_guide: exact_core_plan::geometry_keyboard_guide(plan),
@@ -708,6 +713,11 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out,
         owner && hooks.window_host && policy.routed,
         "usesOwnerViewport",
+    );
+    flag(
+        out,
+        hooks.fold_env && policy.document_regions,
+        "usesDocumentRegions",
     );
     flag(out, policy.regions && mounted, "usesOwnerRegions");
     if owner && hooks.window_host {

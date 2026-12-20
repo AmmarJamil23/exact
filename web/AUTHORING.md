@@ -58,6 +58,23 @@ component App:
         text "Open daily at 12:30" color="light-dark(#18202a, #eaeef2)"
 ```
 
+Place a `head` node in a page's view to set its document metadata: `title`, `description`, `image` (the `og:image` preview), `canonical` and `robots`. Exact prints the fields in the page's HTML. When the route or state changes which `head` is shown, Exact updates those fields, restores `app.json`'s `name` when no `head` sets `title`, and removes any omitted metadata tag. If several `head` nodes are shown, the deepest one wins for each field (or the later one at the same depth). `image` and `canonical` accept the same URLs as `image` and `link href`. A relative URL stays relative.
+
+```contract
+routes nav:
+  home "/" render=build
+  about "/about" render=build
+
+component App:
+  view:
+    column:
+      if top(nav).name == "about":
+        head title="About" description="Who keeps the field guide" image="/about.png" canonical="https://example.com/about" robots="noindex"
+        h1 "About"
+      else:
+        h1 "Field Notes"
+```
+
 ## Routes with parameters
 
 A route with a parameter without static `pages=` publishes one HTML shell for the entire pattern. For a matching address such as `/entries/one`, use `routes.json` to find the shell and serve it with HTTP status 200. The browser uses the requested address to render the route.
@@ -75,7 +92,9 @@ component App:
         text "First entry"
 ```
 
-- **Reserved literals.** For client routes without typed parameters, redirects or static pages, tabbed or not, `web_routes.reserved_literals` lets a literal declared before a capture reserve its exact path. If `/items/new` precedes `/items/:id`, the literal opens at `/items/new`. Both `exact check web` and the web build reject `path("item", "new")` and `path("item", code)` (a dynamic value could spell `new`), reporting `route-unknown` for the route that would open on reload. Use a distinct path such as `/items/by-id/:id` for dynamic IDs. Non-reserved literals such as `path("item", "newer")` and longer paths such as `/items/new/edit` still work.
+- **Reserved literals.** Client routes without typed parameters, redirects or static pages can set `web_routes.reserved_literals`, including in tabs. An earlier literal path reserves that URL. For two routes with captures to share URLs, use only ASCII letters, digits, `-`, `.`, `_` and `~` in every literal segment in the table. Find the first position with a literal opposite a capture and declare the route with the literal first. For example, declare `/studio/:id` before `/:ws/search` and `/:ws/studio/reports` before `/:ws/studio/:id`. The earlier row owns each shared URL. Routes that differ only in parameter names still fail.
+  Both `exact check web` and the web build reject `path("search", "studio")` because `/studio/search` opens the studio route. `path("search", "acme")` needs no check.
+  If the table reserves only fully literal paths, both commands also reject dynamic arguments that could name a reserved path. For example, with `/items/new` before `/items/:id`, they reject `path("item", code)` because `code` could be `"new"`. If any two capture routes overlap, the app checks dynamic values when it builds the path, even for fully literal reservations. Keep the same owner for links you have already published.
 - **Static page sets.** To prerender a finite set of pages with 0 B script (compatible with `"web_host": "exact-path"`), load typed static `.json`/`.md`/`.txt` files via top-level `data items: Item[] from "./items.json"` and declare `render=build pages=<expr>` (`string[]`) on a single-parameter route. Unenumerated slugs fall through to `404.html`, and `--previous` builds require a `redirect` before removing a published slug. External `pages=source(...)` calls and open parameterized routes under `"web_host": "exact-path"` are refused.
 - **Build-time data.** Declare a finite list of URLs in `web.url_states` and map request URLs to response files in `web.snapshots`. See the [snapshot example](../apps/web-fixture/products) and the [URL snapshots guide](README.md#url-snapshots).
 

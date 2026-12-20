@@ -52,7 +52,7 @@ Verbs:
   test             Run authored Contract tests in fresh hostless sessions.
   verify           Check hostless app facts and print a receipt.
   update           Move the app's toolchain pin to the qualified release.
-  dev              Serve the app locally with live reload and interactive platform launch keys.
+  dev              Preview the app with live reload and platform shortcuts.
   fmt              Format a Contract source file without changing literal spelling.
   check            Check Contract files and host admission or emit editor grammars.
   setup            Check host prerequisites.
@@ -1143,27 +1143,27 @@ Its result, when it passes:
 ### `dev`
 
 ```text
-exact dev: Serve the app locally with live reload and interactive platform launch keys.
+exact dev: Preview the app with live reload and platform shortcuts.
 
-Usage: exact dev [host] [--port <integer>] [--sim <string>] [--pick] [--no-interactive] [--once]
+Usage: exact dev [host] [--port <integer>] [--sim <string>] [--pick] [--no-interactive] [--once] [--lan]
 
-Watches the app in the current directory and rebuilds with live reload. For
-web or iOS, serves its development web build on loopback HTTP and offers
-single-key TTY shortcuts (w web, i iOS Simulator, Shift+I pick simulator,
-m macOS, r rebuild, l logs, q quit). For `macos`, stamps and launches the
-native macOS dev host without starting the web server unless `w` is pressed.
-Linux opens a native window and restarts it after a valid edit. Saved
-data uses a separate dev directory. Pass `--once` to build and return.
+Watches the app in the current directory and reloads it on edits. The web
+preview uses loopback HTTP by default. In a terminal, press w for web, i
+for iOS Simulator, Shift+I to pick a simulator, m for macOS, r to rebuild,
+l for logs or q to quit. The macOS host starts the web server only when
+you press w. Linux restarts the native window on valid edits and keeps
+development data separate.
 
 Hosts: web, ios, macos, linux; optional (with none, serves the app interactively).
 Target: none.
 Arguments:
-  --port <integer>  optional. Loopback HTTP port (0 selects an ephemeral port; omitted scans 8765..=8864).
+  --port <integer>  optional. HTTP port. Use 0 for an ephemeral port or omit the flag to scan 8765..=8864.
   --sim <string>  optional. iOS Simulator UDID, exact name, or unambiguous iOS substring.
 Flags:
   --pick            Open an interactive iOS Simulator picker before launching iOS.
   --no-interactive  Disable TTY single-key controls and interactive pickers.
-  --once            Build once (and resolve the target simulator if `ios`), return the envelope, and exit.
+  --once            Build, resolve the simulator for iOS, and exit.
+  --lan             Share the web preview on a trusted private IPv4 network.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns, device.
 Progress: events. Cancellation: instant.

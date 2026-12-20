@@ -22,6 +22,16 @@ fn exact_schema_declares_scale_measured_markdown_as_keyed_input() {
 }
 
 #[test]
+fn both_scene_archives_key_the_shared_generator() {
+    for package in ["exact-scene", "exact-scene-images"] {
+        assert!(
+            declared_sources(package).contains(&"scene/images/generator"),
+            "{package}"
+        );
+    }
+}
+
+#[test]
 fn core_plan_keys_the_clipboard_identity_it_compiles() {
     assert!(
         declared_sources("exact-core-plan").contains(&"modules/packages/clipboard/src/identity.rs")

@@ -1,6 +1,6 @@
-#![cfg(feature = "loopback")]
+#![cfg(feature = "local-chat")]
 
-use exact_windows::{Display, Held, Input, LocalGet, Program};
+use exact_windows::{Display, Held, Input, LocalForm, LocalGet, Program};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;
@@ -9,10 +9,13 @@ use std::time::Duration;
 const UI: &str = include_str!("../../../apps/local-chat/app.contract");
 const ORIGIN: &str = "http://127.0.0.1:11434";
 
-fn service(origin: &str) -> LocalGet {
-    LocalGet {
-        url: format!("{origin}/api/tags"),
-        manifest: format!(r#"{{"grants":["net.fetch {origin}"]}}"#),
+fn service(origin: &str) -> LocalForm {
+    LocalForm {
+        post: format!("{origin}/api/chat"),
+        read: LocalGet {
+            url: format!("{origin}/api/tags"),
+            manifest: format!(r#"{{"grants":["net.fetch {origin}"]}}"#),
+        },
     }
 }
 
@@ -32,15 +35,22 @@ fn seeded_only_the_declared_origin_and_path_can_connect() {
     ] {
         assert!(display::Loopback::origin(url).is_err(), "{url}");
     }
-    assert!(refused(LocalGet {
-        url: format!("{ORIGIN}/api/chat"),
-        ..service(ORIGIN)
-    }));
-    for manifest in ["{}", r#"{"grants":["net.fetch http:"]}"#] {
-        assert!(refused(LocalGet {
-            manifest: manifest.into(),
+    let mut wrong = service(ORIGIN);
+    wrong.read.url.push_str("/other");
+    assert!(refused(wrong));
+    for url in [
+        "http://127.0.0.1:11434/api/pull",
+        "http://127.0.0.1:1/api/chat",
+    ] {
+        assert!(refused(LocalForm {
+            post: url.into(),
             ..service(ORIGIN)
         }));
+    }
+    for manifest in ["{}", r#"{"grants":["net.fetch http:"]}"#] {
+        let mut missing = service(ORIGIN);
+        missing.read.manifest = manifest.into();
+        assert!(refused(missing));
     }
 }
 
@@ -70,7 +80,7 @@ fn seeded_key_handler_cannot_spend_a_press() {
     );
 }
 
-fn receive(listener: &TcpListener) -> std::net::TcpStream {
+fn request(listener: &TcpListener, first: &str) -> (std::net::TcpStream, Vec<u8>) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let peer = loop {
         assert!(std::time::Instant::now() < deadline, "missing connection");
@@ -84,12 +94,32 @@ fn receive(listener: &TcpListener) -> std::net::TcpStream {
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     peer.set_write_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let request = BufReader::new(&peer)
+    let mut reader = BufReader::new(&peer);
+    let request = reader
+        .by_ref()
         .lines()
         .map(Result::unwrap)
         .take_while(|s| !s.is_empty())
         .collect::<Vec<_>>();
-    assert_eq!(request[0], "GET /api/tags HTTP/1.1");
+    assert_eq!(request[0], first);
+    let length = request
+        .iter()
+        .find_map(|line| {
+            line.to_lowercase()
+                .strip_prefix("content-length: ")?
+                .parse::<usize>()
+                .ok()
+        })
+        .unwrap_or_default();
+    assert!(length <= 65536);
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    (peer, body)
+}
+
+fn receive(listener: &TcpListener) -> std::net::TcpStream {
+    let (peer, body) = request(listener, "GET /api/tags HTTP/1.1");
+    assert!(body.is_empty());
     peer
 }
 
@@ -161,5 +191,100 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
         Ok(0) => (),
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
         result => panic!("closing the window left the read open: {result:?}"),
+    }
+}
+
+#[test]
+fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let plan = contract::compile(&UI.replace(ORIGIN, &origin)).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut app = Display::with_calls(plan, service(&origin), (640, 480), 96, move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    let press = |app: &mut Display<LocalForm>, name: &str| {
+        let target = app
+            .host
+            .find(name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        app.host.press(target).unwrap();
+        app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    };
+    let reply = |app: &mut Display<LocalForm>, mut peer: std::net::TcpStream, json: &str| {
+        write!(
+            peer,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{json}"
+        )
+        .unwrap();
+        drop(peer);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    };
+    app.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
+    press(&mut app, "connect");
+    reply(
+        &mut app,
+        receive(&listener),
+        r#"{"models":[{"name":"cedar","size":32000000},{"name":"tea","size":12000000}]}"#,
+    );
+    press(&mut app, "model-1");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let first = draft.replace(0..0, "old").unwrap().unwrap();
+    app.deliver(app.targets().edit(first), |f, _| Ok(f))
+        .unwrap();
+    press(&mut app, "review");
+    let question = "How do you say “tea”?\nお茶";
+    let edit = draft.replace(0..3, question).unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert!(app.host.find("send").is_none());
+    press(&mut app, "review");
+    assert_eq!(app.host.text("outgoing").as_deref(), Some(question));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let button = app.host.find("send").unwrap();
+    press(&mut app, "send");
+    app.host.press(button).unwrap();
+    assert!(app.host.find("send").is_none());
+    let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({
+            "model":"tea","messages":[{"role":"user","content":question}],"stream":false
+        })
+    );
+    let edit = draft
+        .replace(0..question.encode_utf16().count(), "another question")
+        .unwrap()
+        .unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    reply(
+        &mut app,
+        peer,
+        r#"{"done":true,"message":{"role":"assistant","content":"Ocha"}}"#,
+    );
+    assert_eq!(app.host.text("reply").as_deref(), Some("Ocha"));
+    assert_eq!(app.host.field_text(face.field.node), "another question");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    for invalid in [
+        r#"{"done":false,"message":{"role":"assistant","content":"partial"}}"#,
+        r#"{"done":true,"message":{"role":"user","content":"echo"}}"#,
+        "not JSON",
+    ] {
+        press(&mut app, "review");
+        press(&mut app, "send");
+        let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
+        reply(&mut app, peer, invalid);
+        assert!(app.host.find("uncertain").is_some());
+        assert!(app.host.find("reply").is_none());
+        assert!(app.host.find("send").is_none());
     }
 }

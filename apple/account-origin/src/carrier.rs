@@ -93,6 +93,8 @@ pub(crate) enum Completion {
     Exchanged(u64, SignInTicket, Exchanged),
     Refreshed(u64, RefreshTicket, Refreshing),
     Answered(u64, DoorCapability, Reply),
+    #[cfg(feature = "app-sources")]
+    Called(DoorCapability, Reply),
     /// A token exchange that sent nothing, the store's lease being held.
     Unsent(u64),
 }

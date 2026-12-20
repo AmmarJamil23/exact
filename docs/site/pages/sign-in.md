@@ -5,7 +5,7 @@ An app can sign a person in to its own service and send that person's access tok
 The sign-in flow depends on the host.
 
 - **iOS** signs in with OAuth 2.0 and PKCE, in an app that keeps its records per account (see [Keep records per account](#keep-records-per-account)). The host stores the tokens in the Keychain.
-- **The web** signs in through a cookie session that a server on the page's own origin keeps. The page never sees a token (see [Sign in on the web](#sign-in-on-the-web)).
+- **The web** signs in through a cookie session that the account server keeps. The page never sees a token (see [Sign in on the web](#sign-in-on-the-web)).
 - **Linux** supports a local provider for testing with an account-partitioned collection. Use `http://127.0.0.1:<port>` as the issuer, `/oauth/authorize` and `/oauth/token` on that issuer as the endpoints and `<app.id>:/oauth` as the callback. The only API request allowed is `GET <issuer>/api/me` with `Authorization: Bearer {secret:<auth.secret>}`.
 - **macOS** can build a [single-window account app](#try-sign-in-on-macos). The AppKit flow is **unverified for distribution**.
 - **Android** refuses an app that reads the account.
@@ -221,7 +221,14 @@ With the `Account`, `AuthOutcome` and `Profile` types and the `me()` source from
 
 For an iOS app with an account partition, keep text fields simple. Use `value` and one `input` handler. Omit `submit`, `keycapture`, `keydown` and `hover`, and avoid combining `input` and `change` on one field.
 
-This host also excludes gestures, drag handles, reorder lists, images, vector drawings (`svg`), alerts, dialogs, back guards, `copyText`, `orientationlock`, wake lock, list placement, share commands and `-exact-control-size`. You can [declare grants in `app.ts`](#use-another-secret-in-a-header), but the iOS account host cannot run TypeScript functions or bundle `app.ibc`. Run `exact check ios app.contract` to find unsupported features.
+The same standalone app can display images and call TypeScript sources.
+Put the exported functions in `app.ts` beside `app.contract`. The build
+compiles them into `app.ibc`. Each login starts a fresh runtime, so keep
+offline data in the account collection. Use the declared request header
+for credentials. TypeScript receives only the arguments you pass it.
+Include both `origin.plan` and `app.ibc` when signing a release.
+
+This host also excludes gestures, drag handles, reorder lists, vector drawings (`svg`), alerts, dialogs, back guards, `copyText`, `orientationlock`, wake lock, list placement, share commands and `-exact-control-size`. Run `exact check ios app.contract` to find unsupported features.
 
 ## Try sign-in on macOS
 
@@ -242,7 +249,7 @@ We tested Notes against the loopback provider with stand-ins for the system shee
 
 ## Sign in on the web
 
-On the web, a server on the page's origin signs the person in and keeps the tokens, and the browser holds only an `HttpOnly` session cookie. Add a `web` entry to the `auth` block, beside the keys above:
+On the web, the account server signs the person in and keeps the tokens, and the browser holds only an `HttpOnly` session cookie. Add a `web` entry to the `auth` block, beside the keys above:
 
 ```json
 "web": {
@@ -253,12 +260,27 @@ On the web, a server on the page's origin signs the person in and keeps the toke
 }
 ```
 
-Each path starts with a single `/` and stays on the page's origin. Omit fragments and percent escapes.
+Each path starts with a single `/`. Omit fragments and percent escapes.
+By default the server shares the page’s origin. A static site can set
+`"origin": "https://api.example.org"` inside `auth.web` and publish
+the page at `https://app.example.org`. Use absolute URLs on that API
+origin for sources that need the session. Other origins receive neither
+the login generation nor credentials on declared requests.
+
+For a separate origin, use a same-site, HTTPS account server. Check the
+request’s `Origin` against the exact site origin before serving the request.
+Allow only that origin in `Access-Control-Allow-Origin`, set
+`Access-Control-Allow-Credentials: true` and expose `Exact-Login` with
+`Access-Control-Expose-Headers`. Handle OPTIONS preflights for the methods
+and headers you use, including `Exact-Login`, `X-Exact-Account` and
+`Content-Type`. Keep the session cookie host-only. See the
+[CORS guide](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS).
+Cross-site cookie restrictions can prevent sign-in across unrelated sites.
 
 - The page sends a `GET` to `session`. The server returns JSON with the string fields `state`, `subject` and `error`. Only `"signed-in"` counts as signed in.
-- `exactSignIn()` and `exactSignOut()` post to `signIn` and `signOut` with an `X-Exact-Account` header (`"exactSignIn"` or `"exactSignOut"`). The server returns JSON in the `AuthOutcome` shape. If sign-in returns `ok` true and a `location` string, the page opens that URL only if it belongs to the page's origin or the issuer's.
+- `exactSignIn()` and `exactSignOut()` post to `signIn` and `signOut` with an `X-Exact-Account` header (`"exactSignIn"` or `"exactSignOut"`). The server returns JSON in the `AuthOutcome` shape. If sign-in returns `ok` true and a `location` string, the page opens that URL only if it belongs to the account origin or the issuer’s.
 
-The page sends its own requests with the session cookie, so keep the API behind the same origin: the server checks the session and adds the bearer token when it calls the API. [Calling an API after web sign-in](../../@main/web/DATA.md#calling-an-api-after-web-sign-in) shows such a source.
+Keep private APIs behind the account server. The server checks the session and adds the bearer token when it calls the API. [Calling an API after web sign-in](../../@main/web/DATA.md#calling-an-api-after-web-sign-in) shows such a source.
 
 Declare an account operation such as `exactAccount()` in Contract to enable the cookie session. Configuring `auth.web` alone leaves API requests anonymous.
 
@@ -268,7 +290,7 @@ The same [cookie session protocol](../../@main/contract/reference/APP-JSON.md#we
 
 1. Mint a fresh generation at every login, even for the same subject. Encode at least 128 random bits as unpadded base64url. Keep it on token refresh and use `none` when signed out.
 2. Return the generation in `Exact-Login` with `Cache-Control: no-store` on the session GET. Without either header the page reports `error`, names the header in the console and sends no API request.
-3. Before handling any same-origin API request or either account POST, compare `Exact-Login` with the cookie's login. On mismatch or a missing or malformed header, do nothing and return an empty `409` with `Exact-Login: changed` and `Cache-Control: no-store`.
+3. Before handling any API request on the account origin or either account POST, compare `Exact-Login` with the cookie's login. On mismatch or a missing or malformed header, do nothing and return an empty `409` with `Exact-Login: changed` and `Cache-Control: no-store`.
 4. Confirm every accepted response with the generation from the incoming cookie, including ordinary application conflicts. Never log it.
 
 The page checks this header before displaying a reply. A change in this tab or another clears private answers and drafts and cancels outstanding work. Queued writes fail with `login-changed`. Web Locks and BroadcastChannel coordinate the tabs. A tab that opens under the same login leaves other tabs' drafts and answers in place. If a provider callback replaces the cookie directly, a tab may still show the previous account's local files until its next request or a peer's announcement.

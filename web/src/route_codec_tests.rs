@@ -1100,3 +1100,246 @@ if(refused?.reason!=='UnknownRoute'||refused.detail!=='category')throw Error('sh
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn all_workspace_tables_agree_on_canonical_paths() {
+    check_workspace_tables(true);
+}
+
+pub(in crate::routes) fn check_workspace_tables(exhaustive: bool) {
+    use super::super::{documents, href, location_params, location_rows};
+    use exact_location::{
+        check_path_patterns, check_reserved_path_patterns, Parameter, PathPattern, Routes,
+    };
+    let mut compiled = contract::compile(
+        r#"routes nav:
+  root "/"
+    special "/Az-._~9/:id"
+    exact "/studio/search"
+    studio "/studio/:id"
+    routine "/routines/:id"
+    search "/:ws/search"
+    other "/:ws/:id"
+    reports "/:ws/studio/reports"
+    page "/:ws/studio/:id"
+component App:
+  view:
+    text top(nav).name
+"#,
+    )
+    .unwrap();
+    let rows = compiled.routes.clone();
+    // Each position can equal a literal there or a fresh capture value.
+    // An escaped percent sign is data even when followed by hex digits.
+    let mut urls = vec!["/".to_owned(), "/unknown".to_owned()];
+    for first in [
+        "studio",
+        "Az-._~9",
+        "routines",
+        "acme",
+        "%2573tudio",
+        "%2B",
+        "%C3%A9",
+        "a%20b",
+        "%3A",
+        "%F0%9F%98%80",
+    ] {
+        for second in ["search", "%2573earch", "other", "%252F"] {
+            urls.push(format!("/{first}/{second}"));
+        }
+        for middle in ["studio", "other"] {
+            for last in ["reports", "%2572eports", "other"] {
+                urls.push(format!("/{first}/{middle}/{last}"));
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut js = format!("const out={};", json!(dir.path().join("site")));
+    js.push_str(
+        r#"
+import {staticPublication} from './serve/static-publication.mjs';
+import {matchPattern} from './serve/route-pattern.js';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import assert from 'node:assert/strict';
+mkdirSync(out);
+async function check(patterns,rows,open,construct,cases){
+  const routes=patterns.map((pattern,i)=>({pattern,document:rows[i].name+'.html'}));
+  const files={'routes.json':JSON.stringify(routes),'404.html':''};
+  for(const r of routes) files[r.document]=r.document;
+  const artifacts=Object.entries(files).map(([file,body])=>{
+    const path=out+'/'+file;
+    writeFileSync(path,body);
+    return {path,revision:createHash('sha256').update(body).digest('hex')};
+  });
+  writeFileSync(out+'.json',JSON.stringify({verb:'build',exit_code:0,artifacts,
+    receipt:{tool:'exact-static-web',input:{out}},result:{files:Object.keys(files).map(file=>({file}))}}));
+  const serve=staticPublication(out);
+  for(const [url,name] of cases){
+    let browser=null;
+    try{browser=open(url).row.name;}catch(e){if(!['UnknownRoute','Type'].includes(e.reason))throw e;}
+    assert.equal(browser,name,url);
+    const escaped=url.replace(/studio|search|reports/g, s=>'%'+s.charCodeAt(0).toString(16)+s.slice(1));
+    if(name && escaped!==url){
+      assert.equal(open(escaped).row.name,name,escaped);
+      assert.equal((await serve(escaped)).found.route,'/'+name+'.html',escaped);
+    }
+    if(name)assert.equal(rows[matchPattern(routes,url)]?.name,name,url);
+    if(construct&&name){
+      const parts=url.slice(1).split('/').map(decodeURIComponent);
+      for(const r of rows){
+        if(r.parts.length!==parts.length||!r.parts.every((p,i)=>p.startsWith(':')||p===parts[i]))continue;
+        const params=Object.fromEntries(r.parts.flatMap((p,i)=>p.startsWith(':')?[[p.slice(1),parts[i]]]:[]));
+        if(r.name===name)assert.equal(open(construct(r,params)).row,r);
+        else assert.throws(()=>construct(r,params),e=>e.reason==='UnknownRoute'&&e.detail===r.name);
+      }
+    }
+    const reply=await serve(url);
+    assert.equal(reply.status===404?null:reply.found.route,name?'/'+name+'.html':null,url);
+  }
+}
+"#,
+    );
+    let (mut accepted, mut refused) = (0, 0);
+    let mut tables = Vec::new();
+    let index = |name: &str| {
+        rows.iter()
+            .position(|r| compiled.str(r.name) == name)
+            .unwrap()
+    };
+    if exhaustive {
+        // The hourly library suite checks every ordered pair and triple.
+        let workspace = index("exact")..rows.len();
+        for a in workspace.clone() {
+            for b in workspace.clone().filter(|&b| b != a) {
+                tables.push(vec![a, b]);
+                for c in workspace.clone().filter(|&c| c != a && c != b) {
+                    tables.push(vec![a, b, c]);
+                }
+            }
+        }
+    } else {
+        // Keep both orders of each overlap and a three-way tie in the gate.
+        for (a, b) in [("studio", "search"), ("reports", "page")] {
+            tables.push(vec![index(a), index(b)]);
+            tables.push(vec![index(b), index(a)]);
+        }
+        tables.push(vec![index("exact"), index("studio"), index("search")]);
+    }
+    tables.push(vec![index("special"), index("search")]);
+    tables.push(vec![index("search"), index("special")]);
+    for table_rows in tables {
+        compiled.routes = std::iter::once(0)
+            .chain(table_rows)
+            .map(|i| rows[i].clone())
+            .collect();
+        let mut plan = Plan::new(&compiled);
+        read_options(&mut plan, &json!({"web_routes":{"reserved_literals":true}})).unwrap();
+        let params = location_params(&plan);
+        let routes = location_rows(&plan, &params);
+        // All matches of a URL must be strictly ordered by their
+        // capture bits. Reversals and equal shapes seed bad tables.
+        let table = Routes::with_reserved_literals(&routes);
+        let mut valid = true;
+        let mut disjoint = true;
+        let mut cases = Vec::new();
+        for url in &urls {
+            let parts: Vec<_> = split_parts(url, false)
+                .into_iter()
+                .map(|s| exact_location::url::decode_url(s, false))
+                .collect();
+            let mut matches = Vec::new();
+            for row in &routes {
+                let pattern = split_parts(row.pattern, false);
+                if pattern.len() != parts.len() {
+                    continue;
+                }
+                let pairs = pattern.iter().zip(&parts);
+                if pairs.clone().any(|(p, s)| !p.starts_with(':') && *p != s) {
+                    continue;
+                }
+                if let Ok(table) = &table {
+                    let params = pairs
+                        .filter_map(|(p, s)| {
+                            let key = p.strip_prefix(':')?.to_owned();
+                            Some((key, Parameter::Text(s.clone())))
+                        })
+                        .collect();
+                    let owns = table.destination(row.name, params).is_ok();
+                    assert_eq!(owns, matches.is_empty(), "{url} {}", row.name);
+                }
+                let bits: Vec<_> = pattern.iter().map(|p| p.starts_with(':')).collect();
+                matches.push((bits, row.name));
+            }
+            valid &= matches.windows(2).all(|pair| pair[0].0 < pair[1].0);
+            disjoint &= matches.len() <= 1;
+            let expected = matches.first().map(|m| m.1);
+            let published = plan.route_pattern(url).map(|i| routes[i].name);
+            let scanned = plan.route_table().matches(url);
+            assert_eq!(published, expected, "publication index {url}");
+            assert_eq!(
+                scanned.as_ref().map(|m| m.name.as_str()),
+                expected,
+                "scan {url}"
+            );
+            if let Ok(table) = &table {
+                let location = table.open(url).ok();
+                let name = location.as_ref().map(|l| l.destination().route());
+                assert_eq!(name, expected, "{url}");
+            }
+            cases.push((url, expected));
+        }
+        let patterns: Vec<_> = routes
+            .iter()
+            .map(|r| PathPattern {
+                name: r.name,
+                pattern: r.pattern,
+                params: r.params,
+            })
+            .collect();
+        assert_eq!(check_reserved_path_patterns(&patterns).is_ok(), valid);
+        assert_eq!(check_path_patterns(&patterns).is_ok(), disjoint);
+        assert_eq!(table.is_ok(), valid, "{routes:?}");
+        assert_eq!(Routes::new(&routes).is_ok(), disjoint);
+        if let Ok(table) = table {
+            accepted += 1;
+            // The publication index receives build samples and resolved links.
+            // Visitor addresses go to the static server and browser directly.
+            for (sample, _) in documents(&plan, false).unwrap().0 {
+                assert!(!sample.contains('%'));
+                assert!(plan.route_pattern(&sample).is_some());
+            }
+            for raw in ["/%73tudio/search", "/acme/studio/%72eports"] {
+                if let Ok(open) = table.open(raw) {
+                    let link = href(&plan, raw).unwrap();
+                    let owner = plan.route_pattern(&link).unwrap();
+                    assert_eq!(routes[owner].name, open.destination().route());
+                }
+            }
+        } else {
+            refused += 1;
+            // Exercise both first-match readers on reversed capture
+            // pairs too. A fully shadowed literal would be served
+            // directly by the server's exact-path index.
+            if routes[1..].iter().any(|r| !r.pattern.contains(':')) {
+                continue;
+            }
+        }
+        js.push_str(&format!(
+            "{{{}await check({},routeRows,routeURL,{valid}&&routePathname,{});}}",
+            emit_for_plan(&plan),
+            json!(routes.iter().map(|row| row.pattern).collect::<Vec<_>>()),
+            json!(cases)
+        ));
+    }
+    let output = crate::tests::bun::run(&js);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    println!(
+        "{accepted} accepted and {refused} refused tables, {} paths each",
+        urls.len()
+    );
+}

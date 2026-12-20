@@ -11,8 +11,8 @@
 # Cookie sessions confirm Exact-Login before accepting a same-origin answer (LLP 1172.009 E5 and E15).
 # The root release page emits fixed GET URLs and evaluates independent gates once per update.
 d2bd3f6bc2c71618bdb79b19edc247b9c6a886bb0c241c507b0ef39fd62d7071  root-false
-196b7f290dec996fe32ab91f9e445249aa0773295dcb9c9328fc5a3c0c5ac7fd  root-true
+d35ba1b99ce73c57157c305a1e04a16079b85e09f8229f27681ff3db5470c063  root-true
 4e787c48f9113eec8669176c20db13047b6ba53e5934880e00ade2ddbc38d139  keyed-false
-9812e99627280cefcd52411e8d62403be6aff08c28d98b66e4cb843ee9d9a113  keyed-true
+8da1eba8d84284067148ac4ad6dfaba2d0f6012d50bbce9065722bd4c2a91806  keyed-true
 3d204996ce38ccf2aac30333f9c4e8adec05a7ff5d486401fbf1e7a8c196dfad  auth-false
-b6a74755395f59dbab51a16e774414df8d32d04bc543fd1f5d3b48ed17ff674a  auth-true
+576eedc4e0fd51b68827acc268cbc3ac60d1a952f1ef239cbd5850eab810e6e3  auth-true

@@ -27,7 +27,7 @@ pub fn migrate_source(source: &str) -> Result<String, Vec<SyntaxError>> {
 }
 
 impl crate::CompileSession {
-    /// Locate child tasks in a project or one of its files. Resolve imports
+    /// Locate child tasks that need a root timer. Resolve imports
     /// against the proposed (path, original, migrated) edits for this walk only.
     pub fn migration_task_warnings(
         &mut self,
@@ -55,16 +55,40 @@ impl crate::CompileSession {
                 }
                 cx.contract_overlays.insert(path, after.into());
             }
-            let Some((mut components, sources)) =
-                crate::sources::migration_components(cx, entry, &root)
-            else {
+            let Ok(source) = crate::sources::read_entry_source(cx, &root, entry) else {
                 return Vec::new();
             };
-            let Some(app) = components.next() else {
+            let Ok((file, sources)) = crate::sources::load_partial_in(
+                cx,
+                entry,
+                &source.text,
+                &root,
+                &mut Default::default(),
+            ) else {
                 return Vec::new();
             };
+            let Some((app, children)) = file.components.split_first() else {
+                return Vec::new();
+            };
+            if children.iter().all(|c| c.tasks.is_empty()) {
+                return Vec::new();
+            }
+            // Use the inliner's placement decision, including regions around slot fills.
+            // Several refused uses still require just one edit per declaration.
+            let (expanded, errors) = contract_syntax::inline::expand_checked(&file, true);
+            let sites: BTreeSet<_> = errors
+                .iter()
+                .filter(|e| e.id == "syntax-child-request-place")
+                .map(|e| e.span)
+                .collect();
+            let misplaced: BTreeSet<_> = expanded
+                .instances
+                .iter()
+                .filter(|i| i.span.is_some_and(|span| sites.contains(&span)))
+                .map(|i| &i.component)
+                .collect();
             let mut warnings = Vec::new();
-            for child in components {
+            for child in children.iter().filter(|c| misplaced.contains(&c.name)) {
                 for task in &child.tasks {
                     let id = task.span.source_id as usize;
                     let path = sources.path(task.span);
@@ -76,7 +100,8 @@ impl crate::CompileSession {
                     let Ok(relative) = path.strip_prefix(&root) else {
                         continue;
                     };
-                    let mut warning = task_warning(&app.name, &child.name, task);
+                    let mut warning =
+                        task_warning(app.declared_name(), child.declared_name(), task);
                     if let Some(before) = originals.get(path) {
                         warning = original_location(before, &sources.texts[id], warning);
                     }
@@ -143,7 +168,7 @@ impl crate::CompileSession {
 fn task_warning(root: &str, child: &str, task: &contract_syntax::Task) -> SyntaxError {
     let name = &task.name;
     SyntaxError {
-        id: "type-child-resource",
+        id: "syntax-child-request-place",
         span: task.span,
         message: format!(
             "Move `task {name}`, its action and state from `{child}` to the root `{root}`. \
@@ -158,7 +183,7 @@ fn inline(migrated: &str) -> Result<Option<String>, SyntaxError> {
     let file = contract_syntax::parse_source_partial_raw(migrated, 0)
         .map_err(|mut p| p.errors.remove(0))?;
     for style in &file.styles {
-        for attr in style.attrs.iter().chain(&style.reduced_motion) {
+        for attr in style.attrs.iter().chain(&style.media) {
             if property_name(&attr.name).starts_with("--") {
                 return Err(manual(attr.span, "move the declaration from the reusable style to its owning element or app design"));
             }

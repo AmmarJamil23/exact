@@ -7,6 +7,11 @@ struct ArrangementChecks {
       print("Requires iOS 27.1")
       return
     }
+    for properties in ["{}", #"{"pane-layout":"automatic"}"#] {
+      let settings = try! JSONDecoder().decode(
+        ArrangementSettings.self, from: Data(properties.utf8))
+      precondition(settings.resolvedLayout == "automatic")
+    }
     let page = UIViewController()
     let nav = UINavigationController(rootViewController: page)
     let item = page.navigationItem

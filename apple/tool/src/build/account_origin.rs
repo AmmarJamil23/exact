@@ -22,7 +22,7 @@ const REGISTRY: &str = "@_cdecl(\"exact_apple_origin_product_links\")";
 /// disposed at a change of login, so its health mark is never cancelled; it closes with the
 /// scene.
 pub(super) const DELIVERY_HOOKS: &str = "\
-func originDeliveryPlan(_ startup: AccountOriginStartup) -> String? { DeliveryHost.originPlanPath(attachedTo: startup) }
+func originDeliveryPlan(_ startup: AccountOriginStartup) -> String? { DeliveryHost.originPlanPath(attachedTo: startup, withScript: Bundle.main.url(forResource: \"app\", withExtension: \"ibc\") != nil) }
 func lendOriginDelivery(_ startup: AccountOriginStartup, to view: SessionView) { DeliveryHost.attach(DeliveryHost.attached(to: startup), to: view) }
 func keepOriginDelivery(_ startup: AccountOriginStartup, from view: SessionView) { DeliveryHost.attach(nil, to: view) }
 func closeOriginDelivery(_ startup: AccountOriginStartup) { DeliveryHost.detach(from: startup) }
@@ -65,8 +65,7 @@ pub(super) fn record(
 }
 
 /// What of `plan` the account archive does not carry yet: each entry the session view would
-/// call from another archive, by what the author wrote. An image or a vector drawing selects
-/// the image companion, whose scroll reports call the image archive.
+/// call from another archive, by what the author wrote.
 pub(super) fn unsupported(plan: &exact_plan::Plan) -> Vec<&'static str> {
     use crate::selection;
     use exact_plan::EventKind;
@@ -78,7 +77,6 @@ pub(super) fn unsupported(plan: &exact_plan::Plan) -> Vec<&'static str> {
     let hover = plan.handlers.iter().any(|h| h.event == EventKind::Hover);
     [
         (gestures, "gestures, drag handles or reorder lists"),
-        (selection::native(plan, "Image"), "images"),
         (selection::native(plan, "Svg"), "vector drawings (`svg`)"),
         (dialogs, "alerts, dialogs or back guards"),
         (

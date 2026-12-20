@@ -515,7 +515,11 @@ where
         let Some(row) = self.shown_row(track.node, track.generation) else {
             return Ok(());
         };
-        if string(&row, StringProperty::SemanticTag).as_deref() != Some("audio")
+        let media = self
+            .session
+            .as_ref()
+            .and_then(|session| self.view.sites.site(session.core(), row.id));
+        if !matches!(media, Some((exact_scene::Kind::Video, _)))
             || carried_str(&row, PropId::Src).as_deref().unwrap_or("") != track.source
         {
             return Ok(());
@@ -554,10 +558,10 @@ where
                 None => continue,
             };
             #[cfg(feature = "desktop-audio")]
-            if prev.semantic_tag.as_deref() == Some("audio")
-                && self.track(node_num, row).as_ref() != previous.audio.get(&node_num)
-            {
-                return true;
+            if let Some(old) = previous.audio.get(&node_num) {
+                if self.track(node_num, row).as_ref() != Some(old) {
+                    return true;
+                }
             }
             if negative_tab_index(row) != prev.negative_tab_index
                 || carried_bool(row, PropId::RetainFocus) != prev.retain_focus
@@ -1126,8 +1130,11 @@ where
             meta.image_source = string(row, StringProperty::ImageSource);
             meta.semantic_tag = string(row, StringProperty::SemanticTag);
             #[cfg(feature = "desktop-audio")]
-            if meta.semantic_tag.as_deref() == Some("audio") {
+            if matches!(site_info, Some((exact_scene::Kind::Video, _))) {
                 if let Some(track) = self.track(node_num, row) {
+                    if meta.semantic_tag.as_deref() != Some("audio") {
+                        meta.image_source = Some(track.source.clone());
+                    }
                     companion.audio.insert(node_num, track);
                 }
             }

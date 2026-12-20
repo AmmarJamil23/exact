@@ -283,8 +283,11 @@ final class FoldHost {
     insets: ExactSafeAreaInsets,
     changed: Bool
   ) -> Int32? {
-    let up = sequence(first: view as UIView, next: \.superview)
-    let regions = Self.sampleRegions(of: up.first { $0.next is UIViewController } ?? view, in: view)
+    var regions = ExactLayoutRegions()
+    if usesDocumentRegions(view) {
+      let up = sequence(first: view as UIView, next: \.superview)
+      regions = Self.sampleRegions(of: up.first { $0.next is UIViewController } ?? view, in: view)
+    }
     let fold = sampleFold(of: view)
     let kb = Self.sampleKeyboardHeight(of: view)
     let gap = Self.keyboardGap(of: view, height: kb)
@@ -827,6 +830,7 @@ private func animateFoldLayout(
   paint()
 }
 
+@inline(__always) private func usesDocumentRegions<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func usesOwnerRegions<T: UIView>(_: T) -> Bool { false }
 
 @MainActor func ownerRegions(_ host: SessionView, _ content: UIView) -> ExactLayoutRegions? {

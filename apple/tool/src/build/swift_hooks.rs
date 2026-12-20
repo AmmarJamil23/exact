@@ -367,6 +367,8 @@ pub(super) struct SwiftHooks {
     pub native_tab_bar: bool,
     pub custom_fonts: bool,
     pub app_fonts: Vec<String>,
+    pub app_accent: Option<[u32; 2]>,
+    pub window_tint: bool,
     pub hover: bool,
     pub visual_effects: bool,
     pub snap: bool,

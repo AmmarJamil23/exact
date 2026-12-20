@@ -592,7 +592,7 @@ fn notebook_signed_in_is_an_account_product_and_hello_notes_and_notebook_are_not
 }
 
 #[test]
-fn seeded_account_app_sources_are_refused_before_linking() {
+fn seeded_missing_account_app_sources_are_refused_before_linking() {
     let dir = notebook_auth(str::to_owned);
     let entry = dir.path().join("app.contract");
     let notes = std::fs::read_to_string(&entry).unwrap();
@@ -616,6 +616,7 @@ fn seeded_account_app_sources_are_refused_before_linking() {
     )
     .unwrap();
     check(&notes).unwrap();
+    let script = std::fs::read(&module).unwrap();
     for (source, name) in [
         (
             notes.replace(
@@ -633,13 +634,23 @@ fn seeded_account_app_sources_are_refused_before_linking() {
             "emptyProfile",
         ),
     ] {
+        std::fs::write(&module, &script).unwrap();
+        if name == "emptyProfile" {
+            // A computed placeholder still needs a synchronous value.
+            let error = check(&source).err().expect(name);
+            assert!(error.to_string().contains("resources.placeholder"));
+        } else {
+            check(&source).unwrap();
+        }
+        std::fs::remove_file(&module).unwrap();
         let refusal = check(&source).err().expect(name).outcome();
         let [finding] = refusal.findings.as_slice() else {
             panic!("{:?}", refusal.findings);
         };
         assert!(finding.message.contains("app.ibc") && finding.message.contains(name));
-        assert!(finding.message.contains("without an origin collection"));
-        assert!(finding.fixes[0].title.contains("Remove the call"));
+        let remedy = format!("export `{name}` from `app.ts`");
+        assert!(finding.message.contains(&remedy));
+        assert!(finding.fixes[0].title.contains(&remedy));
         let range = finding.range.as_ref().unwrap();
         assert_eq!(&source[range.start..range.end], name);
         std::fs::write(&entry, &source).unwrap();
@@ -656,11 +667,6 @@ fn seeded_account_app_sources_are_refused_before_linking() {
             assert_eq!(failure.findings[0].range, finding.range);
         }
     }
-    std::fs::remove_file(module).unwrap();
-    let missing = check(&notes.replace("exactSignIn()", "authenticate()"))
-        .err()
-        .expect("an origin archive cannot load a missing module either");
-    assert!(missing.to_string().contains("authenticate"));
 }
 
 /// The loopback provider, on `port` (any when 0), signing in `account` without asking.

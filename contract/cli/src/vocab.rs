@@ -845,7 +845,7 @@ const MIDI_SOURCE: &str = "reserved source, `resource midi = exactMIDI() as shap
 
 /// `@exact/notifications`' names (LLP 1209.003 D1/D2), which a package declares
 /// in `modules/registry/declarations/notifications.json`.
-const NOTIFICATIONS: &str = "On the web and in standalone iOS and macOS apps without collections, use `scheduleLocal` from `@exact/notifications` with the `notifications.deliver` grant. Pass `body` for detail and `requestPermission=true` from a button press. No target of `exact check` supports `subscribePush` or `unsubscribePush` from Contract. Push support is planned (LLP 1209.003 D1).";
+const NOTIFICATIONS: &str = "On the web and in standalone iOS and macOS apps without collections, use `scheduleLocal` from `@exact/notifications` with the `notifications.deliver` grant. Pass `body` for detail and `requestPermission=true` from a button press. Standalone iOS apps can call `subscribePush` and `unsubscribePush` with the `notifications.push` grant and an APNs provisioning profile (LLP 1209.003 D1).";
 
 /// A host command: an action statement, never a value.
 fn command_text(name: &str) -> String {

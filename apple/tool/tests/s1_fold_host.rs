@@ -275,6 +275,31 @@ final class ProbeRows: NSObject, UICollectionViewDataSource {
 }
 
 final class ProbeScroll: UICollectionView {
+  private var safeReads = 0
+  private var adjustedReads = 0
+  override var safeAreaInsets: UIEdgeInsets {
+    safeReads += 1
+    return super.safeAreaInsets
+  }
+  override var adjustedContentInset: UIEdgeInsets {
+    adjustedReads += 1
+    return super.adjustedContentInset
+  }
+  func checkGalleryReads(_ host: SessionView) {
+    safeReads = 0
+    adjustedReads = 0
+    // UIKit can consult safeAreaInsets inside adjustedContentInset.
+    _ = adjustedContentInset
+    _ = safeAreaInsets
+    let baseline = (safeReads, adjustedReads)
+    safeReads = 0
+    adjustedReads = 0
+    host.applyReportedInsets()
+    FoldHostProbeMain.check(
+      (safeReads, adjustedReads) == baseline,
+      "repeated parent inset reads for eight galleries, safe \(safeReads), adjusted \(adjustedReads)")
+  }
+
   var contentWrites = 0
   var indicatorWrites = 0
   override var contentInset: UIEdgeInsets { didSet { contentWrites += 1 } }
@@ -292,6 +317,7 @@ struct ProbeEntry {
   (host.subviews.first { $0 is SessionView } as? SessionView)?.observed
 }
 @MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }
+@MainActor func usesDocumentRegions(_ view: SessionView) -> Bool { true }
 @MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }
 @MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool { route == 1 }
 func bindLinkDestination(_: SessionView, _: UIView) {}

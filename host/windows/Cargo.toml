@@ -47,7 +47,8 @@ required-features = ["sheet"]
 bench = false
 
 [features]
-local-chat = ["system-theme", "directwrite", "dep:contract", "loopback"]
+local-chat = ["system-theme", "directwrite", "dep:contract", "local-form"]
+local-form = ["fields", "loopback", "display/loopback-post"]
 loopback = ["display/loopback", "dep:serde_json"]
 system-theme = ["windows/UI_ViewManagement", "windows-sys/Win32_Graphics_Dwm"]
 fields = [
@@ -83,6 +84,8 @@ player = [
     "windows/Win32_System_WinRT",
     "windows/Media_Core",
     "windows/Media_Playback",
+    "windows/Graphics_DirectX_Direct3D11",
+    "windows/Win32_System_WinRT_Direct3D11",
     "windows/Storage_Streams",
     "windows/Foundation",
 ]

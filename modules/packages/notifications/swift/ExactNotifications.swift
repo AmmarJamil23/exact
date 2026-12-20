@@ -85,7 +85,13 @@ public func exactValidateNotificationTapUrl(
       }
     }
   }
-  guard let url = URL(string: trimmed, encodingInvalidCharacters: false),
+  let parsed: URL?
+  if #available(iOS 17, macOS 14, *) {
+    parsed = URL(string: trimmed, encodingInvalidCharacters: false)
+  } else {
+    parsed = URL(string: trimmed)
+  }
+  guard let url = parsed, url.absoluteString == trimmed,
     let scheme = url.scheme?.lowercased()
   else {
     throw ModuleCallError.invalidArgument(

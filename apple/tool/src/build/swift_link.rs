@@ -216,8 +216,11 @@ pub(super) fn select_opt_in_hosts(
         }
     }
     let reloadable = resident || dynamic_core;
+    let app_accent = exact_core_link::app_accent(plan);
     let mut hooks = swift_hooks::SwiftHooks {
         video,
+        app_accent,
+        window_tint: reloadable || app_accent.is_some(),
         native_views: own.packages.views,
         hatches: own.packages.has_hatches(),
         select_control: crate::selection::select_control(plan, canvas, reloadable),
@@ -252,7 +255,10 @@ pub(super) fn select_opt_in_hosts(
         (hooks.date_picker.any(), "apple/scene/PickerValue.swift"),
         (hooks.date_picker.day, "apple/swift/DatePicker.swift"),
         (hooks.date_picker.time, "apple/swift/TimePicker.swift"),
-        (hooks.material, "apple/glass/ButtonConfiguration.swift"),
+        (
+            hooks.material || (hooks.radio_segments && hooks.window_tint),
+            "apple/glass/ButtonConfiguration.swift",
+        ),
         (hooks.material, "apple/glass/GlassHost.swift"),
     ] {
         if selected {
@@ -954,7 +960,7 @@ fn link_and_finalize(
         .link_frameworks(ctx.canvas_product.is_some(), !reference, &mut args);
     delivery::link(&mut args, ctx.delivery_json.is_some(), simulator)?;
     account_origin::link(&mut args, ctx.auth.is_some(), ctx.origin, simulator)?;
-    let entitlements = exact_apple_stamp::plist::Entitlements::new(
+    let mut entitlements = exact_apple_stamp::plist::Entitlements::new(
         ctx.manifest,
         ctx.identifier,
         if simulator {
@@ -966,6 +972,9 @@ fn link_and_finalize(
         ctx.own.packages.views || ctx.own.packages.calls,
         ctx.origin.is_some_and(|origin| origin.account.is_some()),
     );
+    if ctx.own.packages.push_notifications() {
+        entitlements.enable_push(simulator || development);
+    }
     let sections = entitle_simulator(&mut args, ctx.bundle, simulator, &entitlements)?;
     world::link_if_selected(
         &root(),
@@ -1117,6 +1126,7 @@ fn link_and_finalize(
         ctx.manifest,
     )?;
     names.apply(&mut opts);
+    opts.app_accent = ctx.hooks.app_accent;
     if let Some((version, build)) = &ctx.versions {
         opts.short_version.clone_from(version);
         opts.build_version.clone_from(build);

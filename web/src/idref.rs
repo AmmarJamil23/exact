@@ -318,6 +318,13 @@ fn conditional_target(name: &str) -> String {
     format!("id reference {name:?} target is conditional; place the target outside the conditional")
 }
 
+const DUPLICATE_DIALOG_FIX: &str = "For alternate layouts, put the conditional inside one dialog. If the dialogs can appear together, give each a distinct id.";
+
+fn has_tag(plan: &Plan, site: usize, tag: &str) -> bool {
+    let node = plan.node(NodesId(site as u32));
+    crate::projection::nodes::plan_element(plan, &node).is_ok_and(|(element, _)| element == tag)
+}
+
 fn duplicate(plan: &Plan, name: &str, sites: &[usize]) -> String {
     if let Some(map) = plan.idref_sources {
         if let Some(origin) = map.node(sites[0]) {
@@ -326,7 +333,12 @@ fn duplicate(plan: &Plan, name: &str, sites: &[usize]) -> String {
             }
         }
     }
-    format!("id reference {name:?} constant id is declared more than once at sites {sites:?}; give every target a distinct id")
+    let subject =
+        format!("id reference {name:?} constant id is declared more than once at sites {sites:?}");
+    if sites.iter().all(|&site| has_tag(plan, site, "dialog")) {
+        return format!("{subject}. {DUPLICATE_DIALOG_FIX}");
+    }
+    format!("{subject}; give every target a distinct id")
 }
 
 fn repeated_target(name: &str) -> String {
@@ -409,12 +421,8 @@ fn native_dialog_command(
             return Err(repeated_target(name));
         }
     }
-    let owner =
-        std::iter::successors(parent(plan, source), |&site| parent(plan, site)).find(|&site| {
-            let node = plan.node(NodesId(site as u32));
-            crate::projection::nodes::plan_element(plan, &node)
-                .is_ok_and(|(tag, _)| tag == "dialog")
-        });
+    let owner = std::iter::successors(parent(plan, source), |&site| parent(plan, site))
+        .find(|&site| has_tag(plan, site, "dialog"));
     if owner != Some(target) {
         return Err(format!("id reference {name:?} is outside its dialog copy; put the command button inside the dialog whose id it names"));
     }
@@ -472,13 +480,13 @@ pub(crate) fn command_target(
     command: &str,
 ) -> Result<DialogTarget, String> {
     let subject = format!("browser Command {command} target {name:?}");
-    let matches_tag = |site| {
-        let node = plan.node(NodesId(site as u32));
-        crate::projection::nodes::plan_element(plan, &node).is_ok_and(|(element, _)| element == tag)
-    };
+    let matches_tag = |site| has_tag(plan, site, tag);
     let non_dialog = || format!("{subject} must name a dialog. Give that id to a dialog.");
     let outside = || {
-        format!("{subject} is outside the handler's dialog copy. Put the dialog in the component that opens it.")
+        format!("{subject} is outside the handler's dialog copy. \
+            Put the button in the dialog's component, row and conditional arm. \
+            You can pass the action down to the wrapper as a prop. \
+            To resolve references app-wide after the turn commits, set \"web_mounted_references\": true in app.json.")
     };
     let Some(source) =
         source.filter(|_| plan.idref_sources.is_some() || plan.facts.dialog_copies.get().is_some())
@@ -522,7 +530,9 @@ pub(crate) fn command_target(
         .filter(|&site| own(site) && matches_tag(site));
     if let Some(site) = dialogs.next() {
         if dialogs.next().is_some() {
-            return Err(format!("{subject} is declared by more than one dialog in this copy. Give each dialog a distinct id."));
+            return Err(format!(
+                "{subject} is declared by more than one dialog in this copy. {DUPLICATE_DIALOG_FIX}"
+            ));
         }
         if arms(plan, site).is_empty() {
             // Standalone ids share one DOM namespace, including across component copies.

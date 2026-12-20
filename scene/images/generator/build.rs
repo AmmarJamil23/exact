@@ -699,15 +699,6 @@ fn main() {
     }
     let prefix = if images { "../" } else { "" };
     for path in [
-        "codegen_entry.rs",
-        "codegen_exgl.rs",
-        "codegen_kotlin.rs",
-        "codegen_layout.rs",
-        "codegen_motion.rs",
-        "codegen_shadow.rs",
-        "codegen_swift.rs",
-        "native_build.rs",
-        "vector_build.rs",
         "src/revision.rs",
         "tables/exgl.json",
         "tables/motion.json",

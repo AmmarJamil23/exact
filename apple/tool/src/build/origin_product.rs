@@ -183,7 +183,12 @@ pub(super) fn product_archive(
         Some(_) => delivery::build_archive(
             target,
             "account-origin",
-            Some((catalogue, selected.paged_code)),
+            Some(delivery::AccountArchive {
+                catalogue,
+                paged: selected.paged_code,
+                images: origin.account_images,
+                sources: origin.account_sources,
+            }),
             development,
         ),
         None => archive(out, target, catalogue, piece, (probe, selected, timer)),

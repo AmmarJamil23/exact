@@ -26,6 +26,8 @@ pub enum TransitionProperty {
     Property(Property),
     /// `border-color`, CSS's shorthand for the four sides' colours.
     BorderColor,
+    /// CSS `filter`. Only the web plays it; the engine has no slot for it.
+    Filter,
 }
 
 impl TransitionProperty {
@@ -44,6 +46,7 @@ impl TransitionProperty {
                     | Property::BorderBottomColor
                     | Property::BorderLeftColor
             ),
+            TransitionProperty::Filter => false,
         }
     }
 
@@ -52,6 +55,7 @@ impl TransitionProperty {
         match name {
             "all" => Some(TransitionProperty::All),
             "border-color" => Some(TransitionProperty::BorderColor),
+            "filter" => Some(TransitionProperty::Filter),
             // A path's `d` transitions (LLP 1055.000 D15); no keyframe names it.
             "d" => Some(TransitionProperty::Property(Property::D)),
             name => Property::from_author_name(name).map(TransitionProperty::Property),
@@ -64,6 +68,7 @@ impl TransitionProperty {
             TransitionProperty::All => "all",
             TransitionProperty::Property(p) => p.css_name(),
             TransitionProperty::BorderColor => "border-color",
+            TransitionProperty::Filter => "filter",
         }
     }
 }

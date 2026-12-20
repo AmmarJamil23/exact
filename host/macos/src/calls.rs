@@ -1,4 +1,5 @@
 //! Ordinary app calls are owned by one per-session worker (LLP 1252).
+use crate::links::bindings;
 use crate::MacosAppConfig;
 use exact_apple_tool::swift_sources;
 use exact_js_ts_build::calls;
@@ -82,35 +83,23 @@ pub(crate) fn emit(
         .any(|name| name == "discardDraft");
     if selected.worker_engine {
         header.push_str("bool exact_worker_settled(void *, bool);\n");
-        swift.push_str(
-            r#"@MainActor func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool {
+    }
+    swift_sources!(swift; selected.worker_engine => [r#"@MainActor func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool {
   guard let session = host.session else { return false }
   return exact_worker_settled(session, includingModules)
 }
-"#,
-        );
-    } else {
-        swift.push_str(
-            "@inline(__always) func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool { true }\n",
-        );
-    }
+"#] else "@inline(__always) func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool { true }\n");
     let store = selected.archive_plan.mac_store.is_some();
     writeln!(swift, "let macOpensStore = {store}").unwrap();
     let calls = selected.archive_plan.ibex_carrier || store;
     if calls {
         header.push_str("bool exact_mac_calls_idle(void *);\n");
-        swift.push_str(
-            r#"@MainActor func macLocalTurnsSettled(_ host: SessionView) -> Bool {
+    }
+    swift_sources!(swift; calls => [r#"@MainActor func macLocalTurnsSettled(_ host: SessionView) -> Bool {
   guard let worker = host.callsStorage as? MacCalls else { return false }
   return macEditsSettled(host) && exact_mac_calls_idle(worker.raw)
 }
-"#,
-        );
-    } else {
-        swift.push_str(
-            "@MainActor @inline(__always) func macLocalTurnsSettled(_ host: SessionView) -> Bool { macEditsSettled(host) }\n",
-        );
-    }
+"#] else "@MainActor @inline(__always) func macLocalTurnsSettled(_ host: SessionView) -> Bool { macEditsSettled(host) }\n");
     if discard {
         header.push_str("void exact_mac_calls_discard(void *, void *, void (*)(void *, bool), void (*)(void *));\n");
         swift.push_str(r#"private final class MacDiscardReply: @unchecked Sendable {
@@ -158,13 +147,10 @@ pub(crate) fn emit(
         "void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));\n\
          void exact_mac_calls_close(void *);\n",
     );
-    let pump = if selected.worker_engine {
-        "exact_worker_mac_calls_pump"
-    } else {
-        "exact_mac_calls_pump"
-    };
-    writeln!(header, "bool {pump}(void *, void *);").unwrap();
-    writeln!(swift, "let pumpMacSessionCalls = {pump}").unwrap();
+    let worker = crate::links::optional(selected.worker_engine, "worker_");
+    bindings! { header, swift, "exact_";
+        true, "bool", format_args!("{worker}mac_calls_pump"), "void *, void *" => "let pumpMacSessionCalls";
+    }
     swift.push_str(
         r#"func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool {
   if host.callsStorage is MacCalls { return true }

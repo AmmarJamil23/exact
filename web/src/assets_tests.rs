@@ -1,0 +1,122 @@
+use super::*;
+
+#[test]
+fn conditional_photos_visit_each_instruction_once() {
+    let compiled = contract::compile(
+        r#"component App:
+  state dark = false
+  state v = 1
+  derive photos = [
+    dark ? "assets/a" : "assets/b",
+    `assets/c${`${(dark ? "?v=" : "assets/b?v=")}${v}`}`,
+    `assets/d${`${(dark ? "assets/a?v=" : "?v=")}${v}`}`
+  ]
+  view:
+    column:
+      for photo in photos key=photo:
+        image photo alt=photo width=40 height=40
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let flow = analyze_flow(&plan, plan.derives[0].body).unwrap();
+    assert_eq!(
+        flow.returned.strings,
+        ["assets/a", "assets/b", "assets/c", "assets/d"]
+            .map(String::from)
+            .into()
+    );
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Visits {
+    pub(super) handlers: usize,
+    pub(super) action_slots: usize,
+    pub(super) uses: usize,
+}
+
+fn walk_images(source: &str) -> (Vec<String>, Visits) {
+    let compiled = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    let plan = Plan::new(&compiled);
+    let seeds: Vec<_> = plan
+        .view_bindings()
+        .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16)
+        .map(|b| (b.expr, None))
+        .collect();
+    let mut walker = AssetWalker::new(&plan, &seeds);
+    (walker.run(), walker.visits)
+}
+
+#[test]
+fn action_params_visit_only_their_own_handlers() {
+    const N: usize = 200;
+    let mut source = String::from("component App:\n  state selected = \"assets/none.svg\"\n");
+    for i in 0..N {
+        source += &format!("  action pick{i}(next: string):\n    selected = next\n");
+    }
+    source += "  view:\n    column:\n      image selected alt=\"Selected\" width=32 height=32\n";
+    for i in 0..N {
+        source += &format!(
+            "      button press=pick{i}(\"assets/p{i}.svg\"):\n        text \"Pick {i}\"\n"
+        );
+    }
+    let (found, visits) = walk_images(&source);
+    let mut expected: Vec<_> = (0..N).rev().map(|i| format!("assets/p{i}.svg")).collect();
+    expected.push("assets/none.svg".into());
+    assert_eq!(found, expected);
+    assert_eq!(visits.handlers, N);
+}
+
+#[test]
+fn repeated_calls_keep_asset_order_and_skip_unrelated_uses() {
+    // A record field keeps Card compiled once. A bare image prop would inline each use.
+    let (found, visits) = walk_images(
+        r#"type Photo = { file: string }
+component App:
+  state selected = "assets/start"
+  state caption = ""
+  action pick(next: string):
+    selected = next
+  action label(next: string):
+    caption = next
+  view:
+    column:
+      image selected alt=caption width=32 height=32
+      button "One" press=pick("assets/one")
+      Card(photo=Photo(file="assets/a"), tap=pick("assets/first"))
+      Label(tap=label("assets/unused"))
+      button "Two" press=pick("assets/two")
+      Card(photo=Photo(file="assets/b"), tap=pick("assets/second"))
+      Label(tap=label("assets/other"))
+
+component Card(photo: Photo, tap: action()):
+  view:
+    button press=tap:
+      image photo.file alt="Card" width=32 height=32
+
+component Label(tap: action()):
+  view:
+    button "Label" press=tap
+"#,
+    );
+    assert_eq!(
+        found,
+        [
+            "assets/b",
+            "assets/a",
+            "assets/second",
+            "assets/first",
+            "assets/two",
+            "assets/one",
+            "assets/start",
+        ]
+    );
+    assert_eq!(
+        visits,
+        Visits {
+            handlers: 2,
+            action_slots: 2,
+            uses: 2,
+        }
+    );
+}

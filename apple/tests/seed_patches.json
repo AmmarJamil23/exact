@@ -1609,8 +1609,8 @@
         "image-requests-before-frame"
       ],
       "infrastructure": false,
-      "find": "      (view.superview == nil || view.recycledImage || (n.frame.width > 0 && n.frame.height > 0))\n      ? n.frame.size : nil\n",
-      "replace": "      (view.superview == nil || view.recycledImage || (n.frame.width > 0 && n.frame.height > 0))\n        && !seeded(\"image-requests-before-frame\")\n      ? n.frame.size : nil\n"
+      "find": "      (view.superview == nil || view.recycledImage || (n.frame.width > 0 && n.frame.height > 0))\n",
+      "replace": "      (view.superview == nil || view.recycledImage || (n.frame.width > 0 && n.frame.height > 0))\n        && !seeded(\"image-requests-before-frame\")\n"
     },
     {
       "file": "ImageHost.swift",

@@ -1,7 +1,8 @@
 import UIKit
 
 struct ArrangementSettings: Decodable {
-  let layout: String
+  let layout: String?
+  var resolvedLayout: String { layout ?? "automatic" }
   let title: String?
   let minimization: String?
   let adjustment: String?

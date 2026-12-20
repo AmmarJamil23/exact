@@ -55,11 +55,58 @@ component App:
 }
 
 #[test]
+fn authored_duo_hinge_matches_the_active_uikit_division() {
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+    state.test_work = Some(Vec::new());
+    for (width, height, hinge, expected) in [
+        (951., 669., Some([455.5, 40.]), [455.5, 40., 0., 0.]),
+        (669., 951., Some([320., 40.]), [0., 0., 320., 40.]),
+        (951., 669., None, [475.5, 0., 0., 0.]),
+        (669., 951., None, [0., 0., 475.5, 0.]),
+    ] {
+        let size = exact_engine_api::Viewport {
+            width,
+            height,
+            ..state.engine.viewport_sample().viewport()
+        };
+        let op = Op::TestViewport(size, None, true, hinge, Default::default());
+        assert_eq!(wired_verdict(&mut state, op), Verdict::Accepted);
+        let fold = state.engine.viewport_sample().fold;
+        assert_eq!(
+            [fold.hinge_x, fold.hinge_w, fold.hinge_y, fold.hinge_h],
+            expected
+        );
+    }
+}
+
+#[test]
+fn authored_duo_replays_older_square_viewports_as_columns() {
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+    state.test_work = Some(Vec::new());
+    let size = exact_engine_api::Viewport {
+        width: 600.,
+        height: 600.,
+        ..state.engine.viewport_sample().viewport()
+    };
+    let request = serde_json::json!({"test_viewport": [size, null, true, [210, 24]]});
+    let op = serde_json::from_value(request).unwrap();
+    assert_eq!(wired_verdict(&mut state, op), Verdict::Accepted);
+    let fold = state.engine.viewport_sample().fold;
+    assert_eq!((fold.cols, fold.rows, fold.hinge_x), (2, 1, 210.));
+}
+
+#[test]
 fn a_test_viewport_cannot_change_a_live_session() {
     let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
     let before = state.checkpoint();
     let sample = state.engine.viewport_sample();
-    let op = Op::TestViewport(sample.viewport(), Some([47., 0., 34., 0.]), false);
+    let op = Op::TestViewport(
+        sample.viewport(),
+        Some([47., 0., 34., 0.]),
+        false,
+        None,
+        Default::default(),
+    );
     assert_eq!(wired_verdict(&mut state, op), Verdict::AppRefused);
     assert_eq!(state.checkpoint(), before);
     assert_eq!(state.engine.viewport_sample(), sample);
@@ -171,7 +218,10 @@ component App:
         height: 800.,
         ..state.engine.viewport_sample().viewport()
     };
-    for op in [prefer.clone(), Op::TestViewport(size, None, false)] {
+    for op in [
+        prefer.clone(),
+        Op::TestViewport(size, None, false, None, Default::default()),
+    ] {
         assert_eq!(wired_verdict(&mut state, op), Verdict::AppRefused);
     }
     assert_eq!(state.checkpoint(), initial);

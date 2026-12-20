@@ -16,7 +16,7 @@ nothing.
 | Built-in | Web | iOS | Android | macOS | Linux |
 |---|---|---|---|---|---|
 | `exactTime`, `exactViewport`, `exactPage` | Yes | Yes | Yes | Yes | Yes |
-| `exactDelivery` | Build fields | Yes | Accepted | Build fields | Yes |
+| `exactDelivery` | Build fields | Yes | Build fields | Build fields | Yes |
 | `openURL` | Yes | Yes | Standalone only | Yes | No |
 | `share` | Yes | Yes | No | Yes | No |
 | `copyText` | Yes | Yes | Yes | Yes | Yes |
@@ -26,7 +26,7 @@ nothing.
 | `video` element | Yes | Yes | Yes | Yes | No |
 | `audio` element | Yes | Standalone only | No | No | No |
 | Live activities | No | Accepted | Accepted | Accepted | Yes |
-| Account sign-in | Yes | Yes | No | No | Yes |
+| Account sign-in | Yes | Yes | No | One window (unverified) | Yes |
 
 ## Read the time, the screen and the page
 
@@ -65,7 +65,7 @@ lists the fields of each resource.
 
 ## Read the app's release
 
-On the web, iOS and macOS, read `version` and `buildNumber` as strings.
+On the web, iOS, Android and macOS, read `version` and `buildNumber` as strings.
 
 ```contract
 type Build = { version: string, buildNumber: string }
@@ -75,6 +75,7 @@ component About:
     text `${release.version} (${release.buildNumber})`
 ```
 
+Android reads the installed package’s `versionName` and decimal version code.
 Web publications take `app.version` and `app.buildNumber` from `app.json`,
 defaulting to `"1.0.0"` and `"1"`. The optional `production: bool` field is
 false for a development publication and true for a release. Use a fixed
@@ -131,8 +132,7 @@ leaves any earlier selection in place. `staged` tells you whether a
 different release is selected. `seq` identifies the running release,
 with zero for the embedded app.
 
-Android and macOS refuse `deliveryCheck()`. Android returns empty version
-and build strings. On Android, macOS and iOS, `deliveryActivate()` has no effect. The following example uses Linux live updates.
+Android and macOS refuse `deliveryCheck()`. On Android, macOS and iOS, `deliveryActivate()` has no effect. The following example uses Linux live updates.
 
 ```contract
 type Delivery = {
@@ -327,9 +327,11 @@ game](../web/AUTHORING.md#mount-a-built-game).
 - On the web, the app needs a backend on its own origin that holds the
   tokens, and an `auth` block in `app.json` whose `web` entry names a
   cookie session. See [account sign-in](../web/README.md#account-sign-in).
-- On iOS and Linux, the app needs an `auth` block with
+- On iOS, macOS and Linux, the app needs an `auth` block with
   `"kind": "oauth2-pkce"` and an account-partitioned origin collection.
-  See the [Notes example](../apps/notes/README.md).
+  A macOS account app has one window, and its sign-in is [unverified for
+  distribution](../docs/site/pages/sign-in.md#try-sign-in-on-macos). See
+  the [Notes example](../apps/notes/README.md).
 
 ## Not available
 

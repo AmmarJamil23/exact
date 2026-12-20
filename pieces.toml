@@ -639,6 +639,7 @@ grow = [
   [1, "Select the per-app controller margin writer (LLP 1263.000 D5.3)."],
   [226, "Derive PRODUCT_NAME and NFC Unicode XID Swift module names, ICU case-folded APFS checks, XML 1.0 plist validation for linked and stamped bundles, manifest_display_entry, and parameterized UISceneDelegateClassName."],
   [199, "Validate manifest background_tasks once to derive UIBackgroundModes and deduplicated physical BGTaskSchedulerPermittedIdentifiers slots while leaving plain apps unchanged (LLP 1266.003)."],
+  [14, "Emit the development or production APS environment for push registration (LLP 1209.003 D1)."],
 ]
 
 [[piece]]
@@ -1439,6 +1440,9 @@ grow = [
   [-328, "Share keyframe sampling, UIKit pane reports and carrier setup. Keep 150 of the 478 lines saved (LLP 1172.012 E1, LLP 1245.000 S3 and LLP 1208 S1)."],
   [233, "Make UIKit button faces (plain and configured), symbols, plain disabled appearance, and hatches idempotent across layout updates and re-layer hatches when a button face changes (LLP 1075.003.000)."],
   [-150, "Share Swift hook signatures and host selections in the Apple build tool. Keep 250 of the 400 lines saved (LLP 1177.010 W5 and LLP 1172.006 E9)."],
+  [224, "Load matching account plan and bytecode, retire script workers per login and deliver image sizes to the mounted view (LLP 1172.026.006 §8)."],
+  [1, "Resolve the default pane arrangement before comparing UIKit updates (LLP 1245.000)."],
+  [21, "Select the APNs delegate and dispatch local reminders and push operations independently (LLP 1209.003 D1)."],
 ]
 
 [[piece]]
@@ -1509,6 +1513,7 @@ grow = [
   [3, "Retain host-dependent declarations without request assertions in the verification receipt."],
   [29, "Validate and install stored root settings before an authored test first opens its app (LLP 1172.025.000 §1.1)."],
   [93, "Type-check authored source and module replies, apply a notification permission per test, and send explicit setup requests to the selected loopback listener (LLP 1172.025.000 §1.8)."],
+  [48, "Rotate an authored hinge with its safe edges and preserve unequal panes on reload (LLP 1245.000 S1)."],
 ]
 
 [[piece]]
@@ -2250,6 +2255,7 @@ grow = [
   [3, "Dispatch a secondary request through the mounted desktop handler (LLP 1197 D1)."],
   [10, "Expose the context popover name and automatic menu role only to desktop menu builds (LLP 1197 D1)."],
   [19, "Build a requested keyboard record from desktop modifier states and repeat without reparsing the key name (LLP 1197 D1, LLP 1231 D10)."],
+  [1, "Admit image properties in the account archive when the plan uses images (LLP 1172.026.006 §8)."],
 ]
 
 [[piece]]
@@ -2577,6 +2583,7 @@ seeded = "cargo test -p exact-vector seeds_change_what_they_name"
 interface = "vector/src/record.rs"
 ceiling = 1200
 grow = [
+  [46, "Share circle, ellipse and rectangle geometry between the static catalogue and live outline records (LLP 1177.019)."],
   [28, "Encode bound line and point geometry with the same limits as a bound SVG path on Apple hosts (LLP 1177.019)."],
   [250, "LLP 1210.000 S0.3 runtime vector bounds and dash expansion budget"],
   [80, "LLP 1210.000 S3a shared decode_runtime returning validated Record"],
@@ -3474,6 +3481,7 @@ seeded = "cargo test -p exact-android"
 interface = "engine/api/src/lib.rs"
 ceiling = 1400
 grow = [
+  [3, "Pass installed version fields with the window launch sample (LLP 1172.014 E8)."],
   [151, "Publish measured list ranges and placement requests and return gesture epochs, scroll reports and answers through JNI (LLP 1172.002.001)."],
   [-3, "Consolidate Android window entry points for app-owned previews and products (LLP 1172.008.003 D4)."],
   [4, "Carry native view measurements through the current layout and motion paths (LLP 1172.008.003 D4)."],
@@ -3549,6 +3557,7 @@ seeded = "cargo test -p exact-android-tool --lib seeded_"
 interface = "android/tool/src/lib.rs"
 ceiling = 1250
 grow = [
+  [1, "Verify the launch bridge when a plan reads installed version fields (LLP 1172.014 E8)."],
   [13, "Require cold and warm URL entry points when verifying a protocol route (LLP 1172.008.003 D4)."],
   [22, "Resolve Rust tools only for a source build or world verification (LLP 1172.008.002 D5)."],
   [62, "Check callback routes against the plan before staging and during APK verification (LLP 1172.008.003 D4)."],
@@ -3792,6 +3801,7 @@ grow = [
   [-1, "Share caret placement across Windows edits and explicit selections (LLP 1197 D2)."],
   [33, "Search live Windows text ranges in overlapping UTF-16 blocks (LLP 1197 D2)."],
   [71, "Apply shared Markdown commands as one reversible Windows edit with the intended selection (LLP 1197 D2)."],
+  [4, "Expose task list and completion edits in the Windows Markdown field (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3859,6 +3869,10 @@ grow = [
   [138, "Confirm one dropped folder per window and pass its read-only directory handle to a new Files process (LLP 1197 D1)."],
   [47, "Open embedded pictures in a scripted document with the same preview record and pixel limits as Files (LLP 1197 D1)."],
   [99, "Check a packaged loopback GET against its manifest and launch the local model list in a separate window (LLP 1197 D1)."],
+  [49, "Bind a local form to a separate JSON submission path and a permanent native editor (LLP 1197 D1)."],
+  [97, "Publish four thumbnails per window and retire their reads independently of the full preview (LLP 1197 D1)."],
+  [270, "Present bounded video frames on the existing playback and picture paths (LLP 1197 D1)."],
+  [9, "Share task commands between the Windows field menu and keyboard (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -4096,6 +4110,8 @@ grow = [
   [7, "Let a native painter mark keyboard focus after label replay within the rounded clip (LLP 1231 D10)."],
   [21, "Run verified native sources beside TypeScript on the same serial desktop worker (LLP 1197 D1)."],
   [89, "Reuse the desktop queue for one loopback GET per press and interrupt it on window close (LLP 1197 D1)."],
+  [49, "Check the requesting source and serialize one bounded local exchange per window (LLP 1197 D1)."],
+  [-4, "Share the desktop cancellation key with packaged application workers (LLP 1197 D1)."],
 ]
 
 [[piece]]

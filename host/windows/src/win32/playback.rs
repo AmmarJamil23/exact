@@ -2,6 +2,8 @@
 //! mailbox lock while calling a decoder or delivering a Contract event.
 #[path = "../audio.rs"]
 mod audio;
+#[path = "video.rs"]
+mod video;
 
 use crate::{AudioEvent, AudioFiles, AudioTrack};
 use audio::State;
@@ -39,9 +41,9 @@ impl Playback {
             let runtime = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
             let mut current = None;
             while incoming.recv().is_ok() {
-                let (load, track) = {
+                let (load, track, video) = {
                     let state = shared.lock().unwrap();
-                    (state.load, state.track.clone())
+                    (state.load, state.track.clone(), state.video)
                 };
                 if current.as_ref().is_some_and(|p: &Player| p.load != load) {
                     current = None;
@@ -65,7 +67,21 @@ impl Playback {
                     None if track.paused => Ok(()),
                     None => runtime.clone().and_then(|_| {
                         let file = files.get(&track.source).ok_or_else(Error::empty)?;
-                        let active = Player::open(load, file, finish.clone())?;
+                        if video != (file.mime == "video/mp4") {
+                            return Err(Error::empty());
+                        }
+                        let active = Player::open(load, file, finish.clone(), |player| {
+                            if video {
+                                video::attach(
+                                    player,
+                                    load,
+                                    shared.clone(),
+                                    wake.clone(),
+                                    finish.clone(),
+                                )?;
+                            }
+                            Ok(())
+                        })?;
                         if latest(&shared.lock().unwrap()) {
                             active.player.Play()?;
                             current = Some(active);
@@ -92,12 +108,30 @@ impl Playback {
         Self { state, signal }
     }
 
-    pub(super) fn update(&self, next: Option<&AudioTrack>) -> Option<AudioEvent> {
+    pub(super) fn pictures(&self) -> display::Pictures {
+        let state = self.state.clone();
+        Box::new(move |key| state.lock().unwrap().take_frame(key))
+    }
+
+    pub(super) fn update(
+        &self,
+        next: Option<&AudioTrack>,
+        video: bool,
+        minimized: bool,
+    ) -> Option<AudioEvent> {
         let mut state = self.state.lock().unwrap();
+        state.video = video;
+        state.minimized = minimized;
         if state.update(next) {
             let _ = self.signal.try_send(());
         }
         state.event.take()
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.state.lock().unwrap().update(None);
     }
 }
 
@@ -112,6 +146,7 @@ impl Player {
         load: u64,
         file: &crate::AudioFile,
         finish: Arc<dyn Fn(AudioEvent) + Send + Sync>,
+        configure: impl FnOnce(&MediaPlayer) -> Result<()>,
     ) -> Result<Self> {
         let bytes = unsafe { SHCreateMemStream(Some(&file.bytes)) }.ok_or_else(Error::empty)?;
         let stream: IRandomAccessStream =
@@ -125,6 +160,7 @@ impl Player {
         let player = &active.player;
         player.SetAutoPlay(false)?;
         player.CommandManager()?.SetIsEnabled(false)?;
+        configure(player)?;
         let ended = finish.clone();
         player.MediaEnded(&TypedEventHandler::new(move |_, _| {
             ended(AudioEvent::Ended);

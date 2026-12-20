@@ -818,6 +818,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let has_error = lookup("handlers.event.error").is_some();
     #[cfg(feature = "desktop-audio")]
     let audio = host == AdmissionHost::Portable && links.native.is_some_and(|t| t.desktop_audio);
+    #[cfg(feature = "desktop-audio")]
+    let video = links.native.is_some_and(|t| t.desktop_video);
     let has_drag_start = lookup("handlers.event.scrolldragstart").is_some();
     let has_refresh = lookup("handlers.event.refresh").is_some();
     #[cfg(not(exact_core_no_std))]
@@ -916,7 +918,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         arm_nodes += usize::from(n.arm.is_some());
         surface_nodes += usize::from(n.surface.is_some());
         #[cfg(feature = "desktop-audio")]
-        let listening = audio && name == Some("Video") && native_tables::desktop_audio(p, &n);
+        let listening =
+            audio && name == Some("Video") && native_tables::desktop_media(p, &n, video);
         #[cfg(not(feature = "desktop-audio"))]
         let listening = false;
         if name == Some("Video") && !listening {

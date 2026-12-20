@@ -1,6 +1,7 @@
 package exact.android
 
 import android.view.Choreographer
+import android.view.accessibility.AccessibilityNodeProvider
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
@@ -106,12 +107,28 @@ object NativeViewHostTest {
         testNativeEventsWireOrdinals(expectedOrdinals)
         testModuleContextLifecycleReentrantSchedulingAndIsolation()
         testGeometryInertDisabledHiddenTransformsAndSheetOverride()
+        testTextBeforeButton()
         testDeepNestingGrowablePaintOrderAccessibilityAndPrivacyLogs()
         testTicketCaptureOnFailurePartialOverlayHitTestAndLayoutSeq()
         NativeViewOcclusionAndLifecycleTest.runAll()
         NativeViewHostLifecycleTest.runAll()
         NativeViewHardeningTest.runAll()
-        println("NativeViewHostTest: all 10 suites passed")
+        println("NativeViewHostTest: all suites passed")
+    }
+
+    private fun testTextBeforeButton() {
+        val context = android.content.Context().apply { resources.displayMetrics.density = 1f }
+        val view = ExactCanvasView(context).apply { setSizeForTest(200, 200) }
+        val scene = SceneState().apply { roots = intArrayOf(1, 2) }
+        addNode(scene, 1, kind = KIND_TEXT).text = "Level 3"
+        addNode(scene, 2, kind = KIND_BUTTON, y = 100f, flags = FLAG_PRESSABLE).label = "Set seven"
+        val ax = CanvasAccessibility(view, scene, GestureController(), { _, _, _ -> }, { _, _ -> })
+        fun host() = requireNotNull(ax.createAccessibilityNodeInfo(AccessibilityNodeProvider.HOST_VIEW_ID))
+        val container = host()
+        requireEquals(false, container.isFocusable, "TalkBack must reach text inside the keyboard focus owner")
+        requireEquals(listOf(1, 2), container.childrenForTest, "Level precedes Set seven")
+        view.isAnnouncementSurfaceActive = { false }
+        requireTrue(host().childrenForTest.isEmpty()) { "Inactive canvas still exposes children" }
     }
 
     private fun testExnvTailParsingAndFailureGuards() {

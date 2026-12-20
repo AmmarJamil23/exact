@@ -1018,14 +1018,13 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let kinds = scroll_kinds(plan);
     let routed_input = input(plan);
     let place_scroll_in_task = redo || routed_input || ops.store;
-    let private = private_paths(plan);
     let mut source = scroll_session(
         plan,
         &kinds,
         crate::route_scroll::enabled(plan),
         place_scroll_in_task,
         routed_input || ops.store && ops.shorten,
-        private,
+        private_paths(plan),
         options.kept_windows,
     )?;
     source = select_template(&source, "overlay-scroll", overlay);
@@ -1041,7 +1040,6 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
         };
         source = checked_route_hooks(source, &[(HEADING_CHILD, recurse)])?;
     }
-    let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
     let waits = options.data_module && (redirects || !plan.route_guards.is_empty());
     let source = split_hooks(&source, waits);
@@ -1059,11 +1057,14 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "retry-stamp", after_history);
     let source = select_template(&source, "field-blur", blurs);
     let source = select_template(&source, "tx-split", plan.facts.tx_split);
-    let source = select_template(&source, "cold-continuation", continuation);
+    let source = select_template(&source, "cold-continuation", crate::regions::eligible(plan));
     let source = select_template(&source, "continuation", options.has_continuation);
     let source = select_template(&source, "startup", options.startup);
     let viewport = crate::resource::sources::platforms(plan);
     let mut source = select_template(&source, "refresh", requests::refreshable(plan));
+    if plan.facts.development {
+        source = replace_once(&source, "crypto.randomUUID()", crate::mutation::PREVIEW_ID)?;
+    }
     let sweep = !options.deferred_local && crate::mutation::order_route_gates(plan, &mut source)?;
     let source = select_template(&source, "gate-sweep", sweep);
     let source = select_template(&source, "platform-gates", viewport);

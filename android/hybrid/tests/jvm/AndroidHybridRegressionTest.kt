@@ -99,6 +99,7 @@ object AndroidHybridRegressionTest {
         testBidiUtf16SelectionPreservation()
         testTextareaViewport()
         testFieldReveal()
+        testFieldPlacement()
         testFieldBackgroundAndAutofocus()
         testWholeDeltaPreservesScrollAcrossSameGenAndDropsOnRenewal()
         testKeptSnapshotReplacement()

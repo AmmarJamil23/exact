@@ -134,7 +134,7 @@ fn editor_accessibility_commits_only_without_a_shared_editor() {
             .count(),
         2
     );
-    assert!(field.contains("!sameMacFieldValue(text, field.draftText)"));
+    assert!(field.contains("!macSameUTF8(text, field.draftText)"));
     assert!(field.contains("if !editing, let host = field.host"));
 }
 

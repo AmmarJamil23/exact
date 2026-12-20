@@ -10,6 +10,7 @@ const MANIFESTS: &str = ":(glob)**/Cargo.toml";
 // Files read across package boundaries that are not implied by the Rust dependency
 // graph. Cargo target paths below also cover the sibling image and scene source trees.
 fn declared_sources(package: &str) -> &'static [&'static str] {
+    const SCHEMA: &str = "kernel/tables/schema.json";
     match package {
         "exact-apple-session" => &["apple/canvas/commands.rs", "apple/canvas/session.rs"],
         "exact-apple-inputs" | "exact-apple-shown" => &[
@@ -25,11 +26,9 @@ fn declared_sources(package: &str) -> &'static [&'static str] {
         ],
         "exact-core-plan" => &["modules/packages/clipboard/src/identity.rs"],
         "exact-image-api" => &["engine/api/src/images.rs"],
-        "exact-schema" => &[
-            "kernel/tables/schema.json",
-            "kernel/tables/scale-measured.md",
-        ],
-        "contract-lower" | "exact-scene" | "exact-scene-images" => &["kernel/tables/schema.json"],
+        "exact-schema" => &[SCHEMA, "kernel/tables/scale-measured.md"],
+        "contract-lower" => &[SCHEMA],
+        "exact-scene" | "exact-scene-images" => &[SCHEMA, "scene/images/generator"],
         "contract" => &[
             "canvas/types.d.ts",
             "contract/lib/content.contract",
@@ -37,7 +36,7 @@ fn declared_sources(package: &str) -> &'static [&'static str] {
             "contract/reference/docs/contract-grammar.md",
             "contract/reference/docs/recipes",
             "contract/reference/operations.txt",
-            "kernel/tables/schema.json",
+            SCHEMA,
             "data/storage.d.ts",
         ],
         _ => &[],

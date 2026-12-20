@@ -23,6 +23,8 @@ pub(super) struct Origin {
     pub(super) archive: OriginArchive,
     /// The sign-in record of an account product (`account_origin.rs`).
     pub(super) account: Option<String>,
+    pub(super) account_images: bool,
+    pub(super) account_sources: bool,
 }
 
 pub(super) fn compile(
@@ -135,7 +137,14 @@ pub(super) fn select_collection(
         Origin::select(source, target, compiled, collection_declaration_range)?;
     origin.account = account.map(|account| account.record);
     if qualify || origin.account.is_some() {
-        super::app_bytecode::admit_origin(&plan.0, &plan.1)?;
+        if origin.account.is_some() {
+            origin.account_images = crate::selection::native(&plan.0, "Image");
+            origin.account_sources = !exact_core_plan::app_sources(&plan.0).is_empty()
+                && plan.1.compiled_app_root().join("app.ts").is_file();
+        }
+        if !origin.account_sources {
+            super::app_bytecode::admit_origin(&plan.0, &plan.1)?;
+        }
         Ok((plan, origin))
     } else {
         Err(origin.window_refusal(source))
@@ -203,6 +212,8 @@ impl Origin {
                             range,
                             archive,
                             account: None,
+                            account_images: false,
+                            account_sources: false,
                         },
                     ));
                 }

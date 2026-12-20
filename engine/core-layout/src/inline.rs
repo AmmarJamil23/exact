@@ -225,6 +225,16 @@ fn px_unit(px: f32) -> Option<LayoutUnit> {
     LayoutUnit::saturating_from_f64(f64::from(px), Rounding::NearestAway).ok()
 }
 
+fn white_space(code: u8, inherited: WhiteSpace) -> WhiteSpace {
+    match code {
+        1 => WhiteSpace::PreWrap,
+        2 => WhiteSpace::Nowrap,
+        3 => WhiteSpace::PreLine,
+        4 => WhiteSpace::Pre,
+        _ => inherited,
+    }
+}
+
 /// Convert a core `ComputedStyle` into a Tier-2 `exact_layout::TextStyle`.
 pub(crate) fn text_style(kind: LayoutKind, style: &ComputedStyle) -> TextStyle {
     let size = font_size(kind, style).points();
@@ -242,13 +252,7 @@ pub(crate) fn text_style(kind: LayoutKind, style: &ComputedStyle) -> TextStyle {
         _ => TextAlign::Start,
     };
     let typo = style.typography();
-    let white_space = match typo.whitespace {
-        2 => WhiteSpace::Nowrap,
-        4 => WhiteSpace::Pre,
-        1 => WhiteSpace::PreWrap,
-        3 => WhiteSpace::PreLine,
-        _ => WhiteSpace::Normal,
-    };
+    let white_space = white_space(typo.whitespace, WhiteSpace::Normal);
     let overflow_wrap = match typo.overflow_wrap {
         1 => OverflowWrap::BreakWord,
         2 => OverflowWrap::Anywhere,
@@ -318,6 +322,7 @@ fn run_text_style(base: &TextStyle, run: &OwnedTextRun) -> TextStyle {
             weight,
             features: base.font.features,
         },
+        white_space: white_space(run.whitespace, base.white_space),
         letter_spacing,
         line_height,
         ..base.clone()

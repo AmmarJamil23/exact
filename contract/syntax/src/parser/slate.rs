@@ -271,7 +271,6 @@ impl Parser<'_> {
                 span: fspan,
             });
         }
-        let _ = wspan;
         if self.at_punct("{") {
             return self.err(
                 "syntax-legacy-brace-block",
@@ -279,9 +278,8 @@ impl Parser<'_> {
             );
         }
         self.eat_block_colon_newline()?;
-        let (rows, _) = self.parse_indented_style_rows_pub(&format!("{owner} when"), allow_expr)?;
+        self.media_rows(owner, allow_expr, None, wspan, out)?;
         self.finish(mm, crate::cst::SyntaxKind::MediaBlock);
-        out.extend(rows);
         Ok(())
     }
 

@@ -847,13 +847,11 @@ fn dataset_key<const PRESENCE: bool>(
     dataset_expression::<PRESENCE>(plan, node.arm, dataset.expr, key, expected)
 }
 
-pub fn pane_layout(dataset: &str) -> Option<String> {
-    exact_core_eval::native_props::string_property(dataset, "pane-layout").filter(|mode| {
-        matches!(
-            mode.as_str(),
-            "split" | "horizontal" | "vertical" | "overlay"
-        )
-    })
+pub fn uses_native_panes(dataset: &str) -> bool {
+    matches!(
+        exact_core_eval::native_props::string_property(dataset, "pane-layout").as_deref(),
+        None | Some("automatic" | "split" | "horizontal" | "vertical" | "overlay")
+    )
 }
 
 pub fn gesture_spec(dataset: &str) -> Option<String> {

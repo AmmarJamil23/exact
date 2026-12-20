@@ -1195,7 +1195,7 @@ pub(crate) fn reads_window_safe_area(text: &str) -> bool {
 }
 
 // A local region adds one leading dash to the document name.
-fn reads_layout_region(text: &str) -> bool {
+pub(crate) fn reads_layout_region(text: &str) -> bool {
     exact_kernel_style::style::env::Region::ALL
         .iter()
         .any(|region| text.contains(region.prefix()))

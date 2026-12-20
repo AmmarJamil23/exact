@@ -538,6 +538,7 @@ fn expand_prepared(
         sibling_captures: BTreeMap::new(),
         extra_resources: Vec::new(),
         extra_mutations: Vec::new(),
+        extra_tasks: Vec::new(),
         owned: Vec::new(),
         requests: BTreeMap::new(),
         route_entry: None,
@@ -596,6 +597,7 @@ fn expand_prepared(
     }
     root.resources.extend(ctx.extra_resources);
     root.mutations.extend(ctx.extra_mutations);
+    root.tasks.extend(ctx.extra_tasks);
     calls::resolve(
         &mut root.actions,
         &records,
@@ -681,6 +683,8 @@ struct Ctx<'a> {
     extra_resources: Vec<ResourceDecl>,
     /// Component-owned `mutation`s lifted into the root (`owned`).
     extra_mutations: Vec<MutationDecl>,
+    /// Component-owned `task`s lifted into the root (`owned::lift_tasks`).
+    extra_tasks: Vec<crate::ast::Task>,
     /// The component-owned resources among `extra_resources`.
     owned: Vec<OwnedRow>,
     /// `Expanded::requests`.

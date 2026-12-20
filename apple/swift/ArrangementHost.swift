@@ -176,10 +176,10 @@ private final class Arrangements {
       let initial = pair.bar.settings == nil
       if controller.view.superview !== target { target.addSubview(controller.view) }
       if controller.view.frame != frame { controller.view.frame = frame }
-      if settings.layout != pair.bar.settings?.layout {
+      if settings.resolvedLayout != pair.bar.settings?.resolvedLayout {
         let animated =
           !initial && controller.view.window != nil && !UIAccessibility.isReduceMotionEnabled
-        switch settings.layout {
+        switch settings.resolvedLayout {
         case "horizontal":
           controller.updateArrangement(.split.axes(.horizontal), animated: animated)
         case "vertical": controller.updateArrangement(.split.axes(.vertical), animated: animated)

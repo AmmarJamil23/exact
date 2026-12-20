@@ -2,6 +2,7 @@ import ExactAppModules
 import ExactModules
 
 final class ExactNotificationsModule: ExactModule {
+  var cancelPush: (() -> Void)?
   private var session: ExactNotificationsSession?
 
   func scheduleLocal(
@@ -17,6 +18,7 @@ final class ExactNotificationsModule: ExactModule {
   }
 
   override func destroy() {
+    cancelPush?()
     session?.destroy()
     session = nil
   }

@@ -2,7 +2,7 @@
 use exact_layout::*;
 use exact_text::{
     items::Items,
-    lines::{Preparation, Prepared, Settings},
+    lines::{BalancePolicy, BalanceSearch, Preparation, Prepared, Settings},
 };
 use std::rc::Rc;
 use std::task::Poll;
@@ -10,6 +10,60 @@ use std::task::Poll;
 #[path = "../../../layout/api/tests/support/allocations.rs"]
 mod allocations;
 use allocations::measure;
+
+#[test]
+fn multiline_ltr_resolves_without_extra_bidi_buffers() {
+    let cost = |text: &str| {
+        let (p, allocations, bytes, _) = measure(|| exact_text::bidi::resolve(text, None));
+        assert!(p.levels.iter().all(|&level| level == Some(0)));
+        (allocations, bytes)
+    };
+    for line in ["Total ($12)", "Cafe\u{301} (12)"] {
+        let text = line.repeat(64);
+        let plain = cost(&text);
+        assert_eq!(plain, cost(&text.replace(' ', "\n")));
+        assert!(plain.0 <= if text.is_ascii() { 3 } else { 4 });
+    }
+}
+
+#[test]
+fn balance_measures_cached_candidates_without_allocating_lines() {
+    struct Probe(Vec<usize>);
+    impl BalanceSearch for Probe {
+        fn poll(
+            &mut self,
+            budget: &mut Budget,
+            width: &mut dyn FnMut(usize, usize, &mut Budget) -> Poll<f64>,
+        ) -> Poll<Vec<usize>> {
+            let (widths, allocations, bytes, _) = measure(|| {
+                [
+                    width(0, self.0[0], budget),
+                    width(self.0[0], self.0[1], budget),
+                ]
+            });
+            assert_eq!(widths, [Poll::Ready(23.), Poll::Ready(20.)]);
+            assert_eq!((allocations, bytes), (0, 0));
+            Poll::Ready(std::mem::take(&mut self.0))
+        }
+    }
+    let mut shaper = DeterministicShaper { em: 10. };
+    let p = Prepared::new(
+        &Items::plain("aa bb"),
+        &[TextStyle::default()],
+        Settings {
+            indent: LayoutUnit::from_raw(3 * 64),
+            width: LayoutUnit::from_raw(25 * 64),
+            ..Default::default()
+        },
+        &mut shaper,
+    )
+    .unwrap();
+    let policy = BalancePolicy {
+        select: |_, greedy, _, _| Box::new(Probe(greedy.to_vec())),
+        max_lines: 2,
+    };
+    assert_eq!(p.balanced(&mut shaper, policy), p.layout(&mut shaper, None));
+}
 
 #[test]
 fn measuring_cached_runs_does_not_allocate() {

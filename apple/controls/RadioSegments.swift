@@ -113,6 +113,7 @@ final class RadioSegments: UISegmentedControl {
     ids = items.map(\.tag)
     masks = items.map { _ in CALayer() }
     super.init(frame: .zero)
+    applySegmentAccent(self)
     for (index, button) in items.enumerated() {
       insertSegment(withTitle: button.currentTitle, at: index, animated: false)
     }

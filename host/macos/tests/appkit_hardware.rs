@@ -277,6 +277,7 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     let section =
         |start: &str, end: &str| &source[source.find(start).unwrap()..source.find(end).unwrap()];
     run_swift(&[
+        field_input::text_comparison(),
         section("private let macAreaLight", "extension NSTextField {"),
         section(
             "class SceneTextAreaView:",

@@ -45,11 +45,13 @@ component Landing:
             image "/assets/landing/android.svg" alt="Android" tabindex=0 aria-controls="platform-android-hint" width=16 height=16
             image "/assets/landing/windows.svg" alt="Windows" tabindex=0 aria-controls="platform-windows-hint" width=12.8 height=12.8
             image "/assets/landing/linux.svg" alt="Linux" tabindex=0 aria-controls="platform-linux-hint" width=13.641 height=16
+            image "/assets/landing/terminal.svg" alt="Terminal" tabindex=0 aria-controls="platform-terminal-hint" width=16 height=16
             text "iOS" id="platform-ios-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
             text "macOS" id="platform-macos-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
             text "Android" id="platform-android-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
             text "Windows" id="platform-windows-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
             text "Linux" id="platform-linux-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
+            text "Terminal" id="platform-terminal-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
       view id="landing-showcase":
         view id="landing-icon-stage" data-markdown-ignore="true":
           image "/assets/landing/icon-grid.svg" id="landing-grid" aria-hidden=true

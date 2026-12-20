@@ -157,10 +157,15 @@ pub unsafe extern "C" fn exact_account_origin_begin(
     let directory = support.clone();
     let prepare = move || {
         let (auth, _) = read_record(&read)?;
+        #[cfg(feature = "app-sources")]
+        let script = std::fs::read(PathBuf::from(&envelope).with_file_name("app.ibc"))
+            .map_err(|error| format!("{error}; embed app.ibc beside origin.plan and rebuild"))?;
         let envelope = std::fs::read(&envelope)
             .map_err(|error| format!("{error}; embed origin.plan and rebuild"))?;
         let backend = account_store(&app_id, &directory)?;
         Ok(Prepared {
+            #[cfg(feature = "app-sources")]
+            script: Some(script),
             envelope,
             backend,
             auth,

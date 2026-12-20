@@ -397,9 +397,9 @@ pub(super) fn finite_lower(
         } else if let Some(id) = cx.scope.numeric_style {
             *cx.traps = true;
             numeric_css(id, value, dimension, map)
-        } else if let Some(id) = cx.scope.swatch {
+        } else if let Some((id, reset)) = &cx.scope.swatch {
             *cx.traps = true;
-            let name = crate::projection::styles::css_name(id);
+            let name = crate::projection::styles::css_name(*id);
             let mut tokens = String::new();
             if let Some(slot) = value.slot.filter(|_| !cx.plan.theme.is_empty()) {
                 for token in crate::option_color::tokens(cx.plan, slot) {
@@ -409,7 +409,7 @@ pub(super) fn finite_lower(
                 }
             }
             Ok(format!(
-                "((v)=>{{{tokens}if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB');return '{name}:'+v+';'}})({})",
+                "((v)=>{{{tokens}if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB');return '{name}:'+v+';{reset}'}})({})",
                 value.js
             ))
         } else {

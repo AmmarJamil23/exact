@@ -606,24 +606,29 @@ pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutK
     })
 }
 
-pub fn needs_switch(p: &Plan) -> bool {
+fn controls_of_kind(p: &Plan, kind: LayoutKind) -> impl Iterator<Item = NodesId> + '_ {
     p.nodes
         .iter()
-        .any(|n| form_control(p, &n) == Some(LayoutKind::Switch))
+        .enumerate()
+        .filter_map(move |(i, n)| (form_control(p, &n) == Some(kind)).then_some(NodesId(i as u32)))
+}
+
+pub fn needs_switch(p: &Plan) -> bool {
+    controls_of_kind(p, LayoutKind::Switch).next().is_some()
 }
 
 /// Products with a date control need the native calendar picker.
 pub fn needs_date_picker(p: &Plan) -> bool {
-    p.nodes
-        .iter()
-        .any(|n| form_control(p, &n) == Some(LayoutKind::Date))
+    controls_of_kind(p, LayoutKind::Date).next().is_some()
 }
 
 /// File inputs need a document picker on the target host.
 pub fn file_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
-    p.nodes.iter().enumerate().filter_map(|(i, n)| {
-        (form_control(p, &n) == Some(LayoutKind::File)).then_some(NodesId(i as u32))
-    })
+    controls_of_kind(p, LayoutKind::File)
+}
+
+pub fn range_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    controls_of_kind(p, LayoutKind::Range)
 }
 
 pub(super) fn button(p: &Plan, n: &exact_plan::NodesRow) -> bool {
