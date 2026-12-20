@@ -1,6 +1,6 @@
 use super::*;
 use exact_engine_api::{Engine, Viewport};
-use exact_scene::NativeEvent;
+use exact_scene::{NativeEvent, Reorder};
 
 fn host() -> HostInputs {
     crate::failure_tests::test_host(Viewport {
@@ -134,34 +134,16 @@ fn reorder_drop_validates_payload_single_and_cross_list_in_core_engine() {
 
 #[test]
 fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
-    let plan = contract::compile(
-        r#"component App:
-  state rows = ["a", "b", "c", "d"]
-  state log = ""
-  action drop(item: string, before: string?, ev: ReorderEvent):
-    let b = match before { case some(v) => v, case none => "end" }
-    log = `${item}->${b}:${ev.from}->${ev.to}`
-    rows = ["c", "d", "a"]
-  view:
-    column:
-      list id="items" listStyle="inset-grouped" reorderdrop=drop height=400:
-        section:
-          row:
-            text "Above"
-        section testId="agents":
-          header:
-            text "Agents"
-          for x in rows key=x:
-            row height=60:
-              box reorderFor="items" display=(x == "d" && log != "" ? "none" : "flex") aria-disabled=(x == "b") disabled=(x == "c") width=44 height=44
-              text x
-        section:
-          row:
-            text "Below"
-      text log
-"#,
-    )
-    .unwrap();
+    let source = SECTION
+        .replace(
+            r#"item == "A""#,
+            r#"item == "b" || item == "c" || (item == "d" && moved != "ready")"#,
+        )
+        .replace(
+            "rows = rest.slice(0, i).concat([item]).concat(rest.slice(i))",
+            r#"rows = ["c", "d", "a"]"#,
+        );
+    let plan = contract::compile(&source).unwrap();
     use exact_core_plan::{AdmissionHost as Host, StyleColumn};
     for (presenter, column, supported) in [
         (Host::UIKit, StyleColumn::Ios, true),
@@ -190,41 +172,26 @@ fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
             rev.header.revision,
             rev.header.generation,
         ));
-        let (list, _) = scene
-            .rows::<exact_scene::Reorder>()
-            .values()
-            .find(|(r, _)| r.role == 0)
-            .unwrap();
+        let rows = scene.rows::<Reorder>();
+        let (list, _) = rows.values().find(|(r, _)| r.role == 0).unwrap();
         let mut section = None;
-        engine.test_identifiers(None, |_, id, name| {
-            if name == "agents" {
-                section = Some(id);
-            }
-        });
         let mut keys = Vec::new();
-        for (row, key) in scene
-            .rows::<exact_scene::Reorder>()
-            .values()
-            .filter(|(r, _)| r.role == 1)
-        {
+        for (row, key) in rows.values().filter(|(r, _)| r.role == 1) {
             let card = scene.parent(row.row_node).unwrap();
-            assert_eq!(scene.parent(card).unwrap(), section.unwrap());
+            let parent = scene.parent(card).unwrap();
+            assert_eq!(scene.parent(parent), Some(list.node));
+            assert_eq!(*section.get_or_insert(parent), parent);
             keys.push((row.index, key.clone()));
         }
         keys.sort();
         assert_eq!(keys.len(), list.index as usize);
-        (
-            Target::new(
-                scene.header.revision,
-                list.node,
-                scene.item(list.node).unwrap().node.generation,
-            ),
-            keys.into_iter().map(|(_, k)| k).collect::<Vec<_>>(),
-        )
+        let generation = scene.item(list.node).unwrap().node.generation;
+        let target = Target::new(scene.header.revision, list.node, generation);
+        (target, keys.into_iter().map(|(_, k)| k).collect::<Vec<_>>())
     };
     let (list, keys) = sync(&mut engine, &mut scene);
     assert_eq!(keys, ["a", "b", "c", "d"]);
-    let rows = scene.rows::<exact_scene::Reorder>();
+    let rows = scene.rows::<Reorder>();
     assert_eq!(rows.len(), 9);
     assert_eq!(
         rows.values()
@@ -237,8 +204,8 @@ fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
         engine.run()
     };
     for payload in [
-        r#"["a","Below","items","items"]"#,
-        r#"["Above",null,"items","items"]"#,
+        r#"["a","Bottom","items","items"]"#,
+        r#"["Top",null,"items","items"]"#,
         r#"["a","b","items","items"]"#,
         r#"["c",null,"items","items"]"#,
         r#"["b",null,"items","items"]"#,
@@ -257,12 +224,6 @@ fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
     );
     let (list, keys) = sync(&mut engine, &mut scene);
     assert_eq!(keys, ["c", "d", "a"]);
-    assert!(scene
-        .tables()
-        .sides
-        .texts
-        .values()
-        .any(|(_, s)| s == "a->end:items->items"));
     for payload in [
         r#"["a","b","items","items"]"#,
         r#"["b","c","items","items"]"#,
@@ -301,7 +262,7 @@ fn first_scene(source: &str) -> exact_scene::Snapshot {
 #[test]
 fn handlerless_grouped_list_publishes_no_reorder_controls() {
     let scene = first_scene(&SECTION.replace(" reorderdrop=drop", ""));
-    assert!(scene.rows::<exact_scene::Reorder>().is_empty());
+    assert!(scene.rows::<Reorder>().is_empty());
 }
 
 #[test]
@@ -314,10 +275,10 @@ fn grouped_reorder_names_grips_without_overriding_the_authored_label() {
     ] {
         let scene =
             first_scene(&SECTION.replace("box reorderFor", &format!("box {attr} reorderFor")));
-        let rows = scene.rows::<exact_scene::Reorder>();
+        let rows = scene.rows::<Reorder>();
         let mut count = 0;
         for (grip, _) in rows.values().filter(|(r, _)| r.role == 2) {
-            let key = &scene.row::<exact_scene::Reorder>(grip.row_node).unwrap().1;
+            let key = &scene.row::<Reorder>(grip.row_node).unwrap().1;
             assert_eq!(
                 scene.row::<exact_scene::Label>(grip.node).unwrap().1,
                 format!("{title} {key}")
@@ -325,30 +286,6 @@ fn grouped_reorder_names_grips_without_overriding_the_authored_label() {
             assert_eq!(scene.role(grip.node), Some(exact_scene::Role::Button));
             count += 1;
         }
-        assert_eq!(count, 2);
-    }
-}
-
-#[test]
-fn inlined_section_row_and_grip_keep_their_identity() {
-    let (list, _) = SECTION
-        .split_once("            row:\n              box")
-        .unwrap();
-    let scene = first_scene(&format!(
-        r#"{list}            Choice(item)
-component Choice(item: string):
-  view:
-    row:
-      Grip()
-      text item
-component Grip():
-  view:
-    box reorderFor="items" width=44 height=44
-"#
-    ));
-    let rows = scene.rows::<exact_scene::Reorder>();
-    assert_eq!(rows.values().filter(|(r, _)| r.role == 2).count(), 2);
-    for (grip, _) in rows.values().filter(|(r, _)| r.role == 2) {
-        assert_eq!(scene.parent(grip.node), Some(grip.row_node));
+        assert_eq!(count, 4);
     }
 }

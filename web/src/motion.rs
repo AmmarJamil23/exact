@@ -56,15 +56,6 @@ impl Motion {
             "photo",
             motion.photo_geometry,
         );
-        let mixed = motion.reorder
-            && plan.nodes.iter().any(|node| {
-                node.node_type == exact_kernel_style::NodeType::List as u8
-                    && !node
-                        .handlers
-                        .iter()
-                        .any(|h| plan.handler(h).event == EventKind::Reorderdrop)
-            });
-        let module = crate::routes::select_template(&module, "mixed", mixed);
         let sections = motion.reorder && exact_core_plan::lists::uses_section_reorder(plan);
         let mut module = crate::routes::select_template(&module, "sections", sections);
         if sections {

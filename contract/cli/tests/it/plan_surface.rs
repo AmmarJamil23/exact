@@ -303,7 +303,7 @@ fn grouped_reorder_is_refused_before_writing_the_windows_or_terminal_plan() {
         let built = app.run(&["app.contract", "-o", "app.plan", flag, target, "--json"]);
         let said = crate::diagnostics::diagnostics(&built, 1);
         assert_eq!(said[0]["id"], "lower-reorder-collection");
-        assert_eq!(said[0]["line"], 8);
+        assert_eq!(said[0]["line"], 12);
         assert!(said[0]["message"]
             .as_str()
             .unwrap()

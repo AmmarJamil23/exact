@@ -6,7 +6,7 @@ impl Platform for Measured {
         let w = (count * size * 0.5).min(width);
         Metrics {
             width: w,
-            height: size * (count * size * 0.5 / width).ceil().max(1.),
+            height: size * (count * size * 0.5 / width.max(size * 0.5)).ceil().max(1.),
             baseline: size * 0.8,
         }
     }
@@ -1375,3 +1375,6 @@ fn only_the_complete_bundle_can_outlive_a_constructor() {
         assert_ne!(plan.as_ptr(), input.as_ptr());
     }
 }
+
+#[cfg(all(exact_native, feature = "gestures"))]
+mod section_reorder;

@@ -158,9 +158,10 @@ Without one of the two, a reviewer refuses the change.
   2026-12-18 under the owner's delegation for the backlog run, pending the
   owner's ratification. On iOS and the web the food log port may use
   `reorderdrop` and `reorderFor` in one string-keyed section of a
-  non-virtualized grouped list. Other sections stay fixed. A row can move
-  only inside its section. Ungrouped eager lists and transfers between
-  sections remain deferred.
+  non-virtualized grouped list. The settings view has one list, optional
+  status text and plain rows with one direct box grip per keyed row, as
+  specified in D3. Other sections stay fixed. Ungrouped eager lists and
+  transfers between sections remain deferred.
 
 - **Manual iOS update checks** (LLP 1207 D8, LLP 1172.014 E8), granted 2026-12-18 under the owner's delegation, pending ratification.
   The food log settings screen can call `deliveryCheck()` when the app

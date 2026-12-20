@@ -1,16 +1,25 @@
 component App:
-  state rows = ["a", "b"]
-  state moved = ""
-  action drop(item: string, before: string?):
-    moved = item
+  state rows = ["a", "b", "c", "d"]
+  state moved = "ready"
+  action drop(item: string, before: string?, event: ReorderEvent):
+    moved = item + "/" + (match before { case some(k) => k, case none => "end" }) + "/" + event.from + "/" + event.to
+    let rest = rows.filter(k => k != item)
+    let i = match before { case some(k) => rest.indexOf(k), case none => rest.length }
+    rows = rest.slice(0, i).concat([item]).concat(rest.slice(i))
   view:
     column:
-      list id="items" listStyle="inset-grouped" reorderdrop=drop:
+      text moved testId="payload"
+      list id="items" height=460 listStyle="inset-grouped" reorderdrop=drop:
         section:
           row:
             text "Top"
         section:
-          for item in rows key=item:
-            row:
-              box reorderFor="items"
+          header:
+            text "Agents"
+          for item, i in rows key=item:
+            row height=60:
+              box reorderFor="items" width=44 height=44 touch-action="none" aria-disabled=(item == "A")
               text item
+        section:
+          row:
+            text "Bottom"

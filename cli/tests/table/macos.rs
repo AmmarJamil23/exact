@@ -226,7 +226,7 @@ fn grouped_reorder_is_refused_at_the_list_on_unsupported_hosts() {
         assert_eq!(out.verdict, Verdict::Findings, "{cmd} {:?}", out.findings);
         assert_eq!(
             finding_sites(&out, "[lower-reorder-collection]"),
-            [("app.contract", 8)]
+            [("app.contract", 12)]
         );
         let refusal = finding(&out, "[lower-reorder-collection]").unwrap();
         assert!(
@@ -253,7 +253,7 @@ collection notes: Note key id origin:
     assert_eq!(out.verdict, Verdict::Findings, "{:?}", out.findings);
     assert_eq!(
         finding_sites(&out, "[lower-reorder-collection]"),
-        [("app.contract", 11)]
+        [("app.contract", 15)]
     );
     let repaired = source
         .replace(" reorderdrop=drop", "")

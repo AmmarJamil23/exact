@@ -412,114 +412,80 @@ fn a_lists_projection_is_its_list_style() {
     }
 }
 
-const GROUPED: &str = r#"component App:
-  state rows = ["a", "b"]
-  state moved = ""
-  action drop(item: string, before: string?):
-    moved = item
-  view:
-    list id="items" height=200 listStyle="inset-grouped" reorderdrop=drop:
-      section:
-        row:
-          text "Fixed"
-      section:
-        for item, i in rows key=item:
-          row:
-            box reorderFor="items" width=44 height=44
-            text item
-"#;
+const GROUPED: &str = include_str!("../../tests/fixtures/section-reorder.contract");
 
-#[test]
-fn grouped_reorder_requires_one_keyed_section_and_a_matching_grip() {
-    let source = GROUPED;
-    compile(source, false).unwrap();
-    let (_, keyed) = source.split_at(source.rfind("      section:").unwrap());
-    for invalid in [
-        format!("{source}      section:\n        section:\n          row:\n            text \"Nested\"\n"),
-        format!("{source}{keyed}"),
-        source.replace("key=item", "key=i"),
-        source.replace(r#"id="items" "#, ""),
-        source.replace(r#"reorderFor="items""#, r#"reorderFor="other""#),
-        source.replace(r#"reorderFor="items""#, ""),
-        source.replace("height=200", r#"reorderGroup="board" height=200"#),
-        source.replace("row:", r#"row reorderFor="items":"#),
-        format!("{source}        row:\n          text \"Extra\"\n"),
-    ] {
-        let errors = compile(&invalid, false).unwrap_err();
-        assert!(errors[0].id.starts_with("lower-reorder-"), "{errors:?}");
-    }
+fn refused_section(source: &str) {
+    let errors = compile(source, false).unwrap_err();
+    let e = &errors[0];
+    assert_eq!(e.id, "lower-reorder-collection", "{source}\n{errors:?}");
+    assert!(e.message.contains("remove `reorderdrop`"), "{e}");
+    let line = source.lines().nth(e.span.line as usize - 1).unwrap();
+    assert!(line.contains("reorderdrop"), "{e}");
 }
 
 #[test]
-fn grouped_reorder_refuses_a_list_inside_a_repeated_component() {
-    let component = GROUPED.replacen("component App:", "component Choices:", 1);
-    let source = format!(
-        "component App:\n  view:\n    column:\n      for i in [1, 2] key=i:\n        Choices()\n{component}"
-    );
-    let Err(errors) = compile(&source, false) else {
-        panic!("repeated list admitted");
-    };
-    let error = &errors[0];
-    assert_eq!(error.id, "lower-reorder-collection");
-    assert!(error.message.contains("outside"), "{error:?}");
-    assert!(source
-        .lines()
-        .nth(error.span.line as usize - 1)
-        .unwrap()
-        .contains("reorderdrop"));
-    compile(&source.replace(" reorderdrop=drop", ""), false).unwrap();
-}
-
-#[test]
-fn grouped_reorder_refuses_unreachable_or_ambiguous_grips_at_the_declaration() {
-    let source = GROUPED.replace(
-        "  view:",
-        "  action remove(id: string):\n    rows = rows.filter(k => k != id)\n  view:",
-    );
-    let mut admitted = Vec::new();
-    for (original, changed, marker) in [
-        (
-            "row:\n            box",
-            "row delete=remove(item):\n            box",
-            "delete",
-        ),
-        (
-            "row:\n            box",
-            r#"row role="button":
-            box"#,
-            "role",
-        ),
-        ("section:", r#"section reorderFor="items":"#, "reorderFor"),
-        (
-            "box reorderFor",
-            r#"box aria-labelledby=`move-${item}` reorderFor"#,
-            "aria-labelledby",
-        ),
-        (
-            "box reorderFor",
-            r#"link href="/" aria-label="Link" reorderFor"#,
-            "link",
-        ),
+fn grouped_reorder_uses_one_plain_loop_with_one_reachable_grip() {
+    let source = GROUPED.replace("  view:", "  action remove(id: string):\n    rows = rows.filter(k => k != id)\n  action hold():\n    rows = [\"a\"]\n  view:");
+    compile(&source, false).unwrap();
+    let section = "section:\n          header:";
+    let grip = "box reorderFor";
+    for (old, new) in [
+        ("height=60:", "height=60 delete=remove(item):"),
+        ("section:", "section reorderFor=\"items\":"),
+        (grip, "box display=(moved == \"ready\" ? \"flex\" : \"none\") reorderFor"),
+        (grip, "box aria-labelledby=`move-${item}` reorderFor"),
+        ("height=60:", "height=60 display=(item == \"a\" ? \"none\" : \"flex\"):"),
+        (section, "section id=\"items\":\n          header:"),
+        (section, "section id=(\"it\" + \"ems\"):\n          header:"),
+        (grip, "box gesture=\"long-press(duration=0.35)\" longpress=hold reorderFor"),
+        (section, "section role=\"button\" aria-label=\"Open\":\n          header:"),
+        ("column:", "link href=\"/\":"),
+        ("column:", "column role=\"button\":"),
+        ("text \"Bottom\"", "text \"Bottom\"\n      box reorderFor=\"items\" width=44 height=44"),
+        ("text \"Bottom\"", "text \"Bottom\"\n      list id=\"other\" listStyle=\"inset-grouped\":\n        section:\n          for v in rows key=v:\n            row:\n              box reorderFor=\"other\" width=44 height=44\n              text v"),
+        ("aria-disabled=(item == \"A\")\n              text item", "aria-disabled=(item == \"A\"):\n                text `Move ${item}`\n              text \"\""),
+        ("row:\n            text \"Bottom\"", "section:\n            row:\n              text \"Bottom\""),
+        ("height=60:", "height=60 role=\"button\":"),
+        ("height=60:", "height=60 press=hold:"),
+        ("height=60:", "height=60 class=Hidden:"),
+        (grip, "link href=\"/\" reorderFor"),
+        (grip, "box press=hold reorderFor"),
+        ("key=item", "key=i"),
+        ("height=60:", "height=0:"),
+        ("width=44", "width=0"),
+        ("id=\"items\" ", ""),
+        ("reorderFor=\"items\"", "reorderFor=\"other\""),
+        ("reorderFor=\"items\"", ""),
+        ("height=460", "reorderGroup=\"board\" height=460"),
+        ("text item", "box reorderFor=\"items\""),
+        ("row height=60:", "if true:\n              row height=60:"),
     ] {
-        let invalid = source.replacen(original, changed, 1);
+        let mut invalid = source.replacen(old, new, 1);
         assert_ne!(source, invalid);
-        let Err(errors) = compile(&invalid, false) else {
-            admitted.push(marker);
-            continue;
-        };
-        let error = &errors[0];
-        assert_eq!(error.id, "lower-reorder-collection", "{error:?}");
-        assert!(
-            invalid
-                .lines()
-                .nth(error.span.line as usize - 1)
-                .unwrap()
-                .contains(marker),
-            "{error:?}"
-        );
-        assert!(error.message.contains(marker), "{error:?}");
+        if new.contains("class=") {
+            invalid = format!("style Hidden:\n  display=\"none\"\n{invalid}");
+        }
+        if new.starts_with("if ") {
+            invalid = invalid.replace("              box", "                box").replace("              text item", "                text item");
+        }
+        refused_section(&invalid);
     }
-    assert!(admitted.is_empty(), "unexpectedly admitted {admitted:?}");
+}
+
+#[test]
+fn grouped_reorder_excludes_components_and_repeated_lists() {
+    let (list, _) = GROUPED.split_once("            row height").unwrap();
+    let component = GROUPED.replace("component App:", "component Choices:");
+    let (_, keyed) = GROUPED.split_once("text \"Top\"\n").unwrap();
+    for source in [
+        GROUPED.replace("in rows key=item", "in [1,2] key=item").replace(r#"item == "A""#, "item == 1"),
+        format!("{list}            Choice(item)\ncomponent Choice(item: string):\n  view:\n    row:\n      box reorderFor=\"items\" width=44 height=44\n      text item\n"),
+        format!("component App:\n  view:\n    column:\n      for i in [1, 2] key=i:\n        Choices()\n{component}"),
+        format!("{GROUPED}{keyed}"),
+    ] {
+        refused_section(&source);
+        compile(&source.replace(" reorderdrop=drop", ""), false).unwrap();
+    }
 }
 
 /// The press fixtures moved from `-exact-press-scale` to `:active` `scale`,

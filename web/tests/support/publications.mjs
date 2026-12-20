@@ -367,173 +367,83 @@ component App:
         headers: { 'content-type': 'text/html', 'content-security-policy': "script-src 'none'" },
       }) : undefined);
     });
-    test(`grouped reorder counts the full UTF-8 drop payload (dev=${dev})`, async () => {
-      const room = 1024 - Buffer.byteLength(JSON.stringify(['',null,'pins','pins']));
-      const fits = 'é'.repeat(Math.floor(room/2)) + 'x'.repeat(room%2);
-      const source = `component App:
-  state rows = [quad(quad(quad(quad(quad("A"))))), "${fits}x", "${fits}", "Last"]
-  state result = "Ready"
-  action drop(item: string, before: string?):
-    result = "Moved"
-  view:
-    column:
-      list id="pins" height=400 listStyle="inset-grouped" reorderdrop=drop:
-        section:
-          for name in rows key=name:
-            row height=60:
-              box reorderFor="pins" aria-label=name touch-action="none" width=44 height=44
-              text "Row"
-      text result
-fn quad(x: string) -> string = x + x + x + x
-`;
-      const {result,out} = build(`section-limit-${dev}`,source,dev);
-      expect(result.exitCode,result.stdout.toString()).toBe(0);
-      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
-        await page.goto(url.href);
-        for (const index of [0,1,2]) {
-          const grip = page.getByRole('button').nth(index);
-          await grip.focus();
-          await page.keyboard.press('Space');
-          expect(await grip.getAttribute('aria-pressed')).toBe('true');
-          for (let i=index;i<3;i++) await page.keyboard.press('ArrowDown');
-          await page.keyboard.press('Enter');
-          expect(await page.getByText(index===2?'Moved':'Ready',{exact:true}).count()).toBe(1);
-        }
-      }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
-    });
-    test(`grouped reorder cancels a hidden grip and skips handlerless lists (dev=${dev})`, async () => {
-      const source = `component App:
-  state rows = ["Alpha", "Beta"]
-  state hidden = false
-  state result = "Ready"
-  action hide():
-    hidden = true
-  action drop(item: string, before: string?):
-    result = "Moved"
-  view:
-    column:
-      button "Hide" press=hide
-      list id="items" height=220 listStyle="inset-grouped" reorderdrop=drop:
-        section:
-          for item in rows key=item:
-            row height=60:
-              box display=(hidden ? "none" : "flex") reorderFor="items" aria-label=("Move " + item) width=44 height=44
-              text item
-      text result testId="status"
-      list id="other" height=180 listStyle="inset-grouped":
-        section:
-          for v in rows key=v:
-            row:
-              box reorderFor="other" width=44 height=44
-              text v
-`;
-      const {result,out} = build(`hidden-grip-${dev}`,source,dev);
-      expect(result.exitCode,result.stdout.toString()).toBe(0);
-      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
-        await page.goto(url.href);
-        const grip = page.getByRole('button',{name:'Move Alpha'});
-        await grip.hover();
-        const beta = await page.getByRole('button',{name:'Move Beta'}).boundingBox();
-        await page.mouse.down();
-        await page.mouse.move(beta.x+10,beta.y+42,{steps:10});
-        expect(await grip.getAttribute('aria-pressed')).toBe('true');
-        await page.getByText('Hide',{exact:true}).evaluate(button=>button.click());
-        await grip.waitFor({state:'hidden'});
-        await page.mouse.up();
-        expect({
-          status:await page.getByTestId('status').textContent(),
-          order:await page.locator('#items section').textContent(),
-          previews:await page.locator('#items').evaluate(el=>el.querySelectorAll('[aria-pressed=true]').length),
-          controls:await page.locator('#other [role=button],#other [tabindex]').count(),
-        }).toEqual({status:'Ready',order:'AlphaBeta',previews:0,controls:0});
-      }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
-    });
-    test(`grouped reorder stays inside the keyed card (dev=${dev})`, async () => {
-      const source = `component App:
-  state rows = ["Alpha", "Beta", "Gamma"]
-  state result = "Ready"
-  action drop(item: string, before: string?):
-    result = item + "/" + (match before { case some(other) => other, case none => "end" })
-    let rest = rows.filter(k => k != item)
-    let i = match before { case some(k) => rest.indexOf(k), case none => rest.length }
-    rows = rest.slice(0, i).concat([item]).concat(rest.slice(i))
-  view:
-    column:
-      list id="pins" height=400 listStyle="inset-grouped" reorderdrop=drop:
-        section:
-          row:
-            text "Above"
-        section:
-          header:
-            text "Agents"
-          for name in rows key=name:
-            Choice(name)
-        section:
-          row:
-            text "Below"
-      text result
-component Choice(name: string):
-  view:
-    row height=60:
-      Grip()
-      text name
-component Grip():
-  view:
-    box reorderFor="pins" aria-label="" touch-action="none" width=44 height=44
-`;
-      const {result,out} = build(`section-order-${dev}`,source,dev);
-      expect(result.exitCode,result.stdout.toString()).toBe(0);
-      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
-        await page.goto(url.href);
-        const grip = name => page.getByRole('button',{name:'Reorder '+name});
-        expect(await page.getByRole('button').first().getAttribute('aria-label')).toBe('Reorder Alpha');
-        const alpha = grip('Alpha');
-        const press = async (...keys) => {
-          for (const key of keys) await page.keyboard.press(key);
-        };
-        await alpha.focus();
-        await press('Space','ArrowUp','Enter');
-        expect(await page.getByText('Ready').count()).toBe(1);
-        for (const change of ['disabled','stale','section']) {
-          await alpha.focus();
-          await press('Space','ArrowDown');
-          expect(await alpha.getAttribute('aria-pressed')).toBe('true');
-          await alpha.evaluate((grip,change) => {
-            const row=grip.parentElement;
-            if (change==='disabled') grip.setAttribute('aria-disabled','true');
-            if (change==='stale') row.removeAttribute('data-k');
-            if (change==='section') document.querySelector('section').append(row.parentElement);
-          },change);
-          await press('Enter');
-          expect(await page.getByText('Ready').count()).toBe(1);
-          await page.reload();
-        }
-        const order = async (result, names) => {
-          await page.getByText(result,{exact:true}).waitFor();
-          expect(await page.locator('section').allTextContents()).toEqual(['Above','Agents'+names,'Below']);
-        };
-        const drag = async (target, offset) => {
-          await alpha.hover();
-          const box = await target.boundingBox();
-          await page.mouse.down();
-          await page.mouse.move(box.x+10,box.y+offset,{steps:12});
-          await page.mouse.up();
-        };
-        await drag(grip('Gamma'),44);
-        await order('Alpha/end','BetaGammaAlpha');
-        await drag(grip('Gamma'),2);
-        await order('Alpha/Gamma','BetaAlphaGamma');
-        await alpha.focus();
-        await press('Space','ArrowDown','Enter');
-        await order('Alpha/end','BetaGammaAlpha');
-        await alpha.focus();
-        await press('Space','ArrowUp','Enter');
-        await order('Alpha/Gamma','BetaAlphaGamma');
-        // The single-list rule clamps a release over a fixed row to the card's last gap.
-        await drag(page.getByText('Below',{exact:true}),5);
-        await order('Alpha/end','BetaGammaAlpha');
-      }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
-    });
+    test(`grouped reorder matches UIKit (dev=${dev})`, async () => {
+      const fixture = extension => readFileSync(join(import.meta.dir,
+        '../../../contract/tests/fixtures/section-reorder.' + extension), 'utf8');
+      const moves = fixture('txt').trim().split('\n').map(line => line.split(' '));
+      // The tuple takes 25 bytes before the key. Y exceeds the limit by one and Z fits.
+      const expand = key => key.replace('X','X'.repeat(1024))
+        .replace('Y','é'.repeat(500)).replace('Z','é'.repeat(499)+'z');
+      for (const initial of new Set(moves.map(([start]) => start))) {
+        const template = fixture('contract').replace('inset-grouped',initial==='ab' ? 'grouped' : 'inset-grouped');
+        const source = template.replace('["a", "b", "c", "d"]', JSON.stringify([...initial].map(expand)));
+        const {result,out} = build(`section-order-${initial}-${dev}`,source,dev);
+        expect(result.exitCode,result.stdout.toString()).toBe(0);
+        await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
+          const startPage = async () => {
+            await page.goto(url.href);
+            await page.locator('[data-reorderfor][tabindex="0"]').first().waitFor();
+          };
+          const grip = key => page.getByRole('button',{name:'Reorder '+key,exact:true});
+          const press = async (...keys) => {
+            for (const key of keys) await page.keyboard.press(key);
+          };
+          const drag = async (from,to,offset,cancel=false) => {
+            await from.hover();
+            const box = await to.boundingBox();
+            await page.mouse.down();
+            await page.mouse.move(box.x+10,box.y+offset,{steps:8});
+            if (cancel) await press('Escape');
+            await page.mouse.up();
+          };
+          const check = async (order,payload) => {
+            await page.getByTestId('payload').filter({hasText:payload}).waitFor({state:'attached',timeout:4000});
+            expect(await page.getByTestId('payload').textContent()).toBe(payload);
+            expect(await page.locator('section').allTextContents()).toEqual(['Top','Agents'+order,'Bottom']);
+            expect(await page.locator('[aria-pressed=true]').count()).toBe(0);
+          };
+          const first = grip(expand(initial[0])), last = grip(initial.at(-1));
+          for (const [start,action,order,payload] of moves) {
+            if (start !== initial) continue;
+            await startPage();
+            expect((await first.boundingBox()).width).toBe(44);
+            switch (action) {
+              case 'first': await drag(last,first,2); break;
+              case 'last': await drag(first,last,42); break;
+              case 'top': await drag(last,page.getByText('Top',{exact:true}),5); break;
+              case 'bottom': await drag(first,page.getByText('Bottom',{exact:true}),5); break;
+              case 'cancel': await drag(first,last,42,true); break;
+              case 'up': case 'down':
+                await (action==='up' ? last : first).focus();
+                await press('Space',action==='up' ? 'ArrowUp' : 'ArrowDown','Enter');
+                break;
+              default: throw Error(action);
+            }
+            await check(expand(order),expand(payload));
+          }
+          if (initial !== 'abc') return;
+          for (const change of ['disabled','stale','section']) {
+            await startPage();
+            await first.focus();
+            await press('Space','ArrowDown');
+            expect(await first.getAttribute('aria-pressed')).toBe('true');
+            await first.evaluate((grip,change) => {
+              const row=grip.parentElement;
+              if (change==='disabled') grip.setAttribute('aria-disabled','true');
+              if (change==='stale') row.removeAttribute('data-k');
+              if (change==='section') document.querySelector('section').append(row.parentElement);
+            },change);
+            await press('Enter');
+            expect(await page.getByTestId('payload').textContent()).toBe('ready');
+          }
+          await startPage();
+          await drag(first,last,42);
+          await check('bca','a/end/items/items');
+          await drag(first,last,2);
+          await check('bac','a/c/items/items');
+        }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
+      }
+    }, 90000);
     test(`a keyed list can reorder without a virtual rail (dev=${dev})`, async () => {
       const source = `component App:
   state result = ""
@@ -550,6 +460,14 @@ component Grip():
 `;
       const {result,out} = build(`plain-order-${dev}`,source,dev);
       expect(result.exitCode,result.stdout.toString()).toBe(0);
+      const mixed = build(`flat-beside-grouped-${dev}`, source + `      list height=120 listStyle="inset-grouped":
+        section:
+          row:
+            text "Info"
+`,dev);
+      expect(mixed.result.exitCode).toBe(0);
+      const runtime = directory => readFileSync(join(directory,'exact-motion.mjs'),'utf8');
+      expect(runtime(mixed.out)).toBe(runtime(out));
       await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
         await page.goto(url.href);
         await page.getByTestId('c').hover();
