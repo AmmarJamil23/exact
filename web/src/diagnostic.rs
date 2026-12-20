@@ -14,6 +14,12 @@ pub(crate) const REGION_FALLBACK: Id = Id {
     severity: Severity::Warning,
     title: "The full route session is published",
 };
+pub(crate) const EXIT_SKIPPED: Id = Id {
+    name: "web.exit-skipped",
+    class: Class::Finding,
+    severity: Severity::Warning,
+    title: "The web skips exit animations during the beta",
+};
 pub(crate) const SHARE_TARGET: Id = Id {
     name: "web.share-target-get",
     class: Class::Finding,

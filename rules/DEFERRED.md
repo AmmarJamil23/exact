@@ -27,6 +27,10 @@ Without one of the two, a reviewer refuses the change.
 
 ## Platforms
 
+- **Web exit playback.** During the beta, shared components can declare
+  `-exact-exit-animation`. The web warns at each node and removes it immediately.
+  Playback follows the beta (LLP 1172.012 E4).
+
 - **watchOS and tvOS app hosts.** They follow the beta. Keep shared code compiling
   where it compiles today. The owner waiver of 2026-12-13 permits only the
   watchOS counter and tvOS scorekeeper to use the shared runtime without a shipping app,

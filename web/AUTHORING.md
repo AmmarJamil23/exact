@@ -42,6 +42,7 @@ component App:
   view:
     column:
       if top(nav).name == "about":
+        head title="About" description="Who keeps the field guide" image="/about.png" canonical="https://example.com/about" robots="noindex"
         h1 "About"
         text "## The field guide" markup="markdown"
       elif top(nav).name == "notfound":
@@ -59,21 +60,6 @@ component App:
 ```
 
 Place a `head` node in a page's view to set its document metadata: `title`, `description`, `image` (the `og:image` preview), `canonical` and `robots`. Exact prints the fields in the page's HTML. When the route or state changes which `head` is shown, Exact updates those fields, restores `app.json`'s `name` when no `head` sets `title`, and removes any omitted metadata tag. If several `head` nodes are shown, the deepest one wins for each field (or the later one at the same depth). `image` and `canonical` accept the same URLs as `image` and `link href`. A relative URL stays relative.
-
-```contract
-routes nav:
-  home "/" render=build
-  about "/about" render=build
-
-component App:
-  view:
-    column:
-      if top(nav).name == "about":
-        head title="About" description="Who keeps the field guide" image="/about.png" canonical="https://example.com/about" robots="noindex"
-        h1 "About"
-      else:
-        h1 "Field Notes"
-```
 
 ## Routes with parameters
 
@@ -109,15 +95,8 @@ component App:
 
 - **Static pages.** Links and browser controls can work without app script. A tab list can still need script for keyboard focus. Measure a release build because `--dev` can add inspection code.
 - **Interactive regions.** Exact puts the initial text or field value in the HTML and updates the existing DOM after activation. In the [counter example](../apps/web-fixture/counter), a press updates `/counter` while `/` stays static. From the checkout, run `exact --static-web build apps/web-fixture/counter --out dist-counter --json`. Compare the `raw` and `brotli` byte counts for `index.html` and `counter/index.html` in `result.files`.
-- **Browser sessions.** Parameterized routes, live URL bindings and navigation actions use a session to track the route. Supported visit state, live resources and controls can share it. Bindings and actions determine which code ships. Build errors point to the source when available. See [browser interactions](INTERACTIONS.md) for early input, editor shortcuts, dialog dismissal and [tooltips](INTERACTIONS.md#show-a-tooltip).
-
-### Preview another app
-
-See [Preview another app](INTERACTIONS.md#preview-another-app) for fixed and interactive iframe examples and the readiness callback.
-
-## Data layers and `app.ts`
-
-The [web data guide](DATA.md) covers declared sources, porting TypeScript logic, routed saves and recovery. Use [typed runs for a feed](DATA.md#formatted-replies-and-ordered-history) or [live Markdown for a selected document or a keyed transcript](DATA.md#preview-a-selected-markdown-document). The [streaming example](DATA.md#follow-a-declared-stream) receives ordered events on one connection.
+- **Browser sessions.** Parameterized routes, live URL bindings and navigation actions use a session to track the route. Supported visit state, live resources and controls can share it. Bindings and actions determine which code ships. Build errors point to the source when available. See [browser interactions](INTERACTIONS.md) for early input, editor shortcuts, dialog dismissal and [tooltips](INTERACTIONS.md#show-a-tooltip). See [Preview another app](INTERACTIONS.md#preview-another-app) for fixed and interactive iframe examples and the readiness callback.
+- **Data layers and `app.ts`.** The [web data guide](DATA.md) covers declared sources, porting TypeScript logic, routed saves and recovery. Use [typed runs for a feed](DATA.md#formatted-replies-and-ordered-history) or [live Markdown for a selected document or a keyed transcript](DATA.md#preview-a-selected-markdown-document). The [streaming example](DATA.md#follow-a-declared-stream) receives ordered events on one connection.
 
 ## Read the browser clock and color scheme
 
@@ -151,6 +130,7 @@ The [element and style reference](ELEMENTS-AND-STYLES.md) lists the HTML and CSS
 - To change a hover color with selection, declare a Forma token such as `tool-hover` with values for `selection=idle` and `selection=selected`. Set `-exact-mode=(on ? "selection=selected" : "selection=idle")` on the button and use `background-color="var(--tool-hover)"` in its `:hover` block.
 - On macOS, `-webkit-font-smoothing="antialiased"` requests grayscale smoothing. Omit it to use the browser default or set `"auto"` to reset an inherited choice. Browsers that do not support the property ignore it.
 - Use a Contract `keyframes` declaration and the `animation` shorthand on a standalone page (for example `animation="appear 200ms ease-out both"`). A state binding can switch between that shorthand and `"none"`, and a constant animation can ship zero JavaScript. See the [two-animation example](../contract/corpus/keyframes.contract).
+- During the beta, the web build and `exact check web` warn at each node with `-exact-exit-animation` because the browser removes it immediately without playing the exit.
 
 ### Publish gestures
 

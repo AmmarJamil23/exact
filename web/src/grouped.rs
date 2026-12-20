@@ -54,26 +54,7 @@ pub(crate) fn neutral(plan: &mut exact_plan::Plan) {
             removed.push(index as u32);
         }
     }
-    if !removed.is_empty() {
-        let remap = |at| at - removed.partition_point(|&index| index < at) as u32;
-        let ranges = plan
-            .nodes
-            .to_mut()
-            .iter_mut()
-            .map(|n| &mut n.bindings)
-            .chain(plan.looks.iter_mut().map(|look| &mut look.bindings));
-        for range in ranges {
-            let start = remap(range.start);
-            range.len = remap(range.start + range.len) - start;
-            range.start = start;
-        }
-        let mut index = 0;
-        plan.bindings.to_mut().retain(|_| {
-            let kept = removed.binary_search(&index).is_err();
-            index += 1;
-            kept
-        });
-    }
+    crate::plan::remove_bindings(plan, &removed);
 }
 
 // Walk backwards from returns through the joins that carry a value. A

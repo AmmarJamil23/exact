@@ -4,6 +4,16 @@ use contract_syntax::Span;
 use exact_kernel_style::StyleId;
 
 impl SourceMap {
+    /// Nodes that declare an exit, including through a class.
+    pub fn web_exit_nodes(&self) -> &[usize] {
+        self.sites.web_exits.as_ref().map_or(&[], |e| &e.nodes)
+    }
+
+    /// Binding indices used only for exit playback, in plan order.
+    pub fn web_exit_bindings(&self) -> &[u32] {
+        self.sites.web_exits.as_ref().map_or(&[], |e| &e.bindings)
+    }
+
     /// Style rows recorded for this node, including dial reads omitted from the plan.
     pub fn style_rows(&self, node: usize) -> impl Iterator<Item = StyleId> + '_ {
         self.sites.nodes.get(node).into_iter().flat_map(|site| {

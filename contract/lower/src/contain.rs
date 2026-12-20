@@ -54,34 +54,66 @@ pub fn contains_absolute(name: &str, value: &contract_syntax::Expr) -> bool {
     }
 }
 
-/// An element's attributes with `position: relative` added, when it is the
-/// containing block of its absolutely positioned descendants on every host
-/// and names no position: it has a [`contains_absolute`] attribute, scrolls
-/// by its tag, is a canvas (whose surface the page positions) or a Markdown
-/// editor (whose line markers it holds). `None` otherwise. An authored
-/// `position: static` there is refused.
-pub(crate) fn positioned(
+impl crate::Lowerer<'_> {
+    /// Add an implicit relative position where this node forms a containing
+    /// block. Report whether that position is needed only for exit playback.
+    pub(crate) fn positioned(
+        &self,
+        tag: &Tag,
+        attrs: &[contract_syntax::Attr],
+        in_svg: bool,
+        span: contract_syntax::Span,
+        instance: u32,
+        children: &[contract_syntax::Node],
+    ) -> Result<(Option<Vec<contract_syntax::Attr>>, bool), crate::LowerError> {
+        let host_transform = self.host_transforms.contains(&(span, instance));
+        let needed = |exits| {
+            needs_position(tag, attrs, in_svg, host_transform, exits, || {
+                !self.may_hold_absolute(children, exits)
+            })
+        };
+        if !needed(true)? {
+            return Ok((None, false));
+        }
+        // Preserve the shared plan. A web publication can drop a containing
+        // block that only the departing node or one of its ancestors needs.
+        let exit_only =
+            self.sites.as_ref().is_some_and(|s| s.web_exits.is_some()) && !needed(false)?;
+        let mut attrs = attrs.to_vec();
+        attrs.push(contract_syntax::Attr {
+            name: "position".into(),
+            value: contract_syntax::Expr::Str("relative".into(), span),
+            span,
+            written: crate::IMPLIED,
+        });
+        Ok((Some(attrs), exit_only))
+    }
+}
+
+fn needs_position(
     tag: &Tag,
     attrs: &[contract_syntax::Attr],
     in_svg: bool,
-    span: contract_syntax::Span,
     host_transform: bool,
+    exits: bool,
     holds_nothing: impl FnOnce() -> bool,
-) -> Result<Option<Vec<contract_syntax::Attr>>, crate::LowerError> {
+) -> Result<bool, crate::LowerError> {
     use contract_syntax::Expr;
     let literal =
         |a: &contract_syntax::Attr, v: &str| matches!(&a.value, Expr::Str(s, _) if s == v);
     let contains = !in_svg
         && !tag.node_type.is_svg_element()
         && (host_transform
-            || attrs.iter().any(|a| contains_absolute(&a.name, &a.value))
+            || attrs.iter().any(|a| {
+                (exits || a.name != "-exact-exit-animation") && contains_absolute(&a.name, &a.value)
+            })
             || tag.node_type.scrolls_by_default()
             || tag.node_type == NodeType::Canvas
             || attrs
                 .iter()
                 .any(|a| a.name == "markup" && literal(a, "markdown")));
     if !contains {
-        return Ok(None);
+        return Ok(false);
     }
     match attrs.iter().find(|a| a.name == "position") {
         Some(a) if literal(a, "static") => crate::err(
@@ -96,7 +128,7 @@ pub(crate) fn positioned(
                 if PositionType::from_name(v).is_none()
                     && !StyleValue::text_unsets(v, StyleId::PositionType)) =>
         {
-            Ok(None)
+            Ok(false)
         }
         // A bound position is fine when every value it can take is positioned.
         Some(a) if !always_positioned(&a.value) => crate::err(
@@ -104,8 +136,8 @@ pub(crate) fn positioned(
             "a bound `position` on a box that clips, scrolls, transforms or animates: such a box is the containing block of its absolutely positioned descendants on every host, so every value its position can take must be `relative`, `absolute` or `sticky`",
             a.span,
         ),
-        Some(_) => Ok(None),
-        None if tag.fixed_styles.iter().any(|(id, _)| *id == StyleId::PositionType) => Ok(None),
+        Some(_) => Ok(false),
+        None if tag.fixed_styles.iter().any(|(id, _)| *id == StyleId::PositionType) => Ok(false),
         // Only its own rows (it clips, transforms or animates) and nothing
         // absolute can be under it (`Lowerer::may_hold_absolute`): it is the
         // containing block of nothing, and a positioned box costs a host a
@@ -131,18 +163,9 @@ pub(crate) fn positioned(
             })
             && holds_nothing() =>
         {
-            Ok(None)
+            Ok(false)
         }
-        None => {
-            let mut attrs = attrs.to_vec();
-            attrs.push(contract_syntax::Attr {
-                name: "position".into(),
-                value: Expr::Str("relative".into(), span),
-                span,
-                written: crate::IMPLIED,
-            });
-            Ok(Some(attrs))
-        }
+        None => Ok(true),
     }
 }
 /// Whether every value a `position` expression can take is positioned: a

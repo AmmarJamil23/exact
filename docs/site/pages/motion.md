@@ -96,7 +96,7 @@ component Banner:
 
 | Style | Web | iOS | macOS | Android | Linux |
 | --- | --- | --- | --- | --- | --- |
-| `-exact-exit-animation` | Refused | Yes | Yes | Not yet | Refused |
+| `-exact-exit-animation` | Immediate removal with a warning during the beta | Yes | Yes | Not yet | Refused |
 | `-exact-layout-transition` | Refused | Yes | Yes | Yes | Refused |
 
 - macOS supports the same tracks on entry and exit. iOS skips an exit animation under Reduce Motion, when the view is not in a window, and when the element is in a screen that is closing or under an alert.
@@ -276,7 +276,7 @@ A pattern is `Version` 1.0 with at least one event. Event types are `HapticTrans
 | `lower-attr-value` | All | A `transition` names a layout property, has more than 8 entries or gives a spring a duration, or an `animation` uses a spring. |
 | `lower-gesture-spec` | All | A `gesture` string does not parse. |
 | `lower-gesture-handler` | All | A gesture handler has no matching clause, such as `swiperight` on `swipe(left)`, or `pan=` sits beside `detents(...)`. |
-| `web.static-required` | Web | An exit animation, a layout transition, an `:active` scale, a `translate` transition, or a node whose only bound styles are `opacity`, `background-color` or `color`. |
+| `web.static-required` | Web | A layout transition, an `:active` scale, a `translate` transition, or a node whose only bound styles are `opacity`, `background-color` or `color`. |
 | `value.style.transition` | iOS, macOS | A transition property or easing the host does not animate. |
 | `value.style.layout_transition` | Android | A layout transition on an element with children. |
 | `value.style.press_haptic` | macOS, Android, Linux | `-exact-press-haptic`. |

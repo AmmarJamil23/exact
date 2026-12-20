@@ -280,7 +280,10 @@ fn prepare_for(
                     .expect("The emission plan already compiled");
                 &compiled
             };
-            let mut errors = census.diagnostics(&plan::Plan::new(plan), map, &app);
+            // The binding indices in refusals refer to the projected plan.
+            let mut projected = plan.clone();
+            project_styles(&mut projected, map);
+            let mut errors = census.diagnostics(&plan::Plan::new(&projected), map, &app);
             if let Err(d) = result {
                 errors.push(*d);
             }
@@ -290,6 +293,11 @@ fn prepare_for(
             Err(errors)
         }
     }
+}
+
+fn project_styles(plan: &mut exact_plan::Plan, map: &contract::SourceMap) {
+    plan::remove_bindings(plan, map.web_exit_bindings());
+    grouped::neutral(plan);
 }
 
 fn prepare_inner(
@@ -436,7 +444,7 @@ fn prepare_inner(
     app_data::delivery(&mut compiled, admitted, !options.development)?;
     admission::authored_data(manifest)?;
     admission::omit_native_hatch_props(&mut compiled);
-    grouped::neutral(&mut compiled);
+    project_styles(&mut compiled, map);
     let reading = timed();
     let compiled_text = map.compiled_sources().collect::<BTreeMap<_, _>>();
     // Reuse the SourceMap's already-loaded sources and design directly instead of
@@ -1101,6 +1109,16 @@ fn prepare_inner(
     }
     let mut ranges = provenance::NodeRanges::new(map);
     let mut warnings = collected.warnings;
+    for &site in map.web_exit_nodes() {
+        let mut note = Diagnostic::new(
+            diagnostic::EXIT_SKIPPED,
+            "During the beta, the web removes this node immediately and skips `-exact-exit-animation`.",
+        );
+        note.range = ranges.range(site, &app).ok();
+        note.actual = projection::props::literal(&plan, site, exact_kernel_style::PropId::TestId);
+        note.doc = "web/AUTHORING.md#colors-themes-and-animation".into();
+        warnings.push(note);
+    }
     for site in readonly_sites {
         warnings.push(control::readonly_diagnostic(ranges.range(site, &app).ok()));
     }

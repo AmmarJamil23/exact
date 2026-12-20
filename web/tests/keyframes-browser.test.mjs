@@ -15,6 +15,50 @@ component App:
     text "Static" testId="mark" animation="fade 1s linear both paused"
 `;
 
+const exits = `keyframes leave:
+  to opacity=0
+component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle
+      if shown:
+        column height=48 testId="banner" -exact-exit-animation="leave 1s both":
+          text "Update ready"
+      text (shown ? "Visible" : "Hidden") testId="next"
+`;
+
+async function checkExit(page) {
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({reducedMotion});
+    const result = await page.evaluate(async () => {
+      const banner = () => document.querySelector('[data-testid="banner"]');
+      const next = () => document.querySelector('[data-testid="next"]');
+      const original = banner();
+      const top = original.getBoundingClientRect().top;
+      // Observe the state change in the same patch, without waiting for an exit.
+      const toggle = label => new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          if (next()?.textContent === label) {
+            observer.disconnect();
+            resolve();
+          }
+        });
+        observer.observe(document.body, {subtree: true, childList: true, characterData: true});
+        document.querySelector('button').click();
+      });
+      await toggle('Hidden');
+      const hidden = [original.isConnected, !!banner(), document.getAnimations().length,
+        next().getBoundingClientRect().top - top];
+      await toggle('Visible');
+      return [hidden, banner() !== original, document.querySelectorAll('[data-testid="banner"]').length];
+    });
+    expect(result).toEqual([[false, false, 0, 0], true, 1]);
+  }
+}
+
 const scroll = `keyframes grow:
   from scale=0.5
   to scale=1
@@ -65,7 +109,7 @@ test('the browser runs the document’s selected keyframes and changes animation
     browser = await suiteBrowser();
     const live = readFileSync(resolve(root, 'contract/corpus/keyframes.contract'), 'utf8');
     const cli = webPublisher(process.env.EXACT_BIN);
-    for (const [name, source] of [['live', live], ['still', still], ['scroll', scroll]]) {
+    for (const [name, source] of [['live', live], ['still', still], ['scroll', scroll], ['exits', exits]]) {
       writeFileSync(resolve(app, 'app.contract'), unused + source);
       for (const dev of [false, true]) {
         site = resolve(app, name + (dev ? '-dev' : '-release'));
@@ -79,7 +123,14 @@ test('the browser runs the document’s selected keyframes and changes animation
           const names = await page.evaluate(() => Array.from(document.styleSheets)
             .flatMap(sheet => Array.from(sheet.cssRules))
             .filter(rule => rule instanceof CSSKeyframesRule).map(rule => rule.name));
-          if (name === 'scroll') {
+          if (name === 'exits') {
+            const report = result.stdout.toString();
+            expect(report).toContain('app.contract:13:9');
+            expect(report).toContain('web.exit-skipped');
+            expect(report).toContain('banner');
+            expect(names).toEqual([]);
+            await checkExit(page);
+          } else if (name === 'scroll') {
             expect(names).toEqual(['grow']);
             await checkScroll(page);
           } else if (name === 'still') {

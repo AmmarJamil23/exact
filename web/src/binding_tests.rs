@@ -360,3 +360,112 @@ assert.throws(() => links('blue'), /Expected #RRGGBB/);
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn exit_animation_warns_per_node_and_leaves_no_published_bytes() {
+    let source = r#"keyframes leave:
+  to opacity=0
+style Fade:
+  opacity=0.8
+  -exact-exit-animation="leave 1s both"
+component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle
+      if shown:
+        text "Banner" class=Fade
+      else:
+        text "Hidden" class=Fade
+      text "Status" -exact-exit-animation=(shown ? "leave 1s" : "none")
+"#;
+    let plain = source
+        .replace("  -exact-exit-animation=\"leave 1s both\"\n", "")
+        .replace(
+            r#" -exact-exit-animation=(shown ? "leave 1s" : "none")"#,
+            "",
+        );
+    let (_dir, mut req) = crate::regressions_tests::fixture(&plain);
+    req.development = false;
+    let entry = req.app.join("app.contract");
+    let plain = crate::prepare(&req).unwrap();
+    assert!(plain.warnings.is_empty());
+    let checked = crate::check_source(&entry, source);
+    std::fs::write(&entry, source).unwrap();
+    let site = crate::prepare(&req).unwrap();
+    for (warnings, path) in [
+        (&checked, "app.contract"),
+        (&site.warnings, "app/app.contract"),
+    ] {
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        for (warning, (line, column)) in warnings.iter().zip([(14, 9), (16, 9), (17, 7)]) {
+            assert_eq!(warning.severity, exact_diag::Severity::Warning);
+            assert_eq!(warning.id, "web.exit-skipped");
+            assert!(warning.message.contains("-exact-exit-animation"));
+            let at = warning.range.as_ref().unwrap();
+            assert_eq!((at.file.as_str(), at.line, at.column), (path, line, column));
+        }
+    }
+    assert_eq!(plain.files, site.files);
+}
+
+#[test]
+fn exit_animation_keeps_contract_errors_and_other_motion_refusals() {
+    let source = r#"keyframes leave:
+  to opacity=0
+component App:
+  view:
+    column:
+      text "Banner" -exact-exit-animation="leave 1s"
+      text "Next" -exact-layout-transition="320ms ease"
+"#;
+    let (_dir, request) = crate::regressions_tests::fixture(source);
+    let entry = request.app.join("app.contract");
+    let layout = crate::regressions_tests::refused(&request, "layout_transition");
+    assert_eq!(layout.range.unwrap().line, 7);
+    assert!(layout.actual.unwrap().contains("-exact-layout-transition"));
+    for (bad, reason) in [
+        ("missing 1s", "no `keyframes missing`"),
+        ("leave bad 1s", "second name"),
+        ("leave 1s infinite", "must end"),
+        ("leave 1s paused", "must end"),
+    ] {
+        let invalid = source.replace("leave 1s", bad);
+        std::fs::write(&entry, &invalid).unwrap();
+        for errors in [
+            crate::check_source(&entry, &invalid),
+            crate::build_unmeasured(&request).findings,
+        ] {
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].severity, exact_diag::Severity::Error);
+            assert!(errors[0].message.contains(reason), "{errors:?}");
+            assert_eq!(errors[0].range.as_ref().unwrap().line, 6);
+        }
+    }
+}
+
+#[test]
+fn exit_animation_leaves_no_implied_containing_block() {
+    let source = r#"keyframes leave:
+  to opacity=0
+component App:
+  view:
+    column:
+      column overflow="hidden":
+        column -exact-exit-animation="leave 1s" z-index=1:
+          text "Banner"
+      column position="relative" animation="leave 1s" -exact-exit-animation="leave 1s":
+        text "Label"
+      column overflow="hidden" -exact-exit-animation="leave 1s":
+        text "Badge" position="absolute"
+"#;
+    let (_dir, mut req) = crate::regressions_tests::fixture(source);
+    req.development = false;
+    let site = crate::prepare(&req).unwrap();
+    let plain = source.replace(r#" -exact-exit-animation="leave 1s""#, "");
+    std::fs::write(req.app.join("app.contract"), plain).unwrap();
+    let plain = crate::prepare(&req).unwrap();
+    assert_eq!(site.files, plain.files);
+}
