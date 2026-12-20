@@ -23,7 +23,7 @@ import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, 
 import { homedir } from 'node:os';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compilerPaths, cargoInputPaths, depInfoOf, freshCompiler } from './cargo-dep-info.mjs';
+import { compilerPaths, cargoInputPaths, depInfoOf, freshCompiler, inputDigest } from './cargo-dep-info.mjs';
 export { freshCompiler } from './cargo-dep-info.mjs';
 import { cargoEnvironment, cargoOnPath } from './cargo-check.mjs';
 import { builtFilesystemHelper, cacheLockRoot, filesystemLock, offlineMiss } from './filesystem.mjs';
@@ -103,10 +103,12 @@ function differs(product, root = ROOT) {
 const glance = (entry, product) => sha(JSON.stringify([entry, product, product.inputs.map(([file]) => seen(resolve(ROOT, file))), seen(resolve(ROOT, 'Cargo.lock')), seen(resolve(ROOT, 'Cargo.toml'))]));
 const stampOf = (name, env) => resolve(ROOT, env.CARGO_TARGET_DIR || 'target', 'tools', `${name}.json`);
 
+const toolHashes = new Map();
 function productFile(set, name, product) {
   try {
     const path = resolve(set.dir, product.file), file = statSync(path);
     if (!file.isFile() || (product.size !== undefined && file.size !== product.size)) return null;
+    if (product.sha256 !== undefined && inputDigest(path, toolHashes) !== product.sha256) return null;
     if (process.platform !== 'win32' && EXECUTABLES.includes(name)) accessSync(path, constants.X_OK);
     return Array.isArray(product.inputs) && product.inputs.length ? path : null;
   } catch { return null; }
