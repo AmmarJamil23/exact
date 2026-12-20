@@ -188,6 +188,23 @@ test('deploy captures app.contract.d.ts when the index or HEAD tracks it', () =>
   expect(capture).toThrow('D  app/app.contract.d.ts');
 }, 30000);
 
+test('deploy sees a staged deletion in a workspace discovered through a file dependency', () => {
+  const { root, compiler, git, write, commit } = bridgingHarness('linked-types-');
+  const dir = join(root, 'app'), workspace = join(root, 'workspace');
+  write(join(dir, 'app.contract'), 'app Test\n');
+  write(join(dir, 'package.json'), '{"name":"client","dependencies":{"local":"file:../workspace/local"}}\n');
+  write(join(workspace, 'local/package.json'), '{"name":"local","version":"1.0.0"}\n');
+  write(join(workspace, 'local/app.contract'), 'app Local\n');
+  write(join(workspace, 'local/app.contract.d.ts'), 'export type Id = string;\n');
+  for (const repo of [dir, workspace]) {
+    git(repo, 'init', '-q');
+    commit(repo);
+  }
+  git(workspace, 'rm', '-q', 'local/app.contract.d.ts');
+  const app = { name: 'test', dir, workspace, manifest: {} };
+  expect(() => snapshotOf(app, { compiler }, dir)).toThrow('D  local/app.contract.d.ts');
+}, 30000);
+
 test('deploy installs a member with its own lock when the enclosing workspace has no lock', () => {
   const { root, compiler, run, git, write, commit } = bridgingHarness('member-lock-');
   const workspace = join(root, 'workspace'), dir = join(workspace, 'apps/client'), exact = join(root, 'exact');
@@ -1020,36 +1037,20 @@ test('sourcePaths escapes glob characters in app directory names (#2884)', () =>
 });
 
 test('snapshotOf captures a third-repository file: package that supplies only a GPU surface', () => {
-  const root = mkdtempSync(join(fixture, 'gpu-file-pkg-'));
-  const compiler = stubCompiler();
-  const git = (cwd, ...args) => {
-    const res = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
-    expect(res.status, res.stderr).toBe(0);
-    return res.stdout;
-  };
-  const initRepo = (cwd) => {
-    git(cwd, 'init', '-q');
-    git(cwd, 'add', '-A');
-    git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'init');
-  };
-  const exact = join(root, 'exact');
-  const appDir = join(root, 'app');
-  const skyDir = join(root, 'sky');
-  mkdirSync(exact, { recursive: true });
-  mkdirSync(appDir, { recursive: true });
-  mkdirSync(skyDir, { recursive: true });
-  writeFileSync(join(exact, 'README.md'), 'exact\n');
-  initRepo(exact);
-  writeFileSync(join(skyDir, 'package.json'), JSON.stringify({ name: 'sky', version: '0.1.0' }) + '\n');
-  writeFileSync(join(skyDir, 'exact.json'), JSON.stringify({ gpu: { crate: 'crate', surfaces: ['sky'] } }) + '\n');
-  initRepo(skyDir);
-  writeFileSync(join(appDir, 'app.contract'), 'component App\n  view\n    canvas surface=sky() width=100 height=100\n');
-  writeFileSync(join(appDir, 'app.json'), JSON.stringify({ name: 'App', app: { id: 'com.exact.skyapp', name: 'App' } }) + '\n');
-  writeFileSync(join(appDir, 'package.json'), JSON.stringify({ name: 'app', private: true, dependencies: { sky: 'file:../sky' } }) + '\n');
-  const installed = spawnSync(process.execPath, ['install'], { cwd: appDir, encoding: 'utf8' });
-  expect(installed.status, installed.stderr).toBe(0);
-  writeFileSync(join(appDir, '.gitignore'), 'node_modules/\n');
-  initRepo(appDir);
+  const { root, compiler, git, write, run, commit } = bridgingHarness('gpu-file-pkg-');
+  const exact = join(root, 'exact'), appDir = join(root, 'app'), skyDir = join(root, 'sky');
+  write(join(exact, 'README.md'), 'exact\n');
+  write(join(skyDir, 'package.json'), '{"name":"sky","version":"0.1.0"}\n');
+  write(join(skyDir, 'exact.json'), '{"gpu":{"crate":"crate","surfaces":["sky"]}}\n');
+  write(join(appDir, 'app.contract'), 'component App\n  view\n    canvas surface=sky() width=100 height=100\n');
+  write(join(appDir, 'app.json'), '{"name":"App","app":{"id":"com.exact.skyapp","name":"App"}}\n');
+  write(join(appDir, 'package.json'), '{"name":"app","private":true,"dependencies":{"sky":"file:../sky"}}\n');
+  run(appDir, process.execPath, 'install');
+  write(join(appDir, '.gitignore'), 'node_modules/\n');
+  for (const repo of [exact, skyDir, appDir]) {
+    git(repo, 'init', '-q');
+    commit(repo);
+  }
   const app = { name: 'app', dir: appDir, workspace: appDir, manifest: {} };
   const snapshot = snapshotOf(app, { compiler }, exact);
   try {

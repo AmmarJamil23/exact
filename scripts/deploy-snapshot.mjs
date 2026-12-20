@@ -721,12 +721,13 @@ export function snapshotOf(app, opts, exactRoot) {
   const cargo = cargoDependencyRoots(app, exactRoot);
   discover(cargo.repos);
   const sourcePathsByRepo = new Map();
-  const excludedPredicatesByRepo = new Map();
   const getSourcePaths = (repo) => {
     let info = sourcePathsByRepo.get(repo);
     if (!info) {
-      info = sourcePaths(repo, app, exactRoot, repos.get(repo)?.commit);
-      sourcePathsByRepo.set(repo, info);
+      const commit = repos.get(repo)?.commit;
+      info = sourcePaths(repo, app, exactRoot, commit);
+      // Package discovery can inspect a workspace before we know its HEAD. Capture needs both HEAD and the index.
+      if (commit) sourcePathsByRepo.set(repo, info);
     }
     return info;
   };
@@ -739,12 +740,8 @@ export function snapshotOf(app, opts, exactRoot) {
       repo = repoTop(probe, null);
       if (!repo) return () => false;
     }
-    let predicate = excludedPredicatesByRepo.get(repo);
-    if (!predicate) {
-      predicate = makeExcludedPredicate(repo, getSourcePaths(repo));
-      excludedPredicatesByRepo.set(repo, predicate);
-    }
-    return predicate;
+    const paths = getSourcePaths(repo);
+    return paths.isExcluded ??= makeExcludedPredicate(repo, paths);
   };
   discover(contractPackageRoots(app, exactRoot, compiler, excludedFor));
   const sourceList = [...repos.values()].map((source) => ({ ...source,
