@@ -171,7 +171,6 @@ extension SessionView: UIScrollViewDelegate {
   func scrollViewDidEndScrollingAnimation(_ scroll: UIScrollView) {
     guard views[UInt32(clamping: scroll.tag)] === scroll, !scroll.isDragging else { return }
     (scroll as? CompletionScroll)?.requestedAnimation = false
-    setRowRasterScrollerActive(self, UInt32(clamping: scroll.tag), false)
     flushSkipped(scroll)
   }
   func scrollViewShouldScrollToTop(_ scroll: UIScrollView) -> Bool {
@@ -185,7 +184,6 @@ extension SessionView: UIScrollViewDelegate {
   func scrollViewDidScrollToTop(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
     guard views[id] === scroll, reports.scrollingToTop.remove(id) != nil else { return }
-    setRowRasterScrollerActive(self, id, false)
     flushSkipped(scroll)
   }
   func scrollViewDidEndDragging(_ scroll: UIScrollView, willDecelerate decelerate: Bool) {
@@ -193,19 +191,18 @@ extension SessionView: UIScrollViewDelegate {
     if scroll.panGestureRecognizer.state == .cancelled {
       reports.moved.removeValue(forKey: UInt32(clamping: scroll.tag))
     }
-    if !decelerate {
-      setRowRasterScrollerActive(self, UInt32(clamping: scroll.tag), false)
-      flushSkipped(scroll)
-    }
+    if !decelerate { flushSkipped(scroll) }
   }
   func scrollViewDidEndDecelerating(_ scroll: UIScrollView) {
     guard !scroll.isDragging else { return }
-    setRowRasterScrollerActive(self, UInt32(clamping: scroll.tag), false)
+    let id = UInt32(clamping: scroll.tag)
+    if views[id] == nil { return setRowRasterScrollerActive(self, id, false) }
     flushSkipped(scroll)
   }
   private func flushSkipped(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
     guard views[id] === scroll else { return }
+    endSnap(self, scroll)
     resumeListPlacementsHook(self, scroll)
     reports.settleWork.removeValue(forKey: id)?.cancel()
     setRowRasterScrollerActive(self, id, false)
@@ -426,4 +423,5 @@ private func rebalanceImagePriorities(_: some UIView) {}
 private func scrollDragStartHook(_: some UIView, _: UInt32) {}
 private func beginListGestureHook(_: some UIView, _: UIScrollView) {}
 private func resumeListPlacementsHook(_: some UIView, _: UIScrollView) {}
+private func endSnap(_: some UIView, _: UIScrollView) {}
 private func beginSnapDrag(_: some UIView, _: UIScrollView) {}
