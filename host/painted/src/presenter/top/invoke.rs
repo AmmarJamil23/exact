@@ -213,19 +213,19 @@ impl<D: DataSource> Presenter<D> {
         if !self.desktop_overlays() || repeat || held.shift || held.ctrl || held.alt || held.meta {
             return false;
         }
-        if self.host.kernel().role_menu_button(id, name).is_none() {
-            return false;
-        }
-        // The web runs a handler's commands before the key's default: a
-        // `focus(…)` the handlers asked for moves the focus first, and then
-        // the button no longer has it.
+        let target = |p: &Self| p.host.kernel().role_menu_button(id, name, &p.alert_roots());
+        // A handler's commands can move focus, change the open roots or
+        // retarget the button before its default action.
         if !self.commands.is_empty() {
+            if target(self).is_none() {
+                return false;
+            }
             self.run_commands_now();
             if self.focus != Some(id) {
                 return true;
             }
         }
-        let Some((menu, last)) = self.host.kernel().role_menu_button(id, name) else {
+        let Some((menu, last)) = target(self) else {
             return false;
         };
         if self.open_mode(menu).is_some() {

@@ -498,11 +498,10 @@ fn an_arrow_at_a_menu_button_opens_its_menu_at_an_end() {
     // that is no menu, 13 a tablist whose button 14 names the menu, 15 an
     // `aria-disabled` column whose buttons 16 and 17 (`aria-disabled="false"`)
     // name it, and 18 a button with an `href`, which the web makes a link.
-    let views = [9, 11, 13, 15];
     let mut ops: Vec<Op> = (1..=18)
         .map(|id| Op::CreateView {
             id,
-            node_type: if id == 1 || views.contains(&id) {
+            node_type: if matches!(id, 1 | 9 | 11 | 13 | 15) {
                 NodeType::View
             } else {
                 NodeType::Pressable
@@ -543,6 +542,7 @@ fn an_arrow_at_a_menu_button_opens_its_menu_at_an_end() {
         ops.push(Op::SetProp { id, prop, value });
     }
     for (id, children) in [
+        (1, (2..=9).chain([11, 13, 15, 18]).collect()),
         (9, vec![10]),
         (11, vec![12]),
         (13, vec![14]),
@@ -550,38 +550,23 @@ fn an_arrow_at_a_menu_button_opens_its_menu_at_an_end() {
     ] {
         ops.push(Op::SetChildren { id, children });
     }
-    ops.push(Op::SetChildren {
-        id: 1,
-        children: (2..=9).chain([11, 13, 15, 18]).collect(),
-    });
     ops.push(Op::AttachRoot { id: 1 });
     k.apply(0, 1, &ops).unwrap();
     let menu = k.node(9).unwrap().key;
+    let target = |button, key: &str| k.role_menu_button(button, key, &[]);
     for button in [2, 3, 4, 8, 17] {
-        assert_eq!(k.role_menu_button(button, "ArrowDown"), Some((menu, false)));
-        assert_eq!(k.role_menu_button(button, "ArrowUp"), Some((menu, true)));
+        assert_eq!(target(button, "ArrowDown"), Some((menu, false)));
+        assert_eq!(target(button, "ArrowUp"), Some((menu, true)));
     }
     for key in ["Enter", " ", "ArrowLeft", "ArrowRight", "Home", "End"] {
-        assert_eq!(k.role_menu_button(2, key), None, "{key}");
+        assert_eq!(target(2, key), None, "{key}");
     }
-    for button in [5, 6] {
-        assert_eq!(k.role_menu_button(button, "ArrowDown"), None, "it hides");
+    // Hide commands, a plain popover, grouped buttons, an aria-disabled parent and a link.
+    for button in [5, 6, 7, 10, 14, 16, 18] {
+        assert_eq!(target(button, "ArrowDown"), None, "button {button}");
     }
-    assert_eq!(k.role_menu_button(7, "ArrowDown"), None, "no menu");
-    for button in [10, 14] {
-        assert_eq!(k.role_menu_button(button, "ArrowDown"), None, "in a group");
-    }
-    assert_eq!(
-        k.role_menu_button(16, "ArrowDown"),
-        None,
-        "aria-disabled above"
-    );
-    assert_eq!(k.role_menu_button(18, "ArrowDown"), None, "a link");
     assert!(k.role_menu_disabled(16) && !k.role_menu_disabled(17));
-    assert!(
-        !k.role_menu_disabled(10) && !k.role_menu_disabled(99),
-        "none set"
-    );
+    assert!(!k.role_menu_disabled(10) && !k.role_menu_disabled(99));
     let mut batch = 1;
     let mut set = |k: &mut Kernel, id, prop, on| {
         batch += 1;
@@ -591,9 +576,15 @@ fn an_arrow_at_a_menu_button_opens_its_menu_at_an_end() {
     };
     for prop in [PropId::AccessibilityDisabled, PropId::Disabled] {
         set(&mut k, 2, prop, true);
-        assert_eq!(k.role_menu_button(2, "ArrowDown"), None, "{prop:?} button");
+        assert_eq!(k.role_menu_button(2, "ArrowDown", &[]), None, "{prop:?}");
         set(&mut k, 2, prop, false);
     }
+    // Inside an open root the inert page no longer blocks a menu button.
+    set(&mut k, 1, PropId::Inert, true);
+    assert_eq!(k.role_menu_button(17, "ArrowUp", &[]), None);
+    assert_eq!(k.role_menu_button(17, "ArrowUp", &[15]), Some((menu, true)));
+    set(&mut k, 15, PropId::Inert, true);
+    assert_eq!(k.role_menu_button(17, "ArrowUp", &[15]), None);
     // `disabled` is the surface's to read on a row; `aria-disabled` is this.
     set(&mut k, 10, PropId::Disabled, true);
     assert!(!k.role_menu_disabled(10));

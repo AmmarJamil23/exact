@@ -1001,7 +1001,12 @@ impl Kernel {
     /// to that group, and for a button that shows or toggles no menu by
     /// HTML's rule (`Invocation::of`). The host knows whether the menu is
     /// already open and which modifiers are held.
-    pub fn role_menu_button(&self, invoker: ViewId, key: &str) -> Option<(crate::NodeKey, bool)> {
+    pub fn role_menu_button(
+        &self,
+        invoker: ViewId,
+        key: &str,
+        shown: &[ViewId],
+    ) -> Option<(crate::NodeKey, bool)> {
         let last = match key {
             "ArrowDown" => false,
             "ArrowUp" => true,
@@ -1012,7 +1017,7 @@ impl Kernel {
             let role = node.props.str(PropId::AccessibilityRole);
             matches!(role, Some("tablist" | "menu")).then_some(())
         };
-        if !self.role_eligible_in(invoker, &[])
+        if !self.role_eligible_in(invoker, shown)
             || self.role_menu_disabled(invoker)
             || self.closest(invoker, grouped).is_some()
         {
