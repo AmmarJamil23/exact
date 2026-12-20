@@ -101,6 +101,8 @@ export const chromeShading = `
     vec3 rb = reflect(view, normalize(n * vec3(1.0 - k, 1.0 - k, 1.0)));
     float reflectionSpread = spread + (1.0 - faceMotion) * 1.5;
     vec3 color = vec3(environment(rr, reflectionSpread).r, environment(rg, reflectionSpread).g, environment(rb, reflectionSpread).b);
+    float form = smoothstep(-0.2, 0.8, dot(normal, normalize(vec3(-0.45, 0.55, 0.7))));
+    color *= mix(0.72, 1.0, form);
     // Rear-facing lights concentrate the sharp reflections at grazing angles.
     vec3 light = studioDirection(rg);
     float key = pow(max(dot(light, normalize(vec3(-0.35, 0.65, -0.68))), 0.0), 12.0);

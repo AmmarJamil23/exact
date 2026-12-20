@@ -2,7 +2,7 @@ import { Group, Mesh, ShaderMaterial, SphereGeometry, Vector2 } from 'three';
 import { chromeEnvironment, chromeShading } from './vgpu-chrome.mjs';
 
 export function pearl(renderer, onReady, onError) {
-  const duration = 0.22, rotationDuration = 0.3;
+  const duration = 0.65, rotationDuration = 0.3;
   const loading = new AbortController();
   let environment, ready = false;
   // Its perspective silhouette spans the inner guides, 195.708 of the grid's 522 units.
@@ -32,7 +32,13 @@ export function pearl(renderer, onReady, onError) {
       ${chromeShading}
       uniform float opacity;
       void main() {
-        gl_FragColor = vec4(chromeColor(), opacity);
+        vec2 uv = normalize(surfaceNormal).xy * vec2(0.5, -0.5) + 0.5;
+        float ripple = sin(uv.x * 12.0 + uv.y * 7.0) * 0.045
+          + sin(uv.x * 25.0 - uv.y * 11.0) * 0.025;
+        float front = opacity * 1.6 - 0.3;
+        float diagonal = (uv.x + uv.y) * 0.5;
+        float revealed = smoothstep(diagonal + ripple - 0.22, diagonal + ripple + 0.22, front);
+        gl_FragColor = vec4(chromeColor(), opacity * revealed);
       }
     `,
   });
@@ -52,7 +58,7 @@ export function pearl(renderer, onReady, onError) {
     update(time, tilt) {
       uniforms.studioTilt.value.set(tilt.y, tilt.x);
       const appearance = Math.max(0, Math.min(1, time / duration));
-      const appeared = 1 - (1 - appearance) ** 3;
+      const appeared = appearance * appearance * (3 - 2 * appearance);
       sphere.scale.setScalar(0.88 + appeared * 0.12);
       uniforms.opacity.value = appeared;
       uniforms.flowTime.value = Math.max(0, time - duration);

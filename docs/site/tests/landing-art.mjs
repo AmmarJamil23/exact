@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { decodePng } from '../../../tools/browser/png.mjs';
 
 export function registerLandingArtTests({ visit, withPage }) {
-  test('the landing pearl traces its grid, scales and fades directly into chrome with a moving chromatic edge and supports deliberate input with reduced motion', () => withPage({ reducedMotion: 'no-preference', colorScheme: 'light' }, async page => {
+  test('the landing pearl traces its grid, scales and fades through a diagonal chrome swipe with a moving chromatic edge and supports deliberate input with reduced motion', () => withPage({ reducedMotion: 'no-preference', colorScheme: 'light' }, async page => {
     const errors = [], artRequests = [];
     const cdp = await page.context().newCDPSession(page);
     const setMedia = (gamut, motion) => cdp.send('Emulation.setEmulatedMedia', { features: [
@@ -63,7 +63,8 @@ export function registerLandingArtTests({ visit, withPage }) {
         context.drawImage(grid, 0, 0);
         const base = context.getImageData(0, 0, canvas.width, canvas.height).data;
         let painted = 0, vivid = 0;
-        const tones = [], centerTones = [], outerTones = [], edgeTones = [], edgeSamples = [];
+        const tones = [], outerTones = [], edgeTones = [], edgeSamples = [];
+        const diagonalContrast = [0, 0], diagonalCount = [0, 0];
         const innerRadius = Math.min(canvas.width, canvas.height) * 0.14;
         const luminance = offset => data[offset] * 0.2126 + data[offset + 1] * 0.7152 + data[offset + 2] * 0.0722;
         let minX = canvas.width, minY = canvas.height, maxX = 0, maxY = 0;
@@ -71,7 +72,6 @@ export function registerLandingArtTests({ visit, withPage }) {
           const x = i / 4 % canvas.width;
           const y = Math.floor(i / 4 / canvas.width);
           const radius = Math.hypot(x - canvas.width / 2, y - canvas.height / 2) / Math.min(canvas.width, canvas.height);
-          if (radius < 0.08) centerTones.push(luminance(i));
           if (radius > 0.15 && radius < 0.175) outerTones.push(luminance(i));
           if (radius > 0.17 && radius < 0.185) {
             edgeTones.push(Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]));
@@ -81,7 +81,13 @@ export function registerLandingArtTests({ visit, withPage }) {
             tones.push(luminance(i));
             if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 75) vivid++;
           }
-          if (Math.max(Math.abs(data[i] - base[i]), Math.abs(data[i + 1] - base[i + 1]), Math.abs(data[i + 2] - base[i + 2])) <= contrastThreshold) continue;
+          const contrast = Math.max(Math.abs(data[i] - base[i]), Math.abs(data[i + 1] - base[i + 1]), Math.abs(data[i + 2] - base[i + 2]));
+          const diagonal = x < canvas.width / 2 ? 0 : 1, offset = diagonal === 0 ? -0.08 : 0.08;
+          if (Math.abs(x / canvas.width - 0.5 - offset) < 0.012 && Math.abs(y / canvas.height - 0.5 - offset) < 0.012) {
+            diagonalContrast[diagonal] += contrast;
+            diagonalCount[diagonal]++;
+          }
+          if (contrast <= contrastThreshold) continue;
           minX = Math.min(minX, x); minY = Math.min(minY, y);
           maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
           painted++;
@@ -97,14 +103,12 @@ export function registerLandingArtTests({ visit, withPage }) {
           }
           return contrast > 10;
         });
-        for (const sample of [tones, centerTones, outerTones, edgeTones]) sample.sort((a, b) => a - b);
+        for (const sample of [tones, outerTones, edgeTones]) sample.sort((a, b) => a - b);
         return {
           painted, vivid, interior: tones.length,
           edgeSamples, edgeChroma: edgeTones[Math.floor(edgeTones.length * 0.95)],
           highlight: tones[Math.floor(tones.length * 0.95)], shadow: tones[Math.floor(tones.length * 0.1)],
-          stageLuminance: base[0] * 0.2126 + base[1] * 0.7152 + base[2] * 0.0722,
-          centerHighlight: centerTones[Math.floor(centerTones.length * 0.95)],
-          centerShadow: centerTones[Math.floor(centerTones.length * 0.1)],
+          diagonalContrast: diagonalContrast.map((value, i) => value / diagonalCount[i]),
           outerHighlight: outerTones[Math.floor(outerTones.length * 0.95)],
           gridMarks, width: maxX - minX + 1, height: maxY - minY + 1,
           centerX: (minX + maxX) / 2, centerY: (minY + maxY) / 2,
@@ -113,7 +117,7 @@ export function registerLandingArtTests({ visit, withPage }) {
       return {
         hash: createHash('sha256').update(png).digest('hex'), ...coverage,
         ...(style === artOnly ? { edgeChroma, edgeHash: createHash('sha256').update(new Int16Array(edgeSamples)).digest('hex') } : {}),
-        ...(style === gridOnly ? { rgba: decodePng(png).data } : {}),
+        ...(style === gridOnly || style === artOnly ? { rgba: decodePng(png).data } : {}),
       };
     };
     const control = page.locator('#landing-art');
@@ -137,23 +141,27 @@ export function registerLandingArtTests({ visit, withPage }) {
     expect((await pixels()).painted).toBe(0);
     await page.clock.runFor(180);
     expect((await pixels()).painted).toBe(0);
-    await page.clock.runFor(52);
+    await page.clock.runFor(300);
     const appearing = await pixels();
     expect(appearing.painted).toBeGreaterThan(100);
-    expect(appearing.centerHighlight - appearing.centerShadow).toBeGreaterThan(10);
-    await page.clock.runFor(68);
+    await page.clock.runFor(70);
     const fading = await pixels();
     expect(fading.width).toBeGreaterThan(appearing.width + 4);
-    expect(fading.centerHighlight - fading.centerShadow).toBeGreaterThan(appearing.centerHighlight - appearing.centerShadow + 10);
-    expect(appearing.centerShadow).toBeGreaterThan(fading.centerShadow + 10);
-    await page.clock.runFor(132);
+    await page.clock.runFor(316);
     const complete = await pixels();
     const completeGrid = await pixels(gridOnly);
     expect(completeGrid.gridMarks).toEqual([true, true, true, true, true, true]);
     expect(completeGrid.painted).toBeGreaterThan(earlyGrid.painted * 1.1);
     expect(complete.width).toBeGreaterThan(appearing.width + 8);
     expect(complete.width).toBeGreaterThanOrEqual(fading.width);
-    expect(appearing.stageLuminance - appearing.centerShadow).toBeLessThan((complete.stageLuminance - complete.centerShadow) * 0.5);
+    for (const contrast of complete.diagonalContrast) expect(contrast).toBeGreaterThan(10);
+    const revealed = frame => frame.diagonalContrast.map((contrast, i) => contrast / complete.diagonalContrast[i]);
+    const earlyReveal = revealed(appearing), midReveal = revealed(fading);
+    expect(earlyReveal[0]).toBeGreaterThan(0.03);
+    expect(earlyReveal[0]).toBeLessThan(0.5);
+    expect(midReveal[0]).toBeGreaterThan(earlyReveal[0] + 0.1);
+    expect(midReveal[0]).toBeLessThan(0.8);
+    expect(midReveal[0]).toBeGreaterThan(midReveal[1] + 0.3);
     const stageBox = await stage.boundingBox();
     expect(Math.abs(stageBox.width - 391.5)).toBeLessThan(1);
     const expectSphere = frame => {
@@ -199,15 +207,18 @@ export function registerLandingArtTests({ visit, withPage }) {
     await ready();
     const still = await pixels();
     const stillGrid = await pixels(gridOnly);
+    const expectSamePixels = (actual, expected) => {
+      expect(actual.length).toBe(expected.length);
+      // Repainting hairlines or equivalent tilt can round a channel by one level.
+      let difference = 0;
+      for (let i = 0; i < actual.length; i++) difference = Math.max(difference, Math.abs(actual[i] - expected[i]));
+      expect(difference).toBeLessThanOrEqual(1);
+    };
     const expectSameGrid = (actual, expected) => {
       const { hash: actualHash, rgba: actualRgba, ...actualCoverage } = actual;
       const { hash: expectedHash, rgba: expectedRgba, ...expectedCoverage } = expected;
       expect(actualCoverage).toEqual(expectedCoverage);
-      expect(actualRgba.length).toBe(expectedRgba.length);
-      // Repainting an SVG hairline can round its antialiasing by one channel level.
-      let difference = 0;
-      for (let i = 0; i < actualRgba.length; i++) difference = Math.max(difference, Math.abs(actualRgba[i] - expectedRgba[i]));
-      expect(difference).toBeLessThanOrEqual(1);
+      expectSamePixels(actualRgba, expectedRgba);
     };
     expectSameGrid(stillGrid, completeGrid);
     expect(Math.abs(still.width - complete.width)).toBeLessThanOrEqual(2);
@@ -234,9 +245,16 @@ export function registerLandingArtTests({ visit, withPage }) {
     const box = await control.boundingBox();
     await page.mouse.move(0, 0);
     const neutral = await pixels();
-    await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.4);
+    await control.press('ArrowRight');
+    await control.press('ArrowRight');
+    await control.evaluate(element => element.blur());
+    const keyboardTilt = await pixels();
+    await control.press('Escape');
+    await control.evaluate(element => element.blur());
+    await page.mouse.move(box.x + box.width * (0.5 + 0.3 / 0.88), box.y + box.height / 2);
     const hovered = await pixels();
     expect(hovered.hash).not.toBe(neutral.hash);
+    expectSamePixels(hovered.rgba, keyboardTilt.rgba);
     await page.clock.runFor(600);
     expect(await pixels()).toEqual(hovered);
     const nextPointer = () => control.evaluateHandle(element => ({
@@ -284,14 +302,16 @@ export function registerLandingArtTests({ visit, withPage }) {
     await visit(page, '/');
     await ready();
     background = await isolatedScreenshot(backgroundOnly);
-    await page.clock.runFor(1032);
+    await page.clock.runFor(1350);
     const darkAppearing = await pixels();
-    expect(darkAppearing.centerHighlight - darkAppearing.centerShadow).toBeGreaterThan(10);
-    await page.clock.runFor(200);
+    await page.clock.runFor(316);
     const darkComplete = await pixels();
     expectPearl(darkComplete);
-    expect(darkComplete.width).toBeGreaterThan(darkAppearing.width + 8);
-    expect(darkAppearing.centerHighlight - darkAppearing.stageLuminance).toBeLessThan((darkComplete.centerHighlight - darkComplete.stageLuminance) * 0.5);
+    expect(darkComplete.width).toBeGreaterThan(darkAppearing.width + 4);
+    const darkReveal = darkAppearing.diagonalContrast.map((contrast, i) => contrast / darkComplete.diagonalContrast[i]);
+    expect(darkReveal[0]).toBeGreaterThan(0.1);
+    expect(darkReveal[0]).toBeLessThan(0.8);
+    expect(darkReveal[0]).toBeGreaterThan(darkReveal[1] + 0.3);
 
     try {
       await setMedia('p3', 'reduce');

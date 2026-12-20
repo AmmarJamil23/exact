@@ -40,8 +40,8 @@ class LandingArt {
     this.element.addEventListener('pointermove', event => {
       if (!this.interactive || event.pointerType !== 'mouse') return;
       const box = this.element.getBoundingClientRect();
-      this.target.x = ((event.clientY - box.top) / box.height - 0.5) * 0.44;
-      this.target.y = ((event.clientX - box.left) / box.width - 0.5) * 0.44;
+      this.target.x = ((event.clientY - box.top) / box.height - 0.5) * 0.88;
+      this.target.y = ((event.clientX - box.left) / box.width - 0.5) * 0.88;
       if (this.reducedMotion) this.update();
     }, options);
     this.element.addEventListener('pointerleave', event => {
