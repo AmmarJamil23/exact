@@ -2022,13 +2022,11 @@ An app that takes updates on iPhone (`deploy.store.ios` is not `"0"`) needs a
 verification key in `deploy.signing.keys`. Without one, `share` stops before it builds,
 with code `update_keys_missing`. Add `"deploy": { "store": { "ios": "0" } }` to
 `app.json` for a build that takes no updates, or name a key.
-With `EXACT_EXPERIMENTAL=1`, `share` builds on Exact Build when this machine cannot build
-for iOS (no Xcode on a Mac, no Apple cross SDK on Linux, or another system), or on any
-machine when `EXACT_BUILD=1` is also set. The first such share stops with code `exact_build_login`
-and names a page where you sign in to Expo; then run
-`bun exact.mjs share --login <the number the page shows>`, which saves the token to
-`~/.exact-build-token`. `EXACT_BUILD_URL` names another instance of the service, whose
-token goes in a file of its own.
+With `EXACT_EXPERIMENTAL=1`, `share` uses Exact Build if this machine cannot build for iOS.
+Set `EXACT_BUILD=1` too to use it on any machine. Check [offline GPU dependencies](reference.md#offline-gpu-dependencies)
+before uploading. At `exact_build_login`, sign in to Expo on the page shown and run
+`bun exact.mjs share --login <number>`. This saves the token in `~/.exact-build-token`.
+An instance named by `EXACT_BUILD_URL` has a separate token file.
 The AppDrop link's label is the app's version: `version` in `app.json`, else a non-empty
 `EXACT_VERSION`, else `0.1.0`. A share that rebuilds nothing leaves the label as it is.
 

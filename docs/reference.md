@@ -9123,6 +9123,18 @@ calls still answer in the commit of the input that asked, and the source need no
 Use worker placement when most of a source's calls are slow, or its slow work cannot be split
 off into a closure.
 
+## Offline GPU dependencies
+
+A lockfile pins versions but carries no source. To build a [GPU module](recipes/gpu-module.md)
+offline, include any crates the builder lacks. For example, unpack `jpeg-decoder` 0.3.2 into
+`vendor/jpeg-decoder/` beside the app's `gpu/` directory. In `gpu/Cargo.toml`, add
+`jpeg-decoder = { path = "../vendor/jpeg-decoder", default-features = false }` under
+`[dependencies]`. Run `bun exact.mjs lock` and commit `Cargo.gpu.lock` if written.
+
+Under `gpu/vendor/`, Cargo can treat the decoder as a workspace member and look for
+`rayon` even with default features off. Check the layout with `cargo metadata --offline
+--no-deps --format-version 1` in `.exact/gpu/`. Only the app's crates belong in `workspace_members`.
+
 ## GPU device requirements
 
 A package declares `gpu.limits.required` and `gpu.limits.optional` as objects of

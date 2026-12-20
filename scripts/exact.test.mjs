@@ -1033,6 +1033,7 @@ test('docs prints the section on its words first, matching whole words', () => {
     return { where, text: text.slice(0, 40).join('\n') };
   };
   for (const [words, file, shows] of [
+    [['jpeg-decoder'], 'docs/reference.md', /path = "\.\.\/vendor\/jpeg-decoder", default-features = false/],
     [['web', 'tokens'], 'docs/recipes/web-sessions.md', /HttpOnly/],
     [['web', 'sessions'], 'docs/recipes/web-sessions.md', /HttpOnly/],
     [['HttpOnly'], 'docs/recipes/web-sessions.md', /cookie/],
