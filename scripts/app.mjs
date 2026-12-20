@@ -1333,12 +1333,12 @@ export function buildBake(app, platform, target, options = {}) {
     Object.assign(env, bakeWatchEnv(app));
     // The app's own web artifact builds std for size; a GPU crate keeps the toolchain's std.
     const sized=platform==='web'&&!gpuPackage(pkg);
-    // An Apple app's crate is an rlib to Cargo, so `--workspace` builds type-check it without
-    // bundling its whole dependency graph into a 700 MB archive nobody reads. The archive the
-    // app links is asked for here, where it is built to be launched.
+    // Keep the Apple crate an rlib for workspace checks. Only a launch build needs
+    // the static archive, which can reach 700 MB with all its dependencies.
     const archive=apple&&pkg.id===graph.root.id, at=graph.workspaces.get(pkg.id)??(gpuPackage(pkg)?gpuView(app):app);
-    const whole=wholeProgram(kind,options.profile??'release',env);
-    const args=[archive?'rustc':options.check?'check':'build',...(archive?['--crate-type','staticlib']:[]),...cargoReproducibilityFlags(at),...injectedProfiles(at),...whole,...(sized||watch?WEB_STD:[]),...(target==='wasm32-unknown-unknown'?wasmRemapFlags(at,sized?WEB_TOOLCHAIN:null,!at.manifest?.game&&usesWasmGetrandom(graph.metadata,pkg.id)?['--cfg','getrandom_backend="custom"']:[]):[]),'-p',pkg.name,'--target',target,'--profile',profile,...(unit.kind.includes('bin')?['--bin',unit.name]:['--lib']),...(gpuPackage(pkg)?['--config',`profile.${profile}.strip=false`]:[]),'--message-format=json-render-diagnostics'];
+    const whole = wholeProgram(kind, options.profile ?? 'release', env), bin = unit.kind.includes('bin');
+    const cargo = { workspace: at.workspace, metadata: graph.cargoGraphs.get(at.workspace), helper: platform === 'macos' && bin };
+    const args=[archive?'rustc':options.check?'check':'build',...(archive?['--crate-type','staticlib']:[]),...cargoReproducibilityFlags(at),...injectedProfiles(at),...whole,...(sized||watch?WEB_STD:[]),...(target==='wasm32-unknown-unknown'?wasmRemapFlags(at,sized?WEB_TOOLCHAIN:null,!at.manifest?.game&&usesWasmGetrandom(graph.metadata,pkg.id)?['--cfg','getrandom_backend="custom"']:[]):[]),'-p',cargo.helper?pkg.id:pkg.name,'--target',target,'--profile',profile,...(bin?['--bin',unit.name]:['--lib']),...(gpuPackage(pkg)?['--config',`profile.${profile}.strip=false`]:[]),'--message-format=json-render-diagnostics'];
     const outputs = buildOutputs(app,graph,env);
     if (archive && app.generated) generatedInputs = inputProducts([pkg.manifest_path, ...pkg.targets.map(t => t.src_path), ...generatedPin(app.dir)], app.workspace, outputs); // a generated workspace's host crate and the generated pin beside app.json, which this build may have written after its start, are bound by their bytes before Cargo reads them
     const linked = archive && options.link && !env.EXACT_RUST_BUNDLE && linkable(app,pkg);
@@ -1351,7 +1351,6 @@ export function buildBake(app, platform, target, options = {}) {
     if (linked) env.EXACT_BAKED = bakeLinked();
     const android = kind === 'android' && pkg.id === graph.root.id && options.androidPayload;
     if (android && app.manifest.game) generatedInputs = inputProducts(['app.json', 'keys.json', 'surfaces.json'].map(file => resolve(app.dir, '.shells', file)), app.dir, outputs);
-    const cargo = { workspace: at.workspace, metadata: graph.cargoGraphs.get(at.workspace), helper: platform === 'macos' && unit.kind.includes('bin') };
     const compile = () => {
       const shared = archive && env.EXACT_BAKED && !existsSync(resolve(app.dir,'data/Cargo.toml')) && env.CARGO_TARGET_DIR ? compiledBakeDir(env.EXACT_BAKED, resolve(env.CARGO_TARGET_DIR,'bake-compiled')) : null;
       const built = android ? buildAndroidBake(app,pkg,target,env,at.workspace,outputs,options.androidPayload(),(cargoEnv,recover) => buildCommand('cargo',args,at,cargoEnv,'inherit',recover),profile) :
@@ -1370,7 +1369,7 @@ export function buildBake(app, platform, target, options = {}) {
       if (a && existsSync(a) && readNativeStaticLibs(a) === null) { rmSync(a, { force: true }); ({ dir, stderr, output } = compile()); }
     }
     if (archive) archiveStderr = stderr;
-    messages.push(...output); roots.push({package:pkg.id,name:unit.name,bin:unit.kind.includes('bin')});
+    messages.push(...output); roots.push({package:pkg.id,name:unit.name,bin});
     recordInputs(output, { wholeLock: env.EXACT_BAKE_WHOLE_LOCK === '1', lockReaders: lockRead?.files ?? [], lockReaderPackages: lockRead?.packages ?? [] });
     if (dir) env.EXACT_BAKED = dir;
     else if (env.EXACT_BAKED) recordRustBake(env, outputs);

@@ -417,12 +417,12 @@ test.skipIf(process.platform !== 'darwin')('a Mac companion comes from the data 
     for (const [path, text] of Object.entries({
       ...host, 'Cargo.toml': host['Cargo.toml'] + '[workspace]\nmembers=["data"]\nexclude=["one","two"]\n[dependencies]\nmcp={path="data",default-features=false}\n',
       ...Object.fromEntries(['one', 'two'].flatMap((dep, i) => [
-        [`${dep}/Cargo.toml`, `[package]\nname="versioned"\nversion="${i+1}.0.0"\nedition="2021"\n`],
+        [`${dep}/Cargo.toml`, `[package]\nname="mcp"\nversion="${i+1}.0.0"\nedition="2021"\n`],
         [`${dep}/build.rs`, 'fn main(){ std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("value.rs"),env!("CARGO_PKG_VERSION_MAJOR")).unwrap(); }'],
         [`${dep}/src/lib.rs`, 'pub const VALUE: usize = include!(concat!(env!("OUT_DIR"), "/value.rs"));'],
       ])),
       'app.contract': 'component App\n  text "Receipt"\n',
-      'data/Cargo.toml': '[package]\nname="mcp"\nversion="0.1.0"\nedition="2021"\n[lib]\ncrate-type=["rlib","staticlib"]\n[features]\ndefault=["cli"]\ncli=[]\n[dependencies]\none={path="../one",package="versioned"}\ntwo={path="../two",package="versioned"}\n',
+      'data/Cargo.toml': '[package]\nname="mcp"\nversion="0.1.0"\nedition="2021"\n[lib]\ncrate-type=["rlib","staticlib"]\n[features]\ndefault=["cli"]\ncli=[]\n[dependencies]\none={path="../one",package="mcp"}\ntwo={path="../two",package="mcp"}\n',
       'data/build.rs': 'fn main() { std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("mode.rs"), cfg!(feature="cli").to_string()).unwrap(); }',
       'data/src/lib.rs': 'pub struct Data; pub const CLI: bool = include!(concat!(env!("OUT_DIR"), "/mode.rs"));',
       'data/src/bin/mcp.rs': 'fn main() { assert!(mcp::CLI); assert_eq!(one::VALUE + two::VALUE, 3); println!("ready {}", std::io::stdin().lines().next().unwrap().unwrap()); }',
