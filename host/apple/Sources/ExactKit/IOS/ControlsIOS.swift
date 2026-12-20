@@ -340,8 +340,8 @@ package final class ControlHost: NSObject {
                 let old = button.frame
                 guard old != frame else { continue }
                 button.frame = frame
-                // During a launch rotation UIKit can resize the glass but leave its content at the old center.
-                if button.isGlass, old.width > 0, frame.width > 0, old.width != frame.width { button.setNeedsLayout() }
+                // During a launch rotation UIKit can leave the title and symbol centered at the old width.
+                if old.width > 0, frame.width > 0, old.width != frame.width { button.setNeedsLayout() }
                 continue
             }
             family.configure(control, owner, checked: owner.props["checked"].map { $0 == "true" })
