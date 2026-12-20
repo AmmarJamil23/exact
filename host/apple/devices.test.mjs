@@ -12,6 +12,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createConnection, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { EventEmitter, once } from 'node:events';
+import {
+  childEnd, compiledTouchRunner, runnerKey, runnerStartFailure, thinTo, touchBridge,
+  checkSimulatorAccessibility, foundAccessibility, markHostedAccessibility, restoreAccessibility, withAccessibilityRuntime,
+} from './touches.mjs';
 
 test('simulator launches resolve the installed app bundle without touching its website data', async () => {
   const { simulatorAppContainer } = await import('./devices.mjs');
@@ -176,7 +180,6 @@ const phoneSdk = () => spawnSync('xcrun', ['--sdk', 'iphoneos', '--show-sdk-path
 const phoneRunnerTest = process.platform !== 'darwin' ? notApplicable('Darwin only')
   : need('iPhoneOS SDK', !phoneSdk() && 'need Xcode with its iPhoneOS platform: `xcrun --sdk iphoneos --show-sdk-path` fails.');
 phoneRunnerTest("a phone's touch runner has the test bundle's architecture alone, from an XCTRunner with several or with one", () => keepingToolchain(async () => {
-  const { compiledTouchRunner, runnerKey, thinTo } = await import('./touches.mjs');
   const { app } = compiledTouchRunner(runnerKey(true));
   const architectures = file => spawnSync('lipo', ['-archs', resolve(app, file)], { encoding: 'utf8' }).stdout.trim();
   expect(architectures('PlugIns/ExactTouches.xctest/ExactTouches')).toBe('arm64');
@@ -190,7 +193,6 @@ phoneRunnerTest("a phone's touch runner has the test bundle's architecture alone
 }), 120000);
 
 notApplicable(process.platform !== 'darwin' ? 'Darwin only' : !existsSync(XCODE) && `no ${XCODE}, the one installation useXcode falls back to`)('a touch runner is built with Xcode when xcode-select names the Command Line Tools', () => keepingToolchain(async () => {
-  const { runnerKey } = await import('./touches.mjs');
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-xcode-select-'));
   try {
     // `xcrun` stands in too: `runnerKey` asks it for the SDK's version where the SDK has no settings file.
@@ -205,7 +207,6 @@ notApplicable(process.platform !== 'darwin' ? 'Darwin only' : !existsSync(XCODE)
 }));
 
 test("the Mac connects to the phone's touch runner through the selected CoreDevice tunnel", async () => {
-  const { touchBridge } = await import('./touches.mjs');
   const target = { device: true, udid: 'selected-phone', appId: 'test.app' };
   const tunnel = 'fd12:3456:789a::1';
   const details = address => (cmd, args) => {
@@ -258,7 +259,6 @@ test("the Mac connects to the phone's touch runner through the selected CoreDevi
 });
 
 test("a phone's touch runner that stays silent names the sheet the phone may show", async () => {
-  const { runnerStartFailure } = await import('./touches.mjs');
   expect(runnerStartFailure('timeout', true, 'log')).toBe('the touch runner did not start (no hello in 30 s):\nlog\nThe phone may be showing Enable UI Automation: allow it there, then run again.');
   expect(runnerStartFailure('timeout', false, 'log')).toBe('the touch runner did not start (no hello in 30 s):\nlog');
   expect(runnerStartFailure({ code: 65, signal: null }, true, 'log')).toBe('the touch runner did not start (xcodebuild exited 65):\nlog');
@@ -267,7 +267,6 @@ test("a phone's touch runner that stays silent names the sheet the phone may sho
 });
 
 test("a touch runner's xcodebuild ends at its exit or at a failed spawn, not at a signal that could not be sent", async () => {
-  const { childEnd } = await import('./touches.mjs');
   const started = Object.assign(new EventEmitter(), { pid: 7 }), end = childEnd(started);
   started.emit('error', new Error('kill EPERM'));
   expect(await Promise.race([end, 'pending'])).toBe('pending');
@@ -279,7 +278,6 @@ test("a touch runner's xcodebuild ends at its exit or at a failed spawn, not at 
 });
 
 test('the simulator starts its touch runner on loopback even with a phone host override', async () => {
-  const { touchBridge } = await import('./touches.mjs');
   const before = process.env.EXACT_AGENT_HOST;
   process.env.EXACT_AGENT_HOST = 'localhost';
   try {
@@ -424,7 +422,6 @@ test('of several booted simulators, the one with the app installed; of several s
     expect(last()).toBe('C');
     // Installed on one: that one, though another is remembered, and it is remembered instead.
     process.env.HAS = 'A';
-    const { checkSimulatorAccessibility } = await import('./touches.mjs');
     console.warn = line => warnings.push(line);
     await checkSimulatorAccessibility(dir, 'com.example.app');
     await checkSimulatorAccessibility(dir, 'com.example.app');
@@ -536,7 +533,6 @@ test('a drive shows the software keyboard on a simulator it booted and puts the 
 });
 
 test('an AX launch loads the runtime before launch and restores its setting, including after failure', async () => {
-  const { withAccessibilityRuntime } = await import('./touches.mjs');
   // An unset key in each of `defaults`' wordings: macOS's, and iOS 27's for a key and for a whole domain.
   const UNSET = ['does not exist', "Error: Could not find key 'ApplicationAccessibilityEnabled' in domain 'com.apple.Accessibility'.", "Error: Domain 'com.apple.Accessibility' not found."];
   for (const [n, initial] of [undefined, undefined, undefined, '0', '1', 'NO'].entries()) {
@@ -576,7 +572,6 @@ test('an AX launch loads the runtime before launch and restores its setting, inc
 });
 
 test('the first simulator launch warns only for defaults already on, with a command for each', async () => {
-  const { withAccessibilityRuntime } = await import('./touches.mjs');
   const udid = 'warning-two-keys', said = [], reads = [], warn = console.warn;
   console.warn = line => said.push(line);
   try {
@@ -613,7 +608,6 @@ test('the first simulator launch warns only for defaults already on, with a comm
 });
 
 test('a drive excludes temporary keys held by live owners and reports those left by a dead owner', async () => {
-  const { foundAccessibility, markHostedAccessibility, restoreAccessibility, withAccessibilityRuntime } = await import('./touches.mjs');
   const udid = `warning-recovery-${process.pid}`, directory = resolve(homedir(), '.cache/exact/simulator-accessibility');
   const record = resolve(directory, `${udid}.json`);
   const liveRecord = resolve(directory, `${udid}-live.json`);
@@ -653,7 +647,6 @@ test('a drive excludes temporary keys held by live owners and reports those left
 });
 
 test('AX setup, launch and restoration share the simulator launch lock with ordinary drives', async () => {
-  const { withAccessibilityRuntime } = await import('./touches.mjs');
   const { simulatorDisplay } = await import('../../scripts/agent-launch.mjs');
   const udid = `runtime-lock-${process.pid}`;
   const unlocked = [];
@@ -672,7 +665,6 @@ test('AX setup, launch and restoration share the simulator launch lock with ordi
 });
 
 test('an AX restoration failure closes the launched carrier before releasing the app lock', async () => {
-  const { withAccessibilityRuntime } = await import('./touches.mjs');
   const { exclusiveIOS } = await import('../../scripts/agent-launch.mjs');
   const udid = `runtime-restore-${process.pid}`;
   for (const closeFails of [false, true]) {
@@ -698,7 +690,6 @@ test('an AX restoration failure closes the launched carrier before releasing the
 });
 
 test('touch restoration cannot disable accessibility between an AX read and launch', async () => {
-  const { restoreAccessibility, withAccessibilityRuntime } = await import('./touches.mjs');
   const { simulatorDisplay } = await import('../../scripts/agent-launch.mjs');
   const udid = `touch-restore-lock-${process.pid}`;
   let value = '1';
@@ -725,7 +716,6 @@ test('touch restoration cannot disable accessibility between an AX read and laun
 });
 
 test('touch cleanup inside a launch reuses its lock, and delayed cleanup takes the lock again', async () => {
-  const { restoreAccessibility, withAccessibilityRuntime } = await import('./touches.mjs');
   const { simulatorDisplay } = await import('../../scripts/agent-launch.mjs');
   const udid = `touch-nested-lock-${process.pid}`;
   const later = Promise.withResolvers();
@@ -744,7 +734,6 @@ test('touch cleanup inside a launch reuses its lock, and delayed cleanup takes t
 });
 
 test('a touch session records the accessibility keys it found and restores them, including pre-existing automation', async () => {
-  const { foundAccessibility, restoreAccessibility } = await import('./touches.mjs');
   // What a session found is recorded, and a session after one killed before its end takes that record, not the keys
   // the killed one left on.
   const dir = mkdtempSync(resolve(tmpdir(), 'touches-ax-')), record = resolve(dir, 'sim/U1.json');
