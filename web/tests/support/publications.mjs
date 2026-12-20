@@ -367,6 +367,14 @@ component App:
         headers: { 'content-type': 'text/html', 'content-security-policy': "script-src 'none'" },
       }) : undefined);
     });
+    async function reorder(name, source, run) {
+      const {result,out} = build(`${name}-${dev}`,source,dev);
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
+      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
+        await page.goto(url.href);
+        await run(page);
+      }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
+    }
     test(`grouped reorder counts the full UTF-8 drop payload (dev=${dev})`, async () => {
       const room = 1024 - Buffer.byteLength(JSON.stringify(['',null,'pins','pins']));
       const fits = 'é'.repeat(Math.floor(room/2)) + 'x'.repeat(room%2);
@@ -386,10 +394,7 @@ component App:
       text result
 fn quad(x: string) -> string = x + x + x + x
 `;
-      const {result,out} = build(`section-limit-${dev}`,source,dev);
-      expect(result.exitCode,result.stdout.toString()).toBe(0);
-      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
-        await page.goto(url.href);
+      await reorder(`section-limit`,source,async page => {
         for (const index of [0,1,2]) {
           const grip = page.getByRole('button').nth(index);
           await grip.focus();
@@ -399,9 +404,10 @@ fn quad(x: string) -> string = x + x + x + x
           await page.keyboard.press('Enter');
           expect(await page.getByText(index===2?'Moved':'Ready',{exact:true}).count()).toBe(1);
         }
-      }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
+      });
     });
-    test(`grouped reorder cancels a hidden grip and skips handlerless lists (dev=${dev})`, async () => {
+    for (const [property,hidden,visible] of [['display','none','flex'],['visibility','hidden','visible']])
+    test(`grouped reorder cancels a grip hidden by ${property} and skips handlerless lists (dev=${dev})`, async () => {
       const source = `component App:
   state rows = ["Alpha", "Beta"]
   state hidden = false
@@ -417,7 +423,7 @@ fn quad(x: string) -> string = x + x + x + x
         section:
           for item in rows key=item:
             row height=60:
-              box display=(hidden ? "none" : "flex") reorderFor="items" aria-label=("Move " + item) width=44 height=44
+              box ${property}=(hidden ? "${hidden}" : "${visible}") reorderFor="items" aria-label=("Move " + item) width=44 height=44
               text item
       text result testId="status"
       list id="other" height=180 listStyle="inset-grouped":
@@ -427,10 +433,7 @@ fn quad(x: string) -> string = x + x + x + x
               box reorderFor="other" width=44 height=44
               text v
 `;
-      const {result,out} = build(`hidden-grip-${dev}`,source,dev);
-      expect(result.exitCode,result.stdout.toString()).toBe(0);
-      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
-        await page.goto(url.href);
+      await reorder(`hidden-grip-${property}`,source,async page => {
         const grip = page.getByRole('button',{name:'Move Alpha'});
         await grip.hover();
         const beta = await page.getByRole('button',{name:'Move Beta'}).boundingBox();
@@ -446,7 +449,7 @@ fn quad(x: string) -> string = x + x + x + x
           previews:await page.locator('#items').evaluate(el=>el.querySelectorAll('[aria-pressed=true]').length),
           controls:await page.locator('#other [role=button],#other [tabindex]').count(),
         }).toEqual({status:'Ready',order:'AlphaBeta',previews:0,controls:0});
-      }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
+      });
     });
     test(`grouped reorder stays inside the keyed card (dev=${dev})`, async () => {
       const source = `component App:
@@ -481,10 +484,7 @@ component Grip():
   view:
     box reorderFor="pins" aria-label="" touch-action="none" width=44 height=44
 `;
-      const {result,out} = build(`section-order-${dev}`,source,dev);
-      expect(result.exitCode,result.stdout.toString()).toBe(0);
-      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
-        await page.goto(url.href);
+      await reorder(`section-order`,source,async page => {
         const grip = name => page.getByRole('button',{name:'Reorder '+name});
         expect(await page.getByRole('button').first().getAttribute('aria-label')).toBe('Reorder Alpha');
         const alpha = grip('Alpha');
@@ -532,7 +532,7 @@ component Grip():
         // The single-list rule clamps a release over a fixed row to the card's last gap.
         await drag(page.getByText('Below',{exact:true}),5);
         await order('Alpha/end','BetaGammaAlpha');
-      }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
+      });
     });
     test(`a keyed list can reorder without a virtual rail (dev=${dev})`, async () => {
       const source = `component App:
@@ -548,10 +548,7 @@ component Grip():
               text id
       text result
 `;
-      const {result,out} = build(`plain-order-${dev}`,source,dev);
-      expect(result.exitCode,result.stdout.toString()).toBe(0);
-      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
-        await page.goto(url.href);
+      await reorder(`plain-order`,source,async page => {
         await page.getByTestId('c').hover();
         const first = await page.getByTestId('a').boundingBox();
         expect(await page.locator('[aria-posinset]').count()).toBe(0);
@@ -559,7 +556,7 @@ component Grip():
         await page.mouse.move(first.x+4, first.y+2, {steps:12});
         await page.mouse.up();
         await page.getByText('c/a',{exact:true}).waitFor();
-      }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
+      });
     });
     test(`a bound split follows the viewport and resized width (dev=${dev})`, async () => {
       const source = `routes nav:

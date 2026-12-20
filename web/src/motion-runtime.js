@@ -799,7 +799,7 @@ function bindReorder(w, root) {
       drag.x=e.clientX;
       drag.y=e.clientY;
     }
-    /*sections{*/if (drag.card && (!grip.getClientRects().length || grip.parentElement!==row || row.parentElement!==drag.card ||
+    /*sections{*/if (drag.card && (!grip.checkVisibility({visibilityProperty:true}) || grip.parentElement!==row || row.parentElement!==drag.card ||
         drag.card.parentElement!==drag.section || drag.section.parentElement!==from)) return stop();
     /*}else{*//*}sections*/if (!root.contains(grip) || key(row)!==item || grip.dataset.reorderfor!==from.id ||
         (from.dataset.reordergroup||'')!==group || grip.closest('[inert],:disabled,[aria-disabled="true"]')) return stop();
