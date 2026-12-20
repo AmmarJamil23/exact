@@ -487,7 +487,7 @@ export function packageCompiler({ packages, packageDir, packageTargets, packageC
     const packageKeys = new Map();
     const productImportRoots = [], paths = product?.imports ?? [];
     for (let k = 0; k + 1 < paths.length; k++) {
-      if (!['-I', '-F', '-Fsystem'].includes(paths[k])) continue;
+      if (!paths[k + 1] || !['-I', '-F', '-Fsystem'].includes(paths[k])) continue;
       try { productImportRoots.push(realpathSync(paths[k + 1])); } catch {}
     }
     const compilePackage = async (p, i, cp) => {
