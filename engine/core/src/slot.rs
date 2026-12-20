@@ -45,7 +45,6 @@ pub(crate) struct CompactSlot {
 }
 
 impl Default for CompactSlot {
-    #[inline]
     fn default() -> Self {
         Self::NONE
     }
@@ -57,7 +56,6 @@ impl CompactSlot {
         generation: 0,
     };
 
-    #[inline]
     pub(crate) const fn some(id: SlotId) -> Self {
         Self {
             slot: id.slot,
@@ -65,7 +63,6 @@ impl CompactSlot {
         }
     }
 
-    #[inline]
     pub(crate) const fn from_option(id: Option<SlotId>) -> Self {
         match id {
             Some(id) => Self::some(id),
@@ -73,7 +70,6 @@ impl CompactSlot {
         }
     }
 
-    #[inline]
     pub(crate) const fn get(self) -> Option<SlotId> {
         if self.slot == u32::MAX {
             None
@@ -85,12 +81,10 @@ impl CompactSlot {
         }
     }
 
-    #[inline]
     pub(crate) const fn is_some(self) -> bool {
         self.slot != u32::MAX
     }
 
-    #[inline]
     pub(crate) const fn is_none(self) -> bool {
         self.slot == u32::MAX
     }
@@ -115,13 +109,16 @@ impl<T, const WIDTH: usize> Default for Pages<T, WIDTH> {
     }
 }
 impl<T, const WIDTH: usize> Pages<T, WIDTH> {
+    #[inline]
     fn address(slot: u32) -> (usize, usize) {
         (slot as usize / WIDTH, slot as usize % WIDTH)
     }
+    #[inline]
     pub fn get(&self, slot: u32) -> Option<&T> {
         let (p, i) = Self::address(slot);
         self.pages.get(p)?.as_ref()?.get(i)
     }
+    #[inline]
     pub fn get_mut(&mut self, slot: u32) -> Option<&mut T> {
         let (p, i) = Self::address(slot);
         self.pages.get_mut(p)?.as_mut()?.get_mut(i)
@@ -201,9 +198,7 @@ impl<T> Default for PagedColumn<T> {
 impl<T> PagedColumn<T> {
     pub(crate) fn drop_empty_page(&mut self, page: usize) {
         if let Some(rows) = self.rows.pages.get_mut(page) {
-            if rows.as_ref().is_some_and(|r| r.iter().all(Option::is_none)) {
-                *rows = None;
-            }
+            rows.take_if(|r| r.iter().all(Option::is_none));
         }
     }
     pub fn get(&self, id: SlotId) -> Option<&T> {
@@ -224,8 +219,10 @@ impl<T> PagedColumn<T> {
         Ok(())
     }
     pub fn remove(&mut self, id: SlotId) -> Option<T> {
-        self.get(id)?;
-        self.rows.get_mut(id.slot)?.take().map(|(_, v)| v)
+        self.rows
+            .get_mut(id.slot)?
+            .take_if(|(g, _)| *g == id.generation)
+            .map(|(_, v)| v)
     }
 }
 
@@ -422,18 +419,24 @@ impl SlotAllocator {
         epoch: Option<u64>,
         journal: &mut TxnJournal,
     ) -> Result<(), CoreFault> {
-        if !self.contains(id) {
-            return Err(CoreFault::StaleSlot);
-        }
+        let mut meta = self
+            .rows
+            .get(id.slot)
+            .copied()
+            .filter(|m| m.generation == id.generation && m.membership == LIVE)
+            .ok_or(CoreFault::StaleSlot)?;
         journal.before_heads(self.heads)?;
-        if let Some(next) = self.mount(id).checked_add(1) {
+        if let Some(next) = meta.mount.checked_add(1) {
             let top = self.heads.released_mounts;
-            let mut cell = *self.rows.get(top).ok_or(CoreFault::StaleSlot)?;
-            cell.released_mount = next;
-            self.write(top, cell, journal)?;
+            if top == id.slot {
+                meta.released_mount = next;
+            } else {
+                let mut cell = *self.rows.get(top).ok_or(CoreFault::StaleSlot)?;
+                cell.released_mount = next;
+                self.write(top, cell, journal)?;
+            }
             self.heads.released_mounts += 1;
         }
-        let mut meta = *self.rows.get(id.slot).ok_or(CoreFault::StaleSlot)?;
         meta.membership = 0;
         if let Some(generation) = id.generation.checked_add(1) {
             meta.generation = generation;

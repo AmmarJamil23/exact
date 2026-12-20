@@ -1600,8 +1600,8 @@
         "scope-resolves-image-in-window"
       ],
       "infrastructure": false,
-      "find": "        guard style.tint == 1 else { return nil }\n        return packedControlColour(style.light, style.dark)\n      }\n",
-      "replace": "        guard style.tint == 1 else { return nil }\n        let colour = packedControlColour(style.light, style.dark)\n        return seeded(\"scope-resolves-image-in-window\")\n          ? colour.resolvedColor(with: traitCollection) : colour\n      }\n"
+      "find": "      return packedControlColour(style.light, style.dark)\n",
+      "replace": "      let colour = packedControlColour(style.light, style.dark)\n      return seeded(\"scope-resolves-image-in-window\")\n        ? colour.resolvedColor(with: traitCollection) : colour\n"
     },
     {
       "file": "ImageHost.swift",
@@ -1623,8 +1623,8 @@
       "file": "ImageHost.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "          source_count: 0)\n      #endif\n",
-      "replace": "          source_count: 0)\n      #endif\n      #if RESIDENT\n        if size != nil && argument(\"--host-seed\")?.hasSuffix(\"previous-image-report\") == true {\n          self.heldImageReport = (r, source)\n          return\n        }\n      #endif\n"
+      "find": "      self.queueImageSize(session, revision, id, n.generation, source, size)\n",
+      "replace": "      #if RESIDENT\n        if let size, argument(\"--host-seed\")?.hasSuffix(\"previous-image-report\") == true {\n          let record = ExactSceneNaturalImageSize(\n            session: session, revision: revision, node: id, generation: n.generation,\n            width: Float(size.width), height: Float(size.height), source_offset: 0, source_count: 0)\n          self.heldImageReport = (record, source)\n          return\n        }\n      #endif\n      self.queueImageSize(session, revision, id, n.generation, source, size)\n"
     },
     {
       "file": "ImageLoader.swift",
@@ -2207,8 +2207,8 @@
         "box-swallows-press"
       ],
       "infrastructure": false,
-      "find": "    n.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0\n      && !hasGestureBridge(box)\n  {\n",
-      "replace": "    n.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0\n      && !hasGestureBridge(box)\n      && !host.seeded(\"box-swallows-press\")\n  {\n"
+      "find": "    return ignoresTouch(node) ? nil : hitSelf()\n",
+      "replace": "    return ignoresTouch(node) && box.host?.seeded(\"box-swallows-press\") != true ? nil : hitSelf()\n"
     },
     {
       "file": "Style.swift",

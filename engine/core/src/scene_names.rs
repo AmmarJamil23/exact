@@ -2,12 +2,101 @@
 use crate::{directory::Directory, SlotId};
 use alloc::{collections::BTreeMap, rc::Rc, string::String, sync::Arc, vec::Vec};
 
+#[derive(Clone)]
+enum SlotSet {
+    One(SlotId),
+    Many(Directory<SlotId>),
+}
+impl SlotSet {
+    fn first(&self) -> Option<SlotId> {
+        match self {
+            Self::One(id) => Some(*id),
+            Self::Many(ids) => ids.iter().next().map(|(_, &id)| id),
+        }
+    }
+    fn insert(&mut self, id: SlotId) {
+        match self {
+            Self::One(cur) if cur.slot == id.slot => *cur = id,
+            Self::One(cur) => {
+                let mut ids = Directory::default();
+                ids.put(cur.slot.into(), *cur);
+                ids.put(id.slot.into(), id);
+                *self = Self::Many(ids);
+            }
+            Self::Many(ids) => ids.put(id.slot.into(), id),
+        }
+    }
+    fn remove_and_is_empty(&mut self, slot: u32) -> bool {
+        let Self::Many(ids) = self else {
+            return matches!(self, Self::One(cur) if cur.slot == slot);
+        };
+        ids.remove(slot.into());
+        let (first, sole) = {
+            let mut iter = ids.iter();
+            let Some((_, &first)) = iter.next() else {
+                return true;
+            };
+            (first, iter.next().is_none())
+        };
+        if sole {
+            *self = Self::One(first);
+        }
+        false
+    }
+}
+
+#[derive(Clone)]
+enum NameBucket {
+    One(Rc<str>, SlotSet),
+    Many(Vec<(Rc<str>, SlotSet)>),
+}
+impl NameBucket {
+    fn remove_and_is_empty(&mut self, name: &Rc<str>, slot: u32) -> bool {
+        match self {
+            Self::One(n, ids) => *n == *name && ids.remove_and_is_empty(slot),
+            Self::Many(entries) => {
+                entries.retain_mut(|(n, ids)| *n != *name || !ids.remove_and_is_empty(slot));
+                if entries.len() == 1 {
+                    let (n, ids) = entries.pop().unwrap();
+                    *self = Self::One(n, ids);
+                    return false;
+                }
+                entries.is_empty()
+            }
+        }
+    }
+    fn insert(&mut self, name: String, id: SlotId) -> Rc<str> {
+        match self {
+            Self::One(n, ids) if n.as_ref() == name => {
+                ids.insert(id);
+                n.clone()
+            }
+            Self::One(..) => {
+                let shared: Rc<str> = Rc::from(name);
+                if let Self::One(pn, pids) = core::mem::replace(self, Self::Many(Vec::new())) {
+                    *self = Self::Many(alloc::vec![(pn, pids), (shared.clone(), SlotSet::One(id))]);
+                }
+                shared
+            }
+            Self::Many(entries) => {
+                if let Some((n, ids)) = entries.iter_mut().find(|(n, _)| n.as_ref() == name) {
+                    ids.insert(id);
+                    return n.clone();
+                }
+                let shared: Rc<str> = Rc::from(name);
+                entries.push((shared.clone(), SlotSet::One(id)));
+                shared
+            }
+        }
+    }
+}
+
 /// A turn can prepare a rename by retaining the two roots and replacing just
 /// the paths to the old name, new name and site.
 #[derive(Default, Clone)]
 pub struct Names {
     order: Directory<(SlotId, Option<Rc<str>>, bool)>,
-    buckets: Directory<Vec<(Rc<str>, Directory<SlotId>)>>,
+    buckets: Directory<NameBucket>,
 }
 
 fn fingerprint(name: &str) -> u64 {
@@ -40,36 +129,26 @@ impl Names {
         }
         if let Some(old) = old.take() {
             let key = fingerprint(&old);
-            let bucket = self.buckets.get_mut(key).expect("indexed name");
-            bucket.retain_mut(|(name, ids)| {
-                if *name != old {
-                    return true;
-                }
-                ids.remove(id.slot.into());
-                ids.iter().next().is_some()
-            });
-            if bucket.is_empty() {
+            if self
+                .buckets
+                .get_mut(key)
+                .expect("indexed name")
+                .remove_and_is_empty(&old, id.slot)
+            {
                 self.buckets.remove(key);
             }
         }
         if let Some(name) = name {
             let key = fingerprint(&name);
-            let mut bucket = self.buckets.get_mut(key);
-            if let Some(bucket) = &mut bucket {
-                if let Some((existing, ids)) = bucket.iter_mut().find(|(n, _)| n.as_ref() == name) {
-                    ids.put(id.slot.into(), id);
-                    *old = Some(existing.clone());
-                    return Ok(());
+            let shared = match self.buckets.get_mut(key) {
+                Some(bucket) => bucket.insert(name, id),
+                None => {
+                    let shared: Rc<str> = Rc::from(name);
+                    self.buckets
+                        .put(key, NameBucket::One(shared.clone(), SlotSet::One(id)));
+                    shared
                 }
-            }
-            let shared: Rc<str> = Rc::from(name);
-            let mut ids = Directory::default();
-            ids.put(id.slot.into(), id);
-            let entry = (shared.clone(), ids);
-            match bucket {
-                Some(bucket) => bucket.push(entry),
-                None => self.buckets.put(key, alloc::vec![entry]),
-            }
+            };
             *old = Some(shared);
         }
         Ok(())
@@ -79,9 +158,12 @@ impl Names {
         (*site == id).then_some((*shown, name.as_deref()))
     }
     pub fn find(&self, name: &str) -> Option<SlotId> {
-        let bucket = self.buckets.get(fingerprint(name))?;
-        let (_, ids) = bucket.iter().find(|(n, _)| n.as_ref() == name)?;
-        ids.iter().next().map(|(_, id)| *id)
+        match self.buckets.get(fingerprint(name))? {
+            NameBucket::One(n, ids) => (n.as_ref() == name).then(|| ids.first()).flatten(),
+            NameBucket::Many(entries) => {
+                entries.iter().find(|(n, _)| n.as_ref() == name)?.1.first()
+            }
+        }
     }
     pub fn iter(&self) -> impl Iterator<Item = (SlotId, &str, bool)> {
         self.order
@@ -114,13 +196,10 @@ impl Names {
                     )
                 })
         };
-        named(true)
-            .chain(
-                region
-                    .into_iter()
-                    .flat_map(move |r| crate::keyed::text::views(core, r.parent)),
-            )
-            .chain(named(false))
+        let key_views = region
+            .into_iter()
+            .flat_map(move |r| crate::keyed::text::views(core, r.parent));
+        named(true).chain(key_views).chain(named(false))
     }
     pub fn target(
         &self,
@@ -159,6 +238,12 @@ impl<T: PartialEq> PartialEq for NumberIndex<T> {
             .iter()
             .flat_map(|p| p.iter())
             .eq(other.0.iter().flat_map(|p| p.iter()))
+    }
+}
+
+fn shrink_vec<T>(v: &mut Vec<T>) {
+    if v.is_empty() || (v.capacity() > 8 && v.len() * 4 <= v.capacity()) {
+        v.shrink_to_fit();
     }
 }
 
@@ -215,6 +300,15 @@ impl<T: Copy> NumberIndex<T> {
         None
     }
 
+    fn from_sorted(items: &[(u32, T)]) -> Self {
+        Self(
+            items
+                .chunks(NUMBER_PAGE)
+                .map(|c| Arc::new(c.to_vec()))
+                .collect(),
+        )
+    }
+
     fn remove(&mut self, key: u32) {
         let page = self.page(key);
         let Some(entries) = self.0.get_mut(page) else {
@@ -225,10 +319,7 @@ impl<T: Copy> NumberIndex<T> {
         };
         if entries.len() == 1 {
             self.0.remove(page);
-            if self.0.is_empty() || (self.0.capacity() > 8 && self.0.len() * 4 <= self.0.capacity())
-            {
-                self.0.shrink_to_fit();
-            }
+            shrink_vec(&mut self.0);
         } else {
             let entries = Arc::make_mut(entries);
             entries.remove(i);
@@ -274,12 +365,7 @@ impl NodeNumbers {
     pub fn remember_offset(&mut self, id: SlotId, offset: f64) {
         if offset != 0. {
             Arc::make_mut(self.scroll_offsets.get_or_insert_default()).insert(id, offset);
-            return;
-        }
-        let Some(offsets) = &mut self.scroll_offsets else {
-            return;
-        };
-        if offsets.contains_key(&id) {
+        } else if let Some(offsets) = self.scroll_offsets.as_mut().filter(|m| m.contains_key(&id)) {
             Arc::make_mut(offsets).remove(&id);
             if offsets.is_empty() {
                 self.scroll_offsets = None;
@@ -302,17 +388,24 @@ impl NodeNumbers {
         self.remember_offset(id, offset);
         Some((offset, max))
     }
+    fn existing(&self, id: SlotId) -> Result<Option<u32>, crate::CoreFault> {
+        let Some((held, existing)) = self.rebound(id.slot) else {
+            return Ok(None);
+        };
+        if held == id {
+            Ok(Some(existing))
+        } else if held.generation > id.generation {
+            Err(crate::CoreFault::StaleSlot)
+        } else {
+            Ok(None)
+        }
+    }
     fn record(&mut self, id: SlotId, number: u32) -> Result<u32, crate::CoreFault> {
         if id.generation == 0 {
             return Ok(id.slot + 1);
         }
-        if let Some((held, existing)) = self.rebound(id.slot) {
-            if held == id {
-                return Ok(existing);
-            }
-            if held.generation > id.generation {
-                return Err(crate::CoreFault::StaleSlot);
-            }
+        if let Some(existing) = self.existing(id)? {
+            return Ok(existing);
         }
         let reused = Arc::make_mut(self.reused.get_or_insert_default());
         let replaced = reused.rebound.insert(id.slot, (id, number));
@@ -344,10 +437,7 @@ impl NodeNumbers {
     /// The original slot for an initial number, or the recorded slot for a reused number.
     pub fn id(&self, number: u32) -> Option<SlotId> {
         if number <= crate::slot::SLOT_LIMIT {
-            return Some(SlotId {
-                slot: number.checked_sub(1)?,
-                generation: 0,
-            });
+            return Some(SlotId::initial(number.checked_sub(1)?));
         }
         self.reused.as_ref()?.by_number.get(number)
     }
@@ -366,13 +456,8 @@ impl NodeNumbers {
         if let Some(&number) = staged.by_id.get(&id) {
             return Ok(number);
         }
-        if let Some((held, number)) = self.rebound(id.slot) {
-            if held == id {
-                return Ok(number);
-            }
-            if held.generation > id.generation {
-                return Err(crate::CoreFault::StaleSlot);
-            }
+        if let Some(number) = self.existing(id)? {
+            return Ok(number);
         }
         let number = reader.number(id).ok_or(crate::CoreFault::StaleSlot)?;
         staged.by_id.insert(id, number);
@@ -463,11 +548,11 @@ impl NodeNumbers {
         node: u32,
         generation: u32,
     ) -> Option<SlotId> {
-        let id = reader.resolve(node)?;
         reader
-            .get(id)
-            .is_some_and(|row| row.mount_generation == generation)
-            .then_some(id)
+            .with_resolved(node, |row| {
+                (row.mount_generation == generation).then_some(row.id)
+            })
+            .flatten()
     }
     pub fn numbers(
         &mut self,
@@ -484,30 +569,31 @@ impl NodeNumbers {
     fn prune_unmounted(&mut self, reader: &crate::scene_delta::ReaderProjection) {
         let live = |id: SlotId| reader.current(id.slot) == Some(id);
         if let Some(reused) = &self.reused {
-            let any_dead = reused
-                .rebound
-                .0
-                .iter()
-                .flat_map(|p| p.iter())
-                .any(|&(_, (id, _))| !live(id));
-            if any_dead {
-                let mut next = ReusedNumbers::default();
-                for &(slot, (id, number)) in reused.rebound.0.iter().flat_map(|p| p.iter()) {
-                    if live(id) {
-                        next.rebound.insert(slot, (id, number));
-                        next.by_number.insert(number, id);
-                    }
+            let entries = || reused.rebound.0.iter().flat_map(|p| p.iter());
+            if entries().any(|&(_, (id, _))| !live(id)) {
+                let (mut rebound, mut by_number) = (Vec::new(), Vec::new());
+                for &(slot, (id, number)) in entries().filter(|&&(_, (id, _))| live(id)) {
+                    rebound.push((slot, (id, number)));
+                    by_number.push((number, id));
                 }
-                self.reused = (!next.rebound.0.is_empty()).then(|| Arc::new(next));
+                self.reused = (!rebound.is_empty()).then(|| {
+                    by_number.sort_unstable_by_key(|e| e.0);
+                    Arc::new(ReusedNumbers {
+                        rebound: NumberIndex::from_sorted(&rebound),
+                        by_number: NumberIndex::from_sorted(&by_number),
+                    })
+                });
             }
         }
-        if let Some(offsets) = &mut self.scroll_offsets {
-            if offsets.keys().any(|&id| !live(id)) {
-                let map = Arc::make_mut(offsets);
-                map.retain(|&id, _| live(id));
-                if map.is_empty() {
-                    self.scroll_offsets = None;
-                }
+        if let Some(offsets) = self
+            .scroll_offsets
+            .as_mut()
+            .filter(|m| m.keys().any(|&id| !live(id)))
+        {
+            let map = Arc::make_mut(offsets);
+            map.retain(|&id, _| live(id));
+            if map.is_empty() {
+                self.scroll_offsets = None;
             }
         }
     }
@@ -519,21 +605,16 @@ impl NodeNumbers {
     ) -> impl Iterator<Item = Result<HostRow, crate::CoreFault>> + 'a {
         use crate::scene_delta::StringProperty;
         self.prune_unmounted(reader);
-        let mut outlets = BTreeMap::new();
-        let mut last_parent: Option<(SlotId, u32)> = None;
-        reader.preorder(roots).map(move |mounted| {
-            let (row, children) = mounted?;
+        let (mut outlets, mut last_parent) = (BTreeMap::new(), None::<(SlotId, u32)>);
+        reader.map_preorder(roots, move |row, child_ids| {
             let node = self.record(row.id, row.number)?;
-            let mut outlet = None;
-            let mut key = None;
+            let (mut outlet, mut key) = (None, None);
             if navigation {
                 outlet = row.layout.and_then(|l| l.parent).and_then(|p| {
-                    if let Some((cached, out)) = last_parent {
-                        if cached == p {
-                            return Some(out);
-                        }
-                    }
-                    let out = outlets.get(&p).copied()?;
+                    let out = match last_parent {
+                        Some((c, o)) if c == p => o,
+                        _ => *outlets.get(&p)?,
+                    };
                     last_parent = Some((p, out));
                     Some(out)
                 });
@@ -541,7 +622,7 @@ impl NodeNumbers {
                     .properties
                     .with_string(StringProperty::NavigationKey, |s| s.parse().ok())
                     .flatten();
-                if !children.is_empty() {
+                if !child_ids.is_empty() {
                     if let Some(below) = row
                         .properties
                         .string(StringProperty::NavigationBack)
@@ -556,7 +637,7 @@ impl NodeNumbers {
             Ok(HostRow {
                 node,
                 generation: row.mount_generation,
-                children: self.numbers(reader, children)?,
+                children: self.numbers(reader, child_ids.iter().copied())?,
                 row,
                 outlet,
                 key,
@@ -580,7 +661,6 @@ pub struct PublishedRows {
     reused: Directory<u32>,
 }
 impl PublishedRows {
-    #[inline]
     fn address(slot: u32) -> (usize, usize) {
         (
             slot as usize / PUBLISHED_PAGE,
@@ -595,10 +675,9 @@ impl PublishedRows {
             if p >= self.initial.len() {
                 self.initial.resize(p + 1, None);
             }
-            let page = Rc::make_mut(
-                self.initial[p].get_or_insert_with(|| Rc::new([PUBLISHED_EMPTY; PUBLISHED_PAGE])),
-            );
-            page[i] = index;
+            let page =
+                self.initial[p].get_or_insert_with(|| Rc::new([PUBLISHED_EMPTY; PUBLISHED_PAGE]));
+            Rc::make_mut(page)[i] = index;
         } else {
             self.reused.put(id.bits(), index);
         }
@@ -625,10 +704,7 @@ impl PublishedRows {
                 return false;
             };
             let current = slot_page[i];
-            if current == PUBLISHED_EMPTY {
-                return false;
-            }
-            if current == index {
+            if current == PUBLISHED_EMPTY || current == index {
                 return false;
             }
             Rc::make_mut(slot_page)[i] = index;
@@ -675,12 +751,7 @@ impl PublishedRows {
                 while self.initial.last().is_some_and(Option::is_none) {
                     self.initial.pop();
                 }
-                if self.initial.is_empty()
-                    || (self.initial.capacity() > 8
-                        && self.initial.len() * 4 <= self.initial.capacity())
-                {
-                    self.initial.shrink_to_fit();
-                }
+                shrink_vec(&mut self.initial);
             }
         } else {
             self.reused.remove(id.bits());

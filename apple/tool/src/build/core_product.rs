@@ -1210,22 +1210,39 @@ fn archive(out: &Path, plan: &CoreArchivePlan, links_source: Option<&str>) -> Re
         .ok_or_else(|| Failure::Internal(format!("Cargo reported no {library} archive")))
 }
 
-/// The chosen static library, where Cargo's own messages say it wrote it.
-pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf> {
-    let archives = messages
+// Escapes can hide a matching name or reason from the plain-text filter.
+pub(super) fn artifacts<'a>(
+    messages: &'a str,
+    needle: &'a str,
+) -> impl Iterator<Item = serde_json::Value> + 'a {
+    messages
         .lines()
+        .filter(move |line| {
+            line.contains('\\') || line.contains(needle) && line.contains("\"compiler-artifact\"")
+        })
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|row| row["reason"] == "compiler-artifact" && row["target"]["name"] == library)
+        .filter(|row| row["reason"] == "compiler-artifact")
+}
+
+pub(super) fn archives<'a>(
+    messages: &'a str,
+    library: &'a str,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    artifacts(messages, library)
+        .filter(move |row| row["target"]["name"] == library)
         .filter_map(|row| {
-            let files = row["filenames"].as_array()?;
-            let archive = |path: &&str| Path::new(path).extension().is_some_and(|e| e == "a");
-            files
+            row["filenames"]
+                .as_array()?
                 .iter()
                 .filter_map(|path| path.as_str())
-                .find(archive)
+                .find(|path| Path::new(path).extension().is_some_and(|e| e == "a"))
                 .map(PathBuf::from)
-        });
-    archives.last()
+        })
+}
+
+/// The chosen static library, where Cargo's own messages say it wrote it.
+pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf> {
+    archives(messages, library).last()
 }
 
 #[cfg(test)]

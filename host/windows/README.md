@@ -128,6 +128,29 @@ Use `refresh` on the failed resource to retry the same arguments.
 
 ## Read a conversation offline
 
+Build [Local Chat](../../apps/local-chat/app.contract) to list the
+models available from Ollama on this PC.
+
+```powershell
+cargo build --release -p exact-windows --features local-chat --bin exact-local-chat
+.\target\release\exact-local-chat.exe
+```
+
+Start Ollama separately. Choose **Connect** or press Tab and Enter
+to request the [model list](https://docs.ollama.com/api/tags) once.
+The app shows the names and sizes reported by the local
+service. **Refresh** repeats that request. Any program listening at
+127.0.0.1 on port 11434 can answer. This preview cannot send a prompt.
+
+To use a local service from another packaged app, enable `loopback`.
+Declare a no-argument GET source with a fixed path and call it from
+a button using `send`. Give [LocalGet](chat/local.rs) the same URL
+and the packaged app.json with an exact `net.fetch` origin grant.
+Use decimal IPv4 loopback, an explicit port and path segments made
+of ASCII letters, digits, hyphens or underscores. The host refuses
+automatic loads, multiple requests per press, queries and custom
+headers. Handle failure in the view and let the user retry.
+
 Build [Chat history](../../apps/chat/app.contract) with the same TypeScript
 tools as [Sheet](#calculate-a-table).
 
@@ -1460,10 +1483,11 @@ cargo test -p exact-windows-form --test mixed seeded_japanese -- --ignored
 
 Run the emoji picker check alone on an unlocked Windows 11 test desktop
 at 100% scale with the US English keyboard active. Leave the keyboard
-idle. The test opens the system picker with Windows + period and selects
-the Emoji tab. It searches for a fox and invokes the 🦊 item through UI
-Automation. It replaces a selection, checks undo and redo, then repeats
-with a shorter field limit. Windows can add the fox to recent emoji.
+idle. The test opens the system picker with Windows + period and searches
+for `fox` in the first pane. It selects 🦊 through UI Automation and checks
+that the emoji replaces the selection. It checks undo and redo at the
+length limit and rollback one unit over. Windows can add the fox to recent
+emoji.
 
 ```powershell
 cargo test -p exact-windows --test emoji -- --ignored

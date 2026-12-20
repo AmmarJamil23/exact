@@ -23,6 +23,12 @@ required-features = ["files"]
 bench = false
 
 [[bin]]
+name = "exact-local-chat"
+path = "chat/local.rs"
+required-features = ["local-chat"]
+bench = false
+
+[[bin]]
 name = "exact-chat"
 path = "chat/main.rs"
 required-features = ["chat"]
@@ -41,6 +47,8 @@ required-features = ["sheet"]
 bench = false
 
 [features]
+local-chat = ["system-theme", "directwrite", "dep:contract", "loopback"]
+loopback = ["display/loopback", "dep:serde_json"]
 system-theme = ["windows/UI_ViewManagement", "windows-sys/Win32_Graphics_Dwm"]
 fields = [
     "clipboard-paste",

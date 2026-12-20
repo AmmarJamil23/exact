@@ -133,6 +133,25 @@ extension FoldHostProbeMain {
     check(
       probe_owner().safe_area.top == 80 && probe_band(0).insets.top != 80
         && probe_band(0).insets.top != owner, "guide replaced the live safe area")
+    sheet.presenter = nil
+    root.addChild(sheet)
+    sheet.didMove(toParent: root)
+    report(pane.bounds)
+    let parent = probe_band(1)
+    let named = probe_band(3)
+    check(
+      parent.relation == 0 && named.relation == 3 && parent.insets.top == named.insets.top,
+      "parent and root disagree: \(parent.insets.top) and \(named.insets.top)")
+    var sample = probe_owner()
+    var regions = probe_regions()
+    let allocation = ExactSafeAreaInsets(top: 81, right: 9, bottom: 10, left: 7)
+    sample.safe_area = allocation
+    _ = reportController(
+      host, root, host.session!, ExactContentOwnerId(node: 7, generation: 2), &sample, 0, 0,
+      nil, &regions, allocation)
+    check(
+      probe_band(0).insets.top == 81 && probe_band(2).relation == 3
+        && probe_band(2).insets.top == 81, "root lost the owner's raw inset")
   }
 
   static func verifyNativeChain(_ host: SessionView, _ content: UIView) {
@@ -173,7 +192,9 @@ extension FoldHostProbeMain {
         && probe_band(0).insets.top == Float(child.view.safeAreaInsets.top)
         && probe_band(0).insets.top != parent.insets.top, "controller parent lost")
     check(
-      probe_band(2).relation == 2 && probe_band(3).relation == 3 && probe_band(4).relation == 4
+      probe_band(2).relation == 2 && probe_band(3).relation == 3
+        && probe_band(3).kinds == 0 && probe_band(3).insets.top == parent.insets.top
+        && probe_band(4).relation == 4
         && probe_band(4).available == 1 && probe_band(4).frame.width == Float(window.bounds.width),
       "related views did not follow parents")
     verifyBarWidths()

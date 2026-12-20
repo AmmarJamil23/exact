@@ -296,6 +296,9 @@ fn baking_keeps_the_fixture_and_names_the_bound_path_target() {
 fn paint_only_catalogues_refuse_each_bound_shape_property() {
     for (shape, property) in [
         ("path d=outline", "d"),
+        ("polyline points=outline", "points"),
+        ("polygon points=outline", "points"),
+        ("line x1=2 y1=3 x2=value y2=5", "x2"),
         ("circle r=value", "r"),
         ("circle r=2 stroke=\"red\" stroke-width=value", "stroke-width"),
         ("circle r=2 stroke=\"red\" stroke-opacity=value", "stroke-opacity"),

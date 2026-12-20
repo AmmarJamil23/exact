@@ -414,7 +414,7 @@ pub(super) fn compile_and_link(
     if let Some(canvas) = ctx.canvas_product {
         bridge += "#include \"Canvas.h\"\n";
         bridge += &canvas::header();
-        if canvas.images {
+        if canvas.configuration.images {
             bridge += "bool exact_canvas_waiting_on_mount(const void *);\n";
             bridge += "bool exact_canvas_image_sizes(void *, const void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n";
         }
@@ -520,7 +520,7 @@ pub(super) fn compile_and_link(
         args.extend(prebuilt::Recipe::new(kind).ordinary_swift_flags());
     }
     if let Some(canvas) = ctx.canvas_product {
-        args.extend(canvas.swift_input_flags());
+        args.extend(canvas.configuration.swift_input_flags());
         if simulator && canvas.fixture {
             args.extend(strings(&["-D", "CANVAS_ACCEPTANCE"]));
             sources.push(root().join("apple/tool/tests/canvas/ResidentPixels.swift"));
@@ -570,6 +570,7 @@ pub(super) fn compile_and_link(
         args.extend(
             ctx.canvas_product
                 .expect("resident Canvas product")
+                .configuration
                 .resident_swift_defines(kind),
         );
     } else if ordinary_resident.is_none() {

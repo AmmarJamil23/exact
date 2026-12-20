@@ -56,18 +56,19 @@ final class WindowSource: NSObject {
         host?.needsLayout = true
       }
     }
-    if readsNativeChain {
-      center.addObserver(
-        self, selector: #selector(changed), name: NSWindow.didMoveNotification, object: window)
+    func listen(_ name: Notification.Name, on object: NSWindow?) {
+      center.addObserver(self, selector: #selector(changed), name: name, object: object)
     }
+    if readsNativeChain { listen(NSWindow.didMoveNotification, on: window) }
     if readsScreen {
-      center.addObserver(
-        self, selector: #selector(changed), name: NSWindow.didChangeScreenNotification,
-        object: window)
-      center.addObserver(
-        self, selector: #selector(changed),
-        name: NSApplication.didChangeScreenParametersNotification, object: nil)
+      listen(NSWindow.didChangeScreenNotification, on: window)
+      listen(NSApplication.didChangeScreenParametersNotification, on: nil)
     }
+  }
+
+  // Converting zoomed bounds back to points can turn a zero edge positive.
+  func frame(_ view: NSView) -> CGRect {
+    view.superview?.convert(view.frame, to: nil) ?? view.convert(view.bounds, to: nil)
   }
 
   func topDown(_ rect: CGRect, in window: NSWindow) -> CGRect {
@@ -85,10 +86,6 @@ final class WindowSource: NSObject {
     // A hierarchy report carries raw edges and the scale for layout together.
     let zoom = readsNativeChain ? MacPageZoom() : pageZoom
     if readsWindowContent, let content = window.contentView {
-      // Converting zoomed bounds back to points can turn a zero edge positive.
-      func frame(_ view: NSView) -> CGRect {
-        view.superview?.convert(view.frame, to: nil) ?? view.convert(view.bounds, to: nil)
-      }
       let root = frame(content)
       let rect = window.contentLayoutRect
       let safe = zoom.insets(

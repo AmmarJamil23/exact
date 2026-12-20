@@ -123,6 +123,7 @@ impl Parser<'_> {
                     s,
                     Step::AnswerFetch { .. }
                         | Step::FailFetch { .. }
+                        | Step::AnswerCall { .. }
                         | Step::FailCall { .. }
                         | Step::Prefer { .. }
                 )
@@ -1012,6 +1013,16 @@ impl Parser<'_> {
                 self.next();
                 Step::BeforeData { span }
             }
+            "answer" if self.at_ident("source") || self.at_ident("call") => {
+                self.next();
+                let source = self.launch_str("answer call", "the declared source or module operation")?;
+                self.expect_word("with")?;
+                let body = self.json_value(false)?;
+                if body.len() > 65536 {
+                    return self.err("syntax-expected-step", "answer call takes at most 64 KiB of JSON");
+                }
+                Step::AnswerCall { source, body, span }
+            }
             "answer" => self.answer_fetch(span)?,
             "fail" | "pass" => self.fault_step(&word, span)?,
             // @ref LLP 1116.006 D8 — `request POST "/items" {"title": "Bread"} as grace`.
@@ -1311,6 +1322,7 @@ pub(super) fn launch_word(step: &Step) -> &'static str {
         Step::BeforeData { .. } => "before data",
         Step::AnswerFetch { .. } => "answer fetch",
         Step::FailFetch { .. } => "fail fetch",
+        Step::AnswerCall { .. } => "answer call",
         Step::FailCall { .. } => "fail call",
         _ => "",
     }
@@ -1334,7 +1346,13 @@ pub fn same_launch(a: &Step, b: &Step) -> bool {
     if let (Some(x), Some(y)) = (fetch_selector(a), fetch_selector(b)) {
         return x == y;
     }
-    if let (Step::FailCall { source: x, .. }, Step::FailCall { source: y, .. }) = (a, b) {
+    fn call_selector(step: &Step) -> Option<&str> {
+        match step {
+            Step::FailCall { source, .. } | Step::AnswerCall { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+    if let (Some(x), Some(y)) = (call_selector(a), call_selector(b)) {
         return x == y;
     }
     if let (Step::Prefer { name: x, .. }, Step::Prefer { name: y, .. })

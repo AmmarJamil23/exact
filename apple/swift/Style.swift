@@ -139,28 +139,22 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   if let scrollSurface { return scrollSurface }
   if let drop = localDropHit(view, clipped: clipped) { return inside && drop ? view : nil }
   func hitSelf() -> UIView? { inside && cssCanReceive(view) ? view : nil }
+  func ignoresTouch(_ node: ExactSceneNode) -> Bool {
+    !(inside && !clipped && hasMenuInteraction(view))
+      && node.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
+      && !hasGestureBridge(view)
+  }
   #if HOVER
     if let hover = view.gestureRecognizers?.first(where: { $0 is SceneHover }) as? SceneHover,
       let host = hover.host, let node = host.snapshot?.node(UInt32(clamping: view.tag))
     {
       if event?.type == .hover { return hitSelf() }
-      if view is SceneBox || view is UILabel,
-        !(inside && !clipped && hasMenuInteraction(view)),
-        node.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
-          && !hasGestureBridge(view)
-      {
-        return nil
-      }
+      if view is SceneBox || view is UILabel, ignoresTouch(node) { return nil }
     }
   #endif
   if isInlineLabel(view) { return nil }
-  if let box = view as? SceneBox, let host = box.host,
-    let n = host.snapshot?.node(UInt32(box.tag)),
-    !(inside && !clipped && hasMenuInteraction(view)),
-    n.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
-      && !hasGestureBridge(box)
-  {
-    return nil
+  if let box = view as? SceneBox, let node = box.host?.snapshot?.node(UInt32(box.tag)) {
+    return ignoresTouch(node) ? nil : hitSelf()
   }
   return hitSelf()
 }
@@ -266,13 +260,11 @@ extension SessionView {
       for row in revision.scroll_policies { candidate(row.node) }
       for row in revision.removals {
         let id = UInt32(truncatingIfNeeded: row.key)
-        if row.table == SceneTable.chrome.rawValue {
+        switch SceneTable(rawValue: row.table) {
+        case .chrome:
           if let old = chrome(id), old.large == 1, old.scroll != 0 { frames.append(old.scroll) }
-        } else if row.table == SceneTable.cliprect.rawValue
-          || row.table == SceneTable.paint.rawValue
-          || row.table == SceneTable.scrollpolicy.rawValue
-        {
-          candidate(id)
+        case .cliprect, .paint, .scrollpolicy: candidate(id)
+        default: break
         }
       }
     }

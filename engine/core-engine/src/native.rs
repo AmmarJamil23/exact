@@ -959,33 +959,6 @@ impl Dialogs {
         } else {
             self.menus(reader, &tables.sides, item_at)?
         };
-        let popover_close_of = |props: &Properties| -> Option<u32> {
-            let columns = props.carried()?;
-            let has_commandfor = columns.get(PropId::Commandfor as u16).is_some();
-            let action_is_hide = matches!(
-                columns.get(PropId::Popovertargetaction as u16),
-                Some(Value::Str(action))
-                    if action.with_str(exact_core_plan::native_tables::is_popover_hide_action)
-            );
-            let Value::Str(target_name) = columns.get(PropId::Popovertarget as u16)? else {
-                return None;
-            };
-            let target = target_name.with_str(|id| {
-                self.targets
-                    .get(id)
-                    .and_then(|nodes| nodes.first().copied())
-            })?;
-            let target_ok = self
-                .roots
-                .get(&target)
-                .is_some_and(|r| r.popover && (popovers_presented || r.kind != 3));
-            exact_core_plan::native_tables::uikit_admits_popover_close(
-                has_commandfor,
-                action_is_hide,
-                target_ok,
-            )
-            .then_some(target)
-        };
         let popover_target_cmd = |props: &Properties| -> Option<(u32, &'static str)> {
             let columns = props.carried()?;
             if columns.get(PropId::Commandfor as u16).is_some() {
@@ -1007,7 +980,18 @@ impl Dialogs {
                 }),
                 _ => "toggle-popover",
             };
-            Some((target, action))
+            let alert = self
+                .roots
+                .get(&target)
+                .is_some_and(|r| r.popover && r.kind != 3);
+            if exact_core_plan::native_tables::uikit_admits_popover_close(
+                false,
+                action == "hide-popover",
+                alert,
+            ) {
+                return Some((target, "close"));
+            }
+            (popovers_presented || menus.panels.contains(&target)).then_some((target, action))
         };
         for (&node, (props, _)) in &self.parts {
             let context = if UIKIT_BAR_MENUS {
@@ -1033,10 +1017,6 @@ impl Dialogs {
                     continue;
                 }
             }
-            let popover_close = popover_close_of(props);
-            if !popovers_presented && has_popovertarget && popover_close.is_none() {
-                return Err(POPOVER_ERR.into());
-            }
             if !popovers_presented {
                 if let Some(columns) = props.carried() {
                     if let Some(Value::Str(cmd)) = columns.get(PropId::Command as u16) {
@@ -1046,23 +1026,14 @@ impl Dialogs {
                     }
                 }
             }
-            if let Some(target) = popover_close {
-                let cmd_name =
-                    if popovers_presented && self.roots.get(&target).is_some_and(|r| r.kind == 3) {
-                        "hide-popover"
-                    } else {
-                        "close"
-                    };
-                side(
-                    &mut tables.sides,
-                    Invocation::new(node, target, exact_scene::native_command(cmd_name)?),
-                );
-            } else if popovers_presented && has_popovertarget {
+            if has_popovertarget {
                 if let Some((target, cmd_name)) = popover_target_cmd(props) {
                     side(
                         &mut tables.sides,
                         Invocation::new(node, target, exact_scene::native_command(cmd_name)?),
                     );
+                } else if !popovers_presented {
+                    return Err(POPOVER_ERR.into());
                 }
             } else if let Some((cmd, id)) = command_of(props) {
                 let command = match cmd {
@@ -1104,7 +1075,7 @@ impl Dialogs {
                     .map_or(Ok((None, false)), |((props, _), read)| read(props))?;
                 if item.node.kind == Kind::Button as u32 || menus.openers.contains_key(&child) {
                     let closes = if root.popover {
-                        authored.and_then(|(props, _)| popover_close_of(props)) == Some(node)
+                        matches!(authored.and_then(|(props, _)| popover_target_cmd(props)), Some((target, "close" | "hide-popover")) if target == node)
                     } else {
                         authored
                             .and_then(|(props, _)| close_id(props))

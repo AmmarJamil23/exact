@@ -106,12 +106,6 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
         true
     };
     report(
-        exact_core_link::refresh_sites(plan).collect(),
-        "host.macos.pull-to-refresh",
-        "macOS native host does not yet present pull-to-refresh (`refresh=` / `refreshing=`)",
-        "remove `refresh=`/`refreshing=` on macOS or target iOS",
-    );
-    report(
         exact_core_plan::native_tables::listeners(plan, EventKind::Selectionchange)
             .filter_map(|(id, node)| {
                 (node.node_type != exact_schema::NodeType::TextInput as u8

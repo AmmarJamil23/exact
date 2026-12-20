@@ -135,14 +135,15 @@ impl PlatformText {
         let runs = font.runs.unwrap_or_default();
         #[cfg(exact_host_appkit)]
         let (typography, displayed) = runs::mac_measure_text(runs, typography);
-        let run_spans: Vec<_> = runs
-            .iter()
-            .enumerate()
-            .map(|(_index, r)| TextRunSpan {
-                #[cfg(not(exact_host_appkit))]
-                text: r.text.as_str(),
-                #[cfg(exact_host_appkit)]
-                text: displayed.get(_index).unwrap_or(&r.text).as_str(),
+        #[cfg(not(exact_host_appkit))]
+        let displayed: &[alloc::string::String] = &[];
+        fn span<'a>(
+            r: &'a OwnedTextRun,
+            displayed: &'a [alloc::string::String],
+            i: usize,
+        ) -> TextRunSpan<'a> {
+            TextRunSpan {
+                text: displayed.get(i).unwrap_or(&r.text).as_str(),
                 size: r.size,
                 weight: r.weight,
                 face: r.face,
@@ -150,11 +151,22 @@ impl PlatformText {
                 letter_spacing: r.letter_spacing,
                 color_rgba: r.color_rgba,
                 decorations: r.decorations,
-            })
-            .collect();
+            }
+        }
+        let (mut inline, mut heap) = ([TextRunSpan::default(); 8], Vec::new());
+        let run_spans: &[TextRunSpan<'_>] = if runs.len() <= inline.len() {
+            for (i, (dst, r)) in inline.iter_mut().zip(runs).enumerate() {
+                *dst = span(r, &displayed, i);
+            }
+            &inline[..runs.len()]
+        } else {
+            heap.try_reserve_exact(runs.len())?;
+            heap.extend(runs.iter().enumerate().map(|(i, r)| span(r, &displayed, i)));
+            &heap
+        };
         let p = (self.0)(&TextRequest {
             text,
-            runs: &run_spans,
+            runs: run_spans,
             size: size.points(),
             weight: size.weight,
             direction: size.direction,

@@ -958,6 +958,33 @@ fn retaining_a_driver_copy_requires_the_complete_style() {
 }
 
 #[test]
+fn platform_text_preserves_run_order_across_the_inline_limit() {
+    let platform = points::PlatformText(alloc::rc::Rc::new(|request| {
+        for (i, run) in request.runs.iter().enumerate() {
+            assert_eq!(run.text, alloc::format!("run{i}"));
+            assert_eq!(run.weight, 400 + i as u16);
+        }
+        [request.runs.len() as f32, 20., 15.]
+    }));
+    let runs: Vec<_> = (0..9)
+        .map(|i| OwnedTextRun {
+            text: alloc::format!("run{i}"),
+            weight: 400 + i,
+            ..Default::default()
+        })
+        .collect();
+    for n in [0, 1, 8, 9] {
+        let font = MeasureFont {
+            size: font_size(LayoutKind::Text, &ComputedStyle::default()),
+            typography: None,
+            runs: Some(&runs[..n]),
+        };
+        let (answer, _) = platform.unwrapped("", font, i32::MAX).unwrap();
+        assert_eq!(answer.width, n as i32 * 64);
+    }
+}
+
+#[test]
 fn a_single_line_editor_is_distinct_from_equal_label_and_text_area_samples() {
     let platform = points::PlatformText(alloc::rc::Rc::new(|r| {
         assert_eq!(r.text, FIELD_SAMPLES[0]);
@@ -1115,6 +1142,15 @@ fn mount_memo_tracks_insets_and_invalidates_on_env_change_and_rollback() {
     for id in [a, b, c] {
         assert_eq!(session.computed_style(id).unwrap().padding[0], expected);
     }
+
+    let (removed, _) =
+        crate::stepped::tests::drive(session.turn_async(async |t| t.remove_async(b).await));
+    removed.unwrap();
+    session.turn(|t| t.set_safe_area([0; 4])).unwrap();
+    assert_eq!(
+        session.computed_style(c).unwrap().padding[0],
+        StyleValue::Length(4 * 64)
+    );
 }
 
 #[test]

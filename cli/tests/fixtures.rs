@@ -3,7 +3,6 @@
 //! an envelope its schema accepts; each repaired command passes. Run with
 //! `EXACT_BLESS=1` to write the records the CLI now produces.
 
-#[cfg(unix)]
 #[path = "support/android.rs"]
 mod android;
 
@@ -136,10 +135,16 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
                 .current_dir(root)
                 .env("EXACT_TOOLCHAIN_ROOT", root)
                 .env("ANDROID_HOME", root);
+            android::install(root, root);
+            android::configure(&mut build, root);
+            #[cfg(windows)]
+            {
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                let dirs = std::iter::once(root.join("bin")).chain(std::env::split_paths(&path));
+                build.env("PATH", std::env::join_paths(dirs).unwrap());
+            }
             #[cfg(unix)]
             {
-                android::install(root, root);
-                android::configure(&mut build, root);
                 for tool in ["sh", "cat"] {
                     std::os::unix::fs::symlink(format!("/bin/{tool}"), root.join("bin").join(tool))
                         .unwrap();

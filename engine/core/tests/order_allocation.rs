@@ -277,6 +277,21 @@ fn a_single_row_keeps_its_handle_and_width_without_allocating() {
 }
 
 #[test]
+fn moving_a_small_row_in_place_preserves_rendered_widths() {
+    let mut tree = CountedOrderTree::default();
+    for (slot, width) in [(0, 3), (1, 0), (2, 4)] {
+        tree.insert_at(slot, SlotId::initial(slot), width).unwrap();
+    }
+    let row = SlotId::initial(0);
+    for (dest, expected) in [(2, (0, 4, 3)), (0, (4, 0, 3))] {
+        let (moved, requested) = refuse(0, 0, || tree.move_to_post_removal(row, dest));
+        assert!(!requested);
+        assert_eq!(moved, Ok(expected));
+        assert_eq!(tree.rank_rendered(row), Ok(expected.1));
+    }
+}
+
+#[test]
 fn row_storage_borrows_plain_labels_from_the_receipt() {
     use exact_core::keyed::{KeyedEdit, Scalar};
     const BYTES: usize = 2039;
@@ -1309,6 +1324,10 @@ fn multi_split_and_move_preserve_ranks_and_snapshot_isolation() {
     });
     assert!(!allocated, "allocated a new root for an invalid edit");
     assert_eq!(result, Err(CoreFault::OutOfBounds));
+    assert_eq!(
+        tree.insert_at(tree.len() + 1, model[0], 1),
+        Err(CoreFault::StaleBase)
+    );
     assert_eq!(
         tree.move_to_post_removal(model[0], tree.len()),
         Err(CoreFault::OutOfBounds)

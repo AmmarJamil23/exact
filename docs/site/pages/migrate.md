@@ -88,16 +88,16 @@ cargo run --locked -p exact-cli --bin exact -- check ../my-app/app.contract
 
 Exact 3 has 13 `@exact/*` packages: `auth-session`, `background`, `clipboard`, `device`, `keyboard`, `local-auth`, `local-server`, `media`, `notifications`, `oauth`, `photos`, `sign-in` and `webview`.
 
-Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. The web runs selected operations. iOS, Android, macOS and Linux support `writeText` from `@exact/clipboard` as a statement. Standalone iOS builds also support audio recording through `@exact/media`. Adding a grant cannot enable a missing operation.
+Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. The web runs selected operations. iOS, Android, macOS and Linux support `writeText` from `@exact/clipboard` as a statement. Standalone iOS builds also support audio recording through `@exact/media`. Standalone iOS and macOS apps without collections support `scheduleLocal`. Adding a grant cannot enable a missing operation.
 
 ## Move test steps
 
 | Exact 2 step | How to exercise the behavior |
 | --- | --- |
-| `answer source` | For a declared URL, use [`answer fetch`](testing.md#answer-requests). For a named app source, run its export in `app.ts`. Use `fail call "load" as unavailable times 1` to exercise a failure. |
+| `answer source` | For a declared URL, use [`answer fetch`](testing.md#answer-requests). For a named app source, use [`answer source "load" with "Ready"`](testing.md#answer-a-source-or-module) or run the export in `app.ts`. Use `fail call "load" as unavailable times 1` to exercise a failure. |
 | `scroll` | Trigger the app's `scrollIntoView` action with `tap` and assert `expect layout "row" top == 80`. A wheel or touch gesture needs a host. |
 | `hold fetch` | To leave a read pending, omit its reply and check `expect request`. To test completion separately, supply `answer fetch` before the request. The hostless driver cannot release a held response later. |
-| `request POST` | Drive the action that sends the write and check its method, URL and body with `expect request POST`. A direct setup request to a test server requires a separate integration test. |
+| `request POST` | Drive the action that sends the write and check its method, URL and body with `expect request POST`. For a direct setup write, [set the loopback server](testing.md#set-up-a-test-server) and keep the `request POST` step. |
 
 ## Migrate an SVG chart to iOS
 

@@ -426,8 +426,8 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     assert_ne!(unbounded, style_src);
     let over_edge = compile(tmp.path(), &unbounded, "style_over_edge");
     let no_menu = style_src.replacen(
-        "!(inside && !clipped && hasMenuInteraction(view)),\n    n.flags",
-        "n.flags",
+        "!(inside && !clipped && hasMenuInteraction(view))\n      && node.flags",
+        "node.flags",
         1,
     );
     assert_ne!(no_menu, style_src, "W1 menuInteractive anchor must exist");

@@ -80,21 +80,23 @@ pub(crate) fn configured(app_dir: &Path) -> Result<bool> {
 }
 
 pub(super) fn link_checks(prefix: &str, header: &mut String, swift: &mut String) {
-    *header += &format!(
+    use std::fmt::Write;
+    let _ = write!(
+        header,
         "bool {prefix}take_delivery_check(void *);\nbool {prefix}delivery_checked(void *, uint8_t, uint64_t, bool);\n"
     );
-    *swift += &format!(
-        "let takeDeliveryCheck = {prefix}take_delivery_check\nlet deliveryChecked = {prefix}delivery_checked\n"
+    let _ = write!(
+        swift,
+        "let takeDeliveryCheck = {prefix}take_delivery_check\nlet deliveryChecked = {prefix}delivery_checked\nextension DeliveryHost.CheckStatus {{ var code: UInt8 {{ switch self {{\n"
     );
-    *swift += "extension DeliveryHost.CheckStatus { var code: UInt8 { switch self {\n";
     for (code, name) in exact_core_plan::host_facts::DELIVERY_CHECK_STATES
         .iter()
         .enumerate()
     {
-        *swift += &format!("case .{name}: return {code}\n");
+        let _ = writeln!(swift, "case .{name}: return {code}");
     }
-    *swift += "} } }\n";
-    *swift += include_str!("../../../delivery/swift/Checks.swift");
+    swift.push_str("} } }\n");
+    swift.push_str(include_str!("../../../delivery/swift/Checks.swift"));
 }
 
 /// The delivery hooks a build's `Links.swift` carries: none without `delivery.json`, the

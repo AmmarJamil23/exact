@@ -90,6 +90,35 @@ Run `exact check ios` or the corresponding host check, then rebuild the
 app. Exercise the prompt and denial paths on a device with the hardware
 you plan to use.
 
+## Keep files between launches
+
+For named TypeScript sources on iOS, macOS and Android, run
+`exact module install storage` and add `"storage.files"` to the
+`grants` array in `app.json`. Use the generated imports from `app.ts`.
+
+```ts
+import { listFiles, readFile, writeFile, removeFile } from "local/storage";
+
+export async function enqueue(chunk: Uint8Array): Promise<number> {
+  await writeFile({ name: "outbox", cache: false, data: chunk, append: true });
+  const pending = await readFile({ name: "outbox", cache: false });
+  return pending.length;
+}
+```
+
+Use `cache: false` for a durable queue or a picture the user saved.
+With `cache: true`, the system may reclaim space. A write replaces the
+file atomically. Setting `append: true` preserves existing bytes under
+the same lock. Supply your own record separators. For large queues,
+write each item under a unique name and list them with
+`await listFiles({ cache: false })`. A missing file fails a read.
+`await removeFile({ name: "outbox", cache: false })` returns false
+when the file was already absent.
+
+A name has 1 to 191 ASCII letters, digits, hyphens, underscores or dots.
+Start with a character other than a dot. Each directory belongs to
+one app. Store credentials with the account host.
+
 ## Tell a refresh from a relaunch
 
 If your app saves a marker to detect an interrupted run, save the process

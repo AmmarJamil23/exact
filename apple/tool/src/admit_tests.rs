@@ -666,17 +666,39 @@ fn ios_accepts_dialog_sheet_options_and_refuses_plain_columns() {
 }
 
 #[test]
-fn refuses_uikit_unpresented_popovers_and_admits_alertdialog_close_and_dialogs() {
+fn uikit_admits_anchored_panels_and_rejects_unresolved_popover_targets() {
     let (dir, popover_plan) = compile_ios_plan(
         "component App:\n  view:\n    main:\n      button(popovertarget=\"menu\"):\n        text(\"Open\")\n      column(id=\"menu\", popover=\"auto\"):\n        text(\"Item\")\n",
     );
-    let refusals = admit_ios_plan(&popover_plan, dir.path(), false).unwrap_err();
-    assert!(
-        refusals
+    admit_ios_plan(&popover_plan, dir.path(), false).unwrap();
+
+    let anchored = r#"component App:
+  view:
+    main:
+      button "Open" popovertarget="details" popovertargetaction="show"
+      column id="details" popover="manual" width=240 height=120:
+        text "Details"
+        button "Done" popovertarget="details" popovertargetaction="hide"
+"#;
+    let (dir, plan) = compile_ios_plan(anchored);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    for invalid in [
+        anchored.replace(
+            "Open\" popovertarget=\"details",
+            "Open\" popovertarget=\"missing",
+        ),
+        anchored.replace(
+            "    main:",
+            "    main:\n      row id=\"details\":\n        text \"Shadow\"",
+        ),
+        anchored.replace("action=\"show\"", "action=\"hide\""),
+    ] {
+        let (dir, plan) = compile_ios_plan(&invalid);
+        let errors = admit_ios_plan(&plan, dir.path(), false).unwrap_err();
+        assert!(errors
             .iter()
-            .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")),
-        "expected unpresented-popover refusal, got: {refusals:?}"
-    );
+            .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+    }
 
     // Popover root with mixed-case "AlertDialog" does not match native.rs exact `== "alertdialog"`.
     let (dir_case, case_plan) = compile_ios_plan(

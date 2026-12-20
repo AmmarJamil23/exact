@@ -100,7 +100,8 @@ fn prepare(
 ) -> Result<AppPlan, String> {
     let entry = crate::test_driver::entry(app);
     let compiled = match mode {
-        CompileMode::Development | CompileMode::Authored => contract::compile_path_mapped(&entry),
+        CompileMode::Development => contract::compile_path_mapped(&entry),
+        CompileMode::Authored => contract::compile_path_for_authored_test(&entry),
         CompileMode::Verification => contract::compile_path_for_verification(&entry),
     };
     match compiled {

@@ -555,7 +555,6 @@ fn seeded_account_typescript_call_selects_the_host_product() {
         ),
         ("app.ts", b"export function heading() { return 'Notes' }"),
     ];
-    assert_eq!(super::run("exact check", files).0.verdict, Verdict::Pass);
     let (mac, _) = super::run("exact check macos", files);
     assert_eq!(mac.verdict, Verdict::Findings, "{:?}", mac.findings);
     let why = &mac.findings[0].message;
@@ -581,6 +580,24 @@ fn seeded_account_typescript_call_selects_the_host_product() {
     assert_eq!(range.file, "app.contract");
     assert_eq!(&source[range.start..range.end], "heading");
     assert!(finding.message.contains("app.ibc"));
+    for command in ["exact check", "exact verify"] {
+        let (all, _) = super::run(command, files);
+        assert_eq!(
+            all.verdict,
+            Verdict::Findings,
+            "{command}: {:?}",
+            all.findings
+        );
+        for (host, expected) in [("ios", finding), ("macos", &mac.findings[0])] {
+            assert!(
+                all.findings.iter().any(|d| d.message.contains(host)
+                    && d.message.ends_with(&expected.message)
+                    && d.range == expected.range),
+                "{command}: {:?}",
+                all.findings
+            );
+        }
+    }
 }
 
 #[cfg(unix)]

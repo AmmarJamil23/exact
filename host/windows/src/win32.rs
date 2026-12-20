@@ -273,7 +273,9 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         windows::Win32::UI::Shell::DragAcceptFiles(windows::Win32::Foundation::HWND(hwnd), true);
     }
     // A late answer must not keep the input channel connected after close.
-    let notify = cfg!(feature = "system-theme") || !C::NAMES.is_empty();
+    let notify = cfg!(feature = "system-theme")
+        || !C::NAMES.is_empty()
+        || !app.program.app.plan().fetches.is_empty();
     #[cfg(feature = "player")]
     let notify = notify || app.calls.audio().is_some();
     let notifier = notify.then(|| std::sync::Arc::new(port.tx.clone()));

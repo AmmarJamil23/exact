@@ -159,6 +159,7 @@ selection_flags! {
         snap: true => "macosHasSnap",
         scroll_indicators: true => "macosHasScrollIndicators",
         scroll_policy: true,
+        refresh: true,
         scroll_positions: true,
         scroll_geometry: true,
         scroll: true => "macosHasScroll",
@@ -432,7 +433,9 @@ pub(crate) fn select_with_modules(
         && (s.range_frame || command("removeAllRanges") || listens(NodeType::Text));
     let selection_input = s.field_selection || s.document_selection;
     let geometry_observers = handles(&[Resize, Intersect]);
-    let native_input = s.hover || s.pointer || s.mouse_press || s.field_keys || geometry_observers;
+    s.refresh = exact_core_link::plan_uses_refresh(plan);
+    let native_input =
+        s.refresh || s.hover || s.pointer || s.mouse_press || s.field_keys || geometry_observers;
     s.scroll_policy = has_props(&exact_schema::safe_area::SCROLL_PROPERTIES);
     s.scroll_geometry = selection::geometry_scroll(plan);
     let shown = selection_input

@@ -1251,6 +1251,9 @@ fn bound_svg_path_changes_on_a_retained_node_and_clears_bad_data() {
     column:
       svg width=40 height=40 viewBox="0 0 100 100":
         path d=d fill="gray" testId="line"
+        polygon points=`0 1 ${r} 3 4 5` fill="red" testId="polygon"
+        polyline points=`0 1 ${r} 3 4 5` stroke="green" testId="polyline"
+        line x1=2 y1=r x2=(r+2) y2=9 stroke="blue" testId="segment"
         circle cx=20 cy=20 r=r stroke="gray" stroke-width=(r + 2) stroke-opacity=(r == 4 ? 0.4 : 1) testId="point"
       button "Change" press=update testId="bump"
 "#,
@@ -1297,6 +1300,27 @@ fn bound_svg_path_changes_on_a_retained_node_and_clears_bad_data() {
         let (circle, _) = snapshot
             .row::<exact_scene::VectorPaint>(point)
             .expect("point");
+        let r = 4 + i;
+        for (name, path) in [
+            ("polygon", format!("M0 1 L{r} 3 L4 5 Z")),
+            ("polyline", format!("M0 1 L{r} 3 L4 5")),
+            ("segment", format!("M2 {r} L{} 9", r + 2)),
+        ] {
+            let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+                test_id: name.into(),
+            }) else {
+                panic!("{name}")
+            };
+            let (_, wire) = snapshot.row::<exact_scene::VectorPaint>(node).unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(wire)
+                .unwrap();
+            assert_eq!(
+                bytes,
+                exact_vector::lower::path_wire(&path).unwrap(),
+                "{name} at step {i}"
+            );
+        }
         assert_eq!(circle.radius, 4. + i as f32);
         assert_eq!(circle.stroke_width, 6. + i as f32);
         assert_eq!(circle.stroke_opacity, if i == 0 { 0.4 } else { 1. });

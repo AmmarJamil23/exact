@@ -78,10 +78,10 @@ fn captured_products_select_turn_record_inspection_only_outside_device_release()
 
 #[test]
 fn canvas_clock_links_do_not_emit_a_turn_record_reader() {
-    use super::super::canvas::{self, CanvasProduct};
+    use super::super::canvas::{self, Configuration};
 
     for clock in [false, true] {
-        let canvas = CanvasProduct {
+        let canvas = Configuration {
             clock,
             ..Default::default()
         };

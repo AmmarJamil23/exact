@@ -1393,6 +1393,7 @@ fi
     fi
 )
 
+host_tool exact-android-tool check-hybrid-entries "$stage/unsigned.apk"
 "$build_tools/zipalign" -f -P 16 4 "$stage/unsigned.apk" "$stage/aligned.apk"
 
 keystore="$storage/debug.keystore"

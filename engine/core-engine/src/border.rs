@@ -284,7 +284,10 @@ pub(super) fn project_vector_paint(
     let path = if kind == exact_scene::Kind::SvgPart
         && exact_vector::lower::has_bound_path(_plan, site.declaration)
     {
-        vector_path(&row.properties)
+        vector_path(
+            _plan.node(exact_plan::NodesId(site.declaration)).node_type,
+            &row.properties,
+        )
     } else {
         String::new()
     };
@@ -404,16 +407,34 @@ mod tests;
 
 /// The path row transports a bounded, parsed record. Empty means no outline.
 #[cfg(all(exact_vectors, any(not(exact_core_product), exact_bound_path)))]
-fn vector_path(properties: &exact_core::scene_delta::Properties) -> String {
+fn vector_path(ty: u8, properties: &exact_core::scene_delta::Properties) -> String {
     use base64::Engine as _;
     use exact_core::scene_delta::columns::Value;
     let Some(set) = properties.carried() else {
         return String::new();
     };
-    let Some(Value::Str(d)) = set.get(exact_schema::PropId::D as u16) else {
-        return String::new();
+    use exact_schema::{NodeType, PropId};
+    use exact_vector::lower::{line_coordinate, line_wire, path_wire, points_wire};
+    let get = |key: PropId| set.get(key as u16);
+    let outline = match NodeType::from_wire(ty) {
+        Some(NodeType::SvgLine) => line_wire([PropId::X1, PropId::Y1, PropId::X2, PropId::Y2].map(
+            |key| match get(key) {
+                Some(Value::Int(n)) => *n as f32,
+                Some(Value::Float(n)) => f64::from_bits(*n) as f32,
+                Some(Value::Str(t)) => t.with_str(line_coordinate),
+                _ => 0.,
+            },
+        )),
+        Some(shape @ (NodeType::SvgPolygon | NodeType::SvgPolyline)) => match get(PropId::Points) {
+            Some(Value::Str(t)) => t.with_str(|s| points_wire(s, shape == NodeType::SvgPolygon)),
+            _ => None,
+        },
+        _ => match get(PropId::D) {
+            Some(Value::Str(d)) => d.with_str(path_wire),
+            _ => None,
+        },
     };
-    d.with_str(exact_vector::lower::path_wire)
+    outline
         .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
         .unwrap_or_default()
 }

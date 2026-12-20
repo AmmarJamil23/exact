@@ -48,28 +48,29 @@ func reportController(
     return exact_session_update_controller_chain(
       session, id, sample, left, right, keyboard, regions, &owner, 1)
   }
+  let window = controller.viewIfLoaded?.window
+  let root = window?.rootViewController
+  let bands = SessionBands(host, window: window, rootInsets: controller === root ? raw : nil)
   var entries: [ExactNativeBand] = []
   var tab: UITabBarController?
   for owner in sequence(first: controller, next: \.parent) {
     refreshPresentation(host, owner)
-    var kinds: UInt16 = 0
-    if owner is UINavigationController { kinds |= 1 }
+    let view = owner.viewIfLoaded
+    let shared = owner === root ? bands.root : nil
+    var band = shared ?? nativeBand(view, insets: owner === controller ? raw : nil)
+    band.relation = 0
+    if owner is UINavigationController { band.kinds |= 1 }
     if let tabs = owner as? UITabBarController {
-      kinds |= 2
+      band.kinds |= 2
       if tab == nil { tab = tabs }
     }
-    if owner is UISplitViewController { kinds |= 4 }
-    if owner.parent is UISplitViewController { kinds |= 8 }
-    let view = owner.viewIfLoaded
-    let band = nativeBand(view, kinds: kinds, insets: owner === controller ? raw : nil)
+    if owner is UISplitViewController { band.kinds |= 4 }
+    if owner.parent is UISplitViewController { band.kinds |= 8 }
     entries.append(owner === controller ? ownerBand(view, band, sidebar: sidebar) : band)
   }
   readAdjacentBar(controller, &entries[0])
-  let window = controller.viewIfLoaded?.window
-  let bands = SessionBands(host, window: window)
   if let presenter = controller.presentingViewController {
-    let shared = presenter === window?.rootViewController ? bands.root : nil
-    var entry = shared ?? nativeBand(presenter.viewIfLoaded)
+    var entry = (presenter === root ? bands.root : nil) ?? nativeBand(presenter.viewIfLoaded)
     entry.relation = 1
     entries.append(entry)
   }
@@ -82,9 +83,6 @@ func reportController(
       bottom: Float(max(0, bounds.maxY - rect.maxY)), left: Float(max(0, rect.minX - bounds.minX)))
     entries.append(nativeBand(view, relation: 5, insets: insets))
   }
-  return entries.withUnsafeBufferPointer { bands in
-    exact_session_update_controller_chain(
-      session, id, sample, left, right, keyboard, regions,
-      bands.baseAddress, bands.count)
-  }
+  return exact_session_update_controller_chain(
+    session, id, sample, left, right, keyboard, regions, entries, entries.count)
 }

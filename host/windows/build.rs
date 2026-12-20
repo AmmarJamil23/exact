@@ -9,6 +9,8 @@ fn main() {
     manifest::main();
     #[cfg(feature = "sheet")]
     script("sheet", &["tableText"], "calculate");
+    #[cfg(feature = "local-chat")]
+    plain("local-chat");
     #[cfg(feature = "chat")]
     script("chat", &["conversationText", "embeddedPicture"], "history");
     #[cfg(feature = "files")]
@@ -27,7 +29,7 @@ fn main() {
     }
 }
 
-#[cfg(any(feature = "files", feature = "player"))]
+#[cfg(any(feature = "files", feature = "player", feature = "local-chat"))]
 fn plain(name: &str) {
     let path = format!("../../apps/{name}/app.contract");
     println!("cargo:rerun-if-changed={path}");

@@ -25,6 +25,12 @@ pub struct Product {
     pub ledger: BTreeMap<String, u64>,
 }
 
+fn write_pretty(path: impl AsRef<Path>, value: &impl Serialize) -> Result<()> {
+    let json = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn development_sites(
     map: &contract::SourceMap,
     bytes: &[u8],
@@ -126,7 +132,7 @@ mod swift_hooks;
 mod swift_link;
 pub use paths::{build_scroll_only_automation_seed, catalogue_archive, fold_sdk_source};
 pub use publication::{build_app_with_launch_audit, outcome};
-use publication::{directory_bytes, launch_link, worlds};
+use publication::{launch_link, worlds};
 #[cfg(test)]
 use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
@@ -463,8 +469,9 @@ fn build_at(
     };
     let canvas_product = selected_canvas.or(standalone_canvas.as_ref());
     let canvas = canvas_product.is_some();
-    let canvas_images = canvas_product.is_some_and(|product| product.images);
-    let canvas_field_events = canvas_product.is_some_and(|product| product.field_events);
+    let canvas_config = canvas_product.map(|product| product.configuration);
+    let canvas_images = canvas_config.is_some_and(|config| config.images);
+    let canvas_field_events = canvas_config.is_some_and(|config| config.field_events);
     if let Some(canvas) = canvas_product {
         fs::write(
             bundle.join("canvas-drawers.json"),
@@ -586,12 +593,12 @@ fn build_at(
         flags.field_policy = reloadable || crate::selection::field_policy(&plan);
         let resident_submit = resident.is_some() && !canvas;
         let field_submit = resident_submit
-            || canvas_product.map_or_else(
+            || canvas_config.map_or_else(
                 || crate::selection::field_submit(&plan),
                 |canvas| canvas.field_submit,
             );
         let (field_keys, hover);
-        if let Some(canvas) = canvas_product {
+        if let Some(canvas) = canvas_config {
             flags.accessibility_hidden = canvas.accessibility_hidden;
             flags.status_announcements = canvas.status_announcements;
             flags.authored_inert = canvas.authored_inert;
@@ -962,7 +969,7 @@ fn build_at(
         } else {
             "measureText"
         };
-        match canvas_product {
+        match canvas_config {
             Some(canvas) => canvas.emit_clock(&mut header, &mut registry),
             None if origin.is_some() => {
                 origin_product::startup(
@@ -1031,7 +1038,7 @@ fn build_at(
                         && matches!(action, BuildAction::LinkImageFieldProbe),
                     commands: commands.field_drain,
                     autofocus: reloadable || crate::selection::autofocus(&plan),
-                    secure: canvas_product.map_or_else(
+                    secure: canvas_config.map_or_else(
                         || resident.is_some() || crate::selection::secure_field_text(&plan),
                         |product| product.secure_field,
                     ),
@@ -1151,7 +1158,7 @@ fn build_at(
             captured_shown: ordinary_resident
                 || (origin.is_none() && selected_inputs.is_some_and(|s| s.shown)),
             captured_clock: ordinary_resident
-                || canvas_product.is_some_and(|c| c.clock)
+                || canvas_config.is_some_and(|c| c.clock)
                 || (origin.is_none() && selected_inputs.is_some_and(|s| s.clock)),
             canvas,
             world_selector: world_surface_selector(&plan, default_world),
@@ -1266,13 +1273,7 @@ fn build_at(
                 || crate::selection::drag_assets(&plan),
         )?;
         haptics.stage(&bundle)?;
-        let stacks_file = bundle.join("font-stacks.json");
-        if stacks_file.exists() {
-            let _ = fs::remove_file(&stacks_file);
-        }
-        if let Some(stacks_json) = exact_apple_stamp::plist::serialize_custom_font_stacks(&plan) {
-            fs::write(&stacks_file, stacks_json).map_err(|e| e.to_string())?;
-        }
+        publication::stage_font_stacks(&bundle, &plan)?;
         delivery::stage_bundle_assets(
             &bundle,
             delivery_json.as_deref(),

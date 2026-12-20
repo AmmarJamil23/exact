@@ -228,6 +228,8 @@ pub struct Host<
     #[cfg(feature = "text-export")]
     export: Option<Box<dyn Fn(&str, &str)>>,
     http: H,
+    #[cfg(feature = "loopback")]
+    loopback: Option<Box<crate::Loopback>>,
     /// What reaches the session from other threads, until a pass delivers it.
     mailbox: Arc<Mailbox>,
     /// The calls asked and not yet answered, by the number each answer carries.
@@ -288,6 +290,14 @@ pub struct Host<
     pressed: Option<u32>,
     /// The finger on the display.
     contact: Option<pointer::Contact>,
+}
+
+#[cfg(feature = "loopback")]
+impl<C: Calls> Host<C> {
+    pub fn loopback_with(&mut self, url: &str) -> Result<(), String> {
+        self.loopback = Some(Box::new(crate::Loopback::open(url)?));
+        Ok(())
+    }
 }
 
 impl<C: Calls, H: Http> Host<C, H> {
@@ -531,8 +541,15 @@ where
             }
             #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
             self.http.window_epoch(self.engine.seen_auth_epoch());
+            #[cfg(feature = "loopback")]
+            let single = press && turn == 0 && work.len() == 1;
             for item in work {
                 let answer = HttpAnswer::to(item.capability.clone(), &self.mailbox);
+                #[cfg(feature = "loopback")]
+                if let Some(reads) = &self.loopback {
+                    reads.submit(&item, answer, single);
+                    continue;
+                }
                 self.http.submit(&item, answer);
             }
             self.http.dispatch(&|cap| self.engine.http_owner(cap));

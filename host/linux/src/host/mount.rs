@@ -85,6 +85,8 @@ where
             activities: None,
             calls,
             http,
+            #[cfg(feature = "loopback")]
+            loopback: None,
             #[cfg(feature = "copy-output")]
             copy: None,
             #[cfg(feature = "text-export")]

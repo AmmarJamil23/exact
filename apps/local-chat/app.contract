@@ -1,0 +1,60 @@
+type Model = {
+  name: string,
+  size: number,
+}
+
+type Catalogue = {
+  models: Model[],
+}
+
+source catalogue() -> Catalogue:
+  url "http://127.0.0.1:11434/api/tags"
+
+fn sizeLabel(bytes: number) -> string =
+  bytes >= 1000000000 ? `${round(bytes / 100000000) / 10} GB` : `${round(bytes / 1000000)} MB`
+
+component LocalChat:
+  mutation result as shape Catalogue
+  state asked = false
+  derive models = match result { case some(data) => data.models, case none => [] }
+  derive waiting = pending(result)
+  derive error = failed(result)
+  derive ready = asked && !waiting && !error
+  action connect:
+    if !waiting:
+      asked = true
+      send result = catalogue()
+  view:
+    column width="100%" height="100%" padding=20 gap=16 box-sizing="border-box" background-color="light-dark(#f5f6fb, #171822)":
+      head title="Local Chat"
+      row height=36 align-items="center" gap=10 flex-shrink=0:
+        column justify-content="center" gap=4 width=26 height=26:
+          column width=22 height=10 border-radius=5 background-color="light-dark(#514ab7, #bfb8ff)"
+          row justify-content="flex-end":
+            column width=18 height=8 border-radius=4 background-color="light-dark(#db6e4b, #ffae91)"
+        text "Local Chat" font-size=22 font-weight=700 color="light-dark(#202342, #eeedff)" flex=1
+      row background-color="light-dark(#ffffff, #242633)" padding=16 border-radius=10 align-items="center" gap=10 flex-shrink=0:
+        column flex=1 min-width=0 gap=5:
+          text "Ollama on this PC" font-weight=700 font-size=16 color="light-dark(#202342, #eeedff)"
+          text "127.0.0.1:11434" font-size=14 color="light-dark(#545870, #c4c6dc)"
+        button (waiting ? "Checking…" : error ? "Try again" : ready ? "Refresh" : "Connect") press=connect disabled=waiting testId="connect" width=108 height=36 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#514ab7, #bfb8ff)" color="light-dark(#ffffff, #282455)" border-radius=6
+      if ready:
+        row align-items="center" gap=8:
+          text "Available models" font-size=16 font-weight=700 color="light-dark(#202342, #eeedff)"
+          text `${models.length}` testId="count" font-size=15 font-weight=600 color="light-dark(#514ab7, #c4bffe)"
+        if models.length == 0:
+          text "Add a model in Ollama, then refresh this list." testId="empty" color="light-dark(#454960, #c5c9df)"
+        else:
+          list virtualized=true estimated-item-height=50 testId="models" width="100%" flex=1 min-height=0:
+            for model, i in models key=i:
+              row height=50 width="100%" padding=12 box-sizing="border-box" gap=12 align-items="center" background-color="light-dark(#ffffff, #242633)":
+                text model.name testId=`name-${i}` flex=1 min-width=0 font-size=15 font-weight=600 color="light-dark(#272b52, #eeedff)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                text sizeLabel(model.size) testId=`size-${i}` font-size=14 color="light-dark(#545870, #c4c6dc)"
+      else:
+        if waiting:
+          text "Looking for models…" testId="pending" color="light-dark(#454960, #c5c9df)"
+        else:
+          if error:
+            text "Couldn’t load models. Check that Ollama is running on this PC and try again." testId="failed" color="light-dark(#922c19, #ffb7ac)"
+          else:
+            text "Connect to see which models are available. No conversation history is shared." testId="offline" color="light-dark(#454960, #c5c9df)"

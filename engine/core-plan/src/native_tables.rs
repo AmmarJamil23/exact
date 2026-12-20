@@ -203,6 +203,14 @@ pub fn is_popover_hide_action(action: &str) -> bool {
     action.eq_ignore_ascii_case("hide")
 }
 
+pub fn uikit_panel_role(role: &str) -> bool {
+    matches!(role, "dialog" | "group" | "generic")
+}
+
+pub fn uikit_panel_mode(mode: &str) -> bool {
+    matches!(mode, "auto" | "manual")
+}
+
 #[inline]
 pub fn uikit_refuses_popover_root(has_popover: bool, is_alertdialog: bool) -> bool {
     has_popover && !is_alertdialog

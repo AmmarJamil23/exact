@@ -1,4 +1,5 @@
 use crate::{
+    css_sheet::Hoist,
     diagnostic::{refusal, STATIC},
     provenance,
 };
@@ -875,18 +876,15 @@ fn emit_checked(
     let default_css = nodes::default_css(node.node_type, node.style.mask.has(StyleId::OverflowY));
     let img_auto = crate::img_dims::auto_css(plan, site.0 as usize, tag);
     let prefix = format!("{reset}{default_css}{img_auto}");
-    let excluded = if census.development {
-        std::collections::BTreeSet::new()
+    let (excluded, hoist) = if census.development {
+        (std::collections::BTreeSet::new(), Hoist::None)
     } else {
-        crate::css_sheet::dynamic_style_ids(plan, site.0 as usize, tag, &census.pointer)
+        crate::css_sheet::class_split(plan, site.0 as usize, tag, &census.pointer)
     };
     // A static route has no activation that could remount a row in a different document.
     let share = (census.native && census.css_sheet.enabled)
         || crate::css_sheet::can_share_class(plan, site, census);
-    let split_prefix = !census.development
-        && share
-        && !excluded.is_empty()
-        && crate::css_sheet::can_hoist_prefix(plan, site.0 as usize, tag, &census.pointer);
+    let split_prefix = share && hoist == Hoist::Prefix;
     let label = live
         .then(|| crate::resource::range_rows::plain_label(plan, site, tag))
         .flatten();
@@ -1278,7 +1276,7 @@ fn emit_checked(
             .push_str(&styles::html_css(&dyn_css, styles::HtmlCss::Attribute));
         page.html.push('"');
     } else if !css.is_empty() {
-        if share && crate::css_sheet::can_hoist_site(plan, site.0 as usize, tag, &census.pointer) {
+        if share && hoist == Hoist::Site {
             page.html.push_str(&census.css_sheet.html_attr(&css));
         } else {
             let css = styles::html_css(&css, styles::HtmlCss::Attribute);

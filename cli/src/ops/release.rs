@@ -73,7 +73,6 @@ fn current_target() -> Target {
 /// Android builders supply prebuilt libraries and need no local Rust toolchain.
 fn plan_host(platform: ReleasePlatform) -> exact_toolchain_api::Result<HostBuildMode> {
     let mode = plan_host_target(current_target(), platform, detect_host_env(platform))?;
-    #[cfg(unix)]
     if platform == ReleasePlatform::Android {
         let from_source = std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
         exact_android_tool::hybrid_preflight(from_source).map_err(|reason| {

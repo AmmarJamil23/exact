@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "../../packages/media/src/identity.rs"]
 pub mod media;
+#[path = "../../packages/notifications/src/test_permission.rs"]
+pub mod test_permission;
 
 mod apple;
 pub use apple::{

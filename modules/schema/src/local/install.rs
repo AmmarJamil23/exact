@@ -15,6 +15,18 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         };
     }
     Ok(match name {
+        "storage" => {
+            let mut files = apple!("storage");
+            files.push((
+                "apple/Files.swift".into(),
+                include_str!("install/storage/Files.swift").into(),
+            ));
+            files.push((
+                "android/Storage.kt".into(),
+                include_str!("install/storage/Storage.kt").into(),
+            ));
+            files
+        }
         "contacts" => apple!("contacts"),
         "reminders" => apple!("reminders"),
         "speech" => apple!("speech"),
@@ -26,7 +38,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
             ));
             files
         }
-        _ => return Err("Choose camera, contacts, reminders or speech.".into()),
+        _ => return Err("Choose camera, contacts, reminders, speech or storage.".into()),
     })
 }
 

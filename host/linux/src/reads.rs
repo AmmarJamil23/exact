@@ -1,6 +1,8 @@
 //! Session-owned workers for declared HTTP reads (LLP 1231.000 D7).
 pub(crate) use crate::http_agent::agent;
-use crate::{Http, HttpAnswer};
+#[cfg(all(target_os = "linux", feature = "reads"))]
+use crate::Http;
+use crate::HttpAnswer;
 use exact_core_engine::Capability;
 use exact_engine_api::{FailureKind, Reply, Work};
 use std::sync::{mpsc, Arc, Mutex};
@@ -15,6 +17,7 @@ struct Read {
 
 enum Answer {
     Data(HttpAnswer),
+    #[cfg(all(target_os = "linux", feature = "reads"))]
     Png(Box<dyn FnOnce(Option<exact_linux_api::Raster>) + Send>),
 }
 
@@ -22,11 +25,15 @@ enum Answer {
 pub struct Reads(mpsc::SyncSender<Read>);
 
 impl Reads {
+    #[cfg(all(target_os = "linux", feature = "reads"))]
     pub fn open() -> Result<Self, String> {
-        let (tx, rx) = mpsc::sync_channel::<Read>(16);
+        Self::workers(&agent(), 4, 16)
+    }
+
+    fn workers(agent: &ureq::Agent, count: usize, queued: usize) -> Result<Self, String> {
+        let (tx, rx) = mpsc::sync_channel::<Read>(queued);
         let rx = Arc::new(Mutex::new(rx));
-        let agent = agent();
-        for _ in 0..4 {
+        for _ in 0..count {
             let agent = agent.clone();
             let rx = rx.clone();
             std::thread::Builder::new()
@@ -45,6 +52,7 @@ impl Reads {
                     match job.answer {
                         Answer::Data(data) if !data.closed() => data.give(read()),
                         Answer::Data(_) => (),
+                        #[cfg(all(target_os = "linux", feature = "reads"))]
                         Answer::Png(done) => done(match read() {
                             Reply::Response { body, .. } => exact_linux_api::raster(&body).ok(),
                             _ => None,
@@ -57,6 +65,7 @@ impl Reads {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "reads"))]
 impl Http for Reads {
     fn image(
         &self,
@@ -113,10 +122,77 @@ impl Reads {
             let job = match e {
                 mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => job,
             };
-            if let Answer::Data(data) = job.answer {
-                data.give(refused("Linux read queue unavailable"));
+            match job.answer {
+                Answer::Data(data) => data.give(refused("HTTP read queue unavailable")),
+                #[cfg(all(target_os = "linux", feature = "reads"))]
+                Answer::Png(_) => (),
             }
         }
+    }
+}
+
+/// One fixed JSON read in the turn of a user press. No ambient network access.
+#[cfg(feature = "loopback")]
+pub struct Loopback {
+    url: String,
+    reads: Reads,
+    agent: ureq::Agent,
+}
+
+#[cfg(feature = "loopback")]
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        self.agent.clone().shutdown();
+    }
+}
+
+#[cfg(feature = "loopback")]
+impl Loopback {
+    pub fn origin(url: &str) -> Result<&str, String> {
+        let (port, path) = url
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|rest| rest.split_once('/'))
+            .ok_or("use http://127.0.0.1 with an explicit port and path")?;
+        if !port
+            .parse::<u16>()
+            .is_ok_and(|n| n != 0 && n.to_string() == port)
+            || !path.split('/').all(|s| {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+        {
+            return Err("use a numeric port and fixed path segments".into());
+        }
+        Ok(&url[..url.len() - path.len() - 1])
+    }
+
+    pub(super) fn open(url: &str) -> Result<Self, String> {
+        Self::origin(url)?;
+        let agent = agent();
+        Ok(Self {
+            url: url.into(),
+            reads: Reads::workers(&agent, 1, 1)?,
+            agent,
+        })
+    }
+
+    pub(crate) fn submit(&self, work: &Work<Capability>, answer: HttpAnswer, press: bool) {
+        if !press
+            || work.method != "GET"
+            || work.url != self.url
+            || !work.body.is_empty()
+            || !matches!(work.headers.as_slice(), [(k, v)] if k.eq_ignore_ascii_case("accept") && v == "application/json")
+        {
+            return answer.give(refused("expected one declared JSON read on a press"));
+        }
+        self.reads.queue(Read {
+            url: self.url.clone(),
+            accept: "application/json".into(),
+            #[cfg(feature = "sends")]
+            query: None,
+            answer: Answer::Data(answer),
+        });
     }
 }
 

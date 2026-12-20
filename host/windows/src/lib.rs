@@ -167,6 +167,11 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     #[cfg(feature = "folder-drop")]
     const OPEN_FOLDER: Option<fn(&std::path::Path) -> Result<(), String>> = None;
     const NAMES: &'static [&'static str];
+    /// The packaged GET endpoint and its app.json, independent of the loaded plan.
+    #[cfg(feature = "loopback")]
+    fn local_get(&self) -> Option<&LocalGet> {
+        None
+    }
     /// One explicitly requested snapshot at a time, shared with this window's worker.
     #[cfg(feature = "picture-preview")]
     fn preview(&self) -> Option<&PicturePreview> {
@@ -196,6 +201,60 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
 
 impl Sources for () {
     const NAMES: &'static [&'static str] = &[];
+}
+
+#[cfg(feature = "loopback")]
+pub struct LocalGet {
+    pub url: String,
+    pub manifest: String,
+}
+
+#[cfg(feature = "loopback")]
+impl Calls for LocalGet {
+    fn call(&mut self, source: &str, args: &[exact_plan::Value], answer: Answer) {
+        ().call(source, args, answer);
+    }
+}
+
+#[cfg(feature = "loopback")]
+impl Sources for LocalGet {
+    const NAMES: &'static [&'static str] = &[];
+    fn local_get(&self) -> Option<&LocalGet> {
+        Some(self)
+    }
+}
+
+#[cfg(feature = "loopback")]
+impl LocalGet {
+    fn admit(&self, plan: &Plan) -> Result<(), String> {
+        let origin = display::Loopback::origin(&self.url)?;
+        let read = &plan.fetches[0];
+        let source = plan
+            .sources
+            .get(read.source.0 as usize)
+            .ok_or("missing GET source")?;
+        if plan.fetches.len() != 1
+            || plan.str(read.method) != "GET"
+            || plan.str(read.url) != self.url
+            || plan.str(read.origin) == Plan::SERVING_ORIGIN
+            || !plan.str(read.body).is_empty()
+            || !read.headers.is_empty()
+            || !read.params.is_empty()
+            || plan.resources.iter().any(|r| r.source == source.name)
+        {
+            return Err("use one fixed loopback GET from a button action".into());
+        }
+        let manifest: serde_json::Value =
+            serde_json::from_str(&self.manifest).map_err(|e| format!("app.json: {e}"))?;
+        let grant = format!("net.fetch {origin}");
+        if !manifest["grants"]
+            .as_array()
+            .is_some_and(|grants| grants.iter().any(|g| g == &grant))
+        {
+            return Err(format!("add {grant} to app.json"));
+        }
+        Ok(())
+    }
 }
 
 /// Only checked plans can reach CreateWindowExW. The loose-plan runner has
@@ -238,7 +297,17 @@ impl Program {
         let pictures = !C::NAMES.is_empty() && _calls.preview().is_some();
         #[cfg(not(feature = "picture-preview"))]
         let pictures = false;
-        let links = if C::NAMES.is_empty() {
+        let offline = plan.fetches.is_empty();
+        if !offline {
+            #[cfg(not(feature = "loopback"))]
+            return Err("Windows preview has no HTTP carrier".into());
+            #[cfg(feature = "loopback")]
+            _calls
+                .local_get()
+                .ok_or("Windows preview has no HTTP carrier")?
+                .admit(&plan)?;
+        }
+        let links = if C::NAMES.is_empty() && offline {
             LINKS
         } else if pictures {
             exact_core_link::dynamic_images(StyleColumn::Neutral)
@@ -296,7 +365,7 @@ impl Program {
         } else {
             links
         };
-        let admission = if C::NAMES.is_empty() {
+        let admission = if C::NAMES.is_empty() && offline {
             links.admit_selected::<false>(&plan)?
         } else {
             links.admit_selected::<true>(&plan)?
@@ -343,9 +412,6 @@ impl Program {
                 Some(kind) => return Err(format!("Windows preview cannot display {kind:?}")),
                 None => return Err("unknown node type".into()),
             }
-        }
-        if !plan.fetches.is_empty() {
-            return Err("Windows preview has no HTTP carrier".into());
         }
         if let Some(name) =
             exact_core_plan::app_source_names(&plan).find(|name| !C::NAMES.contains(name))
@@ -598,7 +664,7 @@ impl<C: Sources> Display<C> {
             .unwrap_or_else(|| Box::new(display::font::Measurer));
         #[cfg(not(all(windows, feature = "directwrite")))]
         let platform = Box::new(display::font::Measurer);
-        let host = if C::NAMES.is_empty() {
+        let host = if C::NAMES.is_empty() && program.app.plan().fetches.is_empty() {
             Host::boot_window_measured(
                 &program.app,
                 (id, &program.url),
@@ -625,6 +691,10 @@ impl<C: Sources> Display<C> {
             #[cfg(feature = "picture-preview")]
             if let Some(preview) = pictures {
                 host.pictures_with(Box::new(move |key| preview.take(key)));
+            }
+            #[cfg(feature = "loopback")]
+            if let Some(read) = program.app.plan().fetches.iter().next() {
+                host.loopback_with(program.app.plan().str(read.url))?;
             }
             host.wake_with(Box::new(move || {
                 if let Some(wake) = notify.upgrade() {
@@ -823,7 +893,7 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
     mut view: Option<&mut Viewport>,
     mut show: impl FnMut(Frame, Vec<Quad>, (u32, u32), TextLayer) -> Result<(Frame, Vec<Quad>), String>,
 ) -> Result<bool, String> {
-    if !C::NAMES.is_empty() && !matches!(input, Input::Close) {
+    if (!C::NAMES.is_empty() || cfg!(feature = "loopback")) && !matches!(input, Input::Close) {
         host.settle()?;
     }
     let revision = animation

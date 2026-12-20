@@ -123,13 +123,16 @@ impl Half {
 
     /// The 8-bit sRGB clip, as a fallback.
     pub fn clip(self) -> String {
+        hex(self.clipped())
+    }
+
+    pub(crate) fn clipped(self) -> Rgba8 {
         match self {
-            Half::Legacy(c, _) => hex(c),
-            // Of the colour the kernel reads back, which clamps what an
-            // unclamped relative colour carries (a negative chroma).
+            Half::Legacy(c, _) => c,
+            // Reading CSS back clamps a relative colour's negative chroma.
             Half::Wide(w) => match exact_color::parse(&w.css()) {
-                Some(Parsed::Wide(read)) => hex(read.srgb8()),
-                _ => hex(w.srgb8()),
+                Some(Parsed::Wide(read)) => read.srgb8(),
+                _ => w.srgb8(),
             },
         }
     }

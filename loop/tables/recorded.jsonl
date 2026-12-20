@@ -1508,3 +1508,5 @@
 {"command":"cargo test -p exact-windows --features files,sheet","seconds":2.392,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-windows --features files,sheet,player","seconds":2.316,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-windows --features files,sheet,player,chat","seconds":2.602,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-windows --features files,sheet,player,chat,local-chat --bin exact-chat --bin exact-sheet -- --test-threads=2","seconds":2.359,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-windows --features files,player,local-chat,script-file,text-export,embedded-pictures -- --test-threads=2","seconds":2.441,"build_seconds":0.0,"evidence":"apportioned"}

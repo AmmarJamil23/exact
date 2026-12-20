@@ -234,6 +234,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   private var canRestoreKnob: Bool { pendingPosition == nil && placement?.end != .held }
   private var nodeGeneration: UInt32? { host?.snapshot?.node(nodeId)?.generation }
 
+  var pull: MacPull?
   var wheelState = MacWheelState()
   private var quietReveal = false
   private var wheelLive = false
@@ -313,6 +314,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
 
   override func viewDidHide() {
     super.viewDidHide()
+    pull?.cancel()
     rowImages = nil
   }
   override var wantsUpdateLayer: Bool { true }
@@ -374,6 +376,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   override func scrollWheel(with event: NSEvent) {
     let phase = event.phase
     let momentum = event.momentumPhase
+    if !momentum.isEmpty || phase == .began { pull?.cancel() }
     if phase.isEmpty && momentum.isEmpty {
       // A mouse wheel has no gesture lifetime and can interleave with a trackpad.
       if let target = wheelParent(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY) {
@@ -400,7 +403,8 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
         if phase == .began { wheelState = MacWheelState(unsentBegan: event) }
         return
       }
-      let target = wheelParent(dx: dx, dy: dy)
+      let captures = dy > abs(dx) && pull?.begin() == true
+      let target = captures ? nil : wheelParent(dx: dx, dy: dy)
       wheelState = MacWheelState(
         dragging: true, parent: target, parentIncarnation: target?.incarnation)
       if let began { target?.scrollWheel(with: began) ?? super.scrollWheel(with: began) }
@@ -421,6 +425,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       return
     }
     super.scrollWheel(with: event)
+    pull?.update(event)
   }
 
   func canConsumeWheel(dx: CGFloat, dy: CGFloat) -> Bool {
@@ -570,6 +575,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     // Attachment can reset automatic insets. Restore only an existing primary reader.
     let previous = primary && !automaticallyAdjustsContentInsets ? documentPadding : nil
     super.viewDidMoveToWindow()
+    if window == nil { pull?.cancel() }
     if window == nil && isLiveScrolling { isLiveScrolling = false }
     fitRoundedClip()
     applyNavigationInsets(previous: previous)
@@ -1235,6 +1241,8 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   }
 
   func resetForRecycle(oldId: UInt32, newId: UInt32, host: SessionView?) {
+    pull?.remove()
+    pull = nil
     deferredDisplays = nil
     placement = nil
     movementNoticed = false

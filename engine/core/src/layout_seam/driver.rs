@@ -38,7 +38,7 @@ impl ViewRegions {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct OwnerBlock {
     pub size: Constraints,
     pub band: [i32; 4],
@@ -60,12 +60,13 @@ pub struct OwnerBlock {
 impl OwnerBlock {
     /// Safe edges and a docked keyboard can cover the same bottom band.
     pub fn clearance(&self) -> [i32; 4] {
-        let mut edges = self.band;
-        for (i, edge) in edges.iter_mut().enumerate() {
-            if self.reserved & (1 << i) == 0 {
-                *edge = 0;
+        let mut edges = core::array::from_fn(|i| {
+            if self.reserved & (1 << i) != 0 {
+                self.band[i]
+            } else {
+                0
             }
-        }
+        });
         if self.reserved & 16 != 0 {
             let keys = self
                 .keyboard
@@ -105,11 +106,7 @@ impl OwnerBlock {
     pub fn from_points(width: f32, height: f32, edges: [f32; 4], cover: bool) -> Option<Self> {
         use super::LayoutEnv;
         let size = Constraints::from_points(width, height)?;
-        let band = LayoutEnv {
-            safe_area: edges,
-            ..Default::default()
-        }
-        .safe_area_units()?;
+        let band = LayoutEnv::edges_units(edges)?;
         if band[0] >= size.height - band[2] || band[3] >= size.width - band[1] {
             return None;
         }
@@ -117,12 +114,7 @@ impl OwnerBlock {
             size,
             band,
             cover,
-            keyboard: None,
-            bar: [0; 2],
-            reserved: 0,
-            minimum_margins: None,
-            grouped_card_floor: None,
-            regions: None,
+            ..Self::default()
         })
     }
 }
@@ -150,24 +142,28 @@ pub enum LayoutRefusalKey {
     ReverseScroll,
 }
 impl LayoutRefusalKey {
+    const KEYS: [(Self, &'static str); 15] = [
+        (Self::GridTrackLimit, "layout.grid-track-limit"),
+        (Self::WritingMode, "layout.writing-mode"),
+        (
+            Self::PositionedBlockAlignment,
+            "layout.positioned-block-alignment",
+        ),
+        (Self::UnlinkedFlex, "layout.solver.flex"),
+        (Self::UnlinkedGrid, "layout.solver.grid"),
+        (Self::UnlinkedInline, "layout.solver.inline"),
+        (Self::UnlinkedColumns, "layout.solver.columns"),
+        (Self::UnlinkedSolver, "layout.solver"),
+        (Self::Space, "layout.space"),
+        (Self::Fragmentation, "layout.fragmentation"),
+        (Self::Length, "layout.length"),
+        (Self::Leaf, "layout.measured-leaf"),
+        (Self::Node, "layout.node"),
+        (Self::FontRange, "layout.font-range"),
+        (Self::ReverseScroll, "layout.reverse-scroll"),
+    ];
     pub fn key(self) -> &'static str {
-        match self {
-            Self::GridTrackLimit => "layout.grid-track-limit",
-            Self::WritingMode => "layout.writing-mode",
-            Self::PositionedBlockAlignment => "layout.positioned-block-alignment",
-            Self::UnlinkedFlex => "layout.solver.flex",
-            Self::UnlinkedGrid => "layout.solver.grid",
-            Self::UnlinkedInline => "layout.solver.inline",
-            Self::UnlinkedColumns => "layout.solver.columns",
-            Self::UnlinkedSolver => "layout.solver",
-            Self::Space => "layout.space",
-            Self::Fragmentation => "layout.fragmentation",
-            Self::Length => "layout.length",
-            Self::Leaf => "layout.measured-leaf",
-            Self::Node => "layout.node",
-            Self::FontRange => "layout.font-range",
-            Self::ReverseScroll => "layout.reverse-scroll",
-        }
+        Self::KEYS[self as usize].1
     }
     /// What the author does about the refusal.
     pub fn fix(self) -> &'static str {
@@ -180,24 +176,7 @@ impl LayoutRefusalKey {
     }
     /// The refusal a key names.
     pub fn named(key: &str) -> Option<Self> {
-        const ALL: [LayoutRefusalKey; 15] = [
-            LayoutRefusalKey::GridTrackLimit,
-            LayoutRefusalKey::WritingMode,
-            LayoutRefusalKey::PositionedBlockAlignment,
-            LayoutRefusalKey::UnlinkedFlex,
-            LayoutRefusalKey::UnlinkedGrid,
-            LayoutRefusalKey::UnlinkedInline,
-            LayoutRefusalKey::UnlinkedColumns,
-            LayoutRefusalKey::UnlinkedSolver,
-            LayoutRefusalKey::Space,
-            LayoutRefusalKey::Fragmentation,
-            LayoutRefusalKey::Length,
-            LayoutRefusalKey::Leaf,
-            LayoutRefusalKey::Node,
-            LayoutRefusalKey::FontRange,
-            LayoutRefusalKey::ReverseScroll,
-        ];
-        ALL.into_iter().find(|k| k.key() == key)
+        Self::KEYS.iter().find(|&&(_, s)| s == key).map(|&(k, _)| k)
     }
 }
 
@@ -442,11 +421,7 @@ pub trait LayoutDriver: core::any::Any {
     /// Update the complete document layout environment (`LLP 1245.000` S1).
     /// Defaults to forwarding quantized safe-area insets to [`Self::set_insets`].
     fn set_env(&mut self, env: &super::LayoutEnv) -> Result<(), CoreFault> {
-        if let Some(units) = env.safe_area_units() {
-            self.set_insets(units)
-        } else {
-            Ok(())
-        }
+        env.safe_area_units().map_or(Ok(()), |u| self.set_insets(u))
     }
     /// The physical allocation supplies insets. The pane's fixed content axes
     /// after clearance supply container lengths, including before a host report.

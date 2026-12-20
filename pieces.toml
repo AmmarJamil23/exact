@@ -396,6 +396,7 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [41, "Check each configured app target and collect its diagnostics before verification (LLP 1258.003 D4.2)."],
   [6, "Compile checked TypeScript for signed-in Linux collections (LLP 1231.000 D25)."],
   [21, "Type-check imported functions for Linux device collections (LLP 1231.000 D25)."],
   [1, "Verify Linux collection menu presenters during packaging (LLP 1231.000 D15)."],
@@ -647,6 +648,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [85, "Check UIKit panel targets before building or stamping an app and keep the panel anchored at compact widths (LLP 1258.003)."],
   [34, "Share the native cell inset between grouped list layout and separator painting in selected products (LLP 1263.004 D5)."],
   [14, "Refresh presented sheets when the window root changes and reuse unchanged document readings (LLP 1263.000 D6)."],
   [14, "Follow UIKit presentation through enclosing controllers for nested routes and dialogs (LLP 1263.000 D6)."],
@@ -1506,6 +1508,7 @@ grow = [
   [36, "Share host requirements between authored replay and verification and report unavailable pointer input separately from a failed assertion."],
   [3, "Retain host-dependent declarations without request assertions in the verification receipt."],
   [29, "Validate and install stored root settings before an authored test first opens its app (LLP 1172.025.000 §1.1)."],
+  [93, "Type-check authored source and module replies, apply a notification permission per test, and send explicit setup requests to the selected loopback listener (LLP 1172.025.000 §1.8)."],
 ]
 
 [[piece]]
@@ -2574,6 +2577,7 @@ seeded = "cargo test -p exact-vector seeds_change_what_they_name"
 interface = "vector/src/record.rs"
 ceiling = 1200
 grow = [
+  [28, "Encode bound line and point geometry with the same limits as a bound SVG path on Apple hosts (LLP 1177.019)."],
   [250, "LLP 1210.000 S0.3 runtime vector bounds and dash expansion budget"],
   [80, "LLP 1210.000 S3a shared decode_runtime returning validated Record"],
   [80, "Bake shape row targets and enforce whole-path parsing and runtime limits (LLP 1177.019 and 1210.000 D6.2)."],
@@ -3854,6 +3858,7 @@ grow = [
   [9, "Draw two scaled keyboard focus borders without changing the DirectWrite label (LLP 1197 D1)."],
   [138, "Confirm one dropped folder per window and pass its read-only directory handle to a new Files process (LLP 1197 D1)."],
   [47, "Open embedded pictures in a scripted document with the same preview record and pixel limits as Files (LLP 1197 D1)."],
+  [99, "Check a packaged loopback GET against its manifest and launch the local model list in a separate window (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4090,6 +4095,7 @@ grow = [
   [23, "Deliver one committed text export per desktop press to a linked picker (LLP 1197 D1)."],
   [7, "Let a native painter mark keyboard focus after label replay within the rounded clip (LLP 1231 D10)."],
   [21, "Run verified native sources beside TypeScript on the same serial desktop worker (LLP 1197 D1)."],
+  [89, "Reuse the desktop queue for one loopback GET per press and interrupt it on window close (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4180,6 +4186,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [116, "Track a pull from the leading edge of an AppKit scroll and deliver refresh on release (LLP 1258.003)."],
   [14, "Distinguish AppKit clip rounding from a reader moving while the inspector is clamped at page zoom (LLP 1252 D3)."],
   [-32, "Let AppKit inherit safe areas from the zoomed session and remove the per-scroll projection and duplicate pane reading (LLP 1252 D3)."],
   [1, "Exclude the UIKit grouped cell reading from the AppKit archive (LLP 1263.004 D5)."],

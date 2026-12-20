@@ -296,3 +296,46 @@ component App:
         assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
     }
 }
+
+#[test]
+fn notification_permission_is_scoped_to_the_authored_case() {
+    let manifest = br#"{"app":{"id":"dev.exact.read","name":"Read"},"packages":["@exact/notifications"],"grants":["notifications.deliver"]}"#;
+    let entry = br#"use scheduleLocal from "@exact/notifications"
+component App:
+  action remind:
+    scheduleLocal(id="review", title="Read", body="Chapter 3", requestPermission=true)
+  view:
+    button "Notify" press=remind testId="notify"
+"#;
+    let tests = br#"test "approved":
+  prefer permission.notifications granted
+  tap "notify"
+  expect no failures
+test "blocked":
+  prefer permission.notifications denied
+  tap "notify"
+  expect no failures
+test "absent":
+  tap "notify"
+  expect no failures
+"#;
+    let (out, _) = run(
+        "exact test",
+        &[
+            ("app.json", manifest),
+            ("app.contract", entry),
+            ("app.test.contract", tests),
+        ],
+    );
+    let rows = out.result["tests"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{:?}", out.findings);
+    assert_eq!(rows[0]["failures"], serde_json::json!([]), "{rows:?}");
+    assert!(
+        rows[1]["failures"].to_string().contains("PermissionDenied"),
+        "{rows:?}"
+    );
+    assert!(
+        !rows[2]["failures"].as_array().unwrap().is_empty(),
+        "{rows:?}"
+    );
+}

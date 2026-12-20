@@ -603,6 +603,7 @@ func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {
   if let cursor { exact_identifier_cursor_free(cursor) }
 }
 "#] else "@inline(__always) func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {}\n@inline(__always) func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {}\n");
+    swift_sources!(swift; selected.scroll && selected.refresh => [include_str!("../swift/MacRefresh.swift")]);
     swift_sources!(swift; selected.scroll && selected.scroll_positions => [
         include_str!("../../../apple/swift/ScrollPositionAxes.swift"),
         include_str!("../swift/MacDeferredWrites.swift"),

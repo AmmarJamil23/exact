@@ -43,8 +43,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 - **Application functions.** A packaged display can bind a trusted
   Contract to a window's [source provider](../host/windows/src/lib.rs).
   Reject a reference outside its declared names before opening the
-  window. The loose-plan runner links no provider. Neither path admits
-  HTTP or native modules. Use the asynchronous answer and mailbox in
+  window. The loose-plan runner links no provider. Only a packaged
+  window with the local read grant below can use HTTP. Both paths
+  refuse native modules. Use the asynchronous answer and mailbox in
   LLP 1231 D8. The mailbox wakes only its own window. Settle after
   installing the wake to cover an early answer, then on each input
   turn so a full queue cannot strand a reply. A late answer holds
@@ -221,6 +222,22 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   [Filter at the end of the list](../host/windows/tests/chat/app.rs)
   and verify that the first reply is fully visible. Copy a reply
   and export a match that extends beyond its preview.
+- **Local model list.** Build [Local Chat](../apps/local-chat/app.contract)
+  separately. Give it no document reader or imported conversation.
+  Show the local address before asking for the
+  [model list](https://docs.ollama.com/api/tags). A packaged app
+  can name one literal HTTP GET on 127.0.0.1 with an explicit port,
+  an exact origin grant and a fixed path. Allow only a bodyless JSON
+  request in the first turn of a press. Recheck the method, URL,
+  body and headers at dispatch. Use the desktop read worker and
+  session reply ticket from LLP 1231.000 D7. Disable redirects and
+  proxies. Limit the body to 8 MiB, connection to five seconds and
+  request to fifteen. On window close, shut down that window’s
+  connections, including a blocked read. Check closure at the server.
+  Treat model names as untrusted text. No retry
+  without another press. [Check](../host/windows/tests/loopback.rs)
+  the offline start, grant, path, key handler, redirect, size limit
+  and retry. Sending messages and streaming need separate admission.
 - **Copy a value.** A packaged display can link `copy-text`. Require
   the embedding's `clipboard.write` grant before admitting the
   one-argument `copyText` command. Keep the loose display closed.
@@ -2996,11 +3013,15 @@ Check both lengths at all four scales.
 
 On Windows 11, [open the emoji picker](https://support.microsoft.com/en-us/windows/hardware/input-devices/windows-keyboard-tips-and-tricks)
 with Windows + period. [Search for a fox](../host/windows/tests/emoji.rs)
-in the Emoji tab. Combined search can also return GIFs. Require a
-visible emoji item named with 🦊 and invoke that item through UI
-Automation. Replace a one-unit selection with the two-unit emoji. Search keys
-must stay in the picker. At the limit, check one undo and redo. One
-unit over, require the original pixels and selection with no undo entry.
+in the first pane. Switching tabs can move focus and lose a keystroke.
+Wait for the focused search box to show the expected prefix before each
+key. Once it shows `fox`, invoke a visible, enabled result through UI
+Automation. To exclude GIFs, require an automation ID starting with
+`item-Emoji-` and a name containing 🦊.
+
+Search keys must stay in the picker. Replace a one-unit selection with
+the two-unit emoji. At the limit, check one undo and redo. One unit over,
+require the original pixels and selection with no undo entry.
 
 The shell can replace a result while the test reads its properties.
 On [`UIA_E_ELEMENTNOTAVAILABLE`](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-error-codes)

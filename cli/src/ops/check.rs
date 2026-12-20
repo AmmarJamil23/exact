@@ -101,7 +101,76 @@ pub fn run(request: &Request) -> Outcome {
         .string("stdin-as")
         .or(request.target.as_deref())
         .unwrap_or("app.contract");
+    if request.host.is_none() {
+        if let Some(out) = configured(request, target, request.flag("stdin")) {
+            return out;
+        }
+    }
     check_source(request, target, request.flag("stdin"), overlays)
+}
+
+/// Each target can select different imports and providers. Read the editor
+/// buffer once and give every target its own compilation of the same text.
+pub(super) fn configured(request: &Request, target: &str, stdin: bool) -> Option<Outcome> {
+    let path = request.cwd.join(target);
+    if path.file_name()? != "app.contract" {
+        return None;
+    }
+    let manifest = contract::Manifest::read(path.parent()?).ok()?;
+    let hosts = ["ios", "macos", "android", "web", "linux"]
+        .into_iter()
+        .filter(|&host| manifest.json["host"][host].is_object())
+        .collect::<Vec<_>>();
+    if hosts.is_empty() {
+        return None;
+    }
+    let buffer = if stdin {
+        match read_bounded_stdin(std::io::stdin(), MAX_CHECK_STDIN_BYTES) {
+            Ok(text) => Some(text),
+            Err(e) => {
+                return Some(Outcome::refused(vec![Diagnostic::new(
+                    ids::CLI_INTERNAL,
+                    format!("cannot read stdin: {e}"),
+                )]))
+            }
+        }
+    } else {
+        None
+    };
+    let run = |host| {
+        let mut check = request.clone();
+        check.verb = "check";
+        check.host = host;
+        let overlay = buffer.as_ref().map(|text| {
+            let mut session = contract::CompileSession::new();
+            session.set_contract_overlay(&path, text.as_str());
+            session
+        });
+        check_source(&check, target, false, overlay)
+    };
+    let mut out = run(None);
+    let common = out.findings.len();
+    for host in hosts {
+        for mut d in run(Some(host)).findings {
+            if !out.findings[..common].contains(&d) {
+                d.message = format!("[{host}] {}", d.message);
+                out.findings.push(d);
+            }
+        }
+    }
+    if out.findings.len() > common {
+        if common == 0 {
+            out.text.clear();
+        }
+        let errors = out
+            .findings
+            .iter()
+            .filter(|d| d.severity == exact_diag::Severity::Error)
+            .count();
+        out.result["errors"] = json!(errors);
+        out.result["ok"] = json!(errors == 0);
+    }
+    Some(out)
 }
 
 /// Android and iOS release builds already run the full target check.

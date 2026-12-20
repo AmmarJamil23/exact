@@ -20,6 +20,13 @@ struct MacScrollPolicy: Equatable {
   }
 }
 
+@MainActor protocol MacPull: AnyObject {
+  func begin() -> Bool
+  func update(_ event: NSEvent)
+  func cancel()
+  func remove()
+}
+
 struct MacWheelState {
   var unsentBegan: NSEvent?
   var dragging = false

@@ -127,24 +127,59 @@ impl<'a> Bindings<'a> {
     }
 }
 
+fn path_attribute(ty: NodeType, prop: PropId) -> bool {
+    match ty {
+        NodeType::SvgPath => prop == PropId::D,
+        NodeType::SvgPolygon | NodeType::SvgPolyline => prop == PropId::Points,
+        NodeType::SvgLine => matches!(prop, PropId::X1 | PropId::Y1 | PropId::X2 | PropId::Y2),
+        _ => false,
+    }
+}
+
 /// A literal outline stays only in the shared catalogue.
 pub fn has_bound_path(plan: &Plan, site: u32) -> bool {
-    plan.node(NodesId(site)).bindings.iter().any(|id| {
+    let node = plan.node(NodesId(site));
+    let Some(ty) = NodeType::from_wire(node.node_type) else { return false };
+    node.bindings.iter().any(|id| {
         let b = plan.binding(id);
-        b.kind == BindingKind::Prop && b.id == PropId::D as u16 && matches!(value(plan, b.expr), Value::Bound)
+        b.kind == BindingKind::Prop
+            && PropId::from_wire(b.id).is_some_and(|p| path_attribute(ty, p))
+            && matches!(value(plan, b.expr), Value::Bound)
     })
 }
 
 /// Parse exactly one path with the catalogue parser. Invalid or over-budget
 /// data clears this outline, leaving its siblings and paint bindings intact.
 pub fn path_wire(d: &str) -> Option<Vec<u8>> {
-    // The template has a unit viewBox and one root path filled with currentColor.
-    const HEADER: [u8; 27] =
-        [1, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f, 0xff, 0xff, 1, 0, 1];
     if d.len() > RUNTIME_MAX_WIRE_BYTES || d.contains(';') {
         return None;
     }
-    let path = svg::parse_d_whole(d)?;
+    outline_wire(svg::parse_d_whole(d)?)
+}
+
+pub fn points_wire(points: &str, closed: bool) -> Option<Vec<u8>> {
+    if points.len() > RUNTIME_MAX_WIRE_BYTES {
+        return None;
+    }
+    let points = svg::parse_points(points);
+    if points.len() < 2 {
+        return None;
+    }
+    outline_wire(svg::Path::polyline(&points, closed))
+}
+
+pub fn line_coordinate(value: &str) -> f32 {
+    length(Value::Str(value)).unwrap_or_default()
+}
+
+pub fn line_wire([x1, y1, x2, y2]: [f32; 4]) -> Option<Vec<u8>> {
+    outline_wire(svg::Path::polyline(&[(x1, y1), (x2, y2)], false))
+}
+
+fn outline_wire(path: svg::Path) -> Option<Vec<u8>> {
+    // The template has a unit viewBox and one root path filled with currentColor.
+    const HEADER: [u8; 27] =
+        [1, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f, 0xff, 0xff, 1, 0, 1];
     let n = path.0.len();
     if n > RUNTIME_MAX_SEGMENTS {
         return None;
@@ -503,9 +538,7 @@ impl<const META: bool> Lowering<'_, META> {
                     }
                 }
                 Some(p) if PROPS.contains(&p) => match v {
-                    Value::Bound if self.catalogue == Catalogue::Uikit && ty == NodeType::SvgPath && p == PropId::D => {
-                        live_path = true
-                    }
+                    Value::Bound if self.catalogue == Catalogue::Uikit && path_attribute(ty, p) => live_path = true,
                     Value::Bound => self.dynamic(
                         site,
                         BindingKind::Prop,

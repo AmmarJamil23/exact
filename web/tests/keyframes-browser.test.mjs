@@ -15,6 +15,44 @@ component App:
     text "Static" testId="mark" animation="fade 1s linear both paused"
 `;
 
+const scroll = `keyframes grow:
+  from scale=0.5
+  to scale=1
+
+component App:
+  state on = true
+  action toggle:
+    on = !on
+  view:
+    column timeline-scope="--feed":
+      button press=toggle testId="toggle":
+        text "Toggle"
+      scroll height=100 width=100 scroll-timeline-name="--feed" testId="scroller":
+        view height=400
+      view animation-range="0% 50%" animation-timeline="--feed" animation="grow 1s linear both" width=100 height=10 testId="bar"
+      view animation=(on ? "grow 1s linear both" : "none") animation-timeline="--feed" animation-range="0% 50%" width=100 height=10 testId="changing"
+`;
+
+async function checkScroll(page) {
+  const scroller = page.getByTestId('scroller');
+  const widths = () => page.evaluate(async () => {
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    return ['bar', 'changing'].map(id => document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect().width);
+  });
+  // The scroller travels 300px. The range ends halfway, so both bars reach full size at 150px.
+  for (const top of [0, 75, 150, 300, 30]) {
+    await scroller.evaluate((node, y) => { node.scrollTop = y; }, top);
+    for (const width of await widths()) {
+      expect(width, `bar width at scrollTop ${top}`).toBeCloseTo(50 + 50 * Math.min(top / 150, 1), 1);
+    }
+  }
+  const toggle = page.getByTestId('toggle');
+  await toggle.click();
+  expect(await widths()).toEqual([60, 100]);
+  await toggle.click();
+  expect(await widths()).toEqual([60, 60]);
+}
+
 test('the browser runs the document’s selected keyframes and changes animations on a press', async () => {
   const app = mkdtempSync(resolve(tmpdir(), 'exact-keyframes-'));
   let browser, server, site;
@@ -26,11 +64,12 @@ test('the browser runs the document’s selected keyframes and changes animation
     }});
     browser = await suiteBrowser();
     const live = readFileSync(resolve(root, 'contract/corpus/keyframes.contract'), 'utf8');
-    for (const [name, source] of [['live', live], ['still', still]]) {
+    const cli = webPublisher(process.env.EXACT_BIN);
+    for (const [name, source] of [['live', live], ['still', still], ['scroll', scroll]]) {
       writeFileSync(resolve(app, 'app.contract'), unused + source);
       for (const dev of [false, true]) {
         site = resolve(app, name + (dev ? '-dev' : '-release'));
-        const result = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build',
+        const result = Bun.spawnSync([cli, '--static-web', 'build',
           app, '--out', site, ...(dev ? ['--dev'] : [])], {cwd: root});
         expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
         const page = await browser.newPage();
@@ -40,7 +79,10 @@ test('the browser runs the document’s selected keyframes and changes animation
           const names = await page.evaluate(() => Array.from(document.styleSheets)
             .flatMap(sheet => Array.from(sheet.cssRules))
             .filter(rule => rule instanceof CSSKeyframesRule).map(rule => rule.name));
-          if (name === 'still') {
+          if (name === 'scroll') {
+            expect(names).toEqual(['grow']);
+            await checkScroll(page);
+          } else if (name === 'still') {
             expect(names).toEqual(['fade']);
             if (!dev) expect(await page.locator('script').count()).toBe(0);
             const opacity = await mark.evaluate(el => {

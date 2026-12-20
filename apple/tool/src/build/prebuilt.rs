@@ -47,9 +47,7 @@ pub(super) fn registry(
     }
 }
 
-pub(super) fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
+pub(super) use exact_apple_stamp::host_manifest::sha256_hex as digest;
 
 /// Content, toolchain and SDK identity; app plans and worktree locations are absent.
 pub fn key() -> Result<String> {
@@ -484,45 +482,6 @@ fn cargo_home(
         .map(|path| workspace.join(path))
 }
 
-fn prebuilt_build_environment(name: &std::ffi::OsStr) -> bool {
-    let Some(name) = name.to_str() else {
-        return false;
-    };
-    catalogue::declared_build_environment(name)
-        || ([
-            "CARGO_PROFILE_",
-            "CARGO_TARGET_",
-            "CARGO_BUILD_",
-            "CARGO_CFG_",
-            "CARGO_FEATURE_",
-            "RUSTC_",
-            "RUSTFLAGS",
-            "RUSTDOCFLAGS",
-            "SOURCE_DATE_EPOCH",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "MACOSX_DEPLOYMENT_TARGET",
-            "IPHONEOS_DEPLOYMENT_TARGET",
-            "CC_",
-            "CFLAGS",
-            "AR_",
-            "CXX_",
-            "CXXFLAGS",
-            "LDFLAGS",
-        ]
-        .into_iter()
-        .any(|prefix| name.starts_with(prefix))
-            && !matches!(
-                name,
-                "CARGO_TARGET_DIR" | "CARGO_BUILD_JOBS" | "CARGO_BUILD_TARGET_DIR"
-            ))
-        || matches!(name, "RUSTC" | "CC" | "AR" | "CXX" | "CARGO_INCREMENTAL")
-}
-
-fn hash_framed(hash: &mut Sha256, bytes: &[u8]) {
-    hash.update((bytes.len() as u64).to_le_bytes());
-    hash.update(bytes);
-}
-
 fn hash_build_inputs(
     hash: &mut Sha256,
     workspace: &Path,
@@ -530,14 +489,14 @@ fn hash_build_inputs(
     cargo_home: Option<&Path>,
     read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
 ) -> Result<()> {
-    hash_framed(hash, b"prebuilt-env-v1");
+    catalogue::frame(hash, b"prebuilt-env-v1");
     for (name, value) in env {
-        if prebuilt_build_environment(name) {
-            hash_framed(hash, name.as_encoded_bytes());
-            hash_framed(hash, value.as_encoded_bytes());
+        if catalogue::build_environment(name) {
+            catalogue::frame(hash, name.as_encoded_bytes());
+            catalogue::frame(hash, value.as_encoded_bytes());
         }
     }
-    hash_framed(hash, b"prebuilt-cargo-config-v1");
+    catalogue::frame(hash, b"prebuilt-cargo-config-v1");
     let directories = workspace
         .ancestors()
         .enumerate()
@@ -548,11 +507,11 @@ fn hash_build_inputs(
             match read(&directory.join(file)) {
                 Ok(bytes) => {
                     match depth {
-                        Some(depth) => hash_framed(hash, &(depth as u64).to_le_bytes()),
-                        None => hash_framed(hash, b"user"),
+                        Some(depth) => catalogue::frame(hash, &(depth as u64).to_le_bytes()),
+                        None => catalogue::frame(hash, b"user"),
                     }
-                    hash_framed(hash, file.as_bytes());
-                    hash_framed(hash, &bytes);
+                    catalogue::frame(hash, file.as_bytes());
+                    catalogue::frame(hash, &bytes);
                 }
                 Err(error)
                     if matches!(
@@ -825,13 +784,7 @@ pub(super) fn stamp_with_session<'a>(
     let plist = exact_apple_stamp::plist::render_info_plist(&opts);
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;
-    let stacks_file = bundle.join("font-stacks.json");
-    if stacks_file.exists() {
-        let _ = fs::remove_file(&stacks_file);
-    }
-    if let Some(stacks_json) = exact_apple_stamp::plist::serialize_custom_font_stacks(&plan) {
-        fs::write(&stacks_file, stacks_json).map_err(|e| e.to_string())?;
-    }
+    publication::stage_font_stacks(&bundle, &plan)?;
     if kind.draws() {
         fs::write(
             bundle.join("canvas-drawers.json"),
@@ -864,15 +817,7 @@ pub(super) fn stamp_with_session<'a>(
         Some(assembly_started.elapsed().as_millis() as u64),
     ));
     let signing_started = Instant::now();
-    run(
-        "/usr/bin/codesign",
-        &[
-            "--force".into(),
-            "--sign".into(),
-            "-".into(),
-            bundle.display().to_string(),
-        ],
-    )?;
+    publication::sign_simulator(&bundle)?;
     steps.push(step(
         "signing",
         BuildStatus::Rebuilt,
@@ -880,22 +825,8 @@ pub(super) fn stamp_with_session<'a>(
         Some(signing_started.elapsed().as_millis() as u64),
     ));
     let executable = bundle.join("Hello");
-    let executable_bytes = fs::metadata(&executable).map_err(|e| e.to_string())?.len();
-    let ledger = ledger::of_bundle(&out.join("link.map"), &bundle, &executable)?;
-    let bundle_bytes = directory_bytes(&bundle)?;
-    let product = Product {
-        bundle,
-        executable,
-        identifier,
-        executable_bytes,
-        bundle_bytes,
-        ledger,
-    };
-    fs::write(
-        out.join("product.json"),
-        serde_json::to_vec_pretty(&product).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let product = publication::measure_product(&out, bundle, executable, identifier)?;
+    write_pretty(out.join("product.json"), &product)?;
     let record = BuildRecord {
         target: "ios/publication".into(),
         key,
@@ -904,8 +835,8 @@ pub(super) fn stamp_with_session<'a>(
         publication: Some(BuildPublication {
             selection: prepared.selection,
             cache_key: prepared.key,
-            executable_bytes,
-            bundle_bytes,
+            executable_bytes: product.executable_bytes,
+            bundle_bytes: product.bundle_bytes,
             open_reused: None,
             reinstalled: false,
             plan_replaced_in_place: None,

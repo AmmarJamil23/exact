@@ -354,3 +354,52 @@ fn installing_a_device_provider_keeps_grants_with_the_app_author() {
         }
     }
 }
+
+#[test]
+fn named_sources_can_use_installed_files_only_after_the_app_grants_access() {
+    use exact_module_schema::{local, Target};
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.files","name":"Cache"}}"#,
+    )
+    .unwrap();
+    let out = exact_cli::run(&["module".into(), "install".into(), "storage".into()], app);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    fs::write(app.join("app.contract"), "component App:\n  resource queued = countFiles() as shape number\n  view:\n    text `Pending ${queued}`\n").unwrap();
+    fs::write(
+        app.join("app.ts"),
+        r#"import { listFiles } from "local/storage";
+export async function countFiles(): Promise<number> {
+  const names = await listFiles({cache: false});
+  return names.length;
+}
+"#,
+    )
+    .unwrap();
+    for host in ["ios", "macos", "android"] {
+        let target = match host {
+            "ios" => Target::Ios,
+            "macos" => Target::Macos,
+            _ => Target::Android,
+        };
+        local::load(app, "local/storage", target).unwrap();
+        let check = || exact_cli::run(&["check".into(), host.into()], app);
+        let grant = |approved| {
+            let grants = if approved {
+                vec!["storage.files"]
+            } else {
+                Vec::new()
+            };
+            let doc = serde_json::json!({"app":{"id":"dev.exact.files","name":"Cache"},
+                "packages":["local/storage"],"grants":grants});
+            fs::write(app.join("app.json"), doc.to_string()).unwrap();
+        };
+        grant(true);
+        let out = check();
+        assert_eq!(out.verdict, Verdict::Pass, "{host}: {:?}", out.findings);
+        grant(false);
+        assert_ne!(check().verdict, Verdict::Pass, "{host}");
+    }
+}

@@ -54,6 +54,8 @@ pub use grants::kept_names as kept_secret_names;
 /// The Lean backend: a program as a term of `semantics/` (LLP-free; see
 /// `semantics/README.md`).
 pub mod lean;
+pub use exact_module_schema::local::test_permission;
+pub use lowered::compile_path_for_authored_test;
 mod lowered;
 use lowered::{
     compile_file_inline, compile_file_once, compile_loaded, compile_path_warned,

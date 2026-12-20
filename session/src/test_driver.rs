@@ -16,6 +16,7 @@ pub use crate::origin::observed::start_observed_module_collection;
 pub use crate::startup::SuitePlan;
 pub use crate::test_faults::{Failure, Hit};
 
+mod request;
 mod unarranged;
 
 /// The source records kept by the hostless test session.
@@ -39,7 +40,12 @@ impl CompileMode {
         use exact_core_engine::Compiled;
         let entry = entry(app);
         match self {
-            Self::Development | Self::Authored => Compiled::with_refusal(&entry, refuse),
+            Self::Development => Compiled::with_refusal(&entry, refuse),
+            Self::Authored => {
+                let (plan, map) =
+                    contract::compile_path_for_authored_test(&entry).map_err(refuse)?;
+                Compiled::mapped(plan, &map, app.to_owned())
+            }
             Self::Verification => Compiled::verification_with_refusal(&entry, refuse),
         }
     }
@@ -160,9 +166,16 @@ pub fn start_replay(
 
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
     let tests = contract::tests(source).map_err(|error| error.to_string())?;
-    let sources = std::cell::LazyCell::new(|| mode.engine(app).map(|e| e.own_app_sources()));
+    let sources = std::cell::LazyCell::new(|| {
+        let compiled = mode.compiled(app)?;
+        let plan = compiled.plan();
+        let mut names = exact_core_plan::app_sources(plan);
+        names.extend(crate::test_faults::module_calls(plan));
+        Ok::<_, String>(names)
+    });
     for step in tests.iter().flat_map(|test| &test.steps) {
-        let Step::FailCall { source, span, .. } = step else {
+        let (Step::FailCall { source, span, .. } | Step::AnswerCall { source, span, .. }) = step
+        else {
             continue;
         };
         let declared = sources.as_ref().map_err(Clone::clone)?;
@@ -172,7 +185,8 @@ pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl
                 names => names.join(", "),
             };
             return Err(format!(
-                "{span}: fail call names undeclared app source {source:?}; declared app sources: {allowed}"
+                "{span}: {} names undeclared app source {source:?}; declared app sources: {allowed}",
+                if matches!(step, Step::FailCall { .. }) { "fail call" } else { "answer call" }
             ));
         }
     }
@@ -258,6 +272,9 @@ pub(super) struct Case {
 
 impl Case {
     pub(super) fn prepare(mut self, app: &AppPlan, launch: &[Step]) -> Result<Self, String> {
+        if let AppPlan::Ordinary(plan, _) = app {
+            self.faults.lock().prepare_calls(plan)?;
+        }
         self.faults.lock().before_data =
             launch.iter().any(|s| matches!(s, Step::BeforeData { .. }));
         for step in launch {
@@ -501,10 +518,10 @@ fn run_lines(
             | Step::TimeZone { .. } => {}
             Step::Size { width, height, .. } => viewport = size(*width, *height),
             Step::Prefer { name, value, .. } if name == "safe-area" => edges = Some(insets(value)?),
+            _ if faults.lock().arm(step) => {}
             Step::Prefer { name, .. } => {
                 environment.insert(name, step);
             }
-            _ if faults.lock().arm(step) => {}
             _ => {
                 return Err(format!(
                     "the hostless test cannot launch with {}",
@@ -537,6 +554,17 @@ fn run_lines(
             continue;
         }
         match step {
+            Step::Request {
+                method,
+                path,
+                body,
+                persona,
+                status,
+                span,
+            } => {
+                request::send(method, path, body.as_deref(), persona.as_deref(), *status)
+                    .map_err(|why| format!("{span}: request {method}: {why}"))?;
+            }
             Step::Reload { .. } => {
                 if faults.lock().watch_failures {
                     watch.observe(client, faults)?;

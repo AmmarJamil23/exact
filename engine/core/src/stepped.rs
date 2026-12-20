@@ -566,11 +566,11 @@ impl Turn<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use core::task::{Context, Poll, Waker};
 
-    fn drive<T>(fut: impl Future<Output = T>) -> (T, usize) {
+    pub(crate) fn drive<T>(fut: impl Future<Output = T>) -> (T, usize) {
         let mut fut = core::pin::pin!(fut);
         let mut cx = Context::from_waker(Waker::noop());
         let mut polls = 0usize;

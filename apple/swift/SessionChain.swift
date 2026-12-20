@@ -29,27 +29,24 @@ func ownerBand(_ view: UIView?, _ reading: ExactNativeBand? = nil, sidebar: UInt
 
 @MainActor
 func nativeBand(
-  _ view: UIView?, relation: UInt32 = 0, kinds: UInt16 = 0, insets: ExactSafeAreaInsets? = nil
+  _ view: UIView?, relation: UInt32 = 0, insets: ExactSafeAreaInsets? = nil
 ) -> ExactNativeBand {
   var entry = ExactNativeBand()
   entry.relation = relation
-  entry.kinds = kinds
-  if let view, let window = (view as? UIWindow) ?? view.window {
-    let bounds = view.bounds
-    let frame = view.convert(bounds, to: window)
-    entry.available = 1
-    entry.frame = ExactSegmentRect(
-      x: Float(frame.minX), y: Float(frame.minY),
-      width: Float(frame.width), height: Float(frame.height))
-    if let insets {
-      entry.insets = insets
-      return entry
-    }
-    let safe = view.safeAreaInsets
-    entry.insets = ExactSafeAreaInsets(
-      top: Float(safe.top), right: Float(safe.right),
-      bottom: Float(safe.bottom), left: Float(safe.left))
+  guard let view, let window = (view as? UIWindow) ?? view.window else { return entry }
+  let frame = view.convert(view.bounds, to: window)
+  entry.available = 1
+  entry.frame = ExactSegmentRect(
+    x: Float(frame.minX), y: Float(frame.minY),
+    width: Float(frame.width), height: Float(frame.height))
+  if let insets {
+    entry.insets = insets
+    return entry
   }
+  let safe = view.safeAreaInsets
+  entry.insets = ExactSafeAreaInsets(
+    top: Float(safe.top), right: Float(safe.right),
+    bottom: Float(safe.bottom), left: Float(safe.left))
   return entry
 }
 
@@ -60,9 +57,14 @@ struct SessionBands {
   let root: ExactNativeBand?
   let window: ExactNativeBand
 
-  @MainActor init(_ host: SessionView, window: UIWindow?, insets: ExactSafeAreaInsets? = nil) {
+  @MainActor init(
+    _ host: SessionView, window: UIWindow?, insets: ExactSafeAreaInsets? = nil,
+    rootInsets: ExactSafeAreaInsets? = nil
+  ) {
     session = nativeBand(host, relation: 2, insets: insets)
-    root = window?.rootViewController.map { nativeBand($0.viewIfLoaded, relation: 3) }
+    root = window?.rootViewController.map {
+      nativeBand($0.viewIfLoaded, relation: 3, insets: rootInsets)
+    }
     self.window = nativeBand(window, relation: 4)
   }
 

@@ -81,9 +81,54 @@ For each photo, `pick` supplies a file handle, name, media type and byte count. 
 
 The [Contract lookup card](../../@main/contract/reference/CARD.md) lists more steps. `exact test` names the step when it cannot run one without a host.
 
+## Answer a source or module
+
+In `exact test`, use the source or operation's exported name, even when
+the app imports it under an alias. Put the answer before the first
+action that needs it. It stays in effect until the test replaces it.
+
+```contract-test
+test "Look up a label":
+  answer source "load" with "Ready"
+  answer call "normalize" with "BAR"
+  expect text "label" == "Ready"
+  tap "run"
+  expect text "result" == "BAR"
+  expect no failures
+```
+
+These steps answer one-shot calls in ordinary apps. The reply must fit
+the declared type. Use `null` for a command with no result. To fail a
+call once, use `fail call "normalize" as unavailable times 1`.
+
+For local notifications, set `prefer permission.notifications granted`
+or `prefer permission.notifications denied`. The permission belongs to
+one test. The denied case reports `PermissionDenied` and the test never
+shows a system prompt.
+
+## Set up a test server
+
+Run a disposable test server on loopback. Set `EXACT_TEST_SERVER` to its
+origin, such as `http://127.0.0.1:9090`, in the environment of `exact test`.
+The `request` step sends JSON directly to that server. It accepts 2xx
+responses unless you give an exact status.
+
+```contract-test
+test "The server refuses a duplicate":
+  request POST "/items" {"title":"Bread"} expect 201
+  request POST "/items" {"title":"Bread"} expect 409
+  expect no requests
+```
+
+To send a request as a fixture user, add `as shopper` before `expect`
+and supply a JSON object mapping `shopper` to a test bearer token in
+`EXACT_TEST_PERSONAS`. Use disposable credentials. The driver follows
+no redirects and leaves the server's data in place. Setup requests
+stay outside the app's request count and fetch fixtures.
+
 ## Answer requests
 
-Hostless HTTP requests stay local. Put `answer fetch` above the first test to share a reply across tests. The URL is a prefix.
+The app’s hostless HTTP requests stay local. Put `answer fetch` above the first test to share a reply across tests. The URL is a prefix.
 
 ```contract-test
 answer fetch "https://api.example.com/meal" method GET with 200 {"title":"Breakfast"}
