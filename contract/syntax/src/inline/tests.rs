@@ -1205,7 +1205,14 @@ component Child
             .spawn_scoped(scope, || {
                 let (expanded, errors) = super::expand_checked(&called, true);
                 assert!(errors.is_empty(), "{errors:?}");
-                let mut body = expanded.root.actions.last().unwrap().body.as_slice();
+                // A timer binds captured props in its caller. Its values
+                // must not rename state in a nested action.
+                let names = BTreeMap::from([("n".into(), "outer".to_owned())]);
+                let records = Default::default();
+                let mut values = super::subst::Subst::values(&names, &records);
+                let action = expanded.root.actions.last().unwrap();
+                let copy = super::subst::subst_stmts(&action.body, &mut values, &names);
+                let mut body = copy.as_slice();
                 for _ in 0..=DEPTH {
                     let [Stmt::Call { body: inner, .. }] = body else {
                         panic!("missing call");

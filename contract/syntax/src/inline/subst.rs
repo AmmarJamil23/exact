@@ -588,7 +588,7 @@ pub(super) fn subst_stmts<T: SubstitutionValue>(
                         other => other.clone(),
                     })
                     .collect();
-                match s.callee {
+                let tail = match s.callee {
                     Some((map, _)) => {
                         let mut deep = Subst {
                             map,
@@ -596,14 +596,14 @@ pub(super) fn subst_stmts<T: SubstitutionValue>(
                             binders: Vec::new(),
                             ..*s
                         };
-                        let tail = subst_stmts(rest, &mut deep, names);
-                        if inner.is_empty() {
-                            inner = tail;
-                        } else {
-                            inner.extend(tail);
-                        }
+                        subst_stmts(rest, &mut deep, names)
                     }
-                    None => inner.extend_from_slice(rest),
+                    None => copy_lifted(rest),
+                };
+                if inner.is_empty() {
+                    inner = tail;
+                } else {
+                    inner.extend(tail);
                 }
                 Stmt::Call {
                     action: names.get(action).unwrap_or(action).clone(),
