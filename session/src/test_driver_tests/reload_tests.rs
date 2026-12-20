@@ -48,7 +48,7 @@ test "fresh install":
 }
 
 #[test]
-fn seeded_invalid_settings_fail_before_open_instead_of_taking_the_default() {
+fn seeded_invalid_settings_leave_the_case_unknown_before_open() {
     let dir = Dir::fresh().unwrap();
     let limit = exact_plan_observe::PERSIST_LIMIT;
     let full = "ø".repeat((limit - 2) / 2);
@@ -77,19 +77,17 @@ test "at the limit":
     );
     std::fs::write(dir.0.join("app.contract"), source).unwrap();
     let out = exact_test(&dir.0, "app.contract");
-    assert_eq!(out.text, "6 tests, 5 failed", "{:?}", out.findings);
-    let rows = failures(&out);
+    assert_eq!(out.text, "6 tests, 0 failed, 5 unknown");
+    let rows = &out.result["tests"];
     let bound = format!("{limit} bytes");
     for (i, reason) in ["persist", "persist", "string", "maximum 1", &bound]
         .iter()
         .enumerate()
     {
-        let error = &rows[i].1[0];
-        assert!(
-            error.contains("stored") && error.contains(reason),
-            "{error}"
-        );
-        assert!(out.result["tests"][i]["checkpoint"].is_null());
+        let error = rows[i]["unknown"].as_str().unwrap();
+        assert!(error.contains("stored") && error.contains(reason));
+        assert_eq!(out.findings[i].id, "verify.incomplete");
+        assert!(rows[i]["checkpoint"].is_null());
     }
 }
 
@@ -207,16 +205,17 @@ test "collection setting":
     )
     .unwrap();
     let out = exact_test(&dir.0, "app.test.contract");
-    assert_eq!(out.text, "4 tests, 3 failed", "{:?}", out.findings);
-    let rows = failures(&out);
-    assert!(rows[0].1[0].contains("unknown time zone"));
-    assert!(rows[1].1[0].contains("invalid test epoch"));
-    assert!(rows[2].1.is_empty());
-    let error = &rows[3].1[0];
-    assert!(
-        error.contains("stored") && error.contains("collection"),
-        "{error}"
-    );
+    assert_eq!(out.text, "4 tests, 0 failed, 3 unknown");
+    let rows = &out.result["tests"];
+    for (i, reason) in [
+        (0, "unknown time zone"),
+        (1, "invalid test epoch"),
+        (3, "stored draft is unsupported for collection"),
+    ] {
+        let error = rows[i]["unknown"].as_str().unwrap();
+        assert!(error.contains(reason), "{error}");
+    }
+    assert!(rows[2]["checkpoint"].is_string());
 }
 
 #[test]
