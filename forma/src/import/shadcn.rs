@@ -55,15 +55,14 @@ fn targets(selectors: &[String], dark: bool) -> Result<Vec<(Target, Specificity)
 /// `None` for a selector that names neither a root nor a theme.
 fn target(selector: &str, dark: bool) -> Result<Option<Target>, String> {
     let (mut theme, mut is_dark, mut rooted) = (None, dark, false);
-    for part in selector.split_whitespace().flat_map(engine::split_compound) {
+    for part in engine::parts(selector) {
         match part {
             ".dark" => is_dark = true,
             ":root" | ".light" | "html" | "body" => rooted = true,
             _ => {
-                theme = part.strip_prefix(".theme-").or_else(|| {
-                    let inner = part.strip_prefix("[data-theme=")?.strip_suffix(']')?;
-                    Some(inner.trim_matches(['"', '\'']))
-                });
+                theme = part
+                    .strip_prefix(".theme-")
+                    .or_else(|| engine::theme_attribute(part));
                 if theme.is_none() {
                     return Err(format!(
                         "`{selector}` sets the variables on some elements only, not a theme"

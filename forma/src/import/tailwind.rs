@@ -212,21 +212,15 @@ fn custom_variant(css: &str) -> Option<String> {
 /// root. Anything narrower (`:not(.dark)`, `.card`, a state) is an error.
 fn block_of(selector: &str) -> Result<bool, String> {
     let mut dark = false;
-    for word in selector.split_whitespace() {
-        for part in engine::split_compound(word) {
-            let unquoted = if part.contains(['"', '\'']) {
-                std::borrow::Cow::Owned(part.replace(['"', '\''], ""))
-            } else {
-                std::borrow::Cow::Borrowed(part)
-            };
-            match unquoted.as_ref() {
-                ".dark" | "[data-theme=dark]" => dark = true,
-                ":root" | "html" | "body" | ".light" => {}
-                _ => {
-                    return Err(format!(
-                        "`{selector}` sets the variables on some elements only, not the theme"
-                    ))
-                }
+    for part in engine::parts(selector) {
+        match part {
+            ".dark" => dark = true,
+            ":root" | "html" | "body" | ".light" => {}
+            _ if engine::theme_attribute(part) == Some("dark") => dark = true,
+            _ => {
+                return Err(format!(
+                    "`{selector}` sets the variables on some elements only, not the theme"
+                ))
             }
         }
     }
