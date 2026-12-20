@@ -1,0 +1,63 @@
+{
+  "common": {
+    "signature": 5616,
+    "linkedit": 3040,
+    "link_start": 3850240,
+    "unsigned": 3937360,
+    "panic_text": [
+      [3486206, 19],
+      [3486399, 9],
+      [3486426, 8],
+      [3486452, 11],
+      [3487783, 15],
+      [3487816, 13],
+      [3506946, 10],
+      [3506974, 11],
+      [3507003, 10],
+      [3507031, 27],
+      [3507076, 37],
+      [3507131, 36],
+      [3536763, 58],
+      [3537642, 44],
+      [3538629, 10],
+      [3546120, 124],
+      [3546262, 24],
+      [3546304, 21],
+      [3546409, 15],
+      [3546732, 17],
+      [3547547, 7],
+      [3547572, 9],
+      [3547599, 33],
+      [3547650, 21],
+      [3547689, 32],
+      [3547739, 22],
+      [3564256, 35],
+      [3564309, 22],
+      [3564380, 30],
+      [3564430, 14],
+      [3564462, 30]
+    ]
+  },
+  "stock": {
+    "source": "2397b55c33eb2cefc5267d9db2174c81aa0b9c63",
+    "archive": "38bf73bef5eb0cfac446e09e24b12c01925678c6b797b09def1a063a42b9975d",
+    "files": {
+      "_CodeSignature/CodeResources": "d42dc8e5fd31757845a2750dc1c328b4ee0f412c3682e6ed3bbd589609fc2969",
+      "Buttons": "96f48df5e9f3f2ea556ac051fd48ea04122b98cbb0a71966620d3b48b272416f",
+      "hello.plan": "a6df85ed03f65c035224290a16c81db3cdbd3f77ba9838a408b4dc45945bc36d",
+      "Info.plist": "bcb53c4591e63fd35ba89cb40200aa8e65b0aab9e792e7d10f77788f84a1ee86"
+    },
+    "guest_content": "a068def73cb9ea4798b9a60f7ac5c82a31a3be60a23dc9951013762eaf0dcd7f"
+  },
+  "fixed": {
+    "source": "1e9bed617c8bfdd801c4186fda60753ceb38077a",
+    "archive": "1cc3acd4646c6fe5491aae39015051399be5ce4e4b3d43235d91e94630750fff",
+    "files": {
+      "_CodeSignature/CodeResources": "d42dc8e5fd31757845a2750dc1c328b4ee0f412c3682e6ed3bbd589609fc2969",
+      "Buttons": "9d628528ee79c5b767a0f03e8dafc84f6741f2f123ae22bd347f49c73f159caa",
+      "hello.plan": "a6df85ed03f65c035224290a16c81db3cdbd3f77ba9838a408b4dc45945bc36d",
+      "Info.plist": "bcb53c4591e63fd35ba89cb40200aa8e65b0aab9e792e7d10f77788f84a1ee86"
+    },
+    "guest_content": "509be94cd8f0c3926b50c1a4ecc799e0ba06e10ee4b50c1b6817d549203dcc9b"
+  }
+}

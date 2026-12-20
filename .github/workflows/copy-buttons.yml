@@ -1,0 +1,47 @@
+name: Prepare the button releases for a simulator visit
+on:
+  push:
+    branches: [review/date-face-check]
+    paths: [.github/button-copies/**, .github/workflows/copy-buttons.yml]
+permissions:
+  actions: read
+jobs:
+  copies:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Read the pinned lab recipe
+        shell: bash
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/recipe"
+          git archive FETCH_HEAD:.github/button-copies | tar -xf - -C "$RUNNER_TEMP/recipe"
+      - name: Read the signed releases
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50620446416
+          artifact-ids: 17364339886
+          merge-multiple: true
+          path: ${{ runner.temp }}/packs
+      - name: Omit the panic text, sign the copies and compare all bytes
+        run: python3 "$RUNNER_TEMP/recipe/copies.py"
+      - name: Keep the three app archives for audit
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: button-apps
+          path: ${{ runner.temp }}/bundles/*.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep the provenance apart from the apps
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: button-app-checks
+          path: ${{ runner.temp }}/bundles.json
+          if-no-files-found: error
+          retention-days: 7
