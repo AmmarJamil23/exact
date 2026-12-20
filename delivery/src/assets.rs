@@ -124,7 +124,7 @@ pub(crate) fn read_receipt(dir: &Directory, name: &str, blob: Blob) -> Result<Ve
     snapshot(file, blob)
 }
 
-fn snapshot(mut file: File, blob: Blob) -> Result<Vec<u8>> {
+pub(crate) fn snapshot(mut file: File, blob: Blob) -> Result<Vec<u8>> {
     if file.metadata()?.len() != blob.bytes {
         return Err(Error::BlobLength);
     }

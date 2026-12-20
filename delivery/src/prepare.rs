@@ -202,12 +202,8 @@ fn package(dir: &Directory, manifest: &BundleManifest, name: &str) -> Result<Vec
     if blob.bytes > crate::host::BUNDLE_JSON_LIMIT as u64 {
         return Err(Error::Envelope(format!("oversized {name}")));
     }
-    let mut bytes = Vec::new();
-    let len = blob.bytes as usize;
-    bytes.try_reserve_exact(len).map_err(io::Error::other)?;
     let file = crate::digest_hex::with_hex(blob.sha256, |n| open(dir, n))?;
-    transfer_blob(file, *blob, &mut bytes)?;
-    Ok(bytes)
+    crate::assets::snapshot(file, *blob)
 }
 
 pub const UIKIT_LINKS: &str = "exact.uikit.v1.";
