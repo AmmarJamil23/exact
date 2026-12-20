@@ -932,7 +932,15 @@ fn seeded_numeric_indices() {
     ];
 
     for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
-        for (prefix, valid) in [("const i = 1;\n", true), ("const i = key;\n", false)] {
+        for (prefix, valid) in [
+            ("const i = 1;\n", true),
+            ("const i = key;\n", false),
+            ("var i = '~memo';\n", true),
+            ("var i = 'constr\\u0075ctor';\n", false),
+            ("const i = 'toLocaleString';\n", false),
+            ("var i = '~memo'; function set(k) { i = k; }\n", false),
+            ("var i = '~memo'; var i = key;\n", false),
+        ] {
             let src = format!("{prefix}function copy(a, b) {{ a[i] = b[i]; }}");
             let bundle = Bundle::new(&src);
             let result = bundle.admit_segment(prefix.len()..src.len(), origin, Default::default());
