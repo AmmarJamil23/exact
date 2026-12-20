@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync as rawSpawnSync } from 'node:child_process';
 import { spawn, spawnSync } from '../host/apple/toolchain.mjs';
 import { homedir } from 'node:os';
@@ -8,7 +8,7 @@ import { BUILD_SCRIPT_FAILED_LINE, buildScriptFailed, throwContractErrors } from
 import { basename, delimiter, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
-import { parseManifest, physicalPath, resolveAppleLLVM, writtenPath } from './paths.mjs';
+import { parseManifest, physicalPath, realPath, resolveAppleLLVM, writtenPath } from './paths.mjs';
 export { physicalPath, writtenPath } from './paths.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -120,7 +120,7 @@ const NATIVE_STATIC_LIBS_HINT = 'note: link against the following native artifac
 const NATIVE_STATIC_LIBS_PREFIX = 'note: native-static-libs:';
 
 export function cargoDiagnosticFilter(write, { onNativeStaticLibs } = {}) {
-  const real = path => { try { return realpathSync(path); } catch { return resolve(path); } };
+  const real = path => { try { return realPath(path); } catch { return resolve(path); } };
   const required = new Set(Object.entries(Bun.TOML.parse(readFileSync(resolve(ROOT, 'Cargo.toml'), 'utf8')).patch?.['crates-io'] ?? {})
     .map(([name, spec]) => `${name} ${real(resolve(ROOT, spec.path))}`));
   const hint = [
@@ -235,7 +235,7 @@ const outsideChecks = new Map();
  * (`outsideWorkspaceProblems` holds the workspace's to them); and each path package's manifest `cargo metadata` listed,
  * with each `Cargo.toml` above it, where the workspace it inherits from is. */
 function cargoInputs(dir, manifests, workspace, packages) {
-  dir = realpathSync(dir);
+  dir = realPath(dir);
   const above = [], configs = [];
   for (let at = dirname(dir); at !== dirname(at); at = dirname(at)) above.push(resolve(at, 'Cargo.toml'));
   for (let at = workspace; ; at = dirname(at)) { configs.push(resolve(at, '.cargo/config.toml'), resolve(at, '.cargo/config')); if (at === dirname(at)) break; }
@@ -298,13 +298,13 @@ function crateOwner(dir) {
  * would each read the other's build as its own changed inputs, and each be refused as busy while the other builds. An
  * app whose directory is gone has given its names up. */
 export function claimTargetCrates(target, name, dir) {
-  dir = crateOwner(realpathSync(dir));
+  dir = crateOwner(realPath(dir));
   const record = resolve(target, '.exact-crates', name);
   let holder = null;
   try { holder = readFileSync(record, 'utf8').trim(); } catch { /* unclaimed */ }
   if (holder === dir) return;
   if (holder && existsSync(resolve(holder, 'app.contract'))) {
-    const holderOwner = crateOwner(realpathSync(holder));
+    const holderOwner = crateOwner(realPath(holder));
     if (holderOwner !== dir) {
       throw new Error(`${target} (CARGO_TARGET_DIR) holds the crates ${name}-* of the app in ${holderOwner}, and the app in ${dir} names its crates the same: each build would overwrite the other's. Give each app its own CARGO_TARGET_DIR, or unset it to build in each app's target/.`);
     }
@@ -383,7 +383,7 @@ export function declaredWorkspace(dir, memberDirs) {
     const owner = existsSync(path) ? Bun.TOML.parse(readFileSync(path, 'utf8')).package?.workspace : undefined;
     if (owner === undefined) return [];
     const at = resolve(member, owner);
-    return [generated.includes(at) ? at : realpathSync(resolve(realpathSync(member), owner))];
+    return [generated.includes(at) ? at : realPath(resolve(realPath(member), owner))];
   }))];
   const authored = declared.filter(at => !generated.includes(at));
   if (authored.length > 1 || authored.length && authored.length < declared.length) throw new Error(`${dir}: app crates declare different Cargo workspaces: ${declared.join(', ')}${authored.length < declared.length ? `. An app's own crates join ${generated.map(at => relative(dir, at)).join(' or ')}, or all name the app's authored workspace` : ''}`);
@@ -433,7 +433,7 @@ function owns(root, workspace, path) {
  * (LLP 1153.003 D1.1): its workspace is generated (scripts/app-shells.mjs). An enclosing workspace that does not
  * list the app (another repository the app sits in) is not the app's. */
 export function authoredWorkspace(dir) {
-  dir = realpathSync(dir);
+  dir = realPath(dir);
   const own = readToml(resolve(dir, 'Cargo.toml'));
   if (own?.workspace !== undefined) return dir;
   if (own?.package?.workspace) return resolve(dir, own.package.workspace);
@@ -461,7 +461,7 @@ function cargoConfigurations(cwd, env, purpose, includes = false) {
   }
   const home = env.CARGO_HOME ?? resolve(homedir(), '.cargo');
   function read(path, stack) {
-    const real = realpathSync(path);
+    const real = realPath(path);
     if (stack.includes(real)) throw new Error(`Cargo configuration includes itself: ${path}`);
     let configuration;
     try { configuration = Bun.TOML.parse(readFileSync(path, 'utf8')); }
@@ -1238,7 +1238,7 @@ const MAX_CONFIG_ASCENT_DEPTH = 256;
 function readConfigLockfile(file, baseDir, visited, depth) {
   if (depth >= MAX_CONFIG_INCLUDE_DEPTH || !existsSync(file)) return null;
   let real;
-  try { real = realpathSync(file); } catch { return null; }
+  try { real = realPath(file); } catch { return null; }
   if (visited.has(real)) return null;
   visited.add(real);
   let doc;
@@ -1375,8 +1375,8 @@ export function runUpdateTrustGate(app, {
   if (!pkg) return false;
   const scriptPath = pkg.targets?.find(t => t.kind?.includes('custom-build'))?.src_path ?? null;
   if (!scriptPath || !existsSync(scriptPath)) return false;
-  const ownGate = realpathSync(resolve(ROOT, 'tools/update-trust-gate'));
-  const sameReal = path => { try { return realpathSync(path) === ownGate; } catch { return false; } };
+  const ownGate = realPath(resolve(ROOT, 'tools/update-trust-gate'));
+  const sameReal = path => { try { return realPath(path) === ownGate; } catch { return false; } };
   const gateDep = pkg.dependencies?.find(d => d.kind === 'build' && !d.optional && !d.target && d.name === 'exact-update-trust-gate' && d.path && sameReal(d.path));
   if (!gateDep) return false;
   // External authored shells gate early only when their build.rs is a stock TypeScript script

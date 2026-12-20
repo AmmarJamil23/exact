@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { appSourceKey, authoredTests, resolveApp, webDist } from './app.mjs';
-import { ensureShells } from './app-shells.mjs';
+import { authoredWorkspace, claimTargetCrates } from './cargo-check.mjs';
+import { ensureGpuShells, ensureShells } from './app-shells.mjs';
 import { runTests } from './agent-test.mjs';
 import { traceLocators } from './agent-launch.mjs';
 mkdirSync(resolve(import.meta.dir, '../target'), { recursive: true });
@@ -71,6 +72,17 @@ test('app selection follows links but keeps distinct directories and bake keys',
       expect([resolveApp().dir, resolveApp(dir).dir]).toEqual([expected, expected]);
     }
     expect(new Set(dirs.map(dir => appSourceKey(resolveApp(dir)))).size).toBe(dirs.length);
+    if (dirs.length === 2) {
+      const literal = dirs[1], gpu = resolve(app, '.exact/gpu');
+      mkdirSync(gpu, { recursive: true });
+      writeFileSync(resolve(app, 'Cargo.toml'), '[workspace]\n');
+      ensureShells(literal, {}, 'mobile');
+      ensureGpuShells(literal, 'mobile');
+      expect([authoredWorkspace(literal), existsSync(resolve(literal, '.exact/shells/Cargo.toml')),
+        existsSync(resolve(app, '.exact/shells')), existsSync(gpu)]).toEqual([null, true, false, true]);
+      claimTargetCrates(parent, 'mobile', literal);
+      expect(() => claimTargetCrates(parent, 'mobile', app)).toThrow(/holds the crates/);
+    }
   } finally { rmSync(parent, { recursive: true, force: true }); }
 });
 
