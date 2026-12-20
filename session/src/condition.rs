@@ -1,6 +1,6 @@
 //! Compiler admission for state waits; the engine evaluates the resulting bytecode.
 use crate::api::Until;
-use contract_syntax::{BinOp, Expr};
+use contract_syntax::{BinOp, Expr, Lexer, TokenKind};
 use std::path::Path;
 
 pub fn compile(app: &Path, expression: &str) -> Result<Until, String> {
@@ -38,24 +38,29 @@ fn compile_checked(app: &Path, expression: &str, boolean: bool) -> Result<Until,
         }
     }
     let parsed = contract_syntax::parse(&source).map_err(|e| e.to_string())?;
-    let next = parsed
-        .components
-        .get(1)
-        .map(|c| c.span.line as usize - 1)
-        .unwrap_or(source.lines().count());
+    // Put the observations beside the root's first member. The next declaration
+    // may be a type or style, and the root chooses its own indentation.
+    let root = parsed.components.first().ok_or("no root component")?;
+    let tokens = Lexer::tokenize(&source, 1).map_err(|e| e.message)?;
+    let member = tokens
+        .windows(2)
+        .find(|w| w[0].span.line > root.span.line && w[0].kind == TokenKind::Indent)
+        .ok_or("no root component body")?[1]
+        .span;
+    let indent = " ".repeat(member.col as usize - 1);
     let offset = source
         .split_inclusive('\n')
-        .take(next)
+        .take(member.line as usize - 1)
         .map(str::len)
         .sum::<usize>();
     let mut names = vec![];
-    let mut declarations = String::from("\n");
+    let mut declarations = String::new();
     for (i, expr) in expressions.iter().enumerate() {
         let name = format!("sessionWaitObservation{i}");
         if source.contains(&name) {
             return Err(format!("reserved observation name `{name}`; rename it"));
         }
-        declarations += &format!("  derive {name} = {expr}\n");
+        declarations += &format!("{indent}derive {name} = {expr}\n");
         names.push(name);
     }
     let augmented = format!("{}{}{}", &source[..offset], declarations, &source[offset..]);
