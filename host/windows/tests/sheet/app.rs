@@ -1,0 +1,127 @@
+use super::*;
+use exact_windows::{Display, Held, Input};
+use std::{sync::mpsc, time::Duration};
+
+fn open(text: &str) -> Display<Table> {
+    let plan = plan().unwrap();
+    let calls = Table::new(&plan, text.to_owned()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut display = Display::with_calls(plan, calls, (640, 480), 96, move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    let show = |frame, _| Ok(frame);
+    display.dispatch(Input::Expose, show).unwrap();
+    while display.host.unanswered() != 0 {
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        display.dispatch(Input::Tick, show).unwrap();
+    }
+    assert!(display.host.find("failed").is_none(), "calculation failed");
+    display
+}
+
+#[test]
+fn seeded_sheet_calculates_a_table_and_navigates_without_editing() {
+    let mut display = open("Tea\t3\t2.50\t=B1*C1\nBread\t4\t3\t=B2*C2\nTotal\t\t\t=SUM(D1:D2)");
+    let show = |f, _| Ok(f);
+    assert_eq!(display.host.text("value-D3").as_deref(), Some("19.5"));
+    for name in [
+        "ArrowDown",
+        "ArrowDown",
+        "ArrowRight",
+        "ArrowRight",
+        "ArrowRight",
+    ] {
+        display
+            .dispatch(Input::Stroke(name, Held::default(), false), show)
+            .unwrap();
+    }
+    assert_eq!(display.host.text("address").as_deref(), Some("D3"));
+    assert_eq!(
+        display.host.text("expression").as_deref(),
+        Some("=SUM(D1:D2)")
+    );
+    display
+        .dispatch(Input::Stroke("F5", Held::default(), false), show)
+        .unwrap();
+    assert_eq!(
+        display.host.text("value-D3").as_deref(),
+        Some("=SUM(D1:D2)")
+    );
+}
+
+#[test]
+fn seeded_sheet_retains_error_cells_and_rejects_invalid_tables() {
+    let display = open("\u{feff}=B1\t=A1\t=1/0\t=2+3*4\t=(2+3)*4\t=0.1+0.2\r\n=ZZ9\t=2+\t=F2*3\t=SUM(D1:E1)\t  \t茶\r\n");
+    for (address, expected) in [
+        ("A1", "#CYCLE!"),
+        ("B1", "#CYCLE!"),
+        ("C1", "#DIV/0!"),
+        ("D1", "14"),
+        ("E1", "20"),
+        ("F1", "0.3"),
+        ("A2", "#REF!"),
+        ("B2", "#ERROR!"),
+        ("C2", "#VALUE!"),
+        ("D2", "34"),
+        ("F2", "茶"),
+    ] {
+        assert_eq!(
+            display.host.text(&format!("value-{address}")).as_deref(),
+            Some(expected),
+            "{address}"
+        );
+    }
+    for text in [
+        "a\tb\tc\td\te\tf\tg".into(),
+        "a\n".repeat(513),
+        "x".repeat(257),
+    ] {
+        let display = open(&text);
+        assert!(display.host.text("error").is_some());
+        assert!(display.host.find("grid").is_none());
+    }
+}
+
+#[test]
+fn seeded_sheet_rejects_large_or_malformed_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let table = temp.path().join("Sample.TSV");
+    std::fs::write(&table, b"Tea\t4").unwrap();
+    assert_eq!(read(&table).unwrap(), "Tea\t4");
+    std::fs::write(&table, [0xff]).unwrap();
+    assert!(read(&table).is_err());
+    std::fs::write(&table, vec![b' '; 65537]).unwrap();
+    assert!(read(&table).is_err());
+}
+
+#[test]
+fn seeded_arrow_keys_keep_the_active_row_visible() {
+    let mut display = open(&"Tea\t3\t2\n".repeat(512));
+    let count = display.host.presented().unwrap().controls.len();
+    assert!(count < 128);
+    for _ in 0..16 {
+        display
+            .dispatch(
+                Input::Stroke("ArrowDown", Held::default(), false),
+                |f, _| Ok(f),
+            )
+            .unwrap();
+    }
+    for (key, address) in [("", "A17"), ("End", "C512"), ("Home", "A1")] {
+        if !key.is_empty() {
+            display
+                .dispatch(Input::Stroke(key, Held::default(), false), |f, _| Ok(f))
+                .unwrap();
+        }
+        assert_eq!(display.host.text("address").as_deref(), Some(address));
+        let node = display.host.find(address).expect(address);
+        let shown = display.host.presented().unwrap();
+        assert!(
+            shown.controls.iter().any(|c| c.node == node
+                && c.rect.y >= c.clip.y
+                && c.rect.y + c.rect.h <= c.clip.y + c.clip.h),
+            "{address}"
+        );
+    }
+}

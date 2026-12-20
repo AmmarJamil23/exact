@@ -21,6 +21,56 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 `exact3`'s Windows UI host owns its Win32 window class, `CreateWindowExW`, `WndProc`, and message loop directly over `windows` / `windows-sys`. (`exact3`'s standalone `game/native` harness stays governed by `LLP 1183`.)
 
 - **Admission.** Derive capabilities from the selected links. Inspect the entire validated plan, including inactive routes, conditional bodies, application calls and the declared update envelope. Check at bake and again before creating a window or replacing a revision. Name the unsupported feature. The loose-plan preview checks at load and has no update channel.
+- **Application functions.** A packaged display can bind a trusted
+  Contract to a window's [source provider](../host/windows/src/lib.rs).
+  Reject a reference outside its declared names before opening the
+  window. The loose-plan runner links no provider. Neither path admits
+  HTTP or native modules. Use the asynchronous answer and mailbox in
+  LLP 1231 D8. The mailbox wakes only its own window. Settle after
+  installing the wake to cover an early answer, then on each input
+  turn so a full queue cannot strand a reply. A late answer holds
+  neither the window nor its input channel open. [Check the idle
+  and closed cases](../host/windows/tests/window.rs).
+- **TypeScript calls.** Link the [application worker](../host/linux/src/worker.rs)
+  only when selected. Reuse LLP 1231.000 D25 and LLP 1208. Verify the
+  bundled bytecode against the plan and its native source partition
+  before opening the display. Run one interpreter off the engine and
+  window threads. Deliver replies with the original request and window.
+  [Check missing exports, invalid bytecode, the source partition and
+  typed delivery](../host/windows/tests/window.rs).
+- **Folder access.** [Files](../apps/files/app.contract) uses an
+  embedded plan. Give a worker the directory handle selected at
+  launch and a read grant for one [document](../host/windows/files/main.rs).
+  Keep paths and handles in the worker. Return display names, sizes,
+  kinds and opaque navigation keys. Resolve only the root, current
+  directory, parent and folders on the current page. Retire the
+  previous keys on a successful read. Sort the full name list before
+  requesting metadata for up to 128 entries. [Check navigation,
+  virtualization, shortcuts and stale keys](../host/windows/tests/files/folder.rs).
+- **Display shortcuts.** Forward F5 and Alt+Up to the existing
+  [shortcut dispatcher](../host/linux/src/host/typing.rs) with the
+  modifiers and repeat bit recorded on receipt. A visible button
+  declares the chord in `aria-keyshortcuts`. Leave other unrecognized
+  system keys to the default window procedure. Accept the zero-argument
+  `preventDefault()` command handled by the shared display. A keydown
+  handler can keep Enter from pressing the focused button or an arrow
+  from scrolling. [Require the default when the handler lets the key
+  through](../host/windows/tests/window.rs).
+- **Active cell.** Allow the four-argument element form of
+  `scrollIntoView` on the shared display. Reveal the mounted element
+  vertically at the nearest edge. The preview ignores alignment
+  and animation options and refuses the keyed list command. Keep
+  other host commands closed. [Sheet](../apps/sheet/app.contract)
+  uses the mounted neighbor for an arrow and native scrolling for
+  Home and End. Verify that the [last cell and the first cell](../host/windows/tests/sheet/app.rs)
+  become visible when their original rows are no longer mounted.
+- **Tabular input.** [Open](../host/windows/sheet/main.rs) one regular
+  UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
+  snapshot. Keep the path out of the plan. Compile and check
+  [the calculation module](../apps/sheet/app.ts) against the remaining
+  Contract sources. Limit the first viewer to 512 rows and six columns.
+  A formula can read numbers and cell references, never executable
+  code or host services. Selection and formula display stay in Contract.
 - **One application owner.** Use LLP 1172.017 E11 and LLP 1212.000 D1. The app owns shared facts and durable writes. Each session owns its router, viewport, focus, capture, scroll offsets, presentation and live edit. Navigation causes zero writes or wakes in another window. Both windows see an app-scoped write within one commit. Close A during a reply and verify that B continues without duplicate work. Keep the preview single-window until these checks pass.
 - **Input at acquisition.** Publish the displayed window, revision, target
   identities, clips and physical transform as one immutable result. Capture

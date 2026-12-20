@@ -156,7 +156,7 @@ fn captured_navigation_products_link_window_and_in_app_abi_only_when_selected() 
         "exact_session_update_controller_chain",
         "exact_session_next_view_geometry",
         "exact_session_update_view_geometry",
-        "exact_session_next_scroll_geometry",
+        "exact_session_next_scroll_sample",
         "exact_session_update_scroll_geometry",
         "exact_session_scroll_terms",
         "exact_session_scroll_padding",

@@ -255,6 +255,10 @@ component App
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_text(&mut engine, &scene, "answer"), answer);
         assert_eq!(
+            engine.next_acknowledged_scroll_geometry(&mut 0),
+            Some((port, 31, value))
+        );
+        assert_eq!(
             engine.next_projected_scroll_geometry(&mut 0),
             Some((port, 31, value))
         );

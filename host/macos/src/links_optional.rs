@@ -76,15 +76,7 @@ pub(crate) fn emit_optional_host_links(
             header.push_str("int32_t exact_worker_next_scroll_geometry(void *, size_t *, ExactContentOwnerId *, uint8_t *, ExactScrollMeasurement *);\nint32_t exact_worker_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *);\n");
             swift.push_str("let nextMacScrollGeometry = exact_worker_next_scroll_geometry\nlet exact_session_update_scroll_geometry = exact_worker_update_scroll_geometry\n");
         } else {
-            swift.push_str(
-                r#"
-func nextMacScrollGeometry(_ session: UnsafeMutableRawPointer, _ cursor: inout Int,
-  _ id: inout ExactContentOwnerId, _ fields: inout UInt8, _ prior: inout ExactScrollMeasurement) -> Int32 {
-  fields = exact_session_next_scroll_geometry(session, &cursor, &id)
-  return fields == 0 ? 0 : 1
-}
-"#,
-            );
+            swift.push_str("let nextMacScrollGeometry = exact_session_next_scroll_sample\n");
         }
     }
     swift_link!(swift, geometry, "ScrollGeometry" => r#"

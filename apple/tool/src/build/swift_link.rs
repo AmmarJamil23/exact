@@ -388,36 +388,13 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub piece: &'static str,
 }
 
-pub(super) use exact_native_cache::swift::SimulatorJobs;
+pub(super) use exact_native_cache::swift::{incremental_jobs, SimulatorJobs};
 
 fn diagnostic(jobs: &SimulatorJobs, mut error: Failure) -> Failure {
     if let Failure::Internal(text) = &mut error {
         jobs.restore_paths(text);
     }
     error
-}
-
-fn incremental_jobs(
-    out: &Path,
-    product: &Path,
-    sources: std::ops::Range<usize>,
-    args: &mut Vec<String>,
-) -> Result<()> {
-    let path = exact_native_cache::swift::output_map(out, product, &args[sources])
-        .map_err(|e| format!("prepare Swift output map: {e}"))?;
-    args.retain(|arg| arg != "-whole-module-optimization");
-    args.extend(strings(&[
-        "-incremental",
-        "-enable-incremental-file-hashing",
-        "-enable-batch-mode",
-        "-driver-batch-count",
-        "8",
-        "-j",
-        "8",
-        "-output-file-map",
-    ]));
-    args.push(path.display().to_string());
-    Ok(())
 }
 
 pub(super) fn compile_and_link(

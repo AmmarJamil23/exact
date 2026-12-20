@@ -14,6 +14,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact
 bench = false
 
 [dependencies]
+exact-js-ibex = { path = "../../js/ibex", optional = true }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard", optional = true }
 url = { version = "2", optional = true }
 exact-auth-door = { path = "../../auth/door", optional = true }
@@ -139,7 +140,8 @@ canvas-trial = ["query-clock", "exact-core-engine/canvas-draw"]
 world-provider = ["world-trial"]
 swarm-trial = ["world-trial"]
 plant-trial = ["world-trial"]
-script = ["commands", "exact-linux-api/script"]
+script-worker = ["dep:exact-js-ibex"]
+script = ["commands", "exact-linux-api/script", "script-worker"]
 documents = ["script", "dep:sha2"]
 account = ["exact-linux-api/account", "exact-secrets/linux-service", "dep:url", "origin", "reads", "dep:exact-auth-door", "dep:exact-auth-oauth", "dep:exact-secrets"]
 origin = ["desktop", "dep:exact-store-api", "dep:exact-engine-origin", "dep:exact-origin-start", "dep:exact-origin-state", "dep:exact-partition-writer", "dep:exact-store-file-host", "dep:exact-collection-door", "dep:getrandom"]

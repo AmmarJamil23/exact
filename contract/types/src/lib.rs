@@ -24,6 +24,7 @@ pub use activities::option_type as activity_option_type;
 mod bounds;
 mod calls;
 mod checks;
+pub use checks::style_value;
 mod closed;
 mod collections;
 pub use collections::collection_count_error;

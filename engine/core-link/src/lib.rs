@@ -481,6 +481,8 @@ fn emit_for_with_sites(
     // Admission and product emission must ask the same metric reader.
     let (style_links, column) = match (terminal_surface, literal_colours, host) {
         (true, _, _) => (terminal(), StyleColumn::Terminal),
+        // Computed choices use the parser directly. Give it the same column as the Android session.
+        (_, false, AdmissionHost::AndroidCanvas) => (dynamic(StyleColumn::Web), StyleColumn::Web),
         (_, false, _) => (DYNAMIC, exact_kernel_style::style::metrics::column()),
         (_, true, AdmissionHost::AppKit) => (APPKIT_LITERAL_COLOURS, StyleColumn::Web),
         _ => (DYNAMIC_LITERAL_COLOURS, StyleColumn::Web),

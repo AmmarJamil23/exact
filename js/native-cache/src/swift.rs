@@ -89,9 +89,35 @@ impl Drop for SimulatorJobs {
     }
 }
 
+pub fn incremental_jobs(
+    out: &Path,
+    product: &Path,
+    sources: std::ops::Range<usize>,
+    args: &mut Vec<String>,
+) -> Result<(), String> {
+    let path = output_map(out, product, &args[sources])
+        .map_err(|e| format!("prepare Swift output map: {e}"))?;
+    args.retain(|arg| arg != "-whole-module-optimization");
+    args.extend(
+        [
+            "-incremental",
+            "-enable-incremental-file-hashing",
+            "-enable-batch-mode",
+            "-driver-batch-count",
+            "8",
+            "-j",
+            "8",
+            "-output-file-map",
+        ]
+        .map(String::from),
+    );
+    args.push(path.display().to_string());
+    Ok(())
+}
+
 // Swift owns the dependency graph. Keep one set of objects and retire the
 // graph when a slot would name a different input, including a different app.
-pub fn output_map(out: &Path, product: &Path, sources: &[String]) -> io::Result<PathBuf> {
+fn output_map(out: &Path, product: &Path, sources: &[String]) -> io::Result<PathBuf> {
     let dir = out.join("swift-jobs");
     let path = dir.join("outputs.json");
     let stamps = dir.join("inputs");
@@ -140,4 +166,35 @@ pub fn output_map(out: &Path, product: &Path, sources: &[String]) -> io::Result<
     }
     fs::write(stamps, hashes.join("\n"))?;
     Ok(path)
+}
+
+/// Lock a Core target through linking. Swift resolves imports anew at the
+/// same path for each app. Only its job cache survives a change of app.
+#[cfg(unix)]
+pub fn core_slot(
+    work: &Path,
+    links: &str,
+    slots: usize,
+) -> std::io::Result<(PathBuf, PathBuf, fs::File)> {
+    use std::os::unix::fs::symlink;
+    let (slot, guard) = crate::workspace::workspace_with_index(
+        &work.join("cores"),
+        Sha256::digest(links).into(),
+        slots,
+        fs::File::open(work)?,
+    )?;
+    let imports = slot.join("imports");
+    let cache = work.join("swift-cache");
+    fs::create_dir_all(&cache)?;
+    if imports.try_exists()? {
+        fs::remove_dir_all(&imports)?;
+    }
+    fs::create_dir(&imports)?;
+    symlink(cache, imports.join("swift-cache"))?;
+    Ok((slot, imports, guard))
+}
+
+#[cfg(not(unix))]
+pub fn core_slot(_: &Path, _: &str, _: usize) -> std::io::Result<(PathBuf, PathBuf, fs::File)> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }

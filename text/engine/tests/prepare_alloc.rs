@@ -12,6 +12,35 @@ mod allocations;
 use allocations::measure;
 
 #[test]
+fn measuring_more_cached_runs_does_not_allocate_per_run() {
+    let cost = |text: &str, runs| {
+        let settings = Settings {
+            width: LayoutUnit::from_raw(2000 * 64),
+            ..Default::default()
+        };
+        let p = Prepared::new(
+            &Items::plain(text),
+            &[TextStyle::default()],
+            settings,
+            &mut DeterministicShaper::default(),
+        )
+        .unwrap();
+        assert_eq!(p.runs.len(), runs);
+        let (line, allocations, bytes, _) = measure(|| {
+            p.next_line_fast(&mut Default::default(), p.offer())
+                .unwrap()
+        });
+        assert!(line.is_exact());
+        assert_eq!(line.into_inner().bytes, (0, text.len()));
+        (allocations, bytes)
+    };
+    // Both queries build the same empty vertical alignment table.
+    let single = cost(&"a".repeat(20), 1);
+    assert_eq!(cost(&"a語".repeat(10), 20), single);
+    assert!(single.0 <= 1);
+}
+
+#[test]
 fn scheduled_and_sync_preparation_match_on_plain_and_pre_lines() {
     let styles = [TextStyle::default()];
     let mut shaper = DeterministicShaper::default();

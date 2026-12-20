@@ -9,6 +9,92 @@ for the build, tests and file transfers. Wait on Windows. Interactive
 tests need the signed-in desktop and run one at a time. Record
 [private desktop and foreground results separately](../../llp/1197-the-windows-host-in-exact3.rfc.md#d7-native-windows-msvc-ci-by-capability-class-and-m3-platform-order).
 
+## Answer a Contract resource in a packaged app
+
+Embed the trusted plan in the product. Give each window an implementation
+of [Calls](../linux/src/host.rs) and declare the function names it answers
+in [Sources](src/lib.rs). Pass both the plan and the provider to
+`exact_windows::run_with_calls`. The loose-plan runner has no provider.
+
+Copy the arguments a worker needs before returning from `call`.
+Move the `Answer` to the worker and call `give` once with the result
+or an error. The window wakes when the answer arrives. The provider
+owns any permission to access files. A string in a plan cannot grant
+that permission. Keep the provider separate from any plan loader.
+
+[Test without a window](tests/window.rs) with `Display::with_calls`.
+Deliver `Input::Tick` when the wake callback fires.
+
+## Use a TypeScript function
+
+Enable `script` for a trusted product with bundled TypeScript. Compile
+and type-check `app.ts` at build time against the Contract declarations
+(LLP 1208). On Windows, put LLVM's `clang-cl` on the build path. The
+interpreter needs Clang. The installed product needs no compiler.
+
+Make one `Script::verified(&plan, bytecode, &[])` per window. Keep it
+in the window's provider. List the function names in `Sources::NAMES`
+and forward the call, arguments and answer to `script.call`. Verification
+rejects a missing export before launch. See the [typed example](tests/window.rs).
+
+If your product also has native bindings, pass their exact source names
+as the last argument and handle those names yourself. Keep application
+state in Contract. A call can start in a fresh interpreter. Closing a
+window retires pending replies.
+
+## Calculate a table
+
+[Sheet](../../apps/sheet/app.contract) displays a local tab-separated
+table. [TypeScript](../../apps/sheet/app.ts) calculates numeric cells,
+references such as `=B2*C2`, and sums such as `=SUM(D2:D7)`. Arithmetic
+supports parentheses, addition, subtraction, multiplication and division.
+Formulas use floating-point numbers and show up to 12 significant digits.
+
+Use the [pinned TypeScript tools](../../llp/1252-native-macos-appkit-host.rfc.md)
+for this build. In PowerShell on Windows x64, prepare a local tools
+directory with the following commands.
+
+```powershell
+$env:EXACT_TS_TOOLS_DIR = Join-Path $PWD "target/ts-tools"
+$tools = $env:EXACT_TS_TOOLS_DIR
+npm.cmd install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact "@esbuild/win32-x64@0.28.2" "@typescript/typescript-win32-x64@7.0.2"
+New-Item -ItemType Directory -Force "$tools/bin" | Out-Null
+Copy-Item "$tools/node_modules/@esbuild/win32-x64/esbuild.exe" "$tools/bin/"
+$env:CC_x86_64_pc_windows_msvc = "clang-cl"
+cargo build --release -p exact-windows --features sheet --bin exact-sheet
+.\target\release\exact-sheet.exe
+```
+
+Open the [market sample](../../apps/sheet/Market.tsv) with no arguments.
+Select D8 to inspect the total. Use the arrows, Home and End to move.
+F5 switches between values and formulas. Drop a UTF-8 `.tsv` file onto
+the executable to open your own table. Each tab starts a cell and each
+line break starts a row. The preview opens up to 64 KiB, 512 rows and
+six columns. It cannot edit or save a table.
+
+## Browse a folder
+
+Build [Files](../../apps/files/app.contract) on Windows.
+
+```powershell
+cargo build --release -p exact-windows --features files --bin exact-files
+.\target\release\exact-files.exe
+```
+
+Choose a local folder at launch or pass its path as the only argument.
+Select a folder to enter it or a file to see its byte count. Up returns
+to the parent. Home returns to the folder you chose. Refresh reads the
+directory again. Files cannot change the directory or open file contents.
+
+Press Tab to move between buttons and rows, then Enter to activate one.
+Alt+Up opens the parent folder. Ctrl+Home returns to the starting folder.
+F5 refreshes the listing. Ctrl+Page Down and Ctrl+Page Up change pages.
+
+The [host](files/main.rs) embeds the Contract and holds the chosen
+directory open. A worker reads and sorts the names for each request,
+then requests metadata for at most 128 entries. The Contract renders
+the visible rows and handles selection and paging.
+
 ## Open a Markdown note
 
 Build the [Notes document](../../apps/notes/document/app.contract) on Windows.

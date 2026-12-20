@@ -240,6 +240,61 @@ fontStretch = "expanded"
 fontStretch = "wide"
 ? fontStretch => expanded
 
+## font reads and writes family names as Chrome does
+font = "12px 'Serif', 'Inherit', 'default', --a, '-1a', '-', 'Math', -webkit-body, 'Arial'"
+? font => 12px "Serif", "Inherit", "default", "--a", "-1a", "-", "Math", -webkit-body, Arial
+font = "12px 'Open Sans"
+? font => 12px "Open Sans"
+font = "12px a inherit, default b"
+? font => 12px "a inherit", "default b"
+font = "12px a.b"
+font = "12px 'a'b"
+font = "12px serif font"
+? font => 12px "a inherit", "default b"
+
+## font keeps named faces distinct from generic families
+font = "12px serif"
+font = "12px 'serif'"
+? font => 12px "serif"
+font = "12px serif"
+? font => 12px serif
+font = "700.5 10pt 'serif', serif"
+font = "constructor 'serif'"
+? font => 700 13.3333px "serif", serif
+font = "12px 'serif', SERIF, 'math', 'sans-serif', UI-SERIF, 'revert-rule', -WEBKIT-BODY"
+? font => 12px "serif", serif, "math", "sans-serif", UI-SERIF, "revert-rule", -webkit-body
+save()
+font = "12px revert-rule"
+font = "12px -webkit-body font"
+? font => 12px "serif", serif, "math", "sans-serif", UI-SERIF, "revert-rule", -webkit-body
+font = "12px/2'Arial', Times/**/New Roman, a b"
+? font => 12px Arial, "Times New Roman", a b
+restore()
+? font => 12px "serif", serif, "math", "sans-serif", UI-SERIF, "revert-rule", -webkit-body
+
+## font distinguishes CSS escapes from string delimiters
+font = "12px '\\73 erif', \\73 erif, '\\62 c', a\\.b, \\31 a, a\\ b, 'a\\'b', 'a\\\\b'"
+? font => 12px "serif", serif, bc, "a.b", "1a", "a b", "a'b", "a\\b"
+fillText("A", 0, 0)
+font = "12px 'a\\\r\nb', '\\a x', '\\7f', '\\0', \\D800, \\110000, \\000041B, \\31 a, '\\41\nb'"
+? font => 12px ab, "\a x", "\7f ", �, �, �, AB, "1 a", Ab
+font = "12px'Open Sans  "
+? font => 12px "Open Sans  "
+font = "12px 'a\nb'"
+font = "12px a\\\fb"
+? font => 12px "Open Sans  "
+font = "12px last\\ "
+? font => 12px "last "
+font = "12px last\\"
+? font => 12px last�
+font = "12px 'last\\"
+? font => 12px last
+
+## font holds its size to 10000px, as Chrome does
+font = "20000px serif"
+? font => 10000px serif
+fillText("A", 0, 0)
+
 ## stage 2: letterSpacing and wordSpacing take lengths with units
 ? letterSpacing => 0px
 letterSpacing = "2px"

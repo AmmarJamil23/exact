@@ -39,9 +39,10 @@ use alarm::{channel, Receiver, Sender};
 #[cfg(not(feature = "warp"))]
 use mpsc::{sync_channel as channel, Receiver, SyncSender as Sender};
 
-struct App {
+struct App<C: crate::Sources> {
+    calls: C,
     program: Program,
-    animation: Option<Animation>,
+    animation: Option<Animation<C>>,
 }
 
 pub fn run(plan: Plan) -> Result<(), String> {
@@ -53,6 +54,19 @@ pub fn run_program(program: Program) -> Result<(), String> {
     let program = program.with_directwrite();
     launch(App {
         program,
+        calls: (),
+        animation: None,
+    })
+}
+
+/// Launch the plan built into a product with the provider for this window.
+pub fn run_with_calls<C: crate::Sources>(plan: Plan, calls: C) -> Result<(), String> {
+    let program = Program::checked::<C>(plan, "/")?;
+    #[cfg(feature = "directwrite")]
+    let program = program.with_directwrite();
+    launch(App {
+        program,
+        calls,
         animation: None,
     })
 }
@@ -61,11 +75,12 @@ pub fn run_program(program: Program) -> Result<(), String> {
 pub fn run_animated(plan: Plan, animation: Animation) -> Result<(), String> {
     launch(App {
         program: Program::admit(plan, "/")?,
+        calls: (),
         animation: Some(animation),
     })
 }
 
-fn launch(app: App) -> Result<(), String> {
+fn launch<C: crate::Sources>(app: App<C>) -> Result<(), String> {
     let style = if cfg!(feature = "warp") {
         WS_EX_NOREDIRECTIONBITMAP
     } else {
@@ -188,7 +203,7 @@ unsafe fn initial_size(hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
-unsafe fn pump(hwnd: HWND, app: App) -> Result<(), String> {
+unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String> {
     let dpi = GetDpiForWindow(hwnd);
     let size = client_size(hwnd)?;
     let handle = hwnd as usize;
@@ -205,11 +220,15 @@ unsafe fn pump(hwnd: HWND, app: App) -> Result<(), String> {
         return Err(error("SetWindowLongPtrW"));
     }
     ShowWindow(hwnd, SW_SHOWNORMAL);
+    // A late answer must not keep the input channel connected after close.
+    let notifier = (!C::NAMES.is_empty()).then(|| std::sync::Arc::new(port.tx.clone()));
+    let sender = notifier.as_ref().map(std::sync::Arc::downgrade);
     let worker = thread::Builder::new()
         .stack_size(8 << 20)
         .spawn(move || {
-            let result =
-                std::panic::catch_unwind(move || engine(handle, app, size, dpi, targets, rx));
+            let result = std::panic::catch_unwind(move || {
+                engine(handle, app, size, dpi, targets, rx, sender)
+            });
             PostMessageW(handle as HWND, STOPPED, 0, 0);
             result.map_err(|_| "engine panicked".to_string())?
         })
@@ -227,6 +246,7 @@ unsafe fn pump(hwnd: HWND, app: App) -> Result<(), String> {
             }
         }
     };
+    drop(notifier);
     drop(port);
     worker.join().map_err(|_| "worker failed")??;
     status
@@ -335,9 +355,11 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             };
             let name = match wparam as u16 {
                 VK_LEFT if held.alt => "BrowserBack",
+                VK_UP if held.alt => "ArrowUp",
                 _ if message == WM_SYSKEYDOWN => {
                     return DefWindowProcW(hwnd, message, wparam, lparam)
                 }
+                VK_F5 => "F5",
                 VK_LEFT => "ArrowLeft",
                 VK_RIGHT => "ArrowRight",
                 VK_UP => "ArrowUp",
@@ -360,15 +382,33 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     0
 }
 
-fn engine(
+fn engine<C: crate::Sources>(
     handle: usize,
-    mut app: App,
+    mut app: App<C>,
     size: (u32, u32),
     dpi: u32,
     targets: Targets,
     rx: Receiver<Message>,
+    sender: Option<std::sync::Weak<Sender<Message>>>,
 ) -> Result<(), String> {
-    let mut display = Display::start(&app.program, size, dpi, targets.clone(), || {})?;
+    let mut display = if C::NAMES.is_empty() {
+        Display::start(&app.program, app.calls, size, dpi, targets.clone(), || {})?
+    } else {
+        let window = targets.clone();
+        Display::start(
+            &app.program,
+            app.calls,
+            size,
+            dpi,
+            targets.clone(),
+            move || {
+                if let Some(tx) = sender.as_ref().and_then(std::sync::Weak::upgrade) {
+                    // A full channel already has a turn waiting to drain the mailbox.
+                    let _ = tx.try_send(window.capture(Input::Tick));
+                }
+            },
+        )?
+    };
     #[cfg(feature = "quads")]
     if app.animation.is_none() {
         app.animation = Animation::from_contract(&mut display.host);
