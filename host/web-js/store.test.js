@@ -82,12 +82,22 @@ test("a lease tells readers when it discovers a peer change or loses a secret", 
     expect(seen).toEqual([['token', 'new'], ['token', undefined]]);
     store.map.set('token', 'spent');
     disk.set('test.token', 'spent');
-    disk.set('exact.exclusive.test.token', '1');
+    // WebKit may deliver the previous owner's recovery flag after the lock changes hands.
+    navigator.storage = { async persisted() {
+      await Promise.resolve();
+      disk.set('exact.exclusive.test.token', '1');
+      return false;
+    } };
     expect(await read()).toBeUndefined();
     expect(disk.size).toBe(0);
     disk.set('test.token', 'current');
+    let published;
+    navigator.storage.persisted = async () => { await Promise.resolve(); published = disk.size; return false; };
     await expect(exclusiveSecret(store, 'test.', 'token', async arm => { arm(); throw new Error('interrupted'); })).rejects.toThrow('interrupted');
+    expect(published).toBe(0);
     expect(disk.size).toBe(0);
+    navigator.storage.persisted = async () => { throw Error('query denied'); };
+    expect(await read()).toBeUndefined();
     expect(seen.slice(2)).toEqual([['token', undefined], ['token', 'current'], ['token', undefined]]);
   } finally {
     for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
