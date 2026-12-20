@@ -557,7 +557,6 @@ export function packageCompiler({ packages, packageDir, packageTargets, packageC
         await runner.run(object);
         await runner.run(link);
       }, objcSnap ? {
-        pathSensitive: objcSnap.pathSensitive,
         allowCache: objcCacheable,
         canCache: () => {
           const seamReals = readdirSync(dir)

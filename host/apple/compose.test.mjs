@@ -7,6 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { appSwiftPackageGraph, lockSwiftPackages, packageCompiler } from './compose.mjs';
 import { appleImplementations } from '../../js/bake/src/typescript.mjs';
 import * as appleToolchain from './toolchain.mjs';
+import { snapshotSources } from './arms.mjs';
 import { useXcode } from './devices.mjs';
 
 test.skipIf(process.platform !== 'darwin')('packageCompiler.place compiles packages concurrently, deduplicates in-flight calls, and hits packages-kept across fresh build dirs (#1612)', async () => {
@@ -170,9 +171,11 @@ public final class PeerModule: ExactPackage {
     const packages = [mediaPkg, synthPkg, peerPkg];
     const dest1 = resolve(dir, 'run-1/packages'), dest2 = resolve(dir, 'run-2/packages');
     const cacheRoot = resolve(dir, 'shared-cache');
-    const makeCompiler = (dest) => packageCompiler({
-      packages, packageDir: dest, packageTargets: new Map([[dest, ['macosx', []]]]),
-      packageCopies: packages.map(p => p.sources), seam: resolve(root, 'host/apple/modules/ExactPackage.swift'),
+    const makeCompiler = (dest, batch = packages) => packageCompiler({
+      packages: batch, packageDir: dest, packageTargets: new Map([[dest, ['macosx', []]]]),
+      // A build copies Swift into fresh scratch even when the bridge's __FILE__ is unchanged.
+      packageCopies: batch.map(p => snapshotSources(p.sources, resolve(dest, `src-${p.module}`)).copies),
+      seam: resolve(root, 'host/apple/modules/ExactPackage.swift'),
       packagesRoot: cacheRoot, swiftc: 'fixture', production: false, distribution: false, ios: false, tv: false,
     });
 
@@ -281,11 +284,7 @@ public final class PeerModule: ExactPackage {
     writeFileSync(macroSwift, 'import ExactPackage\ninternal import MacroObjC\npublic final class MacroModule: ExactPackage {\n  public init(context: ExactPackageContext) {}\n  public func later(_ name: String, _ args: [String: Any], preferred: Any?, reply: @escaping ([String: Any]) -> Void) { reply([:]) }\n  public func call(_ name: String, _ args: [String: Any]) throws -> [String: Any] { ["v": ExactMacroBox.val()] }\n}\n');
     const macroPkg = { extension: 'macro', module: 'ExactPkg_macro', className: 'MacroModule', sources: [macroSwift], objc: [macroObjc], objcModule: { name: 'MacroObjC', header: macroHeader } };
     const macroDest1 = resolve(dir, 'run-macro-1/packages'), macroDest2 = resolve(dir, 'run-macro-2/packages');
-    const makeMacro = d => packageCompiler({
-      packages: [macroPkg], packageDir: d, packageTargets: new Map([[d, ['macosx', []]]]),
-      packageCopies: [macroPkg.sources], seam: resolve(root, 'host/apple/modules/ExactPackage.swift'),
-      packagesRoot: cacheRoot, swiftc: 'fixture', production: false, distribution: false, ios: false, tv: false,
-    });
+    const makeMacro = d => makeCompiler(d, [macroPkg]);
     const m1 = makeMacro(macroDest1);
     await m1.place(macroDest1);
     const m1Dylib = readFileSync(resolve(macroDest1, 'ExactPkg_macro.dylib'));
@@ -312,11 +311,7 @@ public final class PeerModule: ExactPackage {
     const hasIncSwift = resolve(hasIncDir, 'HasInc.swift');
     writeFileSync(hasIncSwift, 'import ExactPackage\ninternal import HasIncObjC\npublic final class HasIncModule: ExactPackage {\n  public init(context: ExactPackageContext) {}\n  public func later(_ name: String, _ args: [String: Any], preferred: Any?, reply: @escaping ([String: Any]) -> Void) { reply([:]) }\n  public func call(_ name: String, _ args: [String: Any]) throws -> [String: Any] { ["v": ExactHasIncBox.val(), "p": #filePath] }\n}\n');
     const hasIncPkg = { extension: 'hasinc', module: 'ExactPkg_hasinc', className: 'HasIncModule', sources: [hasIncSwift], objc: [hasIncObjc], objcModule: { name: 'HasIncObjC', header: hasIncHeader } };
-    const makeHasInc = d => packageCompiler({
-      packages: [hasIncPkg], packageDir: d, packageTargets: new Map([[d, ['macosx', []]]]),
-      packageCopies: [hasIncPkg.sources], seam: resolve(root, 'host/apple/modules/ExactPackage.swift'),
-      packagesRoot: cacheRoot, swiftc: 'fixture', production: false, distribution: false, ios: false, tv: false,
-    });
+    const makeHasInc = d => makeCompiler(d, [hasIncPkg]);
     const hiDest1 = resolve(dir, 'run-hasinc-1/packages'), hiDest2 = resolve(dir, 'run-hasinc-2/packages');
     const hi1 = makeHasInc(hiDest1);
     await hi1.place(hiDest1);
