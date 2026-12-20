@@ -750,6 +750,16 @@ pub fn bake_captured(
     target: TargetKind,
     game_target: &GameTarget,
 ) -> Result<BakeReport, String> {
+    let compiler = match game_target {
+        GameTarget::Metal(platform, _) => Some(*platform),
+        GameTarget::Vulkan(_) => None,
+    };
+    if target.metal_target() != compiler {
+        let name = target.name();
+        return Err(format!(
+            "{world}: compiler target mismatch; use the {name} compiler"
+        ));
+    }
     let mut requests = Vec::new();
     for module in &captured.modules {
         let source_sha256 = sha256(module.wgsl.as_bytes());
@@ -767,18 +777,15 @@ pub fn bake_captured(
     let layout_count = requests.len();
     let ledger: GameShaderLedger<'_> = [(world, requests)].into();
     let manifest = bake_game(&ledger, world, game_target)?;
-    let manifest_sha256 = sha256(&manifest);
-    let manifest_len = manifest.len();
     let mut bundle = captured.table.encode();
     bundle.extend_from_slice(&manifest);
-    let bundle_sha256 = sha256(&bundle);
     Ok(BakeReport {
         world: world.to_string(),
         target,
+        bundle_sha256: sha256(&bundle),
         bundle,
-        manifest_len,
-        bundle_sha256,
-        manifest_sha256,
+        manifest_len: manifest.len(),
+        manifest_sha256: sha256(&manifest),
         key_rows: captured.table.0.len(),
         shader_count: captured.modules.len(),
         layout_count,
@@ -805,22 +812,15 @@ pub fn bake_spec(spec: &BakeSpec, target: TargetKind) -> Result<BakeReport, Stri
 
 /// Bake one asset-backed world's complete shader bundle for `target` (LLP 1232.001 D3).
 pub fn bake_asset_spec(spec: &AssetBakeSpec<'_>, target: TargetKind) -> Result<BakeReport, String> {
-    bake_for_target(
-        spec.name,
-        capture_shaders_with_assets(spec, target)?,
-        target,
-    )
+    let captured = capture_shaders_with_assets(spec, target)?;
+    bake_for_target(spec.name, captured, target)
 }
 
 /// Bake one world's complete Vulkan shader bundle using an explicitly opened validator.
 pub fn bake_vulkan_spec(spec: &BakeSpec, validator: SpirvValidator) -> Result<BakeReport, String> {
-    let captured = capture_shaders(spec, TargetKind::Vulkan)?;
-    bake_captured(
-        spec.name,
-        &captured,
-        TargetKind::Vulkan,
-        &GameTarget::Vulkan(validator),
-    )
+    let target = TargetKind::Vulkan;
+    let captured = capture_shaders(spec, target)?;
+    bake_captured(spec.name, &captured, target, &GameTarget::Vulkan(validator))
 }
 
 /// Write a baked bundle atomically to `out`, creating parent directories as needed.

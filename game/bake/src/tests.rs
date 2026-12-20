@@ -457,27 +457,33 @@ fn cs(@builtin(global_invocation_id) id: vec3u) {
         "{err}"
     );
 
-    // Vulkan bake + verify with pinned spirv-val.
-    if let Ok(validator) = open_pinned_spirv_validator() {
-        let report = bake_captured(
-            "compute-only",
-            &captured,
-            TargetKind::Vulkan,
-            &GameTarget::Vulkan(validator),
-        )
-        .unwrap();
-        let validator2 = open_pinned_spirv_validator().unwrap();
-        let verified = verify_bundle_with_captured(
-            "compute-only",
-            &report.bundle,
-            &captured,
-            TargetKind::Vulkan,
-            Some(&validator2),
-        )
-        .unwrap();
-        assert_eq!(verified.shader_count, 1);
+    let ios = GameTarget::Metal(MetalTarget::Ios, MetalMathMode::DefaultFast);
+    let err = bake_captured(
+        "compute-only",
+        &captured,
+        TargetKind::MetalIosSimulator,
+        &ios,
+    )
+    .map(drop)
+    .unwrap_err();
+    assert!(err.contains("compiler target"), "{err}");
+
+    let round_trip = |world: &str, shaders: &CapturedShaders, target, backend: &GameTarget| {
+        let report = bake_captured(world, shaders, target, backend).unwrap();
+        let validator = match backend {
+            GameTarget::Vulkan(validator) => Some(validator),
+            GameTarget::Metal(..) => None,
+        };
+        let verified =
+            verify_bundle_with_captured(world, &report.bundle, shaders, target, validator).unwrap();
+        assert_eq!(verified.shader_count, shaders.modules.len());
+        report.bundle
+    };
+    let vulkan = open_pinned_spirv_validator().map(GameTarget::Vulkan);
+    if let Ok(backend) = &vulkan {
+        let bundle = round_trip("compute-only", &captured, TargetKind::Vulkan, backend);
         // Key lookup through decoded EXGSKEY1 matches the baked manifest key.
-        let (decoded_keys, manifest) = ShaderKeys::decode(&report.bundle).unwrap();
+        let (decoded_keys, manifest) = ShaderKeys::decode(&bundle).unwrap();
         let resolved_key = decoded_keys
             .key(
                 &Selection {
@@ -493,23 +499,13 @@ fn cs(@builtin(global_invocation_id) id: vec3u) {
 
     #[cfg(target_os = "macos")]
     {
-        let report = bake_captured(
+        let bundle = round_trip(
             "compute-only",
             &captured,
             TargetKind::MetalMacOs,
             &GameTarget::Metal(MetalTarget::MacOs, MetalMathMode::DefaultFast),
-        )
-        .unwrap();
-        let verified = verify_bundle_with_captured(
-            "compute-only",
-            &report.bundle,
-            &captured,
-            TargetKind::MetalMacOs,
-            None,
-        )
-        .unwrap();
-        assert_eq!(verified.shader_count, 1);
-        let (_, manifest) = ShaderKeys::decode(&report.bundle).unwrap();
+        );
+        let (_, manifest) = ShaderKeys::decode(&bundle).unwrap();
         let metal_variants = decode_metal_manifest(manifest).unwrap();
         assert_eq!(metal_variants[0].stages[0].workgroup_size, [4, 1, 1]);
     }
@@ -650,23 +646,8 @@ fn cs(@builtin(global_invocation_id) id: vec3u) {
     assert_eq!(mixed_captured.modules.len(), 1);
     assert_eq!(mixed_captured.modules[0].layouts.len(), 3);
 
-    if let Ok(validator) = open_pinned_spirv_validator() {
-        let report = bake_captured(
-            "mixed",
-            &mixed_captured,
-            TargetKind::Vulkan,
-            &GameTarget::Vulkan(validator),
-        )
-        .unwrap();
-        let validator2 = open_pinned_spirv_validator().unwrap();
-        verify_bundle_with_captured(
-            "mixed",
-            &report.bundle,
-            &mixed_captured,
-            TargetKind::Vulkan,
-            Some(&validator2),
-        )
-        .unwrap();
+    if let Ok(backend) = &vulkan {
+        round_trip("mixed", &mixed_captured, TargetKind::Vulkan, backend);
     }
 
     // 3. BakeSpec::compute_shaders hook on a live world spec.
@@ -690,23 +671,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         words: vec![0],
     }));
     let captured_with_compute = capture_shaders(&with_compute, TargetKind::Vulkan).unwrap();
-    if let Ok(validator) = open_pinned_spirv_validator() {
-        let report = bake_captured(
+    if let Ok(backend) = &vulkan {
+        round_trip(
             with_compute.name,
             &captured_with_compute,
             TargetKind::Vulkan,
-            &GameTarget::Vulkan(validator),
-        )
-        .unwrap();
-        let validator2 = open_pinned_spirv_validator().unwrap();
-        verify_bundle_with_captured(
-            with_compute.name,
-            &report.bundle,
-            &captured_with_compute,
-            TargetKind::Vulkan,
-            Some(&validator2),
-        )
-        .unwrap();
+            backend,
+        );
     }
 }
 
