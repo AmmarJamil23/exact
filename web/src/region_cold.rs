@@ -112,8 +112,9 @@ impl ColdScript {
         let press = press.map_or_else(String::new, |path| {
             format!("const {PRESS}={};", resource::quote(path))
         });
+        // An inline timer can patch the body while a trailing map is still being parsed.
+        map.attach(import_map, file, activation.start);
         if self.module_url {
-            map.attach(import_map, file, activation.start);
             let verified = verified(shared_url.expect("A shared cold boot needs its URL module"));
             let load =
                 format!("{verified}.then(regionModules=>{{const {{{URL_BINDINGS}}}=regionModules;");
@@ -143,9 +144,7 @@ impl ColdScript {
             self.code
                 .replace_range(..OPEN.len(), &format!("{open}{press}"));
             self.code.push_str("})();</script>");
-            let start = activation.start + self.code.len();
-            map.attach(import_map, file, start);
-            html.splice(activation, self.code.bytes().chain(map.markup.bytes()));
+            html.splice(activation, map.markup.bytes().chain(self.code.bytes()));
         }
     }
 }

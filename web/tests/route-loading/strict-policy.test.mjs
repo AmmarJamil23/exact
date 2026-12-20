@@ -1139,9 +1139,7 @@ for (const engine of Object.keys(engines)) {
   }, 60000);
 }
 
-// A chunk's specifier resolves only through the import map that follows the boot. A press
-// made before the document is parsed (here, while the map is held) imports nothing: the door
-// leaves it to the browser, which loads the destination document. With no map, nothing loads.
+// Until the document is parsed the browser handles the press as a document load.
 function streamed(served, held) {
   const html = readFileSync(join(served.out, 'index.html'), 'utf8');
   const at = html.indexOf('<script type="importmap">');
