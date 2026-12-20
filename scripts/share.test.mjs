@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { branchOf, mismatch, numbers, parseLink, plan, publishedBuild, sameBuild, sourceOf, uploadArgs, withBuildNumber } from './share.mjs';
+import { branchOf, mismatch, numbers, parseLink, plan, publishedBuild, sameBuild, shareIpa, sourceOf, uploadArgs, withBuildNumber } from './share.mjs';
 
 const url = 'https://appdrop.app/d/k3m9x2p7qa';
 const record = { url, branch: 'main', source: 'a b', revision: 4 };
@@ -12,6 +12,17 @@ const record = { url, branch: 'main', source: 'a b', revision: 4 };
 test('the first share, and --new-link, create a link', () => {
   expect(plan(null, { branch: 'main', source: 'a b' }).action).toBe('create');
   expect(plan(record, { branch: 'main', source: 'c d', newLink: true }).action).toBe('create');
+});
+
+test('two local links with the same build number keep separate symbols', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'exact-share-'));
+  try {
+    const app = { dir, name: 'hello' };
+    const symbols = () => shareIpa(app, 1, null).replace(/\.ipa$/, '.dSYM');
+    mkdirSync(symbols());
+    expect(() => mkdirSync(symbols())).not.toThrow();
+    expect(shareIpa(app, 1, 'EXACT_BUILD=1')).toBe(join(dir, '.exact/share/hello.ipa'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a share from the link\'s branch updates it, or rebuilds nothing when the source is unchanged', () => {

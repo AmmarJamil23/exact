@@ -2067,6 +2067,9 @@ UIKit would load at launch (LLP 1047.001.001). A device App Clip copies its pare
 executable and carries the same link; a simulator links the same target with the Clip’s
 own embedded entitlements. An IPA writes `<name>.dSYM`
 beside its archive; `exact release` copies the build's matching dSYM beside its release.
+Each local `bun exact.mjs share` keeps the symbols and receipt in a new
+`.exact/share/<build-number>-<suffix>/` directory after uploading the IPA.
+Match the crash UUID before using a dSYM. New links can reuse a build number.
 Production iOS and tvOS bundles ship a small receipt and strip Swift frameworks, whether
 archived or not. The whole receipt stays beside `<name>.app` or `<name>.ipa` as
 `<name>.receipt.json`; framework dSYMs are in `<name>.dSYMs/<Framework>.framework.dSYM`.

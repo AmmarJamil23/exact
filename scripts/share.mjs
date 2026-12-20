@@ -1,33 +1,16 @@
 #!/usr/bin/env bun
-// `bun exact.mjs share`: build the app for iPhone and print an AppDrop link that
-// installs it. The person opens the link on their iPhone, and AppDrop signs the
-// app with their own Apple ID: no TestFlight, provisioning profile or cable.
+// bun scripts/share.mjs --app <name> [--new-link | --force] [--json]
 //
-//   bun scripts/share.mjs --app <name> [--new-link | --force] [--json]
-//
-// The link is the last line of stdout; the build and the upload report on
-// stderr. Each checkout keeps its link in the app's `.exact/appdrop.json`
-// (gitignored), with the git branch it was published from. The first share
-// creates the link; later ones publish a new version to it, so a phone that
-// installed it sees "Update available". A share from another branch refuses
-// (code `link_branch_mismatch`): `--new-link` gives this branch its own link,
-// `--force` publishes over the other branch's. When the app's git tree and
-// exact2's are clean and at the commits of the last share, or past them only by
-// the build number that share wrote back, nothing is built and the same link is
-// printed.
-//
-// The build carries the app's version (`version` in app.json) and the next build
-// number past `buildNumber` and the link's last build, which AppDrop shows in its
-// version fields; the share writes that number back to app.json, to be committed.
-// The upload is the appdrop CLI's (`npx appdrop`, or EXACT_APPDROP_CLI), run
-// outside any git checkout and labelled with the version the build carries, so
-// the link names that version beside the app's name, never a branch or commit.
-// Its update key stays in the CLI's own ~/.appdrop/drops.json and never reaches
-// stdout.
+// `bun exact.mjs share` builds an iPhone app and prints its AppDrop link last.
+// The tester signs with their own Apple ID. Only the upload CLI holds the update key.
+// Each checkout records its link and branch in .exact/appdrop.json. On another
+// branch, choose --new-link to start over or --force to update the recorded link.
+// An unchanged checkout reuses the link, even after a build number write-back.
+// Each local build keeps its symbols under .exact/share after the IPA is gone.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { guardFlags } from './help.mjs';
 import * as exactBuild from './exact-build.mjs';
@@ -108,9 +91,17 @@ export function numbers(manifest, published = 0) {
   return { version: manifest.version ?? null, build: Math.max(manifest.buildNumber ?? 0, published) + 1 };
 }
 
-/** The appdrop CLI's arguments for `ipa`: a new link, or an update of `step.url`, labelled with `version`, the
- *  version the build carries, which AppDrop shows beside the app's name (its first 60 characters; the build's
- *  own version goes up whole). A label stays until an upload names another, so every upload names it. */
+/** The local builder replaces symbols beside its IPA. Two new links can both start at build 1. */
+export function shareIpa(app, build, hosted) {
+  const root = resolve(app.dir, '.exact/share');
+  mkdirSync(root, { recursive: true });
+  const dir = hosted ? root : mkdtempSync(resolve(root, `${build}-`));
+  const ipa = resolve(dir, `${app.name}.ipa`);
+  if (hosted) rmSync(ipa, { force: true });
+  return ipa;
+}
+
+/** AppDrop keeps the previous label unless given a new one. Use the build's version on every upload. */
 export function uploadArgs(ipa, step, version) {
   return [ipa, ...(step.action === 'update' ? ['--update', step.url] : []), '--label', version, '--json'];
 }
@@ -195,20 +186,14 @@ async function main(argv) {
     revision = last.revision ?? 1;
     published = publishedBuild(last);
   }
-  const { build } = numbers(app.manifest, published);
-
-  const ipa = resolve(app.dir, '.exact/share', `${app.name}.ipa`);
-  rmSync(ipa, { force: true });
-  mkdirSync(dirname(ipa), { recursive: true });
-  // The bake bundles app.ts with rolldown from this checkout's node_modules. Where it is still missing the build's
-  // scripts refuse (scripts/installed.mjs), so share does first, under its own code.
   if (modulesMissing(ROOT)) return fail('node_modules_missing', `share: ${modulesRefusal(ROOT)}`);
+  const { build } = numbers(app.manifest, published);
+  const hosted = exactBuild.exactBuildReason();
+  const ipa = shareIpa(app, build, hosted);
   say(`share: building ${app.displayName ?? app.name} ${shown} (${build}) for iPhone; the first build takes minutes.`);
-  // An app with an update store starts its own stream: this build is a tester's, not a release in one.
+  // A tester's build starts its own update stream.
   const streamed = app.manifest.deploy?.store?.ios !== '0';
-  if (exactBuild.exactBuildReason()) {
-    // Experimental: the same build on Exact Build (the app CLI said why): a release archive with the build number,
-    // version and update genesis build.mjs is given below.
+  if (hosted) {
     try {
       await exactBuild.buildIpa(app, ipa, { checkout: ROOT, say, options: { profile: 'release', buildNumber: String(build), version: shown, ...(streamed ? { updateGenesis: '1' } : {}) } });
     } catch (error) { return fail(error.code ?? 'build_failed', error.message, error.url ? { url: error.url } : {}); }
