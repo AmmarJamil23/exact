@@ -1040,22 +1040,26 @@ test('deploy scopes output globs to the app and checks edits to captured files (
   write(join(dir, 'app.contract'), 'component App\n  view\n    text "A"\n');
   write(join(dir, 'target/out.txt'), 'artifact\n');
   write(join(dir, 'dist.stage-a1/app.contract.d.ts'), 'staged\n');
+  write(join(sibling, 'app.contract'), 'app Other\n');
   write(join(sibling, 'target/keep.txt'), 'source\n');
   write(join(sibling, 'dist.stage-a1/keep.js'), 'source\n');
   git(repo, 'init', '-q');
   write(join(dir, 'dist.stage-'), 'source');
   git(repo, 'add', '-A');
-  const { pathspec } = sourcePaths(repo, app, repo);
-  const listed = git(repo, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...pathspec).split('\0').filter(Boolean);
-  expect(listed).not.toContain('apps/demo[1]/target/out.txt');
-  expect(listed).not.toContain('apps/demo[1]/dist.stage-a1/app.contract.d.ts');
-  expect(listed).toContain('apps/demo1/target/keep.txt');
-  expect(listed).toContain('apps/demo1/dist.stage-a1/keep.js');
+  const key = 'GIT_LITERAL_PATHSPECS', previous = process.env[key];
+  let paths;
+  try {
+    process.env[key] = '1';
+    paths = sourcePaths(repo, app, repo);
+  } finally { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; }
+  expect(paths.excluded.has('apps/demo1/app.contract.d.ts')).toBe(true);
+  const listed = git(repo, '--no-literal-pathspecs', 'ls-files', '-z', '--', ...paths.pathspec).split('\0').filter(Boolean);
+  expect(listed).toEqual(['apps/demo1/app.contract', 'apps/demo1/dist.stage-a1/keep.js', 'apps/demo1/target/keep.txt',
+    'apps/demo[1]/app.contract', 'apps/demo[1]/dist.stage-']);
   git(repo, '--literal-pathspecs', 'rm', '--cached', 'apps/demo[1]/target/out.txt');
   git(repo, 'commit', '-qm', 'fixture');
   write(join(dir, 'dist.stage-a1/app.contract.d.ts'), 'edited\n');
   expect(() => snapshotOf(app, { compiler }, repo)).toThrow('M  apps/demo[1]/dist.stage-a1/app.contract.d.ts');
-  expect(listed).toContain('apps/demo[1]/dist.stage-');
 });
 
 test('snapshotOf captures a third-repository file: package that supplies only a GPU surface', () => {
