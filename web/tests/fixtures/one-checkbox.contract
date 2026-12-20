@@ -1,6 +1,0 @@
-component App:
-  state on = false
-  action edit(v: bool):
-    on = v
-  view:
-    input type="checkbox" checked=on input=edit aria-label="Check"

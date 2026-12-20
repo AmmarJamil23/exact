@@ -1,5 +1,0 @@
-# A standalone POST resource uses the same carriers, row decoder and constant state.
-# Standalone resource replies require a connected mount.
-[requests_resource]
-raw = 6980
-brotli = 2427

@@ -1,1 +1,0 @@
-function $retain(old,next){if(Object.is(old,next)||!Array.isArray(old)||!Array.isArray(next))return Object.is(old,next)?old:next;let same=old.length===next.length;for(let i=0;i<next.length;i++){next[i]=$retain(old[i],next[i]);same=same&&Object.is(old[i],next[i]);}return same?old:next;}

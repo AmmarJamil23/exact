@@ -1,7 +1,0 @@
-use relaunch from "@exact/desktop-shell"
-
-component App:
-  action restart:
-    relaunch()
-  view:
-    button "Restart" press=restart

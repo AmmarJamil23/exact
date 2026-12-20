@@ -1,5 +1,0 @@
-refusals/K-use.scene:5:7: K-use: no scene or prefab is named `lmap`
-  at  scene s > lamp.1
-  expected  one of `lamp`, `s`
-  nearest  `lamp`
-  fix  write `lamp`

@@ -1,3 +1,0 @@
-scene s
-  entity a
-    Shapes { form: Bare, small: 0, large: 0, low: 0, wide: 0, text: "", seq: [], arr: [0, 0, 0], pair: (0, 0), at: (0, 0, 0), signed: 0t, rgb: #000000, spin: turn(z, 1000000000000000000000000000000000000000rad) }

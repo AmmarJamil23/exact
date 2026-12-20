@@ -1,4 +1,0 @@
-[turn_derives]
-# Cache equality preserves zero signs and treats NaN as the same cache value.
-raw = 364
-brotli = 189

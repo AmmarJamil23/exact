@@ -1,7 +1,0 @@
-check = "cargo test --locked --manifest-path game/Cargo.toml -p exact-game-android --test vulkan_executor"
-builds = "Cargo builds the Android frame host and Vulkan executor."
-exclusive = ["build-directory"]
-gate = false
-platform = "linux"
-paths = ["game/android", "game/host", "game/mount", "gpu/device", "gpu/vulkan"]
-reason = "Drive the Vulkan frame executor through the Android host's shared wake on Linux."

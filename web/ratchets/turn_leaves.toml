@@ -1,4 +1,0 @@
-[turn_leaves]
-# Only retained pages with direct writable root-string text or value leaves select these links.
-raw = 2587
-brotli = 854

@@ -1,5 +1,0 @@
-scene s
-  entity room
-    entity light
-  entity a
-    Aim { at: @room/light }

@@ -1,4 +1,0 @@
-refusals/K-key-id.scene:3:10: K-key-id: `k123e9a837ed6c9ad` and `k20f3c45db681bbef` have one id, 0x32bbe69757f0e641
-  at  scene s > k20f3c45db681bbef
-  expected  paths whose ids differ
-  fix  rename `k20f3c45db681bbef`

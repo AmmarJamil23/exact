@@ -1,9 +1,0 @@
-check = "cargo test --locked -p exact-js-ibex --test sdk_matrix_15"
-measured_ms = 1434
-budget_ms = 2900
-readings_ms = [1424, 1427, 1434, 1406, 1431]
-reason = "Holds the turn host and the SDK matrix's replay, burst and ledger checks on the stand-in package, with their seeds: the bundle-independent tests of js/ibex/tests/sdk_matrix_15.rs (LLP 1208 D5 Bars 1 and 5)."
-
-gate = true
-
-paths = ["js/ibex", "js/ibex-compile", "data/crypto"]

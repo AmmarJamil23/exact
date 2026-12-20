@@ -1,4 +1,0 @@
-exact open /
-# After answer selects the capability, the fixture restores the checkpoint
-# before open, then opens / again to reissue ticket 1 before delivery.
-exact answer 1 --failed delayed

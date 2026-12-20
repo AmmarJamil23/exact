@@ -1,6 +1,0 @@
-exact-schedule 2 0 7
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-call Resize 3 0

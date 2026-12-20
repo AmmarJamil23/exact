@@ -1,6 +1,0 @@
-[
-  ["web-fixture / /products", "release", "link/back", "filter-storage", "focus"],
-  ["web-fixture / /products", "release", "link/back", "back", "focus"],
-  ["url-source", "release", "link/back/forward/reload", "forward", "gets", {"/test-resource/linked":2}, {"/test-resource/linked":2}],
-  ["url-source", "development", "link/back/forward/reload", "forward", "gets", {"/test-resource/linked":2}, {"/test-resource/linked":2}]
-]

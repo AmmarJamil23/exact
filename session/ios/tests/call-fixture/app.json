@@ -1,6 +1,0 @@
-{
-  "name": "App Calls",
-  "id": "org.exact.app-calls",
-  "start_url": "/",
-  "app": { "id": "org.exact.app-calls", "name": "App Calls" }
-}

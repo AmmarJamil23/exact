@@ -1,4 +1,0 @@
-component App:
-  resource answer = countLetters("aaa") as shape number
-  view:
-    text `${answer}`

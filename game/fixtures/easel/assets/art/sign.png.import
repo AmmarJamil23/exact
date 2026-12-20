@@ -1,3 +1,0 @@
-filter linear
-rect "board" 0 0 24 12 pivot 12 12
-rect "post" 24 0 8 16 pivot 4 16

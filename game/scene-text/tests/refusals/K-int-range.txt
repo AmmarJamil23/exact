@@ -1,4 +1,0 @@
-refusals/K-int-range.scene:3:30: K-int-range: 128 is outside `i8`
-  at  scene s > a > Numbers.c
-  expected  -128 to 127
-  fix  write a value from -128 to 127

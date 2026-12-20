@@ -1,8 +1,0 @@
-component App:
-  state on = true
-  action flip:
-    on = !on
-  view:
-    view:
-      if on:
-        text "shown"

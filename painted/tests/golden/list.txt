@@ -1,6 +1,0 @@
-1 None "" (0.0, 0.0, 390.0, 844.0) input=false reachable=true
-  2 None "" (0.0, 0.0, 390.0, 844.0) input=false reachable=true
-    3 Button "Groceries" (0.0, 0.0, 390.0, 20.400002) input=true reachable=true
-      4 Text "Groceries" (0.0, 0.0, 390.0, 20.400002) input=false reachable=true
-    5 Button "Ideas" (0.0, 20.400002, 390.0, 20.400002) input=true reachable=true
-      6 Text "Ideas" (0.0, 20.400002, 390.0, 20.400002) input=false reachable=true

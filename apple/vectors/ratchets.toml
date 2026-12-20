@@ -1,5 +1,0 @@
-# A vector-only catalogue omits image symbol lookup; work counters are development-only.
-[feature]
-swift_text_bytes = 18668
-executable_delta = 154688
-bundle_delta = 156792 # Includes 667 baked bytes and 1,439 additional plan bytes, less two plist bytes.

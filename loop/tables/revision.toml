@@ -1,6 +1,0 @@
-# P15: each row declares name, command (argv), and repository-relative outputs.
-generator = []
-
-# Legal notices in these vendor paths exempt only person and email categories.
-[[vendor]]
-path = "vendor"

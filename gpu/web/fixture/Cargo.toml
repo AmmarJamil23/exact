@@ -1,7 +1,0 @@
-[package]
-name = "exact-gpu-web-fixture"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-[dependencies]
-exact-gpu-device = { path = "../../device" }

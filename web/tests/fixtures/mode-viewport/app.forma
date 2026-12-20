@@ -1,8 +1,0 @@
-forma pins
-
-axes
-  density = compact | roomy
-
-theme
-  space = 4px
-    when density=roomy: 8px

@@ -1,7 +1,0 @@
-[package]
-name = "exact-game-durable"
-description = "A host's small whole-blob durable store interface and fault model."
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-

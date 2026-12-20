@@ -1,3 +1,0 @@
-table of Row
-  a { n: 1, tags: [] }
-  a { n: 2, tags: ["b"] }

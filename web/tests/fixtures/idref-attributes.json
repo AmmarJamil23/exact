@@ -1,8 +1,0 @@
-[
-  ["aria-controls", "controls", "ariaControlsElements"],
-  ["aria-labelledby", "labelledby", "ariaLabelledByElements"],
-  ["aria-describedby", "describedby", "ariaDescribedByElements"],
-  ["aria-activedescendant", "activedescendant", "ariaActiveDescendantElement"],
-  ["popovertarget", null, "popoverTargetElement"],
-  ["commandfor", null, "commandForElement"]
-]

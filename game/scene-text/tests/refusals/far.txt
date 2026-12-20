@@ -1,4 +1,0 @@
-refusals/far.scene:3:38: K-field-unknown: `Timed` has no field `zzzzzz`
-  at  scene s > a > Timed.zzzzzz
-  expected  one of `wait` (u32, ticks), `tint` ([u8; 4], srgb8), `extra` (u8)
-  fix  write a field it has

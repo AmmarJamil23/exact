@@ -1,7 +1,0 @@
-apple 41x120
-big 62x4200
-elder 65x100
-fig 66x50
-grape 67x4300
-honey 68x70
-iris 69x30

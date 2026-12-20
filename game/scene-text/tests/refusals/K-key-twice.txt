@@ -1,4 +1,0 @@
-refusals/K-key-twice.scene:4:10: K-key-twice: the key `light` is used twice in scene s
-  at  scene s > light
-  expected  a key unique in the part, at any depth
-  fix  give each entity and include its own key

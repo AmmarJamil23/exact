@@ -1,5 +1,0 @@
-refusals/K-param.scene:3:35: K-param: `Label` has no field `ta`
-  at  prefab tag > entity (line 2) > Placed.pose.translation
-  expected  one of `name` (Str<8>), `at` (Vec3)
-  nearest  `$at`
-  fix  write `$at`

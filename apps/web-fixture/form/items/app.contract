@@ -1,7 +1,0 @@
-component App:
-  view:
-    main:
-      h1 "Contact topics"
-      for topic in ["Orders", "", "Returns"] key=topic:
-        if topic != "":
-          text topic

@@ -1,6 +1,0 @@
-# Event-only helpers measured from the accepted events fixture. Each row
-# counts the complete helper when only that mechanism is reached.
-# +15 raw bytes per helper refuse callbacks after the mount is detached.
-[events_listener]
-raw = 245
-brotli = 141

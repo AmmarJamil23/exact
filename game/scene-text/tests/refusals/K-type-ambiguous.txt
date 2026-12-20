@@ -1,4 +1,0 @@
-refusals/K-type-ambiguous.scene:3:5: K-type-ambiguous: `Twin` is a component of 2 lists
-  at  scene s > a > Twin
-  expected  one of `refusals::common::east::Twin`, `refusals::common::west::Twin`
-  fix  write `refusals::common::east::Twin` or `refusals::common::west::Twin`

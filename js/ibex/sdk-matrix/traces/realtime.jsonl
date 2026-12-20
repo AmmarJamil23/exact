@@ -1,5 +1,0 @@
-{"op":"socket.open","socket":1,"url":"wss://fixture.invalid/realtime/v1/websocket?apikey=fixture&vsn=2.0.0","reply":{}}
-{"op":"timer.schedule","id":1,"delay":10000,"reply":{"fire":false}}
-{"op":"socket.send","socket":1,"text":"[\"6\",\"6\",\"realtime:fixture\",\"phx_join\",{\"config\":{\"broadcast\":{\"ack\":false,\"self\":false},\"presence\":{\"key\":\"\",\"enabled\":false},\"postgres_changes\":[],\"private\":false}}]","reply":{"messages":["[\"6\",\"6\",\"realtime:fixture\",\"phx_reply\",{\"status\":\"ok\",\"response\":{\"postgres_changes\":[]}}]"]}}
-{"op":"timer.schedule","id":2,"delay":25000,"reply":{"fire":false}}
-{"op":"timer.cancel","id":1}

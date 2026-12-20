@@ -1,8 +1,0 @@
-# run: cargo test --locked -p exact-layout --lib measured_flex_and_grid_cursors_have_no_text_scan_storage
---- a/layout/api/src/style/children.rs
-+++ b/layout/api/src/style/children.rs
-@@ -47,3 +47,3 @@
-     pub fn measured(node: NodeKey) -> Self {
--        Self(Cursor::Measured(vec![(node, 0)]))
-+        Self::new(node)
-     }

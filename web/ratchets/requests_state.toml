@@ -1,4 +1,0 @@
-# The record/list/filled-option initializer in the request fixture.
-[requests_state]
-raw = 49
-brotli = 53

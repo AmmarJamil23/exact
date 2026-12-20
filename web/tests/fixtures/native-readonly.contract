@@ -1,9 +1,0 @@
-component App:
-  state locked = false
-  action toggle:
-    locked = !locked
-  view:
-    column:
-      input readonly=locked aria-label="Draft" testId="draft"
-      button press=toggle testId="toggle":
-        text "Toggle"

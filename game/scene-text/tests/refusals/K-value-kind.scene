@@ -1,4 +1,0 @@
-scene s
-  entity x
-  entity a
-    Probe { target: @x, tags: [], maybe: none, choice: Off }

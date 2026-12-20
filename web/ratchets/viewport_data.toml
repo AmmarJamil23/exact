@@ -1,4 +1,0 @@
-[viewport_data]
-# Integer layout size and a conditional mount guard select only the size slice.
-raw = 19338
-brotli = 5525

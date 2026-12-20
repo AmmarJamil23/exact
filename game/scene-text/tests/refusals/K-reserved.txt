@@ -1,4 +1,0 @@
-refusals/K-reserved.scene:2:1: K-reserved: a tile layer is reserved: the tile crate lowers it when it has landed
-  at  tiles
-  expected  `scene`, `prefab` or `table`
-  fix  spawn the tiles from Rust until the tile lane supplies this block's bake

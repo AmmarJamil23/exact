@@ -1,4 +1,0 @@
-component App:
-  view:
-    view href="/article" role="link" testId="link":
-      text "article"

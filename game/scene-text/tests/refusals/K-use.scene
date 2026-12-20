@@ -1,5 +1,0 @@
-prefab lamp
-  entity
-
-scene s
-  use lmap lamp.1

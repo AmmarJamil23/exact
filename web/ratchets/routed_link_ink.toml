@@ -1,4 +1,0 @@
-# Dynamic default link ink accepts only the compiler's LinkText/inherit values.
-[routed_link_ink]
-raw = 204
-brotli = 129

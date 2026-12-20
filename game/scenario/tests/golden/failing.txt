@@ -1,3 +1,0 @@
-FAILED 01 expect world `boss dead` — health=200
-opened scenario `one failure` at tick 0; stopped at tick 0
-summary: 0 passed, 1 failed, 0 refused, 0 unverified; save <bytes>

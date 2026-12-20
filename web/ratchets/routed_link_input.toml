@@ -1,6 +1,0 @@
-# Intercepted visits keep the focus the browser has already assigned.
-# The Navigation API input is selected only by routed links or navigate.
-# Includes URL scheme, scheme-relative/backslash, ASCII-space trim, backslash path normalization, and control-character validation in routeHref.
-[routed_link_input]
-raw = 1083
-brotli = 504

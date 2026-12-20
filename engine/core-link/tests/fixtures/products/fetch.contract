@@ -1,7 +1,0 @@
-source read() -> number:
-  url "https://source.example/answer"
-
-component App:
-  resource answer = read() as shape number
-  view:
-    text `${answer}`

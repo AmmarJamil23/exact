@@ -1,9 +1,0 @@
-check = "cargo test -p exact-terminal"
-measured_ms = 250
-budget_ms = 800
-readings_ms = [250, 250, 250, 250, 250]
-
-gate = true
-package = "exact-terminal"
-paths = ["host/terminal", "apps/notes/terminal.contract"]
-reason = "Native terminal host unit tests, notes terminal VT100 integration, and zero-cost boundary checks."

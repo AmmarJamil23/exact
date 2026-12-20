@@ -1,9 +1,0 @@
-check = "cargo test -p exact-session-verify-api --doc"
-measured_ms = 88
-budget_ms = 200
-
-gate = true
-
-package = "exact-session-verify-api"
-
-reason = "A proof from a walk does not compile: the receipt's one compile-fail example."

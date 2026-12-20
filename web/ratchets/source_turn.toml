@@ -1,5 +1,0 @@
-# An internal source delivery consumes its turn once, reusing its existing failure application.
-# The pre-feature baselines in sources-spent/ retain the source byte ceiling.
-# Against merged main, routed documents add 147 raw bytes and up to 68 Brotli bytes.
-[source_turn]
-max_brotli_growth = 59

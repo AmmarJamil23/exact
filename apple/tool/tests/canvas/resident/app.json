@@ -1,6 +1,0 @@
-{
-  "name": "Resident Canvas",
-  "id": "org.exact.resident-canvas",
-  "start_url": "/",
-  "app": { "id": "org.exact.resident-canvas", "name": "Resident Canvas" }
-}

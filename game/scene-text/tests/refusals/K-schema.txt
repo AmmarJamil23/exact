@@ -1,9 +1,0 @@
-description:1:1: K-schema: the description is of format 0; this checker reads format 2
-  expected  a description of format 2, with a tick rate
-  fix  export the description again with the game's build (`exact_game_core::authoring`)
-description:1:1: K-schema: the description has no tick rate
-  expected  a description of format 2, with a tick rate
-  fix  export the description again with the game's build (`exact_game_core::authoring`)
-description:1:1: K-schema: the description's digest is not the hash of its bytes
-  expected  a description of format 2, with a tick rate
-  fix  export the description again with the game's build (`exact_game_core::authoring`)

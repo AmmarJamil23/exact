@@ -1,8 +1,0 @@
-#!/bin/sh
-# The copies measurement as wasm: builds the bench for wasm32-unknown-unknown and
-# times its cells under Bun.
-set -eu
-cd "$(dirname "$0")/.."
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-module=$(bun scripts/artifact.mjs --name exact_game_bench --kind cdylib --extension wasm -- build -q --release -p exact-game-bench --lib --target wasm32-unknown-unknown)
-bun scripts/bench-wasm.mjs "$module"

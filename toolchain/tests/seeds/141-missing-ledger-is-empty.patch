@@ -1,9 +1,0 @@
-# closes: missing ledger is empty.
-# test: HourlySigner.test_ledger_required_before_first_signing
-# expect: signed without a present ledger
---- a/toolchain/src/ledger.rs
-+++ b/toolchain/src/ledger.rs
-@@ -38,2 +38,3 @@
-             Ok(_) => return Err(invalid()),
-+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-             Err(_) => return Err(unavailable()),

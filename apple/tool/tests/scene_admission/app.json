@@ -1,4 +1,0 @@
-{
-  "app": {"id": "com.exact.sceneadmission", "name": "Scene admission"},
-  "host": {"ios": {"minimumOS": "17.0", "deviceFamily": ["iphone"]}}
-}

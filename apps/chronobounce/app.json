@@ -1,9 +1,0 @@
-{
-  "app": {
-    "id": "org.exact3.chronobounce",
-    "name": "ChronoBounce"
-  },
-  "worlds": {
-    "world": "chronobounce"
-  }
-}

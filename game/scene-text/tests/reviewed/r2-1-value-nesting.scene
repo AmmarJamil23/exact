@@ -1,3 +1,0 @@
-scene s
-  entity a
-    Probe { target: some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(some(none)))))))))))))))))))))))))))))))))))))))), tags: [], maybe: none, choice: Off }

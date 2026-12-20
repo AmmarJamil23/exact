@@ -1,5 +1,0 @@
-scene a
-  entity x
-    Tmied 1
-  entity x
-    Numbers { a: nan, b: 0, c: 0, d: [0, 0, 0] }

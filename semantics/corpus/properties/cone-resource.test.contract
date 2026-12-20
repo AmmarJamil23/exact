@@ -1,2 +1,0 @@
-always "resource through derives":
-  expect state outer whole

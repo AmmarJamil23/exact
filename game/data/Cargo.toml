@@ -1,9 +1,0 @@
-[package]
-name = "exact-game-data"
-description = "The canonical binary form of a value: its encoding, its decoding and its description."
-edition.workspace = true
-version.workspace = true
-license.workspace = true
-
-[dev-dependencies]
-exact-game-core.workspace = true

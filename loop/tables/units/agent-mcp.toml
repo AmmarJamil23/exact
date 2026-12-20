@@ -1,7 +1,0 @@
-check = "cargo test -p exact-agent-mcp"
-measured_ms = 328
-budget_ms = 700
-readings_ms = [328, 268, 326, 273, 268]
-gate = true
-package = "exact-agent-mcp"
-reason = "Check the opt-in progressive-discovery stdio MCP bridge over AgentManifest and exact-operation (LLP 1213.002)."

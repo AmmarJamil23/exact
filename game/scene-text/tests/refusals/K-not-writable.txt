@@ -1,4 +1,0 @@
-refusals/K-not-writable.scene:3:5: K-not-writable: `Links` is saved, and written by the engine alone
-  at  scene s > a > Links
-  expected  a saved component the game writes
-  fix  write the saved components the game writes, which it follows from

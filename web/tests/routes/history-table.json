@@ -1,8 +1,0 @@
-[
-  ["search-product-cart-home-back", [["tab-search", "/search", "search", "search", 2], ["push-product", "/products/a", "search", "product", 3], ["tab-cart", "/cart", "cart", "cart", 4], ["tab-home", "/", "home", "home", 5], [-1, "/cart", "cart", "cart", 5], [-1, "/products/a", "search", "product", 5], [-1, "/search", "search", "search", 5], [1, "/products/a", "search", "product", 5]]],
-  ["reselect", [["tab-search", "/search", "search", "search", 2], ["push-product", "/products/a", "search", "product", 3], ["tab-search", "/search", "search", "search", 3]]],
-  ["tab-inside-detail", [["push-product", "/products/a", "home", "product", 2], ["tab-search", "/search", "search", "search", 3], ["tab-home", "/products/a", "home", "product", 4], [-1, "/search", "search", "search", 4]]],
-  ["drop-forward", [["tab-search", "/search", "search", "search", 2], ["push-product", "/products/a", "search", "product", 3], [-1, "/search", "search", "search", 3], ["tab-cart", "/cart", "cart", "cart", 3], [1, "/cart", "cart", "cart", 3]]],
-  ["two", [["tab-search", "/search", "search", "search", 2], ["push-product", "/products/a", "search", "product", 3], ["tab-cart", "/cart", "cart", "cart", 4], [-2, "/search", "search", "search", 4]]],
-  ["local-back", [["tab-search", "/search", "search", "search", 2], ["push-product", "/products/a", "search", "product", 3], ["tab-cart", "/cart", "cart", "cart", 4], ["tab-search", "/products/a", "search", "product", 5], ["local-back", "/search", "search", "search", 5]]]
-]

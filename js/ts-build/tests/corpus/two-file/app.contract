@@ -1,5 +1,0 @@
-component App:
-  resource total = sumScaled(3, 4) as shape number
-  resource envFlag = hasBrowser() as shape bool
-  view:
-    text `${total}`

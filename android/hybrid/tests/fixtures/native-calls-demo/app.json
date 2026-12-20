@@ -1,8 +1,0 @@
-{
-  "name": "NativeCallsFixture",
-  "app": {
-    "id": "dev.exact.nativecallsfixture",
-    "name": "NativeCallsFixture"
-  },
-  "packages": ["local/counter"]
-}

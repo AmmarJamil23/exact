@@ -1,8 +1,0 @@
-# Selected instance helper: +17 raw and +12 Brotli over constant initialization.
-[activation_initializers]
-# Owned-slot revisions compare signed zero through the selected cache helper (LLP 1172.011 E16).
-# Declared binding inputs and scoped region lifetimes select this cost.
-raw = 492
-brotli = 259
-root_raw = 117
-root_brotli = 78

@@ -1,1 +1,0 @@
-function controlSelect(n,write){if(!n._choices){const c=n._choices=new Map();for(let i=1;i<n.options.length;i++){const o=n.options[i];if(!c.has(o.value))c.set(o.value,i);/*control.default*/}}const i=/*control.disabled*/n._choices.get(n.model)??0;if(write||n.selectedIndex!==i){n.selectedIndex=i;/*control.shown*/}}

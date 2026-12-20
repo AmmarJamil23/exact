@@ -1,5 +1,0 @@
-# Complete release document in raw and Brotli bytes.
-[viewport_pointer_eight]
-# Eight readers share the first-paint guard for the primary pointer.
-raw = 20576
-brotli = 5506

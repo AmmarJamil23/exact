@@ -1,9 +1,0 @@
-check = "cargo test -p exact-loop --lib units::table_checks -- --skip units::table_checks::blocking_"
-
-gate = false
-
-whole_tables = true
-
-paths = ["loop", "."]
-
-reason = "The exhaustive oracle, real-table policy, scaled work bounds and schedule replay run hourly."

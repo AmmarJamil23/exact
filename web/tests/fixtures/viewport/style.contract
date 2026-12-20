@@ -1,7 +1,0 @@
-type Window = {
-  width: number,
-}
-component App:
-  resource viewport = exactViewport() as shape Window
-  view:
-    text "Style" color=(viewport.width >= 640 ? "red" : "blue") testId="style"

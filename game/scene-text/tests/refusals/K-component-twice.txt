@@ -1,4 +1,0 @@
-refusals/K-component-twice.scene:4:5: K-component-twice: `Named` is written twice on this entity
-  at  scene s > a > Named
-  expected  each component once
-  fix  write it once

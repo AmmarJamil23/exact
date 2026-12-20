@@ -1,7 +1,0 @@
-component App:
-  view:
-    text "ok"
-component Spare:
-  state label = " example "
-  view:
-    write label.trim()

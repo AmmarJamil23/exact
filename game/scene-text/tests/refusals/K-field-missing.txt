@@ -1,4 +1,0 @@
-refusals/K-field-missing.scene:3:11: K-field-missing: `Timed` needs the field `wait` (u32), which has no default
-  at  scene s > a > Timed.wait
-  expected  `wait` (u32, ticks)
-  fix  write `wait`

@@ -1,4 +1,0 @@
-refusals/K-prefab-root.scene:3:3: K-prefab-root: the prefab has two roots
-  at  prefab lamp
-  expected  one `entity`, with no key, under the prefab
-  fix  write one `entity` as its root, and the rest under it

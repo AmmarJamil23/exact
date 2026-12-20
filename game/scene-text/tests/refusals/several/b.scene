@@ -1,5 +1,0 @@
-scene b
-  entity a
-    Timed { wait: 5, tint: #000000 }
-    Named { label: "too long" }
-  use nothing n.1

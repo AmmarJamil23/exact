@@ -1,4 +1,0 @@
-component App:
-  view:
-    column padding=12 testId="pad":
-      text "Saved pane"

@@ -1,8 +1,0 @@
-check = "cargo test -p exact-pkg-background"
-measured_ms = 648
-budget_ms = 1300
-readings_ms = [647, 636, 634, 608, 648]
-
-gate = true
-
-package = "exact-pkg-background"

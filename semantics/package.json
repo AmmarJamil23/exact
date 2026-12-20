@@ -1,8 +1,0 @@
-{
-  "name": "exact3-semantics",
-  "private": true,
-  "dependencies": {
-    "@fixture/location": "file:./fixtures/location",
-    "@fixture/motion": "file:./fixtures/motion"
-  }
-}

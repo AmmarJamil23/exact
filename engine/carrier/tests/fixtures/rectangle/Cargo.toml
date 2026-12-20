@@ -1,8 +1,0 @@
-[package]
-name = "exact-canvas-fixture"
-version = "0.1.0"
-edition = "2021"
-publish = false
-
-[dependencies]
-exact-data-seam = { path = "../../../../../data/seam" }

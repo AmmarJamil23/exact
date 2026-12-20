@@ -1,8 +1,0 @@
-# Findings of the native format 2 instruments in `explore_tests`, one a line:
-# instrument | law | group | reproduction the test replays | description
-# A test fails on a violation not listed here, and on a listed one that no longer occurs.
-
-# The image mutator: valid stores damaged by structure, opened by the writer and the reader.
-
-# The error explorer: one file or directory operation of a history fails, the history goes on,
-# reopens in the same process, and is cut. A group is a law and the call that met the failure.

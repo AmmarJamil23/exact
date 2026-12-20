@@ -1,8 +1,0 @@
-component App:
-  state count = 0
-  action add:
-    count = count + 1
-  view:
-    column press=add:
-      text "Add one"
-      text `${count}`

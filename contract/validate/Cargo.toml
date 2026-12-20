@@ -1,9 +1,0 @@
-[package]
-name = "contract-validate"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-contract-syntax = { path = "../syntax" }
-exact-plan = { path = "../../plan" }

@@ -1,4 +1,0 @@
-refusals/K-value-kind.scene:4:21: K-value-kind: a reference where `none` or `some(…)` stands
-  at  scene s > a > Probe.target
-  expected  `none` or `some(…)`
-  fix  write `none` or `some(…)`

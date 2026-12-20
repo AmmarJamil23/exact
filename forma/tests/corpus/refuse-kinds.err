@@ -1,3 +1,0 @@
-8:3: forma-syntax: `wobbly` is not a kind
-9:16: forma-syntax: `rgb(1 2)`: three channels and an optional `/ alpha`
-10:9: forma-kind: a colour is one value

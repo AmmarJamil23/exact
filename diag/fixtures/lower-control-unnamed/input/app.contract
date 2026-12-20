@@ -1,6 +1,0 @@
-component App:
-  state email = ""
-  view:
-    column:
-      text "Email"
-      input value=email

@@ -1,4 +1,0 @@
-const bindingCache=new Map(),regionCache=new Map();
-function kept(id,key,inputs,compute){const identity=id+'|'+key,old=bindingCache.get(identity);if(old&&inputs.length===old.inputs.length&&inputs.every((v,i)=>cacheEqual(v,old.inputs[i])))return old.value;const value=compute();bindingCache.set(identity,{inputs,value});return value;}
-function region(id,key,visible,version,compute,members){const identity=id+'|'+key,old=regionCache.get(identity);if(!visible)return old?.value||[];const inputs=version();if(old&&inputs.length===old.inputs.length&&inputs.every((v,i)=>cacheEqual(v,old.inputs[i])))return old.value;const value=compute();regionCache.set(identity,{inputs,value});return value;}
-function cacheRefuse(){bindingCache.clear();regionCache.clear();if(typeof deriveCache!=='undefined')deriveCache.clear();}

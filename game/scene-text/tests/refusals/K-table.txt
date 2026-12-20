@@ -1,4 +1,0 @@
-refusals/K-table.scene:3:3: K-table: the key `a` is used twice in the table
-  at  table of Row
-  expected  one table of each record type, each key once
-  fix  give each row its own key

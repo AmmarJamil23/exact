@@ -1,9 +1,0 @@
-component Counter:
-  state count = 0
-  action increment:
-    count = count + 1
-  view:
-    column:
-      text `${count}` testId="counter-value"
-      button press=increment testId="counter-increment":
-        text "Add one fold"

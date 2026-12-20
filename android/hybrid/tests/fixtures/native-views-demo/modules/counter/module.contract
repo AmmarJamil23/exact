@@ -1,7 +1,0 @@
-module:
-  present openPicker() -> string
-  async read(label: string) -> string
-  stream samples: string lossless(2)
-  view counter-box:
-    prop count: number
-    event changed(value: string)

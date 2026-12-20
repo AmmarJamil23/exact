@@ -1,5 +1,0 @@
-component App:
-  view:
-    column:
-      hr testId="separator"
-      text "Separator"

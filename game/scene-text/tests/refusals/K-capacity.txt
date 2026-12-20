@@ -1,4 +1,0 @@
-refusals/K-capacity.scene:4:28: K-capacity: the string is 3 bytes; `Str<2>` holds 2
-  at  scene s > a > Probe.tags[0]
-  expected  at most 2 bytes
-  fix  shorten it to at most 2 bytes

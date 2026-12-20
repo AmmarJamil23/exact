@@ -1,5 +1,0 @@
-component App:
-  resource a = countLetters("aaa") as shape number
-  resource b = greet("world") as shape string
-  view:
-    text `${a}:${b}`

@@ -1,7 +1,0 @@
-# Script closure is zero; raw/Brotli count the separately delivered document.
-# The navigation root adds 18 raw bytes of position CSS for native replay parity.
-[products]
-script = 0
-closure = 0
-raw = 1091
-brotli = 294

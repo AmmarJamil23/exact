@@ -1,8 +1,0 @@
-# run: cargo test --locked -p exact-layout --lib a_style_edit_reads_the_cached_classification_of_contents_text
---- a/layout/api/src/style/admission.rs
-+++ b/layout/api/src/style/admission.rs
-@@ -114,3 +114,3 @@
-     pub(super) fn text_class(&self) -> Option<TextClass> {
--        self.text.as_ref().map(|text| text.class)
-+        self.text.as_ref().map(|text| text.classify())
-     }

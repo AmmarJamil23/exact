@@ -1,5 +1,0 @@
-refusals/K-variant.scene:3:58: K-variant: `Choice` has no variant `Wrod`
-  at  scene s > a > Probe.choice
-  expected  one of `Off`, `Word`, `Pair`
-  nearest  `Word`
-  fix  write `Word`

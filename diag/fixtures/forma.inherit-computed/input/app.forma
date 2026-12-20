@@ -1,7 +1,0 @@
-forma inherited
-
-dials
-  accent: color = inherit
-
-theme
-  paint = color-mix(in srgb, accent, white)

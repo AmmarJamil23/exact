@@ -1,4 +1,0 @@
-refusals/K-float.scene:3:18: K-float: `1e39` rounds to infinity in `f32`
-  at  scene s > a > Numbers.a
-  expected  a finite decimal
-  fix  write a finite decimal

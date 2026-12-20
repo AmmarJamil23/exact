@@ -1,4 +1,0 @@
-# Both source closures on the request fixture; these include sorted recursive argument encoders.
-[requests_arguments]
-raw = 1144
-brotli = 261

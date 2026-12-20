@@ -1,4 +1,0 @@
-# Compressed document growth due to the optional tab focus script.
-# The browser check reads three release documents at Brotli quality 11, window 22.
-[tab_focus]
-brotli = 420

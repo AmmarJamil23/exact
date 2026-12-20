@@ -1,2 +1,0 @@
-module:
-  async normalize(value: string) -> string

@@ -1,1 +1,0 @@
-function routeHref(r){if(typeof r!='string'||/\p{Cc}/u.test(r)||(r=r.replace(/^ +| +$/g,''),/^[/\\]{2}|^(?!(?:https?|mailto|tel):)[^/?#\\:]*:/i.test(r)))throw Error('Unsafe href');return /^[/\\]/.test(r)?routeURL(r.replace(/^[^?]*/,p=>p.replace(/\\/g,'/'))).url:r;}

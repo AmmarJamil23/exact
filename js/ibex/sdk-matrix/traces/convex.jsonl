@@ -1,8 +1,0 @@
-{"op":"socket.open","socket":1,"url":"wss://fixture.invalid/api/1.51.0/sync","reply":{}}
-{"op":"timer.schedule","id":1,"delay":60000,"reply":{"fire":false}}
-{"op":"timer.cancel","id":1}
-{"op":"timer.schedule","id":2,"delay":60000,"reply":{"fire":false}}
-{"op":"socket.send","socket":1,"text":"{\"connectionCount\":0,\"lastCloseReason\":\"InitialConnect\",\"clientTs\":0,\"type\":\"Connect\",\"sessionId\":\"21c83187-06e4-4d46-a7c5-01cf607a2357\"}","reply":{}}
-{"op":"socket.send","socket":1,"text":"{\"type\":\"ModifyQuerySet\",\"baseVersion\":0,\"newVersion\":1,\"modifications\":[{\"type\":\"Add\",\"queryId\":0,\"udfPath\":\"widgets:list\",\"args\":[{}]}]}","reply":{"messages":["{\"type\":\"Transition\",\"startVersion\":{\"querySet\":0,\"ts\":\"AAAAAAAAAAA=\",\"identity\":0},\"endVersion\":{\"querySet\":1,\"ts\":\"AQAAAAAAAAA=\",\"identity\":0},\"modifications\":[{\"type\":\"QueryUpdated\",\"queryId\":0,\"value\":7,\"logLines\":[],\"journal\":null}]}"]}}
-{"op":"timer.cancel","id":2}
-{"op":"timer.schedule","id":3,"delay":60000,"reply":{"fire":false}}

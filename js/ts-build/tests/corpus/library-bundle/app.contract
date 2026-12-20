@@ -1,9 +1,0 @@
-type Item = {
-  id: string,
-  count: number,
-}
-
-component App:
-  resource item = parseItem("{\"id\":\"a\",\"count\":2}") as shape Item
-  view:
-    text `${item.id}:${item.count}`

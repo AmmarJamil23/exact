@@ -1,3 +1,0 @@
-component App:
-  view:
-    canvas surface=world()

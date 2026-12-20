@@ -1,1 +1,0 @@
-{"op":"fetch","method":"GET","url":"https://fixture.invalid/pull?tag=t1","headers":[],"body":null,"reply":{"status":200,"headers":[["content-type","application/json"]],"body":"7"}}

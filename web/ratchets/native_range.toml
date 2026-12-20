@@ -1,4 +1,0 @@
-[native_range]
-why = "The numeric reader admits the runner's finite decimal grammar for range attributes before applying defaults. Stepped values snap, round and clamp again. With step any the first clamp preserves full precision."
-raw = 638
-brotli = 340

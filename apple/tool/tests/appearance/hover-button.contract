@@ -1,9 +1,0 @@
-component App:
-  state entered = false
-  action readHover(inside: bool):
-    entered = inside
-  action toggle:
-    entered = !entered
-  view:
-    button appearance="none" press=toggle hover=readHover opacity=(entered ? 1 : 0.5) width=200 height=48:
-      text "Open card" overflow-wrap="anywhere" width=200 height=48

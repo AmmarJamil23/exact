@@ -1,9 +1,0 @@
-[package]
-name = "exact-piece-table"
-edition.workspace = true
-version.workspace = true
-license.workspace = true
-publish = false
-
-[dependencies]
-toml = "1"

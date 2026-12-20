@@ -1,4 +1,0 @@
-component App:
-  view:
-    scroll height=40:
-      view height=100

@@ -1,2 +1,0 @@
-[census]
-plant_life_art_linux = "Plant Life's art generator writes another corpus on Linux than the one its pin names (the blocking unit engine-game-plant-life-art fails on Linux for the same reason). The census holds the art to the pin, and on Linux to the one recorded digest in fixtures/places.mjs; any other corpus is refused. Closes when engine-game-plant-life-art passes on Linux, and the recorded digest is deleted."

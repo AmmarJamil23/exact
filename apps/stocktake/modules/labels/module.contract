@@ -1,3 +1,0 @@
-module:
-  view item-label:
-    prop code: string

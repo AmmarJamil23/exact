@@ -1,7 +1,0 @@
-{"app":{"id":"example.bounds","name":"Bounds"},
-          "widgets":[{"kind":"bounds","title":"Bounds","description":"Bounds",
-            "component":"Widget","props":"Props","refresh":"read",
-            "families":["systemSmall"],"preview":{"label":"Preview"},
-            "configuration":{"title":"Mode","parameters":[{"name":"mode","type":"enum",
-              "title":"Mode","default":"a","values":[{"value":"a","title":"One"},
-                {"value":"aa","title":"Two"}]}]}}]}

@@ -1,8 +1,0 @@
-{
-  "name": "NativeViewsFixture",
-  "app": {
-    "id": "dev.exact.nativeviewsfixture",
-    "name": "NativeViewsFixture"
-  },
-  "packages": ["local/counter"]
-}

@@ -1,5 +1,0 @@
-# Selected only by percentage height, min-height or max-height at a page root.
-[root_height_css]
-raw = 48
-brotli = 39
-script = 0

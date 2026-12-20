@@ -1,9 +1,0 @@
-exact-schedule 2 5 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-refuse
-deliver 1 0 value 1
-reload

@@ -1,3 +1,0 @@
-# The compact release guard costs 31 Brotli bytes, with a two-byte margin.
-[list_maximum_reply]
-brotli_delta = 33

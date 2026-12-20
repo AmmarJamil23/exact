@@ -1,4 +1,0 @@
-refusals/K-syntax.scene:3:22: K-syntax: `tint` is not allowed here
-  at  scene s
-  expected  what K2's grammar allows here
-  fix  separate fields with `,`

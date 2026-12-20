@@ -1,2 +1,0 @@
-use Active from "./active.contract"
-// The imported component supplies the entry view.

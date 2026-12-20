@@ -1,1 +1,0 @@
-{"op":"fetch","method":"POST","url":"https://fixture.invalid/check?q=%20%20x","headers":[["content-type","text/plain;charset=UTF-8"],["x-check","one, two"]],"body":"é","reply":{"status":200,"headers":[["content-type","application/json"]],"body":"{\"n\":7}"}}

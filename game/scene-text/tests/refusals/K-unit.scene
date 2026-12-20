@@ -1,3 +1,0 @@
-scene s
-  entity a
-    Timed { wait: 0.01s, tint: #000000 }

@@ -1,3 +1,0 @@
-{"op":"timer.schedule","id":1,"delay":3,"reply":{"fire":false}}
-{"op":"timer.cancel","id":1}
-{"op":"timer.schedule","id":2,"delay":8,"reply":{"fire":true}}

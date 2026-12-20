@@ -1,2 +1,0 @@
-# Each row records an app whose source requires a compiler contract named by its LLP section.
-# Delete the row when the app compiles; update its error counts when the refusals change.

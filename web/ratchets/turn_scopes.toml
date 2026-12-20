@@ -1,5 +1,0 @@
-# Mounted instances own caches even when they declare no local state.
-[turn_scopes]
-# Cache identity refcounts release stateless instances without scanning all caches.
-raw = 1397
-brotli = 507

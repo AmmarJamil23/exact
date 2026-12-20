@@ -1,4 +1,0 @@
-[turn_bindings]
-# Refusal clears speculative rows and derives before restored versions can be reused.
-raw = 812
-brotli = 268

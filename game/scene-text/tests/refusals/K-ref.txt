@@ -1,5 +1,0 @@
-refusals/K-ref.scene:5:15: K-ref: `room` is not an include, so no key is under it
-  at  scene s > a > Aim.at
-  expected  one of `room`, `light`, `a`
-  nearest  `light`
-  fix  write `light`

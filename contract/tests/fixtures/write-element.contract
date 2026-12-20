@@ -1,9 +1,0 @@
-component App:
-  view:
-    text "ok"
-
-component Spare:
-  view:
-    write width=1
-    write "value"
-    write

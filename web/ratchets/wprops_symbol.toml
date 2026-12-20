@@ -1,6 +1,0 @@
-# Marginal static-document cost of one portable symbol against a browser image URL.
-# MIT-licensed schema art; inline SVG wins Brotli for one and ten uses.
-# +25 raw / +4 Brotli buys font-relative default dimensions; authored CSS wins.
-[wprops_symbol]
-raw = 152
-brotli = 78

@@ -1,7 +1,0 @@
-# The document includes the early press recorder and its replay at activation.
-# One press stops at its innermost handler. A nonfinite write refuses the turn.
-[counter]
-raw = 1252
-brotli = 492
-script = 545
-script_brotli = 274

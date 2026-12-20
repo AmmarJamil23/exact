@@ -1,5 +1,0 @@
-# Only retained navigation regions observe covered membership without DOM bindings.
-[turn_members]
-# Retired descendants invalidate cached ancestors; surviving scopes and nested covered regions remain owned.
-raw = 1635
-brotli = 624

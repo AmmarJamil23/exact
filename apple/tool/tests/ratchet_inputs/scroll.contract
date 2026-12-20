@@ -1,4 +1,0 @@
-component App:
-  view:
-    scroll overflow="auto" width=64 height=32 testId="scroll":
-      text "content" height=128

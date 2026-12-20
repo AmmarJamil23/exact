@@ -1,5 +1,0 @@
-# Complete release document in raw and Brotli bytes.
-[viewport_pointer]
-# The first-paint guard hides a different primary pointer answer until adoption.
-raw = 18948
-brotli = 5402

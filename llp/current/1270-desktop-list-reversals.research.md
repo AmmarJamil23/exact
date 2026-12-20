@@ -1,1 +1,0 @@
-../1270-desktop-list-reversals.research.md

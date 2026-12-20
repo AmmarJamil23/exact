@@ -1,7 +1,0 @@
-component App:
-  view:
-    main:
-      column id="alert" role="alertdialog" popover="manual":
-        text "Alert"
-        button popovertarget="alert" popovertargetaction="hide":
-          text "Close"

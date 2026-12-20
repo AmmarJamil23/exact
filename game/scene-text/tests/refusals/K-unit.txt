@@ -1,4 +1,0 @@
-refusals/K-unit.scene:3:19: K-unit: `0.01s` is not a whole number of ticks at 60 Hz
-  at  scene s > a > Timed.wait
-  expected  `0t` or `1t`
-  fix  write `0t` or `1t`

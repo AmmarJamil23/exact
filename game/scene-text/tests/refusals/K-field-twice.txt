@@ -1,4 +1,0 @@
-refusals/K-field-twice.scene:3:23: K-field-twice: the field `wait` is written twice
-  at  scene s > a > Timed.wait
-  expected  each field once
-  fix  write it once

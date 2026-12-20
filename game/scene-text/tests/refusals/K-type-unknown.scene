@@ -1,3 +1,0 @@
-scene s
-  entity a
-    Tmied { wait: 1t, tint: #000000 }

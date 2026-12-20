@@ -1,4 +1,0 @@
-# Canonical hrefs with native fragments and URL scheme/scheme-relative/control validation; linked only when an href reaches a fragment.
-[fragment_href]
-raw = 456
-brotli = 244

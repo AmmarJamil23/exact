@@ -1,4 +1,0 @@
-refusals/K-array-count.scene:3:36: K-array-count: the list has 1 item; `[u16; 2]` has 2
-  at  scene s > a > Numbers.d
-  expected  2 items
-  fix  write exactly 2 items

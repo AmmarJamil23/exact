@@ -1,4 +1,0 @@
-module ExactClipboardFFI {
-  header "exact_clipboard.h"
-  export *
-}

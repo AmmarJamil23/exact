@@ -1,7 +1,0 @@
-target/
-node_modules/
-.DS_Store
-LANE-REPORT.md
-*.log
-.lake/
-.cargo/config.toml

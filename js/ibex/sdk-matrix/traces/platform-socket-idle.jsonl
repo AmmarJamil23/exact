@@ -1,1 +1,0 @@
-{"op":"socket.open","socket":1,"url":"wss://fixture.invalid/updates","reply":{"messages":["first","second"]}}

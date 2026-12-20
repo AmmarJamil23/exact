@@ -1,9 +1,0 @@
-component App:
-  state count = 0
-  action add:
-    count = count + 1
-  view:
-    row:
-      text `${count}`
-      button press=add:
-        image "symbol:add"

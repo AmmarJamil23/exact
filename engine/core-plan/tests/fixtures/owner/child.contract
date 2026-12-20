@@ -1,9 +1,0 @@
-component Child:
-  props:
-    name: string
-  state initial = name
-  state note = initial
-  action edit(value: string):
-    note = value
-  view:
-    text note input=edit testId=name

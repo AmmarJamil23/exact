@@ -1,8 +1,0 @@
-component Root:
-  view:
-    Child()
-
-component Child:
-  state size = 12
-  view:
-    box width=size

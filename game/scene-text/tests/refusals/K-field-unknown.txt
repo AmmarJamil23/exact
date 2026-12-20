@@ -1,5 +1,0 @@
-refusals/K-field-unknown.scene:3:38: K-field-unknown: `Timed` has no field `extar`
-  at  scene s > a > Timed.extar
-  expected  one of `wait` (u32, ticks), `tint` ([u8; 4], srgb8), `extra` (u8)
-  nearest  `extra`
-  fix  write `extra`

@@ -1,4 +1,0 @@
-module ExactLocalServerFFI {
-  header "exact_local_server.h"
-  export *
-}

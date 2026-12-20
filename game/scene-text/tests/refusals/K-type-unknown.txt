@@ -1,5 +1,0 @@
-refusals/K-type-unknown.scene:3:5: K-type-unknown: no registered list has a component `Tmied`
-  at  scene s > a > Tmied
-  expected  a component of a registered list
-  nearest  `Timed`
-  fix  write `Timed`

@@ -1,4 +1,0 @@
-# Request helper: UTF-8 template expansion, finite float spelling and header validation.
-[requests_wire]
-raw = 478
-brotli = 289

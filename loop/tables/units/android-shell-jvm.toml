@@ -1,9 +1,0 @@
-check = "cargo test --manifest-path game/Cargo.toml -p exact-android-shell -- jni jvm::"
-
-gate = false
-
-paths = ["android/shell"]
-
-requires = ['''case "$(uname -s)" in Darwin) plat=darwin; lib=lib/server/libjvm.dylib ;; *) plat=linux; lib=lib/server/libjvm.so ;; esac; ok() { h="$1"; [ -f "$h/bin/java" ] && [ -x "$h/bin/java" ] && [ -f "$h/bin/javac" ] && [ -x "$h/bin/javac" ] && [ -f "$h/bin/javap" ] && [ -x "$h/bin/javap" ] && [ -f "$h/include/jni.h" ] && [ -r "$h/include/jni.h" ] && [ -f "$h/include/$plat/jni_md.h" ] && [ -r "$h/include/$plat/jni_md.h" ] && [ -f "$h/$lib" ] && [ -r "$h/$lib" ] && [ -f "$h/release" ] && [ -r "$h/release" ] || return 1; v=$(sed -n 's/^JAVA_VERSION="\([0-9][0-9]*\).*/\1/p' "$h/release" | head -n 1); [ -n "$v" ] && [ "$v" -ge 17 ]; }; if [ -n "${JAVA_HOME:-}" ]; then ok "$JAVA_HOME"; elif [ "$plat" = darwin ]; then for h in /opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home /usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home /Library/Java/JavaVirtualMachines/*/Contents/Home "$HOME"/Library/Java/JavaVirtualMachines/*/Contents/Home; do ok "$h" && exit 0; done; exit 1; else for h in /usr/lib/jvm/*; do ok "$h" && exit 0; done; exit 1; fi''']
-
-reason = "A JDK 17 or newer loads the surface Activity and its native table in a JVM with platform doubles: Activity callbacks, holder handoff, view reports and failed status posts."

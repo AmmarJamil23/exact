@@ -1,4 +1,0 @@
-exact open web /
-exact set-style web pad --property padding --value 16
-cp moved.contract app.contract
-exact undo web

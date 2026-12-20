@@ -1,5 +1,0 @@
-# Native submit listener and input composition, with the multiple-event attachment hooks.
-[root_submit]
-# The input beside submit settles cancellation without running its action.
-raw = 1212
-brotli = 454

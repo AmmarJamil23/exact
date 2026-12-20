@@ -1,4 +1,0 @@
-# Navigation-only containers adopt one server row per live row before input.
-[navigation_container_boot]
-raw = 32
-brotli = 24

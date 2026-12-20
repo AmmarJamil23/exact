@@ -1,9 +1,0 @@
-{
-  "name": "Preflight",
-  "app": {"id": "example.preflight", "name": "Preflight"},
-  "host": {"ios": {}},
-  "packages": ["@exact/keyboard", "@exact/media", "@exact/sign-in"],
-  "grants": ["media.microphone", "signin.apple"],
-  "config": {"@exact/sign-in": {"apple.clientId": "example.preflight"}},
-  "apple": {"permissions": {"NSMicrophoneUsageDescription": "Record an audio note."}}
-}
