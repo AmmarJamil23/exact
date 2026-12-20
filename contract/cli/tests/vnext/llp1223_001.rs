@@ -1235,7 +1235,10 @@ component App:
   view:
     column(testId="root"):
       text("card", class=Card, testId="card")
-      text("narrow", opacity=1, testId="narrow"):
+      text("named", class=Card, testId="named"):
+        @media (max-width: 599px):
+          opacity=0.5
+      text("narrow", class=Card, opacity=1, testId="narrow"):
         @media (max-width: 599px):
           opacity=0.5
 "##;
@@ -1256,6 +1259,8 @@ component App:
     ] {
         r.set_viewport(width, 800.0).unwrap();
         assert_eq!(opacity(&r, "card"), card, "card at {width}");
+        let named = if width < 600.0 { narrow } else { card };
+        assert_eq!(opacity(&r, "named"), named, "named at {width}");
         assert_eq!(opacity(&r, "narrow"), narrow, "narrow at {width}");
     }
 }

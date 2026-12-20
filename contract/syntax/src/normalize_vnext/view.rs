@@ -7,9 +7,9 @@
 //! - Lower honest `list` `@section`s (`@header`, `@sticky`, `@grid`, `@rows`, `@empty`,
 //!   `@loading`, `@error`, `@footer`), refusing invalid `virtualized=true` combinations loudly.
 
-use super::merge_attrs;
+use super::{fold_media_rows, merge_attrs, Styles, WIDTH_PREFIX};
 use crate::ast::vnext::STYLE_LIST_ATTR;
-use crate::ast::{Attr, BinOp, Expr, Node, StyleDecl, TemplatePart, ViewMatchArm};
+use crate::ast::{Attr, BinOp, Expr, Node, TemplatePart, ViewMatchArm};
 use crate::parser::SyntaxError;
 use crate::spans::VisitSpans;
 use crate::state::state_of;
@@ -39,7 +39,7 @@ fn is_host_look(attr_name: &str) -> bool {
 /// expand `style=[...]`, and lower `list` `@section`s.
 pub(super) fn normalize_view_nodes(
     nodes: &[Node],
-    styles: &BTreeMap<String, StyleDecl>,
+    styles: &Styles<'_>,
 ) -> Result<Vec<Node>, SyntaxError> {
     let mut out = Vec::with_capacity(nodes.len());
     for node in nodes {
@@ -78,7 +78,7 @@ pub(super) fn normalize_view_nodes(
                     out.extend(lowered);
                     continue;
                 }
-                let final_attrs = expand_style_list_attrs(attrs, styles)?;
+                let final_attrs = element_attrs(attrs, styles)?;
                 let final_children = normalize_view_nodes(children, styles)?;
                 out.push(Node::Element {
                     tag: tag.clone(),
@@ -196,64 +196,66 @@ pub(super) fn normalize_view_nodes(
     Ok(out)
 }
 
+// Expand the style list first. It can supply both the class and explicit overrides.
+fn element_attrs(attrs: &[Attr], styles: &Styles<'_>) -> Result<Vec<Attr>, SyntaxError> {
+    let mut own = expand_style_list_attrs(attrs, styles)?;
+    let Some(reachable) = styles.width else {
+        return Ok(own);
+    };
+    let rows: Vec<_> = own
+        .extract_if(.., |a| a.name.starts_with(WIDTH_PREFIX))
+        .collect();
+    if !reachable || rows.is_empty() {
+        return Ok(own);
+    }
+    let class = match own.iter().find(|a| a.name == "class") {
+        Some(a) if crate::class::validate(&a.value).is_ok() => {
+            resolve_style_item(&a.value, &[], styles)?
+        }
+        _ => Vec::new(),
+    };
+    fold_media_rows(&mut own, rows, &class)?;
+    Ok(own)
+}
+
 /// Expand `style=[base, cond ? active : none, chip(active)]` into merged node attributes,
 /// preserving leading static `class=Base` (`Origin::Class`), folding runner-evaluated states,
 /// and refusing differing conditional host-look rows (`lower-style-conditional-look`).
-fn expand_style_list_attrs(
-    attrs: &[Attr],
-    styles: &BTreeMap<String, StyleDecl>,
-) -> Result<Vec<Attr>, SyntaxError> {
+fn expand_style_list_attrs(attrs: &[Attr], styles: &Styles<'_>) -> Result<Vec<Attr>, SyntaxError> {
     let Some(pos) = attrs.iter().position(|a| a.name == STYLE_LIST_ATTR) else {
         return Ok(attrs.to_vec());
     };
-    let style_attr = &attrs[pos];
-    let items: Vec<&Expr> = match &style_attr.value {
-        Expr::List(xs, _) => xs.iter().collect(),
-        other => vec![other],
+    let mut explicit = attrs.to_vec();
+    let style_attr = explicit.remove(pos);
+    let items: &[Expr] = match &style_attr.value {
+        Expr::List(xs, _) => xs,
+        other => std::slice::from_ref(other),
     };
 
-    let explicit: Vec<Attr> = attrs
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != pos)
-        .map(|(_, a)| a.clone())
-        .collect();
-    let has_explicit_class = explicit.iter().any(|a| a.name == "class");
-
-    // Preserve a leading static style as `class=Base` (`Origin::Class`, `P19`).
-    let mut static_class: Option<Attr> = None;
-    let mut prior: Vec<Attr> = Vec::new();
-    let mut start_idx = 0usize;
-    if !has_explicit_class {
-        if let Some(Expr::Ident(name, sp)) = items.first() {
-            if let Some(decl) = styles.get(name.as_str()) {
-                if decl.params.is_empty() {
-                    static_class = Some(Attr {
-                        name: "class".into(),
-                        value: Expr::Ident(name.clone(), *sp),
-                        span: style_attr.span,
-                        written: true,
-                    });
-                    prior = decl.attrs.clone();
-                    start_idx = 1;
-                }
-            }
-        }
+    // Keep a leading static style as the class, so host looks keep their origin.
+    let leading = match items.first() {
+        Some(Expr::Ident(name, _)) if !explicit.iter().any(|a| a.name == "class") => styles
+            .named
+            .get(name.as_str())
+            .filter(|s| s.params.is_empty()),
+        _ => None,
+    };
+    let static_class = leading.map(|_| Attr {
+        name: "class".into(),
+        value: items[0].clone(),
+        span: style_attr.span,
+        written: true,
+    });
+    let rest = &items[usize::from(leading.is_some())..];
+    if rest.is_empty() {
+        return Ok(static_class.into_iter().chain(explicit).collect());
     }
-
-    // Fast path: single static `style=[Card]` -> `class=Card` only.
-    if static_class.is_some() && start_idx == items.len() {
-        let mut out = Vec::with_capacity(explicit.len() + 1);
-        out.push(static_class.unwrap());
-        out.extend(explicit);
-        return Ok(out);
-    }
-
+    let mut prior = leading.map_or_else(Vec::new, |s| s.attrs.clone());
     let mut overrides: Vec<Attr> = Vec::new();
-    for item in &items[start_idx..] {
+    for item in rest {
         let rows = resolve_style_item(item, &prior, styles)?;
         // Track only rows that actually differ from `prior` when a `static_class` prefix carries `prior`.
-        if static_class.is_some() {
+        if leading.is_some() {
             for r in &rows {
                 let unchanged_from_base = prior
                     .iter()
@@ -263,19 +265,13 @@ fn expand_style_list_attrs(
                     overrides = merge_attrs(&overrides, std::slice::from_ref(r));
                 }
             }
-            prior = merge_attrs(&prior, &rows);
-        } else {
-            prior = merge_attrs(&prior, &rows);
-            overrides = prior.clone();
         }
+        prior = merge_attrs(&prior, &rows);
     }
 
-    let mut out = Vec::new();
-    if let Some(cls) = static_class {
-        out.push(cls);
-    }
-    let merged = merge_attrs(&overrides, &explicit);
-    out.extend(merged);
+    let base = if leading.is_some() { overrides } else { prior };
+    let mut out = Vec::from_iter(static_class);
+    out.extend(merge_attrs(&base, &explicit));
     Ok(out)
 }
 
@@ -296,12 +292,12 @@ fn effective_host_looks(base: &[Attr], extra: &[Attr]) -> BTreeMap<String, Expr>
 fn resolve_style_item(
     expr: &Expr,
     prior: &[Attr],
-    styles: &BTreeMap<String, StyleDecl>,
+    styles: &Styles<'_>,
 ) -> Result<Vec<Attr>, SyntaxError> {
     match expr {
         Expr::None(_) => Ok(Vec::new()),
         Expr::Ident(name, span) => {
-            let Some(decl) = styles.get(name.as_str()) else {
+            let Some(decl) = styles.named.get(name.as_str()) else {
                 return Err(SyntaxError {
                     id: "syntax-unknown-style",
                     message: format!("unknown style `{name}`"),
@@ -320,7 +316,7 @@ fn resolve_style_item(
             Ok(decl.attrs.clone())
         }
         Expr::Call(name, args, span) => {
-            let Some(decl) = styles.get(name.as_str()) else {
+            let Some(decl) = styles.named.get(name.as_str()) else {
                 return Err(SyntaxError {
                     id: "syntax-unknown-style",
                     message: format!("unknown parameterized style `{name}`"),
@@ -601,7 +597,7 @@ fn lower_list_sections(
     children: &[Node],
     span: Span,
     instance: u32,
-    styles: &BTreeMap<String, StyleDecl>,
+    styles: &Styles<'_>,
 ) -> Result<Vec<Node>, SyntaxError> {
     let mut header_nodes: Vec<(Node, Span)> = Vec::new();
     let mut sticky_nodes: Vec<(Node, Span)> = Vec::new();
@@ -676,7 +672,7 @@ fn lower_list_sections(
         }
     }
 
-    let list_attrs = expand_style_list_attrs(list_attrs, styles)?;
+    let list_attrs = element_attrs(list_attrs, styles)?;
     let is_virtualized = list_attrs
         .iter()
         .any(|a| a.name == "virtualized" && matches!(a.value, Expr::Bool(true, _)));

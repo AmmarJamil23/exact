@@ -107,7 +107,7 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
         }
     }
 
-    fold_media(file)?;
+    let elements = fold_media(file)?;
 
     let empty = VNextSyntax::default();
     let vnext = file.names.vnext().unwrap_or(&empty);
@@ -121,11 +121,7 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
                 .collect()
         })
         .unwrap_or_default();
-    let styles_map: BTreeMap<String, StyleDecl> = file
-        .styles
-        .iter()
-        .map(|s| (s.name.clone(), s.clone()))
-        .collect();
+    let named = file.styles.iter().map(|s| (s.name.as_str(), s)).collect();
 
     // 6. Normalize each component: `TypeExpr::Infer`,
     //    view normalization (`style=[...]`, `list` `@section`s, `with style` validation, `Empty`),
@@ -135,7 +131,10 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
         normalize_component(
             comp,
             vnext,
-            &styles_map,
+            &Styles {
+                named: &named,
+                width: elements.as_ref().map(|used| used.contains(&comp.name)),
+            },
             &file.shapes,
             route_comps.contains(&comp.name),
         )?;
@@ -673,7 +672,11 @@ fn ensure_media_resource(file: &mut File, needed: &[(&str, &str)]) {
 }
 
 /// Each later guard falls back to the value selected by preceding rows.
-fn fold_media_rows(attrs: &mut Vec<Attr>, rows: Vec<Attr>) -> Result<(), SyntaxError> {
+fn fold_media_rows(
+    attrs: &mut Vec<Attr>,
+    rows: Vec<Attr>,
+    class: &[Attr],
+) -> Result<(), SyntaxError> {
     fn fits(value: &Expr, remaining: usize) -> bool {
         remaining > 0 && value.operands().all(|e| fits(e, remaining - 1))
     }
@@ -681,34 +684,41 @@ fn fold_media_rows(attrs: &mut Vec<Attr>, rows: Vec<Attr>) -> Result<(), SyntaxE
         if row.name.starts_with(WIDTH_PREFIX) {
             row.name.drain(..WIDTH_PREFIX.len());
         }
-        let folded = if let Some(existing) = attrs.iter_mut().find(|a| a.name == row.name) {
-            let base = std::mem::replace(&mut existing.value, row.value);
-            let Expr::Ternary(_, _, fallback, _) = &mut existing.value else {
-                unreachable!("the parser guards every media row")
-            };
-            **fallback = base;
-            existing
-        } else {
-            attrs.push_mut(row)
+        let slot = match attrs.iter().position(|a| a.name == row.name) {
+            Some(i) => &mut attrs[i],
+            None => {
+                let base = class.iter().rfind(|a| a.name == row.name);
+                attrs.push_mut(Attr {
+                    name: row.name,
+                    value: base.map_or(Expr::None(row.span), |a| a.value.clone()),
+                    span: row.span,
+                    written: row.written,
+                })
+            }
         };
-        if !fits(&folded.value, crate::parser::MAX_TREE_DEPTH) {
+        let base = std::mem::replace(&mut slot.value, row.value);
+        let Expr::Ternary(_, _, fallback, _) = &mut slot.value else {
+            unreachable!("the parser guards every media row")
+        };
+        **fallback = base;
+        if !fits(&slot.value, crate::parser::MAX_TREE_DEPTH) {
             return Err(SyntaxError {
                 id: "syntax-expression-depth",
                 message: format!(
                     "reduce the number of media queries or simplify the values for `{}`",
-                    folded.name
+                    slot.name
                 ),
-                span: folded.value.span(),
+                span: slot.value.span(),
             });
         }
     }
     Ok(())
 }
 
-fn fold_media(file: &mut File) -> Result<(), SyntaxError> {
+fn fold_media(file: &mut File) -> Result<Option<BTreeSet<String>>, SyntaxError> {
     let has_elements = file.vnext().is_some_and(|v| v.element_media);
     if !has_elements && file.styles.iter().all(|s| s.media.is_empty()) {
-        return Ok(());
+        return Ok(None);
     }
     let (styles, elements) = media_uses(file);
     let mut width = !elements.is_empty();
@@ -725,12 +735,7 @@ fn fold_media(file: &mut File) -> Result<(), SyntaxError> {
                 motion = true;
             }
         }
-        fold_media_rows(&mut style.attrs, rows)?;
-    }
-    if has_elements {
-        for c in &mut file.components {
-            fold_element_media(&mut c.view, elements.contains(&c.name))?;
-        }
+        fold_media_rows(&mut style.attrs, rows, &[])?;
     }
     let mut needed = Vec::new();
     if motion {
@@ -742,25 +747,13 @@ fn fold_media(file: &mut File) -> Result<(), SyntaxError> {
     if !needed.is_empty() {
         ensure_media_resource(file, &needed);
     }
-    Ok(())
+    Ok(has_elements.then_some(elements))
 }
 
-fn fold_element_media(nodes: &mut [Node], used: bool) -> Result<(), SyntaxError> {
-    for node in nodes {
-        if let Node::Element { attrs, .. } = node {
-            let rows = attrs.extract_if(.., |a| a.name.starts_with(WIDTH_PREFIX));
-            if used {
-                let rows = rows.collect();
-                fold_media_rows(attrs, rows)?;
-            } else {
-                rows.for_each(drop);
-            }
-        }
-        for list in node.child_lists_mut() {
-            fold_element_media(list, used)?;
-        }
-    }
-    Ok(())
+struct Styles<'a> {
+    named: &'a BTreeMap<&'a str, &'a StyleDecl>,
+    // None for a file without element queries. Some(false) discards unreachable rows.
+    width: Option<bool>,
 }
 
 /// Merge two attribute lists left-to-right (later overrides earlier by name).
@@ -778,7 +771,7 @@ pub(super) fn merge_attrs(base: &[Attr], overrides: &[Attr]) -> Vec<Attr> {
 fn normalize_component(
     c: &mut Component,
     vnext: &VNextSyntax,
-    styles: &BTreeMap<String, StyleDecl>,
+    styles: &Styles<'_>,
     shapes: &[crate::ast::ShapeDecl],
     is_route: bool,
 ) -> Result<(), SyntaxError> {
