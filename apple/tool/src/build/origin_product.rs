@@ -151,9 +151,7 @@ pub fn build_target_origin_archive_with_options(
     if let Some(deploy) = &plan.deployment_target {
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
     }
-    let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
-    let archive_path = core_product::artifact_archive(&messages, library)
-        .ok_or_else(|| "Cargo reported no origin archive")?;
+    let archive_path = core_product::compile_archive(library, (cargo, args))?;
     if account {
         return Ok((archive_path, String::new(), String::new()));
     }
@@ -202,10 +200,8 @@ pub(super) fn archive(
     piece: &str,
     selection: (bool, OriginArchive, bool),
 ) -> Result<PathBuf> {
-    let (cargo, args) = command(out, target, (catalogue, piece), selection)?;
-    let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
-    core_product::artifact_archive(&messages, ARCHIVE)
-        .ok_or_else(|| "Cargo reported no origin archive".into())
+    let command = command(out, target, (catalogue, piece), selection)?;
+    core_product::compile_archive(ARCHIVE, command)
 }
 
 pub(super) fn command(

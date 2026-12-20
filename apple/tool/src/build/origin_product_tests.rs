@@ -69,6 +69,10 @@ const REQUEST_DRIVERS: &[&[u8]] = &[
 
 pub(super) type LinkEdit<'a> = dyn Fn(&mut Vec<String>) -> Result<()> + 'a;
 
+fn symbol_error(app: &str, message: &str, name: &[u8]) -> Failure {
+    format!("{app}: {message} {}", String::from_utf8_lossy(name)).into()
+}
+
 fn check_map(app: &str, map: &[u8], envelope: Option<&[u8]>) -> Result<()> {
     let collection = envelope
         .map(crate::selection::OriginArchive::for_envelope)
@@ -98,9 +102,9 @@ fn check_requests(app: &str, map: &[u8], origin: bool) -> Result<()> {
     if origin {
         for symbol in REQUEST_DRIVERS {
             if let Some(name) = names.iter().find(|name| contains(name, symbol)) {
+                let symbol = String::from_utf8_lossy(name);
                 return Err(format!(
-                    "{app}: live request driver {} for a plan that asks no source",
-                    String::from_utf8_lossy(name)
+                    "{app}: live request driver {symbol} for a plan that asks no source"
                 )
                 .into());
             }
@@ -148,18 +152,10 @@ fn check_projected(app: &str, map: &[u8], projected: bool) -> Result<()> {
     for entry in entries {
         match (names.iter().find(|name| contains(name, entry)), projected) {
             (Some(name), false) => {
-                return Err(format!(
-                    "{app}: unselected projected entry {}",
-                    String::from_utf8_lossy(name)
-                )
-                .into());
+                return Err(symbol_error(app, "unselected projected entry", name));
             }
             (None, true) => {
-                return Err(format!(
-                    "{app}: the declared order links no {}",
-                    String::from_utf8_lossy(entry)
-                )
-                .into());
+                return Err(symbol_error(app, "the declared order links no", entry));
             }
             _ => {}
         }
@@ -214,11 +210,7 @@ fn check_live(app: &str, map: &[u8], collection: Option<OriginCollection>) -> Re
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
         }) {
-            return Err(format!(
-                "{app}: second engine root {}",
-                String::from_utf8_lossy(name)
-            )
-            .into());
+            return Err(symbol_error(app, "second engine root", name));
         }
     }
     if let Some(name) = names.iter().find(|name| {
@@ -227,11 +219,7 @@ fn check_live(app: &str, map: &[u8], collection: Option<OriginCollection>) -> Re
             || contains(name, b"OriginReading")
                 && (contains(name, b"RowBinding") || contains(name, b"checkRowReuse"))
     }) {
-        return Err(format!(
-            "{app}: unselected origin entry {}",
-            String::from_utf8_lossy(name)
-        )
-        .into());
+        return Err(symbol_error(app, "unselected origin entry", name));
     }
     if origin && !names.iter().any(|name| scroll_input(name)) {
         return Err(format!("{app}: selected origin constructor has no scroll input").into());
@@ -244,11 +232,8 @@ fn check_live(app: &str, map: &[u8], collection: Option<OriginCollection>) -> Re
     for symbol in registry {
         let count = names.iter().filter(|&&name| name == symbol).count();
         if count != usize::from(origin) {
-            return Err(format!(
-                "{app}: {count} live {} entries",
-                String::from_utf8_lossy(symbol)
-            )
-            .into());
+            let symbol = String::from_utf8_lossy(symbol);
+            return Err(format!("{app}: {count} live {symbol} entries").into());
         }
     }
     for mode in [
@@ -269,11 +254,7 @@ fn check_live(app: &str, map: &[u8], collection: Option<OriginCollection>) -> Re
         contains(name, b"exact_engine_origin_development")
             || (contains(name, b"7Calling") && contains(name, b"8compiled"))
     }) {
-        return Err(format!(
-            "{app}: development constructor {}",
-            String::from_utf8_lossy(name)
-        )
-        .into());
+        return Err(symbol_error(app, "development constructor", name));
     }
     Ok(())
 }
