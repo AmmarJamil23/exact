@@ -261,14 +261,14 @@ pub(super) fn subst_request(
 }
 
 /// `e` with renamed locals substituted: every reference, but no call's name.
-pub(super) fn renamed_locals(e: &Expr, map: &BTreeMap<String, String>) -> Expr {
+pub(super) fn renamed_locals<T: SubstitutionValue>(e: &Expr, map: &BTreeMap<String, T>) -> Expr {
     subst_expr(e, &mut Subst::values(map, &BTreeSet::new()))
 }
 
 /// Substitute value identifiers in `e` using `map` (never rewriting call heads or
 /// shadowed binders). Used for derive-hygiene template substitution in `a11y-merge`.
 pub fn subst_values(e: &Expr, map: &BTreeMap<String, Expr>) -> Expr {
-    subst_expr(e, &mut Subst::values(map, &BTreeSet::new()))
+    renamed_locals(e, map)
 }
 
 /// `e` with `map` substituted, for a one-off substitution; a call naming one
@@ -313,7 +313,14 @@ pub(super) fn subst_expr<T: SubstitutionValue>(e: &Expr, s: &mut Subst<'_, T>) -
                 }
             }
             let args = s.expressions(args);
-            if !s.calls || s.value_only.contains(n) || s.records.contains(n) || s.binds_call(n) {
+            // An action takes positional arguments. Named fields keep the
+            // constructor even when a child action shares its name.
+            if !s.calls
+                || matches!(args.first(), Some(Expr::NamedArg(..)))
+                || s.value_only.contains(n)
+                || s.records.contains(n)
+                || s.binds_call(n)
+            {
                 return Expr::Call(n.clone(), args, *span);
             }
             match s.get(n) {
