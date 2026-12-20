@@ -13,7 +13,7 @@
 //! resolves in linear size, not exponential.
 
 use super::{err, renamed_locals};
-use crate::ast::{BinOp, Binding, Component, EnumMatchArm, Expr, Node, Stmt, TemplatePart};
+use crate::ast::{BinOp, Binding, Component, EnumMatchArm, Expr, Node, Stmt, Task, TemplatePart};
 use crate::parser::SyntaxError;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -22,9 +22,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 const MAX_DERIVE_DEPTH: usize = 100;
 const MAX_DERIVE_NODES: usize = 4_096;
 
-/// The derives reachable from `c`'s view, states, or actions, each with
-/// its resolved expression. Dependencies also remain available to lowering
-/// as shared bodies when nothing outside another derive reads them.
+/// Resolve the derives the component reads. Lowering can also share a
+/// dependency's body among the derives that read it.
 pub fn resolved_derives(c: &Component) -> Result<Vec<(&Binding, Expr)>, SyntaxError> {
     let mut indices = HashMap::with_capacity(c.derives.len());
     for (i, derive) in c.derives.iter().enumerate() {
@@ -812,10 +811,7 @@ fn dependencies(expr: &Expr, indices: &HashMap<&str, usize>, out: &mut BTreeSet<
 }
 
 fn expr_reads<'a>(e: &'a Expr, out: &mut BTreeSet<&'a str>) {
-    if let Expr::Ident(name, _) | Expr::Call(name, _, _) = e {
-        out.insert(name);
-    }
-    e.operands().for_each(|child| expr_reads(child, out));
+    out.extend(e.free_reads().map(|(name, _)| name));
 }
 
 /// Value names in a block, including arguments and expanded call bodies.
@@ -871,22 +867,19 @@ pub(super) fn stmt_reads<'a>(body: &'a [Stmt], out: &mut BTreeSet<&'a str>) {
     }
 }
 
-/// Every name written in the component's view, states, actions and
-/// resources (their arguments, gates and lists): the derives any of them
-/// may read.
+/// Find names the component reads outside its derive bodies.
 fn read_outside_derives<'c>(
     c: &'c Component,
     indices: &HashMap<&'c str, usize>,
 ) -> BTreeSet<&'c str> {
-    fn nodes<'a>(view: &'a [Node], out: &mut BTreeSet<&'a str>) {
-        for e in Node::walk(view).flat_map(Node::exprs) {
-            expr_reads(e, out);
-        }
-    }
     let mut out = BTreeSet::new();
-    nodes(&c.view, &mut out);
-    for b in c.states.iter().chain(&c.provides) {
-        expr_reads(&b.expr, &mut out);
+    let bindings = c.states.iter().chain(&c.provides);
+    for e in Node::walk(&c.view)
+        .flat_map(Node::exprs)
+        .chain(bindings.map(|b| &b.expr))
+        .chain(c.tasks.iter().flat_map(Task::inputs))
+    {
+        expr_reads(e, &mut out);
     }
     for a in &c.actions {
         stmt_reads(&a.body, &mut out);
