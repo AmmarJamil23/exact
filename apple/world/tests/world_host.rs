@@ -1080,6 +1080,26 @@ fn c_abi_failed_set_aside_does_not_overwrite_world_save() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn saves_stay_with_the_directory_locked_at_mount() {
+    use exact_apple_world::SaveStore;
+    use std::{fs, os::unix::fs::symlink};
+
+    let root = scratch("alias");
+    let link = root.join("current");
+    let other = SaveStore::open(&root.join("other"), "world").unwrap();
+    symlink(".", &link).unwrap();
+    let first = SaveStore::open(&link, "world").unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink("other", &link).unwrap();
+    other.keep(b"two").unwrap();
+    first.keep(b"one").unwrap();
+    assert_eq!(other.load().unwrap().unwrap(), b"two");
+    assert_eq!(fs::read(root.join("world.save")).unwrap(), b"one");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn c_abi_second_mount_on_locked_directory_refuses_and_releases_cleanly() {
     let dir = scratch("locked");
