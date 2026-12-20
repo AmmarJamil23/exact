@@ -591,6 +591,17 @@ extension FoldHostProbeMain {
     check(
       guide.layoutFrame.height == 620 && probe_scroll().content.height == 620,
       "missed native content guide change")
+    let unchanged = probe_scroll_calls()
+    host.snapshot?.header.revision += 1
+    sampleScrollGeometry(host)
+    check(probe_scroll_calls() == unchanged, "unchanged guides reported on the next scene")
+    scroll.adjustedContentInsetDidChange()
+    settle()
+    check(probe_scroll_calls() == unchanged, "unchanged adjustment reported twice")
+    scroll.contentInset.top = 13.5
+    scroll.adjustedContentInsetDidChange()
+    settle()
+    check(probe_scroll().adjusted.top == 13.5, "missed a fractional inset change")
     let active = probe_scroll_calls()
     scroll.adjustedContentInsetDidChange()
     host.snapshot?.header.revision += 1
@@ -605,8 +616,23 @@ extension FoldHostProbeMain {
     probe_scroll_fields(31)
     sampleScrollGeometry(host)
     check(probe_scroll().frame.y == 110, "returning reader missed current position")
+    let restored = probe_scroll_calls()
+    probe_scroll_fields(0)
+    host.snapshot?.header.revision += 1
+    sampleScrollGeometry(host)
+    probe_scroll_fields(31)
+    host.snapshot?.header.revision += 1
+    sampleScrollGeometry(host)
+    check(probe_scroll_calls() == restored + 1, "lost a fresh reader at an unchanged offset")
     scroll.removeFromSuperview()
     settle()
     check(probe_scroll().frame.height == 0, "kept detached scroll measurement")
+    let detached = probe_scroll_calls()
+    host.snapshot?.header.revision += 1
+    sampleScrollGeometry(host)
+    check(probe_scroll_calls() == detached, "detachment reported twice")
+    parent.addSubview(scroll)
+    settle()
+    check(probe_scroll().frame.height == 120, "reattachment lost scroll measurement")
   }
 }

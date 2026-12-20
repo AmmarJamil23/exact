@@ -539,3 +539,33 @@ fn seeded_script_checks_exports_and_wakes_a_display_for_typed_results() {
     }
     assert_eq!(display.host.text("result").as_deref(), Some("Total: 42"));
 }
+
+#[test]
+fn seeded_keydown_can_suppress_the_default_without_enabling_other_commands() {
+    let src = r#"component App:
+  state count = 0
+  action handle(key: string):
+    if key == "Enter":
+      count = count + 1
+      preventDefault()
+  action increment:
+    count = count + 10
+  view:
+    column keydown=handle:
+      text `${count}` testId="total"
+      button "Increment" press=increment
+"#;
+    let compile = |body: &str| contract::compile(&src.replace("preventDefault()", body)).unwrap();
+    for (body, expected) in [("preventDefault()", "1"), ("", "11")] {
+        let mut display = Display::boot(compile(body), (320, 240), 96).unwrap();
+        for input in [
+            Expose,
+            Stroke("Tab", Held::default(), false),
+            Stroke("Enter", Held::default(), false),
+        ] {
+            display.dispatch(input, |f, _| Ok(f)).unwrap();
+        }
+        assert_eq!(display.host.text("total").as_deref(), Some(expected));
+    }
+    refused(compile("preventDefault()\n      focus(\"total\")"), "focus");
+}

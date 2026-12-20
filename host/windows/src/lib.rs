@@ -176,7 +176,10 @@ impl Program {
             return Err("Windows preview cannot load native modules".into());
         }
         let mut command = None;
-        exact_core_plan::any_command(&plan, |name, _| {
+        exact_core_plan::any_command(&plan, |name, arity| {
+            if name == "preventDefault" && arity == 0 {
+                return false;
+            }
             command.get_or_insert_with(|| name.to_owned());
             true
         });
