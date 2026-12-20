@@ -1,46 +1,63 @@
-use super::verify;
+use super::{verify, HashSet, Plan};
+use std::fmt::Write;
+
+// A missing, undefined or local symbol cannot serve as a JNI export. A weak definition can.
+fn check_packages(plan: &Plan, readers: &[(&str, &[&str], bool)]) {
+    let count: usize = readers
+        .iter()
+        .map(|(_, methods, _)| 1 + methods.len())
+        .sum();
+    for kinds in [
+        [None, Some('T')],
+        [Some('U'), Some('T')],
+        [Some('t'), Some('W')],
+    ] {
+        for mask in 0..(1 << count) {
+            let mut bits = (0..count).map(|i| mask & (1 << i) != 0);
+            let mut valid = true;
+            let mut installed = |required| {
+                let present = bits.next().unwrap();
+                valid &= present == required;
+                present
+            };
+            let mut classes = HashSet::new();
+            let mut symbols = String::new();
+            for &(class, methods, required) in readers {
+                if installed(required) {
+                    classes.insert(format!("exact.android.{class}"));
+                }
+                let jni = class.replace('.', "_");
+                for method in methods {
+                    if let Some(kind) = kinds[usize::from(installed(required))] {
+                        writeln!(symbols, "00000100 {kind} Java_exact_android_{jni}_{method}")
+                            .unwrap();
+                    }
+                }
+            }
+            for table in [symbols.as_str(), symbols.trim_end()] {
+                assert_eq!(
+                    verify(plan, false, &classes, table).is_ok(),
+                    valid,
+                    "expected {readers:?}, packaged {classes:?} and\n{symbols}"
+                );
+            }
+        }
+    }
+}
 
 #[test]
 fn each_screen_reader_needs_its_own_class_and_export() {
-    let readers = [
-        ("power.WakeNative", "takeDelta"),
-        ("OrientationNative", "sample"),
-    ];
-    let wake = r#" wakelock="screen""#;
-    let lock = r#" orientationlock="current""#;
-    for (props, attrs) in ["", wake, lock, &format!("{wake}{lock}")]
-        .into_iter()
-        .enumerate()
-    {
-        let plan =
-            contract::compile(&format!("component App:\n  view:\n    column{attrs}\n")).unwrap();
-        for dex in 0..4 {
-            let classes = readers
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| dex & (1 << i) != 0)
-                .map(|(_, (name, _))| format!("exact.android.{name}"))
-                .collect();
-            for exports in 0..4 {
-                for kinds in [['U', 'T'], ['t', 'W']] {
-                    let table = readers
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (name, method))| {
-                            let kind = kinds[(exports >> i) & 1];
-                            format!(
-                                "00000100 {kind} Java_exact_android_{}_{method}\n",
-                                name.replace('.', "_")
-                            )
-                        })
-                        .collect::<String>();
-                    assert_eq!(
-                        verify(&plan, false, &classes, &table).is_ok(),
-                        props == dex && props == exports,
-                        "props {props}, dex {dex}, exports {exports}\n{table}"
-                    );
-                }
-            }
+    for wake in ["", r#" wakelock="screen""#] {
+        for lock in ["", r#" orientationlock="current""#] {
+            let source = format!("component App:\n  view:\n    column{wake}{lock}\n");
+            let plan = contract::compile(&source).unwrap();
+            check_packages(
+                &plan,
+                &[
+                    ("power.WakeNative", &["takeDelta"], !wake.is_empty()),
+                    ("OrientationNative", &["sample"], !lock.is_empty()),
+                ],
+            );
         }
     }
 }
@@ -56,23 +73,12 @@ fn only_date_apps_ship_the_native_picker() {
         let plan = contract::compile(&format!("component App:\n  view:\n    {control}\n")).unwrap();
         let stub = ["exact.android.ExactPickerHostStubKt".to_owned()].into();
         assert!(verify(&plan, false, &stub, "").is_err());
-        for present in [false, true] {
-            let classes = present
-                .then(|| "exact.android.ExactPickerHost".to_owned())
-                .into_iter()
-                .collect();
-            assert_eq!(
-                verify(&plan, false, &classes, "").is_ok(),
-                required == present,
-                "{control}, present={present}"
-            );
-        }
+        check_packages(&plan, &[("ExactPickerHost", &[], required)]);
     }
 }
 
 #[test]
 fn every_windowed_list_needs_the_complete_placement_bridge_and_plain_apps_omit_it() {
-    let class = "exact.android.PlacementNative";
     let exports = ["scale", "answer", "scroll"];
     let chat = include_str!("../../../hybrid/tests/fixtures/list-placement/app.contract");
     let start = chat.replace(r#"scroll-start="end" scrollFollowEnd=true"#, "");
@@ -82,24 +88,7 @@ fn every_windowed_list_needs_the_complete_placement_bridge_and_plain_apps_omit_i
         (chat, true),
     ] {
         let plan = contract::compile(source).unwrap();
-        for mask in 0..16 {
-            let classes = (mask & 8 != 0)
-                .then(|| class.to_string())
-                .into_iter()
-                .collect();
-            let symbols = exports
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| mask & (1 << index) != 0)
-                .map(|(_, method)| {
-                    format!("00000100 T Java_exact_android_PlacementNative_{method}\n")
-                })
-                .collect::<String>();
-            assert_eq!(
-                verify(&plan, false, &classes, &symbols).is_ok(),
-                mask == if selected { 15 } else { 0 }
-            );
-        }
+        check_packages(&plan, &[("PlacementNative", &exports, selected)]);
     }
 }
 
@@ -112,30 +101,7 @@ fn wall_clock_needs_both_sides_only_when_exact_time_is_read() {
             "component App:\n  view:\n    text \"Hello\"\n"
         };
         let plan = contract::compile(source).unwrap();
-        for class in [false, true] {
-            let classes = class
-                .then(|| "exact.android.WallClockNative".to_owned())
-                .into_iter()
-                .collect();
-            for (create_kind, refresh_kind) in [("T", "T"), ("T", "U"), ("U", "T"), ("U", "U")] {
-                let symbols = format!(
-                    "00000100 {create_kind} Java_exact_android_WallClockNative_create\n\
-                     00000200 {refresh_kind} Java_exact_android_WallClockNative_refresh\n"
-                );
-                let both_exported = create_kind == "T" && refresh_kind == "T";
-                let none_exported = create_kind == "U" && refresh_kind == "U";
-                let expected = if reads {
-                    class && both_exported
-                } else {
-                    !class && none_exported
-                };
-                assert_eq!(
-                    verify(&plan, false, &classes, &symbols).is_ok(),
-                    expected,
-                    "reads={reads} class={class} create={create_kind} refresh={refresh_kind}"
-                );
-            }
-        }
+        check_packages(&plan, &[("WallClockNative", &["create", "refresh"], reads)]);
     }
 }
 
@@ -149,23 +115,7 @@ fn open_url_requires_both_sides_of_the_bridge_and_hello_links_neither() {
     )
     .unwrap();
     for (plan, required) in [(&open, true), (&hello, false)] {
-        for class in [false, true] {
-            let classes = class
-                .then(|| "exact.android.OpenUrlNative".to_owned())
-                .into_iter()
-                .collect();
-            for exported in [false, true] {
-                let symbol = if exported {
-                    "00000100 T Java_exact_android_OpenUrlNative_take"
-                } else {
-                    ""
-                };
-                assert_eq!(
-                    verify(plan, false, &classes, symbol).is_ok(),
-                    required == class && required == exported
-                );
-            }
-        }
+        check_packages(plan, &[("OpenUrlNative", &["take"], required)]);
     }
 }
 
@@ -177,18 +127,6 @@ fn root_settings_require_both_the_class_and_export_only_for_persisted_slots() {
             "component App\n  state count = 0{marker}\n  view\n    text `${{count}}`\n"
         ))
         .unwrap();
-        for class in [false, true] {
-            let classes = class
-                .then(|| "exact.android.SettingsNative".to_owned())
-                .into_iter()
-                .collect();
-            for kind in ["T", "U"] {
-                let symbol = format!("00000100 {kind} Java_exact_android_SettingsNative_createApp");
-                assert_eq!(
-                    verify(&plan, false, &classes, &symbol).is_ok(),
-                    persist == class && persist == (kind == "T")
-                );
-            }
-        }
+        check_packages(&plan, &[("SettingsNative", &["createApp"], persist)]);
     }
 }
