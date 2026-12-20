@@ -1161,6 +1161,21 @@ fn seeded_native_guard_removes_only_dead_dependency_reads() {
         assert_eq!(location.file, Path::new("node_modules/client/index.js"));
         assert_eq!(location.line, 1);
     }
+    let tail = "/* 𐐀 */ navigator !== 'undefined' && console.log(1); ";
+    let source = format!(
+        "typeof\n{tail}const agent = navigator.x; export function read() {{ return agent; }}"
+    );
+    std::fs::write(package.join("index.js"), source).unwrap();
+    let error = build(&tools, &req).unwrap_err();
+    assert!(
+        error.message.contains("`navigator` in package `client`"),
+        "{error}"
+    );
+    let loc = error.location.unwrap();
+    assert_eq!(
+        (loc.line, loc.col),
+        (2, 1 + tail.encode_utf16().count() as u32)
+    );
     compare_native_guards(&tools, &req);
 }
 

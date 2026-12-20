@@ -1,7 +1,7 @@
 //! Native bundle inputs only. A global esbuild define would also erase live reads.
 use oxc_allocator::Allocator;
 use oxc_ast::{
-    ast::{BinaryExpression, Expression, IdentifierReference, UnaryOperator},
+    ast::{BinaryExpression, BinaryOperator, Expression, IdentifierReference, UnaryOperator},
     AstKind,
 };
 use oxc_parser::Parser;
@@ -78,10 +78,21 @@ fn rewrite(text: &str, ty: SourceType) -> Option<String> {
                 flags.is_with() || flags.contains_direct_eval()
             })
         {
-            // Leave the comparison, branch selection and var hoisting to esbuild.
-            out.push_str(&text[end..id.span.start as usize]);
-            out.push_str("void 0");
-            end = id.span.end as usize;
+            // Keep line breaks and UTF-16 columns for esbuild's source map.
+            // A leading ! also separates the constant from an adjacent return.
+            out.push_str(&text[end..cmp.span.start as usize]);
+            let equal = matches!(
+                cmp.operator,
+                BinaryOperator::Equality | BinaryOperator::StrictEquality
+            );
+            let mut literal = if equal { "!0" } else { "!1" }.chars();
+            for c in cmp.span.source_text(text).chars() {
+                match c {
+                    '\n' | '\r' | '\u{2028}' | '\u{2029}' => out.push(c),
+                    _ => out.extend((0..c.len_utf16()).map(|_| literal.next().unwrap_or(' '))),
+                }
+            }
+            end = cmp.span.end as usize;
         }
     }
     (end != 0).then(|| {
