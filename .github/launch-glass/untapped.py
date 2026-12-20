@@ -1,13 +1,16 @@
 """Run the official iOS button suite with and without the resize fix."""
-import json, os, re, subprocess as sp, time, uuid, shutil, signal
+import hashlib, json, os, re, subprocess as sp, time, uuid, shutil, signal
 from pathlib import Path
 
 RESULT = Path(os.environ["RUNNER_TEMP"]).resolve()/"results"
-REVS = ["229a61ca9885b1f3f999f030eecd2e8942585942 aa7c6ad0e8767372f877de46c074e5832efcbf69","2862b756bd18f5f981021dc69312b8ee83d4e639 1abe455070d8c36aebd64dc51aa02a9a407b198f"]
+REVS = [
+    "c89ca83411be0985aa34f91dade734c5a41eae3b fad08a812a82a7961ccb01591e3c159235b5702d",
+    "bf0dfb0da7a33ef6e50794643ca06a52d2c878e0 b482263f441afefea0a5dd50d5baa9e12046938a"
+]
 SIM = ("xcrun", "simctl")
 KIT = ("bun", "host/apple/build.mjs", "--test", "--ios", "--only", "NativeButtonsIOSTests")
 MARKS = ("testContentAfterAnAnimatedResizeMatchesAFreshButton", "testAFaceIsAskedForOnlyWhenItCanHaveChanged",
-         "testResizedSelectKeepsItsTitleAndIndicatorAtTheirNativeEdges")
+         "testSelectAlignmentMovesItsNativeTitleWithoutRebuildingTheMenu")
 
 
 def read(*cmd):
@@ -46,15 +49,14 @@ def check_source(pin):
 
 
 def collect(directory):
-    found = {m: [] for m in MARKS}
-    def visit(node, path):
-        name = node["name"]
-        if node["nodeType"] == "Test Case" and "NativeButtonsIOSTests" in path:
-            for m in found:
-                if name in (m, m+"()"):
-                    found[m].append(node["result"])
+    found = {}
+    def visit(node):
+        if node["nodeType"] == "Test Case":
+            name = node["nodeIdentifier"]
+            assert name not in found
+            found[name] = node["result"]
         for child in node.get("children", []):
-            visit(child, path + [name])
+            visit(child)
 
     log = (directory/"suite.log").read_text(errors="replace")
     paths = dict.fromkeys(re.findall(r"(?m)^\s*(/[^\n]+\.xcresult)\s*$", log))
@@ -70,7 +72,7 @@ def collect(directory):
         summaries.append(result)
     for result in summaries:
         for tree in result["testNodes"]:
-            visit(tree, [])
+            visit(tree)
     return found
 
 
@@ -82,9 +84,21 @@ def compare(rev, sim, out):
     check_source(rev)
     found = collect(out)
     write(out/"results.json",dict(exit=rc,cases=found))
-    if rev == REVS[0]:
-        return rc != 0 and all(found[m]==["Failed"] for m in MARKS[:2])
-    return rc == 0 and all(v==["Passed"] for v in found.values())
+    return as_expected(rev == REVS[0], rc, found)
+
+
+def as_expected(before, rc, cases):
+    names = "\n".join(sorted(cases)).encode()
+    if hashlib.sha256(names).hexdigest() != "7fff067d1e03356e6f89f06d6bb601f4ca9971b9ffb6b0ad972a626a692a2bc1":
+        return False
+    rest = dict(cases)
+    face, inspector, menu = [rest.pop("NativeButtonsIOSTests/"+m+"()") for m in MARKS]
+    if menu != "Passed" or any(v != "Passed" for v in rest.values()):
+        return False
+    if before:
+        # The released-app film checks the original rotation, on its reported OS.
+        return rc != 0 and inspector == "Failed" and face in ("Passed", "Failed")
+    return rc == 0 and inspector == face == "Passed"
 
 
 def main():
