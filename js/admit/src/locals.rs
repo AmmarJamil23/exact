@@ -1,9 +1,9 @@
 use oxc_allocator::Allocator;
 use oxc_ast::{
     ast::{
-        AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression,
-        ForStatementInit, SimpleAssignmentTarget, Statement, UnaryOperator,
-        VariableDeclarationKind,
+        AssignmentOperator, AssignmentTarget, BinaryOperator, Expression, ForStatementInit,
+        SimpleAssignmentTarget, Statement, UnaryOperator,
+        VariableDeclarationKind::{Const, Let},
     },
     AstKind,
 };
@@ -209,14 +209,18 @@ fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) 
         return false;
     }
     let known = |id: Option<ReferenceId>| id.is_some_and(|r| numbers.contains(&r));
+    let local = |target: &SimpleAssignmentTarget<'_>| match target {
+        SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => known(id.reference_id.get()),
+        _ => false,
+    };
     let operand = |expr| numeric(expr, numbers, depth + 1);
     match expr.without_parentheses() {
         Expression::NumericLiteral(_) => true,
         Expression::Identifier(id) => known(id.reference_id.get()),
-        Expression::UpdateExpression(update) => match &update.argument {
-            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => known(id.reference_id.get()),
-            _ => false,
-        },
+        Expression::UpdateExpression(update) => local(&update.argument),
+        Expression::AssignmentExpression(a) => {
+            a.left.as_simple_assignment_target().is_some_and(local)
+        }
         Expression::UnaryExpression(unary) => match unary.operator {
             UnaryOperator::UnaryPlus => true,
             UnaryOperator::UnaryNegation => operand(&unary.argument),
@@ -281,34 +285,26 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
     let mut numbers = HashSet::new();
     for symbol in scopes.symbol_ids() {
         let decl_id = scopes.symbol_declaration(symbol);
-        let AstKind::VariableDeclarator(decl) = nodes.kind(decl_id) else {
-            continue;
-        };
         let parent = nodes.parent_id(decl_id);
-        let AstKind::VariableDeclaration(vars) = nodes.kind(parent) else {
+        let (AstKind::VariableDeclarator(decl), AstKind::VariableDeclaration(vars)) =
+            (nodes.kind(decl_id), nodes.kind(parent))
+        else {
             continue;
         };
         let scope = scopes.symbol_scope_id(symbol);
-        if !matches!(decl.id, BindingPattern::BindingIdentifier(_))
+        if !decl.id.is_binding_identifier()
             || !scopes.symbol_redeclarations(symbol).is_empty()
             || !decl.init.as_ref().is_some_and(independent_number)
             // Other segments can write a mutable module binding.
-            || (scope == scopes.root_scope_id() && vars.kind != VariableDeclarationKind::Const)
-        {
-            continue;
-        }
-        if scopes
-            .get_resolved_references(symbol)
-            .any(|r| r.is_write() && !preserves_number(nodes.parent_kind(r.node_id())))
+            || (scope == scopes.root_scope_id() && vars.kind != Const)
+            || scopes.get_resolved_references(symbol)
+                .any(|r| r.is_write() && !preserves_number(nodes.parent_kind(r.node_id())))
         {
             continue;
         }
 
         let refs = scopes.get_resolved_reference_ids(symbol);
-        if matches!(
-            vars.kind,
-            VariableDeclarationKind::Let | VariableDeclarationKind::Const
-        ) {
+        if matches!(vars.kind, Let | Const) {
             numbers.extend(refs);
         } else if vars.kind.is_var() {
             let Some(end) = initialized_until(semantic, parent) else {
