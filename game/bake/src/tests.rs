@@ -15,18 +15,12 @@ const SMALL_VIEW: ViewFacts = ViewFacts {
 };
 
 fn drift_spec() -> BakeSpec {
+    use exact_game_drift::hosted_with_bundle_for;
     BakeSpec {
         name: "drift",
         renderer: RendererKind::Standard,
         producers: exact_game_drift::interactive::producers,
-        make_world: |caps, eager| {
-            exact_game_drift::hosted_with_bundle_for(
-                exact_game_drift::Args::default(),
-                None,
-                caps,
-                eager,
-            )
-        },
+        make_world: |caps, eager| hosted_with_bundle_for(Default::default(), None, caps, eager),
         view: SMALL_VIEW,
         frames: 8,
         period_ns: PERIOD,
@@ -37,18 +31,12 @@ fn drift_spec() -> BakeSpec {
 }
 
 fn greybox_spec() -> BakeSpec {
+    use exact_game_greybox::hosted_with_bundle_for;
     BakeSpec {
         name: "greybox",
         renderer: RendererKind::ForPost,
         producers: exact_game_greybox::host::producers,
-        make_world: |caps, eager| {
-            exact_game_greybox::hosted_with_bundle_for(
-                exact_game_greybox::Args::default(),
-                None,
-                caps,
-                eager,
-            )
-        },
+        make_world: |caps, eager| hosted_with_bundle_for(Default::default(), None, caps, eager),
         view: SMALL_VIEW,
         frames: 8,
         period_ns: PERIOD,
@@ -869,4 +857,14 @@ fn fs_main() -> @location(0) vec4f {
             .expect("verify_bundle succeeds for Vulkan bundle with render_shaders");
         assert_eq!(verified.bundle_sha256, report.bundle_sha256);
     }
+}
+
+#[test]
+fn seeded_capture_requires_the_target_capabilities() {
+    let spec = BakeSpec {
+        make_world: |_, eager| (greybox_spec().make_world)(Capabilities(0), eager),
+        ..greybox_spec()
+    };
+    let result = capture_shaders(&spec, TargetKind::MetalMacOs);
+    assert!(result.is_err_and(|e| e.contains("capabilities")));
 }

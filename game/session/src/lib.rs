@@ -320,10 +320,12 @@ impl<V: ViewStorage> Session<V> {
         self.capabilities = capabilities;
     }
 
-    /// The GPU capabilities the host granted for this session.
+    /// The renderer's capabilities, or the host's grant before the world is made.
     #[inline]
     pub fn capabilities(&self) -> Capabilities {
-        self.capabilities
+        self.renderer
+            .as_ref()
+            .map_or(self.capabilities, Renderer::capabilities)
     }
 
     /// Makes the world the origin `of` gives, which it calls under the session's

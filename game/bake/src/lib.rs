@@ -3,9 +3,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
-use exact_game_host::{
-    Format, Frame, FrameClock, HostTime, Input, Made, Refusal, ViewFacts, WallTime,
-};
+use exact_game_host::{Format, Frame, FrameClock, HostTime, Input, Refusal, ViewFacts, World};
 use exact_game_hosted::HostedWorld;
 use exact_game_render_core::{Renderer, Row, Selection, ShaderKeys, TableBuilder};
 use exact_gpu_bake::{
@@ -677,24 +675,17 @@ fn capture_shaders_inner(
         }
     }
 
-    let table = expected_table_inner(
-        spec.name,
-        spec.renderer,
-        spec.producers,
-        spec.compute_shaders,
-        spec.render_shaders,
-        target,
-    )?;
-    let made = (spec.make_world)(target.capabilities(), true)
-        .map_err(|e| format!("{}: construct hosted world failed: {}", spec.name, e.0))?
-        .into_made(None, WallTime(0))
-        .map_err(|e| format!("{}: into_made failed: {}", spec.name, e.0))?;
-    let Made::Ready { mut world, .. } = made else {
+    let table = expected_table_with_assets(spec, target)?;
+    let caps = target.capabilities();
+    let mut world = (spec.make_world)(caps, true)
+        .map_err(|e| format!("{}: construct hosted world failed: {}", spec.name, e.0))?;
+    let actual = world.session().capabilities();
+    if actual != caps {
         return Err(format!(
-            "{}: fresh bake world unexpectedly set save aside",
+            "{}: renderer capabilities {actual:?} differ from {caps:?}; pass the target capabilities to the renderer",
             spec.name
         ));
-    };
+    }
 
     world
         .shaders(target.target_format(), 1, &mut |_| Ok(()))
