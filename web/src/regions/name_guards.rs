@@ -63,7 +63,7 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
                 continue;
             }
             let id = id as u32;
-            if let Some(name) = direct_name_guard(plan, region.subject) {
+            if let Some(name) = direct_name_guard(plan, region.subject, false) {
                 guards.indexed.insert(id);
                 guards.by_name.entry(name.into()).or_default().push(id);
                 guards.names.insert(id, name.into());
@@ -96,23 +96,37 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
     })
 }
 
-pub(super) fn direct_name_guard<'a>(plan: &'a Plan<'_>, code: Code) -> Option<&'a str> {
-    use Opcode::{Call, Eq, Field, LoadSlot, Return, Str};
+pub(super) fn direct_name_guard<'a>(plan: &'a Plan, code: Code, split: bool) -> Option<&'a str> {
+    use Opcode as O;
+    let router = u64::from(plan.router?.0);
     let ops = exact_plan::bytecode::instructions(plan.code(code))
-        .map(|op| op.map(|op| (op.op, op.args[0])))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let name = match ops.as_slice() {
-        [(LoadSlot, slot), (Call, top), (Field, 1), (Str, name), (Eq, _), (Return, _)]
-        | [(Str, name), (LoadSlot, slot), (Call, top), (Field, 1), (Eq, _), (Return, _)]
-            if *top == Stdlib::Top as u64
-                && plan.router.is_some_and(|id| u64::from(id.0) == *slot) =>
+        .map(|op| op.ok().map(|i| (i.op, i.args[0])))
+        .collect::<Option<Vec<_>>>()?;
+    // For a split, the right side of flag && test is required even when
+    // the flag starts false. A cold document must still evaluate the flag.
+    let test = match ops.as_slice() {
+        [(O::LoadSlot | O::LoadDerive, _), tail @ .., (O::Jump, _), (O::LoadLocal, 0), (O::DropLocal, _), (O::Return, _)]
+            if split =>
         {
-            *name as usize
+            let [(O::BindLocal, _), (O::LoadLocal, 0), (O::JumpIfFalse, _), (O::DropLocal, _), test @ ..] =
+                tail.strip_prefix(&[(O::Not, 0)]).unwrap_or(tail)
+            else {
+                return None;
+            };
+            test
         }
+        [test @ .., (O::Return, _)] => test,
         _ => return None,
     };
-    plan.strings.get(name)
+    match test {
+        [(O::LoadSlot, slot), (O::Call, top), (O::Field, 1), (O::Str, name), (O::Eq, _)]
+        | [(O::Str, name), (O::LoadSlot, slot), (O::Call, top), (O::Field, 1), (O::Eq, _)]
+            if *slot == router && *top == Stdlib::Top as u64 =>
+        {
+            plan.strings.get(*name as usize)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn unmatched_name_guard(plan: &Plan, id: u32) -> bool {

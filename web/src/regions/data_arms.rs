@@ -40,7 +40,7 @@ pub(super) const GROUP: &str = "$group:";
 /// at its own lexical depth, even inside the implicit not-found conditional.
 fn direct<'p>(plan: &'p Plan, id: usize) -> Option<&'p str> {
     let row = &plan.regions[id];
-    if let Some(name) = super::direct_name_guard(plan, row.subject) {
+    if let Some(name) = super::direct_name_guard(plan, row.subject, true) {
         return Some(name);
     }
     let test = exact_plan::bytecode::instructions(plan.code(row.subject))
@@ -97,11 +97,8 @@ impl RouteTargets {
             return;
         };
         if self.seen.is_empty() {
-            let names: BTreeSet<String> = plan
-                .routes
-                .iter()
-                .map(|r| plan.str(r.name).into())
-                .collect();
+            let routes = plan.routes.iter().map(|r| plan.str(r.name).to_owned());
+            let names = BTreeSet::from_iter(routes);
             for (id, row) in plan.regions.iter().enumerate() {
                 if row.kind != RegionKind::When {
                     continue;
@@ -133,8 +130,7 @@ impl RouteTargets {
         }
         let routes = self.possible.get(&id)?;
         match routes.len() {
-            0 => None,
-            1 => routes.first().cloned(),
+            0 | 1 => routes.first().cloned(),
             n if n * 2 <= total => Some(format!(
                 "{GROUP}{}",
                 routes.iter().cloned().collect::<Vec<_>>().join("+")
