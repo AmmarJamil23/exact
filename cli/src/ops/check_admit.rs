@@ -201,10 +201,9 @@ pub(super) fn push_admission_missing(
             Some(ids) => mapped_ranges(ctx, &sources, ids),
             None => ranges_for_key(ctx, &sources, key),
         };
-        let wrap = match (ctx.host, key.as_str(), sites) {
-            ("ios", "value.style.user_select", Some(ids)) => selection_wrap(ctx.plan, ids),
-            _ => None,
-        };
+        let wrap = sites
+            .filter(|_| ctx.host == "ios" && key == "value.style.user_select")
+            .and_then(|ids| selection_wrap(ctx.plan, ids));
         let hint = if wrap.is_some() {
             Some(r#"For native selection on a standalone label, remove `overflow-wrap="anywhere"` from the label and its containers. To wrap long words, try `overflow-wrap="break-word"` on the selectable label. This can increase its minimum width."#.into())
         } else if key == "regions.container" && !ranges.is_empty() && sites.is_none() {
