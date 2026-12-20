@@ -1,6 +1,86 @@
 use super::*;
 use std::fs;
 
+fn sample(width: u32, height: u32) -> Vec<u8> {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&[0, 67, 134, 201].repeat((width * height) as usize))
+        .unwrap();
+    writer.finish().unwrap();
+    png
+}
+
+#[test]
+fn seeded_picture_needs_a_current_file_within_the_read_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Preview.PNG");
+    fs::write(&path, sample(2049, 1)).unwrap();
+    let mut folder = Folder::open(temp.path()).unwrap();
+    let slot = PicturePreview::default();
+    let first = folder.read("", 0).unwrap().entries.remove(0).id;
+    assert!(folder.picture("Preview.PNG", &slot).is_err());
+    let current = folder.read("", 0).unwrap().entries.remove(0).id;
+    assert!(folder.picture(&first, &slot).is_err());
+    assert!(folder.picture(&current, &slot).is_ok());
+    fs::write(&path, sample(8193, 1)).unwrap();
+    assert!(folder.picture(&current, &slot).is_err());
+    fs::File::create(&path)
+        .unwrap()
+        .set_len((8 << 20) + 1)
+        .unwrap();
+    assert!(folder.picture(&current, &slot).is_err());
+    #[cfg(unix)]
+    {
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        fs::write(outside.path(), sample(1, 1)).unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(outside.path(), path).unwrap();
+        assert!(folder.picture(&current, &slot).is_err());
+    }
+}
+
+#[test]
+fn seeded_only_the_current_picture_in_its_window_can_paint() {
+    use exact_windows::{Display, Input};
+    struct Preview(PicturePreview);
+    impl Sources for Preview {
+        const NAMES: &'static [&'static str] = &["photo"];
+        fn preview(&self) -> Option<&PicturePreview> {
+            Some(&self.0)
+        }
+    }
+    impl Calls for Preview {
+        fn call(&mut self, _: &str, _: &[Value], _: Answer) {
+            panic!("an image cannot request a file");
+        }
+    }
+    let slot = PicturePreview::default();
+    let (old, ..) = slot.publish(&sample(2, 2)).unwrap();
+    let (current, ..) = slot.publish(&sample(13, 11)).unwrap();
+    let plan = |key| {
+        contract::compile(&format!(
+            r#"component App:
+  view:
+    image "{key}" width=13 height=11 background-color="white" aria-label="Picture"
+"#
+        ))
+        .unwrap()
+    };
+    assert!(exact_windows::Program::admit(plan(&current), "/").is_err());
+    let pixel = |slot, key| {
+        let mut display =
+            Display::with_calls(plan(key), Preview(slot), (24, 24), 96, || {}).unwrap();
+        display.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
+        display.host.presented().unwrap().frame.pixel(0, 0).unwrap()
+    };
+    assert_eq!(pixel(PicturePreview::default(), &current), 0xffffffff);
+    assert_eq!(pixel(slot.clone(), &old), 0xffffffff);
+    assert_eq!(pixel(slot, &current), 0xff366ba0);
+}
+
 #[test]
 fn seeded_preview_only_reads_small_text_on_the_current_page() {
     let temp = tempfile::tempdir().unwrap();
@@ -83,6 +163,8 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     for i in 0..513 {
         fs::write(temp.path().join(format!("Ticket {i:03}")), "tea").unwrap();
     }
+    let photo = temp.path().join("Ticket 129.png");
+    fs::rename(temp.path().join("Ticket 129"), &photo).unwrap();
     let mut folder = Folder::open(temp.path()).unwrap();
     let first = folder.read("", 0).unwrap();
     assert_eq!(first.entries.len(), PAGE);
@@ -246,6 +328,37 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     assert!(display.host.text("content").is_none());
     key(&mut display, "ArrowDown");
     assert!(display.host.text("preview-error").is_none());
+    assert!(display.host.find("photo").is_none());
+    fs::write(&photo, sample(13, 11)).unwrap();
+    click(&mut display, "preview");
+    assert_eq!(display.host.text("dimensions").as_deref(), Some("13 × 11"));
+    assert!(display.host.find("photo").is_some());
+    // The first sample is RGBA (0, 67, 134, 201) over the light or dark panel.
+    let painted = |display: &Display<DirectoryCalls>| {
+        display
+            .host
+            .presented()
+            .unwrap()
+            .frame
+            .pixels
+            .iter()
+            .any(|p| matches!(p, 0xff366ba0 | 0xff073e75))
+    };
+    assert!(painted(&display));
+    fs::write(&photo, b"invalid").unwrap();
+    display
+        .dispatch(Input::Resize((680, 510), 96), show)
+        .unwrap();
+    assert!(painted(&display));
+    display
+        .dispatch(Input::Resize((640, 480), 96), show)
+        .unwrap();
+    key(&mut display, "Escape");
+    assert!(display.host.find("photo").is_none());
+    assert!(!painted(&display));
+    click(&mut display, "preview");
+    assert!(display.host.text("preview-error").is_some());
+    assert!(display.host.find("photo").is_none());
     assert_eq!(
         click(&mut display, "previous"),
         (Some("Ticket 000".to_owned()), None)

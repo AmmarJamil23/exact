@@ -452,7 +452,14 @@ component App
         assert!(glass_swift.contains("UIGlassContainerEffect"));
         assert!(glass_swift.contains("buttonConfiguration("));
         assert!(buttons.contains(".prominentGlass()"));
-        assert!(!glass_swift.contains("SceneButton"));
+        for (at, _) in glass_swift.match_indices("SceneButton") {
+            let guard = glass_swift[..at]
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|line| line.starts_with('#'));
+            assert_eq!(guard, Some("#if BUTTON"), "glass builds without buttons");
+        }
     }
 }
 

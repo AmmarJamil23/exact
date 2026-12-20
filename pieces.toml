@@ -3849,6 +3849,8 @@ grow = [
   [255, "Check a chosen-document grant and foreground press, choose a new text file and publish it without replacement (LLP 1197 D1)."],
   [145, "Publish an opted-in audio window's play and pause controls without exposing track names or polling playback (LLP 1197 D1)."],
   [10, "Keep Pause available during a decoder change and retire the session on completion (LLP 1197 D1)."],
+  [79, "Preview one selected image on the folder worker and hand its pixels to the owning Windows display (LLP 1197 D1)."],
+  [9, "Draw two scaled keyboard focus borders without changing the DirectWrite label (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4083,6 +4085,7 @@ grow = [
   [20, "Recheck covering panels and paint CPU and hardware frames in one session colour scheme (LLP 1231 D3, LLP 1197 D5)."],
   [10, "Resolve native field colours inside the local desktop colour scheme (LLP 1231 D3)."],
   [23, "Deliver one committed text export per desktop press to a linked picker (LLP 1197 D1)."],
+  [7, "Let a native painter mark keyboard focus after label replay within the rounded clip (LLP 1231 D10)."],
 ]
 
 [[piece]]

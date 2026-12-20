@@ -1,4 +1,5 @@
 //! Every generated event has a web disposition. Only reached attachment mechanisms ship.
+use crate::control_emission::RowHooks;
 use exact_plan::{BindingsRow, EventKind, HandlersRow, NodesRow, Plan};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Carried {
@@ -402,7 +403,7 @@ pub(crate) fn direct_form_runtime() -> String {
         false,
         false,
         false,
-        &crate::control_emission::RowHooks::default(),
+        &Default::default(),
     )
 }
 fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
@@ -412,7 +413,7 @@ fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
         input,
         false,
         false,
-        &crate::control_emission::RowHooks {
+        &RowHooks {
             retired_events: hover(plan),
             root_capture: root_capture(plan),
             layout_pan: layout_pan(plan),
@@ -431,7 +432,7 @@ fn runtime_for(
     input: bool,
     owned: bool,
     routed: bool,
-    hooks: &crate::control_emission::RowHooks,
+    hooks: &RowHooks,
 ) -> String {
     let controls = hooks.control_dispatch;
     let retire = hooks.retired_events;
@@ -461,7 +462,12 @@ fn runtime_for(
         removal.push_str(include_str!("resize.js"));
     }
     if pointers || (hooks.menu_pointer && kinds.contains(&EventKind::Contextmenu)) {
-        removal.push_str(include_str!("pointer-payload.js"));
+        let owner = if pointers {
+            "e.currentTarget===window?activePointer.node:"
+        } else {
+            ""
+        };
+        removal.push_str(&include_str!("pointer-payload.js").replace("/*pointer.owner*/", owner));
     }
     if pointers {
         removal.push_str(include_str!("pointer.js"));
@@ -725,6 +731,19 @@ pub(crate) fn focus_loss(kinds: &[EventKind]) -> bool {
     kinds.contains(&EventKind::Blur) || kinds.contains(&EventKind::Focusout)
 }
 
+pub(crate) fn guard_patch(dom: &str) -> Result<String, String> {
+    // Enter once per patch, including a list's own patch outside the root turn.
+    // Descending into an ordinary child stays inside the same guard.
+    replace_once(
+        &dom.replace("patch(node,row.children)", "patchRows(node,row.children)"),
+        "function patch(",
+        concat!(
+            "let patching=0;function patch(...args){patching++;",
+            "try{patchRows(...args)}finally{patching--}}function patchRows(",
+        ),
+    )
+}
+
 pub(crate) fn retirement_turn(
     mut runtime: String,
     hover: bool,
@@ -781,7 +800,7 @@ pub(crate) fn row_wire(
     cold: bool,
     multi: bool,
     _input: bool,
-    rows: &crate::control_emission::RowHooks,
+    rows: &RowHooks,
     inert: &str,
     routed: bool,
 ) -> Result<(String, String), String> {
@@ -791,19 +810,13 @@ pub(crate) fn row_wire(
     } else {
         "node.onclick=row.press?node._door:null;"
     };
-    let click = if rows.retain_events {
-        format!(
-            "{}if(node.onclick!==(row.press?node._door:null)){press}",
-            rows.click
-        )
-    } else {
-        format!("{}{press}", rows.click)
-    };
-    let attaches = kinds.iter().any(|kind| multi || extended(*kind)) || rows.native_views;
-    let click = if !attaches {
-        click
-    } else {
-        attachment(multi, &click, rows.retain_events, rows.native_views)
-    };
+    let mut click = rows.click.to_owned();
+    if rows.retain_events {
+        click.push_str("if(node.onclick!==(row.press?node._door:null))");
+    }
+    click.push_str(press);
+    if rows.native_views || kinds.iter().any(|kind| multi || extended(*kind)) {
+        click = attachment(multi, &click, rows.retain_events, rows.native_views);
+    }
     Ok((helper, rows.runtime("", &click, inert)?))
 }

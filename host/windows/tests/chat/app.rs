@@ -211,6 +211,45 @@ fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
 }
 
 #[test]
+fn seeded_open_a_search_hit_in_context_and_return_to_the_same_reply() {
+    let mut messages = vec![serde_json::json!({"role":"user","content":"Tea"}); 1200];
+    for i in [2, 1187] {
+        messages[i] = serde_json::json!({"role":"assistant","content":"Tea"});
+    }
+    let mut app = open(&serde_json::json!({"messages": messages}).to_string());
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "tea").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    let key = |app: &mut Display<History>, name| {
+        let held = Held {
+            control: name == "Enter",
+            ..Held::default()
+        };
+        app.dispatch(Input::Stroke(name, held, false), |f, _| Ok(f))
+            .unwrap();
+    };
+    key(&mut app, "F5");
+    key(&mut app, "End");
+    assert_eq!(app.host.text("position").as_deref(), Some("1188 of 1200"));
+    key(&mut app, "Enter");
+    visible(&app, 1187);
+    key(&mut app, "ArrowUp");
+    assert_eq!(app.host.text("position").as_deref(), Some("1187 of 1200"));
+    assert_eq!(app.host.text("author").as_deref(), Some("You"));
+    key(&mut app, "Enter");
+    assert_eq!(app.host.field_text(face.field.node), "tea");
+    assert_eq!(app.host.text("position").as_deref(), Some("1188 of 1200"));
+    assert_eq!(app.host.text("matches").as_deref(), Some("2 matches"));
+    visible(&app, 1);
+    key(&mut app, "Enter");
+    let edit = draft.replace(0..3, "coffee").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert!(app.host.find("empty-search").is_some());
+    assert!(app.host.find("context").is_none());
+}
+
+#[test]
 fn seeded_keyboard_search_keeps_the_count_clear_of_the_field() {
     let mut app = open(
         r#"{"messages":[{"role":"user","content":"Tea"},{"role":"assistant","content":"Coffee"}]}"#,

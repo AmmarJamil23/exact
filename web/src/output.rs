@@ -126,22 +126,30 @@ pub(crate) fn document_sheet(css: &str) -> String {
     format!("{css}{DOCUMENT_BASE_CSS}")
 }
 
-/// The shell runs the same classic script at the same position for every visit.
-pub(crate) fn cache_session(page: &mut Page, files: &mut BTreeMap<String, Vec<u8>>) {
-    let Some(script) = page
-        .activation
-        .strip_prefix("<script>")
-        .and_then(|s| s.strip_suffix("</script>"))
-        .filter(|s| !s.contains("</script>"))
-    else {
-        return;
-    };
-    let digest = format!("{:x}", Sha256::digest(script.as_bytes()));
-    let file = format!("assets/session.{}.js", &digest[..12]);
-    files.insert(file.clone(), script.as_bytes().to_vec());
-    page.html.truncate(page.html.len() - page.activation.len());
-    page.activation = format!(r#"<script src="/{file}"></script>"#);
-    page.html.push_str(&page.activation);
+/// Hash the final script after CSS expansion. Keep its position and execution order.
+pub(crate) fn cache_session(
+    files: &mut BTreeMap<String, Vec<u8>>,
+    activations: &BTreeMap<String, std::ops::Range<usize>>,
+) {
+    for (document, range) in activations {
+        let html = files
+            .get_mut(document)
+            .expect("a published document exists");
+        let activation = std::str::from_utf8(&html[range.clone()]).expect("generated script");
+        let Some(script) = activation
+            .strip_prefix("<script>")
+            .and_then(|s| s.strip_suffix("</script>"))
+            .filter(|s| !s.contains("</script>"))
+        else {
+            continue;
+        };
+        let digest = format!("{:x}", Sha256::digest(script.as_bytes()));
+        let file = format!("assets/session.{}.js", &digest[..12]);
+        let bytes = script.as_bytes().to_vec();
+        let tag = format!(r#"<script src="/{file}"></script>"#);
+        html.splice(range.clone(), tag.bytes());
+        files.insert(file, bytes);
+    }
 }
 
 pub(crate) fn open_document(

@@ -360,6 +360,25 @@ extension FoldHostProbeMain {
           "view margins and readable region collapsed")
       }
     }
+    if #available(iOS 26.0, *) {
+      let all = probe_view_regions().edges
+      let zero: (Float, Float, Float, Float) = (0, 0, 0, 0)
+      probe_view_fields(0b101)
+      check(sampleViewGeometry(host), "missing margin-only sample")
+      let margin = probe_view_regions().edges
+      check(
+        margin.1 == all.1 && margin.2 == zero && margin.3 == zero && margin.4 == zero
+          && probe_guide().left == 0,
+        "margin-only reader sampled unrelated regions")
+      probe_view_fields(0b01_0011)
+      check(sampleViewGeometry(host), "missing readable-only sample")
+      let readable = probe_view_regions().edges
+      check(
+        readable.1 == zero && readable.2 == zero && readable.3 == all.3 && readable.4 == zero
+          && probe_guide().left == 30,
+        "readable region and guide lost their independent requests")
+      probe_view_fields(3)
+    }
     card.frame.size.height = 6
     card.layoutIfNeeded()
     check(sampleViewGeometry(host) && probe_guide().bottom == 0, "empty readable guide lost")

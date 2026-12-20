@@ -145,6 +145,11 @@ const KOTLIN_TESTS: &[(&str, &str, &str)] = &[
         "exact.modules.exact_auth_session.ExactAuthSessionAppContextLaunchTest",
     ),
     (
+        "oauth",
+        "android/test/ExactOAuthIdTokenTest.kt",
+        "exact.modules.exact_oauth.ExactOAuthIdTokenTest",
+    ),
+    (
         "sign-in",
         "android/test/ExactSignInDestroyTest.kt",
         "exact.modules.exact_sign_in.ExactSignInDestroyTest",
@@ -487,7 +492,7 @@ fn mutated(mut source: String, edits: &[(&str, &str)]) -> String {
     source
 }
 
-const KOTLIN_TEST_COUNT: usize = 39;
+const KOTLIN_TEST_COUNT: usize = 42;
 
 #[test]
 #[ignore = "needs a JDK, a Kotlin compiler, Robolectric and Android 15's instrumented platform"]
@@ -511,6 +516,85 @@ struct Seed {
 }
 
 const SEEDS: &[Seed] = &[
+    // An ID token is accepted whatever issuer it names.
+    Seed {
+        tag: "oauth-id-token-issuer",
+        dir: "oauth",
+        edits: &[("if (claims.opt(\"iss\") != issuer) {", "if (false) {")],
+        test: "anIdTokenIsHeldToItsIssuerClientAndExpiryBeforeItIsStored",
+        message: "sign-in accepted an ID token from another issuer",
+        failures: 1,
+    },
+    // An ID token is accepted whatever client it was issued to.
+    Seed {
+        tag: "oauth-id-token-client",
+        dir: "oauth",
+        edits: &[(
+            "if (clientId.isNullOrEmpty() || clientId !in audiences(claims)) {",
+            "if (false) {",
+        )],
+        test: "anIdTokenIsHeldToItsIssuerClientAndExpiryBeforeItIsStored",
+        message: "sign-in accepted an ID token for another client",
+        failures: 1,
+    },
+    // An ID token is accepted after it has expired.
+    Seed {
+        tag: "oauth-id-token-expiry",
+        dir: "oauth",
+        edits: &[(
+            "if (nowSecs - ID_TOKEN_LEEWAY_SECS > (exp as Number).toLong()) {",
+            "if (false) {",
+        )],
+        test: "anIdTokenIsHeldToItsIssuerClientAndExpiryBeforeItIsStored",
+        message: "sign-in accepted an ID token that expired",
+        failures: 1,
+    },
+    // A refresh may return an ID token for another subject.
+    Seed {
+        tag: "oauth-refresh-subject",
+        dir: "oauth",
+        edits: &[(
+            "if (refreshed.opt(\"sub\") != original.opt(\"sub\")) {",
+            "if (false) {",
+        )],
+        test: "aRefreshedIdTokenIsHeldToItsLoginsSubjectAndAudiences",
+        message: "a refresh accepted an ID token for another subject",
+        // The login that began without an ID token relies on the same comparison.
+        failures: 2,
+    },
+    // A refresh may return an ID token that drops one of the login's audiences.
+    Seed {
+        tag: "oauth-refresh-audiences",
+        dir: "oauth",
+        edits: &[(
+            "if (!audiences(refreshed).containsAll(audiences(original))) {",
+            "if (false) {",
+        )],
+        test: "aRefreshedIdTokenIsHeldToItsLoginsSubjectAndAudiences",
+        message: "a refresh accepted an ID token without an original audience",
+        failures: 1,
+    },
+    // A refresh stores its refresh token before it compares its ID token with the login's.
+    Seed {
+        tag: "oauth-refused-refresh-stores",
+        dir: "oauth",
+        edits: &[(
+            "                if (original != null && idClaims != null) requireSameLogin(original, idClaims)\n                if (outcome.refreshToken != null) {\n                    refreshToken = outcome.refreshToken\n                }\n",
+            "                if (outcome.refreshToken != null) {\n                    refreshToken = outcome.refreshToken\n                }\n                if (original != null && idClaims != null) requireSameLogin(original, idClaims)\n",
+        )],
+        test: "aRefreshedIdTokenIsHeldToItsLoginsSubjectAndAudiences",
+        message: "a refused refresh changed the session",
+        failures: 1,
+    },
+    // A login that began without an ID token is held to none a refresh returns.
+    Seed {
+        tag: "oauth-first-refreshed-id-token",
+        dir: "oauth",
+        edits: &[("                    if (original == null) originalIdClaims = idClaims\n", "")],
+        test: "aLoginWithoutAnIdTokenIsHeldToTheFirstOneARefreshReturns",
+        message: "a login without a sign-in ID token was not held to the first one refreshed",
+        failures: 1,
+    },
     // An application-context launch starts its Custom Tab without a task, which Android refuses.
     Seed {
         tag: "auth-session-new-task",

@@ -828,3 +828,102 @@ fn a_stamped_simulator_bundle_is_signed_without_device_entitlements() {
         assert!(!printed.contains("get-task-allow"), "{printed}");
     }
 }
+
+#[test]
+fn seeded_device_signing_is_explicit_and_private() {
+    let app = TempDir::new().unwrap();
+    make_app(app.path());
+    for key in ["sign-identity", "provisioning-profile", "device"] {
+        let quoted = format!("--{key} private-value");
+        let args = ["build".into(), "ios".into(), quoted, "--json".into()];
+        let env = exact_cli::run(&args, app.path());
+        assert_eq!(env.exit_code, 2);
+        assert!(!serde_json::to_string(&env)
+            .unwrap()
+            .contains("private-value"));
+    }
+    let pair = "--sign-identity=private-name --provisioning-profile private-path";
+    for flags in [
+        "--unsigned",
+        "--release",
+        "--plan",
+        "--sdk simulator",
+        "--profile app-drop",
+        "--store-input archive",
+        "--expect digest",
+        "--sign-identity private-duplicate",
+        "--unknown",
+    ] {
+        let output = Command::new(exact_bin())
+            .current_dir(app.path())
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .args(["build", "ios", "--json", "--device", "private-phone"])
+            .args(pair.split_whitespace())
+            .args(flags.split_whitespace())
+            .output()
+            .unwrap();
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(
+                !String::from_utf8_lossy(stream).contains("private-"),
+                "{flags}"
+            );
+        }
+        assert_eq!(output.status.code(), Some(2), "{flags}");
+    }
+    for args in [
+        "ios --sign-identity private-name",
+        "ios --provisioning-profile private-path",
+        "ios --device private-phone",
+        "ios --sign-identity - --provisioning-profile private-path",
+        "ios --sign-identity= --provisioning-profile private-path",
+        "linux --provisioning-profile private-path",
+        "android --device private-phone",
+        "macos --release --provisioning-profile private-path",
+    ] {
+        let args = format!("build {args} --json");
+        let args: Vec<_> = args.split_whitespace().map(String::from).collect();
+        let env = exact_cli::run(&args, app.path());
+        assert_eq!(env.exit_code, 2);
+        assert!(!serde_json::to_string(&env).unwrap().contains("private-"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_development_profile_and_keychain() {
+    let app = TempDir::new().unwrap();
+    let pack = TempDir::new().unwrap();
+    make_app(app.path());
+    make_host_pack(pack.path(), SdkTarget::Device);
+    assert!(Command::new("/usr/bin/python3")
+        .args(["-IB", "tests/build_ios/development.py"])
+        .arg(exact_bin())
+        .arg(app.path())
+        .arg(pack.path())
+        .env_remove("EXACT_TOOLCHAIN_ROOT")
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+fn seeded_signing_inventory_refuses_signed_and_simulator_code() {
+    use exact_toolchain::payload::unsigned_ios_file;
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("binary");
+    for (platform, signature, allowed) in [(2, false, true), (7, false, false), (2, true, false)] {
+        let mut bytes = host_executable();
+        let mut commands = vec![0x32u32, 24, platform, 0, 0, 0];
+        if signature {
+            commands.extend([0x1d, 16, 0, 0]);
+        }
+        bytes[16..20].copy_from_slice(&(3 + u32::from(signature)).to_le_bytes());
+        bytes[20..24].copy_from_slice(&(224 + 4 * commands.len() as u32).to_le_bytes());
+        for (word, value) in bytes[256..].chunks_exact_mut(4).zip(commands) {
+            word.copy_from_slice(&value.to_le_bytes());
+        }
+        fs::write(&file, bytes).unwrap();
+        assert_eq!(unsigned_ios_file(&file, true), allowed);
+        assert!(!unsigned_ios_file(&file, false));
+    }
+}

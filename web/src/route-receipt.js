@@ -3,7 +3,7 @@ if(published&&changed&&/*tabs{*//*tab-focus{*/!tabChanged&&traversing!==true&&/*
 /*}else{*//*}link-scroll*//*stack-hash{*/routeJump(changed,(!published||traversing!==true&&now.length>=old.length)&&top[5]);/*}else{*//*}stack-hash*/
 /*shell-travel{*/routeKeepControl(prev?.[0]!==top[0]||prev?.[5]!==top[5]);/*}else{*//*}shell-travel*/
 /*timed-commit{*/if(published&&(changed||traversing))routeRevision++;
-/*}else{*//*}timed-commit*//*split-blur{*/if(changed)turn.waits=null;
+/*}else{*//*}timed-commit*//*split-blur{*/if(prev?.[0]!==top[0])turn.waits=null;
 /*}else{*//*}split-blur*//*commit-blur{*/if(routeBlur.arrival){routeBlur.arrival=null;traversing=false;}
 else if(changed)routeBlur.restore=null;
 /*}else{*//*}commit-blur*/published=nav;}finally{publishing--;}

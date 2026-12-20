@@ -1,8 +1,16 @@
-//! Ad hoc signing for stamped Simulator bundles (LLP 1242 D3).
+//! Local signing for iOS development bundles (LLP 1242 D3).
+
+use exact_apple_stamp::{
+    plist::Entitlements,
+    stamp::{nested_code, SignBundle},
+    SdkTarget, StampError,
+};
+use exact_op::Request;
+use serde_json::{json, Value};
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub(crate) const SIGNER_VARIABLE: &str = "EXACT_IOS_SIGNER";
 
@@ -51,18 +59,112 @@ impl Signer {
     }
 }
 
-pub fn configured_for_simulator(unsigned: bool) -> Result<Option<Signer>, String> {
-    if unsigned {
-        return Ok(None);
+pub fn check_inputs(request: &Request) -> Result<(), &'static str> {
+    let arg = |key| request.string(key);
+    let identity = arg("sign-identity");
+    let profile = arg("provisioning-profile");
+    let ios_only = profile.is_some() || arg("device").is_some();
+    if !ios_only && (identity.is_none() || request.host == Some("macos")) {
+        return Ok(());
     }
-    if cfg!(target_os = "macos") {
-        return Ok(Some(Signer::codesign()));
+    let incompatible = ["release", "plan", "unsigned", "allow-unpinned-host-pack"];
+    if request.host != Some("ios")
+        || SdkTarget::parse(arg("sdk").unwrap_or("device")) != Ok(SdkTarget::Device)
+        || arg("profile").unwrap_or("direct") != "direct"
+        || incompatible.iter().any(|key| request.flag(key))
+        || arg("store-input").is_some()
+        || arg("expect").is_some()
+    {
+        return Err("Use development signing only with exact build ios --sdk device --profile direct. Omit --unsigned, --release, --plan, unpinned hosts and store inputs.");
     }
-    resolve(
-        std::env::var_os(SIGNER_VARIABLE),
-        std::env::var_os("PATH").as_deref(),
-    )
-    .map(Some)
+    if identity.is_none_or(|id| matches!(id.trim(), "" | "-")) {
+        return Err("Supply --sign-identity with the development certificate fingerprint.");
+    }
+    if profile.is_none_or(str::is_empty) {
+        return Err("Supply --provisioning-profile with the development profile path.");
+    }
+    Ok(())
+}
+
+fn refused(message: impl Into<String>) -> StampError {
+    StampError::new("stamp.signing", message)
+}
+
+pub fn prepare(
+    request: &Request,
+    sdk: SdkTarget,
+    module_link: bool,
+    out: &Path,
+    entitlements: &Entitlements,
+    verify: fn(&Path, bool) -> bool,
+    driver: impl Fn() -> Command + 'static,
+) -> Result<Box<SignBundle>, StampError> {
+    if sdk == SdkTarget::Simulator {
+        let signer = if cfg!(target_os = "macos") {
+            Signer::codesign()
+        } else {
+            let configured = std::env::var_os(SIGNER_VARIABLE);
+            resolve(configured, std::env::var_os("PATH").as_deref()).map_err(refused)?
+        };
+        return Ok(Box::new(move |bundle, _| {
+            if module_link {
+                crate::build::native_views::sign_frameworks(bundle, "-", false).map_err(refused)?;
+            }
+            signer.sign(bundle).map_err(refused)
+        }));
+    }
+    let development = move |input| run_driver(driver(), input);
+    let snapshot = development(json!({
+        "identity": request.string("sign-identity"),
+        "profile": request.string("provisioning-profile").map(|p| request.cwd.join(p)),
+        "device": request.string("device"),
+        "required": entitlements,
+        "out": out,
+        "unsigned": request.cwd.join(".exact/build/ios/device"),
+    }))?;
+    Ok(Box::new(move |bundle, executable| {
+        let frameworks = nested_code(bundle)?;
+        if !unsigned_bundle(bundle, executable, &frameworks, verify).unwrap_or(false) {
+            return Err(refused(
+                "bundle: supply only unsigned iOS code and its listed frameworks",
+            ));
+        }
+        let verified = development(json!({
+            "bundle": bundle, "frameworks": frameworks, "snapshot": snapshot
+        }))?;
+        if verified != true {
+            return Err(refused("signature readback failed"));
+        }
+        Ok(())
+    }))
+}
+
+pub fn development_driver() -> Command {
+    let mut command = Command::new("/usr/bin/python3");
+    command.args(["-I", "-S", "-c", include_str!("development.py")]);
+    command
+}
+
+// Keep the validated bytes in memory across linking. The child never receives
+// signing inputs on its command line or inherits the CLI's output streams.
+fn run_driver(mut command: Command, input: Value) -> Result<Value, StampError> {
+    let failure = || refused("signer: check the Xcode command line tools");
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| failure())?;
+    let sent = serde_json::to_writer(child.stdin.take().unwrap(), &input);
+    let output = child.wait_with_output().map_err(|_| failure())?;
+    if sent.is_err() || !output.status.success() {
+        return Err(failure());
+    }
+    let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| failure())?;
+    if let Some(reason) = value["refused"].as_str() {
+        return Err(refused(reason));
+    }
+    Ok(value)
 }
 
 fn executable(path: &Path) -> bool {
@@ -104,3 +206,45 @@ pub(crate) fn resolve(
             format!("No rcodesign on PATH. Set {SIGNER_VARIABLE} to its path or pass `--unsigned`.")
         })
 }
+
+/// The only code a device build can sign is the app and one binary per
+/// top-level framework. Inspect resource headers even if the mode is 0644.
+fn unsigned_bundle(
+    root: &Path,
+    executable: &str,
+    frameworks: &[PathBuf],
+    verify: fn(&Path, bool) -> bool,
+) -> std::io::Result<bool> {
+    let nested = [".app", ".appex", ".xpc", ".dylib", ".plugin"];
+    let mut pending = vec![root.to_owned()];
+    let mut code = std::collections::BTreeSet::from([root.join(executable)]);
+    for path in frameworks {
+        code.insert(root.join(path).join(path.file_stem().unwrap()));
+    }
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name == "_codesignature"
+                || name == "coderesources"
+                || name == "embedded.mobileprovision"
+                || nested.iter().any(|s| name.ends_with(s))
+                || name.ends_with(".framework") && !frameworks.iter().any(|p| root.join(p) == path)
+            {
+                return Ok(false);
+            }
+            if kind.is_dir() {
+                pending.push(path);
+            } else if !kind.is_file() || !verify(&path, code.remove(&path)) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(code.is_empty())
+}
+
+#[cfg(test)]
+#[path = "sign_tests.rs"]
+mod tests;

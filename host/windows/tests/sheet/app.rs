@@ -59,6 +59,41 @@ fn seeded_sheet_calculates_a_table_and_navigates_without_editing() {
 }
 
 #[test]
+fn seeded_range_functions_skip_headings_and_blanks_but_keep_zero_and_errors() {
+    let display = open(concat!(
+        "Price\tUnits\t=sum(A1:B3)\t=average(A1:B3)\t=MIN(A1:B3)\t=MAX(A1:B3)\n",
+        "-2\t0\t=COUNT(A1:B3)\t=AVERAGE(A1:B1)\t=COUNT(A1:B1)\t=MAX(A1:B1)\n",
+        "\t=3*4\t=SUM(A1:B3)/COUNT(A1:B3)\t=1/0\t=MIN(D3:D3)\t=MAX(F3:F3)\n",
+        "=A1\t=AVERAGE(A2:A3)\t=MIN(B3:B3)\t=MAX(A2:A3)\t=SUM(A1:A5)\t=MIN(B3:A2)"
+    ));
+    for (address, expected) in [
+        ("C1", "10"),
+        ("D1", "3.33333333333"),
+        ("E1", "-2"),
+        ("F1", "12"),
+        ("C2", "3"),
+        ("D2", "#DIV/0!"),
+        ("E2", "0"),
+        ("F2", "0"),
+        ("C3", "3.33333333333"),
+        ("E3", "#DIV/0!"),
+        ("F3", "#CYCLE!"),
+        ("A4", "#VALUE!"),
+        ("B4", "-2"),
+        ("C4", "12"),
+        ("D4", "-2"),
+        ("E4", "#REF!"),
+        ("F4", "#REF!"),
+    ] {
+        assert_eq!(
+            display.host.text(&format!("value-{address}")).as_deref(),
+            Some(expected),
+            "{address}"
+        );
+    }
+}
+
+#[test]
 fn seeded_sheet_retains_error_cells_and_rejects_invalid_tables() {
     let display = open("\u{feff}=B1\t=A1\t=1/0\t=2+3*4\t=(2+3)*4\t=0.1+0.2\r\n=ZZ9\t=2+\t=F2*3\t=SUM(D1:E1)\t  \t茶\r\n");
     for (address, expected) in [

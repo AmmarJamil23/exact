@@ -66,7 +66,7 @@ component App:
                     }
                     Ok(())
                 }),
-                sign: None,
+                prepare_signer: None,
                 archive: Some(&|bundle, dest| {
                     assert_eq!(
                         fs::read(bundle.join("vectors.bin")).unwrap(),

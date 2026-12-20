@@ -74,6 +74,54 @@ export function registerPublications(build, visit, read, cli) {
       expect(await open()).toEqual(['Saved', 'Choices']);
     });
   });
+  test('a draggable column preserves clicks on its button and link', async () => {
+    const source = `routes nav:
+  home "/" render=build
+  details "/details" render=build
+  notfound render=build
+component App:
+  state clicks = 0
+  state ends = 0
+  state dx = 0
+  action down:
+    dx = 0
+  action move(e: PointerEvent):
+    dx = e.offsetX
+  action up:
+    ends = ends + 1
+  action select:
+    clicks = clicks + 1
+  view:
+    column width=160 margin-left=32 pointerdown=down pointermove=move pointerup=up testId="row":
+      button "Select" press=select
+      link href="/details":
+        text "Open details"
+      text (clicks.toString() + "/" + ends.toString() + "/" + dx.toString()) testId="counts"
+`;
+    const {result, out} = build('pointer-links', source, false);
+    expect(result.exitCode, result.stdout.toString()).toBe(0);
+    await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+      await page.goto(url.href);
+      const {x, y} = await page.getByTestId('row').boundingBox();
+      await page.mouse.move(x + 20, y + 10);
+      await page.mouse.down();
+      await page.mouse.move(x + 24, y + 10);
+      await page.mouse.up();
+      expect(await read(page, 'counts')).toBe('1/1/24');
+      await page.mouse.down();
+      await page.mouse.move(x + 180, y + 10);
+      await page.mouse.up();
+      expect(await read(page, 'counts')).toBe('1/2/180');
+      await page.mouse.move(x + 159, y + 10);
+      await page.mouse.down();
+      await page.mouse.move(x + 161, y + 10);
+      await page.mouse.up();
+      expect(await read(page, 'counts')).toBe('1/3/161');
+      await page.getByText('Open details').click();
+      expect(new URL(page.url()).pathname).toBe('/details');
+    });
+  });
+
   test('a client shell needs a router before startup can adopt form controls', () => {
     const source = `component App:
   state name = ""

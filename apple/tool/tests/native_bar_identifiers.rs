@@ -624,7 +624,10 @@ final class SessionView: UIView {
     return true
   }
   var posted: [(Bool) -> Void] = []
-  func runPosted(shown: Bool, completion: @escaping (Bool) -> Void) { posted.append(completion) }
+  var postedRuns = 1
+  func runPosted(shown: Bool, immediately: Bool = false, completion: @escaping (Bool) -> Void) {
+    if immediately { completion(true) } else { posted.append(completion) }
+  }
   let item = UIBarButtonItem()
   let nav = UINavigationController()
   let controllers: [UInt64: UIViewController] = [10: UIViewController(), 20: UIViewController()]
@@ -779,6 +782,15 @@ final class SessionView: UIView {
       provider { result = $0 }
       check(result?.isEmpty == true && host.aims.isEmpty, reason)
     }
+    host.postedRuns = 0
+    let immediate = LinkMenu.menu(host, prepare(8))
+    check(immediate?.children.first is UIMenu && host.posted.isEmpty && host.aims == [8],
+          "a ready menu waited for another turn")
+    host.aims = []
+    host.postedRuns = 1
+    let busy = LinkMenu.menu(host, prepare(8))
+    check(busy?.children.first is UIDeferredMenuElement && host.aims.isEmpty && host.posted.isEmpty,
+          "a menu overtook pending input")
     let replaced = prepare(8)
     scene.destination = "/city"
     refused(replaced, "a replaced destination posted context input")
@@ -874,7 +886,7 @@ final class SessionView: UIView {
             &swift.join("LinkMenu.swift"),
             &fixture,
         ],
-        &[],
+        &["FIELD"],
         "Link menu passed",
         &[
             Mutation {
@@ -894,6 +906,18 @@ final class SessionView: UIView {
                 anchor: "live.parent(menu.node) == owner",
                 replacement: "($active || live.parent(menu.node) == owner)",
                 failure: "a moved menu dispatched its old choice",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "postedRuns == 0",
+                replacement: "($active || postedRuns == 0)",
+                failure: "a menu overtook pending input",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "immediately: host.canResolveMenuNow",
+                replacement: "immediately: !$active && host.canResolveMenuNow",
+                failure: "a ready menu waited for another turn",
             },
             Mutation {
                 file: "LinkMenu.swift",
