@@ -380,7 +380,15 @@ fn named_record_types_exported_without_builtin_or_container_collisions() {
     let src = r#"type A0 = {
   count: number = 3,
 }
+type Promise = { name: string }
+type WatchOptions = { name: string }
+type Frame = { name: string }
+type SchemaInput = { name: string }
 type Write = {
+  task: Promise,
+  options: WatchOptions,
+  frame: Frame,
+  input: SchemaInput,
   id: number,
   status: A0,
 }
@@ -419,22 +427,26 @@ component App:
     assert!(dts.contains("\"count\"?: __A"));
     assert!(dts.contains("\"count\": T"));
     assert_eq!(dts.matches("type A0 = ").count(), 1);
-    assert!(
-        !dts.contains("export type Result = T"),
-        "built-in collision Result must NOT be re-exported"
-    );
-    assert!(
-        !dts.contains("export type Store = T"),
-        "built-in collision Store must NOT be re-exported"
-    );
-    for forbidden in [
-        "export type list =",
-        "export type option =",
-        "export type enum =",
-        "export type string =",
-        "export type number =",
-        "export type bool =",
+    for name in [
+        "Promise",
+        "WatchOptions",
+        "Frame",
+        "SchemaInput",
+        "Result",
+        "Store",
+        "list",
+        "option",
+        "enum",
+        "string",
+        "number",
+        "bool",
     ] {
-        assert!(!dts.contains(forbidden), "must not export `{forbidden}`");
+        assert!(!dts.contains(&format!("export type {name} = T")), "{name}");
     }
+    assert!(dts.contains("//   export loadLayer: () => Result<'loadLayer'>"));
+    assert!(dts.contains("Answers may omit fields with defaults."));
+    let plain = contract::compile(&src.replace(" = 3", "")).unwrap();
+    let plain = contract::typescript(&plain).unwrap();
+    assert!(plain.contains("//   export check: () => Result<'check'>"));
+    assert!(!plain.contains("Answers may omit"));
 }
