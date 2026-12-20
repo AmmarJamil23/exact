@@ -1,7 +1,6 @@
 # Recipe: a Supabase backend (Auth, tables, Storage, Functions)
 
-Copy both `supabase.ts` blocks from `bun exact.mjs docs supabase session` and
-the next section. Install the published clients with
+Copy both `supabase.ts` blocks from `bun exact.mjs docs supabase session` and the next section. Run
 `bun add @supabase/postgrest-js @supabase/storage-js @supabase/functions-js`.
 
 ```ts
@@ -27,13 +26,13 @@ const sources: Sources = {
   resource time = exactTime() as shape Time
   state now = 0
   resource session = currentSession() with time.epochAtZero + now as shape Session else empty(userId="", anonymous=true, expiresAt=0)
-  resource loadedNotes = notes(session.userId) with session.expiresAt when session.userId != "" as shape Note[] else empty()
+  resource loadedNotes = notes(session.userId) with session.expiresAt when session.userId != "" and not failed(session) as shape Note[] else empty()
   derive notes = current(loadedNotes) ? loadedNotes : []
   mutation started as shape Reply refreshes session
   mutation saved as shape Reply queue refreshes loadedNotes
   task renew mount
     every(60000, tick)
-  task anonymous when session.userId == "" and not pending(session)
+  task anonymous when session.userId == "" and not pending(session) and not failed(session)
     after(1, start)
   action start
     if not pending(started)
@@ -44,10 +43,13 @@ const sources: Sources = {
     send saved = save(text, session.userId, time.epochAtZero + performanceNow())
 ```
 
-Render `notes` with test IDs like `note-1`. `current` keeps rows on failure
-only for the same user.
+A failed session read hides `notes` and skips sign-in. Give rows test IDs like `note-1`.
 
 ```contract-test
+test "session unavailable"
+  fail source currentSession
+  clock +1
+  expect sent signInAnonymously times == 0
 test "switching users hides old notes"
   answer source currentSession with {"userId":"a","anonymous":true,"expiresAt":3600}
   answer source notes with [{"id":"1","text":"Private"}]
@@ -58,10 +60,7 @@ test "switching users hides old notes"
   expect tree missing "note-1"
 ```
 
-Sign in by mutation to avoid restarting a read. `with` repeats
-the read when the minute tick or a write rotates the token.
-Pass the user ID to bind queued saves. For setup, Apple, sign-out and files,
-see `docs supabase accounts` and the next section.
+Sign in by mutation. Bind queued saves to the user ID. `with` reloads notes on token rotation. See `docs supabase accounts`.
 
 `supabase-js`, `auth-js` and Realtime do not run here: `docs supabase limits`.
 Tested against a loopback stand-in on the web and Hermes, not a live project.
