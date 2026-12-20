@@ -66,43 +66,35 @@ for (const backing of ['Blob', 'File', 'ArrayBuffer']) {
   }
 }
 
-test('a stored Blob with no type is shown with the type asked for, as bytes are', async () => {
-  // `exactBodyTo` stores the reply as such a Blob (storage-fs.js `bodyTarget`); a typed one keeps its own type.
-  const types = await inPage(async () => {
-    const { createFileStore } = await import('/storage-fs.js');
-    const store = createFileStore('untyped');
-    const pdf = new TextEncoder().encode('%PDF-1.4 tiny');
-    try {
-      await store.writeFile('app:/data/written.pdf', pdf);
-      await store.putBlob('app:/data/fetched.pdf', new Blob([pdf]));
-      await store.putBlob('app:/data/picked.pdf', new File([pdf], 'picked.pdf', { type: 'application/x-picked' }));
-      const shown = async (path) => (await store.blob(path, 'application/pdf')).blob.type;
-      return [await shown('app:/data/written.pdf'), await shown('app:/data/fetched.pdf'), await shown('app:/data/picked.pdf')];
-    } finally { store.close(); }
-  });
-  expect(types).toEqual(['application/pdf', 'application/pdf', 'application/x-picked']);
-}, 60_000);
-
-test('after an interrupted open the request body still bounds only app-written files', async () => {
-  // `requestBody` passes `bytesOnly`: a picked file, a recorded video or an `exactBodyTo` reply is a Blob
-  // the browser streams as it sends (LLP 1133.008.000 D4). Eight bytes stands in for 64 MiB.
+test('after an interrupted open or upgrade, file bodies keep their types and size limits', async () => {
   const result = await inPage(async () => {
     const { createFileStore } = await import('/storage-fs.js');
     const store = createFileStore('body-bound');
-    const nine = new Uint8Array(9).fill(7);
+    const bytes = new Uint8Array(9).fill(7);
+    const written = 'app:/data/written', reply = 'app:/data/fetched', picked = 'app:/tmp/picked.mp4';
     try {
       indexedDB.open = () => { delete indexedDB.open; throw new DOMException('Interrupted', 'AbortError'); };
       const failed = await store.stat('app:/data').catch(error => error.kind);
-      await store.writeFile('app:/data/written', nine);
-      await store.putBlob('app:/data/recorded.mp4', new File([nine], 'clip.mp4', { type: 'video/mp4' }));
-      const written = await store.blob('app:/data/written', '', 8, 'exactBodyFrom', true).catch(e => e.code);
-      const recorded = (await store.blob('app:/data/recorded.mp4', '', 8, 'exactBodyFrom', true)).blob.size;
-      const image = await store.blob('app:/data/recorded.mp4', '', 8).catch(e => e.code);
+      await store.writeFile(written, bytes);
+      await store.putBlob(reply, new Blob([bytes]));
+      await store.putBlob(picked, new File([bytes], 'clip.mp4', { type: 'video/mp4' }));
+      const upgrade = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('exact-storage:body-bound', 2);
+        request.onupgradeneeded = () => request.transaction.abort();
+        request.onerror = () => resolve(request.error.name);
+        request.onblocked = request.onsuccess = () => reject(new Error('expected an aborted upgrade'));
+      });
+      // Only the app-written file counts against the request body limit (eight bytes here).
+      const types = await Promise.all([written, reply, picked].map(async path => (await store.blob(path, 'application/pdf')).blob.type));
+      const limit = await store.blob(written, '', 8, 'exactBodyFrom', true).catch(e => e.code);
+      const size = (await store.blob(picked, '', 8, 'exactBodyFrom', true)).blob.size;
+      const image = await store.blob(picked, '', 8).catch(e => e.code);
       IDBObjectStore.prototype.get = IDBObjectStore.prototype.getKey = () => { throw new Error('realpath read the whole file'); };
-      return { failed, written, recorded, image, path: await store.realpath('app:/data//written') };
+      return { failed, upgrade, types, limit, size, image, path: await store.realpath('app:/data//written') };
     } finally { store.close(); }
   });
-  expect(result).toEqual({ failed: 'Unavailable', written: 'too-large', recorded: 9, image: 'too-large', path: 'app:/data/written' });
+  expect(result).toEqual({ failed: 'Unavailable', upgrade: 'AbortError', types: ['application/pdf', 'application/pdf', 'video/mp4'],
+    limit: 'too-large', size: 9, image: 'too-large', path: 'app:/data/written' });
 }, 60_000);
 
 test('a rename onto the other kind of entry is EISDIR or ENOTDIR, as rename(2) answers natively', async () => {

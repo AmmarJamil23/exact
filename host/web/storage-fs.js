@@ -272,7 +272,8 @@ export function createFileStore(appId, timers = ownTimers) {
       request.onsuccess = () => {
         const db = request.result;
         if (closed) { db.close(); reject(new Error('storage was unloaded')); return; }
-        db.onversionchange = () => db.close();
+        // If the other tab aborts its upgrade, the next operation can open our version again.
+        db.onversionchange = () => { opening = undefined; db.close(); };
         // Retry a pool removal interrupted after the namespace transaction committed.
         const scan = db.transaction('files').objectStore('files').getAllKeys(IDBKeyRange.bound(trashPrefix, 'sqlite-trash;'));
         scan.onsuccess = () => { void reclaim(db, scan.result).catch(() => {}); };
