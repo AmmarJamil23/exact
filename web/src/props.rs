@@ -955,6 +955,16 @@ pub(crate) fn merge_noopener(rel: Option<&str>) -> String {
 pub(crate) fn has_prop(plan: &Plan, site: usize, id: PropId) -> bool {
     binding(plan, site, id).is_some()
 }
+
+fn alert_expression(plan: &Plan, site: usize) -> Result<String, String> {
+    let name = idref::alert_id(plan, site)?;
+    Ok(if repeated_site(plan, site) {
+        instance_id(plan, site, site, &name)
+    } else {
+        crate::resource::quote(&name)
+    })
+}
+
 /// Per-site attributes share the same declaration and value printer. References
 /// select a lifetime before emission; a repeated target follows its row's key.
 #[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
@@ -1084,7 +1094,7 @@ pub(crate) fn expression_scoped(
     }
     if id == PropId::Id {
         if let Some(name) = idref::repeated_id(plan, site) {
-            return Ok(format!("id:{}", instance_id(plan, site, &name)));
+            return Ok(format!("id:{}", instance_id(plan, site, site, &name)));
         }
     }
     if id == PropId::AlertPart {
@@ -1093,12 +1103,7 @@ pub(crate) fn expression_scoped(
         if part == "actions" {
             return Ok("...{}".into());
         }
-        let name = idref::alert_id(plan, site)?;
-        return Ok(if repeated_site(plan, site) {
-            format!("id:{}", instance_id(plan, site, &name))
-        } else {
-            format!("id:{}", crate::resource::quote(&name))
-        });
+        return Ok(format!("id:{}", alert_expression(plan, site)?));
     }
     if id == PropId::AccessibilityLabel
         && literal(plan, site, PropId::AlertPart).as_deref() == Some("message")
@@ -1117,15 +1122,7 @@ pub(crate) fn expression_scoped(
     let mut out = expression(plan, code, id, value, tag, ns)?;
     if id == PropId::AccessibilityRole && value == "\"alertdialog\"" {
         for (attr, target) in alert_targets(plan, site)? {
-            let name = idref::alert_id(plan, target)?;
-            out.push_str(&format!(
-                ",'{attr}':{}",
-                if repeated_site(plan, target) {
-                    instance_id(plan, target, &name)
-                } else {
-                    crate::resource::quote(&name)
-                }
-            ));
+            out.push_str(&format!(",'{attr}':{}", alert_expression(plan, target)?));
         }
     }
     if id == PropId::ImageSource {

@@ -655,12 +655,6 @@ fn cold_home(app: &str, work: PublicationWork) -> (String, BTreeMap<String, Stri
 
 #[test]
 fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
-    let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"id":"test.local.routes","name":"Routes"}}"#,
-    )
-    .unwrap();
     let mut source = String::from("routes nav:\n  home \"/\" render=client\n");
     for i in 1..8 {
         source.push_str(&format!("  page{i} \"/page{i}\" render=client\n"));
@@ -668,6 +662,8 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
     source.push_str(
         r#"component App:
   state count = 0
+  derive path = stack(nav)
+  derive visits = path
   action increment:
     count = count + 1
   action visit(url: string):
@@ -681,13 +677,18 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
 "#,
     );
     for i in 1..8 {
-        source.push_str(&format!("      if top(nav).name == \"page{i}\":\n"));
+        if i == 6 {
+            source.push_str("      for entry in visits key=entry.id:\n");
+        }
+        let indent = if i < 6 { "" } else { "  " };
+        let entry = if i < 6 { "top(nav)" } else { "entry" };
+        source.push_str(&format!("      {indent}if {entry}.name == \"page{i}\":\n"));
         for row in 0..20 {
-            source.push_str(&format!("        text \"Screen {i} row {row}\"\n"));
+            source.push_str(&format!("        {indent}text \"Screen {i} row {row}\"\n"));
         }
     }
-    std::fs::write(app.path().join("app.contract"), source).unwrap();
-    let (cold, modules) = cold_home(app.path().to_str().unwrap(), Default::default());
+    let (_temp, build) = crate::regressions_tests::fixture(&source);
+    let (cold, modules) = cold_home(build.app.to_str().unwrap(), Default::default());
     assert!(!cold.contains("Screen "), "home fetches another screen");
     assert!(cold.contains("routeRows"));
     for i in 1..8 {
@@ -1206,12 +1207,6 @@ component App
 
 #[test]
 fn derived_guards_share_one_authenticated_view_only_on_matching_routes() {
-    let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"id":"test.group.routes","name":"Tools"}}"#,
-    )
-    .unwrap();
     let mut source = String::from(
         r#"routes nav:
   home "/" render=build
@@ -1239,11 +1234,10 @@ component App:
         text "Bulk"
       button "Open" press=toggle
       button "Research" press=visit("/research")
-      if valuation:
 "#,
     );
     for (guard, marker, rows) in [
-        ("", "Valuation", 320),
+        ("valuation", "Valuation", 320),
         (
             r#"(page == "appraisal" || page == "research") && open"#,
             "Details",
@@ -1254,17 +1248,15 @@ component App:
         (r#"page != "bulkResults""#, "Common", 320),
         (r#"page == "other" || page == "extra""#, "Small group", 20),
     ] {
-        if !guard.is_empty() {
-            source.push_str(&format!("      if {guard}:\n"));
-        }
+        source.push_str(&format!("      if {guard}:\n"));
         for row in 0..rows {
             source.push_str(&format!(
                 "        text \"{marker} workspace entry number {row}\"\n"
             ));
         }
     }
-    std::fs::write(app.path().join("app.contract"), source).unwrap();
-    let (result, temp) = publish_at(app.path(), ColdEntries::Automatic, Default::default());
+    let (_temp, build) = crate::regressions_tests::fixture(&source);
+    let (result, temp) = publish_at(&build.app, ColdEntries::Automatic, Default::default());
     let out = site(&temp);
     let reading = data_split_failures(&result, &out).unwrap();
     let group = "$group:appraisal+research";

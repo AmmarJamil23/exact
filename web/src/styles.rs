@@ -389,7 +389,7 @@ pub(crate) fn control_paint(
                 }
             } else if super::props::dataset(&b) {
                 for (property, value) in
-                    crate::expr::dataset::surface_colors(plan, b.expr).map_err(|why| (site, why))?
+                    crate::expr::dataset::surface_parts(plan, b.expr).map_err(|why| (site, why))?
                 {
                     super::props::surface_paint(plan, census, site, b, property, value)
                         .map_err(|why| (site, why))?;
@@ -475,6 +475,15 @@ pub(crate) fn node_styles(
             declaration(node.style, id, plan)
         };
         let declaration = match declaration {
+            // A block preview still needs its internal row to constrain the guest.
+            Ok(_)
+                if id == StyleId::Display
+                    && node.style.display == exact_kernel_style::Display::Block
+                    && crate::preview::managed(plan, &plan.node(exact_plan::NodesId(site)))
+                    && census.content_height_frames.contains(&(site as usize)) =>
+            {
+                crate::preview::BLOCK.into()
+            }
             Ok(css) => css,
             Err(reason) => {
                 let owner =

@@ -520,7 +520,7 @@ pub(crate) fn lower(
                 .dialog_row_ids
                 .borrow_mut()
                 .insert(dialog.site, target.clone());
-            idref::instance_id(plan, dialog.site, &target)
+            idref::instance_id(plan, handler.node, dialog.site, &target)
         } else {
             argument.clone()
         };

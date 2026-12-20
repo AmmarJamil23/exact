@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) const LOADER: &str = include_str!("../region-loader.js");
 pub(super) const PRESS_LOADER: &str = include_str!("../region-press.js");
-pub(super) fn quote_rows(rows: &[[serde_json::Value; 3]]) -> String {
+pub(super) fn quote_rows(rows: &[(&str, &str, bool)]) -> String {
     crate::sanitize::escape_inline_script(&serde_json::to_string(rows).unwrap())
 }
 
