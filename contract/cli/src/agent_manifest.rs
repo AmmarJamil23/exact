@@ -226,7 +226,7 @@ pub fn agent_manifest(plan: &Plan) -> Result<AgentManifest, String> {
             if !name.is_empty() {
                 shapes_by_name
                     .entry(name.to_string())
-                    .or_insert_with(|| type_schema(plan, TypesId(idx as u32), None));
+                    .or_insert_with(|| type_schema(plan, TypesId(idx as u32), None, false));
             }
         }
     }
@@ -300,13 +300,10 @@ pub fn agent_manifest(plan: &Plan) -> Result<AgentManifest, String> {
             let param = plan.param(param_id);
             let pname = plan.str(param.name).to_string();
             let pface = face_params.and_then(|m| m.get(&pname));
-            if let Some(entity) = pface
-                .and_then(|pf| pf.get("entity"))
-                .and_then(Value::as_str)
-            {
+            if let Some(entity) = pface.and_then(|f| f["entity"].as_str()) {
                 parameter_entities.insert(pname.clone(), entity.to_string());
             }
-            properties.insert(pname.clone(), type_schema(plan, param.ty, pface));
+            properties.insert(pname.clone(), type_schema(plan, param.ty, pface, true));
             required.push(Value::String(pname));
         }
         let input_schema = json!({
@@ -652,90 +649,69 @@ fn activate_policy_str(policy: ActivatePolicy) -> &'static str {
     }
 }
 
-fn type_schema(plan: &Plan, ty: TypesId, face: Option<&Value>) -> Value {
+fn type_schema(plan: &Plan, ty: TypesId, face: Option<&Value>, input: bool) -> Value {
     let row = &plan.types[ty.0 as usize];
     let mut obj = Map::new();
-    if let Some(f) = face {
-        if let Some(title) = f.get("title").and_then(Value::as_str) {
-            if !title.is_empty() {
-                obj.insert("title".into(), Value::String(title.to_string()));
-            }
-        }
-        if let Some(desc) = f.get("description").and_then(Value::as_str) {
-            if !desc.is_empty() {
-                obj.insert("description".into(), Value::String(desc.to_string()));
-            }
+    for key in ["title", "description"] {
+        if let Some(text) = face.and_then(|f| f[key].as_str()).filter(|v| !v.is_empty()) {
+            obj.insert(key.into(), Value::String(text.into()));
         }
     }
-    match row.kind {
-        TypeKind::Number => {
-            let integer = face
-                .and_then(|f| f.get("type").and_then(Value::as_str))
-                .is_some_and(|t| t == "integer");
-            obj.insert(
-                "type".into(),
-                Value::String(if integer { "integer" } else { "number" }.into()),
-            );
-        }
-        TypeKind::Bool => {
-            obj.insert("type".into(), Value::String("boolean".into()));
-        }
+    let nested = |ty| type_schema(plan, ty, None, input);
+    let element = || row.elem.map_or_else(|| json!({"type":"null"}), nested);
+    let kind = match row.kind {
+        TypeKind::Number if face.is_some_and(|f| f["type"] == "integer") => "integer",
+        TypeKind::Number => "number",
+        TypeKind::Bool => "boolean",
+        TypeKind::Unit => "null",
         TypeKind::String => {
-            obj.insert("type".into(), Value::String("string".into()));
             if row.fields.len > 0 {
-                let start = row.fields.start as usize;
-                let members: Vec<Value> = plan.fields[start..start + row.fields.len as usize]
-                    .iter()
-                    .map(|f| Value::String(plan.str(f.name).to_string()))
-                    .collect();
+                let member = |id| Value::from(plan.str(plan.field(id).name));
+                let members = row.fields.iter().map(member).collect();
                 obj.insert("enum".into(), Value::Array(members));
             }
-        }
-        TypeKind::Unit => {
-            obj.insert("type".into(), Value::String("null".into()));
+            "string"
         }
         TypeKind::Option => {
-            let inner = row
-                .elem
-                .map_or_else(|| json!({"type": "null"}), |e| type_schema(plan, e, None));
-            obj.insert("anyOf".into(), json!([inner, {"type": "null"}]));
+            obj.insert("anyOf".into(), json!([element(), {"type": "null"}]));
+            return Value::Object(obj);
         }
         TypeKind::List => {
-            let items = row
-                .elem
-                .map_or_else(|| json!({"type": "null"}), |e| type_schema(plan, e, None));
-            obj.insert("type".into(), Value::String("array".into()));
-            obj.insert("items".into(), items);
+            obj.insert("items".into(), element());
             if let Some(max) = plan.list_maximum(ty) {
                 obj.insert("maxItems".into(), json!(max.get()));
             }
+            "array"
         }
         TypeKind::Record => {
             let name = plan.str(row.name);
             if !name.is_empty() && !obj.contains_key("title") {
                 obj.insert("title".into(), Value::String(name.to_string()));
             }
-            let start = row.fields.start as usize;
             let mut props = Map::new();
             let mut req = Vec::new();
-            for field in &plan.fields[start..start + row.fields.len as usize] {
-                let fname = plan.str(field.name).to_string();
-                props.insert(fname.clone(), type_schema(plan, field.ty, None));
-                req.push(Value::String(fname));
+            for id in row.fields.iter() {
+                let field = plan.field(id);
+                let name = plan.str(field.name);
+                props.insert(name.into(), nested(field.ty));
+                if !input || plan.default_for_field(id).is_none() {
+                    req.push(Value::String(name.into()));
+                }
             }
-            obj.insert("type".into(), Value::String("object".into()));
             obj.insert("properties".into(), Value::Object(props));
             obj.insert("required".into(), Value::Array(req));
             obj.insert("additionalProperties".into(), Value::Bool(false));
+            "object"
         }
-    }
+    };
+    obj.insert("type".into(), Value::from(kind));
     Value::Object(obj)
 }
 
 fn tool_output_schema(plan: &Plan, returns: Option<TypesId>) -> Value {
     let value_schema = match returns {
         Some(ty) => json!({
-            "anyOf": [type_schema(plan, ty, None), { "type": "null" }],
+            "anyOf": [type_schema(plan, ty, None, false), { "type": "null" }],
             "description": "What the tool returns; null when refused."
         }),
         None => json!({ "type": "null" }),
