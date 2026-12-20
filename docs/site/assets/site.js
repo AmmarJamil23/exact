@@ -167,7 +167,7 @@
         const controlStart = controls[0].effect.getTiming().delay;
         const headlineEnd = Number(timing.duration) + (rows.length - 1) * lineStagger;
         for (const animation of controls) {
-          animation.effect.updateTiming({ delay: headlineEnd + animation.effect.getTiming().delay - controlStart });
+          animation.effect.updateTiming({ delay: headlineEnd - 120 + animation.effect.getTiming().delay - controlStart });
           animation.startTime = start;
         }
         Promise.all(words.map(animation => animation.finished)).then(unwrap, finish);

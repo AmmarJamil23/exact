@@ -193,13 +193,13 @@ html[data-theme="dark"] #landing [data-testid="agent-prompt-copy"] img { filter:
   #landing [data-testid="placeholder-start-link"],
   #landing [data-testid="agent-prompt-copy"],
   #landing-platforms > img { animation: landing-control-reveal 160ms ease-out backwards; }
-  #landing [data-testid="placeholder-start-link"] { animation-delay: 1080ms; }
-  #landing [data-testid="agent-prompt-copy"] { animation-delay: 1150ms; }
-  #landing-platforms > img:nth-of-type(1) { animation-delay: 1220ms; }
-  #landing-platforms > img:nth-of-type(2) { animation-delay: 1270ms; }
-  #landing-platforms > img:nth-of-type(3) { animation-delay: 1320ms; }
-  #landing-platforms > img:nth-of-type(4) { animation-delay: 1370ms; }
-  #landing-platforms > img:nth-of-type(5) { animation-delay: 1420ms; }
+  #landing [data-testid="placeholder-start-link"] { animation-delay: 960ms; }
+  #landing [data-testid="agent-prompt-copy"] { animation-delay: 1030ms; }
+  #landing-platforms > img:nth-of-type(1) { animation-delay: 1100ms; }
+  #landing-platforms > img:nth-of-type(2) { animation-delay: 1150ms; }
+  #landing-platforms > img:nth-of-type(3) { animation-delay: 1200ms; }
+  #landing-platforms > img:nth-of-type(4) { animation-delay: 1250ms; }
+  #landing-platforms > img:nth-of-type(5) { animation-delay: 1300ms; }
   #landing:focus-within #landing-copy,
   #landing:focus-within [data-testid="placeholder-start-link"],
   #landing:focus-within [data-testid="agent-prompt-copy"],
