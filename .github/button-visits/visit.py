@@ -19,8 +19,6 @@ def setup():
     hook="default: done = try savedStep(app, verb, rest)"
     extend(driver,hook,'case "column": done = try pressColumn(app,rest)\n      '+hook)
     with driver.open("a") as file:file.write("\n"+(HERE/"Press.swift").read_text())
-    old='{"Notes-" + json.loads(step[5:])["name"] for step in visit.steps if step.startswith("book ")}'
-    extend(HERE/"screens.py",old,'{"Press-"+name for name in visit}')
 if __name__=="__main__" and sys.argv[1:]==["prepare"]:
     setup()
     sys.exit(0)
@@ -29,7 +27,7 @@ import copies
 from cold import SIM,PHONE,devices,fresh_phone,tree
 from receipts import logged,read,sha,write
 from process import live_app
-from screens import photos
+from screens import pictures
 COMMAND = ["xcodebuild", "-project", HERE / "Observe.xcodeproj", "-scheme", "Observe",
            "-derivedDataPath", HERE / "tests", "-jobs","1","-parallel-testing-enabled","NO",
            "ARCHS=arm64","CODE_SIGNING_ALLOWED=NO"]
@@ -94,7 +92,8 @@ def drive(unit,role,app,category,height,d):
             steps=re.findall(r"ACCOUNT STEP \d+\.\d+s (.*)$",lines,re.M)
             write(d/"on-phone.json",rows("OS"))
             write(d/"seen.json",dict(frames=frames,stopped=rows("STOP"),steps=steps))
-            if result.is_dir() and (frames or ended):photos(unit,result,[f["name"] for f in frames]+ended,d)
+            if result.is_dir() and (frames or ended):
+                pictures(unit,result,{"Press-"+f["name"] for f in frames}|{"Press-"+e for e in ended},d)
     system,=rows("OS")
     assert uuid.UUID(system["phone"])==uuid.UUID(unit) and system["version"]=="27.2.0"
     build=json.loads((OUT/"runtime.json").read_bytes())["build"]
@@ -139,8 +138,9 @@ def main():
                             height=result
                     except Exception as e:
                         where=[(Path(f.filename).name,f.lineno,f.name) for f in traceback.extract_tb(e.__traceback__)]
-                        errors[category+"/"+role]=dict(kind=type(e).__name__,where=where)
-                        write(OUT/"problems.json",errors)
+                        fault=dict(kind=type(e).__name__,where=where)
+                        write(dest/(role+"-error.json"),fault)
+                        errors[category+"/"+role]=fault
                         if role=="native":break
     write(OUT/"problems.json",errors)
     assert not errors,list(errors)
