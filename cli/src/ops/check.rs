@@ -210,7 +210,7 @@ pub(super) fn check_source(
             }
             Ok(Ordinary(plan, map)) => Some((host, plan, map, false)),
             Ok(Collection(coll)) if host == "ios" => {
-                match exact_apple_tool::build::admit_ios_collection(&path, coll) {
+                match exact_apple_tool::build::select_ios_collection(&path, coll) {
                     Ok((plan, map)) => Some((host, plan, map, true)),
                     Err(failure) => {
                         target_findings = failure.outcome().findings;
@@ -337,7 +337,7 @@ pub(super) fn check_source(
             .then(|| exact_core_link::android_open_url(&plan, app_dir, is_origin))
             .and_then(Result::err);
         let mut gaps = None;
-        if host != "linux" && (preview || !is_origin) {
+        if host != "linux" && (preview || host == "ios" || !is_origin) {
             let mut admission_sites = admit::Sites::new();
             let column = if host == "ios" {
                 exact_core_plan::StyleColumn::Ios
@@ -350,6 +350,8 @@ pub(super) fn check_source(
                     native: Some(&exact_core_plan::native_tables::NativeTables::PREVIEW),
                     ..exact_core_link::development(&plan, column, accounts)
                 }
+            } else if is_origin {
+                exact_core_link::ios_account_links(&plan)
             } else {
                 exact_core_link::dynamic_images(column)
                     .with_wakelock(matches!(host, "ios" | "macos" | "android"))

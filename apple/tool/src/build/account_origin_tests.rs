@@ -291,14 +291,6 @@ fn account_sources_require_the_selected_account_archive() {
     let ((plan, _), origin) = compile().unwrap();
     let error = origin::admit_engine(&plan, origin.as_ref()).unwrap_err();
     assert!(error.contains("command.openURL.reply"), "{error}");
-    let compiled = contract::compile_path_collection_mapped(&source).unwrap();
-    let check = origin::admit_ios_collection(&source, compiled)
-        .err()
-        .unwrap();
-    assert!(
-        check.to_string().contains("command.openURL.reply"),
-        "{check}"
-    );
 }
 
 #[test]

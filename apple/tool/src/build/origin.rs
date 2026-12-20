@@ -112,15 +112,13 @@ pub(super) fn admit_engine(
 }
 
 /// Apply the ordinary standalone iOS build's collection selection to the editor's compiled source.
-pub fn admit_ios_collection(
+pub fn select_ios_collection(
     source: &Path,
     compiled: CompiledCollection,
 ) -> Result<(Plan, SourceMap)> {
     let app = source.parent().unwrap_or(Path::new("."));
-    let (mapped, origin) =
-        select_collection(source, Target::Standalone(app, false), compiled, false)?;
-    admit_engine(&mapped.0, Some(&origin)).map_err(|why| refusal(source, origin.range, why))?;
-    Ok(mapped)
+    select_collection(source, Target::Standalone(app, false), compiled, false)
+        .map(|(mapped, _)| mapped)
 }
 
 fn select_collection(

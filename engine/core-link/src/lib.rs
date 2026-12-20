@@ -29,7 +29,7 @@ pub use native::{
     admit_ios, admit_ios_account, android_style_refusals, app_clipboard_writer, clipboard_writer,
     emit_appkit, emit_appkit_development, emit_module_development, emit_native,
     emit_native_with_colours, emit_uikit, emit_uikit_development, emit_uikit_with_sites,
-    enable_plan_updates, AndroidStyleRefusal, UIKIT_PAINT_REPAIR,
+    enable_plan_updates, ios_account_links, AndroidStyleRefusal, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod predicates;
