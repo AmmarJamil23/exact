@@ -1,14 +1,12 @@
 #![cfg(target_os = "macos")]
 
-//! Automated iOS Simulator lifecycle and W1 seeded-leak test for `LLP 1237.001` D1a:
-//! compiles the real `apple/swift/OriginStartup.swift` verbatim for `iphonesimulator`
-//! and exercises parked-ready arrival before positive layout, unpark mount without
-//! double-pumping `exact_origin_pump` or resizing to `0x0`, mount-time resize-refusal
-//! cleanup, and `sceneDidDisconnect` cleanup of a parked session.
+//! A session ready before its first layout must mount once at a positive size
+//! (LLP 1237.001 D1a). Compile against the app's C header and check that a
+//! failed first resize or a disconnect frees the session.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -23,16 +21,6 @@ const HARNESS_SWIFT: &str = r#"
 import Foundation
 import UIKit
 
-struct ExactOriginStatus: Equatable { let raw: Int32 }
-let ExactOriginWaiting = ExactOriginStatus(raw: 0)
-let ExactOriginReady = ExactOriginStatus(raw: 1)
-let ExactOriginRefused = ExactOriginStatus(raw: 2)
-
-struct ExactOriginRetry: Equatable { let raw: Int32 }
-let ExactOriginNever = ExactOriginRetry(raw: 0)
-let ExactOriginLater = ExactOriginRetry(raw: 1)
-let ExactOriginBusy = ExactOriginRetry(raw: 2)
-
 func measureStyledText() {}
 
 @MainActor
@@ -45,7 +33,7 @@ final class StubState {
   var resizeShouldSucceed = true
   var openedURLs: [String] = []
   var witnesses: [String] = []
-  var nextStatus: ExactOriginStatus = ExactOriginWaiting
+  var nextStatus: ExactOriginProgress = ExactOriginWaiting
   var nextSession: UnsafeMutableRawPointer?
   var savedSignal: ((UnsafeMutableRawPointer?, Int) -> Void)?
   var savedContext: UnsafeMutableRawPointer?
@@ -128,7 +116,7 @@ func exact_origin_begin(
 @MainActor
 func exact_origin_pump(
   _ start: OpaquePointer, _ sessionOut: UnsafeMutablePointer<UnsafeMutableRawPointer?>
-) -> ExactOriginStatus {
+) -> ExactOriginProgress {
   stub.pumpCalls += 1
   if stub.nextStatus == ExactOriginReady {
     sessionOut.pointee = stub.nextSession
@@ -314,6 +302,7 @@ fn compile_simulator_binary(dir: &Path, origin_startup_source: &str) -> PathBuf 
     let origin_path = dir.join("OriginStartup.swift");
     let harness_path = dir.join("Harness.swift");
     let bin_path = dir.join("origin_prelayout_sim");
+    fs::write(dir.join("Scene.h"), exact_scene::NATIVE_C_HEADER).expect("write Scene.h");
     fs::write(&origin_path, origin_startup_source).expect("write OriginStartup.swift");
     fs::write(&harness_path, HARNESS_SWIFT).expect("write Harness.swift");
 
@@ -348,6 +337,10 @@ fn compile_simulator_binary(dir: &Path, origin_startup_source: &str) -> PathBuf 
             "-o",
             bin_path.to_str().unwrap(),
         ])
+        .arg("-I")
+        .arg(dir)
+        .arg("-import-objc-header")
+        .arg(repo_root().join("apple/include/Origin.h"))
         .output()
         .expect("compile origin_prelayout_sim");
     assert!(
@@ -442,23 +435,29 @@ fn acquire_simulator() -> Option<SimulatorLease> {
     })
 }
 
+fn run_in_simulator(source: &str) -> Option<Output> {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = compile_simulator_binary(tmp.path(), source);
+    let Some(sim) = acquire_simulator() else {
+        eprintln!("No iPhone simulator was available. Checked compilation only.");
+        return None;
+    };
+    let run = Command::new("xcrun")
+        .args(["simctl", "spawn", &sim.udid])
+        .arg(bin)
+        .output()
+        .expect("simctl spawn origin_prelayout_sim");
+    eprintln!("Simulator {} exited with {}.", sim.udid, run.status);
+    Some(run)
+}
+
 #[test]
 fn origin_startup_parks_ready_session_before_layout_and_frees_on_disconnect() {
     let source = fs::read_to_string(repo_root().join("apple/swift/OriginStartup.swift"))
         .expect("read OriginStartup.swift");
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = compile_simulator_binary(tmp.path(), &source);
-
-    let Some(sim) = acquire_simulator() else {
-        eprintln!(
-            "no available iPhone Simulator runtime; verified iphonesimulator compilation only"
-        );
+    let Some(run) = run_in_simulator(&source) else {
         return;
     };
-    let run = Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.udid, bin.to_str().unwrap()])
-        .output()
-        .expect("simctl spawn origin_prelayout_sim");
     let stdout = String::from_utf8_lossy(&run.stdout);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
@@ -480,16 +479,9 @@ fn seeded_parked_session_leak_on_disconnect_is_refused() {
         seeded, source,
         "seed must drop exact_session_free(pending) in sceneDidDisconnect"
     );
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = compile_simulator_binary(tmp.path(), &seeded);
-
-    let Some(sim) = acquire_simulator() else {
+    let Some(run) = run_in_simulator(&seeded) else {
         return;
     };
-    let run = Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.udid, bin.to_str().unwrap()])
-        .output()
-        .expect("simctl spawn seeded origin_prelayout_sim");
     assert!(
         !run.status.success(),
         "seeded parked-session leak MUST fail the Simulator lifecycle harness"

@@ -1071,31 +1071,38 @@ fn core_and_origin_archives_run_the_wrapper_snapshot() {
     let core = out.work.join("rust-core");
     snapshot_launched(&command, &super::root(), &core, &core);
 
+    use crate::selection::{OriginArchive, OriginCollection};
+    let selected = OriginArchive {
+        collection: OriginCollection::Flat,
+        paged_code: false,
+    };
     let target = catalogue::target(true);
-    let command = origin_product::command(
-        &out.work,
-        target,
-        ("rust", "shown"),
-        (
-            false,
-            crate::selection::OriginArchive {
-                collection: crate::selection::OriginCollection::Flat,
-                paged_code: false,
-            },
-            false,
-        ),
-    )
-    .unwrap();
-    let origin = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
-        .map_or(out.work.join("rust-origin"), |target| {
-            PathBuf::from(target).join("rust-origin")
-        });
-    assert!(command
-        .0
-        .get_envs()
-        .any(|(name, value)| name == "EXACT_ORIGIN_CODE"
-            && value == Some(std::ffi::OsStr::new("flat"))));
-    snapshot_launched(&command, &super::root(), &origin, &origin);
+    let selection = (false, selected, false);
+    let command = |pair| origin_product::command(&out.work, target, pair, selection);
+    let private = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").map(PathBuf::from);
+    let flags = "['--cfg','exact_typography','--cfg','exact_native']";
+    for (catalogue, slot, cfg) in [
+        ("rust", "rust-origin", None),
+        ("rust-native", "rust-origin-rust-native", Some(flags)),
+    ] {
+        for piece in ["shown", "inputs"] {
+            let command = command((catalogue, piece)).unwrap();
+            let dir = private.as_deref().unwrap_or(&out.work).join(slot);
+            snapshot_launched(&command, &super::root(), &dir, &dir);
+            let (cargo, args) = &command;
+            let emitted = args
+                .iter()
+                .filter_map(|s| s.strip_prefix("build.rustflags="));
+            assert_eq!(emitted.collect::<Vec<_>>(), cfg.as_slice(), "{catalogue}");
+            let flat = (
+                std::ffi::OsStr::new("EXACT_ORIGIN_CODE"),
+                Some("flat".as_ref()),
+            );
+            assert!(cargo.get_envs().any(|env| env == flat));
+        }
+    }
+    assert!(command(("rust-native-images", "shown")).is_err());
+    assert!(command(("rust-native", "session")).is_err());
 
     // The ratchet and `test host` read what `input-check` checks from Cargo's records of
     // these commands.
