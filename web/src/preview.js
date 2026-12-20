@@ -33,6 +33,7 @@ function update(host) {
   unmount(host);
   const root = host.shadowRoot ?? host.attachShadow({mode:'open'});
   const element = document.createElement('iframe');
+  element.part.add('frame');
   const frame = {url:source.href, authored:host.getAttribute('src'), sandbox, element, port:null};
   frames.set(host, frame);
   const current = () => host.isConnected && frames.get(host) === frame &&

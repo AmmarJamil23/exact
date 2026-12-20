@@ -100,6 +100,11 @@ module subject to the same export checks.
 
 ## Sandboxed preview documents
 
+Literal `frame-sizing` defaults to `auto`. With `content-height`, the [guest must permit the editor origin](https://developer.chrome.com/blog/responsive-iframes).
+The publisher collects sizing rules before routing. Managed frames fit their grid or flex box.
+`web/tests/mounted-taps-browser.test.mjs` checks navigation, pixel and percentage limits,
+hidden frames and replacement without permission.
+
 A standalone publication may embed a literal HTTPS or loopback HTTP URL with a literal sandbox. A passive frame emits an iframe directly. The publisher admits the sandbox tokens `allow-scripts`, `allow-forms` and `allow-same-origin`. Bound URLs and frames that retain their origin require a dedicated preview origin declared in the app manifest. The manifest sets either `web_previews.origin` or a nonempty `web_previews.origins` list. A literal URL contributes its own origin to the document policy. A bound URL admits the fixed list, including on pages with only scalar state and buttons. The document sets `frame-src` to the approved origins before the first frame. A frame that retains its origin loads only on a separate origin. An HTTP preview that retains its origin requires an HTTP editor.
 Reattaching the same element can replace its browsing context without changing its URL. The editor accepts a reply only while the window that received the port still belongs to the frame. The mounted preview test moves the frame and checks that only the new document answers.
 

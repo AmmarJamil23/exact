@@ -9,6 +9,8 @@ use std::{
 };
 use url::Url;
 
+pub(crate) const BLOCK: &str = "display:grid;";
+
 pub struct Previews {
     origins: BTreeSet<String>,
     live: bool,
