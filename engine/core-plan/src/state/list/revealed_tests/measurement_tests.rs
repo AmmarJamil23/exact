@@ -211,12 +211,25 @@ fn uikit_keeps_mounted_cards_for_the_return_from_either_edge() {
         }
         assert_eq!(mounted_rows(&s, id), [0, 1, 2], "{option}");
     }
-    for (edge, direction, first) in [(0., 1., 0), (768., -1., 8)] {
-        let (mut s, id) = uikit_list(source, 96);
+    let padded = source.replace(
+        "listStyle",
+        "box-sizing=\"border-box\" padding-top=6 padding-bottom=6 listStyle",
+    );
+    for (cards, end, first) in [
+        (source, 768., 0),
+        (source, 768., 8),
+        (&padded, 780., 0),
+        (&padded, 780., 8),
+    ] {
+        let (edge, back) = if first == 0 {
+            (0., 36.)
+        } else {
+            (end, end - 36.)
+        };
+        let (mut s, id) = uikit_list(cards, 96);
         settle(&mut s, id, edge);
         assert_eq!(mounted_rows(&s, id).len(), 3, "no extra cards on opening");
         let quiet = s.window_quiet_interval(id).unwrap();
-        let back = edge + direction * 36.;
         settle(&mut s, id, back);
         assert_eq!(mounted_rows(&s, id), (first..first + 4).collect::<Vec<_>>());
         let slots = |s: &Session| {
@@ -234,7 +247,7 @@ fn uikit_keeps_mounted_cards_for_the_return_from_either_edge() {
             if at == edge {
                 assert_eq!(s.window_quiet_interval(id), Some(quiet));
             }
-            assert_eq!(s.window_position(id), Some((at, 768.)));
+            assert_eq!(s.window_position(id), Some((at, end)));
         }
         s.action(exact_plan::ActionsId(0), &[]).unwrap();
         drain(&mut s);

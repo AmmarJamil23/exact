@@ -1078,11 +1078,8 @@ impl List {
                     return window(lead);
                 };
                 let last = rows.next_back().unwrap_or(first);
-                let above = self.offset - index.prefix(first).unwrap();
-                let below = index.prefix(last + 1).unwrap() - self.offset - height;
-                if above < 0. || below < 0. {
-                    return window(lead);
-                }
+                let above = head - index.prefix(first).unwrap();
+                let below = index.prefix(last + 1).unwrap() - head - height;
                 let [up, down] = shifted([height; 2]);
                 [above.min(up).max(lead[0]), below.min(down).max(lead[1])]
             };
