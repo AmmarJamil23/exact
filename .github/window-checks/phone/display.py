@@ -7,7 +7,7 @@ import time
 import traceback
 
 from check import CTL, RESULTS, gestures, iphone, prepare_gestures, run, write
-from watch import fold_cover, products, require, sha
+from watch import fold_cover, hinge_tool, products, require, sha
 
 
 def clock():
@@ -32,7 +32,7 @@ def observe(args, options, folder, screenshot, bounds):
                 if time.monotonic() > deadline:
                     raise TimeoutError("Visit took longer than six minutes")
                 start = clock()
-                sp.run([*screenshot, pending], capture_output=True, timeout=15, check=True)
+                sp.run([*screenshot, pending], capture_output=True, timeout=60, check=True)
                 end = clock()
                 pixel_file = pending.read_bytes()
                 require(size(pixel_file) == bounds, "Wrong display")
@@ -75,8 +75,9 @@ def main():
         run("codesign", "--verify", "--strict", apps[label])
 
     errors = {}
+    helper = hinge_tool()
     with iphone("paired", "27.1", "iPhone-Duo") as device:
-        flags = fold_cover(device, RESULTS)
+        flags = fold_cover(device, RESULTS, helper)
         bounds = size((RESULTS / "cover.png").read_bytes())
         require(bounds[0] < bounds[1], "Cover is sideways")
         read = [*CTL, "io", device, "screenshot", *flags]

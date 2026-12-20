@@ -72,7 +72,7 @@ def build(folder, source):
     return bundle, identifier
 
 
-CTL = ["xcrun", "simctl"]
+CTL = [os.environ["SIMCTL_TOOL"]] if "SIMCTL_TOOL" in os.environ else ["xcrun", "simctl"]
 
 
 @contextmanager

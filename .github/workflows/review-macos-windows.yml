@@ -52,7 +52,11 @@ jobs:
           bun install --frozen-lockfile
           bun -e 'import "./scripts/duo/hinge.mjs"'
       - name: Read the cover display in both apps
-        run: python3 "$RUNNER_TEMP/checks/phone/display.py"
+        run: |
+          SIMCTL_TOOL=$(xcrun --find simctl)
+          export SIMCTL_TOOL
+          test -x "$SIMCTL_TOOL"
+          python3 "$RUNNER_TEMP/checks/phone/display.py"
       - name: Keep the full video and each step’s frame
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
