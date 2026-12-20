@@ -728,3 +728,21 @@ fn action_calls_named_like_test_steps_migrate_their_arguments() {
     assert!(after.contains("open || !busy"));
     assert_eq!(migrate(&after).unwrap(), after);
 }
+
+#[test]
+fn migration_explains_unsupported_test_fixtures_without_echoing_values() {
+    for (line, remedy) in [
+        ("secret \"sample.name\" \"sample.value\"", "`answer fetch`"),
+        ("hold fetch \"sample\"", "`before data`"),
+        ("release fetch \"sample\"", "`clock data`"),
+    ] {
+        for prefix in ["", "test \"load\"\n  "] {
+            let errors = migrate(&format!("{prefix}{line}\n")).unwrap_err();
+            let message = &errors[0].message;
+            assert!(
+                message.contains(remedy) && !message.contains("sample"),
+                "{message}"
+            );
+        }
+    }
+}

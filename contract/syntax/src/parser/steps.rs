@@ -7,6 +7,16 @@ use crate::{CallFailure, FetchFailure};
 const TEST_HOSTS: [&str; 7] = ["web", "macos", "ios", "tvos", "linux", "windows", "android"];
 const EXPECT_READS: &str = "`expect` reads `tree`, `text`, `name`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `fetch`, `request`, `no requests`, or `no failures`";
 
+pub(super) fn unexpected_line(start: &TokenKind, next: &TokenKind, expected: &str) -> String {
+    match start {
+        TokenKind::Ident(w) if w == "secret" && matches!(next, TokenKind::Str(_)) => "Hostless tests cannot seed a `secret`. Keep credentials out of `stored` settings. Use `answer fetch` for fixture replies and test sign-in separately.".into(),
+        TokenKind::Ident(w) if matches!(w.as_str(), "hold" | "release")
+            && matches!(next, TokenKind::Ident(name) if name == "fetch") =>
+            "Hostless tests cannot hold or release requests by URL prefix. For launch replies, use `before data` with `answer fetch`, then `clock data`.".into(),
+        _ => format!("expected {expected}, found {}", describe(start)),
+    }
+}
+
 impl Parser<'_> {
     /// `font "Name" = "path.ttf"`, or a block of `weight [weight] [italic] =
     /// path`: one weight, or a variable face's range of them.
@@ -359,17 +369,11 @@ impl Parser<'_> {
 
     /// A launch line's quoted value.
     pub(super) fn launch_str(&mut self, word: &str, what: &str) -> R<String> {
-        match self.peek_kind().clone() {
-            TokenKind::Str(s) if !s.is_empty() => {
-                self.next();
-                Ok(s)
-            }
+        match self.peek_kind() {
+            TokenKind::Str(s) if !s.is_empty() => self.str_lit(what),
             other => self.err(
                 "syntax-expected-step",
-                format!(
-                    "`{word}` takes {what} in quotes, found {}",
-                    describe(&other)
-                ),
+                format!("`{word}` takes {what} in quotes, found {}", describe(other)),
             ),
         }
     }
@@ -589,19 +593,14 @@ impl Parser<'_> {
     }
 
     pub(super) fn step(&mut self) -> R<Step> {
-        let (word, span) = match self.peek_kind().clone() {
-            TokenKind::Ident(w) => (w, self.peek().span),
-            other => {
-                return self.err(
-                    "syntax-expected-step",
-                    format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
-                    describe(&other)
-                ),
-                )
-            }
+        let start = self.peek_kind().clone();
+        let TokenKind::Ident(word) = &start else {
+            return self.err("syntax-expected-step", format!(
+                "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
+                describe(&start)
+            ));
         };
-        self.next();
+        let span = self.bump();
         let step = match word.as_str() {
             "tap" if self.at_ident("midi") => return self.tap_midi(span),
             "prefer" if self.at_ident("midi") => return self.prefer_midi(span),
@@ -932,34 +931,20 @@ impl Parser<'_> {
                 value: self.json_value(true)?,
                 span,
             },
-            // `epoch "2026-09-21T12:00:00Z"`, `epoch 1790000000000` or
-            // `epoch now` (the machine's clock, read once at launch, for a
-            // test against a live backend): the driver's `--epoch`, which its
-            // launch facts check again.
             "epoch" => {
-                let value = match self.peek_kind().clone() {
-                    TokenKind::Number(n) if n.fract() == 0.0 && n >= 0.0 => {
-                        self.next();
-                        format!("{n}")
-                    }
-                    TokenKind::Str(s) if iso_date(&s) => {
-                        self.next();
-                        s
-                    }
-                    TokenKind::Ident(w) if w == "now" => {
-                        self.next();
-                        w
-                    }
-                    other => {
-                        return self.err(
-                            "syntax-expected-step",
-                            format!(
-                                "`epoch` takes an ISO date in quotes, as \"2026-09-21T12:00:00Z\", whole Unix milliseconds, or `now` (the machine's clock at launch), found {}",
-                                describe(&other)
-                            ),
-                        )
-                    }
+                let value = match self.peek_kind() {
+                    TokenKind::Number(n) if n.fract() == 0.0 && *n >= 0.0 => n.to_string(),
+                    TokenKind::Str(s) if iso_date(s) => s.clone(),
+                    TokenKind::Ident(w) if w == "now" => w.clone(),
+                    other => return self.err(
+                        "syntax-expected-step",
+                        format!(
+                            "`epoch` takes an ISO date in quotes, as \"2026-09-21T12:00:00Z\", whole Unix milliseconds, or `now` (the machine's clock at launch), found {}",
+                            describe(other)
+                        ),
+                    ),
                 };
+                self.bump();
                 Step::Epoch { value, span }
             }
             "time-zone" => Step::TimeZone {
@@ -1013,7 +998,7 @@ impl Parser<'_> {
                 Step::BeforeData { span }
             }
             "answer" => self.answer_fetch(span)?,
-            "fail" | "pass" => self.fault_step(&word, span)?,
+            "fail" | "pass" => self.fault_step(word, span)?,
             // @ref LLP 1116.006 D8 — `request POST "/items" {"title": "Bread"} as grace`.
             "request" => self.request_step(span)?,
             "reload" => Step::Reload { span },
@@ -1264,15 +1249,11 @@ impl Parser<'_> {
                     }
                 }
             }
-            other => {
-                return Err(SyntaxError {
-                    id: "syntax-expected-step",
-                    message: format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
-                ),
-                    span,
-                })
-            }
+            _ => return Err(SyntaxError {
+                id: "syntax-expected-step",
+                message: unexpected_line(&start, self.peek_kind(), "`tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`)"),
+                span,
+            }),
         };
         self.newline()?;
         Ok(step)
