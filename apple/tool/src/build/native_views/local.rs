@@ -242,6 +242,12 @@ fn resolve_packages(
             return Err(format!("Swift target {module} belongs to both {first} and {id}").into());
         }
         let access = provider.access;
+        if access.background_modes.contains("audio") && exact_core_link::plan_uses_video(plan) {
+            return Err(format!(
+                "UIKit video playback can change AVAudioSession. Remove video or the {} requirement from {id}.",
+                local::CALL_AUDIO
+            ).into());
+        }
         result.temporary_files |= provider.temporary_files;
         result.purposes.extend(access.purposes);
         result.background_modes.extend(access.background_modes);

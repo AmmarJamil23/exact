@@ -193,6 +193,11 @@ pub fn apple_access(
                 PURPOSE
             }
             CALL_AUDIO => {
+                if !manifest["audio_session"].is_null() {
+                    return Err(format!(
+                        "Remove audio_session from app.json. {id} owns AVAudioSession for {CALL_AUDIO}."
+                    ).into());
+                }
                 let device = exact_plan_analysis::device::DEVICES
                     .iter()
                     .find(|d| d.name == "microphone-background")

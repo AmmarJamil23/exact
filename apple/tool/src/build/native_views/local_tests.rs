@@ -1440,6 +1440,26 @@ fn seeded_call_audio_follows_one_selected_provider() {
             .all(|name| e.message.contains(name))),
         "{errors:?}"
     );
+
+    manifest.json["link"] = json!(["local/voice"]);
+    let conflict = |doc: &serde_json::Value, source: &str| {
+        let errors = crate::admit_ios_plan(&compile(doc), app, false).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains(source) && e.message.contains("AVAudioSession")),
+            "{source}: {errors:?}"
+        );
+    };
+    let mut playback = manifest.json.clone();
+    playback["audio_session"] = json!("playback");
+    conflict(&playback, "audio_session");
+    fs::write(
+        &entry,
+        "component App:\n  view:\n    video \"assets/demo.mp4\"\n",
+    )
+    .unwrap();
+    conflict(&manifest.json, "video");
 }
 
 #[test]

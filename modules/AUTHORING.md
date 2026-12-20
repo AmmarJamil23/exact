@@ -546,9 +546,10 @@ access. Other targets ignore the extra requirement.
 
 Request microphone access from the foreground call. The provider owns
 the shared `AVAudioSession`. Set its category, activate it, handle
-interruptions and release it on hangup or session teardown. The built-in
-`@exact/media` recorder also configures that session and cannot be linked
-alongside this grant. Built-in recording still stops in the background.
+interruptions and release it on hangup or session teardown. Omit
+`audio_session` from `app.json`. The built-in `@exact/media` recorder and
+UIKit `video` player can also configure the session, so the builder refuses
+either alongside this grant. Built-in recording stays foreground-only.
 
 This grant provides no incoming-call wake, system call controls or restart
 of capture from the background. The `voip` mode needs a separate proposal.
