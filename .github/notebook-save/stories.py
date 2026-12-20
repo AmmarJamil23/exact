@@ -1,0 +1,77 @@
+"""XCTest steps for unmodified signed Notes apps. Keep the store at each upgrade."""
+
+from collections import Counter
+from typing import NamedTuple
+import json
+
+
+class Visit(NamedTuple):
+    name: str
+    build: str
+    steps: list
+    film: bool = False
+    login: str = ""
+
+
+ALL = dict.fromkeys([
+    "Monday", "New note", "Camp", "New notes", "New notes!",
+    "One · 3", "One · 7", "Two · 3", "Two · 7"], 0)
+
+
+def check(name, *titles, editor=None):
+    return "book " + json.dumps({
+        "name": name,
+        "rows": {} if editor else ALL | Counter(titles) | {"Add note": 1, "Save": 0, "Done": 0},
+        "fields": {"Title": editor} if editor else {},
+    }, separators=(",", ":"), ensure_ascii=False)
+
+
+def sign_in(account):
+    return ["tap Sign in", "sheet", "wait Signed in as " + account]
+
+
+def titles(account):
+    a = "acct-a" if account else ""
+    other = "acct-b"
+    yield Visit("before", "writer", [
+        "activate", *(sign_in(a) if account else []),
+        "wait Add note", check("empty"), "type New note=Monday", "tap Add note",
+        check("before", "Monday"), "quit",
+    ], login=a)
+    yield Visit("twins", "defaults", [
+        "activate", check("upgrade", "Monday"), "type New note=Camp", "tap Add note",
+        check("first", "Monday", "New note"), "tap Add note",
+        check("twins", "Monday", "New note", "New note"), "quit",
+    ], film=True, login=a)
+    yield Visit("edit", "defaults", [
+        "activate", check("reopened", "Monday", "New note", "New note"), "open New note",
+        check("opened", editor="New note"), "append Title=s",
+        check("edit", editor="New notes"), "tap Save", "tap Done",
+        check("saved", "Monday", "New note", "New notes"), "open New notes",
+        "append Title=!", check("unsaved", editor="New notes!"), "quit",
+    ], film=True, login=a)
+    saved = ("Monday", "New note", "New notes")
+    exit_account = ["tap Sign out", "wait Sign in"] if account else []
+    yield Visit("offline", "defaults", ["activate", check("offline", *saved), *exit_account, "quit"], film=True)
+    if account:
+        yield Visit("other", "defaults", [
+            "activate", *sign_in(other), check("other-empty"),
+            "type New note=Camp", "tap Add note", check("other", "New note"), *exit_account, "quit",
+        ], login=other)
+        yield Visit("return", "defaults", [
+            "activate", *sign_in(a), check("return", *saved), "quit",
+        ], login=a)
+    yield Visit("original", "writer", ["activate", check("original", *saved), "quit"])
+
+
+def priorities():
+    one, two = "One · 3", "Two · 7"
+    yield Visit("seed", "new-field", [
+        "activate", "type New note=One", "tap Add note", check("three", one), "quit",
+    ])
+    yield Visit("change", "changed-default", [
+        "activate", check("still-three", one), "type New note=Two", "tap Add note",
+        check("seven", one, two), "quit",
+    ], film=True)
+    for name in ["new-field", "required-field", "changed-default"]:
+        yield Visit("read-" + name, name, ["activate", check("read-" + name, one, two), "quit"])
