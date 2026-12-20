@@ -131,9 +131,10 @@ const DYNAMIC_STYLES: StyleUnit = StyleUnit {
 /// no metric column and refuses a value one decides; [`dynamic`] is these links for a
 /// session in a column.
 pub const DYNAMIC: Links = Links {
-    decoder: exact_core_plan::Decoder::with_timer_delays(
+    decoder: exact_core_plan::Decoder::with_defaults(
         u32::MAX,
         exact_plan::code_pool::PAGING_AVAILABLE,
+        true,
         true,
     ),
     product: None,
@@ -774,7 +775,12 @@ fn emit_for_with_sites(
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     let failures = !p.mutation_failures.is_empty();
-    let decoder = if !p.has_timer_delays() {
+    let decoder = if !p.field_defaults.is_empty() {
+        format!(
+            "with_defaults({property_mask}, PAGED_CODE, {failures}, {})",
+            p.has_timer_delays()
+        )
+    } else if !p.has_timer_delays() {
         let name = if failures { "with_failures" } else { "new" };
         format!("{name}({property_mask}, PAGED_CODE)")
     } else {

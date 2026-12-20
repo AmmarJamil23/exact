@@ -35,45 +35,17 @@ pub fn typescript_exporting(
         "// @generated from Contract source signatures; do not edit.\n\
          // Static types do not replace runtime shape, identity, or grant checks.\n",
     );
-    summary(plan, rust_sources, &mut out);
+    let summary_at = out.len();
     out.push('\n');
     // First-party storage declaration source; compiler needs no native runtime.
     out.push_str(include_str!("../../../data/storage.d.ts"));
     out.push('\n');
-    for (i, row) in plan.types.iter().enumerate() {
-        write!(out, "type T{i} = ").unwrap();
-        match row.kind {
-            TypeKind::Number => out.push_str("number"),
-            TypeKind::Bool => out.push_str("boolean"),
-            TypeKind::String => out.push_str(&string_type(plan, row)),
-            TypeKind::Unit => out.push_str("null"),
-            TypeKind::Option | TypeKind::List => {
-                let elem = row.elem.ok_or_else(|| format!("type {i} has no element"))?;
-                write!(
-                    out,
-                    "T{}{}",
-                    elem.0,
-                    if row.kind == TypeKind::Option {
-                        " | null"
-                    } else {
-                        "[]"
-                    }
-                )
-                .unwrap();
-            }
-            TypeKind::Record => {
-                out.push_str("{ ");
-                for field in &plan.fields
-                    [row.fields.start as usize..row.fields.start as usize + row.fields.len as usize]
-                {
-                    write!(out, "{}: T{}; ", quoted(plan.str(field.name)), field.ty.0).unwrap();
-                }
-                out.push('}');
-            }
-        }
-        out.push_str(";\n");
+    emit_type_rows(plan, false, &mut out)?;
+    let defaults = !plan.field_defaults.is_empty();
+    if defaults {
+        emit_type_rows(plan, true, &mut out)?;
     }
-    emit_named_record_exports(plan, &mut out);
+    let named_at = out.len();
     let mutation_sources: BTreeSet<_> = plan
         .actions
         .iter()
@@ -142,7 +114,12 @@ pub fn typescript_exporting(
             }
             write!(out, "T{}", param.ty.0).unwrap();
         }
-        writeln!(out, "]; result: T{} }};", row.ty.0).unwrap();
+        let id = row.ty.0;
+        if defaults {
+            writeln!(out, "]; result: __A{id}; settled: T{id} }};").unwrap();
+        } else {
+            writeln!(out, "]; result: T{id} }};").unwrap();
+        }
     }
     out.push_str(
         "}\n\n\
@@ -223,6 +200,11 @@ pub fn typescript_exporting(
     // another module; no producer needs to inspect app.ts to include them (LLP 1056 D1).
     out.push_str(include_str!("../../../canvas/types.d.ts"));
     language_model_tools(plan, &mut out);
+    let (aliases, collision) = named_record_exports(plan, &out);
+    let mut brief = String::new();
+    summary(plan, rust_sources, collision, &mut brief);
+    out.insert_str(named_at, &aliases);
+    out.insert_str(summary_at, &brief);
     Ok(out)
 }
 
@@ -335,7 +317,7 @@ fn tokens(plan: &Plan, exports: Option<&[String]>, out: &mut String) {
 /// The file's top (LLP 1116.006 D7): what `app.ts` writes, one line each, so a builder reads
 /// these lines and not the declarations below. Each source the data module implements with its
 /// arguments and answer, then each named shape those carry, as TypeScript types; comments only.
-fn summary(plan: &Plan, rust_sources: &[String], out: &mut String) {
+fn summary(plan: &Plan, rust_sources: &[String], collision: bool, out: &mut String) {
     let sources: Vec<_> = plan
         .sources
         .iter()
@@ -362,12 +344,16 @@ fn summary(plan: &Plan, rust_sources: &[String], out: &mut String) {
          // per source (matching `TypeScriptSources`), answering its shape, or a Promise of it.\n",
     );
     let mut shapes = Noted::default();
+    let defaults = !plan.field_defaults.is_empty();
     for row in &sources {
         let args: Vec<_> = params(row)
             .into_iter()
             .map(|ty| inline(plan, &ty, &mut shapes).unwrap_or_default())
             .collect();
-        let answer = inline(plan, &row.ty, &mut shapes).unwrap_or_default();
+        let mut answer = inline(plan, &row.ty, &mut shapes).unwrap_or_default();
+        if defaults || collision {
+            answer = format!("Result<'{}'>", plan.str(row.name));
+        }
         writeln!(
             out,
             "//   export {}: ({}) => {answer}",
@@ -392,32 +378,30 @@ fn summary(plan: &Plan, rust_sources: &[String], out: &mut String) {
         i += 1;
     }
     lines.sort();
-    // An example of naming one: the first source answering a shape, or a list of one.
-    let example = sources.iter().find_map(|row| {
-        let source = plan.str(row.name);
-        let answer = &plan.types[row.ty.0 as usize];
-        match answer.kind {
-            TypeKind::Record if !plan.str(answer.name).is_empty() => Some(format!(
-                "`type {} = Result<'{source}'>`",
-                plan.str(answer.name)
-            )),
-            TypeKind::List => answer
-                .elem
-                .map(|e| &plan.types[e.0 as usize])
-                .filter(|e| e.kind == TypeKind::Record && !plan.str(e.name).is_empty())
-                .map(|e| format!("`type {} = Result<'{source}'>[number]`", plan.str(e.name))),
-            _ => None,
-        }
-    });
-    match example {
-        Some(example) => writeln!(
+    if defaults {
+        out.push_str(
+            "// Named records describe settled values. Answers may omit fields with defaults.\n",
+        );
+    } else if collision {
+        out.push_str("// Use Result when a record name conflicts with another type.\n");
+    } else {
+        let example = sources.iter().find_map(|row| {
+            let source = plan.str(row.name);
+            let answer = &plan.types[row.ty.0 as usize];
+            let (shape, index) = match answer.kind {
+                TypeKind::List => (&plan.types[answer.elem?.0 as usize], "[number]"),
+                _ => (answer, ""),
+            };
+            let name = plan.str(shape.name);
+            (shape.kind == TypeKind::Record && !name.is_empty())
+                .then(|| format!("type {name} = Result<'{source}'>{index}"))
+        });
+        let example = example.as_deref().unwrap_or("Result<'source'>");
+        writeln!(
             out,
-            "// Named record shapes are exported directly below (and via {example})."
+            "// Named record shapes are exported directly below (and via `{example}`)."
         )
-        .unwrap(),
-        None => out.push_str(
-            "// Named record shapes are exported directly below (and via `Result<'source'>`).\n",
-        ),
+        .unwrap();
     }
     for (_, line) in lines {
         out.push_str(&line);
@@ -478,6 +462,56 @@ fn string_type(plan: &Plan, row: &TypesRow) -> String {
         .map(|f| plan.str(plan.field(f).name))
         .collect();
     string_union(&values)
+}
+
+fn emit_type_rows(plan: &Plan, answer: bool, out: &mut String) -> Result<(), String> {
+    // Only the compiler can name types starting with __. Apps can export A0 and Settled.
+    let prefix = if answer { "__A" } else { "T" };
+    let quoted = |s: &str| serde_json::to_string(s).expect("a string is JSON");
+    for (i, row) in plan.types.iter().enumerate() {
+        write!(out, "type {prefix}{i} = ").unwrap();
+        match row.kind {
+            TypeKind::Number => out.push_str("number"),
+            TypeKind::Bool => out.push_str("boolean"),
+            TypeKind::String => out.push_str(&string_type(plan, row)),
+            TypeKind::Unit => out.push_str("null"),
+            TypeKind::Option | TypeKind::List => {
+                let elem = row.elem.ok_or_else(|| format!("type {i} has no element"))?;
+                write!(
+                    out,
+                    "{prefix}{}{}",
+                    elem.0,
+                    if row.kind == TypeKind::Option {
+                        " | null"
+                    } else {
+                        "[]"
+                    }
+                )
+                .unwrap();
+            }
+            TypeKind::Record => {
+                out.push_str("{ ");
+                for id in row.fields.iter() {
+                    let field = plan.field(id);
+                    let opt = if answer && plan.default_for_field(id).is_some() {
+                        "?"
+                    } else {
+                        ""
+                    };
+                    write!(
+                        out,
+                        "{}{opt}: {prefix}{}; ",
+                        quoted(plan.str(field.name)),
+                        field.ty.0
+                    )
+                    .unwrap();
+                }
+                out.push('}');
+            }
+        }
+        out.push_str(";\n");
+    }
+    Ok(())
 }
 
 fn string_union(values: &[&str]) -> String {
@@ -615,118 +649,65 @@ pub(crate) fn parameter(name: &str) -> Option<String> {
     (key(name) == name && !RESERVED.contains(&name)).then(|| name.into())
 }
 
-/// Export `export type <Name> = T<id>;` for every uniquely named `TypeKind::Record` in
-/// `plan.types` that does not collide with reserved `app.d.ts` or TypeScript identifiers
-/// (`LLP 1259.005`).
-fn emit_named_record_exports(plan: &Plan, out: &mut String) {
-    const BUILTIN_EXPORTS: &[&str] = &[
-        "Sources",
-        "Answer",
-        "MutationSource",
-        "ResourceSource",
-        "SourceMap",
-        "Source",
-        "Args",
-        "ArgsOf",
-        "Result",
-        "Store",
-        "NativeModule",
-        "StreamSocket",
-        "ListenConnection",
-        "ListenEvent",
-        "StreamEvent",
-        "TypeScriptSource",
-        "TypeScriptSources",
-        "TypeScriptAnswer",
-        "LanguageModelToolSchemas",
-        "LanguageModelToolHandlers",
-        "LanguageModelTools",
-        "ColorToken",
-        "LengthToken",
-        "NumberToken",
-        "RatioToken",
-        "TypeToken",
-        "FamilyToken",
-        "ShadowToken",
-        "TextShadowToken",
-        "Storage",
-        "Response",
-        "RequestInit",
-        "Collection",
-        "Query",
-        "Cursor",
-        "Page",
-        "Key",
-        "Record",
-        "Partial",
-        "Required",
-        "Readonly",
-        "Pick",
-        "Omit",
-        "Canvas",
-        "DrawContext",
-        "Path2D",
-        "Paint",
-        "Color",
-        "Rect",
-        "Point",
-        "Size",
-        "Matrix",
-        "Image",
-        "Font",
-        "TextMetrics",
-        "Gradient",
-        "Pattern",
-        "Shadow",
-        "Transform",
-        "BlendMode",
-        "LineCap",
-        "LineJoin",
-        "TextAlign",
-        "TextBaseline",
-        "FillRule",
-        "any",
-        "unknown",
-        "never",
-        "object",
-        "symbol",
-        "bigint",
-        "number",
-        "string",
-        "boolean",
-        "undefined",
-    ];
-    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+/// The settled record aliases and whether the summary must use Result to
+/// disambiguate a name (LLP 1259.005).
+fn named_record_exports(plan: &Plan, declarations: &str) -> (String, bool) {
+    // Referenced globals, conditional token unions and reserved API names.
+    const RESERVED: &str = "
+        any unknown never object symbol bigint number string boolean undefined
+        Promise Record Partial Required Readonly Pick Omit Exclude Extract
+        ArrayBuffer ArrayBufferView Uint8Array CryptoKeyPair RequestInfo URL
+        CanvasPattern OffscreenCanvasRenderingContext2D
+        ColorToken LengthToken NumberToken RatioToken TypeToken FamilyToken
+        ShadowToken BoxShadowToken TextShadowToken
+        Collection Query Cursor Page Key Canvas DrawContext Path2D Paint Color
+        Rect Point Size Matrix Image Font TextMetrics Gradient Pattern Shadow
+        Transform BlendMode LineCap LineJoin TextAlign TextBaseline FillRule
+    ";
+    // Each generated type or interface starts a line, including storage and canvas.
+    let mut reserved: HashSet<_> = declarations
+        .lines()
+        .filter_map(|line| {
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            let body = line
+                .strip_prefix("type ")
+                .or_else(|| line.strip_prefix("interface "))?;
+            body.split([' ', '<', '=']).next()
+        })
+        .chain(RESERVED.split_ascii_whitespace())
+        .collect();
+    let mut seen = HashSet::new();
     for row in &plan.types {
-        if row.kind == TypeKind::Record {
-            let name = plan.str(row.name);
-            *counts.entry(name).or_default() += 1;
+        let name = plan.str(row.name);
+        if row.kind == TypeKind::Record && !seen.insert(name) {
+            reserved.insert(name);
         }
     }
-    let mut emitted = false;
+    let mut collision = false;
+    let mut out = String::new();
     for (i, row) in plan.types.iter().enumerate() {
         if row.kind != TypeKind::Record {
             continue;
         }
         let name = plan.str(row.name);
-        if name.is_empty()
-            || name.starts_with('@')
-            || name.starts_with("__")
-            || counts.get(name).copied().unwrap_or(0) != 1
-            || BUILTIN_EXPORTS.contains(&name)
+        if name.is_empty() || name.starts_with('@') || name.starts_with("__") {
+            continue;
+        }
+        if reserved.contains(name)
             || parameter(name).is_none()
             || (name.starts_with('T')
                 && name.len() > 1
                 && name[1..].bytes().all(|b| b.is_ascii_digit()))
         {
+            collision = true;
             continue;
         }
-        if !emitted {
+        if out.is_empty() {
             out.push('\n');
-            emitted = true;
         }
         writeln!(out, "export type {name} = T{i};").unwrap();
     }
+    (out, collision)
 }
 
 /// A property name, quoted unless it is an identifier.

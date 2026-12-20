@@ -259,6 +259,22 @@ pub(crate) fn apply_write(plan: &Plan, development: bool) -> &'static str {
     }
 }
 
+// One mutation can receive both JSON and app replies. Only appMutationReply
+// passes null for ordinary property reads on every field (LLP 1198.001 D2).
+pub(crate) fn mutation_decoder(
+    plan: &Plan,
+    row: &exact_plan::MutationsRow,
+) -> Result<String, String> {
+    use crate::resource::sources::{decode_reply, Reply};
+    let (args, reply) = if !plan.field_defaults.is_empty() && crate::app_data::esm::enabled(plan) {
+        ("(v,$app)", Reply::Mutation)
+    } else {
+        ("v", Reply::Resource { app: false })
+    };
+    let body = decode_reply(plan, row.ty, "v", Some(plan.str(row.name)), reply)?;
+    Ok(format!("{args}=>{body}"))
+}
+
 /// Emit one mutation row literal (compact form when `newest_only_no_resources`).
 fn mutation_row(
     plan: &Plan,
@@ -270,7 +286,7 @@ fn mutation_row(
 ) -> String {
     if newest_only_no_resources(plan, development) {
         format!(
-            "{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},pending:false,failure:null,active:[],then:{then_fn},due:Infinity,decode:v=>{dec}}},",
+            "{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},pending:false,failure:null,active:[],then:{then_fn},due:Infinity,decode:{dec}}},",
         )
     } else {
         let refresh = &plan.mutation_refreshes
@@ -286,7 +302,7 @@ fn mutation_row(
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{mode},pending:false,failure:null,active:[],waiting:[],then:{then_fn},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{refs}],decode:v=>{dec}}},",
+            "{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{mode},pending:false,failure:null,active:[],waiting:[],then:{then_fn},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{refs}],decode:{dec}}},",
         )
     }
 }
@@ -1197,7 +1213,7 @@ pub(crate) fn emit_source_tables(
             continue;
         }
         let then_fn = mutation_handler(plan, census, mutation_id);
-        let dec = crate::resource::decode(plan, row.ty, "v", Some(plan.str(row.name)))?;
+        let dec = mutation_decoder(plan, row)?;
         js.push_str(&mutation_row(plan, development, row, slot, &then_fn, &dec));
     }
     Ok(reply_source)
@@ -1224,9 +1240,9 @@ pub(crate) fn emit_sibling_mutation_registration(
     let mut muts = Vec::new();
     for m in route.mutations {
         let row = &plan.mutations[m];
-        let dec = crate::resource::decode(plan, row.ty, "v", Some(plan.str(row.name)))?;
+        let dec = mutation_decoder(plan, row)?;
         let then_fn = mutation_handler(plan, census, m);
-        muts.push(format!("[{m},v=>{dec},{then_fn}]"));
+        muts.push(format!("[{m},{dec},{then_fn}]"));
     }
     Ok(format!(
         "regionRegisterMutations([{}],[{}]);",
