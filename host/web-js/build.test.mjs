@@ -516,7 +516,7 @@ export const answer = () => value as never;
 
 test('the web build resolves drawing exports through the module graph', async () => {
   const root = resolve(import.meta.dir, '../..');
-  const dir = mkdtempSync(resolve(root, 'target/web-js-exports-')), out = resolve(dir, 'dist');
+  const dir = mkdtempSync(resolve(root, "target/web-js-exports-$&-reader's-")), out = resolve(dir, 'dist');
   const base = "export const grants = '';\nexport const answer = () => 'answer';\n";
   const contract = 'component App\n  resource message = message() as shape string\n  view\n    column\n      text message\n';
   const optional = "import type { Draw } from './app.contract.d.ts';\n"
