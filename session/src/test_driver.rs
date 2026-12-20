@@ -656,7 +656,10 @@ fn run_lines(
                 else {
                     return Err(format!("could not read the disabled state of {target:?}"));
                 };
-                let actual = actual.ok_or_else(|| format!("no node has test ID {target:?}"))?;
+                let Some(actual) = actual else {
+                    assertions.push(format!("no node has test ID {target:?}"));
+                    break;
+                };
                 if actual != *disabled {
                     let expected = if *disabled { "disabled" } else { "enabled" };
                     assertions.push(format!("expected {expected} {target:?}"));
