@@ -405,9 +405,20 @@ private struct AudioTests {
         let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
         let lock = NSLock()
         var engine: FakeCaptureEngine?
+        // Hold the first open past its last lease. Its tap installs after the next
+        // reader subscribes but before the host activates that reader's claim.
+        let opening = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        var first = true, received = 0
         var startedOnMain = true
         let capture = ProcessCapture(makeEngine: { _ in
             let made = FakeCaptureEngine(format: format)
+            if first {
+                first = false
+                opening.signal()
+                guard resume.wait(timeout: .now() + 5) == .success else { throw CaptureError("handoff timed out") }
+                made.onStart = { $0.emit() }
+                return made
+            }
             made.onStart = { _ in
                 lock.lock()
                 startedOnMain = Thread.isMainThread
@@ -426,13 +437,26 @@ private struct AudioTests {
             return { released = true }
         }
         let options = CaptureOptions(constraints: [:], apple: [:])
+        try capture.lease(options, session: deferredSession, log: { _ in })
+        deliver?("active")
+        check(opening.wait(timeout: .now() + 5) == .success, "the first claim reached the engine")
+        capture.unlease()
+        let reader = capture.tap { pcm, _ in lock.withLock { received += Int(pcm.frameLength) } }
         try capture.lease(options, session: deferredSession, log: { line in
             if line.contains("capture opened") { opened = true }
         })
+        resume.signal()
+        check(runMain(until: { released }), "the retiring engine finished its start and stop")
+        check(lock.withLock { received == 0 }, "the retired claim cannot send sound to the next reader")
+        lock.withLock { received = 0 }
+        released = false
         check(lock.withLock { engine == nil }, "a deferred claim waits for active before opening the engine")
         deliver?("active")
         check(runMain(until: { opened }), "engine opens after active")
         let started = lock.withLock { engine }
+        started?.emit()
+        check(lock.withLock { received == 512 }, "the current microphone still delivers one packet")
+        reader.cancel()
         check(started?.startCount == 1, "engine started once after active")
         check(lock.withLock { !startedOnMain }, "a deferred claim opens the engine off the main thread")
         capture.unlease()
