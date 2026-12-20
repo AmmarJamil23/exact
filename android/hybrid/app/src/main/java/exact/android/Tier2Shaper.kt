@@ -10,19 +10,34 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 
-/**
- * Session-owned Android Tier-2 shaping bridge called by `exact-text-android` over JNI
- * (`LLP 1186` §5.4, `LLP 1186.003`, `P12`).
- *
- * Each `ExactActivity` session creates its own [Tier2Shaper] bound to that session's
- * [ExactFontRegistry] (`TextMeasurer.tier2Shaper`), eliminating process-wide mutable font state
- * and preventing destroyed Activities' `AssetManager` references from leaking across sessions.
- *
- * Uses Android API 31+ `TextRunShaper.shapeTextRun` (`PositionedGlyphs`) for native Android
- * platform glyph IDs, advances, offsets, and resolved font faces, with a clean pre-API-31
- * `Paint.getTextRunAdvances` fallback, plus Android ICU `BreakIterator.getLineInstance` for
- * SA-script (Thai/Myanmar/Khmer) word breaks.
- */
+// PositionedGlyphs omits source indices. Accept the UTF-16 advances only
+// when each moving unit matches a glyph in visual order. A ligature and a
+// combining mark can cancel in the count alone.
+internal fun glyphSources(
+    start: Int, length: Int, rtl: Boolean, glyphs: FloatArray, units: FloatArray?,
+): IntArray {
+    val count = glyphs.size
+    val sources = IntArray(count)
+    if (units != null && units.count { it > 0f } == count) {
+        var n = 0
+        for (unit in units.indices) {
+            if (units[unit] <= 0f) continue
+            val i = if (rtl) count - 1 - n else n
+            if (glyphs[i] != units[unit]) break
+            sources[i] = start + unit
+            n++
+        }
+        if (n == count) return sources
+    }
+    // Ligatures and multi-glyph clusters still need an estimate.
+    for (i in sources.indices) {
+        val offset = (i.toLong() * length / count).toInt()
+        sources[i] = start + if (rtl) length - 1 - offset else offset
+    }
+    return sources
+}
+
+/** Session-owned shaping bridge for exact-text-android (LLP 1186.003). */
 class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
     private fun makePaint(faceKey: String, sizePx: Float, weight: Int, langTag: String): Paint {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -63,11 +78,7 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
         return paint
     }
 
-    /**
-     * Shapes `context[targetStart .. targetStart + targetLen]` in context and
-     * packs the result into the little-endian wire format read by
-     * `exact_text_android::decode_packed_run`.
-     */
+    /** The result is read by `exact_text_android::decode_packed_run`. */
     fun shapeRun(
         context: String,
         targetStart: Int,
@@ -83,13 +94,14 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
         val paint = makePaint(faceKey, sizePx, weight, langTag)
         val faces = ArrayList<String>()
         val faceIds = HashMap<String, Int>()
-        fun internFace(key: String): Int {
-            return faceIds.getOrPut(key) {
-                val id = faces.size
-                faces.add(key)
-                id
-            }
+        fun internFace(key: String) = faceIds.getOrPut(key) {
+            faces.add(key)
+            faces.lastIndex
         }
+
+        fun measure(units: FloatArray) = paint.getTextRunAdvances(
+            context.toCharArray(), safeStart, safeLen, 0, context.length, isRtl, units, 0,
+        )
 
         if (Build.VERSION.SDK_INT >= 31 && safeLen > 0) {
             val shaped = TextRunShaper.shapeTextRun(
@@ -109,7 +121,6 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
             val gAdv = FloatArray(count)
             val gXOff = FloatArray(count)
             val gYOff = FloatArray(count)
-            val gUtf16 = IntArray(count)
             val totalAdvance = shaped.advance
             var pen = 0f
             for (i in 0 until count) {
@@ -128,56 +139,29 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
                 gIds[i] = shaped.getGlyphId(i)
                 val gx = shaped.getGlyphX(i)
                 val gy = shaped.getGlyphY(i)
-                // For combining marks / diacritics (e.g. Arabic harakat, Devanagari matras,
-                // Thai tone marks), TextRunShaper can report gx[i+1] < gx[i] or equal gx.
-                // Advance monotonically along the high-water pen so every glyph's visual x
-                // (`pen + xOffset`) reproduces `gx` exactly instead of drifting backward.
+                // Marks can move backward. Keep the pen monotone and put
+                // the difference in the offset so the glyph stays at gx.
                 val nextX = if (i + 1 < count) shaped.getGlyphX(i + 1) else totalAdvance
-                val adv = if (i + 1 == count) {
-                    (totalAdvance - pen).coerceAtLeast(0f)
-                } else {
-                    (nextX - pen).coerceAtLeast(0f)
-                }
+                val adv = (nextX - pen).coerceAtLeast(0f)
                 gAdv[i] = adv
                 gXOff[i] = gx - pen
                 gYOff[i] = -gy
-                // Approximate UTF-16 cluster linearly when PositionedGlyphs does not
-                // expose per-glyph source indices on older API 31 builds.
-                val frac = if (count > 0) (i * safeLen) / count else 0
-                gUtf16[i] = safeStart + if (isRtl) (safeLen - 1 - frac).coerceAtLeast(0) else frac
                 pen += adv
             }
+            val units = if (count in 1 until safeLen) FloatArray(safeLen).also { measure(it) } else null
+            val gUtf16 = glyphSources(safeStart, safeLen, isRtl, gAdv, units)
             return packRun(totalAdvance, faces, gIds, gFaces, gAdv, gXOff, gYOff, gUtf16)
         }
 
         // Pre-API-31 fallback: per-code-unit advances from `Paint.getTextRunAdvances`.
         val fIdx = internFace(faceKey)
         val advances = FloatArray(safeLen)
-        val total = if (safeLen > 0) {
-            paint.getTextRunAdvances(
-                context.toCharArray(),
-                safeStart,
-                safeLen,
-                0,
-                context.length,
-                isRtl,
-                advances,
-                0,
-            )
-        } else {
-            0f
-        }
-        val gIds = IntArray(safeLen)
-        val gFaces = IntArray(safeLen) { fIdx }
-        val gXOff = FloatArray(safeLen)
-        val gYOff = FloatArray(safeLen)
-        val gUtf16 = IntArray(safeLen)
-        for (i in 0 until safeLen) {
-            val u = safeStart + i
-            gIds[i] = context[u].code
-            gUtf16[i] = u
-        }
-        return packRun(total, faces, gIds, gFaces, advances, gXOff, gYOff, gUtf16)
+        val total = if (safeLen > 0) measure(advances) else 0f
+        return packRun(
+            total, faces, IntArray(safeLen) { context[safeStart + it].code },
+            IntArray(safeLen) { fIdx }, advances, FloatArray(safeLen), FloatArray(safeLen),
+            IntArray(safeLen) { safeStart + it },
+        )
     }
 
     private fun packRun(
