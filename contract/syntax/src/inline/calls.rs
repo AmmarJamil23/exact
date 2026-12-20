@@ -773,7 +773,11 @@ impl<'a> Cx<'a> {
             if !self.budgets[i].expand {
                 return None;
             }
-            let mut body = action.body.clone();
+            let mut body = if self.local {
+                action.body.clone()
+            } else {
+                super::subst::copy_lifted(&action.body)
+            };
             self.block(&mut body);
             #[cfg(debug_assertions)]
             if self.errors.is_empty() {
