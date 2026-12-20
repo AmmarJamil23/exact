@@ -61,6 +61,12 @@ pub struct CompileAttr {
 /// Attributes that affect expansion or the compiler's default sheet.
 pub const COMPILE_ATTRS: &[CompileAttr] = &[
     CompileAttr {
+        name: crate::dataset::FRAME_SIZING,
+        accepts: r#"a literal "auto" or "content-height""#,
+        only: "an `iframe`",
+        note: "On web, content-height uses the hosted document's height when it opts in to responsive sizing for the embedding origin.",
+    },
+    CompileAttr {
         name: "class",
         accepts: "a style name, `none`, or a choice such as `class=(cond ? A : other ? B : none)`",
         only: "an element",
