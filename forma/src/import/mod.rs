@@ -368,7 +368,7 @@ pub struct Deep {
 /// [`css_blocks`], and the rules nested too deep to read, for an importer
 /// to report.
 pub fn css_read(css: &str) -> (Vec<Block>, Vec<Deep>) {
-    let (text, comments) = stripped(css);
+    let (text, comments) = stripped(css.strip_prefix('\u{feff}').unwrap_or(css));
     let mut read = Reading::default();
     let marks = marks(&text);
     // Each `{`'s matching `}`, by mark index, found once (as a scan from
@@ -402,28 +402,19 @@ pub fn css_read(css: &str) -> (Vec<Block>, Vec<Deep>) {
     let Reading { out, mut deep, .. } = read;
     deep.sort_by_key(|d| d.1);
     // Each one's line: the source's, counting a comment's newlines.
-    let mut at = (0, 1, comments.iter().peekable());
+    let (mut from, mut line, mut rest) = (0, 1, comments.into_iter().peekable());
     let deep = deep
         .into_iter()
         .map(|(prelude, offset, why)| {
-            let (from, line, rest) = &mut at;
-            *line += text.as_bytes()[*from..offset]
+            line += text.as_bytes()[from..offset]
                 .iter()
                 .filter(|&&b| b == b'\n')
                 .count();
-            while let Some(&&(o, lines)) = rest.peek() {
-                if o >= offset {
-                    break;
-                }
-                *line += lines;
-                rest.next();
+            while let Some((_, lines)) = rest.next_if(|&(at, _)| at < offset) {
+                line += lines;
             }
-            *from = offset;
-            Deep {
-                prelude,
-                line: *line,
-                why,
-            }
+            from = offset;
+            Deep { prelude, line, why }
         })
         .collect();
     (out, deep)
