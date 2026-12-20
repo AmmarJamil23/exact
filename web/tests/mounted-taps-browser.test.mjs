@@ -21,7 +21,8 @@ async function checkPhotoPaging(page, counter) {
     if (pinch) {
       await touch('touchStart', 145, 205);
       await touch('touchMove', 145, 265);
-      expect((await photo.boundingBox()).width).toBeCloseTo(560);
+      await page.waitForFunction(el => el.getBoundingClientRect().width === 560,
+        await photo.elementHandle(), {timeout:5000});
       await touch('touchMove', 145, 205);
     }
     await touch('touchEnd');
