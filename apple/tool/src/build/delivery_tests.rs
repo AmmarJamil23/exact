@@ -266,10 +266,17 @@ fn view_delivery_checks_the_links_selected_for_each_archive() {
     let bytes = plan.encode();
     let root = signed_root();
     let app = tempfile::tempdir().unwrap();
-    for mode in 0..16 {
+    let ibc =
+        exact_js_ibex_compile::compile_module("app.mjs", "export function get() { return 1; }")
+            .unwrap()
+            .bytes;
+    for flags in 0..32 {
+        let mode = flags & 15;
+        let script = (flags & 16 != 0).then_some(ibc.as_slice());
         let [images, tier, native, scene] = [8, 4, 2, 1].map(|bit| mode & bit != 0);
         let archive = if tier { Own::Tier2 } else { Own::Core };
         let mut product = Selected::of(&BuildAction::LinkOwn(archive));
+        product.set_ibex_carrier(script.is_some());
         product
             .register(
                 &plan,
@@ -287,15 +294,18 @@ fn view_delivery_checks_the_links_selected_for_each_archive() {
             .select_plan_updates(true, Some(&mut json), native, scene)
             .unwrap();
         let mut boot: DeliveryBootstrap = serde_json::from_slice(&json).unwrap();
-        let digest = ios_links(&boot, &bytes).unwrap();
+        let digest = ios_links(&boot, &bytes, script).unwrap();
+        let wrong = script.is_none().then_some(ibc.as_slice());
+        assert!(ios_links(&boot, &bytes, wrong).is_err());
         assert_eq!(boot.linked_capabilities.len(), 1);
         let id = format!(
-            "exact.uikit.v1.{mode:04b}.{}",
-            exact_delivery::encode_hex(digest)
+            "exact.uikit.v1.{mode:04b}.{}{}",
+            exact_delivery::encode_hex(digest),
+            if script.is_some() { ".ibc" } else { "" }
         );
         assert!(boot.linked_capabilities.contains(&id));
         boot.linked_capabilities.insert(format!("{id}0"));
-        assert!(ios_links(&boot, &bytes).is_err());
+        assert!(ios_links(&boot, &bytes, script).is_err());
         fs::write(app.path().join("delivery.json"), json).unwrap();
         assert!(read(app.path())
             .unwrap_err()

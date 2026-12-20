@@ -479,7 +479,12 @@ impl Selected {
         if let (true, Some(links)) = (updates, &mut self.links) {
             exact_core_link::enable_plan_updates(links);
             if let Some(bootstrap) = view {
-                delivery::bind_view(bootstrap, links, [self.images, tier, native, scene])?;
+                delivery::bind_view(
+                    bootstrap,
+                    links,
+                    [self.images, tier, native, scene],
+                    self.ibex_carrier,
+                )?;
             }
         }
         Ok(())
