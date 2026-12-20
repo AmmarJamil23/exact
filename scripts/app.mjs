@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { BINARYEN, packageGpuWasm, webGpuTools } from '../host/web/stages.mjs';
 import { SHELL_SOURCES } from '../host/web/look.mjs';
 import { createHash } from 'node:crypto';
+import { receiptVersions } from './cargo-dep-info.mjs';
 import { canonicalJson, parseJson, refuse, stringifyExactJson } from './deploy-signing.mjs';
 import { nativeSource, prepareRustBundle } from './rust.mjs';
 import { bakeOutside, buildAndroidBake, compiledBakeDir, linkable, linkedInputs, recordRustBake } from './linked-plan.mjs';
@@ -1012,11 +1013,13 @@ export function completeBuild(app, platform, target, graph, messages, roots, env
   const scripts = messages.filter((m) => m.reason === 'build-script-executed' && graph.roles.has(m.package_id));
   const targetDirs = [app.target, graph.metadata.build_directory].map(dir => resolve(dir, target));
   const roleOf = (path) => targetDirs.some(dir => under(dir, path)) ? target : 'host';
+  const packages = [...graph.roles.keys()].map((id) => graph.packages.get(id));
+  const version = platform === 'macos' && app.manifest?.host?.macos?.helper ? receiptVersions(packages, buildHash) : p => p.version;
   // The Mac companion can build the same crate with different features. Index the host first for shared outputs.
   const generated = scripts.map(m => ({ path: resolve(m.out_dir), pkg: graph.packages.get(m.package_id), role: roleOf(m.out_dir) + (m.cargo?.helper ? ':helper' : '') }));
   if (platform === 'macos') for (const group of Map.groupBy(generated, g => g.pkg.name).values())
-    if (new Set(group.map(g => g.pkg.version)).size > 1)
-      for (const g of group) if (g.pkg.id !== graph.root.id) g.role += '@' + g.pkg.version;
+    if (new Set(group.map(g => version(g.pkg))).size > 1)
+      for (const g of group) if (g.pkg.id !== graph.root.id) g.role += '@' + version(g.pkg);
   const rootOutput = generated.find((g) => g.pkg.id === graph.root.id && g.role === target)?.path;
   if (!rootOutput) throw new Error('Cargo did not report the selected target bake output');
   const baked = existsSync(resolve(rootOutput, 'compat.json')) ? rootOutput : env.EXACT_BAKED /* a bake before Cargo keeps the plan and its receipts apart (linked-plan.mjs) */, compat = parseJson(readFileSync(resolve(baked, 'compat.json'), 'utf8'));
@@ -1034,19 +1037,16 @@ export function completeBuild(app, platform, target, graph, messages, roots, env
     if (existsSync(map)) writeFileSync(mapCopy, readFileSync(map)); else rmSync(mapCopy, { force: true });
   }
   const replaced = new Set(['app.plan','compat.json','artifacts.json'].map((n) => resolve(rootOutput,n)));
-  const packages = [...graph.roles.keys()].map((id) => graph.packages.get(id));
-  const locations = packages.map((p) => ({ path: dirname(p.manifest_path), name:`crate:${p.name}@${p.version}` })).sort((a,b) => b.path.length-a.path.length);
+  const locations = packages.map((p) => ({ path: dirname(p.manifest_path), name:`crate:${p.name}@${version(p)}` }));
   const hermesLeanRoots = hermesLeanSysRoots(env);
-  // Index roots once; each input walks ancestors to the nearest declaring root.
   const rootsAt = (roots) => { const at = new Map(); for (const root of roots) if (!at.has(root.path)) at.set(root.path, root); return at; };
   // Each installed direct dependency, where it is installed and where its files really are: Bun links each file of a
   // file: package outside the app (a compiler reads the source), and copies one inside it into node_modules.
   const dependencies = directDependencies(app.dir).flatMap(({ name, root }) => [realpathSync(root), dirname(realpathSync(resolve(root, 'package.json')))].map(path => ({ path, name }))).sort((a,b) => b.path.length-a.path.length);
   const generatedAt = rootsAt(generated.toReversed()), locatedAt = rootsAt(locations), installedAt = rootsAt(dependencies);
   const rootOf = (roots, path) => { for (let at = path; ; at = dirname(at)) { const root = roots.get(at); if (root || dirname(at) === at) return root; } };
-  // A path outside every root a package's compile or build script names (`../../.env` beside a path dependency's own
-  // repository) is named from that package, with `/` on every host.
-  const outsideName = (path, pkg) => `crate:${pkg.name}@${pkg.version}/${relative(dirname(pkg.manifest_path),path).split(sep).join('/')}`;
+  // Name outside files such as ../../.env from the declaring package on every host.
+  const outsideName = (path, pkg) => `crate:${pkg.name}@${version(pkg)}/${relative(dirname(pkg.manifest_path),path).split(sep).join('/')}`;
   const nameOf = (path, declarer = null) => {
     path = sourcePath(resolve(path));
     const made = rootOf(generatedAt, path);

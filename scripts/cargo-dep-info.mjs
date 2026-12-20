@@ -230,6 +230,16 @@ export function missingInputChanges(missing, directories) {
   });
 }
 
+// Cargo can link a local crate alongside the same release from a registry or Git.
+// Distinguish only collisions. Keep source URLs and checkout paths out of receipts.
+export function receiptVersions(packages, hash) {
+  const labels = new Map();
+  for (const group of Map.groupBy(packages, p => p.name + '@' + p.version).values()) {
+    if (group.length > 1) for (const p of group) if (p.source) labels.set(p, p.version + '#' + hash(p.source));
+  }
+  return p => labels.get(p) ?? p.version;
+}
+
 /** Capture compiler inputs by bytes, directory membership and the targets written in links. */
 export function buildInputCollector({outputs, nameOf, hashes, replaced}) {
   const inputs = new Map(), absent = new Map(), directories = new Map(), links = new Map();
