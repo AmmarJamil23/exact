@@ -981,7 +981,7 @@ function buildGraph(app, target, kind, env, platform, prepared) {
   }
   const packages = new Map(metadata.packages.map((p) => [p.id, p]));
   const nodes = new Map(metadata.resolve.nodes.map((n) => [n.id, n]));
-  const root = metadata.packages.find((p) => p.name === app.crate(kind));
+  const root = metadata.packages.find(p => p.name === app.crate(kind) && (platform !== 'macos' || hostMetadata.workspace_members.includes(p.id)));
   const surface = gpu && metadata.packages.find((p) => p.name === app.crate('gpu'));
   if (!root) throw new Error(`Cargo has no ${app.crate(kind)} target`);
   if (gpu && !surface) throw new Error(`Cargo has no GPU surface ${app.crate('gpu')}`);
@@ -1314,7 +1314,7 @@ export function buildBake(app, platform, target, options = {}) {
     env.EXACT_GPU_DEVELOPMENT = `lib${cargoLibraryTarget(graph.surface).name.replaceAll('-','_')}.${extension}`;
   } else delete env.EXACT_GPU_DEVELOPMENT;
   if (options.part && (kind !== 'linux' || bindGpuProduct(options.profile, env.EXACT_UPDATE_TRUST))) throw new Error('partial bakes require development gpu-dev Linux');
-  const selected = bakeTargets(app, graph, kind, options.part, platform === 'macos' && macHelper(app.manifest));
+  const mac = platform === 'macos', selected = bakeTargets(app, graph, kind, options.part, mac && macHelper(app.manifest));
   const windowsCrt=windowsCrtMode(platform,target,options.profile,selected.map(({pkg})=>({name:pkg.name,cwd:(graph.workspaces.get(pkg.id)??(gpuPackage(pkg)?gpuView(app):app)).workspace})),env,cwd=>cargoReproducibilityFlags(app,cwd));
   if(windowsCrt)env.EXACT_WINDOWS_CRT=windowsCrt;else delete env.EXACT_WINDOWS_CRT; options.beforeBuild?.({staticCrt:windowsCrt==='static'});
   const releases = [];
@@ -1333,12 +1333,11 @@ export function buildBake(app, platform, target, options = {}) {
     Object.assign(env, bakeWatchEnv(app));
     // The app's own web artifact builds std for size; a GPU crate keeps the toolchain's std.
     const sized=platform==='web'&&!gpuPackage(pkg);
-    // Keep the Apple crate an rlib for workspace checks. Only a launch build needs
-    // the static archive, which can reach 700 MB with all its dependencies.
+    // Only Apple launch builds need the static archive, which can reach 700 MB.
     const archive=apple&&pkg.id===graph.root.id, at=graph.workspaces.get(pkg.id)??(gpuPackage(pkg)?gpuView(app):app);
     const whole = wholeProgram(kind, options.profile ?? 'release', env), bin = unit.kind.includes('bin');
-    const cargo = { workspace: at.workspace, metadata: graph.cargoGraphs.get(at.workspace), helper: platform === 'macos' && bin };
-    const args=[archive?'rustc':options.check?'check':'build',...(archive?['--crate-type','staticlib']:[]),...cargoReproducibilityFlags(at),...injectedProfiles(at),...whole,...(sized||watch?WEB_STD:[]),...(target==='wasm32-unknown-unknown'?wasmRemapFlags(at,sized?WEB_TOOLCHAIN:null,!at.manifest?.game&&usesWasmGetrandom(graph.metadata,pkg.id)?['--cfg','getrandom_backend="custom"']:[]):[]),'-p',cargo.helper?pkg.id:pkg.name,'--target',target,'--profile',profile,...(bin?['--bin',unit.name]:['--lib']),...(gpuPackage(pkg)?['--config',`profile.${profile}.strip=false`]:[]),'--message-format=json-render-diagnostics'];
+    const cargo = { workspace: at.workspace, metadata: graph.cargoGraphs.get(at.workspace), helper: mac && bin };
+    const args=[archive?'rustc':options.check?'check':'build',...(archive?['--crate-type','staticlib']:[]),...cargoReproducibilityFlags(at),...injectedProfiles(at),...whole,...(sized||watch?WEB_STD:[]),...(target==='wasm32-unknown-unknown'?wasmRemapFlags(at,sized?WEB_TOOLCHAIN:null,!at.manifest?.game&&usesWasmGetrandom(graph.metadata,pkg.id)?['--cfg','getrandom_backend="custom"']:[]):[]),'-p',mac?pkg.id:pkg.name,'--target',target,'--profile',profile,...(bin?['--bin',unit.name]:['--lib']),...(gpuPackage(pkg)?['--config',`profile.${profile}.strip=false`]:[]),'--message-format=json-render-diagnostics'];
     const outputs = buildOutputs(app,graph,env);
     if (archive && app.generated) generatedInputs = inputProducts([pkg.manifest_path, ...pkg.targets.map(t => t.src_path), ...generatedPin(app.dir)], app.workspace, outputs); // a generated workspace's host crate and the generated pin beside app.json, which this build may have written after its start, are bound by their bytes before Cargo reads them
     const linked = archive && options.link && !env.EXACT_RUST_BUNDLE && linkable(app,pkg);
