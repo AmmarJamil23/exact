@@ -148,12 +148,14 @@ test('fetch authenticates the whole set before the cache can run it and falls ba
     requests.length = 0;
     assert.deepEqual(await Promise.all([fetchSet(), fetchSet()]), [true, true]);
     assert.deepEqual(readdirSync(m.cache), [good]);
-    const distinct = [...new Set(requests)];
-    assert.deepEqual(distinct.slice(0, 4), [`${base}/commits/${head}.json`, `${base}/manifests/${stale}.json`, `${base}/recent.json`, `${base}/manifests/${good}.json`]);
+    assert.deepEqual([...new Set(requests)].slice(0, 4), [`${base}/commits/${head}.json`, `${base}/manifests/${stale}.json`, `${base}/recent.json`, `${base}/manifests/${good}.json`]);
     assert.deepEqual(readFileSync(fromSets('contract', env).path), tool);
     assert.deepEqual(readFileSync(fromSets('motion.wasm', env).path), wasm);
-    for (const damage of process.platform === 'win32' ? [rmSync] : [rmSync, path => chmodSync(path, 0o644)]) {
+    const failures = [path => writeFileSync(path, ''), rmSync];
+    if (process.platform !== 'win32') failures.push(path => chmodSync(path, 0o644));
+    for (const damage of failures) {
       damage(resolve(m.cache, good, 'contract'));
+      assert.equal(fromSets('contract', env, false), null);
       assert.equal(await fetchSet(), true);
       assert.deepEqual(readFileSync(fromSets('contract', env, false).path), tool);
     }
@@ -649,11 +651,10 @@ test.skipIf(process.platform === 'win32')('the gallery selects compilers against
 test('when a cached compiler disappears, the next matching set supplies it', () => {
   const m = machine(['a', 'b'].map(c => ({ source: 'built', inputs: ours, commit: c.repeat(40) })), { rust: false });
   try {
-    const bin = i => resolve(m.env.HOME, '.cache/exact/tools', hostTriple(), `set${i}`, 'contract');
-    assert.equal(fromSets('contract', m.env)?.path, bin(1));
-    rmSync(bin(1));
-    assert.equal(fromSets('contract', m.env)?.path, bin(0));
-    rmSync(bin(0));
+    for (const path of [m.bin('contract', 1), m.bin('contract')]) {
+      assert.equal(fromSets('contract', m.env)?.path, path);
+      rmSync(path);
+    }
     assert.equal(fromSets('contract', m.env), null);
     assert.match(new RustMissing('contract', m.env).message, /tool set built at bbbbbbbbbbbb is missing contract/);
   } finally { m.done(); }
@@ -662,10 +663,9 @@ test('when a cached compiler disappears, the next matching set supplies it', () 
 test('web setup accepts a complete matching tool set for a Contract app and keeps the source requirements for a Rust app', () => {
   const m = machine([{ source: 'built', inputs: ours, commit: 'a'.repeat(40) }], { rust: false });
   try {
-    const dir = resolve(m.env.HOME, '.cache/exact/tools', hostTriple(), 'set0'), receipt = resolve(dir, 'manifest.json');
-    const manifest = JSON.parse(readFileSync(receipt, 'utf8'));
+    const receipt = m.bin('manifest.json'), manifest = JSON.parse(readFileSync(receipt, 'utf8'));
     for (const file of ['exact-web-js', 'exact-filesystem', 'markdown.wasm', 'motion.wasm', 'markup-editor.wasm', 'textflow.wasm']) {
-      writeFileSync(resolve(dir, file), '', { mode: 0o755 });
+      writeFileSync(m.bin(file), '', { mode: 0o755 });
       manifest.products[file] = { ...manifest.products.contract, file };
     }
     manifest.metadata = { record: { packages: [], resolve: { nodes: [] } }, inputs: ours };
@@ -692,9 +692,9 @@ test('web setup accepts a complete matching tool set for a Contract app and keep
     writeFileSync(script, 'fn main() { println!("cargo:rerun-if-changed=data.json"); }');
     needsRust();
     rmSync(script);
-    rmSync(resolve(dir, 'motion.wasm'));
+    rmSync(m.bin('motion.wasm'));
     needsRust();
-    writeFileSync(resolve(dir, 'motion.wasm'), '');
+    writeFileSync(m.bin('motion.wasm'), '');
     manifest.metadata.inputs = [[ours[0][0], '0'.repeat(64)]];
     writeFileSync(receipt, JSON.stringify(manifest));
     needsRust();

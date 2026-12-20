@@ -99,8 +99,8 @@ const stampOf = (name, env) => resolve(ROOT, env.CARGO_TARGET_DIR || 'target', '
 
 function productFile(set, name, product) {
   try {
-    const path = resolve(set.dir, product.file);
-    if (!statSync(path).isFile()) return null;
+    const path = resolve(set.dir, product.file), file = statSync(path);
+    if (!file.isFile() || (product.size !== undefined && file.size !== product.size)) return null;
     if (process.platform !== 'win32' && EXECUTABLES.includes(name)) accessSync(path, constants.X_OK);
     return path;
   } catch { return null; }
@@ -656,10 +656,9 @@ async function installSet(origin, cache, id, bytes, manifest) {
       // A simultaneous fetch may have published the same complete set.
       if (!['ENOTEMPTY', 'EEXIST', 'EPERM'].includes(error.code) ||
           !readFileSync(resolve(entry, 'manifest.json')).equals(bytes)) throw error;
-      // A restored cache may have lost a file or its execute bit.
-      for (const [name, product] of Object.entries(manifest.products)) {
+      // Replace incomplete files and executables that lost their execute bit.
+      for (const [name, product] of Object.entries(manifest.products))
         if (!productFile({ dir: entry }, name, product)) renameSync(resolve(temp, name), resolve(entry, name));
-      }
     }
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }
