@@ -9,9 +9,9 @@
 use super::*;
 
 /// Maximum total entries retained across all faces in one session.
-pub(super) const MAX_WORD_CACHE_ENTRIES: usize = 8192;
+pub(super) const MAX_WORD_CACHE_ENTRIES: usize = 4096;
 /// Maximum total cached glyphs retained across all `word_cache` entries.
-pub(super) const MAX_WORD_CACHE_GLYPHS: usize = 24_576;
+pub(super) const MAX_WORD_CACHE_GLYPHS: usize = 12_288;
 /// Maximum UTF-8 byte length of a single cached word for multi-word assembly.
 pub(super) const MAX_CACHED_WORD_BYTES: usize = 64;
 /// Maximum UTF-8 byte length of a cached exact isolated run.
@@ -78,17 +78,12 @@ impl WordCache {
     }
 
     pub(super) fn clear(&mut self) {
-        self.buckets.iter_mut().for_each(FastHashMap::clear);
-        self.uncertifiable.clear();
-        self.entries = [0; 2];
-        self.glyphs = [0; 2];
-        self.uncertifiable_entries = 0;
-        self.total_glyphs = 0;
+        *self = Self::default();
     }
 
     fn rotate(&mut self) {
         self.buckets.swap(0, 1);
-        self.buckets[0].clear();
+        self.buckets[0] = FastHashMap::default();
         self.entries = [0, self.entries[0]];
         self.glyphs = [0, self.glyphs[0]];
         self.total_glyphs = self.glyphs[1];
@@ -144,7 +139,7 @@ impl WordCache {
         if self.len() >= MAX_WORD_CACHE_ENTRIES
             || self.total_glyphs + glyphs > MAX_WORD_CACHE_GLYPHS
         {
-            self.uncertifiable.clear();
+            self.uncertifiable = FastHashMap::default();
             self.uncertifiable_entries = 0;
             if self.entries[0] >= MAX_WORD_CACHE_ENTRIES
                 || self.glyphs[0] + glyphs > MAX_WORD_CACHE_GLYPHS
@@ -425,14 +420,17 @@ impl CoreTextShaper {
             let batch_str = unseen.join(" ");
             self.scratch.utf16.fill(&batch_str);
             let cf_str = CfString::new(&self.scratch.utf16.units);
-            let range = CFRange {
-                location: 0,
-                length: self.scratch.utf16.units.len() as CFIndex,
-            };
             let string =
                 CfAttributedString::new(&cf_str, self.fonts.attributes(req.font, req.lang));
-            let line =
-                CtTypesetter::with_options(&string, self.options_for(Some(0))).line(range, 0.)?;
+            let line = if batch_str.is_ascii() {
+                CtLine::from_attributed(&string)
+            } else {
+                let range = CFRange {
+                    location: 0,
+                    length: self.scratch.utf16.units.len() as CFIndex,
+                };
+                CtTypesetter::with_options(&string, self.options_for(Some(0))).line(range, 0.)?
+            };
             let glyph_runs = line.glyph_runs();
             let [run] = glyph_runs.as_slice() else {
                 return None;

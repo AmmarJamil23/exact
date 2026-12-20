@@ -1,0 +1,185 @@
+type Frame = { x: number, y: number, width: number, height: number }
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Band = { relation: string?, insets: Insets? }
+type Hierarchy = { entries: Band[]? }
+type Size = { width: number, height: number }
+type Reading = { frame: Frame?, ownerSize: Size? }
+type Probe = { frame: Frame? }
+
+fn entries(chain: Hierarchy) -> Band[] = match chain.entries { case some(rows) => rows, case none => [] }
+fn related(b: Band, name: string) -> bool = match b.relation { case some(r) => r == name, case none => false }
+fn insets(b: Band?) -> Insets? = match b { case some(v) => v.insets, case none => none }
+fn describe(i: Insets) -> string = `${round(i.top * 10) / 10}  ${round(i.right * 10) / 10}  ${round(i.bottom * 10) / 10}  ${round(i.left * 10) / 10}`
+fn compare(a: number, b: number) -> string = max(a - b, b - a) <= 0.5 ? "holds" : "differs"
+
+fn gaps(box: Frame, size: Size) -> Insets = Insets(top=box.y, right=size.width - box.x - box.width, bottom=size.height - box.y - box.height, left=box.x)
+fn distances(box: Reading) -> Insets? = match box.frame { case some(f) => match box.ownerSize { case some(s) => some(gaps(f, s)), case none => none }, case none => none }
+fn available(i: Insets?) -> bool = match i { case some(v) => true, case none => false }
+fn values(i: Insets?) -> Insets = match i { case some(v) => v, case none => Insets(top=0, right=0, bottom=0, left=0) }
+fn reading(i: Insets?) -> string = match i { case some(v) => describe(v), case none => "Unavailable" }
+
+style Surface:
+  position="absolute"
+  inset=0
+  box-sizing="border-box"
+  padding-top="var(--exact-safe-area-inset-top)"
+  padding-right="var(--exact-safe-area-inset-right)"
+  padding-bottom="var(--exact-safe-area-inset-bottom)"
+  padding-left="var(--exact-safe-area-inset-left)"
+
+component EdgeChecks:
+  props:
+    prefix: string
+    label: string
+    actual: Insets?
+    reference: Insets?
+  derive measured = values(actual)
+  derive expected = values(reference)
+  view:
+    column gap=6:
+      text label font-weight=600
+      if available(actual) && available(reference):
+        row gap=6:
+          column flex=1 gap=3:
+            text "Top" font-size=14 color="-exact-secondary-label"
+            text `${round(measured.top * 10) / 10}` font-weight=600
+            text compare(measured.top, expected.top) font-size=14 testId=`${prefix}-top-verdict`
+          column flex=1 gap=3:
+            text "Right" font-size=14 color="-exact-secondary-label"
+            text `${round(measured.right * 10) / 10}` font-weight=600
+            text compare(measured.right, expected.right) font-size=14 testId=`${prefix}-right-verdict`
+          column flex=1 gap=3:
+            text "Bottom" font-size=14 color="-exact-secondary-label"
+            text `${round(measured.bottom * 10) / 10}` font-weight=600
+            text compare(measured.bottom, expected.bottom) font-size=14 testId=`${prefix}-bottom-verdict`
+          column flex=1 gap=3:
+            text "Left" font-size=14 color="-exact-secondary-label"
+            text `${round(measured.left * 10) / 10}` font-weight=600
+            text compare(measured.left, expected.left) font-size=14 testId=`${prefix}-left-verdict`
+      else:
+        text "Waiting for measurements"
+
+component RootChecks:
+  props:
+    name: string
+    box: Reading
+    chain: Hierarchy
+  derive first = entries(chain).at(0)
+  derive actual = distances(box)
+  view:
+    column gap=8 testId=`${name}-content-root`:
+      text "Top, right, bottom, left in points" color="-exact-secondary-label"
+      text `Controller  ${reading(insets(first))}` testId=`${name}-band`
+      EdgeChecks(prefix=`${name}-root`, label="Content edges", actual=actual, reference=insets(first))
+
+component FullScreen:
+  props:
+    routeKey: string
+    open: action
+  resource chain = exactNativeChain("fullscreen-root") as shape Hierarchy
+  resource box = exactGeometry("fullscreen-root") as shape Reading
+  view:
+    column navigationKey=routeKey navigationScroll="fullscreen-root" class=Surface:
+      header:
+        text "Full Screen" role="heading" aria-level=1
+      scroll id="fullscreen-root" testId="fullscreen-root" flex=1 min-height=0:
+        column padding=16 gap=16:
+          text "Open a screen without navigation bars. Tap Done to check that these edges return."
+          button "Open full screen" press=open buttonStyle="filled" testId="fullscreen-open"
+          RootChecks(name="fullscreen", box=box, chain=chain)
+
+component FullScreenCover:
+  props:
+    routeKey: string
+    close: action
+  resource chain = exactNativeChain("fullscreen-cover") as shape Hierarchy
+  resource box = exactGeometry("fullscreen-cover") as shape Reading
+  derive owner = insets(entries(chain).at(0))
+  derive window = insets(entries(chain).find(b => related(b, "window")))
+  view:
+    column navigationKey=routeKey navigationScroll="fullscreen-cover" navigationPresentation="fullscreen" navigationBar="none" class=Surface background-color="-exact-secondary-background":
+      scroll id="fullscreen-cover" testId="fullscreen-cover" flex=1 min-height=0:
+        column padding=16 gap=16:
+          row align-items="center" gap=12:
+            text "Full Screen" role="heading" aria-level=1 font-weight=700 flex=1
+            button "Done" press=close buttonStyle="filled" testId="fullscreen-done"
+          text "With no bars, the controller and window should have the same safe edges."
+          RootChecks(name="fullscreen-cover", box=box, chain=chain)
+          text `Window  ${reading(window)}` testId="fullscreen-window"
+          EdgeChecks(prefix="fullscreen-band", label="Controller edges", actual=owner, reference=window)
+
+component NestedSheets:
+  props:
+    routeKey: string
+    open: action
+  resource chain = exactNativeChain("sheet-nested-root") as shape Hierarchy
+  resource box = exactGeometry("sheet-nested-root") as shape Reading
+  view:
+    column navigationKey=routeKey navigationScroll="sheet-nested-root" class=Surface:
+      header:
+        text "Nested sheets" role="heading" aria-level=1
+      scroll id="sheet-nested-root" testId="sheet-nested-scroll" flex=1 min-height=0:
+        column padding=16 gap=16:
+          text "Open both sheets. Each one should follow its own safe area and read the insets of the controller that presented it."
+          button "Open the outer sheet" press=open buttonStyle="filled" testId="sheet-nested-open-outer"
+          RootChecks(name="sheet-nested", box=box, chain=chain)
+
+component PresenterChecks:
+  props:
+    name: string
+    title: string
+    chain: Hierarchy
+    probe: Probe
+  derive presenter = insets(entries(chain).find(b => related(b, "presenter")))
+  derive raw = values(presenter)
+  view:
+    column gap=8:
+      text `${title} presenter  ${reading(presenter)}` testId=`${name}-presenter`
+      if available(presenter):
+        column id=`${name}-probe` position="absolute" width=raw.top height=raw.bottom
+        match probe.frame:
+          case some(f):
+            row gap=8:
+              text "Top"
+              text compare(f.width, raw.top) testId=`${name}-presenter-top-read-verdict`
+              text "Bottom"
+              text compare(f.height, raw.bottom) testId=`${name}-presenter-bottom-read-verdict`
+          case none:
+            text "Waiting for measurements"
+
+component OuterSheet:
+  props:
+    routeKey: string
+    close: action
+    open: action
+  resource chain = exactNativeChain("sheet-nested-outer") as shape Hierarchy
+  resource box = exactGeometry("sheet-nested-outer") as shape Reading
+  resource probe = exactGeometry("sheet-nested-outer-probe") as shape Probe
+  view:
+    column navigationKey=routeKey navigationPresentation="modal" navigationScroll="sheet-nested-outer" class=Surface:
+      header testId="sheet-nested-outer-header":
+        text "Outer sheet" role="heading" aria-level=2
+      scroll id="sheet-nested-outer" testId="sheet-nested-outer-scroll" flex=1 min-height=0:
+        column padding=16 gap=16:
+          button "Close outer" press=close buttonStyle="bordered" testId="sheet-nested-outer-done"
+          button "Open the inner sheet" press=open buttonStyle="filled" testId="sheet-nested-open-inner"
+          RootChecks(name="sheet-nested-outer", box=box, chain=chain)
+          PresenterChecks(name="sheet-nested-outer", title="Outer", chain=chain, probe=probe)
+
+component InnerSheet:
+  props:
+    routeKey: string
+    close: action
+  resource chain = exactNativeChain("sheet-nested-inner") as shape Hierarchy
+  resource box = exactGeometry("sheet-nested-inner") as shape Reading
+  resource probe = exactGeometry("sheet-nested-inner-probe") as shape Probe
+  view:
+    column navigationKey=routeKey navigationPresentation="modal" navigationScroll="sheet-nested-inner" class=Surface:
+      header testId="sheet-nested-inner-header":
+        text "Inner sheet" role="heading" aria-level=2
+      scroll id="sheet-nested-inner" testId="sheet-nested-inner-scroll" flex=1 min-height=0:
+        column padding=16 gap=16:
+          button "Close inner" press=close buttonStyle="bordered" testId="sheet-nested-inner-done"
+          text "The outer sheet is now the presenter. Close this sheet to return to it."
+          RootChecks(name="sheet-nested-inner", box=box, chain=chain)
+          PresenterChecks(name="sheet-nested-inner", title="Inner", chain=chain, probe=probe)

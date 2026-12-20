@@ -48,6 +48,7 @@ pub(crate) fn script(
     };
     let hover = kinds.contains(&exact_plan::EventKind::Hover);
     let retire = (if cold { hover } else { plan_hover })
+        || kinds.contains(&exact_plan::EventKind::Beforeunload)
         || kinds.contains(&exact_plan::EventKind::Resize)
         || kinds.contains(&exact_plan::EventKind::Pointerdown);
     let platform = crate::resource::sources::platforms(plan);

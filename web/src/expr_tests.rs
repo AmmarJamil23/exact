@@ -1366,11 +1366,14 @@ fn seeded_mapped_range_builds_only_the_result() {
         .split_once("};")
         .unwrap()
         .0;
+    let (_, small) = page.split_once("((p0)=>{").unwrap();
+    let (load, _) = small.split_once("(p0);})(10)").unwrap();
+    assert!(page.contains(&format!("((p0)=>{{{load}(p0);}})(1000)")));
     let rows = page
-        .split_once("((p0)=>{")
+        .split_once(&format!("function {load}(p0){{"))
         .unwrap()
         .1
-        .split_once("})(10)")
+        .split_once("}function ")
         .unwrap()
         .0;
     let script = r#"

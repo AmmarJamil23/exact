@@ -1,8 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
-use exact_plan::{Plan, Value};
-use exact_windows::{Answer, Calls, Script, Sources};
-use std::{io::Read, path::Path};
+use exact_plan::Plan;
+use std::path::Path;
 
 #[cfg(test)]
 #[path = "../tests/sheet/app.rs"]
@@ -13,32 +12,14 @@ fn plan() -> Result<Plan, String> {
         .map_err(|e| format!("Cannot load Sheet: {e:?}"))
 }
 
-struct Table {
-    text: String,
-    script: Script,
-}
+#[path = "../script_file.rs"]
+mod file;
+use file::Document as Table;
 
-impl Table {
-    fn new(plan: &Plan, text: String) -> Result<Self, String> {
-        let code = include_bytes!(concat!(env!("OUT_DIR"), "/sheet.ibc"));
-        let script = Script::verified(plan, code.to_vec(), &["tableText".into()])?;
-        Ok(Self { text, script })
-    }
-}
-
-impl Sources for Table {
-    const NAMES: &'static [&'static str] = &["tableText", "calculate"];
-}
-
-impl Calls for Table {
-    fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
-        match name {
-            "tableText" if args.is_empty() => answer.give(Ok(Value::str(&self.text))),
-            "calculate" => self.script.call(name, args, answer),
-            _ => answer.give(Err("Unknown table request.".into())),
-        }
-    }
-}
+const INPUT: &str = "tableText";
+const EXPORT: &str = "calculate";
+const MANIFEST: &str = include_str!("../../../apps/sheet/app.json");
+const MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sheet.ibc"));
 
 fn read(path: &Path) -> Result<String, String> {
     if !path
@@ -47,26 +28,7 @@ fn read(path: &Path) -> Result<String, String> {
     {
         return Err("Choose a tab-separated .tsv file.".into());
     }
-    let mut options = std::fs::File::options();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
-    }
-    let file = options.open(path).map_err(|e| e.to_string())?;
-    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("Choose a regular file.".into());
-    }
-    let limit = 64 * 1024;
-    let mut bytes = Vec::new();
-    file.take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > limit {
-        return Err("Open a table of at most 64 KiB.".into());
-    }
+    let bytes = exact_windows::snapshot(path, 64 * 1024, "Open a table of at most 64 KiB.")?;
     String::from_utf8(bytes).map_err(|_| "Save the table as UTF-8.".into())
 }
 

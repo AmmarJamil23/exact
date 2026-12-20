@@ -2,6 +2,10 @@
 //! verb, `--json` prints one envelope on stdout, and a refusal for a
 //! terminal goes to stderr (LLP 1172.010 E6).
 
+#[cfg(unix)]
+#[path = "support/android.rs"]
+mod android;
+
 use std::process::Command;
 
 #[test]
@@ -759,8 +763,11 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
         let mut command = Command::new(env!("CARGO_BIN_EXE_exact"));
         command
             .current_dir(scratch.path())
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
             .env("ANDROID_HOME", &sdk)
             .args(args);
+        #[cfg(unix)]
+        android::configure(&mut command, scratch.path());
         command
     };
     let run = |args: &[&str]| {
@@ -814,6 +821,8 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     let platform = sdk.join("platforms/android-36");
     std::fs::create_dir_all(&platform).unwrap();
     std::fs::write(platform.join("android.jar"), []).unwrap();
+    #[cfg(unix)]
+    android_builder_prerequisites(scratch.path(), &sdk, &run);
     assert_eq!(
         run(&["setup", "--check"]).1["result"]["targets"]["android"]["ready"],
         true
@@ -821,9 +830,74 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     assert!(terminal()
         .lines()
         .any(|line| line.trim() == "android ready (local-android-sdk)"));
-    let (status, build) = run(&["build", "android", "--plan"]);
+    let prepared = || {
+        let (status, build) = run(&["build", "android", "--plan"]);
+        assert_eq!(status, 0);
+        assert_eq!(build["result"]["build_mode"], "local-android-sdk");
+        assert_eq!(build["result"]["state"], "prepared");
+    };
+    prepared();
+    std::fs::rename(platform, sdk.join("platforms/android-37")).unwrap();
+    prepared();
+    #[cfg(unix)]
+    assert!(!scratch.path().join("jdk/invoked").exists());
+}
+
+/// Lays out what the Android builder resolves, as executables that fail if run.
+/// With one piece missing at a time, setup names it with its fix, and a build
+/// refuses before it compiles anything.
+#[cfg(unix)]
+fn android_builder_prerequisites(
+    root: &std::path::Path,
+    sdk: &std::path::Path,
+    run: &dyn Fn(&[&str]) -> (i32, serde_json::Value),
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let pin: toml::Value = toml::from_str(include_str!("../../rust-toolchain.toml")).unwrap();
+    let channel = pin["toolchain"]["channel"].as_str().unwrap();
+    let tools = android::install(root, sdk);
+    let arch = std::env::consts::ARCH;
+    let host = if cfg!(target_os = "macos") {
+        "apple-darwin"
+    } else {
+        "unknown-linux-gnu"
+    };
+    let toolchain = root.join(format!("rustup/toolchains/{channel}-{arch}-{host}"));
+    android::executable(&root.join("bin/cargo"));
+    for name in ["cargo", "rustc"] {
+        android::executable(&toolchain.join("bin").join(name));
+    }
+    let remedy = || {
+        let (status, setup) = run(&["setup", "--check"]);
+        assert_eq!(status, 0);
+        let android = &setup["result"]["targets"]["android"];
+        assert_eq!(android["ready"], false, "{android}");
+        android["remedy"].as_str().unwrap().to_owned()
+    };
+    let target = format!("rustup target add --toolchain {channel} aarch64-linux-android");
+    let missing = remedy();
+    assert!(missing.contains(&target), "{missing}");
+    let (status, plan) = run(&["build", "android", "--plan"]);
     assert_eq!(status, 0);
-    assert_eq!(build["result"]["build_mode"], "local-android-sdk");
+    assert_eq!(plan["result"]["state"], "blocked");
+    assert_eq!(plan["result"]["build_mode"], serde_json::Value::Null);
+    assert_eq!(plan["result"]["blockers"], serde_json::json!([missing]));
+    let (status, build) = run(&["build", "android", "--profile", "app-drop"]);
+    assert_eq!(status, 3);
+    let finding = &build["findings"][0];
+    assert_eq!(finding["id"], "build.host-unavailable");
+    assert_eq!(finding["actual"], "setup.missing-android-prerequisite");
+    assert_eq!(finding["message"], missing);
+    assert!(!root.join(".exact").exists());
+    let android_std = toolchain.join("lib/rustlib/aarch64-linux-android/lib/libstd-x.rlib");
+    std::fs::create_dir_all(android_std.parent().unwrap()).unwrap();
+    std::fs::write(android_std, "").unwrap();
+    for (path, fix) in tools {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let remedy = remedy();
+        assert!(remedy.contains(fix), "{remedy}");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 #[test]

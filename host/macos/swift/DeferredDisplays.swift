@@ -6,14 +6,17 @@ extension SceneScrollView {
   func flushDeferredDisplays() {
     guard let deferred = deferredDisplays else { return }
     preparedBand = displayBand
-    for view in deferred.allObjects
+    let live = deferred.allObjects
+    var remaining = live.count
+    for view in live
     where view.enclosingScrollView !== self
       || view.convert(view.bounds, to: contentView).intersects(preparedBand)
     {
       deferred.remove(view)
       view.needsDisplay = true
+      remaining -= 1
     }
-    if deferred.count == 0 { deferredDisplays = nil }
+    if remaining == 0 { deferredDisplays = nil }
   }
 }
 

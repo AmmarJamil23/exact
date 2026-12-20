@@ -324,6 +324,45 @@ fn unsigned_preflight_names_the_exact_manifest_for_the_signer() {
 }
 
 #[test]
+fn named_checks_report_the_missing_account_door_before_a_missing_grant() {
+    let source = br#"source read(id: string) -> string:
+  url "https://example.test/{id}"
+  header "X-Session" "{secret:app.session}"
+component App:
+  resource result = read("self") as shape string
+  view:
+    text result
+"#;
+    let manifest = include_bytes!("../../../web/tests/auth-cookie/app.json");
+    let files = [("app.contract", source.as_slice()), ("app.json", manifest)];
+    let (neutral, _) = super::run("exact check", &files);
+    assert_eq!(neutral.verdict, Verdict::Findings);
+    assert!(neutral.findings[0]
+        .message
+        .contains("secret.keep app.session"));
+    for host in ["macos", "ios", "android", "linux", "web"] {
+        let (out, _) = super::run(&format!("exact check {host}"), &files);
+        assert_eq!(out.verdict, Verdict::Findings);
+        let [finding] = out.findings.as_slice() else {
+            panic!("{host}: {:?}", out.findings);
+        };
+        let remedy = if host == "web" {
+            "auth.web"
+        } else {
+            "partition account"
+        };
+        assert!(
+            finding.message.contains(host)
+                && finding.message.contains("cannot fill")
+                && finding.message.contains(remedy),
+            "{finding:?}"
+        );
+        let range = finding.range.as_ref().unwrap();
+        assert_eq!(&source[range.start..range.end], b"header");
+    }
+}
+
+#[test]
 fn apple_collection_preflight_selects_the_standalone_product() {
     let source = include_bytes!("../../../apps/notes/release/app.contract").as_slice();
     let manifest = include_bytes!("../../../apps/notes/release/app.json").as_slice();
@@ -353,6 +392,24 @@ fn apple_collection_preflight_selects_the_standalone_product() {
     let (supported, _) = super::run("exact check ios", &account);
     assert_eq!(supported.verdict, Verdict::Pass, "{supported:?}");
 
+    let notes = std::str::from_utf8(source).unwrap();
+    let ungranted = notes.replace("secret:auth.access_token", "secret:other.token");
+    let files = [("app.contract", ungranted.as_bytes()), account[1]];
+    let (out, _) = super::run("exact check ios", &files);
+    assert_eq!(out.verdict, Verdict::Findings);
+    assert!(out.findings[0].message.contains("secret.keep other.token"));
+
+    let installation = notes.replace("  partition account keep-sealed\n", "");
+    for host in ["ios", "macos"] {
+        let files = [("app.contract", installation.as_bytes()), account[1]];
+        let (out, _) = super::run(&format!("exact check {host}"), &files);
+        assert_eq!(out.verdict, Verdict::Findings, "{out:?}");
+        let finding = &out.findings[0];
+        assert!(finding.message.contains("cannot fill"), "{finding:?}");
+        let range = finding.range.as_ref().unwrap();
+        assert_eq!(&installation[range.start..range.end], "header");
+    }
+
     let (supported, local_scratch) = super::run("exact check macos", &local_app);
     assert_eq!(supported.verdict, Verdict::Pass, "{supported:?}");
     let (_, _, envelope) = exact_macos::build::compile_app_or_origin(&local_scratch.0).unwrap();
@@ -367,6 +424,7 @@ fn apple_collection_preflight_selects_the_standalone_product() {
         .iter()
         .find(|f| f.message.contains("requires an account-capable directory"))
         .unwrap();
+    assert!(finding.message.contains("macOS"), "{finding:?}");
     let range = finding.range.as_ref().unwrap();
     assert_eq!(range.file, "app.contract");
     assert!(source[range.start..].starts_with(b"collection notes"));

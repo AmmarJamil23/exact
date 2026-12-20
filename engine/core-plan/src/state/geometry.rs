@@ -14,6 +14,7 @@ pub(crate) type Project = fn(&Plan, &ResourcesRow, Option<&Reading>) -> Option<V
 pub(crate) struct Reading {
     chain: Option<alloc::rc::Rc<[NativeBand]>>,
     frame: Option<[f64; 4]>,
+    owner_size: Option<[i32; 2]>,
     safe: Option<[i32; 4]>,
     regions: Option<[[i32; 4]; 5]>,
     minimum: Option<[i32; 4]>,
@@ -26,7 +27,7 @@ pub(crate) struct Reading {
     generation: u64,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Keyboard {
     occupancy: [i32; 4],
     docked: bool,
@@ -247,8 +248,8 @@ fn numbers<const N: usize>(
     })
 }
 
-fn lengths(plan: &Plan, ty: TypesId, names: [&str; 4], units: [i32; 4]) -> Option<Value> {
-    numbers(plan, ty, names, units.map(|v| f64::from(v) / 64.))
+fn points(units: i32) -> f64 {
+    f64::from(units) / 64.
 }
 
 const AXES: [&str; 4] = ["x", "y", "width", "height"];
@@ -267,7 +268,9 @@ fn keyboard(fields: Projection<'_>, ty: TypesId, keys: Option<Keyboard>) -> Opti
             "guide" => fields.optional(field, guide.is_some(), |ty| {
                 numbers(plan, ty, AXES, guide.unwrap_or_default())
             }),
-            "occupancy" => fields.optional(field, true, |ty| lengths(plan, ty, AXES, rect)),
+            "occupancy" => {
+                fields.optional(field, true, |ty| numbers(plan, ty, AXES, rect.map(points)))
+            }
             "near" | "away" => fields.optional(field, tracking.is_some(), |ty| {
                 let mask = tracking.unwrap_or_default()[usize::from(name == "away")];
                 record(plan, ty, |edge, _| {
@@ -300,6 +303,10 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
         "size" => fields.optional(ty, available, |ty| {
             numbers(plan, ty, ["width", "height"], [frame[2], frame[3]])
         }),
+        "ownerSize" => fields.optional(ty, reading.owner_size.is_some(), |ty| {
+            let size = reading.owner_size.unwrap_or_default();
+            numbers(plan, ty, ["width", "height"], size.map(points))
+        }),
         "observations" => fields.optional(ty, available, |inner| {
             record(plan, inner, |family, edges| {
                 let band = match family {
@@ -317,7 +324,7 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
                     _ => return None,
                 };
                 fields.optional(edges, band.is_some(), |ty| {
-                    lengths(plan, ty, EDGES, band.unwrap_or_default())
+                    numbers(plan, ty, EDGES, band.unwrap_or_default().map(points))
                 })
             })
         }),
@@ -754,13 +761,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         };
         Some(Reading {
-            chain: None,
-            scroll: None,
-            guide: None,
-            vertical_bar_edge: 0,
-            sidebar_available: 0,
-            bar: None,
             frame: Some(frame.rect.map(|v| v as f64 / 64.)),
+            owner_size: frame
+                .owner
+                .map(|owner| [owner.size.width, owner.size.height]),
             safe: frame.owner.map(|owner| clip(owner, owner.band)),
             minimum: frame.owner.and_then(|owner| {
                 let [left, right] = owner.minimum_margins?;
@@ -771,16 +775,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 Some(Keyboard {
                     docked: depth > 0,
                     occupancy: [0, owner.size.height - depth, owner.size.width, depth],
-                    guide: None,
-                    followed: None,
-                    tracking: None,
                     bottom: clip(owner, [0, 0, depth, 0])[2],
+                    ..Keyboard::default()
                 })
             }),
             regions: frame
                 .owner
                 .and_then(|owner| owner.regions.map(|bands| bands.map(|b| clip(owner, b)))),
-            generation: 0,
+            ..Reading::default()
         })
     }
 

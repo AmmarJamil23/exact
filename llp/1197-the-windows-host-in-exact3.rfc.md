@@ -45,8 +45,45 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   kinds and opaque navigation keys. Resolve only the root, current
   directory, parent and folders on the current page. Retire the
   previous keys on a successful read. Sort the full name list before
-  requesting metadata for up to 128 entries. [Check navigation,
+  requesting metadata for up to 128 entries. Keep a selection on the
+  current page. Clear it when the listing changes. Arrow keys move
+  one row and Home and End reveal the first and last row on the page.
+  Focus the selection action so Enter opens a selected folder. With
+  the packaged clipboard grant, copy only the selected display name.
+  [Check navigation,
   virtualization, shortcuts and stale keys](../host/windows/tests/files/folder.rs).
+- **Secondary press.** Deliver [WM_CONTEXTMENU](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-contextmenu)
+  to the displayed control's `contextmenu` handler. Convert signed
+  screen coordinates to client pixels. Leave the caption to Windows.
+  For a keyboard request use the focused control only if some part
+  is visible. Reject stale frames as for a primary press. Do not
+  invoke `press` or authorize a clipboard write. Files selects the
+  row and shows its actions without opening the folder.
+  [Check the two targets at 200%](../host/windows/tests/window.rs).
+- **Shortcut actions.** With `shortcut-menu` link the displayed
+  control's `contextPopover` to one automatic popover with role
+  `menu` in its visit and surface. Resolve that pair before dispatch
+  and again after `contextmenu` updates selection. Honor
+  `preventDefault()`. Read one to 32 named buttons, each with a
+  press action that hides the same popover. A missing target,
+  unsupported child, control character in a label or label longer
+  than 256 UTF-8 bytes rules out the whole menu.
+
+  Keep at most one [shortcut menu](../host/linux/src/host/shortcut.rs)
+  per display. Accept a choice once, from the same presentation.
+  Recheck the scene revision, owner, labels, actions and disabled
+  states before pressing the chosen button. A new request invalidates
+  the old one even when the commands are identical. Files declares
+  its actions in Contract. Only a folder enables Open folder.
+
+  Post a snapshot to the window thread after presentation. Anchor
+  a keyboard request below the visible portion of the focused control.
+  For a pointer use the request point. Show a [Windows shortcut menu](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-trackpopupmenuex)
+  without holding a lock during the nested message loop. Use literal
+  labels and reserve zero for cancellation. Queue the returned command
+  behind earlier input. Drop it on a different frame or lost focus.
+  Only a foreground choice can authorize a clipboard write.
+  [Inspect the native commands and their labels](../host/windows/tests/desktop/mod.rs).
 - **Display shortcuts.** Forward F5 and Alt+Up to the existing
   [shortcut dispatcher](../host/linux/src/host/typing.rs) with the
   modifiers and repeat bit recorded on receipt. A visible button
@@ -59,7 +96,7 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 - **Active cell.** Allow the four-argument element form of
   `scrollIntoView` on the shared display. Reveal the mounted element
   vertically at the nearest edge. The preview ignores alignment
-  and animation options and refuses the keyed list command. Accept
+  and animation options for an element. Accept
   `focus(id)` for a mounted target in the same display. Leave the
   other commands closed. [Sheet](../apps/sheet/app.contract) keeps
   one grid tab stop on the current address so pressing Enter after
@@ -67,6 +104,60 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   neighbor for an arrow and native scrolling for Home and End.
   Verify that the [last cell and the first cell](../host/windows/tests/sheet/app.rs)
   become visible when their original rows are no longer mounted.
+- **Row geometry.** A display can [look up](../engine/core-engine/src/input_scroll.rs)
+  a virtualized row by list ID, key and optional enclosing key. Use
+  the list index, including estimates for unmeasured rows. Return the
+  displayed list node, row top and height. A query cannot move the
+  [addressed window or its siblings](../engine/core-plan/src/state/list/revealed_tests.rs).
+  The presenter owns the actual scroll offset.
+  - Select `list-seek` for the seven-argument keyed form of
+    `scrollIntoView`. Keep the request in action order on both button
+    presses and key events. Resolve its key after applying the revision
+    that changes the rows. Use the vertical start, center, end, nearest
+    or explicit offset. The preview moves immediately and ignores
+    inline alignment. Check fixed-height rows. A variable-height list
+    may need a second adjustment after measurement.
+- **Conversation history.** [Chat](../apps/chat/app.contract) and
+  Sheet share a [verified document binding](../host/windows/script_file.rs).
+  Load one explicitly selected local conversation of at most 1 MiB.
+  [Parse](../apps/chat/app.ts) up to 4,096 text messages in TypeScript.
+  Reject unsupported content before displaying the thread. Keep
+  selection and reply filtering in Contract. Grant only clipboard
+  writing. Opening history cannot issue a network request.
+  [Filter at the end of the list](../host/windows/tests/chat/app.rs)
+  and verify the first reply is fully visible and the next can be copied.
+- **Copy a value.** A packaged display can link `copy-text`. Require
+  the embedding's `clipboard.write` grant before admitting the
+  one-argument `copyText` command. Keep the loose display closed.
+  A button press or shortcut can copy on its first committed turn.
+  Attach the window's focus interval at input receipt. Reject stale
+  targets, repeats and later replies. Queue at most 16 writes of up
+  to 64 KiB of UTF-8 each. Drop pending writes on focus loss or close.
+  Recheck foreground, visibility and focus on the UI thread before
+  writing Unicode text. Grant no read access. Verify [admission and
+  order](../host/windows/tests/window.rs) and [copying values and
+  formulas](../host/windows/tests/sheet/app.rs).
+- **Audio.** A packaged display can select `desktop-audio` for the
+  built-in audio element. [Admit](../engine/core-plan/src/admission_tests.rs)
+  only a source, pause state, identifiers and end or error handlers.
+  Publish a paused track unless playback is explicit. Deliver source
+  and pause changes even when [no pixels change](../engine/core-engine/src/terminal_companion/tests/carried.rs).
+  Check the mounted node, generation and source before dispatch.
+  The presenter also checks the load identity so a late event cannot
+  finish a second play of the same track. Keep video, native controls
+  and loose plans outside this selection.
+  - [Player](../apps/player/app.contract) opens up to 32 local WAV
+    or MP3 files totaling at most 64 MiB. Read bounded snapshots from
+    the selected files. Only the window's map resolves a track ID.
+    Pass the bytes to [MediaSource.CreateFromStream](https://learn.microsoft.com/en-us/uwp/api/windows.media.core.mediasource.createfromstream).
+    Never interpret a Contract source as a path or URL.
+  - Keep one [MediaPlayer](https://learn.microsoft.com/en-us/uwp/api/windows.media.playback.mediaplayer)
+    on a worker for the window. Give the worker the latest committed
+    track and a single pending wake. Preserve a load across pause and
+    resume. Retire it on replacement, removal or replay after completion.
+    Deliver the first completion to the window even while minimized.
+    [Check](../host/windows/tests/player/turn.rs) replacement followed by
+    replay of the original track and a duplicate completion.
 - **Tabular input.** [Open](../host/windows/sheet/main.rs) one regular
   UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
   snapshot. Keep the path out of the plan. Compile and check
@@ -3898,7 +3989,18 @@ before publishing the frame or its targets.
 
 Keep up to 32 recent DirectWrite layouts per window for labels of at most
 256 UTF-8 bytes each. A scroll can reuse a label when the source text,
-style, logical width and height, horizontal and vertical alignment all match.
+style, logical width and height, alignment and trimming all match.
+For hidden overflow publish the padding clip even on a text node
+without children. The desktop painter clips the label itself to that
+edge and its ancestors. With visible overflow keep the ancestor clip
+so glyphs can extend past the label.
+
+For `text-overflow="ellipsis"` with `nowrap` or `pre`, set
+[character trimming](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextformat-settrimming)
+with a [DirectWrite ellipsis](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritefactory-createellipsistrimmingsign)
+on the drawing layout. Leave intrinsic measurements unchanged. Compare
+three copies of the same label at 100% and 200%. Only the middle
+label requests an ellipsis. The first and last must match exactly.
 Set alignment only on creation because a displayed frame can still hold
 that layout. Recompute ink bounds, scale, placement, clip and color for
 each draw. Compare repeated titles against a fresh paint after changing

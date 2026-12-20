@@ -39,6 +39,8 @@ pub mod wayland;
 pub mod worker;
 
 pub use answer::{Answer, HttpAnswer, Typed};
+#[cfg(feature = "desktop-audio")]
+pub use exact_core_engine::{AudioEvent, AudioTrack};
 pub use frame::{Frame, Picture, Rect};
 pub use host::{After, Calls, Host, Http, Keyboard, Leave, Pictures, Search, TOUCH_SLOP};
 pub use keys::{Held, Key, Keys};

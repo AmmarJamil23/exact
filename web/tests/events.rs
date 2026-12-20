@@ -74,6 +74,9 @@ fn event_payloads_and_attachments_follow_the_runner() {
     assert_eq!(admit(E::Key).unwrap().carried, Carried::Key);
     assert_eq!(admit(E::Scroll).unwrap().carried, Carried::Scroll);
     assert_eq!(admit(E::Scroll).unwrap().attachment, Attachment::Frame);
+    let leave = admit(E::Beforeunload).unwrap();
+    assert_eq!(leave.attachment, Attachment::Window);
+    assert_eq!(leave.carried, Carried::None);
     assert_eq!(admit(E::Reachend).unwrap().attachment, Attachment::Edge);
     assert_eq!(admit(E::Navigate).unwrap().carried, Carried::Location);
     assert_eq!(

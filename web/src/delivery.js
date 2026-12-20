@@ -1153,18 +1153,18 @@ export function createDeliveryClient({
       if (!Array.isArray(chain) || chain.length > MAX_ROOT_STEPS) {
         throw new Error('root chain exceeds maximum steps');
       }
-      // A static origin can repeat the stored root. Verify any preceding steps through
-      // that exact root from the embedded root without changing the store (LLP 1172.014 E3).
+      // One published chain serves every install. Entries up to the held root are skipped when
+      // they are consecutive versions of this owner that end at that root's exact text. They are
+      // parsed and never verified or adopted: the held root is the anchor, and a publication can
+      // leave them out. The rest verify from the held root (LLP 1172.014 E3).
       const held = chain.indexOf(rootText);
-      const remaining = chain.slice(held + 1);
-      if (held > 0 && rootText !== bootstrap.root_text) {
-        const prefix = chain.slice(0, held + 1);
-        let earlier = await parseRoot(bootstrap.root_text);
-        for (let i = prefix.indexOf(bootstrap.root_text) + 1; i < prefix.length; i++) {
-          earlier = await verifyRootStep(earlier, prefix[i], now);
-        }
+      let skip = held + 1;
+      for (let i = 0; i < held; i++) {
+        const earlier = await parseRoot(chain[i]).catch(() => null);
+        const expected = earlier?.version === root.version - held + i;
+        if (!expected || earlier.domain !== root.domain || earlier.channel !== root.channel) skip = 0;
       }
-      for (const nextText of remaining) {
+      for (const nextText of chain.slice(skip)) {
         const nextRoot = await verifyRootStep(root, nextText, now);
         // Persist every authenticated root step at once, extending only the root it verified.
         st = await locked(async () => {

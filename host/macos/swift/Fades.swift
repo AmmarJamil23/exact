@@ -25,6 +25,8 @@
 
   private var states: [UInt32: State] = [:]
 
+  func compact(floor: Int) { compactMacDict(&states, floor: floor) }
+
   func retire(
     _ host: SessionView, _ snapshot: Snapshot, _ removed: [UInt32], _ whole: Bool,
     _ recycled: (UInt32) -> Bool

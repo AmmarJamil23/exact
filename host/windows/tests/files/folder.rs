@@ -109,11 +109,11 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     assert_eq!(click("open-0").0.as_deref(), Some("Tea"));
     assert_eq!(click("up").0.as_deref(), Some("Morning"));
     use exact_windows::Held;
-    let mut key = |name, held, repeat| {
+    let key = |display: &mut Display<DirectoryCalls>, name, held, repeat| {
         display
             .dispatch(Input::Stroke(name, held, repeat), show)
             .unwrap();
-        settle(&mut display);
+        settle(display);
         display.host.text("entry-0")
     };
     let ctrl = Held {
@@ -125,14 +125,133 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
         ..Held::default()
     };
     let plain = Held::default();
-    assert_eq!(key("PageDown", ctrl, false).as_deref(), Some("Ticket 127"));
-    assert_eq!(key("PageDown", ctrl, true).as_deref(), Some("Ticket 127"));
-    assert_eq!(key("PageUp", ctrl, false).as_deref(), Some("Morning"));
+    assert_eq!(
+        key(&mut display, "PageDown", ctrl, false).as_deref(),
+        Some("Ticket 127")
+    );
+    assert_eq!(
+        key(&mut display, "PageDown", ctrl, true).as_deref(),
+        Some("Ticket 127")
+    );
+    assert_eq!(
+        key(&mut display, "PageUp", ctrl, false).as_deref(),
+        Some("Morning")
+    );
     fs::write(temp.path().join("Breakfast"), "tea").unwrap();
-    assert_eq!(key("F5", plain, false).as_deref(), Some("Breakfast"));
+    assert_eq!(
+        key(&mut display, "F5", plain, false).as_deref(),
+        Some("Breakfast")
+    );
     for _ in 0..4 {
-        key("Tab", plain, false);
+        key(&mut display, "Tab", plain, false);
     }
-    assert_eq!(key("Enter", plain, false).as_deref(), Some("Tea"));
-    assert_eq!(key("ArrowUp", alt, false).as_deref(), Some("Breakfast"));
+    assert_eq!(
+        key(&mut display, "Enter", plain, false).as_deref(),
+        Some("Tea")
+    );
+    assert_eq!(
+        key(&mut display, "ArrowUp", alt, false).as_deref(),
+        Some("Breakfast")
+    );
+
+    let visible = |app: &Display<DirectoryCalls>, index| {
+        let node = app.host.find(&format!("open-{index}")).unwrap();
+        assert!(
+            app.host.presented().unwrap().controls.iter().any(|c| {
+                c.node == node && c.rect.y >= c.clip.y && c.rect.y + c.rect.h <= c.clip.y + c.clip.h
+            }),
+            "hidden row {index}"
+        );
+    };
+    key(&mut display, "End", plain, false);
+    assert_eq!(
+        display.host.text("detail").as_deref(),
+        Some("Ticket 125    /    3 bytes")
+    );
+    visible(&display, 127);
+    key(&mut display, "ArrowUp", plain, false);
+    visible(&display, 126);
+    assert_eq!(
+        display.host.text("detail").as_deref(),
+        Some("Ticket 124    /    3 bytes")
+    );
+    key(&mut display, "Home", plain, false);
+    visible(&display, 0);
+    key(&mut display, "ArrowDown", plain, false);
+    key(&mut display, "Enter", plain, false);
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("Tea"));
+    assert_eq!(display.host.text("detail"), None);
+
+    let (copied, receive) = mpsc::channel();
+    display
+        .host
+        .on_copy(move |text| copied.send(text.to_owned()).unwrap());
+    key(&mut display, "c", ctrl, false);
+    assert!(receive.try_recv().is_err());
+    fs::write(temp.path().join("Morning/星.md"), "tea").unwrap();
+    key(&mut display, "F5", plain, false);
+    key(&mut display, "End", plain, false);
+    key(&mut display, "c", ctrl, false);
+    assert_eq!(receive.try_recv().unwrap(), "星.md");
+    key(&mut display, "F5", plain, false);
+    assert_eq!(display.host.text("detail"), None);
+    key(&mut display, "c", ctrl, false);
+    assert!(receive.try_recv().is_err());
+    assert_eq!(
+        key(&mut display, "Home", ctrl, false).as_deref(),
+        Some("Breakfast")
+    );
+    key(&mut display, "ArrowDown", plain, false);
+    assert_eq!(
+        display.host.text("detail").as_deref(),
+        Some("Breakfast    /    3 bytes")
+    );
+    assert!(display.host.find("selection").is_some());
+    assert_eq!(display.host.focus(), display.host.find("selection"));
+    key(&mut display, "Enter", plain, false);
+    assert_eq!(display.host.text("detail"), None);
+    let folder = display.host.find("open-1").unwrap();
+    let row = display
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .find(|c| c.node == folder)
+        .unwrap()
+        .rect;
+    display
+        .dispatch(Input::Context(Some((row.x + 8, row.y + 8))), show)
+        .unwrap();
+    assert_eq!(
+        display.host.text("detail").as_deref(),
+        Some("Morning    /    Enter to open")
+    );
+    key(&mut display, "c", ctrl, false);
+    assert_eq!(receive.try_recv().unwrap(), "Morning");
+    let menu = display.host.shortcut().unwrap();
+    assert_eq!(
+        menu.actions,
+        [
+            ("Open folder".into(), true),
+            ("Copy name".into(), true),
+            ("Refresh".into(), true),
+        ]
+    );
+    display.host.invoke_shortcut(&menu, 1).unwrap();
+    assert_eq!(receive.try_recv().unwrap(), "Morning");
+    key(&mut display, "F5", plain, false);
+    display.host.invoke_shortcut(&menu, 0).unwrap();
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("Breakfast"));
+    key(&mut display, "Home", plain, false);
+    display.dispatch(Input::Context(None), show).unwrap();
+    let file = display.host.shortcut().unwrap();
+    assert!(!file.actions[0].1);
+    key(&mut display, "ArrowDown", plain, false);
+    display.dispatch(Input::Context(None), show).unwrap();
+    let folder = display.host.shortcut().unwrap();
+    display.host.invoke_shortcut(&folder, 0).unwrap();
+    display.dispatch(Input::Tick, show).unwrap();
+    settle(&mut display);
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("Tea"));
 }

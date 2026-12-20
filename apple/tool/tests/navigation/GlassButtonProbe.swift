@@ -116,9 +116,14 @@ final class SessionView: UIView {
   }
   func isNonInteractiveTextView(_ view: UIView) -> Bool { false }
   func clip(_ id: UInt32, _ view: UIView) {}
-  func mount(_ id: UInt32, ordering: Bool, framing: Bool) {}
+  func paintChildren(_ id: UInt32, in snapshot: Snapshot) -> [UInt32] { snapshot.children(id) }
+  func mount(
+    _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool,
+    lastView: inout [ObjectIdentifier: UIView], lastLayer: inout [ObjectIdentifier: CALayer]
+  ) {}
 }
 
+func refreshGradient(_ view: UIView) {}
 func nativeSearchField(_ view: UIView) -> Bool { false }
 func applyTextAreaGate(_ host: SessionView, _ view: UIView, enabled: Bool, node: ExactSceneNode) {}
 

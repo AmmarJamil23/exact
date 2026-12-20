@@ -126,6 +126,7 @@ final class SessionView: UIView {
   var font: Float = 16
   var viewportInsets = UIEdgeInsets.zero
   var viewportUpdatePending = false
+  let applyingFieldRevision = false
   var contentRect: CGRect { bounds }
   var termsById: [UInt32: ExactScrollTerms] = [:]
   var clearanceById: [UInt32: ExactScrollClearance] = [:]

@@ -531,6 +531,27 @@ extension MacImageLoader {
     loader.expectNoNetwork()
   }
 
+  static func checkDecodedTrim() {
+    let pixels = CGSize(width: 512, height: 512)
+    let bitmap = macBitmapContext(512, 512)!.makeImage()!
+    let image = MacLoadedImage(cgImage: bitmap, natural: pixels)
+    precondition(image.bytes == 1 << 20)
+    let loader = MacImageLoader(decodedLimit: 8 << 20)
+    let keys = (0..<8).map { CacheKey("asset-\($0)", pixels, 0, bundled: true) }
+    for key in keys { loader.remember(image, key) }
+    precondition(loader.cachedImage(keys[0]) === image)
+    loader.trimForIdle()
+    precondition(loader.decodedBytes == 4 << 20, "idle budget")
+    precondition(Set(loader.decoded.keys) == Set([keys[0]] + keys.suffix(3)), "idle LRU")
+    loader.trimForPressure(.warning)
+    precondition(loader.decodedBytes == 2 << 20 && loader.oldest?.key == keys[7])
+    loader.trimForPressure(.critical)
+    precondition(loader.decoded.isEmpty && loader.oldest == nil && loader.newest == nil)
+    loader.remember(image, keys[1])
+    precondition(loader.decodedBytes == image.bytes && loader.cachedImage(keys[1]) === image)
+    loader.expectNoNetwork()
+  }
+
   @MainActor func checkFreshDiskHit() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -616,6 +637,7 @@ MainActor.assumeIsolated {
   try! MacImageLoader.checkRasterFit()
   try! MacImageLoader.checkDataImage()
   try! MacImageLoader.checkDecodedEviction()
+  MacImageLoader.checkDecodedTrim()
   MacImageLoader.checkCancelledStart()
   try! MacImageLoader().checkFreshDiskHit()
   try! MacImageLoader.checkAppFiles()

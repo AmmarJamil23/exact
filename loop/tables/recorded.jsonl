@@ -1506,3 +1506,5 @@
 {"command":"cargo test -p exact-windows --features files","seconds":1.803,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-windows --features files,script","seconds":1.894,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-windows --features files,sheet","seconds":2.392,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-windows --features files,sheet,player","seconds":2.316,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-windows --features files,sheet,player,chat","seconds":2.602,"build_seconds":0.0,"evidence":"apportioned"}

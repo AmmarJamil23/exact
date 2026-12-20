@@ -1049,6 +1049,7 @@ export function countLetters(text: string) { return text.length + word.length + 
                 req.expected_sources,
                 false,
                 false,
+                None,
                 |path| {
                     observed.insert(path.to_owned());
                 },

@@ -82,12 +82,19 @@ func macWindowImages(_ host: SessionView) -> MacWindowImages {
   return images
 }
 
+@MainActor func trimMacImageCaches(_ host: SessionView) {
+  (host.imageLoaderStorage as? MacWindowImages)?.trimForIdle()
+}
+
 final class MacWindowImages {
   let loader = MacImageLoader()
   private var pendingSizes: [UInt32: (ExactSceneNaturalImageSize, String)] = [:]
 
-  var hasPendingLoads: Bool {
-    loader.hasPendingLoads || !pendingSizes.isEmpty
+  var hasPendingLoads: Bool { loader.hasPendingLoads || !pendingSizes.isEmpty }
+
+  @MainActor func trimForIdle() {
+    compactMacDict(&pendingSizes, floor: 32)
+    loader.trimForIdle()
   }
 
   private var captionPending = false

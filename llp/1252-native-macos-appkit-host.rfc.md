@@ -354,11 +354,21 @@ release window and a virtualized list on the worker.
      Detach eligible leaves even when their parent also retires.
      Keep editors, controls, pinned headers and externally hosted dialogs
      out of the pool. Disable both reuse paths while VoiceOver or Switch
-     Control is active. Session teardown releases all three stacks.
+     Control is active. Session teardown cancels the idle timer and releases
+     all three stacks.
+   - **After a burst.** Retiring at least 32 nodes or keeping a detached leaf
+     arms one timer per window. Each subsequent commit moves the deadline
+     two seconds ahead. If a scroll is live or owes a report, defer another
+     two seconds. Otherwise release the stacks, inactive text images, cached
+     fonts and detached glass backdrops. Direct sessions ask the utility queue
+     to return unused allocator pages. Worker sessions use the pass in §8.
+     Rebuild a session table only when its capacity exceeds both four times
+     its count and 64 slots. At 64 or more retirements, also check the tables
+     during apply with a higher floor of 128 slots.
      The AppKit window test `retired_scene_leaves_reuse_only_clean_views`
      compares fresh and reused pixels, hit tests and accessibility, counts
      allocations across 32-row openings and 40-row scrolls, and tracks
-     1,000 retired boxes through teardown with weak references.
+     1,000 retired boxes through idle trim and teardown with weak references.
    - **Accessibility updates.** A new box reports an enabled group with
      no label, subrole or identifier. Store the role, subrole, label and
      enabled state on the box. Scene updates write these fields without
@@ -1508,6 +1518,8 @@ sources in the plan. The builder compiles the bundle to Ibex3 bytecode,
 puts `app.ibc` beside `plan.bin` and links the VM into the Core archive.
 The compiler stays in the build tool. The delegate pins the plan and
 bytecode together at launch so new windows use the same generation.
+Request a read-only mapping for bundled bytecode and image assets when
+Foundation can safely map the file.
 LLP 1258.002 covers signed updates.
 
 The build reads the pinned tools in `EXACT_TS_TOOLS_DIR` or the shared
@@ -2373,6 +2385,12 @@ used end of the list. Evict from the opposite end until the next bitmap
 fits (LLP 1240.003 D2). Each hit and each eviction takes constant work
 in the number of images. The image test fills a two-image cache, reuses
 one image and checks which survives a third insertion on both paths.
+After a burst, the idle timer trims the cache in the same order to 4 MiB.
+A memory warning trims it immediately to one quarter of its configured limit.
+Critical pressure empties it. Mounted views keep their displayed pixels.
+The AppKit image test touches the oldest of eight 1 MiB entries, then checks
+which four survive idle, which two survive a warning with an 8 MiB limit,
+and that the cache accepts new images after critical pressure.
 
 An `app:/` image names a file the app can replace. Under the user's
 Library, read `data` from `Application Support/<bundle id>/data/` and
@@ -2649,7 +2667,8 @@ Skip labels over 256 UTF-8 bytes and images over 640 KiB. Require a
 second use for images larger than 32 KiB, the average space per slot.
 This keeps a run of unique labels from displacing several smaller images
 per draw. Both caches give a reused image one extra pass before eviction
-and release idle images after 2.5 seconds.
+and release idle images after 2.5 seconds. The window cache can also
+be released by the post-burst timer in D3.
 
 Draw both text tiers in the window’s RGB color space when it supports
 standard-range output. This lets Core Text convert the ink before

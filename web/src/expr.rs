@@ -1360,7 +1360,7 @@ fn lower_checked(
                         .split_off(stack.len().checked_sub(count).ok_or("command arguments")?)
                         .into_iter()
                         .map(|mut value| {
-                            if command == "showModal" {
+                            if matches!(command, "showModal" | "close") {
                                 if let Some(IdText::Constant(text)) =
                                     value.id_text.take().map(|proof| *proof)
                                 {

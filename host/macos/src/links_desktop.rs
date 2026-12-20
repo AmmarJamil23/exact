@@ -153,6 +153,7 @@ struct MacShare {
         exact_scene::MOTION_SWIFT,
         include_str!("../../../apple/motion/KeyframeTracks.swift") => r#"
 struct MacFades {
+  @inline(__always) func compact(floor: Int) {}
   @inline(__always) func retire(_ host: SessionView, _ snapshot: Snapshot, _ removed: [UInt32], _ whole: Bool, _ recycled: (UInt32) -> Bool) {}
   @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: [UInt32]) {}
 }

@@ -29,6 +29,20 @@ fn every_byte_of_the_map_reaches_a_group() {
 }
 
 #[test]
+fn crate_and_object_contributions_share_one_ledger_total() {
+    let map = b"# Object files:\n[1] libcompiler_builtins.a(math.o)\n\
+        [2] ExactHello.o\n[3] ExactHello-1.o\n# Symbols:\n\
+        0x1000\t0x04\t[1] __RNvC17compiler_builtins3add\n\
+        0x1004\t0x08\t[1] _memcpy\n\
+        0x100C\t0x10\t[2] _$s10ExactHello3AppC\n\
+        0x101C\t0x04\t[3] _main\n";
+    let ledger = of_link_map(map, 40).unwrap();
+    assert_eq!(ledger["rust:compiler_builtins"], 12);
+    assert_eq!(ledger["swift:ExactHello"], 20);
+    assert_eq!(ledger.values().sum::<u64>(), 40);
+}
+
+#[test]
 fn virtual_zero_fill_does_not_inflate_the_stripped_executable() {
     let map = b"# Object files:\n[ 0] linker synthesized\n\
         # Sections:\n0x1000\t0x04\t__DATA\t__thread_data\n\
@@ -496,4 +510,34 @@ fn the_reading_is_a_table_of_the_three_classes() {
          serde_json               16          0        196\n\
          total                 49460       1024      16332\n"
     );
+}
+
+#[test]
+fn forbidden_crate_fast_path_matches_entire_forbidden_table() {
+    for &(group, crates) in FORBIDDEN {
+        for &entry in crates {
+            let sample = if entry.ends_with('_') {
+                format!("{entry}normalizer")
+            } else {
+                entry.to_owned()
+            };
+            assert_eq!(forbidden_crate(&sample), Some((group, entry)), "{sample}");
+        }
+    }
+    for allowed in [
+        "core",
+        "alloc",
+        "exact_core",
+        "exact_scene",
+        "exact_engine",
+        "exact_kernel_extra",
+    ] {
+        assert_eq!(forbidden_crate(allowed), None, "{allowed}");
+    }
+    assert_eq!(SENTINELS.len(), 5);
+    assert!(SENTINELS[0].1.len() >= 11 && SENTINELS[0].1.contains('k'));
+    assert!(SENTINELS[1].1.len() >= 11 && SENTINELS[1].1.contains('k'));
+    assert!(SENTINELS[2].1.len() >= 11 && SENTINELS[2].1.contains('j'));
+    assert!(SENTINELS[3].1.len() >= 11 && SENTINELS[3].1.contains('6'));
+    assert!(SENTINELS[4].1.len() >= 11 && SENTINELS[4].1.contains('6'));
 }

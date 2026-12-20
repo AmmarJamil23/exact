@@ -403,6 +403,51 @@ pub(crate) fn missing_imported_account(root: &Path, file: &File) -> Option<Compi
         .then(|| auth_required(&resource.source, resource.span))
 }
 
+// An API copies a shared header to each endpoint. Report the first refused
+// secret at each declaration, even if the header contains several placeholders.
+fn check_headers(
+    file: &File,
+    granted: impl Fn(&str) -> bool,
+    refusal: impl Fn(&str, Span) -> CompileError,
+) -> Result<(), Vec<CompileError>> {
+    let mut seen = BTreeSet::new();
+    let errors: Vec<_> = file
+        .sources
+        .iter()
+        .flat_map(contract_lower::header_secrets)
+        .filter(|(name, span)| !granted(name) && seen.insert(*span))
+        .take(crate::MAX_DIAGNOSTICS)
+        .map(|(name, span)| refusal(name, span))
+        .collect();
+    errors.is_empty().then_some(()).ok_or(errors)
+}
+
+pub(crate) fn check_unsealed_headers(
+    host: &str,
+    file: &File,
+    sources: &crate::sources::Sources,
+) -> Result<(), Vec<CompileError>> {
+    check_headers(
+        file,
+        |_| false,
+        |name, span| {
+            let message = if host == "web" {
+                format!("The web host cannot fill this app's source secret header with the kept secret `{name}`. Remove the header and use an `auth.web` cookie session with a same-origin backend that adds it.")
+            } else {
+                format!("The `{host}` host cannot fill the kept secret `{name}` for this app. Remove the header or use an account-capable host with `partition account keep-sealed` and `auth` in app.json.")
+            };
+            sources.resolve(CompileError {
+                pass: "target",
+                id: "target-secret-header".into(),
+                message,
+                span,
+                file: None,
+                related: Box::new([]),
+            })
+        },
+    )
+}
+
 pub(crate) fn check_build(
     input: &Path,
     root: &Path,
@@ -447,10 +492,12 @@ pub(crate) fn check_build(
     let implicit = auth.secret_grant();
     let implicit = grants::parse(&implicit).expect("the manifest validates the secret grant");
     let explicit = std::cell::LazyCell::new(|| crate::grants::kept_names(root));
-    let errors: Vec<_> = file.sources.iter().flat_map(contract_lower::header_secrets).filter_map(|(name, span)| {
-        let granted = valid_secret(name) && (implicit.secrets().any(|secret| secret == name)
-            || explicit.iter().any(|secret| secret == name));
-        (!granted).then(|| refusal("app-auth-source-secret", format!("Source secret `{name}` needs a valid `secret.keep {name}` grant or the name in app.json auth.secret"), span))
-    }).collect();
-    errors.is_empty().then_some(()).ok_or(errors)
+    let granted = |name: &str| {
+        valid_secret(name)
+            && (implicit.secrets().any(|secret| secret == name)
+                || explicit.iter().any(|secret| secret == name))
+    };
+    check_headers(file, granted, |name, span| {
+        refusal("app-auth-source-secret", format!("Source secret `{name}` needs a valid `secret.keep {name}` grant or the name in app.json auth.secret"), span)
+    })
 }

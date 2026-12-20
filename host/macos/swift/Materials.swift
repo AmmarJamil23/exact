@@ -237,3 +237,8 @@ func refreshAppMaterialAppearance(_ box: SceneBoxView, _ ap: NSAppearance?) {
     background.updateTint()
   }
 }
+
+@MainActor func trimMacMaterialCaches(_ host: SessionView) {
+  host.glassBackdrops.regular = nil
+  host.glassBackdrops.clear = nil
+}

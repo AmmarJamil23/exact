@@ -47,6 +47,38 @@ fn plain_dialog_header_selects_the_row_solver_only_on_uikit() {
 }
 
 #[test]
+fn wide_gamut_paint_bakes_both_appearances_on_apple_hosts() {
+    let src = r#"component App:
+  state on = false
+  action toggle:
+    on = !on
+  view:
+    button(
+      press=toggle, appearance="none", aria-label="Toggle", width=80, height=80,
+      background-color="light-dark(color(display-p3 0 1 0), oklch(0.7 0.1 200 / 50%))",
+      border="1px solid color(display-p3 1 0 0)"
+    ):
+      :active:
+        background-color="color(display-p3 0 0 1)"
+"#;
+    let plan = contract::compile(src).unwrap();
+    admit_ios(&plan, false).unwrap();
+    assert!(!crate::plan_uses_colour_roles(&plan));
+    let background = [0x00ff_00ff_u32, 0x40b1_b780];
+    let pressed = [0x0000_ffff_u32; 2];
+    let border = [0xff00_00ff_u32; 2];
+    for emit in [emit_uikit, emit_appkit] {
+        let links = emit(&plan, false, false, true, false).unwrap();
+        assert!(!links.contains("parse_scalar_open"));
+        assert!(links.contains(&format!("PaintOp::background({background:?})")));
+        assert!(links.contains(&format!("PaintOp::press_background_color({pressed:?})")));
+        for side in 0..4 {
+            assert!(links.contains(&format!("PaintOp::border({side}, {border:?})")));
+        }
+    }
+}
+
+#[test]
 fn capped_bodies_check_jump_targets_after_selecting_the_handlers() {
     let mut code = exact_plan::asm::Asm::new();
     let start = code.label();

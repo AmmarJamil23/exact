@@ -636,12 +636,7 @@ fn is_bundled_asset(name: &str, extensions: &[&str]) -> bool {
 /// Verify a hybrid or embedded-world APK end to end using live SDK tools.
 pub fn verify_hybrid_apk(options: &HybridVerifyOptions) -> Result<HybridSizes> {
     let expected = resolve_expectations(options)?;
-    let workspace = expected
-        .world
-        .is_some()
-        .then(crate::workspace)
-        .transpose()?;
-    let sdk = Sdk::for_verification(workspace.as_deref())?;
+    let (sdk, workspace) = crate::hybrid_sdk(expected.world.is_some())?;
     let bytes = fs::read(&options.apk)
         .map_err(|e| format!("read staged APK {}: {e}", options.apk.display()))?;
     let scratch = tempfile::tempdir().map_err(|e| format!("create verify scratch dir: {e}"))?;

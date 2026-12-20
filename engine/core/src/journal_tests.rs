@@ -195,3 +195,17 @@ fn refusal_finishes_in_the_reserved_record_and_clocks_never_wrap() {
         assert_eq!(protocol.records.len(), 1);
     }
 }
+
+#[test]
+fn idle_release_keeps_a_sparse_mark_but_drops_bulk_marks() {
+    let mut scratch = TurnScratch::default();
+    let last = crate::slot::SLOT_LIMIT - 1;
+    scratch.journal.node_marks.ensure(last).unwrap();
+    scratch.release_idle();
+    assert!(scratch.journal.node_marks.get(last).is_some());
+    for slot in [0, last / 2] {
+        scratch.journal.node_marks.ensure(slot).unwrap();
+    }
+    scratch.release_idle();
+    assert!(scratch.journal.node_marks.pages.is_empty());
+}

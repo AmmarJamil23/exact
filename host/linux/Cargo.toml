@@ -102,6 +102,9 @@ serde_json = "1"
 
 # Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
+list-seek = ["exact-core-engine/display-list-seek"]
+shortcut-menu = ["exact-core-engine/shortcut-menu"]
+desktop-audio = ["exact-core-engine/desktop-audio"]
 signed-updates = ["desktop", "exact-linux-api/signed-updates", "facts", "dep:exact-delivery", "dep:serde_json", "rustix/process", "dep:sha2"]
 signed-network = ["signed-updates", "dep:ureq"]
 signed-live = ["signed-updates", "exact-linux-api/signed-live"]
@@ -119,6 +122,7 @@ vulkan-canvas = [
 ]
 drawing-activities = ["commands", "canvas-trial", "activity-queries", "exact-linux-api/drawing-activities"]
 activity-trial = ["activity-queries", "dep:contract", "exact-linux-api/activity-compiler"]
+copy-output = []
 clipboard = ["providers", "dep:exact-pkg-clipboard"]
 camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
 providers = ["desktop", "dep:qrcodegen", "exact-linux-api/providers", "dep:exact-module-door", "dep:exact-module-schema", "dep:serde_json", "exact-core-engine/app-modules"]

@@ -50,6 +50,7 @@ pub(crate) enum Attachment {
     LayoutPan,
     Gesture,
     Reorder,
+    Window,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Lowered {
@@ -116,7 +117,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Cut => Disposition::Refused("cut needs its own web delivery mechanism"),
         E::Paste => Disposition::Refused("paste needs its own web delivery mechanism"),
         E::Selectionchange => Disposition::Lowered(Lowered { dom: "selectionchange", inline: false, carried: Carried::Selection, attachment: Attachment::Listener }),
-        E::Beforeunload => Disposition::Refused("beforeunload needs its own web delivery mechanism"),
+        E::Beforeunload => Disposition::Lowered(Lowered { dom: "beforeunload", inline: false, carried: Carried::None, attachment: Attachment::Window }),
         E::Wheel => Disposition::Lowered(Lowered { dom: "wheel", inline: false, carried: Carried::Wheel, attachment: Attachment::Listener }),
         E::Drop => Disposition::Refused("drop needs its own web delivery mechanism"),
         E::Resize => Disposition::Lowered(Lowered { dom: "resize", inline: false, carried: Carried::Resize, attachment: Attachment::Resize }),
@@ -457,6 +458,7 @@ fn runtime_for(
         .collect();
     let hover = rows.iter().any(|row| row.attachment == Attachment::Hover);
     let pointers = rows.iter().any(|row| row.attachment == Attachment::Pointer);
+    let window = rows.iter().any(|row| row.attachment == Attachment::Window);
     let blur = retire && focus_loss(kinds);
     let focusout = retire && kinds.contains(&EventKind::Focusout);
     let mut removal = String::new();
@@ -520,7 +522,8 @@ fn runtime_for(
             _ => "",
         };
         let unobserve = if resize { "retireResize(node);" } else { "" };
-        removal.push_str(&format!("function retireEvents(node){{node._retired=true;{focus}{release}{pointer}{unobserve}for(const child of node.children??node._slots.values())retireEvents(child);}}"));
+        let unlisten = if window { "node._offWindow?.();" } else { "" };
+        removal.push_str(&format!("function retireEvents(node){{node._retired=true;{focus}{release}{pointer}{unobserve}{unlisten}for(const child of node.children??node._slots.values())retireEvents(child);}}"));
     }
     if rows.is_empty() {
         return removal;
@@ -685,6 +688,10 @@ fn runtime_for(
     }
     if pointers {
         out.push_str("if(row.event[1]==='Pointer'){attachPointer(n,row.event[0],run);return;}");
+    }
+    if window {
+        // A detached document can miss the row retirement walk.
+        out.push_str("if(row.event[1]==='Window'){const type=row.event[0],h=e=>n.isConnected?run(e):n._offWindow();n._offWindow=()=>removeEventListener(type,h);addEventListener(type,h);return;}");
     }
     if kinds.contains(&EventKind::Intersect) {
         out.push_str("if(row.event[1]==='Intersection'){windowObserveIntersection(n,run);return;}");

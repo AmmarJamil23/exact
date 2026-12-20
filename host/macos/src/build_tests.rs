@@ -167,6 +167,21 @@ fn image_events_links_typecheck_with_host_sources() {
     .unwrap();
     let selected = super::select_for_plan(&plan, &config, true);
     assert!(selected.image_events.load && selected.image_events.error);
+    typecheck_host(&config, selected);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn router_without_native_header_typechecks_with_minimal_scene() {
+    let config = super::MacosAppConfig::defaults_for("Home");
+    let plan = contract::compile(include_str!("../tests/package/routed/app.contract")).unwrap();
+    let selected = super::select_for_plan(&plan, &config, true);
+    assert!(selected.router && !selected.native_hints);
+    typecheck_host(&config, selected);
+}
+
+#[cfg(target_os = "macos")]
+fn typecheck_host(config: &super::MacosAppConfig, selected: super::SelectedPlan) {
     let tmp = tempfile::tempdir().unwrap();
     let work = compiler_work_dir(tmp.path()).unwrap();
     super::write_host_headers(&work, &selected, super::emit_links(&selected), false).unwrap();

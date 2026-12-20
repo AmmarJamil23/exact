@@ -961,108 +961,6 @@ pub(super) fn keyframe_anim_row(
     Ok(Some((exact_scene::KeyframeAnim::new(node, flags), wire)))
 }
 
-/// Remove a single `(table, key)` entry from a `Sides` container.
-pub(super) fn remove_table_key(sides: &mut exact_scene::Sides, table: u32, key: u64) {
-    struct RemoveKey<'a>(&'a mut exact_scene::Sides, u32, u64);
-    impl exact_scene::Visit for RemoveKey<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            if R::TABLE as u32 == self.1 {
-                R::of_mut(self.0).remove(&self.2);
-            }
-        }
-    }
-    exact_scene::each_side(&mut RemoveKey(sides, table, key));
-}
-
-/// Merge every row of `src` into `dst`.
-pub(super) fn merge_sides(dst: &mut exact_scene::Sides, src: exact_scene::Sides) {
-    struct Merge<'a>(&'a mut exact_scene::Sides, exact_scene::Sides);
-    impl exact_scene::Visit for Merge<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            let rows = R::of_mut(&mut self.1);
-            if rows.is_empty() {
-                return;
-            }
-            let held = R::of_mut(self.0);
-            if held.is_empty() {
-                *held = core::mem::take(rows);
-            } else {
-                held.extend(core::mem::take(rows));
-            }
-        }
-    }
-    exact_scene::each_side(&mut Merge(dst, src));
-}
-
-/// Diff a single rebuilt node's side rows (`now`) against `held`, recording upserts in `rows`
-/// and removals in `removals`. Drain the scratch rows used by an in-place edit. Structural
-/// changes keep their rebuilt rows to install after validation. Count the tables compared.
-pub(super) fn diff_node_sides(
-    key: u64,
-    keep_order: bool,
-    held: &exact_scene::Sides,
-    now: &mut exact_scene::Sides,
-    drain: bool,
-    rows: &mut exact_scene::Sides,
-    removals: &mut Vec<exact_scene::Removal>,
-) -> u64 {
-    struct Changed<'a> {
-        key: u64,
-        keep_order: bool,
-        held: &'a exact_scene::Sides,
-        now: &'a mut exact_scene::Sides,
-        drain: bool,
-        rows: &'a mut exact_scene::Sides,
-        removals: &'a mut Vec<exact_scene::Removal>,
-        compared: u64,
-    }
-    impl exact_scene::Visit for Changed<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            if !R::BY_NODE {
-                return;
-            }
-            let (held_map, now_map) = (R::of(self.held), R::of_mut(self.now));
-            if held_map.is_empty() && now_map.is_empty() {
-                return;
-            }
-            if self.keep_order && R::TABLE == exact_scene::Table::PaintOrder {
-                if self.drain {
-                    now_map.remove(&self.key);
-                }
-                return;
-            }
-            self.compared += 1;
-            let held = held_map.get(&self.key);
-            let now = if self.drain {
-                now_map.remove(&self.key).map(alloc::borrow::Cow::Owned)
-            } else {
-                now_map.get(&self.key).map(alloc::borrow::Cow::Borrowed)
-            };
-            match (held, now) {
-                (_, Some(row)) if held != Some(row.as_ref()) => {
-                    R::of_mut(self.rows).insert(self.key, row.into_owned());
-                }
-                (Some(_), None) => self
-                    .removals
-                    .push(exact_scene::Removal::new(self.key, R::TABLE as u32)),
-                _ => {}
-            }
-        }
-    }
-    let mut diff = Changed {
-        key,
-        keep_order,
-        held,
-        now,
-        drain,
-        rows,
-        removals,
-        compared: 0,
-    };
-    exact_scene::each_side(&mut diff);
-    diff.compared
-}
-
 #[cfg(all(exact_native, exact_host_appkit))]
 pub(super) fn uses_pointer(uses: &exact_core_plan::Counts) -> bool {
     [
@@ -1402,19 +1300,6 @@ pub(crate) fn progress_valued_state(
         .unwrap_or(1.);
     let fraction = value.unwrap_or(0.).clamp(0., max) / max;
     Ok(Some((f64::from(fraction * 1e6) + 0.5) as u32))
-}
-
-/// Remove every side row keyed by `node`, in each table the scene declares for this target.
-pub(super) fn remove_rows(sides: &mut exact_scene::Sides, node: u32) {
-    struct Remove<'s>(&'s mut exact_scene::Sides, u64);
-    impl exact_scene::Visit for Remove<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            if R::BY_NODE {
-                R::of_mut(self.0).remove(&self.1);
-            }
-        }
-    }
-    exact_scene::each_side(&mut Remove(sides, u64::from(node)));
 }
 
 #[cfg(all(test, exact_native))]

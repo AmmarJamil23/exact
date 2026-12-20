@@ -480,6 +480,11 @@ impl Drop for Storage {
     }
 }
 impl Storage {
+    pub(super) fn shared_pool(&self) -> OrderPool {
+        self.arena
+            .shared_pool()
+            .map_or_else(OrderPool::default, OrderPool)
+    }
     pub(super) async fn drop_async(mut self) {
         let root = core::mem::replace(&mut self.root, usize::MAX);
         if root == usize::MAX {
