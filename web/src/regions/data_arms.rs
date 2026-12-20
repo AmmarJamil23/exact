@@ -55,8 +55,16 @@ fn direct<'p>(plan: &'p Plan, id: usize) -> Option<&'p str> {
     if plan.facts.publication_work.any_route_test {
         return Some(name);
     }
-    let router =
-        |code, f: Stdlib| crate::route_scroll::router_projection(plan, code, O::Call, f as u64);
+    let router = |mut code, f: Stdlib| {
+        while let Some(id) = exact_core_plan::direct(plan.code(code), O::LoadDerive) {
+            let d = &plan.derives[id as usize];
+            if d.owner.is_some() {
+                return false;
+            }
+            code = d.body;
+        }
+        crate::route_scroll::router_projection(plan, code, O::Call, f as u64)
+    };
     if let [(O::LoadDerive, id), (O::Field, 1)] = entry {
         let d = &plan.derives[*id as usize];
         return (d.owner.is_none() && router(d.body, Stdlib::Top)).then_some(name);
