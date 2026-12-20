@@ -8,8 +8,10 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::{format, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
+use core::ops::Deref;
 use exact_plan::{Items, Plan, RoutePresentation, Value};
 pub use exact_route::{
     active_split_layout, compute_column_rects, encode_uri_component, open,
@@ -206,7 +208,9 @@ type DeclaredArgs<'a> = (
     &'a [loc::WindowPolicy],
 );
 
-pub struct Routes {
+/// What a plan's routes declare, checked once. Nothing writes it once built, so the
+/// threads of one publication read one.
+pub struct RouteTables {
     pub table: exact_route::CheckedTable,
     names: Vec<String>,
     param_order: Vec<usize>,
@@ -219,6 +223,10 @@ pub struct Routes {
     identity_queries: Vec<String>,
     redirects: Vec<StoredRedirect>,
     plain_routes: Vec<bool>,
+}
+
+pub struct Routes {
+    tables: Arc<RouteTables>,
     refused: Option<String>,
     rooted: bool,
     location_valid: Cell<bool>,
@@ -267,9 +275,31 @@ pub fn route_table(p: &Plan) -> Table {
     }
 }
 
+impl Deref for Routes {
+    type Target = RouteTables;
+    fn deref(&self) -> &RouteTables {
+        &self.tables
+    }
+}
+
 impl Routes {
     pub fn new(p: &Plan) -> Result<Self, String> {
         Self::with_index(p, p.routes.len() > 4)
+    }
+
+    /// Routes with their own reading caches over tables other routes checked.
+    pub fn sharing(tables: Arc<RouteTables>) -> Self {
+        Self {
+            tables,
+            refused: None,
+            rooted: false,
+            location_valid: Cell::new(false),
+            last: RefCell::new(None),
+        }
+    }
+
+    pub fn tables(&self) -> &Arc<RouteTables> {
+        &self.tables
     }
 
     pub fn with_index(p: &Plan, indexed: bool) -> Result<Self, String> {
@@ -371,7 +401,7 @@ impl Routes {
                 chain.by_ref().take(16).all(|j| node_plain[j]) && chain.next().is_none()
             })
             .collect();
-        let routes = Self {
+        let routes = Self::sharing(Arc::new(RouteTables {
             table,
             names,
             param_order,
@@ -384,11 +414,7 @@ impl Routes {
             identity_queries,
             redirects,
             plain_routes,
-            refused: None,
-            rooted: false,
-            location_valid: Cell::new(false),
-            last: RefCell::new(None),
-        };
+        }));
         routes.check_shape(p)?;
         Ok(routes)
     }

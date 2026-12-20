@@ -307,3 +307,50 @@ component App:
     refuse(&config, "AVAudioSession");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn installing_a_device_provider_keeps_grants_with_the_app_author() {
+    use exact_module_schema::{local, Target};
+    for (name, operation, grants) in [
+        ("contacts", "findContacts", &["contacts.read"][..]),
+        ("reminders", "addReminder", &["reminders.write"]),
+        ("camera", "requestCamera", &["media.camera"]),
+        (
+            "speech",
+            "startListening",
+            &["media.microphone", "speech.recognize"],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path();
+        let manifest = app.join("app.json");
+        fs::write(
+            &manifest,
+            r#"{"app":{"id":"dev.exact.read","name":"Read"}}"#,
+        )
+        .unwrap();
+        let install = || exact_cli::run(&["module".into(), "install".into(), name.into()], app);
+        let out = install();
+        assert_eq!(out.verdict, Verdict::Pass, "{name}: {:?}", out.findings);
+        let package = format!("local/{name}");
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert!(doc.get("grants").is_none());
+        assert_eq!(doc["packages"][0], package);
+        assert_ne!(install().verdict, Verdict::Pass);
+        doc["grants"] = serde_json::json!(grants);
+        fs::write(&manifest, doc.to_string()).unwrap();
+        for target in [Target::Ios, Target::Macos] {
+            let schema = local::load(app, &package, target).unwrap();
+            assert!(schema
+                .operations
+                .iter()
+                .any(|o| o.name == operation && o.requires_user_activation));
+            let refused = local::apple_access(app, &package, target, &schema.slices[0].grants);
+            assert!(refused.err().unwrap().missing_purpose.is_some());
+        }
+        if name == "camera" {
+            local::load(app, &package, Target::Web).unwrap();
+        }
+    }
+}

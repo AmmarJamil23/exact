@@ -3,6 +3,11 @@ use crate::*;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+pub(super) fn rect_fits(x: u32, y: u32, w: u32, h: u32, size: Size) -> bool {
+    x.checked_add(w).is_some_and(|e| e <= size.width)
+        && y.checked_add(h).is_some_and(|e| e <= size.height)
+}
+
 impl<'a> Validator<'a> {
     pub(super) fn create_texture<V: Validation>(
         &mut self,
@@ -66,9 +71,7 @@ impl<'a> Validator<'a> {
         layout: &Handle<BindGroupLayout>,
         entries: &[Binding],
     ) -> Result<(), String> {
-        let Live::Layout(expected, _) = self.table.get(Kind::BindGroupLayout, layout)? else {
-            unreachable!()
-        };
+        let expected = &self.table.binding_layout(layout)?.kinds;
         require(
             expected.len() == entries.len(),
             "binding count; fix: supply each declared binding",
@@ -94,23 +97,18 @@ impl<'a> Validator<'a> {
                     BindingKind::Uniform | BindingKind::StorageRead,
                 ) => {
                     require(*s > 0, "empty binding; fix: supply a positive buffer size")?;
-                    self.table.buffer(
-                        b,
-                        if *kind == BindingKind::Uniform {
-                            BufferUsage::UNIFORM
-                        } else {
-                            BufferUsage::STORAGE
-                        },
-                        *o,
-                        *s,
-                    )?;
+                    let usage = if *kind == BindingKind::Uniform {
+                        BufferUsage::UNIFORM
+                    } else {
+                        BufferUsage::STORAGE
+                    };
+                    self.table.buffer(b, usage, *o, *s)?;
                 }
                 (
                     BindingResource::Texture(v),
                     BindingKind::Texture | BindingKind::DepthTexture | BindingKind::TextureArray,
                 ) => {
-                    let t = self.table.view(v)?;
-                    let d = self.table.texture(&t)?;
+                    let (.., d) = self.table.view_info(v)?;
                     require(
                         d.usage.contains(TextureUsage::TEXTURE_BINDING),
                         "texture binding usage; fix: declare TEXTURE_BINDING",
@@ -134,7 +132,7 @@ impl<'a> Validator<'a> {
             }
         }
         self.table
-            .add(Kind::BindGroup, h, Live::Group(*layout, entries.to_vec()))
+            .add(Kind::BindGroup, h, Live::Group(*layout, Box::from(entries)))
     }
 
     pub(super) fn create_render_pipeline<V: Validation>(
@@ -191,11 +189,7 @@ impl<'a> Validator<'a> {
         mip: u32,
     ) -> Result<(), String> {
         let data = arena(self.frame, bytes)?;
-        let d = self.table.texture(h)?;
-        let levels = match self.table.get(Kind::Texture, h)? {
-            Live::Texture(_, levels) => *levels,
-            _ => unreachable!(),
-        };
+        let (d, levels) = self.table.texture_levels(h)?;
         require(
             mip < levels,
             "texture mip level; fix: write an allocated level",
@@ -210,19 +204,11 @@ impl<'a> Validator<'a> {
                 && d.format != Format::Depth32Float,
             "texture write usage; fix: use a single sample color COPY_DST texture",
         )?;
-        let mip_w = (d.size.width >> mip).max(1);
-        let mip_h = (d.size.height >> mip).max(1);
+        let m = d.size.mip(mip);
         require(
             region.width > 0
                 && region.height > 0
-                && region
-                    .x
-                    .checked_add(region.width)
-                    .is_some_and(|e| e <= mip_w)
-                && region
-                    .y
-                    .checked_add(region.height)
-                    .is_some_and(|e| e <= mip_h),
+                && rect_fits(region.x, region.y, region.width, region.height, m),
             "texture write bounds; fix: keep region inside texture",
         )?;
         let (bw, bh) = d.format.block_size();
@@ -230,8 +216,8 @@ impl<'a> Validator<'a> {
             require(
                 region.x.is_multiple_of(bw)
                     && region.y.is_multiple_of(bh)
-                    && (region.width.is_multiple_of(bw) || region.x + region.width == mip_w)
-                    && (region.height.is_multiple_of(bh) || region.y + region.height == mip_h),
+                    && (region.width.is_multiple_of(bw) || region.x + region.width == m.width)
+                    && (region.height.is_multiple_of(bh) || region.y + region.height == m.height),
                 "compressed texture write alignment; fix: align region origin and interior extent to block size",
             )?;
         }
@@ -247,10 +233,6 @@ impl<'a> Validator<'a> {
         &mut self,
         p: &'a PassDesc,
     ) -> Result<(), String> {
-        let mip_size = |size: Size, mip: u32| Size {
-            width: (size.width >> mip).max(1),
-            height: (size.height >> mip).max(1),
-        };
         let mut writes = SmallHandleSet::default();
         let mut extent = None;
         for (v, depth) in p
@@ -259,8 +241,7 @@ impl<'a> Validator<'a> {
             .map(|a| (&a.view, false))
             .chain(p.depth.iter().map(|a| (&a.view, true)))
         {
-            let (h, base_mip, mip_count, explicit_mip) = self.table.view_info(v)?;
-            let d = self.table.texture(&h)?;
+            let (h, base_mip, mip_count, explicit_mip, d) = self.table.view_info(v)?;
             require(
                 writes.insert(h.index),
                 "duplicate attachment; fix: attach a texture once",
@@ -274,7 +255,7 @@ impl<'a> Validator<'a> {
                     && (d.format == Format::Depth32Float) == depth,
                 "attachment format or usage; fix: use the declared color/depth attachment format",
             )?;
-            let shape = (mip_size(d.size, base_mip), d.samples);
+            let shape = (d.size.mip(base_mip), d.samples);
             if let Some(e) = extent {
                 require(
                     e == shape,
@@ -285,10 +266,8 @@ impl<'a> Validator<'a> {
         }
         for a in &p.colors {
             if let Some(resolve) = a.resolve {
-                let (target, to_mip, to_count, to_explicit) = self.table.view_info(&resolve)?;
-                let to = self.table.texture(&target)?;
-                let (source, from_mip, _, _) = self.table.view_info(&a.view)?;
-                let from = self.table.texture(&source)?;
+                let (target, to_mip, to_count, to_explicit, to) = self.table.view_info(&resolve)?;
+                let (_, from_mip, _, _, from) = self.table.view_info(&a.view)?;
                 require(
                     !to_explicit || to_count == 1,
                     "resolve mip count; fix: resolve into a single-mip view",
@@ -307,7 +286,7 @@ impl<'a> Validator<'a> {
                 require(
                     multisampled
                         && to.samples == SampleCount::One
-                        && mip_size(from.size, from_mip) == mip_size(to.size, to_mip)
+                        && from.size.mip(from_mip) == to.size.mip(to_mip)
                         && from.format == to.format
                         && to.usage.contains(TextureUsage::RENDER_ATTACHMENT),
                     if two {
@@ -322,7 +301,7 @@ impl<'a> Validator<'a> {
                 )?;
             }
         }
-        let mut reads = SmallHandleSet::default();
+        self.pass_reads.clear();
         for h in &p.reads {
             let d = self.table.texture(h)?;
             require(
@@ -333,20 +312,17 @@ impl<'a> Validator<'a> {
                 !writes.contains(&h.index),
                 "pass samples what it writes; fix: use separate input and attachment textures",
             )?;
-            reads.insert(*h);
+            self.pass_reads.insert(*h);
         }
-        for a in &p.colors {
-            if let ColorLoad::Clear(values) = a.load {
-                require(
-                    values.iter().all(|x| x.value().is_finite()),
-                    "nonfinite clear; fix: supply finite colors",
-                )?;
-            }
-        }
-        if let Some(DepthAttachment {
-            load: DepthLoad::Clear(v),
-            ..
-        }) = &p.depth
+        require(
+            p.colors.iter().all(|a| match a.load {
+                ColorLoad::Clear(values) => values.iter().all(|value| value.value().is_finite()),
+                ColorLoad::Load => true,
+            }),
+            "nonfinite clear; fix: supply finite colors",
+        )?;
+        if let Some(d) = &p.depth
+            && let DepthLoad::Clear(v) = d.load
         {
             require(
                 (0.0..=1.0).contains(&v.value()),
@@ -355,7 +331,6 @@ impl<'a> Validator<'a> {
         }
         self.pass = Some(p);
         self.pass_extent = extent.map(|(size, _)| size);
-        self.pass_reads = reads;
         self.constant = false;
         self.pipeline = None;
         self.clear_pass_bindings();
@@ -387,12 +362,11 @@ impl<'a> Validator<'a> {
             s.format == t.format && source.index != target.index,
             "copy textures; fix: copy between two textures of one format",
         )?;
-        let fits = |x: u32, y: u32, size: &Size| {
-            x.checked_add(r.width).is_some_and(|v| v <= size.width)
-                && y.checked_add(r.height).is_some_and(|v| v <= size.height)
-        };
         require(
-            r.width > 0 && r.height > 0 && fits(r.x, r.y, &s.size) && fits(x, y, &t.size),
+            r.width > 0
+                && r.height > 0
+                && rect_fits(r.x, r.y, r.width, r.height, s.size)
+                && rect_fits(x, y, r.width, r.height, t.size),
             "copy region; fix: copy a nonempty region inside both textures",
         )?;
         // WebGPU copies a depth texture only whole.
@@ -406,12 +380,8 @@ impl<'a> Validator<'a> {
         let (bw, bh) = s.format.block_size();
         if bw > 1 {
             require(
-                r.x.is_multiple_of(bw)
-                    && r.y.is_multiple_of(bh)
-                    && x.is_multiple_of(bw)
-                    && y.is_multiple_of(bh)
-                    && r.width.is_multiple_of(bw)
-                    && r.height.is_multiple_of(bh),
+                [r.x, x, r.width].into_iter().all(|v| v.is_multiple_of(bw))
+                    && [r.y, y, r.height].into_iter().all(|v| v.is_multiple_of(bh)),
                 "compressed copy alignment; fix: align copy origins and extent to block size",
             )?;
         }

@@ -65,8 +65,12 @@ impl Timelines {
     /// Whether `node` is a timeline's source or follows one.
     pub(super) fn names(&self, node: u64) -> bool {
         self.sources.iter().any(|s| s.0 == node)
-            || self.bound.iter().any(|b| b.0 == node)
+            || self.is_bound(node)
             || self.scrolls.iter().any(|s| s.0 == node)
+    }
+
+    pub(super) fn is_bound(&self, node: u64) -> bool {
+        self.bound.iter().any(|b| b.0 == node)
     }
 }
 
@@ -174,7 +178,7 @@ impl Engine {
 
     /// Whether `node`'s animations follow a timeline instead of the clock.
     pub fn timeline_bound(&self, node: u64) -> bool {
-        self.timelines.bound.iter().any(|b| b.0 == node)
+        self.timelines.is_bound(node)
     }
 
     pub(super) fn forget_timelines(&mut self, node: u64) {

@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-const CONSOLE_BYTES_PER_CALL: usize = 64 * 1024;
+pub(super) const CONSOLE_BYTES_PER_CALL: usize = 64 * 1024;
 const CONSOLE_TRUNCATED: &str = "[console truncated]";
 
 const ENTROPY_BUFFER_BYTES: usize = 4096;
@@ -566,7 +566,7 @@ fn make_subtle_digest_cb() -> CapCallback {
 pub(crate) fn prelude_callbacks(
     state: Rc<RefCell<CallHostState>>,
     grants: StatelessGrants,
-    fixed: Option<i64>,
+    fixed: impl Fn() -> Option<i64> + 'static,
 ) -> [CapCallback; PRELUDE_CAP_COUNT] {
     let deny = || -> CapCallback { Box::new(|vm, _, _| Err(vm.make_type_error(RANDOM_DENIED))) };
     let now = crate::clock::now(grants.clock, fixed, state.borrow().counters.clone());

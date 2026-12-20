@@ -354,7 +354,7 @@ fn extend_written(
 }
 
 fn invariants<'a>(plan: &'a Plan) -> &'a Invariants {
-    plan.facts.native_route.get_or_init(|| {
+    plan.facts.view.native_route.get_or_init(|| {
         #[cfg(test)]
         plan.facts
             .publication_work

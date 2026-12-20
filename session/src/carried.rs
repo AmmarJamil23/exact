@@ -3,7 +3,7 @@
 use exact_engine_api::{Call, CallFailure, CallFailureKind, CapabilityInfo, Reply, Ticket};
 use exact_engine_carrier::{Answered, Asked, Carrier, Heard};
 use exact_session_host::HostWake;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
@@ -288,10 +288,13 @@ impl<C> Carried<C> {
     }
 
     pub fn receive(&mut self, within: Duration) -> Vec<Delivery<C>> {
-        let started = Instant::now();
-        while let Some(notice) = self.inbox.next(within.saturating_sub(started.elapsed())) {
+        let started = (!within.is_zero()).then(Instant::now);
+        while let Some(notice) = self
+            .inbox
+            .next(started.map_or(Duration::ZERO, |t| within.saturating_sub(t.elapsed())))
+        {
             let replies = self.heard(notice);
-            if !replies.is_empty() || started.elapsed() >= within {
+            if !replies.is_empty() || started.is_none_or(|t| t.elapsed() >= within) {
                 return replies;
             }
         }
@@ -310,7 +313,8 @@ struct Wake {
     tell: Option<HostWake>,
     generation: u64,
     serial: u64,
-    slots: BTreeMap<Ticket, Option<u64>>,
+    slots: HashMap<Ticket, Option<u64>>,
+    // A cancellation can remove any queued reply while holding the wake lock.
     notices: BTreeMap<u64, Heard>,
     ended: bool,
     armed: bool,
@@ -320,12 +324,19 @@ struct Wake {
 }
 
 impl Wake {
+    fn compact(&mut self) {
+        if self.slots.is_empty() && self.slots.capacity() > 256 {
+            self.slots.shrink_to(64);
+        }
+    }
+
     fn reset(&mut self, generation: u64) {
         self.generation = generation;
         self.serial = 0;
         self.ended = false;
         self.slots.clear();
         self.notices.clear();
+        self.compact();
     }
 
     fn post(&mut self, ready: bool) -> Option<HostWake> {
@@ -391,6 +402,7 @@ impl Inbox {
         if let Heard::Answered(answer) = &heard {
             wake.slots.remove(&answer.key);
         }
+        wake.compact();
         Some(heard)
     }
 
@@ -399,6 +411,7 @@ impl Inbox {
         if let Some(Some(serial)) = wake.slots.remove(&key) {
             wake.notices.remove(&serial);
         }
+        wake.compact();
     }
 }
 

@@ -170,6 +170,67 @@ fn steady_animation_allocates_only_the_returned_frame() {
 }
 
 #[test]
+fn restating_and_scheduling_a_full_track_allocates_only_the_frame() {
+    use exact_motion::animation::{Keyframe, MAX_KEYFRAMES};
+    let mut plays = Animations::parse("fade 1s linear both").unwrap();
+    plays.0[0].keyframes = Keyframes(
+        (1..=MAX_KEYFRAMES)
+            .map(|i| {
+                let offset = i as f64 / 64.;
+                Keyframe {
+                    offset,
+                    easing: None,
+                    values: vec![(Property::Opacity, Value::scalar(offset))],
+                    dark: Vec::new(),
+                }
+            })
+            .collect(),
+    );
+    let mut engine = exact_motion::Engine::new();
+    engine.set_animations(1, &plays).unwrap();
+    engine.frame();
+    engine.advance(0.25).unwrap();
+    for duration in [1., 2.] {
+        plays.0[0].duration = duration;
+        let (frame, count, _, _) = allocations::measure(|| {
+            engine.set_animations(1, &plays).unwrap();
+            assert_eq!(engine.next_change(), Some(0.25));
+            engine.frame()
+        });
+        assert_eq!(frame.len(), 1);
+        assert_eq!(frame[0].value.x, 0.25 / duration);
+        assert_eq!(count, 1, "duration {duration}");
+    }
+}
+
+#[test]
+fn reorder_validation_counts_escaped_bytes_without_allocating() {
+    use exact_motion::gesture::{
+        GestureCommitKind, ReorderDropCommit, REORDER_DROP_MAX_PAYLOAD_BYTES,
+    };
+    for before_key in [None, Some("next".into())] {
+        let mut drop = ReorderDropCommit {
+            item_key: "\"\\\t\n\r\u{08}\u{0c}\u{01}雪".into(),
+            before_key,
+            from_list_id: "a".into(),
+            to_list_id: "b".into(),
+        };
+        let bytes = GestureCommitKind::ReorderDrop(Box::new(drop.clone()))
+            .format_payload()
+            .len();
+        drop.item_key
+            .push_str(&"x".repeat(REORDER_DROP_MAX_PAYLOAD_BYTES - bytes));
+        for valid in [true, false] {
+            let commit = GestureCommitKind::ReorderDrop(Box::new(drop.clone()));
+            let (actual, count, _, _) = allocations::measure(|| commit.is_valid());
+            assert_eq!(actual, valid);
+            assert_eq!(count, 0);
+            drop.item_key.push('x');
+        }
+    }
+}
+
+#[test]
 fn steady_pan_allocates_only_the_returned_event_list() {
     use exact_motion::gesture::*;
     let mut arena = GestureArena::new();

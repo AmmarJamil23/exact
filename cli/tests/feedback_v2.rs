@@ -1098,3 +1098,22 @@ fn note_carries_the_selected_command_revision_and_redacted_repro() {
     assert_eq!(data["items"][2]["detail"]["command"]["id"], id);
     assert!(data["commands"].is_null());
 }
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_session_id_does_not_start_a_diary_outside_a_project() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .current_dir(dir.path())
+        .args(["check", "missing.contract", "--json"])
+        .env("EXACT3_FEEDBACK_CONFIG_DIR", dir.path().join("config"))
+        .env_remove("EXACT3_FEEDBACK")
+        .env("EXACT3_FEEDBACK_SESSION", OsStr::from_bytes(b"\xff"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!dir.path().join(".exact3").exists());
+}

@@ -198,6 +198,20 @@ fn spoken_allocates_only_the_result_and_reads_atom_names() {
 }
 
 #[test]
+fn a_caret_skips_allocations_for_unrelated_blocks() {
+    let calls = |n| {
+        let side = "- [ ] item\n\n".repeat(n);
+        let source = format!("{side}**here**\n\n{side}");
+        let caret = Range::caret(side.len() as u32 + 3);
+        let (state, count, _, _) =
+            allocations::measure(|| exact_markdown::selection(&source, caret));
+        assert_eq!(state.formats, "bold");
+        count
+    };
+    assert_eq!(calls(1024), calls(1));
+}
+
+#[test]
 fn a_unicode_edit_builds_only_one_document_offset_table() {
     let source = "猫🌱".repeat(1024);
     let (edit, _, bytes, _) = allocations::measure(|| {

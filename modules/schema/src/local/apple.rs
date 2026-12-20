@@ -225,6 +225,9 @@ pub fn apple_access(
                 continue;
             }
             "media.camera" => "NSCameraUsageDescription",
+            "contacts.read" => "NSContactsUsageDescription",
+            "reminders.write" => "NSRemindersFullAccessUsageDescription",
+            "speech.recognize" => "NSSpeechRecognitionUsageDescription",
             "photos.library" => "NSPhotoLibraryUsageDescription",
             "media.microphone" => "NSMicrophoneUsageDescription",
             "geolocation" if target == Target::Ios => {

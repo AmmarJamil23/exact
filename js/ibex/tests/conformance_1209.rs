@@ -107,16 +107,17 @@ export function echo(x) { return x; }
         [],
     )
     .unwrap();
+    let bake = baker.instance();
     assert!(matches!(
-        baker.call_turn(1, &module, "readRand", &[], None),
+        baker.call_turn(&bake, &module, "readRand", &[], None),
         Err(RuntimeFault::ForbiddenGlobal { .. })
     ));
     assert!(matches!(
-        baker.call_turn(1, &module, "readClock", &[], None),
+        baker.call_turn(&bake, &module, "readClock", &[], None),
         Err(RuntimeFault::ForbiddenGlobal { .. })
     ));
     assert!(baker
-        .call_turn(1, &module, "echo", &[Value::Number(42.0)], None)
+        .call_turn(&bake, &module, "echo", &[Value::Number(42.0)], None)
         .is_ok());
 
     // StatefulActor enforces origin grants, epoch fencing, deterministic timers, and D4 shutdown.
@@ -159,8 +160,9 @@ export function echo(x) { return x; }
     assert!(norm_actor
         .check_origin_grant("https://api.notes.example/v1")
         .is_ok());
+    let queued = norm_actor.instance();
     assert!(matches!(
-        actor.call_turn(4, &module, "echo", &[Value::Number(1.0)], None),
+        actor.call_turn(&queued, &module, "echo", &[Value::Number(1.0)], None),
         Err(RuntimeFault::EngineRetired { .. })
     ));
 
@@ -174,12 +176,13 @@ export function echo(x) { return x; }
     assert_eq!(due2.len(), 1);
     assert_eq!(due2[0].id, t2);
 
+    let active = actor.instance();
     let cancelled = actor.begin_shutdown();
     assert_eq!(cancelled, 1);
     assert_eq!(actor.state(), ActorState::Closed);
     assert_eq!(actor.live_vm_count(), 0);
     assert!(matches!(
-        actor.call_turn(5, &module, "echo", &[Value::Number(1.0)], None),
+        actor.call_turn(&active, &module, "echo", &[Value::Number(1.0)], None),
         Err(RuntimeFault::EngineRetired { .. })
     ));
 }

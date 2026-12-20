@@ -189,7 +189,12 @@ impl GestureCommitKind {
                 !drop.from_list_id.is_empty()
                     && !drop.to_list_id.is_empty()
                     && drop.before_key.as_deref() != Some(drop.item_key.as_str())
-                    && self.format_payload().len() <= REORDER_DROP_MAX_PAYLOAD_BYTES
+                    && reorder_drop_payload_len(
+                        &drop.item_key,
+                        drop.before_key.as_deref(),
+                        &drop.from_list_id,
+                        &drop.to_list_id,
+                    ) <= REORDER_DROP_MAX_PAYLOAD_BYTES
             }
         }
     }
@@ -223,6 +228,30 @@ pub fn format_reorder_drop_payload(
     push_json_string(&mut out, to_list_id);
     out.push(']');
     out
+}
+
+fn json_string_len(s: &str) -> usize {
+    let mut len = 2;
+    for ch in s.chars() {
+        len += match ch {
+            '"' | '\\' | '\u{08}' | '\u{0C}' | '\n' | '\r' | '\t' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        };
+    }
+    len
+}
+
+fn reorder_drop_payload_len(
+    item_key: &str,
+    before_key: Option<&str>,
+    from_list_id: &str,
+    to_list_id: &str,
+) -> usize {
+    5 + json_string_len(item_key)
+        + before_key.map_or(4, json_string_len)
+        + json_string_len(from_list_id)
+        + json_string_len(to_list_id)
 }
 
 fn push_json_string(out: &mut String, s: &str) {
@@ -265,85 +294,73 @@ pub(crate) fn apply_recognizer_event(
         y: caught.y + by[1],
         ..caught
     };
-    match ev.payload {
-        GesturePayload::Tap { taps, .. } => {
-            if ev.kind == GestureEventKind::Ended && taps >= 2 {
-                out.push(GestureProgramEvent::Commit(GestureCommit {
-                    node,
-                    kind: GestureCommitKind::DoubleTap,
-                }));
-            }
+    let push_life = |out: &mut Vec<GestureProgramEvent>,
+                     kind,
+                     committed_target: Option<Value>,
+                     velocity: [f64; 2]| {
+        out.push(GestureProgramEvent::Lifecycle {
+            program_id: pid,
+            node,
+            property: Property::Translate,
+            kind,
+            committed_target,
+            committed: committed_target.is_some(),
+            velocity,
+        });
+    };
+    let clamp_vel = |v: f64| {
+        if v.is_finite() {
+            v.clamp(-12_000.0, 12_000.0)
+        } else {
+            0.0
         }
-        GesturePayload::LongPress { .. } => {
-            if ev.kind == GestureEventKind::Began {
-                out.push(GestureProgramEvent::Lifecycle {
-                    program_id: pid,
-                    node,
-                    property: Property::Translate,
-                    kind: GestureEventKind::Began,
-                    committed_target: None,
-                    committed: false,
-                    velocity: [0.0, 0.0],
-                });
-                out.push(GestureProgramEvent::Haptic(HapticCue {
-                    node,
-                    kind: HapticKind::ImpactMedium,
-                }));
-                out.push(GestureProgramEvent::Commit(GestureCommit {
-                    node,
-                    kind: GestureCommitKind::LongPress,
-                }));
-            }
+    };
+    match ev.payload {
+        GesturePayload::Tap { taps, .. } if ev.kind == GestureEventKind::Ended && taps >= 2 => {
+            out.push(GestureProgramEvent::Commit(GestureCommit {
+                node,
+                kind: GestureCommitKind::DoubleTap,
+            }));
+        }
+        GesturePayload::LongPress { .. } if ev.kind == GestureEventKind::Began => {
+            push_life(out, GestureEventKind::Began, None, [0.0, 0.0]);
+            out.push(GestureProgramEvent::Haptic(HapticCue {
+                node,
+                kind: HapticKind::ImpactMedium,
+            }));
+            out.push(GestureProgramEvent::Commit(GestureCommit {
+                node,
+                kind: GestureCommitKind::LongPress,
+            }));
         }
         GesturePayload::Pan {
             translation,
             velocity,
             ..
         } => match ev.kind {
-            GestureEventKind::Began => {
-                if engine.value(node, Property::Translate).is_none() {
-                    let _ = engine.advance(now_s);
-                    let _ = engine.observe(Change {
-                        node,
-                        property: Property::Translate,
-                        value: Value::new(0.0, 0.0),
-                        velocity: None,
-                    });
-                }
-                if let Ok(Some(start)) = engine.begin_hold(node, Property::Translate, now_s, None) {
-                    *active = Some(start);
+            GestureEventKind::Began | GestureEventKind::Changed => {
+                let start = if ev.kind == GestureEventKind::Began {
+                    if engine.value(node, Property::Translate).is_none() {
+                        let _ = engine.advance(now_s);
+                        let _ = engine.observe(Change {
+                            node,
+                            property: Property::Translate,
+                            value: Value::new(0.0, 0.0),
+                            velocity: None,
+                        });
+                    }
+                    engine
+                        .begin_hold(node, Property::Translate, now_s, None)
+                        .ok()
+                        .flatten()
+                        .inspect(|&s| *active = Some(s))
+                } else {
+                    *active
+                };
+                if let Some(start) = start {
                     let val = moved(start.value, translation);
                     let _ = engine.update_hold(start.token, now_s, val);
-                    out.push(GestureProgramEvent::Lifecycle {
-                        program_id: pid,
-                        node,
-                        property: Property::Translate,
-                        kind: GestureEventKind::Began,
-                        committed_target: None,
-                        committed: false,
-                        velocity,
-                    });
-                    out.push(GestureProgramEvent::Present {
-                        program_id: pid,
-                        node,
-                        property: Property::Translate,
-                        value: val,
-                    });
-                }
-            }
-            GestureEventKind::Changed => {
-                if let Some(start) = *active {
-                    let val = moved(start.value, translation);
-                    let _ = engine.update_hold(start.token, now_s, val);
-                    out.push(GestureProgramEvent::Lifecycle {
-                        program_id: pid,
-                        node,
-                        property: Property::Translate,
-                        kind: GestureEventKind::Changed,
-                        committed_target: None,
-                        committed: false,
-                        velocity,
-                    });
+                    push_life(out, ev.kind, None, velocity);
                     out.push(GestureProgramEvent::Present {
                         program_id: pid,
                         node,
@@ -353,16 +370,7 @@ pub(crate) fn apply_recognizer_event(
                 }
             }
             GestureEventKind::Ended => {
-                let vx = if velocity[0].is_finite() {
-                    velocity[0].clamp(-12_000.0, 12_000.0)
-                } else {
-                    0.0
-                };
-                let vy = if velocity[1].is_finite() {
-                    velocity[1].clamp(-12_000.0, 12_000.0)
-                } else {
-                    0.0
-                };
+                let (vx, vy) = (clamp_vel(velocity[0]), clamp_vel(velocity[1]));
                 if let Some(start) = active.take() {
                     let _ = engine.advance(now_s);
                     let _ = engine.observe(Change {
@@ -380,15 +388,12 @@ pub(crate) fn apply_recognizer_event(
                         Some(crate::SpringConfig::default()),
                     );
                 }
-                out.push(GestureProgramEvent::Lifecycle {
-                    program_id: pid,
-                    node,
-                    property: Property::Translate,
-                    kind: GestureEventKind::Ended,
-                    committed_target: Some(Value::new(0.0, 0.0)),
-                    committed: true,
-                    velocity: [vx, vy],
-                });
+                push_life(
+                    out,
+                    GestureEventKind::Ended,
+                    Some(Value::new(0.0, 0.0)),
+                    [vx, vy],
+                );
                 out.push(GestureProgramEvent::Commit(GestureCommit {
                     node,
                     kind: GestureCommitKind::PanRelease { vx, vy },
@@ -398,15 +403,7 @@ pub(crate) fn apply_recognizer_event(
                 if let Some(start) = active.take() {
                     let _ = engine.end_hold(start.token, now_s, HoldEnd::Cancel);
                 }
-                out.push(GestureProgramEvent::Lifecycle {
-                    program_id: pid,
-                    node,
-                    property: Property::Translate,
-                    kind: GestureEventKind::Cancelled,
-                    committed_target: None,
-                    committed: false,
-                    velocity: [0.0, 0.0],
-                });
+                push_life(out, GestureEventKind::Cancelled, None, [0.0, 0.0]);
             }
         },
         _ => {}

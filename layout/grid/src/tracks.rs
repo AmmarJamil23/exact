@@ -60,7 +60,7 @@ pub(crate) enum Breadth {
     MinContent,
     MaxContent,
     Fit(LayoutUnit),
-    Flex(i128),
+    Flex(u64),
 }
 
 fn breadth(
@@ -86,7 +86,7 @@ fn breadth(
             } else {
                 0.
             };
-            Flex((f64::from(factor) * ONE_FR as f64) as i128)
+            Flex((f64::from(factor) * ONE_FR as f64) as u64)
         }
         G::FitContent(v) => {
             resolve_length(*v, basis, calc)?.map_or(Auto, |v| Fit(v.max(LayoutUnit::ZERO)))
@@ -142,7 +142,7 @@ pub(crate) struct Track {
     pub start: i64,
     pub collapsed: bool,
     pub fr_frozen: bool,
-    growing_limit_group: usize,
+    growing_limit_group: u32,
 }
 
 impl Track {
@@ -221,7 +221,7 @@ impl Track {
 
     pub fn weight(&self) -> i128 {
         if let Breadth::Flex(w) = self.max {
-            w
+            i128::from(w)
         } else {
             0
         }
@@ -359,7 +359,7 @@ impl IntrinsicStage {
             track.base = unit(proposed);
         } else {
             if self == Self::MinLimit && track.limit.is_none() {
-                track.growing_limit_group = group;
+                track.growing_limit_group = group as u32;
             }
             track.limit = Some(unit(proposed));
         }
@@ -418,6 +418,12 @@ pub(crate) enum SmallBuf<T, const N: usize> {
     Heap(Vec<T>),
 }
 
+impl<T: Copy + Default, const N: usize> Default for SmallBuf<T, N> {
+    fn default() -> Self {
+        Self::from_elem(T::default(), 0)
+    }
+}
+
 impl<T: Copy, const N: usize> SmallBuf<T, N> {
     pub fn from_elem(elem: T, len: usize) -> Self {
         if len <= N {
@@ -427,6 +433,31 @@ impl<T: Copy, const N: usize> SmallBuf<T, N> {
             }
         } else {
             Self::Heap(vec![elem; len])
+        }
+    }
+
+    #[inline]
+    pub fn push(&mut self, value: T) {
+        match self {
+            Self::Inline { data, len } if *len < N => {
+                data[*len] = value;
+                *len += 1;
+            }
+            Self::Inline { data, len } => {
+                let mut vec = Vec::with_capacity(N * 2);
+                vec.extend_from_slice(&data[..*len]);
+                vec.push(value);
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => vec.push(value),
+        }
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        match self {
+            Self::Inline { len, .. } => *len = 0,
+            Self::Heap(vec) => vec.clear(),
         }
     }
 
@@ -628,12 +659,13 @@ impl Spread {
         } else {
             LayoutUnit::MAX
         };
-        let cap =
-            if self.stage.grows_base() || (spanning && track.growing_limit_group != self.group) {
-                track.limit.unwrap_or(LayoutUnit::MAX).min(fit)
-            } else {
-                fit
-            };
+        let cap = if self.stage.grows_base()
+            || (spanning && track.growing_limit_group as usize != self.group)
+        {
+            track.limit.unwrap_or(LayoutUnit::MAX).min(fit)
+        } else {
+            fit
+        };
         let beyond = if matches!(
             self.stage,
             IntrinsicStage::Minimum | IntrinsicStage::MinContent | IntrinsicStage::MaxContent

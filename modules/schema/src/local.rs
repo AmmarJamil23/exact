@@ -12,6 +12,7 @@ pub use apple::{
     apple_access, apple_provider, bind_apple_calls, check_ios_grants, check_scheduled_modes,
     provider_interface, AppleAccess, AppleAccessError, AppleProvider, CALL_AUDIO,
 };
+pub mod install;
 mod linux;
 pub use linux::{linux_access, LinuxAccess};
 mod parse;

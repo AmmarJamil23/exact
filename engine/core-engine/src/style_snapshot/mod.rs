@@ -27,7 +27,7 @@ use exact_plan::{
 use exact_plan_kernel_helpers::bridge;
 pub(crate) use helpers::row_keys_for;
 use helpers::{parse_core_row_keys, static_resources, with_row_address};
-pub use index::PlanIndex;
+pub use index::{IndexTables, PlanIndex};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;

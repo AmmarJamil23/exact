@@ -137,6 +137,13 @@ Without one of the two, a reviewer refuses the change.
   verification is pending. Account access, automatic provisioning, device
   registration and installation remain outside this waiver.
 
+- **One TypeScript data actor per session and login** (LLP 1192 D1,
+  LLP 1209.001 D1). The panel granted this beta waiver on 2026-12-19,
+  pending owner ratification, for the session client port. It covers one
+  declared source in ordinary iOS and macOS apps. Only the runtime is
+  implemented. New globals, durable state, streaming and heap migration
+  remain deferred.
+
 - **Foreground-started iOS location recording** (LLP 1207 D8, LLP 1172.008.003 D2,
   LLP 1266.003 D2). Granted on 2026-12-19 under the owner's delegation,
   pending ratification before shipment. The modules and Apple builders

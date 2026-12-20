@@ -18,6 +18,7 @@ const CAPACITY: usize = 16;
 #[derive(Debug, Clone, Default)]
 pub struct VelocityTracker {
     samples: Vec<(f64, f64, f64)>,
+    head: usize,
 }
 
 impl VelocityTracker {
@@ -29,6 +30,7 @@ impl VelocityTracker {
     /// Forget every sample.
     pub fn reset(&mut self) {
         self.samples.clear();
+        self.head = 0;
     }
 
     /// Record a sample. Non-finite or out-of-order samples are ignored; a
@@ -37,18 +39,28 @@ impl VelocityTracker {
         if !time.is_finite() || !value.is_finite() {
             return;
         }
-        if self.samples.last().is_some_and(|&(t, _, _)| time < t) {
-            return;
+        let len = self.samples.len();
+        if len > 0 {
+            let last_idx = (self.head + len - 1) & (CAPACITY - 1);
+            let last = &mut self.samples[last_idx];
+            if time < last.0 {
+                return;
+            }
+            if last.0 == time {
+                last.1 = value.x;
+                last.2 = value.y;
+                return;
+            }
         }
-        if let Some(last) = self.samples.last_mut().filter(|&&mut (t, _, _)| t == time) {
-            last.1 = value.x;
-            last.2 = value.y;
-            return;
+        if len == CAPACITY {
+            self.samples[self.head] = (time, value.x, value.y);
+            self.head = (self.head + 1) & (CAPACITY - 1);
+        } else {
+            if len == 4 && self.samples.capacity() < CAPACITY {
+                self.samples.reserve_exact(CAPACITY - len);
+            }
+            self.samples.push((time, value.x, value.y));
         }
-        if self.samples.len() == CAPACITY {
-            self.samples.remove(0);
-        }
-        self.samples.push((time, value.x, value.y));
     }
 
     /// Move every sample by `offset` when the origin they are measured from
@@ -66,16 +78,22 @@ impl VelocityTracker {
         if now.is_nan() {
             return Value::ZERO;
         }
-        let start = self
-            .samples
-            .partition_point(|&(t, _, _)| !(now - t <= WINDOW));
-        let recent = &self.samples[start..];
-        if recent.len() < 2 {
+        let len = self.samples.len();
+        let mut start = 0;
+        while start < len {
+            let (t, _, _) = self.samples[(self.head + start) & (CAPACITY - 1)];
+            if now - t <= WINDOW {
+                break;
+            }
+            start += 1;
+        }
+        if len - start < 2 {
             return Value::ZERO;
         }
         // Weighted least-squares slope; weight decays linearly with age.
         let (mut sw, mut st, mut sx, mut sy) = (0.0, 0.0, 0.0, 0.0);
-        for &(t, vx, vy) in recent {
+        for i in start..len {
+            let (t, vx, vy) = self.samples[(self.head + i) & (CAPACITY - 1)];
             let w = 1.0 - (now - t) / WINDOW;
             sw += w;
             st += w * t;
@@ -84,7 +102,8 @@ impl VelocityTracker {
         }
         let (mt, mx, my) = (st / sw, sx / sw, sy / sw);
         let (mut stt, mut stx, mut sty) = (0.0, 0.0, 0.0);
-        for &(t, vx, vy) in recent {
+        for i in start..len {
+            let (t, vx, vy) = self.samples[(self.head + i) & (CAPACITY - 1)];
             let w = 1.0 - (now - t) / WINDOW;
             let dt = t - mt;
             stt += w * dt * dt;

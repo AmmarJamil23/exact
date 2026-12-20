@@ -52,6 +52,44 @@ The mutation's `then` action runs on a successful reply.
 Use lowercase words separated by hyphens for the slug.
 Keep the directory under the app root. Provider files must be regular files.
 
+## Install a device module
+
+Run `exact module install camera` from the app directory. Replace `camera`
+with another name from the table for each feature you need. The command
+writes the provider under `modules/` and adds its `local/` import to
+`packages`. Commit the files with your app. Installation leaves permission
+decisions to you. Put each grant in `grants` and give each Apple purpose
+key a sentence in `apple.permissions` explaining how the app uses the data.
+
+| Name | Hosts | Grants | Apple purpose keys |
+| --- | --- | --- | --- |
+| `camera` | iOS, macOS, web | `media.camera` | `NSCameraUsageDescription` |
+| `contacts` | iOS, macOS | `contacts.read` | `NSContactsUsageDescription` |
+| `reminders` | iOS 17+, macOS 14+ | `reminders.write` | `NSRemindersFullAccessUsageDescription` |
+| `speech` | iOS, macOS | `speech.recognize`, `media.microphone` | `NSSpeechRecognitionUsageDescription`, `NSMicrophoneUsageDescription` |
+
+Import the members you use, for example
+`use { requestCamera, camera-preview } from "local/camera"`.
+Start permission requests from a button press. Show a fallback when the
+call fails or the user declines.
+
+- Mount `camera-preview(width="100%", height=160, unavailable=onError)`
+  after `requestCamera()` returns true. The error action takes a string.
+  Removing the view stops the live feed. On the web use HTTPS or localhost.
+- `findContacts(query="Lin")` returns up to 50 matching `AddressEntry`
+  values with an identifier, name, first phone number and first email.
+  An absent phone number or address is an empty string.
+- `addReminder(title="Read", timeZone="America/Los_Angeles", year=2028, month=2, day=29, hour=16, minute=30)`
+  saves an alarm on the default list and returns its identifier. Use a
+  named time zone. A local time skipped by a clock change fails.
+- `startListening(locale="en-US")` needs on-device recognition for that
+  locale. If it returns true, use `stopListening()` to release the microphone
+  and read the latest transcript. The last phrase can still be partial.
+
+Run `exact check ios` or the corresponding host check, then rebuild the
+app. Exercise the prompt and denial paths on a device with the hardware
+you plan to use.
+
 ## Tell a refresh from a relaunch
 
 If your app saves a marker to detect an interrupted run, save the process

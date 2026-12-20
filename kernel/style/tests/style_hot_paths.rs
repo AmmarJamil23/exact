@@ -680,3 +680,31 @@ fn filter_lists_write_each_css_string_in_one_allocation() {
     assert_eq!(css.1, "drop-shadow(1px 2px 3px) blur(2px)");
     assert_eq!((parse_count, count), (1, 2));
 }
+
+#[test]
+fn cell_lengths_and_paint_order_need_no_heap_storage() {
+    use exact_kernel_style::style::cells;
+    use exact_kernel_style::svg::PaintOrder;
+    let ((width, order), count, _, _) = measure(|| {
+        (
+            cells::parse("\t+.5Ch\n"),
+            PaintOrder::parse("MARKERS stroke"),
+        )
+    });
+    assert_eq!(width, Some(4.0));
+    assert_eq!(order.unwrap().css(), "markers stroke fill");
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn svg_formatting_allocates_only_the_output_buffers() {
+    use exact_kernel_style::svg::{DashArray, Paint};
+    let paint = Paint::parse("url(#fade) none").unwrap();
+    let dash = DashArray::parse("1, 2px, 3").unwrap();
+    let ((css, lengths, pattern), count, _, _) =
+        measure(|| (paint.css(), dash.css(), dash.pattern(2.0)));
+    assert_eq!(css, "url(#fade) none");
+    assert_eq!(lengths, "1 2 3");
+    assert_eq!(pattern, [2., 4., 6., 2., 4., 6.]);
+    assert_eq!(count, 3);
+}

@@ -551,6 +551,14 @@ fn argument_parameter_bounds_match_the_ordinary_action_validator() {
 }
 
 #[test]
+fn shared_argument_offsets_require_identical_lengths() {
+    assert_refused(Refusal::Argument, |_, decl| {
+        decl.sites[2].argument = decl.sites[0].argument;
+        decl.sites[2].argument.len -= 1;
+    });
+}
+
+#[test]
 fn argument_cannot_start_at_the_final_return() {
     assert_refused(Refusal::Argument, |_, decl| {
         let code = &mut decl.sites[0].argument;

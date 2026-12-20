@@ -336,6 +336,9 @@ pub(crate) struct Sheet {
     current_doc: usize,
     index: BTreeMap<String, usize>,
     entries: Vec<Entry>,
+    /// Token ids from sheets projected on other threads (`merge`).
+    base: usize,
+    aliases: BTreeMap<usize, usize>,
 }
 
 impl Sheet {
@@ -391,6 +394,48 @@ impl Sheet {
         self.current_doc += 1;
     }
 
+    /// Reserve four high bits for up to eight workers and the publication.
+    /// A vector of entries spans fewer than the remaining bits can address.
+    pub(crate) fn for_thread(&self, index: usize) -> Self {
+        Self {
+            enabled: self.enabled,
+            mark: self.mark,
+            slot: self.slot.clone(),
+            base: (index + 1) << (usize::BITS - 4),
+            ..Self::default()
+        }
+    }
+
+    /// Adds the entries of a sheet projected on another thread, whose documents
+    /// follow `doc_offset` documents, so its tokens resolve without rewriting.
+    pub(crate) fn merge(&mut self, other: Self, doc_offset: usize) {
+        self.enabled &= other.enabled;
+        for (local, entry) in other.entries.into_iter().enumerate() {
+            let docs = entry.docs.iter().map(|doc| doc_offset + doc);
+            let id = match self.index.get(&entry.css) {
+                Some(&id) => {
+                    self.entries[id].uses += entry.uses;
+                    self.entries[id].docs.extend(docs);
+                    id
+                }
+                None => {
+                    self.index.insert(entry.css.clone(), self.entries.len());
+                    self.entries.push(Entry {
+                        docs: docs.collect(),
+                        ..entry
+                    });
+                    self.entries.len() - 1
+                }
+            };
+            self.aliases.insert(other.base + local, id);
+        }
+        self.current_doc = self.current_doc.max(doc_offset + other.current_doc);
+    }
+
+    fn entry_id(&self, token: usize) -> usize {
+        self.aliases.get(&token).copied().unwrap_or(token)
+    }
+
     fn intern(&mut self, css: &str) -> Option<usize> {
         if !self.enabled
             || css.is_empty()
@@ -404,7 +449,7 @@ impl Sheet {
                 self.entries[id].uses += 1;
                 self.entries[id].docs.insert(self.current_doc);
             }
-            return Some(id);
+            return Some(self.base + id);
         }
         if self.finalized {
             return None;
@@ -419,7 +464,7 @@ impl Sheet {
             class_name: None,
         });
         self.index.insert(css.to_owned(), id);
-        Some(id)
+        Some(self.base + id)
     }
 
     pub(crate) fn html_attr(&mut self, css: &str) -> String {
@@ -616,7 +661,7 @@ impl Sheet {
     }
 
     fn tokens<'a>(
-        &self,
+        &'a self,
         text: &'a str,
     ) -> impl Iterator<Item = (std::ops::Range<usize>, u8, usize)> + 'a {
         let mut marks = text.match_indices(self.mark);
@@ -629,7 +674,7 @@ impl Sheet {
             let kind @ (b'H' | b'J' | b'P' | b'Q') = *token.as_bytes().first()? else {
                 return None;
             };
-            Some((range, kind, token[1..].parse().ok()?))
+            Some((range, kind, self.entry_id(token[1..].parse().ok()?)))
         })
     }
 

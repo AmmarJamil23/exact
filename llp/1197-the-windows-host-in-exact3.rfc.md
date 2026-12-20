@@ -297,7 +297,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     formula sources on the left. Switching views changes neither
     the source nor the exported text.
   - Keep a replacement draft in a native textarea. Start at one
-    selected cell. Separate columns with tabs and rows with LF.
+    selected cell or fill a selected rectangle of the same shape.
+    A selected range starts at its top left in either selection
+    direction. Keep the range selected after applying the draft.
+    Separate columns with tabs and rows with LF.
     Ignore one final LF. Show the destination of a rectangular paste
     before applying it. Reject uneven rows and extensions beyond the
     table. Apply the whole rectangle on one explicit command. Preserve

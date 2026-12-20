@@ -184,6 +184,13 @@ pub(super) fn render(
                     height: (v.height as usize).min(height - y),
                 });
             }
+            // Empty spans pass validation without a buffer bound. Metal still
+            // checks the offset and requires a nonzero count.
+            Command::Draw(v, i) | Command::DrawIndexed(v, _, i)
+                if v.start == v.end || i.start == i.end =>
+            {
+                continue;
+            }
             Command::Draw(..)
             | Command::DrawIndexed(..)
             | Command::DrawIndirect(..)

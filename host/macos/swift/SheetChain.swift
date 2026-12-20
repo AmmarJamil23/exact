@@ -28,7 +28,7 @@ private final class SheetSource {
       if embedded {
         var document = ExactWindowFrames(
           session: geometry.session, content: window.rect(frames.content),
-          display: geometry.display, content_safe: window.edges(frames.safe))
+          display: geometry.display, content_safe: window.edges(frames.safe), page_zoom: 1)
         return reportColumn(handle, id, report, &geometry, &document)
       }
       return reportSheet(handle, id, report, &geometry)

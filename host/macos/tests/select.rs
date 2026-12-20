@@ -303,19 +303,26 @@ fn mac_scale_pivot_uses_the_native_transform_and_only_links_when_needed() {
             admission.missing
         );
     }
-    // AppKit reads closed planar choices from the scene; the Android canvas keeps literals.
     let chevron = contract::compile(
         "component App:\n  state on = false\n  view:\n    view rotate=(on ? \"90deg\" : \"none\")\n",
     )
     .unwrap();
-    let android = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
-        .admit_on(
-            exact_core_plan::AdmissionHost::AndroidCanvas,
-            &chevron,
-            |_, _| {},
-        )
-        .unwrap();
-    assert!(android.missing.contains_key("value.style.rotate"));
+    let android = |plan| {
+        exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
+            .admit_on(
+                exact_core_plan::AdmissionHost::AndroidCanvas,
+                plan,
+                |_, _| {},
+            )
+            .unwrap()
+            .missing
+    };
+    assert!(android(&chevron).is_empty());
+    let free = contract::compile(
+        "component App:\n  state angle = \"45deg\"\n  view:\n    view rotate=angle\n",
+    )
+    .unwrap();
+    assert!(android(&free).contains_key("value.style.rotate"));
     let product = exact_core_link::emit_appkit(&chevron, false, false, true, true).unwrap();
     assert!(product.contains(".with_rotation::<true, false>()"));
 }

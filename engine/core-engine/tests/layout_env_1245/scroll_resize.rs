@@ -1433,3 +1433,66 @@ component App
         assert_eq!(node_text(&mut engine, &scene, "regions"), expected);
     }
 }
+
+#[test]
+fn page_zoom_changes_layout_without_changing_the_native_reading() {
+    use exact_engine_api::{InsetViewport, WindowFrames, WindowInsets};
+    let plan = compile(
+        r#"
+type Insets = { top: number }
+type Entry = { insets: Insets? }
+type Chain = { generation: number, entries: Entry[]? }
+fn readings(c: Chain) -> string = match c.entries { case some(es) => es.map(e => match e.insets { case some(i) => `${i.top}`, case none => "-" }).join(","), case none => "absent" }
+component App
+  resource chain = exactNativeChain("port") as shape Chain
+  view
+    column
+      scroll id="port" height="env(safe-area-inset-top)" testId="port"
+        column height=300
+      text readings(chain) testId="native"
+      text `${chain.generation}` testId="stamp"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(800., 600.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let session = SegmentRect::new(0., 0., 800., 600.);
+    let inset = |top| SafeAreaInsets {
+        top,
+        ..Default::default()
+    };
+    let mut stamp = None;
+    for zoom in [1_f64, 1.5, 1.1, 0.75, 1.] {
+        let viewport = sample_at((800. / zoom) as f32, (600. / zoom) as f32).viewport();
+        let window = WindowInsets {
+            content: Some(inset(52.)),
+            screen: Some(inset(24.)),
+            frames: Some(WindowFrames {
+                session,
+                content: session,
+                content_safe: inset(52.),
+                page_zoom: zoom,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            engine.resize_with_window_insets(viewport, inset(52.), window),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_text(&mut engine, &scene, "native"),
+            "52,52,52,52,52,24"
+        );
+        let current = node_text(&mut engine, &scene, "stamp");
+        if let Some(first) = &stamp {
+            assert_eq!(&current, first);
+        } else {
+            stamp = Some(current);
+        }
+        let height = node_frame(&mut engine, &scene, "port").3;
+        assert!((height - (52. / zoom) as f32).abs() <= 1. / 64.);
+    }
+}

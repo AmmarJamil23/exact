@@ -436,17 +436,32 @@ struct Line<'a> {
 }
 
 pub(crate) fn scan(source: &str) -> Vec<Block> {
+    scan_with_selection(source, None)
+}
+
+pub(crate) fn scan_with_selection(source: &str, mut selection: Option<&B>) -> Vec<Block> {
     let mut lines = Vec::with_capacity((source.len() / 64).clamp(4, 256));
     let mut at = 0;
     for raw in source.split_inclusive('\n') {
         let text = raw.strip_suffix('\n').unwrap_or(raw);
-        lines.push(Line {
-            start: at,
-            text: text.strip_suffix('\r').unwrap_or(text),
-        });
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        if let Some(sel) = selection {
+            // An empty line ends both a paragraph and the list Return may
+            // renumber. Once a fence could be open, keep the remaining lines.
+            match text.as_bytes() {
+                [] if at > sel.end => break,
+                [] if at < sel.start => lines.clear(),
+                [b' ' | b'`' | b'~', ..] if fence(text).is_some() => selection = None,
+                _ => {}
+            }
+        }
+        lines.push(Line { start: at, text });
         at += raw.len();
     }
+    blocks(source, &lines)
+}
 
+fn blocks(source: &str, lines: &[Line]) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::with_capacity((lines.len() / 3).clamp(4, 256));
     let mut open = false; // whether the last block takes continuation lines
     let mut i = 0;
@@ -471,7 +486,7 @@ pub(crate) fn scan(source: &str) -> Vec<Block> {
         );
         if quote == 0 && maybe_marked {
             if let Some((ch, len, info)) = fence(rest) {
-                i = fenced(&lines, i, (ch, len, info), &mut blocks);
+                i = fenced(lines, i, (ch, len, info), &mut blocks);
                 open = false;
                 continue;
             }

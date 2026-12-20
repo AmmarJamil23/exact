@@ -559,19 +559,8 @@ where
         // Keep one immutable answer through layout and publication. Updates to
         // unrelated viewport facts (for example a keyboard event) retain it.
         let previous = self.window.env.as_deref().and_then(|e| e.chain.as_ref());
-        let mac = window
-            .and_then(|w| w.frames)
-            .map(|f| window::appkit_bands(f, &core_env));
-        if mac
-            .as_ref()
-            .is_some_and(|rows| !NativeBand::valid_chain(rows))
-        {
-            return Verdict::AppRefused;
-        }
-        let bands = if window.is_some() {
-            mac.as_ref().map(|rows| rows.as_slice())
-        } else if let Some(entries) = document {
-            (!entries.is_empty()).then_some(entries)
+        let bands = if window.is_some() || document.is_some() {
+            document.filter(|entries| !entries.is_empty())
         } else {
             previous.map(|p| p.as_ref())
         };

@@ -94,13 +94,8 @@ impl ContactSet {
                     false
                 } else {
                     let mut v = Vec::with_capacity(4);
-                    if key < *a {
-                        v.extend_from_slice(&[key, *a, *b]);
-                    } else if key < *b {
-                        v.extend_from_slice(&[*a, key, *b]);
-                    } else {
-                        v.extend_from_slice(&[*a, *b, key]);
-                    }
+                    v.extend_from_slice(&[*a, *b]);
+                    v.insert(v.partition_point(|x| *x < key), key);
                     *self = Self::Many(v);
                     true
                 }
@@ -140,12 +135,11 @@ impl ContactSet {
             Self::Many(v) => match v.binary_search(key) {
                 Ok(idx) => {
                     v.remove(idx);
-                    if v.len() == 2 {
-                        *self = Self::Two([v[0], v[1]]);
-                    } else if v.len() == 1 {
-                        *self = Self::One(v[0]);
-                    } else if v.is_empty() {
-                        *self = Self::Empty;
+                    match v.as_slice() {
+                        [a, b] => *self = Self::Two([*a, *b]),
+                        [a] => *self = Self::One(*a),
+                        [] => *self = Self::Empty,
+                        _ => {}
                     }
                     true
                 }
@@ -299,6 +293,44 @@ impl Recognizer {
         self.ended_with_survivor = false;
     }
 
+    fn deadline(&self) -> Option<f64> {
+        if self.state != RecState::Possible {
+            return None;
+        }
+        match (&self.spec, &self.spec_state) {
+            (
+                GestureSpec::LongPress { min_duration_s, .. },
+                SpecState::LongPress {
+                    down_time_s: Some(dt),
+                    ..
+                },
+            ) => Some(dt + min_duration_s),
+            (
+                GestureSpec::Tap {
+                    max_duration_s,
+                    required_taps,
+                    max_tap_gap_s,
+                    ..
+                },
+                SpecState::Tap {
+                    down_time_s,
+                    last_up_time_s,
+                    taps_completed,
+                    ..
+                },
+            ) => {
+                if let Some(dt) = *down_time_s {
+                    Some(dt + max_duration_s)
+                } else if *taps_completed > 0 && *taps_completed < *required_taps {
+                    last_up_time_s.map(|ut| ut + max_tap_gap_s)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn current_payload(&self, now_s: f64) -> GesturePayload {
         match &self.spec_state {
             SpecState::Tap {
@@ -385,6 +417,9 @@ pub struct GestureArena {
     last_time_s: f64,
     contacts: BTreeMap<u32, ActiveContact>,
     recognizers: BTreeMap<GestureId, Recognizer>,
+    by_node: BTreeMap<u64, Vec<GestureId>>,
+    timed: Vec<GestureId>,
+    needs_reset_check: bool,
     disabled_nodes: BTreeSet<u64>,
     simultaneous: BTreeSet<(GestureId, GestureId)>,
     exclusive: BTreeSet<(GestureId, GestureId)>,
@@ -396,6 +431,18 @@ impl GestureArena {
     /// Creates an empty session-scoped gesture arena.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(super) fn track_timed(&mut self, id: GestureId) {
+        if let Err(pos) = self.timed.binary_search(&id) {
+            self.timed.insert(pos, id);
+        }
+    }
+
+    pub(super) fn untrack_timed(&mut self, id: GestureId) {
+        if let Ok(pos) = self.timed.binary_search(&id) {
+            self.timed.remove(pos);
+        }
     }
 
     /// Registers a recognizer on `node` with `spec` and `scroll` policy.
@@ -432,6 +479,7 @@ impl GestureArena {
                 photo_handle: false,
             },
         );
+        self.by_node.entry(node).or_default().push(id);
         Ok(id)
     }
 
@@ -484,7 +532,19 @@ impl GestureArena {
     /// Removes one registered recognizer, cancelling it if active and failing any waiters.
     pub fn unregister(&mut self, id: GestureId, now_s: f64) -> Vec<GestureEvent> {
         let mut out = Vec::new();
-        if let Some(rec) = self.recognizers.get_mut(&id) {
+        if let Some(rec) = self.recognizers.remove(&id) {
+            if let Some(ids) = self.by_node.get_mut(&rec.node) {
+                if let Some(pos) = ids.iter().position(|&g| g == id) {
+                    ids.remove(pos);
+                }
+                if ids.is_empty() {
+                    self.by_node.remove(&rec.node);
+                }
+            }
+            self.untrack_timed(id);
+            if !self.require_failure.is_empty() {
+                self.needs_reset_check = true;
+            }
             if rec.state.is_active() {
                 let payload = rec
                     .last_payload
@@ -498,22 +558,23 @@ impl GestureArena {
                 });
             }
         }
-        self.recognizers.remove(&id);
         for c in self.contacts.values_mut() {
             c.candidates.retain(|g| *g != id);
         }
         self.simultaneous.retain(|(a, b)| *a != id && *b != id);
         self.exclusive.retain(|(a, b)| *a != id && *b != id);
         self.sequences.retain(|s| s.first != id && s.second != id);
-        let waiters: Vec<GestureId> = self
-            .require_failure
-            .iter()
-            .filter(|(_, dep)| *dep == id)
-            .map(|(w, _)| *w)
-            .collect();
-        self.require_failure.retain(|(w, d)| *w != id && *d != id);
-        for w in waiters {
-            self.try_flush_pending(w, now_s, &mut out);
+        if !self.require_failure.is_empty() {
+            let waiters: Vec<GestureId> = self
+                .require_failure
+                .iter()
+                .filter(|(_, dep)| *dep == id)
+                .map(|(w, _)| *w)
+                .collect();
+            self.require_failure.retain(|(w, d)| *w != id && *d != id);
+            for w in waiters {
+                self.try_flush_pending(w, now_s, &mut out);
+            }
         }
         out
     }
@@ -673,47 +734,22 @@ impl GestureArena {
 
     /// Minimum pending deadline across `LongPress`, `Tap`, and `Sequence::OnFirstEnded` (`P1`).
     pub fn next_deadline(&self) -> Option<f64> {
+        if self.timed.is_empty() && self.sequences.is_empty() {
+            return None;
+        }
         let mut best: Option<f64> = None;
         let mut consider = |t: f64| {
             best = Some(best.map_or(t, |cur| cur.min(t)));
         };
-        for rec in self.recognizers.values() {
-            if self.disabled_nodes.contains(&rec.node) {
-                continue;
-            }
-            match (&rec.spec, &rec.spec_state, rec.state) {
-                (
-                    GestureSpec::LongPress { min_duration_s, .. },
-                    SpecState::LongPress {
-                        down_time_s: Some(dt),
-                        ..
-                    },
-                    RecState::Possible,
-                ) => consider(dt + min_duration_s),
-                (
-                    GestureSpec::Tap {
-                        max_duration_s,
-                        required_taps,
-                        max_tap_gap_s,
-                        ..
-                    },
-                    SpecState::Tap {
-                        down_time_s,
-                        last_up_time_s,
-                        taps_completed,
-                        ..
-                    },
-                    RecState::Possible,
-                ) => {
-                    if let Some(dt) = *down_time_s {
-                        consider(dt + max_duration_s);
-                    } else if *taps_completed > 0 && *taps_completed < *required_taps {
-                        if let Some(ut) = *last_up_time_s {
-                            consider(ut + max_tap_gap_s);
-                        }
-                    }
+        for &id in &self.timed {
+            if let Some(rec) = self
+                .recognizers
+                .get(&id)
+                .filter(|r| !self.disabled_nodes.contains(&r.node))
+            {
+                if let Some(dl) = rec.deadline() {
+                    consider(dl);
                 }
-                _ => {}
             }
         }
         for seq in &self.sequences {
@@ -730,13 +766,15 @@ impl GestureArena {
         gesture_id: GestureId,
         scroller_axes: ScrollAxes,
     ) -> Option<ScrollDecision> {
+        let dec =
+            |allow_simultaneous, require_scroll_failure, block_scroll_intercept| ScrollDecision {
+                allow_simultaneous,
+                require_scroll_failure,
+                block_scroll_intercept,
+            };
         let rec = self.recognizers.get(&gesture_id)?;
         if scroller_axes == ScrollAxes::None {
-            return Some(ScrollDecision {
-                allow_simultaneous: false,
-                require_scroll_failure: false,
-                block_scroll_intercept: false,
-            });
+            return Some(dec(false, false, false));
         }
         let overlaps = match (&rec.spec, scroller_axes) {
             (GestureSpec::Pan { axes, .. }, ScrollAxes::Horizontal) => {
@@ -745,39 +783,17 @@ impl GestureArena {
             (GestureSpec::Pan { axes, .. }, ScrollAxes::Vertical) => {
                 matches!(axes, PanAxes::Vertical | PanAxes::Any)
             }
-            (GestureSpec::Pan { .. }, ScrollAxes::Both) => true,
-            (GestureSpec::Pan { .. }, ScrollAxes::None) => false,
-            (GestureSpec::Pinch { .. } | GestureSpec::Rotate { .. }, _) => true,
-            (GestureSpec::Tap { .. } | GestureSpec::LongPress { .. }, _) => false,
+            (GestureSpec::Pan { .. }, ScrollAxes::Both)
+            | (GestureSpec::Pinch { .. } | GestureSpec::Rotate { .. }, _) => true,
+            _ => false,
         };
-        let decision = match rec.scroll {
-            ScrollPolicy::YieldToScroll => ScrollDecision {
-                allow_simultaneous: false,
-                require_scroll_failure: overlaps,
-                block_scroll_intercept: false,
-            },
-            ScrollPolicy::BlockScroll => ScrollDecision {
-                allow_simultaneous: false,
-                require_scroll_failure: false,
-                block_scroll_intercept: true,
-            },
-            ScrollPolicy::SimultaneousWithScroll => ScrollDecision {
-                allow_simultaneous: true,
-                require_scroll_failure: false,
-                block_scroll_intercept: false,
-            },
-            ScrollPolicy::DirectionalLock => ScrollDecision {
-                allow_simultaneous: false,
-                require_scroll_failure: false,
-                block_scroll_intercept: overlaps,
-            },
-            ScrollPolicy::HandoffScroll => ScrollDecision {
-                allow_simultaneous: overlaps,
-                require_scroll_failure: false,
-                block_scroll_intercept: false,
-            },
-        };
-        Some(decision)
+        Some(match rec.scroll {
+            ScrollPolicy::YieldToScroll => dec(false, overlaps, false),
+            ScrollPolicy::BlockScroll => dec(false, false, true),
+            ScrollPolicy::SimultaneousWithScroll => dec(true, false, false),
+            ScrollPolicy::DirectionalLock => dec(false, false, overlaps),
+            ScrollPolicy::HandoffScroll => dec(overlaps, false, false),
+        })
     }
 
     /// Computes the intersected 6-bit CSS `TouchAction` mask for all enabled recognizers on `node` (`D3`).
@@ -786,11 +802,12 @@ impl GestureArena {
             return TouchAction::AUTO;
         }
         let mut mask = TouchAction::AUTO;
-        for rec in self.recognizers.values() {
-            if rec.node != node {
-                continue;
+        if let Some(ids) = self.by_node.get(&node) {
+            for id in ids {
+                if let Some(rec) = self.recognizers.get(id) {
+                    mask = mask.intersect(touch_action_for_spec(&rec.spec, rec.scroll));
+                }
             }
-            mask = mask.intersect(touch_action_for_spec(&rec.spec, rec.scroll));
         }
         mask
     }
@@ -802,12 +819,9 @@ impl GestureArena {
             return Vec::new();
         }
         self.disabled_nodes.insert(node);
-        let ids: Vec<GestureId> = self
-            .recognizers
-            .values()
-            .filter(|r| r.node == node)
-            .map(|r| r.id)
-            .collect();
+        let Some(ids) = self.by_node.get(&node).cloned() else {
+            return Vec::new();
+        };
         let now_s = self.last_time_s;
         let mut out = Vec::new();
         for id in ids {
@@ -819,12 +833,9 @@ impl GestureArena {
     /// Detaches `node`, cancelling active recognizers exact-once, failing waiters, and removing all recognizers on `node`.
     pub fn detach_node(&mut self, node: u64) -> Vec<GestureEvent> {
         self.disabled_nodes.remove(&node);
-        let ids: Vec<GestureId> = self
-            .recognizers
-            .values()
-            .filter(|r| r.node == node)
-            .map(|r| r.id)
-            .collect();
+        let Some(ids) = self.by_node.remove(&node) else {
+            return Vec::new();
+        };
         let now_s = self.last_time_s;
         let mut out = Vec::new();
         for id in ids {
@@ -843,6 +854,8 @@ impl GestureArena {
             self.cancel_or_fail_recognizer(id, now_s, &mut out);
         }
         self.contacts.clear();
+        self.timed.clear();
+        self.needs_reset_check = false;
         for rec in self.recognizers.values_mut() {
             rec.retired.clear();
             rec.reset_cycle();
@@ -874,35 +887,17 @@ impl GestureArena {
         }
 
         // 2. Expire Tap down-durations and inter-tap gaps -> Failed (unblocking RequireFailure waiters).
-        let mut expired_taps = Vec::new();
-        for (&id, rec) in &self.recognizers {
-            if rec.state != RecState::Possible {
-                continue;
-            }
-            if let (
-                GestureSpec::Tap {
-                    max_duration_s,
-                    required_taps,
-                    max_tap_gap_s,
-                    ..
-                },
-                SpecState::Tap {
-                    down_time_s,
-                    last_up_time_s,
-                    taps_completed,
-                    ..
-                },
-            ) = (&rec.spec, &rec.spec_state)
-            {
-                let expired = down_time_s.is_some_and(|dt| now_s >= dt + max_duration_s)
-                    || (*taps_completed > 0
-                        && *taps_completed < *required_taps
-                        && last_up_time_s.is_some_and(|ut| now_s >= ut + max_tap_gap_s));
-                if expired {
-                    expired_taps.push(id);
-                }
-            }
-        }
+        let expired_taps: Vec<GestureId> = self
+            .timed
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.recognizers.get(id).is_some_and(|rec| {
+                    matches!(rec.spec, GestureSpec::Tap { .. })
+                        && rec.deadline().is_some_and(|dl| now_s >= dl)
+                })
+            })
+            .collect();
         let mut newly_failed = Vec::new();
         for id in expired_taps {
             self.fail_recognizer(id, &mut newly_failed);
@@ -910,23 +905,18 @@ impl GestureArena {
         self.flush_waiters_for_failed(&newly_failed, now_s, &mut out);
 
         // 3. Activate qualifying LongPress recognizers.
-        let mut qualified = Vec::new();
-        for (&id, rec) in &self.recognizers {
-            if rec.state == RecState::Possible && !self.disabled_nodes.contains(&rec.node) {
-                if let (
-                    GestureSpec::LongPress { min_duration_s, .. },
-                    SpecState::LongPress {
-                        down_time_s: Some(dt),
-                        ..
-                    },
-                ) = (&rec.spec, &rec.spec_state)
-                {
-                    if now_s >= dt + min_duration_s && self.sequence_allows(id) {
-                        qualified.push(id);
-                    }
-                }
-            }
-        }
+        let qualified: Vec<GestureId> = self
+            .timed
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.recognizers.get(&id).is_some_and(|rec| {
+                    !self.disabled_nodes.contains(&rec.node)
+                        && matches!(rec.spec, GestureSpec::LongPress { .. })
+                        && rec.deadline().is_some_and(|dl| now_s >= dl)
+                }) && self.sequence_allows(id)
+            })
+            .collect();
         self.activate_qualified(&qualified, now_s, &mut out);
         self.reset_ready_recognizers();
         Ok(out)

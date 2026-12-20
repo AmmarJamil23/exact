@@ -197,8 +197,15 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
                 id.generation,
                 report.map(|s| s.safe_area.top)
             )),
-            WindowEvent::ResizeWithInsets(v, safe, _) => {
-                probe.record(format!("insets {} {}", v.width, safe.top))
+            WindowEvent::ResizeWithInsets(v, safe, window) => {
+                if let Some(frames) = window.and_then(|w| w.frames) {
+                    probe.record(format!(
+                        "zoom {} {} {}",
+                        frames.page_zoom, safe.top, frames.content_safe.top
+                    ))
+                } else {
+                    probe.record(format!("insets {} {}", v.width, safe.top))
+                }
             }
             WindowEvent::PresentedDialogs(stack) => probe.record(format!("dialogs {stack:?}")),
         }),
@@ -431,6 +438,29 @@ fn host_calls_do_not_wait_for_a_slow_turn() {
 #[test]
 fn seeded_post_waits_for_a_turn() {
     assert!(latency(Seed::Wait) >= Duration::from_millis(300));
+}
+
+#[test]
+fn window_zoom_and_raw_edges_travel_together() {
+    let h = harness(2, false, Seed::None);
+    let inset = |top| SafeAreaInsets {
+        top,
+        ..Default::default()
+    };
+    let sample = WindowInsets {
+        frames: Some(WindowFrames {
+            page_zoom: 1.5,
+            content_safe: inset(61.5),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    h.worker
+        .resize_with_window_insets(viewport(800), inset(52.), Some(sample))
+        .unwrap();
+    barrier(&h.worker);
+    assert!(h.log.try_iter().any(|line| line == "zoom 1.5 52 61.5"));
+    assert!(mem::size_of::<WindowEvent>() <= 144);
 }
 
 fn bounded(seed: Seed) -> bool {

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, num::NonZeroU32};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
     #[serde(default)]
@@ -15,7 +15,7 @@ pub(crate) struct Settings {
     slots: BTreeMap<String, Slot>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Slot {
     #[serde(default)]
@@ -24,7 +24,7 @@ struct Slot {
     scope: Scope,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Scope {
     #[default]
@@ -32,7 +32,7 @@ enum Scope {
     Window,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Legacy {
     key: String,

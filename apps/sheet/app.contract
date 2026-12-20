@@ -63,13 +63,14 @@ component SheetApp:
   derive block = draft.endsWith("\n") ? lines.slice(0, lines.length - 1) : lines
   derive width = match block.at(0) { case some(first) => first.split("\t").length, case none => 0 }
   derive rectangular = block.every(line => line.split("\t").length == width)
-  derive last = readCell(sheet.rows, activeRow + block.length - 1, activeColumn + width - 1)
+  derive height = block.length
+  derive last = readCell(sheet.rows, top + height - 1, left + width - 1)
   derive replacement = block.join("\n")
-  derive fits = rectangular && last.address != ""
-  derive existing = fits && last.address != active.address ? sheet.rows.slice(activeRow, activeRow + block.length).map(line => line.cells.slice(activeColumn, activeColumn + width).map(cell => cell.source).join("\t")).join("\n") : active.source
+  derive fits = rectangular && last.address != "" && (!multiple || (height == bottom - top + 1 && width == right - left + 1))
+  derive existing = fits && width * height > 1 ? sheet.rows.slice(top, top + height).map(line => line.cells.slice(left, left + width).map(cell => cell.source).join("\t")).join("\n") : active.source
   derive interrupted = failed(input) || failed(sheet)
-  derive canApply = active.address != "" && !interrupted && !multiple && !pending(sheet) && applied < 128 && fits && replacement != existing
-  derive applyLabel = !fits || multiple ? "Apply" : last.address != active.address ? `Apply ${width * block.length} cells` : replacement == "" ? `Clear ${active.address}` : `Apply to ${active.address}`
+  derive canApply = active.address != "" && !interrupted && !pending(sheet) && applied < 128 && fits && replacement != existing
+  derive applyLabel = !fits ? "Apply" : width * height > 1 ? `Apply ${width * height} cells` : replacement == "" ? `Clear ${active.address}` : `Apply to ${active.address}`
   derive bytesThroughBottom = bytesAt(sheet.rows, bottom, right, showFormulas) - bytesAt(sheet.rows, bottom, left - 1, showFormulas)
   derive bytesAboveTop = bytesAt(sheet.rows, top - 1, right, showFormulas) - bytesAt(sheet.rows, top - 1, left - 1, showFormulas)
   derive tooLarge = bytesThroughBottom - bytesAboveTop - 1 > 65536
@@ -82,7 +83,7 @@ component SheetApp:
       refresh sheet
   action apply:
     if canApply:
-      revisions = revisions.slice(0, applied).concat([Edit(row=activeRow, column=activeColumn, text=replacement)])
+      revisions = revisions.slice(0, applied).concat([Edit(row=top, column=left, text=replacement)])
       applied = applied + 1
       focus("selection")
   action undo:
@@ -184,6 +185,12 @@ component SheetApp:
                   text `${readCell(sheet.rows, top, left).address}:${readCell(sheet.rows, bottom, right).address}` font-size=14 font-weight=700 color="light-dark(#254d92, #c5dcff)" testId="range"
                   if tooLarge:
                     text "Select less to copy up to 64 KiB." testId="copy-limit" font-size=14 color="light-dark(#a33025, #ffafa9)"
+                  elif applied == 128:
+                    text "128 edits. Undo or save a copy to keep your changes." font-size=14 color="light-dark(#a33025, #ffafa9)"
+                  elif draft != "" && !fits:
+                    text `Paste a matching block (${bottom - top + 1} × ${right - left + 1}). Esc selects one cell.` testId="shape-error" font-size=14 color="light-dark(#a33025, #ffafa9)"
+                  elif fits:
+                    text (existing == replacement ? "Already matches" : "Ready to replace the selected cells") font-size=14 color="light-dark(#445a78, #b7cbe5)"
                   else:
                     text `${(bottom - top + 1) * (right - left + 1)} cells selected` font-size=14 color="light-dark(#445a78, #b7cbe5)"
               else:

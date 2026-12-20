@@ -196,7 +196,7 @@ pub(super) fn apply_window(
                 Some(w) => core
                     .loaded
                     .engine
-                    .resize_with_window_insets(viewport, insets, w),
+                    .resize_with_window_insets(viewport, insets, *w),
                 None => core.loaded.engine.resize_with_insets(viewport, insets),
             }
         }

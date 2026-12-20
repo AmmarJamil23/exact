@@ -226,6 +226,11 @@ Undo restores both quantities. A blank cell clears the old value.
 Sheet keeps formula references exactly as entered.
 Apply stays disabled when the whole destination matches the draft.
 
+You can also select the destination first. Select B3, hold Shift
+and press Up. The same two values fill B2 and B3 from top to bottom.
+The draft must have exactly as many rows and columns as the selection.
+Press Escape to return to one starting cell.
+
 Paste a rectangle that fits in the grid. Each row needs the same
 number of columns. One final line break ends the last row. The
 entire replacement, including tabs and line breaks, must fit in

@@ -1,3 +1,5 @@
+#[path = "device_provider_tests.rs"]
+mod device;
 use super::*;
 use std::fs;
 

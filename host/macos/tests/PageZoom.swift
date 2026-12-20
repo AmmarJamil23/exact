@@ -65,11 +65,17 @@ struct ExactWindowRect { var x, y, width, height: Float }
 struct ExactWindowFrames {
   var session, content, display: ExactWindowRect
   var content_safe: ExactSafeAreaInsets
+  let page_zoom: Double
 }
 func reportWindowInsets(
-  _: UnsafeMutableRawPointer, _: Float, _: Float, _: Float, _: ExactSafeAreaInsets, _: Bool,
-  _: ExactSafeAreaInsets, _: Bool, _: ExactSafeAreaInsets, _: UnsafePointer<ExactWindowFrames>?
-) -> Int32 { 0 }
+  _ raw: UnsafeMutableRawPointer, _: Float, _: Float, _: Float, _: ExactSafeAreaInsets, _: Bool,
+  _ content: ExactSafeAreaInsets, _: Bool, _: ExactSafeAreaInsets,
+  _ frames: UnsafePointer<ExactWindowFrames>?
+) -> Int32 {
+  guard let frames else { return -1 }
+  let expected = raw.assumingMemoryBound(to: Double.self).pointee
+  return frames.pointee.page_zoom == expected && content.top > 0 ? 1 : -1
+}
 
 @MainActor func openWindow() -> (ExactWindow, SessionView) {
   let frame = NSMakeRect(100, 100, 800, 600)
@@ -155,8 +161,7 @@ MainActor.assumeIsolated {
   view.zoom(.nan)
   precondition(view.refused && view.changes == 2 && view.pageZoom.factor == 1)
   precondition(other.contentView === sibling && sibling.pageZoom.factor == 0.5)
-  // The window reports both bands in points; a zoomed session reads them in
-  // logical points, also when the session is not the window's content view.
+  // Hierarchy readers keep the original window measurements at every zoom.
   for nested in [false, true] {
     let (window, view) = openWindow()
     if nested {
@@ -167,9 +172,16 @@ MainActor.assumeIsolated {
     let source = WindowSource()
     let plain = source.sample(view, safe: view.windowInsets, view.pageZoom)
     precondition(plain.content!.x > 0 && plain.screen != nil)
-    view.zoom(2)
-    let zoomed = source.sample(view, safe: view.windowInsets, view.pageZoom)
-    precondition(zoomed.content! == plain.content! / 2 && zoomed.screen! == plain.screen! / 2)
-    precondition(zoomed.frames == plain.frames)
+    for factor in [1.5, 1.1, 2, 0.75, 1] {
+      view.zoom(factor)
+      let zoomed = source.sample(view, safe: view.windowInsets, view.pageZoom)
+      precondition(zoomed.content == plain.content && zoomed.screen == plain.screen)
+      precondition(zoomed.frames == plain.frames)
+      var expected = factor
+      let status = zoomed.report(
+        &expected, Float(view.bounds.width), Float(view.bounds.height),
+        16, zoomed.edges(plain.frames?.safe))
+      precondition(status == 1)
+    }
   }
 }
