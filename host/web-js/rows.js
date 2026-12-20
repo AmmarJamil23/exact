@@ -13,10 +13,14 @@ export function rowKey(value, rows, seen) {
 /** The indices of `list`'s kept rows (`old`, their former places) on a
  * longest run in increasing former order: the rows that need not move. */
 export function inOrder(list) {
+  // Detaching the focused control blurs it. Keep its row in the run by
+  // moving every row that crosses it, whichever way the list changed.
+  const focus = globalThis.document?.activeElement?.$row;
+  const pinned = focus?.old !== undefined && list[focus.at] === focus;
   const tails = [], prev = new Array(list.length);
   for (let i = 0; i < list.length; i++) {
     const o = list[i].old;
-    if (o === undefined) continue;
+    if (o === undefined || pinned && (i < focus.at) !== (o < focus.old)) continue;
     let lo = 0, hi = tails.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (list[tails[mid]].old < o) lo = mid + 1; else hi = mid; }
     prev[i] = lo ? tails[lo - 1] : -1;

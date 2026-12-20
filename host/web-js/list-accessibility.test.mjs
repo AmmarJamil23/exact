@@ -789,7 +789,9 @@ component App
     presses = presses + 1
   action count
     presses = presses + 1
-  action close(k: string)
+  action onKey(k: string)
+    if k == "p"
+      choices = ["C", "A"]
     if k == "Delete" or k == "Escape" or k == "End" or k == "Backspace" or k == "Home"
       preventDefault()
       lastKey = k
@@ -803,12 +805,12 @@ component App
       row role=(lastKey == "Home" ? "group" : "tablist") aria-label="Documents"
         button "First" role="tab" aria-selected=true press=count id="first"
         if open
-          button "Second" role="tab" key=close press=count id="second"
+          button "Second" role="tab" key=onKey press=count id="second"
         button "Third" role="tab" disabled=(lastKey == "Backspace") press=count id="third"
       button "After" press=count id="after"
       row role="radiogroup" aria-label="Choices"
         for c in choices key=c
-          button c id=c role="radio" aria-checked=(c == "A") press=drop(c)
+          button c id=c role="radio" aria-checked=(c == "A") press=drop(c) key=onKey
       text \`Presses: \${presses}\` testId="count"
 `;
   await renderedPages(source, async (_, _html, dist) => {
@@ -835,6 +837,9 @@ component App
       }
       await page.locator('#B').focus();
       await page.keyboard.press('Enter');
+      expect(await page.evaluate(() => document.activeElement.id)).toBe('C');
+      await page.keyboard.press('p');
+      expect(await page.locator('[role=radio]').allTextContents()).toEqual(['C', 'A']);
       expect(await page.evaluate(() => document.activeElement.id)).toBe('C');
       expect(await page.getByTestId('count').textContent()).toBe('Presses: 1');
     } finally { await browser.close(); server.stop(true); }
