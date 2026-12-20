@@ -325,7 +325,9 @@ component App:
   action store:
     send saved = save("Tea")
   view:
-    button "Save" press=store testId="save"
+    column:
+      if !pending(saved):
+        button "Save" press=store testId="save"
 "#,
     )
     .unwrap();
@@ -358,6 +360,10 @@ test "reload releases a new GET":
 test "no POST in this test":
   before data
   expect fetch "https://example.org/" method POST has header "Authorization"
+test "Save disappears instead of becoming disabled":
+  expect enabled "save"
+  tap "save"
+  expect disabled "save"
 "#,
     )
     .unwrap();
@@ -368,7 +374,7 @@ test "no POST in this test":
     }
     let rows = tested["result"]["tests"].as_array().unwrap_or_else(|| panic!("{tested}"));
     let props = verified["result"]["properties"].as_array().unwrap_or_else(|| panic!("{verified}"));
-    assert_eq!((rows.len(), props.len()), (5, 5));
+    assert_eq!((rows.len(), props.len()), (6, 6));
     assert_eq!(rows[0]["failures"], serde_json::json!([]));
     assert_eq!(props[0]["verdict"], "held", "{props:?}");
     for (i, reason) in [
@@ -376,10 +382,12 @@ test "no POST in this test":
         (2, r#"last fetch "https://example.org/other" missing header "Authorization""#),
         (3, r#"last fetch "https://example.org/" missing header "Content-Type""#),
         (4, r#"no matching fetch "https://example.org/" method POST"#),
+        (5, r#"no node has test ID "save""#),
     ] {
         assert_eq!(rows[i]["failures"], serde_json::json!([reason]));
         assert_eq!(props[i]["verdict"], "false");
         assert_eq!(props[i]["detail"], reason);
+        assert_eq!(props[i]["counterexample"]["inputs"], rows[i]["inputs"]);
     }
 }
 
