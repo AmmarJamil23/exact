@@ -231,7 +231,7 @@ fn scalar_handlers_check_the_division_once_before_writing() {
 }
 
 #[test]
-fn scroll_timeline_rows_print_as_css() {
+fn scroll_and_view_timeline_rows_print_as_css() {
     let (_dir, mut req) = crate::regressions_tests::fixture(
         r#"keyframes grow:
   from scale=0.5
@@ -241,7 +241,7 @@ component App:
   view:
     column timeline-scope="--feed":
       scroll height=100 scroll-timeline-name="--feed":
-        view height=400
+        view height=400 view-timeline="--card y 10% auto"
       view animation="grow 1s linear both" animation-timeline="--feed" animation-range="0% 50%" width=10 height=10
 "#,
     );
@@ -252,6 +252,9 @@ component App:
     for css in [
         "timeline-scope:--feed;",
         "scroll-timeline-name:--feed;",
+        "view-timeline-name:--card;",
+        "view-timeline-axis:y;",
+        "view-timeline-inset:10% auto;",
         "animation-timeline:--feed;",
         "animation-range:normal 50%;",
     ] {

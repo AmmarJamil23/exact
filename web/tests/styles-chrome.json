@@ -6965,6 +6965,54 @@
    "same": true,
    "absent": true,
    "inherited": false
+  },
+  "view_timeline_name=\"none\"": {
+   "generated": "position:relative;display:flex;view-timeline-name:none;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "view_timeline_name=\"--feed\"": {
+   "generated": "position:relative;display:flex;view-timeline-name:--feed;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "view_timeline_name=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
+  "view_timeline_inset=\"auto\"": {
+   "generated": "position:relative;display:flex;view-timeline-inset:auto;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "view_timeline_inset=\"10px\"": {
+   "generated": "position:relative;display:flex;view-timeline-inset:10px;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "view_timeline_inset=\"10% auto\"": {
+   "generated": "position:relative;display:flex;view-timeline-inset:10% auto;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "view_timeline_inset=\"auto 20px\"": {
+   "generated": "position:relative;display:flex;view-timeline-inset:auto 20px;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "view_timeline_inset=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
   }
  }
 }

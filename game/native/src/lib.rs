@@ -395,7 +395,7 @@ fn offscreen_by<G: Game<Args: Send>>(
         }
     };
     let make = move |pixels, _: Option<()>| make(pixels);
-    let world = spawn_by::<G, ()>(options, &command, make, rx, wake, tell, None, None)?;
+    let world = spawn_by::<G, ()>(options, &command, make, rx, wake, tell, || {}, None, None)?;
     let note = wait_offscreen(&events, &note, command.seconds);
     let _ = world.join();
     report(note.ok_or("the world ended without a note")?, started)
@@ -509,7 +509,17 @@ pub fn spawn_with<E: Executor, G: Game<Args: Send>>(
 ) -> Result<std::thread::JoinHandle<()>, String> {
     let display = move |pixels, _: Option<()>| display(pixels);
     let tell = move |told: Told| tell(told.unwrap_or_else(Note::Stopped));
-    spawn_by::<G, ()>(options, command, display, events, wake, tell, None, None)
+    spawn_by::<G, ()>(
+        options,
+        command,
+        display,
+        events,
+        wake,
+        tell,
+        || {},
+        None,
+        None,
+    )
 }
 
 /// A world thread that made its screen before its world. The default entry
@@ -559,6 +569,7 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
     events: Receiver<Event>,
     wake: Option<Wake>,
     tell: impl Fn(Told) + Send + 'static,
+    on_stop: impl FnOnce() + Send + 'static,
     early: Option<Early<S>>,
     surface: Option<world::SurfaceWake>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
@@ -617,7 +628,13 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
             }
             world.timing = timing;
             ran.set(true);
-            Ok(world.run_notifying(events, |on| tell(Ok(Note::PointerWanted(on)))))
+            let note = world.run_notifying(events, |on| tell(Ok(Note::PointerWanted(on))));
+            // Releasing the display or a consumer can block. A quit must see
+            // the failure even while that cleanup delays the final note.
+            if matches!(note, Note::Stopped(_)) {
+                on_stop();
+            }
+            Ok(note)
         });
         tell(match note {
             Err(refusal) if !ran.get() => Err(refusal),

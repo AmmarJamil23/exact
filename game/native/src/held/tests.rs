@@ -43,6 +43,10 @@ fn timing_takes_only_device_events_in_script_order() {
         let why = events(&format!("6 {step}")).unwrap_err();
         assert!(why.contains("tick 6") && why.contains("--held"), "{why}");
     }
+    let why = events("# initial controls\n6 held key KeyD").unwrap_err();
+    for detail in ["script line 2", "tick 6", "--held"] {
+        assert!(why.contains(detail), "{why}");
+    }
 }
 
 #[test]
