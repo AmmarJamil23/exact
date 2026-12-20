@@ -6,19 +6,19 @@ component App:
   action record:
     presses = presses + 1
   view:
-    column testId="page" orientationlock="portrait" width="100%" max-width=744 height="100%" background-color="-exact-background":
-      button appearance="auto" buttonStyle="glass" testId="first-account" press=record position="absolute" left=16 right=68 top=100 height=58:
+    column testId="page" orientationlock="portrait" width="100%" max-width=744 padding-top=100 padding-left=16 padding-right=68 gap=24 box-sizing="border-box" background-color="-exact-background":
+      button appearance="auto" buttonStyle="glass" testId="first-account" press=record width="100%" height=58:
         image "symbol:star-fill"
         text "Continue with account"
-      button appearance="auto" buttonStyle="glass" testId="first-save" press=record position="absolute" left=16 right=68 top=182 height=58:
+      button appearance="auto" buttonStyle="glass" testId="first-save" press=record width="100%" height=58:
         image "symbol:star-fill"
         text "Save"
+      button "Compare" press=compare testId="compare" width="100%" height=70
       if compared:
-        button appearance="auto" buttonStyle="glass" testId="fresh-account" press=record position="absolute" left=16 right=68 top=428 height=58:
+        button appearance="auto" buttonStyle="glass" testId="fresh-account" press=record width="100%" height=58:
           image "symbol:star-fill"
           text "Continue with account"
-        button appearance="auto" buttonStyle="glass" testId="fresh-save" press=record position="absolute" left=16 right=68 top=510 height=58:
+        button appearance="auto" buttonStyle="glass" testId="fresh-save" press=record width="100%" height=58:
           image "symbol:star-fill"
           text "Save"
-      button "Compare" press=compare testId="compare" position="absolute" left=16 right=16 top=324 height=70
-      text `Saved ${presses}` testId="receipt" position="absolute" left=16 top=700
+      text `Saved ${presses}` testId="receipt"
