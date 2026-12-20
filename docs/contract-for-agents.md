@@ -2758,7 +2758,6 @@ export class AuthError extends Error {
   readonly reason: string; // what a failed resource or mutation shows as its code
   constructor(readonly status: number, readonly code: string, message: string) { super(message); this.reason = code; }
 }
-// Auth's answers to a refresh token it will never take again.
 const ENDED = ['refresh_token_not_found', 'refresh_token_already_used', 'session_not_found', 'session_expired'];
 
 // Throw outside the lease. A callback that throws after a POST loses the secret (LLP 1146 D5).
@@ -2773,25 +2772,24 @@ const kept = (store: Store, user?: string): Session | null => {
   return s?.project === PROJECT && (user === undefined || s.user.id === user) ? s : null;
 };
 
-// One Auth (GoTrue) call that answers a session, kept with its expiry on the app's clock.
 async function auth(store: Store, now: number, path: string, body: object, user?: string, jwt = KEY): Promise<Session> {
   const send = () => fetch(`${PROJECT}/auth/v1/${path}`, { method: 'POST', body: JSON.stringify(body),
     headers: { apikey: KEY, Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' } });
   // Retry a lost refresh reply once, before parsing or saving the rotated token.
   const res = await ('refresh_token' in body ? send().catch(send) : send());
-  const out = await res.json().catch(() => null);
-  if (!res.ok) throw new AuthError(res.status, typeof out?.error_code === 'string' ? out.error_code : '', out?.msg ?? out?.message ?? `Auth answered ${res.status}`);
-  if (!Number.isSafeInteger(out?.expires_in) || out.expires_in <= 0 ||
-      typeof out.access_token !== 'string' || !/^[\w.~+/-]+=*$/.test(out.access_token) ||
-      ![out.refresh_token, out.user?.id].every(value => typeof value === 'string' && value.trim().length > 0))
+  const out = await res.json().catch(() => null) ?? {};
+  if (!res.ok) throw new AuthError(res.status, typeof out.error_code === 'string' ? out.error_code : '', out.msg ?? out.message ?? `Auth answered ${res.status}`);
+  const { access_token, refresh_token, expires_in, user: profile } = out;
+  if (!Number.isSafeInteger(expires_in) || expires_in <= 0 || typeof access_token !== 'string' || !/^[\w.~+/-]+=*$/.test(access_token) ||
+      ![refresh_token, profile?.id].every(value => typeof value === 'string' && value.trim().length > 0))
     throw new AuthError(res.status, 'bad_session', 'Auth answered no session');
-  if (user !== undefined && out.user.id !== user) throw new AuthError(res.status, 'bad_session', 'Auth returned another user');
-  const s = { ...out, project: PROJECT, expires_at: Math.floor(now / 1000) + out.expires_in };
+  const { id, is_anonymous } = profile;
+  if (user !== undefined && id !== user) throw new AuthError(res.status, 'bad_session', 'Auth returned another user');
+  const s = { project: PROJECT, access_token, refresh_token, expires_in, expires_at: Math.floor(now / 1000) + expires_in, user: { id, is_anonymous } };
   store.set(SESSION, JSON.stringify(s));
   return s;
 }
 
-/** A new anonymous user, unless a session is kept. */
 export const signInAnonymously = (store: Store, now: number) =>
   exclusive(store, async () => kept(store) ?? auth(store, now, 'signup', { data: {} }));
 

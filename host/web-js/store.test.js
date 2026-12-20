@@ -973,9 +973,10 @@ test('the Supabase recipe reads the current session and retries only a lost refr
   }
   reply = () => Response.json({ ...fresh, user: { id: '' } });
   await expect(apple(0, true)).rejects.toMatchObject({ code: 'bad_session' });
-  reply = () => Response.json({ ...fresh, user: { id: 'b' } });
+  const user = { id: 'b', is_anonymous: false };
+  reply = () => Response.json({ ...fresh, provider_token: 'private', user: { ...user, user_metadata: { bio: 'x'.repeat(8192) } } });
   await apple(0, true);
-  expect(JSON.parse(shared).user.id).toBe('b');
+  expect(JSON.parse(shared)).toEqual({ ...fresh, user, project: PROJECT, expires_at: 3600 });
   shared = kept('expired');
   for (const [status, body] of [[429, 'Slow down'], [502, ''], [200, 'null'], [200, 'Bad gateway'], [503, '{"error_code":"session_expired"}']]) {
     requests.length = 0;
