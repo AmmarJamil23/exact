@@ -14,33 +14,35 @@ import java.util.Locale
 internal fun glyphAdvance(pen: Float, nextX: Float, total: Float): Float =
     (minOf(nextX, total) - pen).coerceAtLeast(0f)
 
-// Match each moving unit to the signed distances between glyph origins.
-// A mark can pass its unit's end and the next glyph can step back to it.
+// Match signed steps so a glyph can step back after an overhanging mark.
 internal fun glyphSources(
     start: Int, length: Int, rtl: Boolean, glyphs: FloatArray, units: FloatArray?,
 ): IntArray {
     val count = glyphs.size
     val sources = IntArray(count)
-    fun estimate(): IntArray {
-        for (i in sources.indices) {
-            val offset = (i.toLong() * length / count).toInt()
-            sources[i] = start + if (rtl) length - 1 - offset else offset
-        }
-        return sources
+    fun estimate(i: Int): Int {
+        val offset = (i.toLong() * length / count).toInt()
+        return start + if (rtl) length - 1 - offset else offset
     }
-    if (units == null) return estimate()
+    fun fallback() = sources.apply { for (i in indices) this[i] = estimate(i) }
+    if (units == null) return fallback()
     var i = 0
     for (unit in if (rtl) units.indices.reversed() else units.indices) {
+        val next = start + unit
         var remaining = units[unit]
-        while (i < count && remaining != 0f && glyphs[i] != 0f) {
-            sources[i] = start + unit
+        while (i < count && remaining != 0f) {
+            // Only estimate a shared origin, bounded by the neighboring sources.
+            sources[i] = if (glyphs[i] == 0f && i > 0) {
+                val prev = sources[i - 1]
+                estimate(i).coerceIn(minOf(prev, next), maxOf(prev, next))
+            } else next
             remaining -= glyphs[i++]
         }
-        if (remaining != 0f) return estimate()
+        if (remaining != 0f) return fallback()
     }
     if (i == count) return sources
     // Only a trailing mark has no following cluster to belong to.
-    if (i == 0 || glyphs.indexOfLast { it != 0f } >= i) return estimate()
+    if (i == 0 || glyphs.indexOfLast { it != 0f } >= i) return fallback()
     sources.fill(sources[i - 1], i)
     return sources
 }
@@ -84,13 +86,6 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
         val safeStart = targetStart.coerceIn(0, context.length)
         val safeLen = targetLen.coerceIn(0, context.length - safeStart)
         val paint = makePaint(faceKey, sizePx, weight, langTag)
-        val faces = ArrayList<String>()
-        val faceIds = HashMap<String, Int>()
-        fun internFace(key: String) = faceIds.getOrPut(key) {
-            faces.add(key)
-            faces.lastIndex
-        }
-
         fun measure(units: FloatArray) = paint.getTextRunAdvances(
             context.toCharArray(), safeStart, safeLen, 0, context.length, isRtl, units, 0,
         )
@@ -109,6 +104,7 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
             )
             val count = shaped.glyphCount()
             val gIds = IntArray(count)
+            val faces = linkedMapOf<String, Int>()
             val gFaces = IntArray(count)
             val gAdv = FloatArray(count)
             val gXOff = FloatArray(count) { shaped.getGlyphX(it) }
@@ -123,7 +119,7 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
                 val path = font.file?.absolutePath
                 val key = if (path == null && font.ttcIndex == 0 && axes == null) faceKey
                     else "${path ?: faceKey}#${font.ttcIndex}"
-                gFaces[i] = internFace(if (axes == null) key else "$key?$axes")
+                gFaces[i] = faces.getOrPut(if (axes == null) key else "$key?$axes") { faces.size }
                 gIds[i] = shaped.getGlyphId(i)
                 gYOff[i] = -shaped.getGlyphY(i)
                 gAdv[i] = nextX(i) - if (i == 0) 0f else gXOff[i]
@@ -137,23 +133,22 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
                 gXOff[i] -= pen
                 pen += gAdv[i]
             }
-            return packRun(totalAdvance, faces, gIds, gFaces, gAdv, gXOff, gYOff, gUtf16)
+            return packRun(totalAdvance, faces.keys, gIds, gFaces, gAdv, gXOff, gYOff, gUtf16)
         }
 
         // Pre-API-31 fallback: per-code-unit advances from `Paint.getTextRunAdvances`.
-        val fIdx = internFace(faceKey)
         val advances = FloatArray(safeLen)
         val total = if (safeLen > 0) measure(advances) else 0f
         return packRun(
-            total, faces, IntArray(safeLen) { context[safeStart + it].code },
-            IntArray(safeLen) { fIdx }, advances, FloatArray(safeLen), FloatArray(safeLen),
+            total, listOf(faceKey), IntArray(safeLen) { context[safeStart + it].code },
+            IntArray(safeLen), advances, FloatArray(safeLen), FloatArray(safeLen),
             IntArray(safeLen) { safeStart + it },
         )
     }
 
     private fun packRun(
         totalAdvance: Float,
-        faces: List<String>,
+        faces: Collection<String>,
         gIds: IntArray,
         gFaces: IntArray,
         gAdv: FloatArray,

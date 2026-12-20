@@ -84,6 +84,10 @@ object AndroidHybridRegressionTest {
         val boundary = floatArrayOf(8f, 0f, 9f, 14f)
         val trailing = floatArrayOf(8f, 0f, 9f, 14f, 0f)
         requireHybridEquals(1, glyphSources(0, 5, false, boundary, trailing)[1], "mark at B's edge")
+        val joined = trailing + 0f
+        requireHybridEquals(listOf(0, 1, 2, 3), glyphSources(0, 6, false, boundary, joined).toList(), "z\u20ddBffi")
+        val leading = floatArrayOf(0f, 8f, 9f, 14f)
+        requireHybridEquals(listOf(0, 0, 2, 3), glyphSources(0, 6, false, leading, joined).toList(), "שׁBffi")
         testParagraphRuns()
         testSingleLineStyleChanges()
         testLabelInsets()
