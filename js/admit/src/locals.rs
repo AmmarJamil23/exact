@@ -364,9 +364,9 @@ fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
     matches!(parents.next()?, FunctionBody(_)).then_some(end)
 }
 
-// Between testing a parameter and returning it directly, no code can
-// change its value. Two reads of a getter need not agree.
+// The parameter cannot change between the two reads. A getter can.
 fn checked_parameter(kind: AstKind<'_>, semantic: &Semantic<'_>) -> Option<ReferenceId> {
+    use Expression::{StringLiteral, UnaryExpression};
     let c = kind.as_conditional_expression()?;
     let Expression::BinaryExpression(test) = c.test.get_inner_expression() else {
         return None;
@@ -378,15 +378,15 @@ fn checked_parameter(kind: AstKind<'_>, semantic: &Semantic<'_>) -> Option<Refer
     };
     let id = arm.get_identifier_reference()?;
     let read = id.reference_id.get()?;
-    let scopes = semantic.scoping();
-    let symbol = scopes.get_reference(read).symbol_id()?;
-    semantic
-        .nodes()
-        .kind(scopes.symbol_declaration(symbol))
-        .as_formal_parameter()?;
-    (test.right.is_specific_string_literal("number")
-        && matches!(test.left.get_inner_expression(), Expression::UnaryExpression(u)
-            if u.operator.is_typeof() && u.argument.is_specific_id(id.name)))
+    let symbol = semantic.scoping().get_reference(read).symbol_id()?;
+    let declaration = semantic.symbol_declaration(symbol);
+    declaration.kind().as_formal_parameter()?;
+    let left = test.left.get_inner_expression();
+    let right = test.right.get_inner_expression();
+    matches!((left, right),
+        (UnaryExpression(u), StringLiteral(s)) | (StringLiteral(s), UnaryExpression(u))
+            if u.operator.is_typeof() && u.argument.is_specific_id(id.name)
+                && matches!(s.value.as_str(), Some("number" | "bigint")))
     .then_some(read)
 }
 
