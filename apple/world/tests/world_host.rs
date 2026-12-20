@@ -1097,7 +1097,10 @@ fn saves_stay_with_the_directory_locked_at_mount() {
     current.keep(b"three").unwrap();
     assert!(other.keep(b"stale").is_err());
     assert!(!root.join("other/world.save.partial").exists());
+    current.set_aside(b"old").unwrap();
     assert!(other.set_aside(b"old").is_err());
+    assert!(other.set_aside(b"missing").is_err());
+    assert!(other.load().is_err());
     assert_eq!(current.load().unwrap().unwrap(), b"three");
     fs::remove_dir_all(root).unwrap();
 }

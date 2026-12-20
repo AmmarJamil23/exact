@@ -8,9 +8,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// One world's save and any refused envelopes set aside beside it. One session
-/// holds a world's files at a time: the lock is taken non-blockingly before the
-/// save is read, on the frame thread, and let go when the store drops there.
+/// The frame thread locks the world's files before reading and releases them on drop.
 pub struct SaveStore {
     dir: PathBuf,
     save: PathBuf,
@@ -28,9 +26,7 @@ impl Drop for SaveStore {
     }
 }
 
-/// A surface name as a file stem: letters, digits, `-` and `_` as they are,
-/// and every other byte as `%` and two hex digits, so no name leaves the
-/// directory and two names never share a file.
+/// Escape each unsafe byte so names stay distinct and inside the directory.
 fn stem(surface: &str) -> String {
     let mut out = String::with_capacity(surface.len());
     for byte in surface.bytes() {
@@ -44,8 +40,7 @@ fn stem(surface: &str) -> String {
 }
 
 impl SaveStore {
-    /// Makes `dir` if it is missing and takes the world's lock without
-    /// blocking, refusing when another session of this world already holds it.
+    /// Prepare the directory and take the world's lock without blocking.
     pub fn open(dir: &Path, surface: &str) -> Result<Self, Refusal> {
         let refuse = |what: &str, why: io::Error| failure(dir, what, why);
         // Resolve links once so the lock and every write use the same directory.
@@ -79,10 +74,17 @@ impl SaveStore {
 
     /// The save last written whole, or none if no save was ever written.
     pub fn load(&self) -> Result<Option<Vec<u8>>, Refusal> {
-        match fs::read(&self.save) {
+        self.read(&self.save, "read its save")
+    }
+
+    fn read(&self, path: &Path, what: &str) -> Result<Option<Vec<u8>>, Refusal> {
+        let result = fs::read(path);
+        #[cfg(unix)]
+        self.check_lock().map_err(|e| failure(&self.dir, what, e))?;
+        match result {
             Ok(bytes) => Ok(Some(bytes)),
             Err(why) if why.kind() == ErrorKind::NotFound => Ok(None),
-            Err(why) => Err(failure(&self.dir, "read its save", why)),
+            Err(why) => Err(failure(&self.dir, what, why)),
         }
     }
 
@@ -91,9 +93,8 @@ impl SaveStore {
         let inhibited = self.inhibit_save.lock().unwrap();
         if *inhibited {
             return Err(Refusal(format!(
-                "refused to replace {} because a previous refused save could not be set aside; fix: make {} writable and preserve the existing save",
-                self.save.display(),
-                self.dir.display()
+                "refused to replace {} after a failed set-aside; fix: preserve the save and make its directory writable",
+                self.save.display()
             )));
         }
         self.write_whole(&self.save, bytes)
@@ -108,18 +109,13 @@ impl SaveStore {
     fn preserve(&self, bytes: &[u8]) -> Result<(), Refusal> {
         let first = self.save.with_extension("aside");
         let later = (2..=u32::MAX).map(|n| self.save.with_extension(format!("aside.{n}")));
-        for path in std::iter::once(first).chain(later) {
-            // A link to the live save would follow its next replacement.
-            if path.is_symlink() {
-                continue;
-            }
-            match fs::read(&path) {
-                Ok(existing) if existing == bytes => return Ok(()),
-                Ok(_) => continue,
-                Err(why) if why.kind() == ErrorKind::NotFound => {
-                    return self.write_whole(&path, bytes);
-                }
-                Err(why) => return Err(failure(&self.dir, "read its set-aside save", why)),
+        // A link to the live save would follow its next replacement.
+        let paths = std::iter::once(first).chain(later);
+        for path in paths.filter(|p| !p.is_symlink()) {
+            match self.read(&path, "read its set-aside save")? {
+                Some(existing) if existing == bytes => return Ok(()),
+                Some(_) => continue,
+                None => return self.write_whole(&path, bytes),
             }
         }
         Err(Refusal(format!(
@@ -128,6 +124,7 @@ impl SaveStore {
         )))
     }
 
+    // A session can outlive the directory it locked, even across a single read or sync.
     #[cfg(unix)]
     fn check_lock(&self) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
@@ -142,7 +139,6 @@ impl SaveStore {
     /// A crash leaves the old file or the new one, never a partial save.
     fn write_whole(&self, to: &Path, bytes: &[u8]) -> Result<(), Refusal> {
         let written = (|| {
-            // A draining writer can outlive its directory, even across a sync.
             #[cfg(unix)]
             self.check_lock()?;
             let partial = to.with_added_extension("partial");
