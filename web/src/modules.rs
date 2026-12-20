@@ -1,7 +1,7 @@
 //! Pay-for-use native-module web package bundling and runtime wiring (`LLP 1241` D3, P9, P12).
 //! Emits zero bytes and zero files when a plan reaches no native modules, views, or events.
 pub(crate) mod local;
-use crate::{plan::Plan, projection::props, resource::quote, ResolveInput};
+use crate::{plan::Plan, projection::props, resource::quote, routes, ResolveInput};
 use exact_kernel_style::{NodeType, PropId};
 use exact_pkg_clipboard::PACKAGE_ID as CLIPBOARD;
 use exact_plan::{NodesRow, Opcode, ResourcesRow, StrId};
@@ -248,13 +248,12 @@ impl Modules {
         }
 
         let local = loaders.keys().any(|id| id.starts_with("local/"));
-        let mut runtime =
-            crate::routes::select_template(include_str!("modules.js"), "local", local);
-        runtime = crate::routes::select_template(
-            &runtime,
-            "files",
-            assets.contains_key("exact-pkg/media/audio.mjs"),
-        );
+        let mut runtime = routes::select_template(include_str!("modules.js"), "local", local);
+        let audio = assets.contains_key("exact-pkg/media/audio.mjs");
+        runtime = routes::select_template(&runtime, "files", audio);
+        if audio {
+            runtime = runtime.replace("$recordStart", exact_module_schema::local::media::START);
+        }
         if local {
             runtime.insert_str(0, &format!("{}\n", crate::sanitize::href_runtime_js(&[])));
         }

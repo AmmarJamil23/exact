@@ -246,15 +246,22 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
       });
     }
     /*}else{*//*}local*/
-    const run = callQueue.then(async () => {
+    /*files{*/let starting;
+    /*}else{*//*}files*/const run = callQueue.then(async () => {
       const entry = await ensure(extension);
       if (!entry || destroyed) throw new Error("module-destroyed");
       const fn = entry.impl?.[op];
       if (typeof fn !== "function") throw new Error(`module-operation-missing: ${extension}.${op}`);
-      return args.length <= 1 ? fn(args[0]) : fn(...args);
+      /*files{*/
+      // Dispatch in order, but let Stop cancel a pending microphone request.
+      if (extension === "media" && op === "$recordStart") {
+        starting = fn();
+        return;
+      }
+      /*}else{*//*}files*/return args.length <= 1 ? fn(args[0]) : fn(...args);
     });
     callQueue = run.catch(() => {});
-    return run;
+    return run/*files{*/.then(value => starting ?? value)/*}else{*//*}files*/;
   };
   /*local{*/
   async function localCall(extension, op, options = {}, signal, command, sample) {
