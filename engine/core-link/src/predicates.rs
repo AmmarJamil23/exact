@@ -24,26 +24,35 @@ pub fn plan_uses_image_events(p: &Plan) -> bool {
     })
 }
 
-/// Whether `p` declares >= 2 `tab` routes and may mount a native root `role="tablist"`
-/// without `appearance="none"` whose `role="tab"` children carry symbols or bundled PNGs
-/// (`LLP 1059` / `LLP 1212` native `UITabBarController` projection).
-///
-/// Conservative for dynamic roles/sources and repeated `for`-generated tab templates so a
-/// build never omits `TabBarHost.swift` when the engine projects `Table::TabBar`.
 pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
+    native_tabs(p).bar
+}
+
+#[derive(Default)]
+pub struct NativeTabs {
+    pub bar: bool,
+    pub remote_icons: bool,
+}
+
+/// Select both the bar and its image support from the same candidate tabs (LLP 1172.007 E7).
+/// Live sources and repeated templates can supply icons that are absent at build time.
+pub fn native_tabs(p: &Plan) -> NativeTabs {
+    use exact_core_plan::native_tables::{bundled_tab_icon, literal_string, remote_tab_icon};
     use exact_kernel_style::generated::{NodeType, PropId};
+    use std::collections::BTreeMap;
+    let mut tabs = NativeTabs::default();
     if p.routes.iter().filter(|r| r.tab).nth(1).is_none() {
-        return false;
+        return tabs;
     }
     let may_have_role = |n: &exact_plan::NodesRow, expected: &str| {
         n.bindings.iter().any(|id| {
             let b = p.binding(id);
             b.kind == BindingKind::Prop
                 && b.id == PropId::AccessibilityRole as u16
-                && match exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str) {
-                    Some(s) => p.str(exact_plan::StrId(s)) == expected,
-                    None => true,
-                }
+                && literal_string(p, b.expr).is_none_or(|role| {
+                    role.split_ascii_whitespace()
+                        .any(|token| token.eq_ignore_ascii_case(expected))
+                })
         })
     };
     let is_literal_appearance_none = |n: &exact_plan::NodesRow| {
@@ -51,8 +60,7 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == BindingKind::Style
                 && b.id == StyleId::Appearance as u16
-                && exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str)
-                    .is_some_and(|s| p.str(exact_plan::StrId(s)) == "none")
+                && literal_string(p, b.expr) == Some("none")
         })
     };
     // A for inside an if has no direct node parent until the enclosing arm.
@@ -64,47 +72,53 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
             parent = region.parent;
             arm = region.arm;
         }
-        parent.map(|id| id.0 as usize)
+        parent
     };
-    let may_have_tab_image = |tab_idx: usize| {
-        p.nodes.iter().any(|child| {
-            parent(&child) == Some(tab_idx)
-                && child.node_type == NodeType::Image as u8
-                && child.bindings.iter().any(|id| {
-                    let b = p.binding(id);
-                    b.kind == BindingKind::Prop
-                        && b.id == PropId::ImageSource as u16
-                        && match exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str) {
-                            Some(s) => {
-                                let src = p.str(exact_plan::StrId(s));
-                                src.starts_with("symbol:")
-                                    || exact_core_plan::native_tables::bundled_tab_icon(src)
-                                    || exact_core_plan::native_tables::remote_tab_icon(src)
-                            }
-                            None => true,
-                        }
-                })
-        })
-    };
-    p.nodes.iter().enumerate().any(|(bar_idx, n)| {
-        if !may_have_role(&n, "tablist") || is_literal_appearance_none(&n) {
-            return false;
-        }
-        let mut sym_tabs = 0usize;
-        let mut has_repeated_tab = false;
-        for (idx, child) in p.nodes.iter().enumerate() {
-            if parent(&child) == Some(bar_idx)
-                && may_have_role(&child, "tab")
-                && may_have_tab_image(idx)
-            {
-                sym_tabs += 1;
-                if child.parent.is_none() && child.arm.is_some() {
-                    has_repeated_tab = true;
-                }
+    // A tab can alternate between a symbol and a photo. Count it once and
+    // keep the loader if any of its image bindings can name a remote source.
+    let mut icons = BTreeMap::new();
+    for image in p
+        .nodes
+        .iter()
+        .filter(|n| n.node_type == NodeType::Image as u8)
+    {
+        let Some(tab) = parent(&image) else { continue };
+        for id in image.bindings.iter() {
+            let b = p.binding(id);
+            if b.kind != BindingKind::Prop || b.id != PropId::ImageSource as u16 {
+                continue;
             }
+            let remote = match literal_string(p, b.expr) {
+                Some(src) if src.starts_with("symbol:") || bundled_tab_icon(src) => false,
+                Some(src) if !remote_tab_icon(src) => continue,
+                _ => true,
+            };
+            *icons.entry(tab).or_insert(false) |= remote;
         }
-        sym_tabs >= 2 || (has_repeated_tab && sym_tabs >= 1)
-    })
+    }
+    let mut bars = BTreeMap::new();
+    for (idx, remote) in icons {
+        let tab = p.node(idx);
+        let Some(bar) = parent(&tab) else { continue };
+        if !may_have_role(&tab, "tab") {
+            continue;
+        }
+        let (count, photos) = bars.entry(bar).or_insert((0, false));
+        *count += if tab.parent.is_none() && tab.arm.is_some() {
+            2
+        } else {
+            1
+        };
+        *photos |= remote;
+    }
+    for (idx, (count, remote)) in bars {
+        let bar = p.node(idx);
+        if count >= 2 && may_have_role(&bar, "tablist") && !is_literal_appearance_none(&bar) {
+            tabs.bar = true;
+            tabs.remote_icons |= remote;
+        }
+    }
+    tabs
 }
 
 /// Whether `p` declares any active `backgroundMaterial`, `glassGroup`, `glassInteractive`,

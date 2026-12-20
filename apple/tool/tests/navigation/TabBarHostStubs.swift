@@ -118,7 +118,44 @@ final class Snapshot {
   }
 }
 
+#if REMOTE_TAB_ICONS
+  final class TabImageLoader {
+    struct Picture {
+      let image: UIImage
+    }
+    struct Load {
+      let url: URL
+      let ticket = UUID()
+      let done: (Result<Picture, Error>) -> Void
+    }
+    var loads: [Load] = []
+    var cancelled: [UUID] = []
+    var cached: Picture?
+
+    func load(
+      _ url: URL, pixels: CGSize, fit: UInt32, scale: CGFloat,
+      done: @escaping (Result<Picture, Error>) -> Void
+    ) -> UUID {
+      precondition(
+        fit == 3 && pixels.width == pixels.height
+          && [17.0, 23.0].contains { pixels.width == ceil($0 * scale) })
+      let request = Load(url: url, done: done)
+      loads.append(request)
+      if let cached { done(.success(cached)) }
+      return request.ticket
+    }
+
+    func cancel(_ url: URL, _ ticket: UUID) {
+      precondition(loads.contains { $0.url == url && $0.ticket == ticket })
+      cancelled.append(ticket)
+    }
+  }
+#endif
+
 final class SessionView: UIView {
+  #if REMOTE_TAB_ICONS
+    let imageLoader = TabImageLoader()
+  #endif
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
   var navigation: [UInt32: UINavigationController] = [:]

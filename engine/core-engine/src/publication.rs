@@ -447,7 +447,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 &entries.pushed,
                 &self.plan,
             )?;
-            self.publish_tab_bars(&reader, numbers, &mut tables);
+            self.publish_tab_bars(core, &reader, numbers, &mut tables);
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
@@ -629,7 +629,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 &entries.pushed,
                 &self.plan,
             )?;
-            self.publish_tab_bars(&reader, numbers, &mut next.tables);
+            self.publish_tab_bars(core, &reader, numbers, &mut next.tables);
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {

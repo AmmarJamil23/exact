@@ -3331,7 +3331,7 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 selected, bit 1 disabled, bit 2 search role (UISearchTab), bit 3 untitled (aria-label supplies the name). The spec carries title, icon and badge in order, each prefixed by its UTF-8 byte count and a colon."
+        "flags": "bit 0 selected, bit 1 disabled, bit 2 search role (UISearchTab), bit 3 untitled (aria-label supplies the name), bit 4 HTTPS icon. For an HTTPS icon, bits 8 to 15 give the corner radius as a fraction of half the shorter image side, from 0 for square to 255 for round. The spec carries title, icon and badge in order, each prefixed by its UTF-8 byte count and a colon."
       }
     },
     {

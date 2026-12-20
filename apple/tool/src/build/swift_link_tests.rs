@@ -1310,3 +1310,30 @@ fn device_push_entitlement_tracks_the_signing_environment() {
             .contains(&format!("<string>{expected}</string>")));
     }
 }
+
+#[test]
+fn remote_tab_icons_follow_the_plan_and_reloadable_hosts() {
+    let local = include_str!("../../tests/test_identifiers/app.contract");
+    let remote = local.replace("symbol:layers", "https://example.org/profile.png");
+    for (source, resident, reloadable, expected) in [
+        (local, false, false, false),
+        (remote.as_str(), false, false, true),
+        (local, true, false, true),
+        (local, false, true, true),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let hosts = select_opt_in_hosts(
+            &plan,
+            &super::root().join("apps/hello"),
+            false,
+            resident,
+            reloadable,
+            &mut Vec::new(),
+            &own,
+        )
+        .unwrap();
+        assert!(hosts.native_tab_bar);
+        assert_eq!(hosts.remote_tab_icons, expected);
+    }
+}

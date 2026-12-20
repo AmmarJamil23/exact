@@ -37,12 +37,14 @@ pub fn bundled_tab_icon(src: &str) -> bool {
         && !src.split('/').any(|part| matches!(part, "" | "." | ".."))
 }
 
-/// A tab icon the host loads through the session's image pipeline. Plain `http:` stays
-/// out, as App Transport Security refuses it for other images.
+/// A remote tab icon needs HTTPS and an authority. The session loader parses the URL.
 pub fn remote_tab_icon(src: &str) -> bool {
-    src.get(..8)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
-        && src.len() > 8
+    let Some((scheme, rest)) = src.split_at_checked(8) else {
+        return false;
+    };
+    scheme.eq_ignore_ascii_case("https://")
+        && !rest.is_empty()
+        && !rest.starts_with(['/', '?', '#'])
 }
 
 /// Native fields accept a password or a keyboard from the scene table.

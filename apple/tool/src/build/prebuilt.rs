@@ -214,6 +214,7 @@ impl Recipe {
             "AUTHORED_INERT",
             "COLOUR_SCOPES",
             "IMAGES",
+            "REMOTE_TAB_ICONS",
             "IMAGE_CONTROL_HIT",
             "VECTORS",
             "ACCESSIBILITY",
@@ -233,6 +234,7 @@ impl Recipe {
                         | "AUTHORED_INERT"
                         | "IMAGE_REPORTS"
                         | "IMAGES"
+                        | "REMOTE_TAB_ICONS"
                         | "IMAGE_CONTROL_HIT"
                         | "VECTORS"
                         | "ACCEPTANCE"

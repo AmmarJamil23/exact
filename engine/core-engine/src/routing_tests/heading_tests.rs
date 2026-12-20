@@ -188,8 +188,6 @@ component App:
     }
 }
 
-/// A tab whose image is an https source publishes it as the tab icon, so the host can load
-/// it through the session's image pipeline.
 #[test]
 fn a_tab_publishes_a_remote_image_as_its_icon() {
     let plan = contract::compile(
@@ -197,26 +195,48 @@ fn a_tab_publishes_a_remote_image_as_its_icon() {
   tab chats "/"
   tab profile "/profile"
 component App:
+  state phase = 0
+  derive avatar = phase < 2 ? "https://example.org/a.png" : "https://example.org/b.png"
+  action update:
+    phase = phase + 1
   action pick(name: string):
     nav = select(nav, name)
   view:
     main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%":
       column flex=1 navigationKey=`${top(nav).id}` navigationBar="auto":
-        text "body"
+        button "Update" press=update testId="update"
       row role="tablist" height=56:
         button role="tab" aria-selected=(nav.tab == "chats") press=pick("chats") flex=1:
           image "symbol:home" width=22 height=22
           text "Chats"
-        button role="tab" aria-selected=(nav.tab == "profile") press=pick("profile") flex=1 testId="profile":
-          image "https://example.org/a.png" width=22 height=22 border-radius=11
-          text "Profile"
+        button role="tab" aria-label="Profile" aria-selected=(nav.tab == "profile") press=pick("profile") flex=1 testId="profile":
+          image avatar width=22 height=22 border-radius=(phase == 0 ? 11 : 0)
 "#,
     )
     .unwrap();
-    let mut h = crate::failure_tests::Host::new(&plan);
+    let mut inputs = crate::failure_tests::test_host(crate::DEFAULT_VIEWPORT);
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut h = crate::failure_tests::Host {
+        engine: crate::CoreEngine::new(&plan, 7, inputs).unwrap(),
+        scene: Default::default(),
+        last: None,
+    };
     h.engine.open("/").unwrap();
     h.apply(&Op::Present);
     let tab = h.node("profile");
-    let spec = &h.scene.row::<exact_scene::TabBarItem>(tab).unwrap().1;
-    assert_eq!(spec, "7:Profile25:https://example.org/a.png0:");
+    for (step, file, radius) in [(0, "a", 255), (1, "a", 0), (2, "b", 0)] {
+        if step != 0 {
+            h.apply(&Op::Press("update"));
+            assert!(h.apply(&Op::Take).starts_with("taken"));
+            h.apply(&Op::Present);
+        }
+        let (item, spec) = h.scene.row::<exact_scene::TabBarItem>(tab).unwrap();
+        assert_ne!(item.flags & (1 << 3), 0);
+        assert_eq!(
+            spec,
+            &format!("7:Profile25:https://example.org/{file}.png0:")
+        );
+        assert_ne!(item.flags & (1 << 4), 0);
+        assert_eq!((item.flags >> 8) & 255, radius);
+    }
 }

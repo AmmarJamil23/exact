@@ -280,10 +280,9 @@ pub(super) fn select_opt_in_hosts(
     }
     hooks.refresh = host(exact_core_link::plan_uses_refresh(plan), "pull-to-refresh")?
         || (!canvas && dynamic_core);
-    hooks.native_tab_bar = host(
-        exact_core_link::plan_uses_native_tab_bar(plan),
-        "native UITabBarController",
-    )?;
+    let tabs = exact_core_link::native_tabs(plan);
+    hooks.native_tab_bar = host(tabs.bar, "native UITabBarController")?;
+    hooks.remote_tab_icons = hooks.native_tab_bar && (reloadable || tabs.remote_icons);
     hooks.app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app_dir, plan);
     let uses_custom_fonts = !hooks.app_fonts.is_empty()
         || exact_core_link::plan_uses_custom_fonts(plan)
@@ -623,6 +622,10 @@ pub(super) fn compile_and_link(
             (ctx.hooks.colour_scopes, "COLOUR_SCOPES"),
             (ctx.hooks.tabs_acceptance, "TABS_ACCEPTANCE"),
             (ctx.hooks.images, "IMAGES"),
+            (
+                ctx.hooks.images && ctx.hooks.remote_tab_icons,
+                "REMOTE_TAB_ICONS",
+            ),
             (ctx.flags.image_control_hit, "IMAGE_CONTROL_HIT"),
             (ctx.hooks.vectors, "VECTORS"),
             (ctx.hooks.vector_acceptance, "VECTOR_ACCEPTANCE"),

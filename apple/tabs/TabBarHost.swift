@@ -18,12 +18,17 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     let title: String
     let symbol: String
     let badge: String
-    let disabled: Bool
-    let isSearch: Bool
-    let untitled: Bool
+    let flags: UInt32
+    var disabled: Bool { flags & (1 << 1) != 0 }
+    var isSearch: Bool { flags & (1 << 2) != 0 }
+    var untitled: Bool { flags & (1 << 3) != 0 }
+    #if REMOTE_TAB_ICONS
+      var remote: Bool { flags & (1 << 4) != 0 }
+      var corner: CGFloat { CGFloat((flags >> 8) & 255) / CGFloat(UInt8.max) / 2 }
+    #endif
     var identifier: String?
 
-    // A symbol can be unavailable on an older OS. Keep the tab visible in that case.
+    // Keep the name visible while a photo loads or a symbol is unavailable.
     func barTitle(for image: UIImage?) -> String {
       untitled && image != nil ? "" : title
     }
@@ -62,9 +67,14 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
   private var hidden = false
   private var updating = false
   private var pendingSelectionToken: UInt64 = 0
-  #if IMAGES
-    private var remoteIcons: [String: UIImage] = [:]
-    private var remoteLoads: [String: (URL, UUID)] = [:]
+  #if REMOTE_TAB_ICONS
+    private final class IconLoad {
+      let url: URL
+      var ticket: UUID?
+      init(_ url: URL) { self.url = url }
+    }
+    private var iconLoads: [Int: IconLoad] = [:]
+    private var iconMetrics: (points: CGFloat, scale: CGFloat) = (0, 0)
   #endif
 
   private static func assocKey() -> UnsafeRawPointer {
@@ -411,6 +421,9 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     mountParent = nil
     slotControllers.removeAll()
     selectedTabIndex = 0
+    #if REMOTE_TAB_ICONS
+      cancelIconLoads()
+    #endif
     currentItems.removeAll()
     #if COLOUR_SCOPES
       currentScope = nil
@@ -578,9 +591,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
           title: title,
           symbol: symbol,
           badge: badge,
-          disabled: (row.flags & (1 << 1)) != 0,
-          isSearch: (row.flags & (1 << 2)) != 0,
-          untitled: (row.flags & (1 << 3)) != 0,
+          flags: row.flags & ~1,
           identifier: tabTestIdentifier(session, cid)))
     }
     specs.sort { $0.ordinal < $1.ordinal }
@@ -687,9 +698,9 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       traits.userInterfaceIdiom == .pad && traits.horizontalSizeClass == .regular ? 17 : 23
     func tabImage(_ spec: ItemSpec) -> UIImage? {
       let source = spec.symbol
-      if source.hasPrefix("https://") {
-        return remoteTabImage(spec, points: points, scale: traits.displayScale, on: session)
-      }
+      #if REMOTE_TAB_ICONS
+        if spec.remote { return nil }
+      #endif
       guard source.hasPrefix("assets/") else {
         return session.symbolImage(source, points: points)
       }
@@ -824,14 +835,29 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       }
     }
 
-    currentItems = items
-    #if IMAGES
-      let live = Set(items.map(\.symbol))
-      for (source, (url, ticket)) in remoteLoads where !live.contains(source) {
-        session.imageLoader.cancel(url, ticket)
-        remoteLoads[source] = nil
+    #if REMOTE_TAB_ICONS
+      let previous = currentItems
+      currentItems = items
+      let scale = max(
+        1, traits.displayScale > 0 ? traits.displayScale : session.traitCollection.displayScale)
+      let rebuild = structureChanged || (points, scale) != iconMetrics
+      if rebuild { cancelIconLoads() }
+      iconMetrics = (points, scale)
+      for (index, spec) in items.enumerated() {
+        if !rebuild, previous[index].symbol == spec.symbol,
+          previous[index].corner == spec.corner, previous[index].remote == spec.remote
+        {
+          continue
+        }
+        cancelIcon(at: index)
+        if spec.remote, let url = URL(string: spec.symbol), url.scheme?.lowercased() == "https",
+          let host = url.host, !host.isEmpty
+        {
+          loadIcon(url, at: index, points: points, scale: scale, in: tbc, on: session)
+        }
       }
-      remoteIcons = remoteIcons.filter { live.contains($0.key) }
+    #else
+      currentItems = items
     #endif
     if let visible = tbc.tabBar.items, visible.count < items.count {
       let more = tbc.moreNavigationController
@@ -839,47 +865,43 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     }
   }
 
-  // A remote icon loads through the session's image pipeline, so it shares the decoded and
-  // disk caches, failure backoff and request priority with other images. The tab shows its
-  // title until the icon arrives. A photo is not a template, and the corner radius authored
-  // on the tab's image shapes it at the icon size.
-  private func remoteTabImage(
-    _ spec: ItemSpec, points: CGFloat, scale: CGFloat, on session: SessionView
-  ) -> UIImage? {
-    #if IMAGES
-      let source = spec.symbol
-      if let icon = remoteIcons[source] { return icon }
-      guard remoteLoads[source] == nil, let url = URL(string: source) else { return nil }
-      let scale = max(1, scale)
-      let corner = iconCorner(spec.node, points: points, in: session)
-      let pixels = CGSize(width: ceil(points * scale), height: ceil(points * scale))
-      let ticket = session.imageLoader.load(url, pixels: pixels, fit: 3, scale: scale) {
-        [weak self] result in
-        guard let self else { return }
-        self.remoteLoads[source] = nil
-        guard case .success(let loaded) = result else { return }
-        let icon = Self.drawIcon(loaded.image, points: points, scale: scale, corner: corner)
-        self.remoteIcons[source] = icon
-        self.showRemoteIcon(source, icon)
+  #if REMOTE_TAB_ICONS
+    private func cancelIcon(at index: Int) {
+      if let load = iconLoads.removeValue(forKey: index), let ticket = load.ticket {
+        sessionView?.imageLoader.cancel(load.url, ticket)
       }
-      if remoteIcons[source] == nil { remoteLoads[source] = (url, ticket) }
-      return remoteIcons[source]
-    #else
-      return nil
-    #endif
-  }
+    }
 
-  #if IMAGES
-    private func iconCorner(_ tab: UInt32, points: CGFloat, in session: SessionView) -> CGFloat {
-      guard let snapshot = session.snapshot,
-        let image = snapshot.children(tab).first(where: {
-          snapshot.node($0)?.kind == SceneKind.image.rawValue
-        }),
-        let node = snapshot.node(image), let paint: ExactScenePaint = snapshot.row(image, .paint)
-      else { return 0 }
-      let side = min(node.frame.width, node.frame.height)
-      guard side > 0 else { return 0 }
-      return min(CGFloat(paint.top_left_x) / side, 0.5) * points
+    private func cancelIconLoads() {
+      for index in iconLoads.keys { cancelIcon(at: index) }
+    }
+
+    // The loader coalesces downloads. Each tab owns its crop and can leave independently.
+    private func loadIcon(
+      _ url: URL, at index: Int, points: CGFloat, scale: CGFloat, in tbc: UITabBarController,
+      on session: SessionView
+    ) {
+      let load = IconLoad(url)
+      iconLoads[index] = load
+      let pixels = CGSize(width: ceil(points * scale), height: ceil(points * scale))
+      // A memory hit can call back before load returns, including on the first sync.
+      load.ticket = session.imageLoader.load(url, pixels: pixels, fit: 3, scale: scale) {
+        [weak self, weak load, weak tbc] result in
+        guard let self, let load, self.iconLoads[index] === load else { return }
+        self.iconLoads[index] = nil
+        guard case .success(let loaded) = result else { return }
+        let spec = self.currentItems[index]
+        let icon = Self.drawIcon(
+          loaded.image, points: points, scale: scale, corner: spec.corner * points)
+        if #available(iOS 18.0, *) {
+          guard let tab = tbc?.tabs[index] else { return }
+          tab.image = icon
+          tab.title = spec.barTitle(for: icon)
+        } else if let item = self.slotControllers[index].tabBarItem {
+          item.image = icon
+          item.title = spec.barTitle(for: icon)
+        }
+      }
     }
 
     private static func drawIcon(_ image: UIImage, points: CGFloat, scale: CGFloat, corner: CGFloat)
@@ -895,17 +917,6 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
         image.draw(in: CGRect(x: (points - w) / 2, y: (points - h) / 2, width: w, height: h))
       }
       return drawn.withRenderingMode(.alwaysOriginal)
-    }
-
-    private func showRemoteIcon(_ source: String, _ icon: UIImage) {
-      guard let tbc = tabController else { return }
-      for (idx, spec) in currentItems.enumerated() where spec.symbol == source {
-        if #available(iOS 18.0, *), idx < tbc.tabs.count {
-          (tbc.tabs[idx].image, tbc.tabs[idx].title) = (icon, spec.barTitle(for: icon))
-        } else if idx < slotControllers.count, let item = slotControllers[idx].tabBarItem {
-          (item.image, item.title) = (icon, spec.barTitle(for: icon))
-        }
-      }
     }
   #endif
 

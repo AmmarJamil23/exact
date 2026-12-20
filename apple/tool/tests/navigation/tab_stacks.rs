@@ -181,7 +181,66 @@ struct TabTitleMain {
       verify("search", "Account")
     }
 
+    let loader = session.imageLoader
+    let photo = TabImageLoader.Picture(
+      image: UIGraphicsImageRenderer(size: CGSize(width: 48, height: 24)).image { context in
+        UIColor.red.setFill()
+        context.fill(CGRect(x: 10, y: 0, width: 28, height: 24))
+      })
+    func show(_ path: String, round: Bool = true) {
+      let source = "https://example.org/" + path
+      snap.sideTexts.texts[4] = "7:Account\(source.utf8.count):\(source)0:"
+      snap.itemRows[4]?.flags = (1 << 3) | (1 << 4) | (round ? 255 << 8 : 0)
+      session.syncTabBarHost()
+    }
+    func icon(_ index: Int) -> UIImage? {
+      if #available(iOS 18.0, *) { return tbc.tabs[index].image }
+      return tbc.tabBar.items?[index].image
+    }
+    func cornerAlpha(_ index: Int) -> UInt8? {
+      guard let image = icon(index), let cg = image.cgImage else { return nil }
+      check(image.renderingMode == .alwaysOriginal, "the photo must keep its colours")
+      let ctx = CGContext(
+        data: nil, width: cg.width, height: cg.height, bitsPerComponent: 8,
+        bytesPerRow: cg.width, space: nil,
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.alphaOnly.rawValue))!
+      ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+      let alpha = ctx.data!.assumingMemoryBound(to: UInt8.self)
+      check(alpha[cg.width * (cg.height / 2) + cg.width / 8] == 255, "centre crop must fill the slot")
+      return alpha[0]
+    }
+
+    show("old")
+    verify("pending", "Account", title: "Account", image: false)
+    guard let old = loader.loads.last else {
+      fputs("FAIL: missing photo request\n", stderr)
+      exit(2)
+    }
+    show("new")
+    let next = loader.loads.last!
+    check(loader.cancelled == [old.ticket], "replace the old request")
+    old.done(.success(photo))
+    verify("late", "Account", title: "Account", image: false)
+    next.done(.success(photo))
+    verify("loaded", "Account")
+    check(cornerAlpha(1) == 0, "round avatar needs a clear corner")
+    loader.cached = photo
+    snap.sideTexts.texts[3] = "4:Home23:https://example.org/new0:"
+    snap.itemRows[3]?.flags = 1 | (1 << 4)
+    session.syncTabBarHost()
+    check(cornerAlpha(0) == 255 && cornerAlpha(1) == 0, "two crops of the same photo")
+    show("new", round: false)
+    check(cornerAlpha(1) == 255, "changing only the radius must replace the crop")
+    session.syncTabBarHost()
+    check(loader.loads.count == 4, "unchanged tabs must reuse their icons")
+    loader.cached = nil
+    show("failure")
+    loader.loads.last!.done(.failure(URLError(.badServerResponse)))
+    verify("failed", "Account", title: "Account", image: false)
+    show("last")
+    let last = loader.loads.last!
     session.detachTabBarHost()
+    check(loader.cancelled == [old.ticket, last.ticket], "detach must cancel only active loads")
     window.isHidden = true
     if failures.isEmpty {
       print("TAB_TITLE_PASSED")
@@ -198,10 +257,28 @@ fn an_untitled_tab_shows_its_icon_and_speaks_its_label() {
     let tab_src = fs::read_to_string(repo_root().join("apple/tabs/TabBarHost.swift")).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let compile = |src: &str, name: &str| {
-        compile_tab_bar_host(tmp.path(), src, TAB_TITLE_PROBE_SWIFT, name, &[])
+        compile_tab_bar_host(
+            tmp.path(),
+            src,
+            TAB_TITLE_PROBE_SWIFT,
+            name,
+            &["REMOTE_TAB_ICONS"],
+        )
     };
     let bin = compile(&tab_src, "tab_title");
     let seeds = [
+        (
+            "keeps-detached-load",
+            "sessionView?.imageLoader.cancel(load.url, ticket)",
+            "_ = ticket",
+            "detach must cancel only active loads",
+        ),
+        (
+            "drops-crop",
+            "corner: spec.corner * points",
+            "corner: 0",
+            "round avatar needs a clear corner",
+        ),
         (
             "shows-label",
             "untitled && image != nil ? \"\" : title",
