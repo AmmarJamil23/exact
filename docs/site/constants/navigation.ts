@@ -266,7 +266,7 @@ export const sections: NavSection[] = [
       'socket-ticket': 'A WebSocket whose server checks the signed-in person at connect opens with a single-use ticket bought over HTTPS with @exact/oauth.',
       'status-popover': 'Open a named Settings window from the Mac menu bar and keep the popover reachable on the web.',
       'store-update': 'Reading store update status, offering Apple\'s listed version or Play\'s flexible and immediate updates, and laying a fake status under the agent to build the UI.',
-      supabase: 'Notes in a Supabase table from the data module: anonymous sign-in, a minute tick that renews the session, writes bound to the user, and libraries that do not run.',
+      supabase: 'Notes in a Supabase table from the data module: anonymous sign-in, a minute tick that renews the session, writes bound to the user, and why the recipe uses separate clients.',
       'suspending-feed': 'A WebSocket feed that stays open while a desktop window is hidden and closes when the host freezes the page.',
       symbols: 'Platform icons by role or SF Symbol name, custom icons in app.forma, labels for symbol-only buttons, tint and dark mode, and sizing with font and object-fit.',
       'system-controls': 'app.json\'s controls are buttons outside the app (Control Center, the Lock Screen, the Action button, a Quick Settings tile) that open a location or run a tool.',

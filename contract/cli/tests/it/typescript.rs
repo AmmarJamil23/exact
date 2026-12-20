@@ -28,12 +28,12 @@ const VALID: &str = r#"
 import type { Answer, Args, Result, Source, Sources, Store, Storage } from './app.contract.d.ts';
 const sources: Sources = {
   search: ([query], store) => [{ id: query, enabled: store.get('token') !== null, scores: [1], child: null }],
-  find: () => null,
-  save: async ([query, enabled], store) => {
+  find: (_, store) => store.exclusive('token', () => null),
+  save: ([query, enabled], store) => store.exclusive('token', async () => {
     store.set('token', query);
     store.forget('old');
     return { id: query, enabled, scores: [], child: query };
-  },
+  }),
 };
 export const answer: Answer = (source, args, store, storage) => sources[source](args, store, storage);
 declare const store: Store;

@@ -8,25 +8,23 @@ Object.assign(Store, {
     return import('./storage-environment.js').then(m => m.exclusiveSecret(this, secretPrefix(), k, work));
   },
   persist() {
-    const p = secretPrefix(),
-      jobs = [];
-    for (const [k, v] of this.writes.splice(0)) this.pending.set(k, { v, warned: false });
+    const p = secretPrefix(), jobs = [];
+    for (const [k, v] of this.writes.splice(0)) this.pending.set(k, { v });
     for (const [k, entry] of this.pending) {
-      const live = () => this.pending.get(k) === entry,
+      const leased = this.leased?.has(k), live = () => this.pending.get(k) === entry,
         failed = e => {
-          if (!live()) return;
-          if (!Object.hasOwn(entry, 'before')) this.pending.delete(k);
-          if (!entry.warned) {
-            entry.warned = true;
-            say(`store ${k} failed: ${e}`);
-          }
+          if (!live() || entry.warned) return;
+          // A lease checks pending to tell a failed save from a completed one.
+          if (!leased && !Object.hasOwn(entry, 'before')) this.pending.delete(k);
+          entry.warned = true;
+          say(`store ${k} failed: ${e}`);
         },
         write = () => {
           try {
             const before = localStorage.getItem(p + k);
             if (Object.hasOwn(entry, 'before') && entry.before !== before) {
               this.pending.delete(k);
-              return;
+              return this.peer(k, before);
             }
             entry.before = before;
             entry.v == null || entry.v.startsWith(MEM) ? localStorage.removeItem(p + k) : localStorage.setItem(p + k, entry.v);
@@ -35,13 +33,11 @@ Object.assign(Store, {
             failed(e);
           }
         };
-      if (Object.hasOwn(entry, 'before') && !this.leased?.has(k)) {
+      if (!leased && Object.hasOwn(entry, 'before')) {
         entry.retry ??= import('./storage-environment.js')
           .then(m => m.retrySecretWrite(p + k, live, write))
           .catch(failed)
-          .finally(() => {
-            delete entry.retry;
-          });
+          .finally(() => { delete entry.retry; });
         jobs.push(entry.retry);
       } else write();
     }
@@ -59,11 +55,15 @@ Object.assign(Store, {
         }
       }
     } catch {}
-    // Another tab of the app wrote or removed a key, or cleared the store (LLP 1030.004 D2).
+    // A queued event can predate this tab's sign-out or token rotation (LLP 1030.004 D2).
     globalThis.addEventListener?.('storage', e => {
       if (e.storageArea !== globalThis.localStorage) return;
-      if (e.key == null) for (const k of [...this.map.keys()]) this.peer(k, null);
-      else if (e.key.startsWith(p)) this.peer(e.key.slice(p.length), e.newValue);
+      const update = k => {
+        try { if (localStorage.getItem(p + k) !== e.newValue) return; } catch { return; }
+        this.peer(k, e.newValue);
+      };
+      if (e.key == null) for (const k of [...this.map.keys()]) update(k);
+      else if (e.key.startsWith(p)) update(e.key.slice(p.length));
     });
   },
 });
