@@ -65,7 +65,7 @@ pub fn reply_reusing(text: &str, shape: &Shape, rows: &RefCell<Rows>) -> Result<
     // (a call begun, a fetch asked for) pass between its replies and keep nothing.
     match &decoded {
         Ok(json::Reply { value: None, .. }) => rows.borrow_mut().next.clear(),
-        _ => rows.borrow_mut().settle(decoded.is_ok()),
+        _ => rows.borrow_mut().settle(decoded.is_ok(), shape),
     }
     let json::Reply { fields, value } = decoded?;
     Ok(Reply {
@@ -81,6 +81,8 @@ pub fn reply_reusing(text: &str, shape: &Shape, rows: &RefCell<Rows>) -> Result<
 /// reply decodes, the last one's too). An element under 64 bytes isn't kept.
 #[derive(Default)]
 pub struct Rows {
+    // Keep the shared list item shapes alive while their addresses are cache keys.
+    owner: Option<Shape>,
     held: Kept,
     next: Kept,
 }
@@ -152,11 +154,12 @@ impl Rows {
 
     /// The reply decoded: what it kept replaces the last reply's (a failed
     /// decode keeps nothing of its own and drops the last reply's too).
-    fn settle(&mut self, ok: bool) {
+    fn settle(&mut self, ok: bool, shape: &Shape) {
         if !ok || self.next.is_empty() {
             *self = Self::default();
             return;
         }
+        self.owner = Some(shape.clone());
         std::mem::swap(&mut self.held, &mut self.next);
         self.next.clear();
         // Keep both tables warm for similar replies, but release a burst's
@@ -543,6 +546,7 @@ mod tests {
             let reply = reply_reusing(end, &shape, &rows);
             assert_eq!(reply.is_ok(), valid);
             let cache = rows.borrow();
+            assert!(cache.owner.is_none());
             assert_eq!((cache.held.capacity(), cache.next.capacity()), (0, 0));
         }
     }
