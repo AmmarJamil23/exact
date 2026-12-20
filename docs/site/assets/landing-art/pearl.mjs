@@ -61,6 +61,8 @@ export function pearl(renderer) {
     flowTime: { value: 0 },
     revealProgress: { value: 0 },
     edgeProgress: { value: 0 },
+    lightMode: { value: 1 },
+    pixelRatio: { value: 1 },
     revealResolution: { value: new Vector2(1, 1) },
   };
   material.onBeforeCompile = shader => {
@@ -84,6 +86,8 @@ export function pearl(renderer) {
       varying float vFilmThickness;
       uniform float revealProgress;
       uniform float edgeProgress;
+      uniform float lightMode;
+      uniform float pixelRatio;
       uniform float flowTime;
       uniform vec2 revealResolution;
     ` + shader.fragmentShader;
@@ -112,10 +116,12 @@ export function pearl(renderer) {
       material.iridescenceThickness = vFilmThickness;
     `);
     shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
-      float rim = pow(1.0 - clamp(dot(nonPerturbedNormal, geometryViewDir), 0.0, 1.0), 3.0);
-      float film = vFilmThickness + 100.0 * sin(vFilmThickness * 0.025 - flowTime * 0.6);
+      float facing = clamp(dot(nonPerturbedNormal, geometryViewDir), 0.0, 1.0);
+      float edgeFlow = 0.5 + 0.5 * sin(vFilmThickness * 0.035 - flowTime * 0.85);
+      float rim = pow(1.0 - facing, mix(2.0, 4.0, edgeFlow));
+      float film = vFilmThickness + 140.0 * sin(vFilmThickness * 0.025 - flowTime * 0.6);
       vec3 spectrum = evalIridescence(1.0, 1.35, 0.55, film, vec3(0.22));
-      outgoingLight += spectrum * rim * edgeProgress * 0.9;
+      outgoingLight += spectrum * rim * edgeProgress * 2.2;
       #include <opaque_fragment>
     `).replace('#include <colorspace_fragment>', `
       #include <colorspace_fragment>
@@ -124,7 +130,12 @@ export function pearl(renderer) {
           / (revealResolution.y * 0.187);
         float radius = revealProgress * 1.25;
         float revealed = 1.0 - smoothstep(radius - 0.25, radius, length(radialPosition));
-        gl_FragColor.rgb *= revealed;
+        float surfaceRadius = length(cross(nonPerturbedNormal, geometryViewDir));
+        float strokeWidth = max(fwidth(surfaceRadius), 0.0001) * pixelRatio * 0.5;
+        float outline = smoothstep(1.0 - strokeWidth, 1.0, surfaceRadius);
+        vec3 fill = mix(vec3(0.086, 0.090, 0.102), vec3(0.929, 0.933, 0.945), lightMode);
+        vec3 stroke = mix(vec3(0.242, 0.246, 0.256), vec3(0.830, 0.830, 0.837), lightMode);
+        gl_FragColor.rgb = mix(mix(fill, stroke, outline), gl_FragColor.rgb, revealed);
       }
     `);
   };
@@ -135,9 +146,11 @@ export function pearl(renderer) {
     group, duration, rotationDuration, rotationStartsAt: revealEnd,
     resize() {
       renderer.getDrawingBufferSize(uniforms.revealResolution.value);
+      uniforms.pixelRatio.value = renderer.getPixelRatio();
     },
     update(reveal, lightMode) {
       material.envMap = (lightMode ? lightEnvironment : darkEnvironment).texture;
+      uniforms.lightMode.value = lightMode ? 1 : 0;
       const appearance = Math.max(0, Math.min(1, reveal / appearanceDuration));
       const appeared = 1 - (1 - appearance) ** 3;
       sphere.scale.setScalar(0.88 + appeared * 0.12);

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { decodePng } from '../../../tools/browser/png.mjs';
 
 export function registerLandingArtTests({ visit, withPage }) {
-  test('the landing pearl traces its grid, scales from black into chrome with a moving chromatic edge and supports deliberate input with reduced motion', () => withPage({ reducedMotion: 'no-preference', colorScheme: 'light' }, async page => {
+  test('the landing pearl traces its grid, scales from a faint gray disc into chrome with a moving chromatic edge and supports deliberate input with reduced motion', () => withPage({ reducedMotion: 'no-preference', colorScheme: 'light' }, async page => {
     const errors = [], artRequests = [];
     const cdp = await page.context().newCDPSession(page);
     const setMedia = (gamut, motion) => cdp.send('Emulation.setEmulatedMedia', { features: [
@@ -48,7 +48,7 @@ export function registerLandingArtTests({ visit, withPage }) {
     let background = await isolatedScreenshot(backgroundOnly);
     const pixels = async (style = artOnly) => {
       const png = await isolatedScreenshot(style);
-      const { edgeSamples, edgeChroma, ...coverage } = await page.evaluate(async ({ imageBytes, backgroundBytes }) => {
+      const { edgeSamples, edgeChroma, ...coverage } = await page.evaluate(async ({ imageBytes, backgroundBytes, contrastThreshold }) => {
         const image = new Image(), grid = new Image();
         image.src = `data:image/png;base64,${imageBytes}`;
         grid.src = `data:image/png;base64,${backgroundBytes}`;
@@ -63,7 +63,7 @@ export function registerLandingArtTests({ visit, withPage }) {
         context.drawImage(grid, 0, 0);
         const base = context.getImageData(0, 0, canvas.width, canvas.height).data;
         let painted = 0, vivid = 0, detailed = 0;
-        const tones = [], centerTones = [], outerTones = [], edgeTones = [], edgeSamples = [];
+        const tones = [], centerTones = [], outerTones = [], rimTones = [], edgeTones = [], edgeSamples = [];
         const innerRadius = Math.min(canvas.width, canvas.height) * 0.14;
         const luminance = offset => data[offset] * 0.2126 + data[offset + 1] * 0.7152 + data[offset + 2] * 0.0722;
         let minX = canvas.width, minY = canvas.height, maxX = 0, maxY = 0;
@@ -73,6 +73,7 @@ export function registerLandingArtTests({ visit, withPage }) {
           const radius = Math.hypot(x - canvas.width / 2, y - canvas.height / 2) / Math.min(canvas.width, canvas.height);
           if (radius < 0.08) centerTones.push(luminance(i));
           if (radius > 0.15 && radius < 0.175) outerTones.push(luminance(i));
+          if (radius > 0.18 && radius < 0.192) rimTones.push(luminance(i));
           if (radius > 0.17 && radius < 0.185) {
             edgeTones.push(Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]));
             edgeSamples.push(data[i] - data[i + 1], data[i + 2] - data[i + 1]);
@@ -82,7 +83,7 @@ export function registerLandingArtTests({ visit, withPage }) {
             if (Math.max(Math.abs(luminance(i) - luminance(i + 4)), Math.abs(luminance(i) - luminance(i + canvas.width * 4))) > 25) detailed++;
             if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 75) vivid++;
           }
-          if (Math.max(Math.abs(data[i] - base[i]), Math.abs(data[i + 1] - base[i + 1]), Math.abs(data[i + 2] - base[i + 2])) <= 12) continue;
+          if (Math.max(Math.abs(data[i] - base[i]), Math.abs(data[i + 1] - base[i + 1]), Math.abs(data[i + 2] - base[i + 2])) <= contrastThreshold) continue;
           minX = Math.min(minX, x); minY = Math.min(minY, y);
           maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
           painted++;
@@ -98,17 +99,22 @@ export function registerLandingArtTests({ visit, withPage }) {
           }
           return contrast > 10;
         });
-        for (const sample of [tones, centerTones, outerTones, edgeTones]) sample.sort((a, b) => a - b);
+        for (const sample of [tones, centerTones, outerTones, rimTones, edgeTones]) sample.sort((a, b) => a - b);
         return {
           painted, vivid, detailed, interior: tones.length,
           edgeSamples, edgeChroma: edgeTones[Math.floor(edgeTones.length * 0.95)],
           highlight: tones[Math.floor(tones.length * 0.95)], shadow: tones[Math.floor(tones.length * 0.1)],
+          stageLuminance: base[0] * 0.2126 + base[1] * 0.7152 + base[2] * 0.0722,
           centerHighlight: centerTones[Math.floor(centerTones.length * 0.95)],
+          centerShadow: centerTones[Math.floor(centerTones.length * 0.1)],
           outerHighlight: outerTones[Math.floor(outerTones.length * 0.95)],
+          outerShadow: outerTones[Math.floor(outerTones.length * 0.1)],
+          rimHighlight: rimTones[Math.floor(rimTones.length * 0.9)],
+          rimShadow: rimTones[Math.floor(rimTones.length * 0.1)],
           gridMarks, width: maxX - minX + 1, height: maxY - minY + 1,
           centerX: (minX + maxX) / 2, centerY: (minY + maxY) / 2,
         };
-      }, { imageBytes: png.toString('base64'), backgroundBytes: background.toString('base64') });
+      }, { imageBytes: png.toString('base64'), backgroundBytes: background.toString('base64'), contrastThreshold: style === artOnly ? 3 : 12 });
       return {
         hash: createHash('sha256').update(png).digest('hex'), ...coverage,
         ...(style === artOnly ? { edgeChroma, edgeHash: createHash('sha256').update(new Int16Array(edgeSamples)).digest('hex') } : {}),
@@ -142,25 +148,29 @@ export function registerLandingArtTests({ visit, withPage }) {
     await page.clock.runFor(90);
     const fading = await pixels();
     expect(fading.width).toBeGreaterThan(appearing.width + 2);
-    expect(appearing.shadow).toBeGreaterThan(fading.highlight + 20);
+    expect(appearing.shadow).toBeGreaterThan(fading.highlight);
     await page.clock.runFor(110);
     const flat = await pixels();
     const completeGrid = await pixels(gridOnly);
     expect(completeGrid.gridMarks).toEqual([true, true, true, true, true, true]);
     expect(completeGrid.painted).toBeGreaterThan(earlyGrid.painted * 1.1);
     expect(flat.width).toBeGreaterThan(appearing.width + 4);
-    expect(flat.highlight).toBeLessThan(10);
+    expect(flat.stageLuminance - flat.highlight).toBeGreaterThan(2);
+    expect(flat.stageLuminance - flat.shadow).toBeLessThan(25);
+    expect(flat.rimShadow).toBeLessThan(flat.shadow - 2);
     expect(flat.highlight - flat.shadow).toBeLessThan(4);
     await page.clock.runFor(360);
     const radial = await pixels();
     expect(radial.hash).not.toBe(flat.hash);
-    expect(radial.centerHighlight).toBeGreaterThan(100);
-    expect(radial.outerHighlight).toBeLessThan(10);
+    expect(radial.centerShadow).toBeLessThan(flat.shadow - 30);
+    expect(radial.centerHighlight - radial.centerShadow).toBeGreaterThan(30);
+    expect(Math.abs(radial.outerHighlight - flat.outerHighlight)).toBeLessThanOrEqual(2);
+    expect(Math.abs(radial.outerShadow - flat.outerShadow)).toBeLessThanOrEqual(2);
     expect(radial.detailed).toBeLessThan(radial.interior * 0.025);
     await page.clock.runFor(296);
     const complete = await pixels();
     expect(complete.hash).not.toBe(radial.hash);
-    expect(complete.outerHighlight).toBeGreaterThan(100);
+    expect(complete.outerShadow).toBeLessThan(flat.outerShadow - 20);
     const stageBox = await stage.boundingBox();
     expect(Math.abs(stageBox.width - 391.5)).toBeLessThan(1);
     const expectSphere = frame => {
@@ -283,6 +293,18 @@ export function registerLandingArtTests({ visit, withPage }) {
     } finally {
       await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     }
+
+    await setMedia('srgb', 'no-preference');
+    await visit(page, '/');
+    await ready();
+    background = await isolatedScreenshot(backgroundOnly);
+    await page.clock.runFor(1260);
+    const darkFlat = await pixels();
+    expectSphere(darkFlat);
+    expect(darkFlat.stageLuminance - darkFlat.highlight).toBeGreaterThan(2);
+    expect(darkFlat.stageLuminance - darkFlat.shadow).toBeLessThan(25);
+    expect(darkFlat.highlight - darkFlat.shadow).toBeLessThan(4);
+    expect(darkFlat.rimHighlight).toBeGreaterThan(darkFlat.highlight + 2);
 
     try {
       await setMedia('p3', 'reduce');
