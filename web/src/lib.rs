@@ -878,6 +878,7 @@ fn prepare_inner(
     census.split_regions = !options.development && (request_regions || literal_regions);
     // SDUI's document policy excludes the blob modules used by transactional route splits.
     let uses_sdui = options.fragment.is_none() && sdui::publish::plan_uses_sdui(&plan);
+    census.sdui_document = uses_sdui && census.embed.is_none();
     let tx_split = region_tx::check_eligible(
         &plan,
         options,

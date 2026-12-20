@@ -142,6 +142,7 @@ pub(crate) struct Census {
     pub regions: Option<serde_json::Value>,
     pub split_regions: bool,
     pub(crate) tx_split: bool,
+    pub(crate) sdui_document: bool,
     /// Every document's activation runs as a route module its inline boot opens
     /// (LLP 1191 D2.3, the data split).
     pub(crate) data_regions: bool,
@@ -310,6 +311,7 @@ impl Census {
             literal_regions,
             split_regions,
             tx_split,
+            sdui_document,
             data_regions,
             shared_region_url,
             deferred_route_hrefs,

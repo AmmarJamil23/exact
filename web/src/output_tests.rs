@@ -413,3 +413,35 @@ if ({browser}) {{
     );
     println!("{}", String::from_utf8_lossy(&output.stdout));
 }
+
+#[test]
+fn seeded_sdui_preserves_attribute_writer_text() {
+    let writer = "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);";
+    let (_dir, mut request) = crate::regressions_tests::fixture(&format!(
+        r#"routes nav:
+  home "/" render=build
+component App:
+  state label = "{writer}"
+  action clear:
+    label = ""
+  view:
+    column width=(label == "" ? 80 : 120):
+      text label
+      button "Clear" press=clear
+      remote-surface:
+        text "Slot"
+"#
+    ));
+    for development in [false, true] {
+        request.development = development;
+        request
+            .out
+            .set_file_name(if development { "dev" } else { "release" });
+        let built = crate::build_unmeasured(&request);
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+        assert!(html.contains(&format!(">{writer}<")));
+        assert!(html.contains(&format!(r#""{writer}""#)));
+        assert_eq!(html.matches("node.style.setProperty(k,val)").count(), 1);
+    }
+}
