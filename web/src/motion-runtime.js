@@ -299,14 +299,6 @@ export async function engine({
       const touchAction = !handleBinding && el.style && gestureProgram.touchAction(id);
       if (touchAction) el.style.touchAction = touchAction;
       const PHASE = { pointerdown: 0, pointermove: 1, pointerup: 2, pointercancel: 3, lostpointercapture: 4 };
-      const hitChainOf = (start) => {
-        const chain = [];
-        for (let cur = start; cur; cur = cur.parentElement) {
-          const cid = cur === el ? id : viewId(cur);
-          if (cid != null) chain.push(cid);
-        }
-        return chain.length ? chain : [id];
-      };
       const edgeDistances = (e) => {
         const rtl = (typeof getComputedStyle === 'function' ? getComputedStyle(el)?.direction : el.dir) === 'rtl';
         const vw = typeof globalThis.innerWidth === 'number' && globalThis.innerWidth > 0 ? globalThis.innerWidth : 0;
@@ -382,7 +374,11 @@ export async function engine({
         if (phase === 0) { try { el.setPointerCapture?.(e.pointerId); } catch {} }
         const timeS = (typeof e.timeStamp === 'number' && Number.isFinite(e.timeStamp) && e.timeStamp >= 0 ? e.timeStamp : now()) / 1000;
         const [lead, trail] = phase === 0 ? edgeDistances(e) : [Infinity, Infinity];
-        const chain = phase === 0 ? hitChainOf(el) : [];
+        const chain = [];
+        for (let cur = phase === 0 ? el : null; cur; cur = cur.parentElement) {
+          const cid = cur === el ? id : viewId(cur);
+          if (cid != null) chain.push(cid);
+        }
         dispatchBatch(gestureProgram.pointer(e.pointerId ?? 1, phase, point.clientX ?? 0, point.clientY ?? 0, timeS, chain, lead, trail));
         handleBinding?.afterSample(e, phase);
         scheduleDeadline(timeS);
