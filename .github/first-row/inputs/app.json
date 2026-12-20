@@ -1,0 +1,27 @@
+{
+  "launch": ["firstvisit"],
+  "host": {
+    "ios": {
+      "minimumOS": "17.0",
+      "deviceFamily": [
+        "iphone",
+        "ipad"
+      ]
+    }
+  },
+  "deploy": {
+    "store": {
+      "ios": "0"
+    }
+  },
+  "$schema": ".exact/checkout/scripts/app.schema.json",
+  "name": "First Visit",
+  "short_name": "First Visit",
+  "id": "org.example.rowvisit",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "id": "org.example.rowvisit",
+    "name": "First Visit"
+  }
+}
