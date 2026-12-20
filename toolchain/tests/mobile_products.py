@@ -925,16 +925,17 @@ class Products(unittest.TestCase):
         info = {"CFBundleExecutable": "Plant Life", "MinimumOSVersion": "17.0"}
         meta = {"id": "org.example.plant-life"}
         project = worker.archive_project(self.root, info, meta)
-        pbx = release.plistlib.loads((project / "project.pbxproj").read_bytes())
-        objects = pbx["objects"].values()
-        file_ref = next(o for o in objects if o.get("isa") == "PBXFileReference"
-                        and o.get("explicitFileType") == "wrapper.application")
-        target = next(o for o in objects if o.get("isa") == "PBXNativeTarget")
-        config = pbx["objects"][pbx["objects"][target["buildConfigurationList"]]["buildConfigurations"][0]]
-        self.assertEqual(file_ref["path"], "Plant Life.app")
-        self.assertEqual(target["name"], "App")
-        self.assertEqual(target["productName"], "Plant Life")
-        self.assertEqual(config["buildSettings"]["PRODUCT_NAME"], "Plant Life")
+        objects = release.plistlib.loads((project / "project.pbxproj").read_bytes())["objects"]
+        target, = (o for o in objects.values() if o["isa"] == "PBXNativeTarget")
+        product = objects[target["productReference"]]
+        config, = objects[target["buildConfigurationList"]]["buildConfigurations"]
+        settings = objects[config]["buildSettings"]
+        self.assertEqual(product["isa"], "PBXFileReference")
+        self.assertEqual(product["explicitFileType"], "wrapper.application")
+        self.assertEqual(product["path"], "Plant Life.app")
+        self.assertEqual((target["name"], target["productName"]), ("App", "Plant Life"))
+        self.assertEqual(settings["PRODUCT_NAME"], "Plant Life")
+        self.assertEqual(settings.get("INFOPLIST_EXPAND_BUILD_SETTINGS"), "NO")
 
         copied = self.root / "Plant Life.app"
         copied.mkdir()

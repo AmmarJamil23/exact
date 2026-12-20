@@ -160,14 +160,14 @@ def archive_project(folder, info, meta):
               path=f"{product}.app", sourceTree="BUILT_PRODUCTS_DIR")
     assets = add("PBXFileReference", lastKnownFileType="folder.assetcatalog",
                  path="Assets.xcassets", sourceTree="<group>")
-    resources = add("PBXResourcesBuildPhase", files=[add("PBXBuildFile", fileRef=assets)],
-                    buildActionMask=2147483647, runOnlyForDeploymentPostprocessing=0)
-    copy = add("PBXShellScriptBuildPhase", files=[], buildActionMask=2147483647,
-               runOnlyForDeploymentPostprocessing=0, alwaysOutOfDate=1,
+    phase = dict(buildActionMask=2147483647, runOnlyForDeploymentPostprocessing=0)
+    resources = add("PBXResourcesBuildPhase", files=[add("PBXBuildFile", fileRef=assets)], **phase)
+    copy = add("PBXShellScriptBuildPhase", **phase, files=[], alwaysOutOfDate=1,
                shellPath="/bin/sh", name="Copy prelinked device product",
                shellScript='set -eu\n/usr/bin/ditto "$SRCROOT/Files" "$TARGET_BUILD_DIR/$WRAPPER_NAME"\n')
     settings = configs(PRODUCT_NAME=product, PRODUCT_BUNDLE_IDENTIFIER=meta["id"],
                        INFOPLIST_FILE="App.plist", GENERATE_INFOPLIST_FILE="NO",
+                       INFOPLIST_EXPAND_BUILD_SETTINGS="NO",
                        ASSETCATALOG_COMPILER_APPICON_NAME="AppIcon",
                        IPHONEOS_DEPLOYMENT_TARGET=info["MinimumOSVersion"],
                        TARGETED_DEVICE_FAMILY="1,2", SDKROOT="iphoneos", ARCHS="arm64",
