@@ -907,29 +907,29 @@ export async function pruneOrigin(origin, { now = Date.now(), retention = 90 * D
   for (const file of files) {
     let m;
     if ((m = /^\.exact\/blobs\/([0-9a-f]{64})$/.exec(file.path))) blobs.push({ ...file, digest: m[1] });
-    else if ((m = /^\.exact\/tools\/([^/]+)\/manifests\/([0-9a-f]{64})\.json$/.exec(file.path))) manifests.push({ ...file, key: `${m[1]}/${m[2]}`, cache: file.path });
+    else if ((m = /^\.exact\/tools\/([^/]+)\/manifests\/([0-9a-f]{64})\.json$/.exec(file.path))) manifests.push({ ...file, key: `${m[1]}/${m[2]}`, id: m[2], cache: file.path });
     else if ((m = /^\.exact\/tools\/([^/]+)\/commits\/[0-9a-f]+\.json$/.exec(file.path))) lookups.push({ ...file, triple: m[1], cache: file.version && `${file.path} ${file.version}` });
     else if ((m = /^\.exact\/tools\/([^/]+)\/recent\.json$/.exec(file.path))) recents.push({ ...file, triple: m[1] });
   }
   // Every read comes before the first delete: a file that cannot be read stops the pass.
-  const names = (file, parse) => {
+  const names = async (file, parse) => {
     const key = file.cache && JSON.stringify([origin.describe(), file.cache]);
     if (key && named.has(key)) return named.get(key);
-    return origin.get(file.path).then(bytes => {
-      if (bytes === null) throw new Error(`${file.path} disappeared during pruning`);
-      const value = parse(JSON.parse(bytes.toString('utf8')));
-      if (key) named.set(key, value);
-      return value;
-    });
+    const bytes = await origin.get(file.path);
+    if (bytes === null) throw new Error(`${file.path} disappeared during pruning`);
+    if (file.id && sha(bytes) !== file.id) throw new Error(`${file.path} differs from its manifest digest`);
+    const value = parse(JSON.parse(bytes.toString('utf8')));
+    if (key) named.set(key, value);
+    return value;
   };
   const kept = new Set();
   for (const [i, ids] of (await eachLimited(recents, file => names(file, recentList))).entries())
     for (const id of ids) kept.add(`${recents[i].triple}/${id}`);
   for (const [i, id] of (await eachLimited(lookups, file => names(file, manifestId))).entries()) kept.add(`${lookups[i].triple}/${id}`);
   const digests = new Set((await eachLimited(manifests, file => names(file, ({ products }) => {
-    const listed = products && typeof products === 'object' ? Object.values(products) : [];
-    if (!listed.length || listed.some(product => !/^[0-9a-f]{64}$/.test(product?.sha256))) throw new Error(`${file.path} does not name its blobs`);
-    return listed.map(({ sha256 }) => sha256);
+    const listed = Object.values(products ?? {}).map(product => product?.sha256);
+    if (!listed.length || listed.some(id => typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id))) throw new Error(`${file.path} does not name its blobs`);
+    return listed;
   }))).flat());
   const groups = [
     lookups.filter(({ modified }) => now - modified > retention),
