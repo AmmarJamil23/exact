@@ -103,12 +103,14 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
 
 #[test]
 fn macos_check_and_build_locate_the_vector_catalogue_refusal() {
-    let refused = r#"component App:
-  state pts = "0,0 4,4"
-  view:
-    svg(width=24, height=24):
-      polyline(points=pts)
-"#;
+    let drawing = |state: &str, shape: &str| {
+        format!("component App:\n  state {state}\n  view:\n    svg(width=24, height=24):\n      {shape}\n")
+    };
+    let refused = drawing(
+        r#"t = "translate(2,2)""#,
+        "circle(transform=t, cx=2, cy=4, r=1)",
+    );
+    let points = drawing(r#"pts = "0,0 4,4""#, "polyline(points=pts)");
     let key = "host.macos.vector";
     let check = |command: &str, text: &str, token: &str, repair: &str| {
         let (out, scratch) = run(command, &[("app.contract", text.as_bytes())]);
@@ -116,7 +118,7 @@ fn macos_check_and_build_locate_the_vector_catalogue_refusal() {
         let issue = finding(&out, key).unwrap_or_else(|| panic!("{command}: {:?}", out.findings));
         let span = issue.range.as_ref().unwrap();
         assert_eq!(span.line, 5);
-        assert_eq!(span.column, if token == "points" { 16 } else { 7 });
+        assert_eq!(span.column, if token == "transform" { 14 } else { 7 });
         assert_eq!(&text[span.start..span.end], token);
         let fix = issue.expected.as_deref().unwrap();
         assert!(
@@ -128,16 +130,11 @@ fn macos_check_and_build_locate_the_vector_catalogue_refusal() {
         assert_eq!(exact_diag::render(issue).matches(fix).count(), 1);
         assert!(!scratch.0.join(".exact/build/macos").exists());
     };
-    let bound_path = r#"component App:
-  state d = "M0 0L4 4"
-  view:
-    svg(width=24, height=24):
-      path(d=d)
-"#;
+    let bound_path = drawing(r#"d = "M0 0L4 4""#, "path(d=d)");
     let invalid = bound_path.replace("d=d", r#"d="M0 0Lbroken""#);
     let command = "exact check macos --strict";
     let check_refusals = |cmd| {
-        check(cmd, refused, "points", "Use literal geometry");
+        check(cmd, &refused, "transform", "Write it as a literal");
         check(cmd, &invalid, "path", "Correct the path data");
     };
     check_refusals(command);
@@ -146,9 +143,11 @@ fn macos_check_and_build_locate_the_vector_catalogue_refusal() {
     }
     let literal = bound_path.replace("d=d", r#"d="M0 0L4 4", stroke=(d == "" ? "red" : "blue")"#);
     for (host, text) in [
-        (command, bound_path),
-        (command, literal.as_str()),
-        ("exact check ios", bound_path),
+        (command, &points),
+        (command, &bound_path),
+        (command, &literal),
+        ("exact check ios", &points),
+        ("exact check ios", &bound_path),
     ] {
         let (out, _) = run(host, &[("app.contract", text.as_bytes())]);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
