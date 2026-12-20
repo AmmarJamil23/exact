@@ -49,6 +49,9 @@ exact-markdown = { path = "../markdown" }
 exact-engine-api = { path = "../engine/api" }
 exact-scene = { path = "../scene" }
 
+[target.'cfg(any(not(exact_core_product), exact_core_dynamic))'.dependencies]
+exact-kernel-style = { path = "../kernel/style" }
+
 [target.'cfg(any(not(exact_core_product), exact_apple_world))'.dependencies]
 exact-core-link = { path = "../engine/core-link" }
 

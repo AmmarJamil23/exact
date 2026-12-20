@@ -1047,22 +1047,7 @@ pub(crate) fn expression_scoped(
         return Ok(format!("src:$symbolSource({})", retained()?));
     }
     if id == PropId::ImageSource && tag == "svg" {
-        let attributes = |source: &str| -> Result<String, String> {
-            let (view_box, paths) = symbol(plan, source)?;
-            let role = if has_prop(plan, site, PropId::AccessibilityRole) {
-                ""
-            } else {
-                ",role:'img'"
-            };
-            let symbol = crate::grouped::symbol_mark(plan, site, source)
-                .map(|(name, value)| format!(",'{name}':'{value}'"))
-                .unwrap_or_default();
-            Ok(format!(
-                "viewBox:{},width:'1em',height:'1em'{role},'data-symbol':{}{symbol}",
-                crate::resource::quote(&view_box),
-                crate::resource::quote(&paths)
-            ))
-        };
+        let attributes = |source: &str| artwork::live(plan, site, source);
         if let Ok(source) = serde_json::from_str::<String>(value) {
             return attributes(&source);
         }
@@ -1318,34 +1303,8 @@ pub(crate) fn attribute_at(
     if id == PropId::Destructive && tag == "button" && !destructive::uses_ink(plan, site) {
         return Ok(String::new());
     }
-    if id == PropId::ImageSource
-        && node.style.mask.has(exact_kernel_style::StyleId::TintColor)
-        && !value.as_str().is_some_and(|s| s.starts_with("symbol:"))
-    {
+    if id == PropId::ImageSource && node.style.mask.has(exact_kernel_style::StyleId::TintColor) {
         return Err(RASTER_TINT.into());
-    }
-    if id == PropId::ImageSource && value.as_str().is_some_and(|s| s.starts_with("symbol:")) {
-        let (view_box, _) = symbol(plan, value.as_str().unwrap())?;
-        let hidden = has_prop(plan, site, PropId::AccessibilityLabel)
-            && node
-                .props
-                .str(PropId::AccessibilityLabel)
-                .is_none_or(str::is_empty)
-            && !has_prop(plan, site, PropId::AccessibilityRole)
-            && !has_prop(plan, site, PropId::AccessibilityElementsHidden);
-        let symbol = crate::grouped::symbol_mark(plan, site, value.as_str().unwrap())
-            .map(|(name, value)| format!(" {name}=\"{value}\""))
-            .unwrap_or_default();
-        return Ok(format!(
-            " viewBox=\"{}\" width=\"1em\" height=\"1em\"{}{}{symbol}",
-            super::escape(&view_box),
-            if has_prop(plan, site, PropId::AccessibilityRole) {
-                ""
-            } else {
-                " role=\"img\""
-            },
-            if hidden { " aria-hidden=\"true\"" } else { "" }
-        ));
     }
     let target_id = |target: usize, name: &str| -> Result<String, String> {
         if idref::repeated_id(plan, target).is_none() {

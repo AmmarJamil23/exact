@@ -75,3 +75,23 @@ fn recovery_is_selected_by_the_group_that_can_lose_its_stop() {
         );
     }
 }
+
+#[test]
+fn a_selected_arm_takes_precedence_without_changing_the_cached_guard() {
+    let compiled = contract::compile(
+        r#"component App:
+  view:
+    column:
+      if false:
+        row role="tablist":
+          button "One" role="tab"
+          button "Two" role="tab"
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    assert_eq!(select_arms(&plan, BTreeMap::new()).script, None);
+    let selected = BTreeMap::from([(0, 0)]);
+    assert_eq!(select_arms(&plan, selected).script, Some(Script::Tabs));
+    assert_eq!(select_arms(&plan, BTreeMap::new()).script, None);
+}

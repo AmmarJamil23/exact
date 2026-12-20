@@ -249,6 +249,8 @@ fn reusable_sheet_hosts_read_the_loaded_routes_in_declaration_and_height_order()
         let mut hooks = super::super::SwiftHooks {
             resident,
             canvas,
+            scroll: true,
+            viewport: true,
             ..Default::default()
         };
         hooks
@@ -259,7 +261,13 @@ fn reusable_sheet_hosts_read_the_loaded_routes_in_declaration_and_height_order()
         hooks.emit(&mut output);
         for needle in [
             "exact_session_route_stops(",
-            "loadedStops(self)?.detents(",
+            "exact_session_inset_readers(session)",
+            "insets.controller",
+            "insets.routed",
+            "insets.regions",
+            "insets.padding",
+            "insets.dynamic_padding",
+            "loadedRoutes(self)?.detents(",
             "exact_session_sheet_preferences(",
             "func routeSheetStyle(",
             "sheet.prefersEdgeAttachedInCompactHeight",
@@ -1208,4 +1216,54 @@ component App:
             .id,
         "lower-attr-value"
     );
+}
+
+#[test]
+fn loaded_insets_follow_style_bindings_without_a_native_chain() {
+    let source = include_str!("../../tests/navigation/window_padding.contract")
+        .replace(r#" navigationScroll="places""#, "")
+        .replace(
+            r#"padding-bottom="max(90px, env(safe-area-inset-bottom))""#,
+            "",
+        )
+        .replace("Back to map", "var(--exact-safe-area-inset-top)");
+    for (value, local, regions, padding) in [
+        ("12px", false, false, false),
+        ("env(safe-area-inset-top)", false, false, true),
+        ("var(--exact-safe-area-inset-top, 100px)", true, false, true),
+        ("var(--exact-layout-margins-inset-top)", true, true, true),
+    ] {
+        let plan =
+            contract::compile(&source.replace("max(140px, env(safe-area-inset-top))", value))
+                .unwrap();
+        let readers = exact_apple_session::inset_readers::inset_readers(&plan);
+        let fixed = owner_policy(&plan);
+        assert!(!fixed.chain && readers.routed && fixed.routed);
+        assert_eq!(
+            (readers.controller, readers.regions, readers.padding),
+            (local, regions, padding),
+            "{value}"
+        );
+        assert_eq!(
+            (fixed.enabled, fixed.regions, fixed.inset_padding),
+            (local, regions, padding),
+            "{value}"
+        );
+        assert_eq!(readers.safe_padding, padding);
+        assert!(!readers.dynamic_padding);
+    }
+    let plan = contract::compile(
+        r#"component App
+  state paid = false
+  action toggle
+    paid = !paid
+  view
+    scroll height=120 padding-top=(paid ? "var(--exact-safe-area-inset-top)" : "50px")
+      button press=toggle
+        text "Toggle"
+"#,
+    )
+    .unwrap();
+    let readers = exact_apple_session::inset_readers::inset_readers(&plan);
+    assert!(readers.controller && readers.dynamic_padding && !readers.routed);
 }

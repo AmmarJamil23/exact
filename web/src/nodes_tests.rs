@@ -632,13 +632,13 @@ fn seeded_symbol_hook_refuses_absent_and_duplicate_contents() {
 
 #[test]
 fn portable_symbol_rows_and_unknown_platform_names_have_named_outcomes() {
-    let (_, path) = props::symbol(&exact_plan::Plan::default(), "symbol:add").unwrap();
-    assert!(path.contains("M12 5v14M5 12h14"));
-    assert!(
-        props::symbol(&exact_plan::Plan::default(), "symbol:sf/flag.checkered")
-            .unwrap_err()
-            .contains("no licensed portable web glyph")
-    );
+    let raw = exact_plan::Plan::default();
+    let plan = crate::plan::Plan::new(&raw);
+    let add = props::symbol(&plan, "symbol:add").unwrap();
+    assert!(add.content.contains("M12 5v14M5 12h14"));
+    assert!(props::symbol(&plan, "symbol:sf/flag.checkered")
+        .unwrap_err()
+        .contains("no licensed portable web glyph"));
 }
 
 mod property_acceptance {

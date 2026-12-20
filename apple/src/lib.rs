@@ -958,6 +958,9 @@ macro_rules! input_constructors {
 }
 input_constructors!(exact_session_create, false);
 
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
+#[path = "../inset_readers.rs"]
+pub mod inset_readers;
 #[cfg(all(
     any(exact_host_appkit, target_os = "ios", test),
     not(exact_core_no_std)

@@ -300,23 +300,14 @@ component App
     assert_eq!(par.long_list_hints, seq.long_list_hints);
 }
 
-#[test]
 #[cfg(debug_assertions)]
-fn route_projection_threads_share_one_index_and_routing_table() {
+fn project_on_four_threads(view: &str) -> (Prepared, std::sync::Arc<census::RouterWork>) {
     use std::fmt::Write as _;
     let mut source = String::from("routes nav\n  home \"/\" render=build\n");
     for n in 1..16 {
         writeln!(source, "  r{n} \"/r{n}\" render=build").unwrap();
     }
-    source.push_str(
-        r#"component App
-  view
-    column
-      text top(nav).name
-      link href=path("home")
-        text "Home"
-"#,
-    );
+    source.push_str(view);
     let (_temp, mut request) = super::regressions_tests::fixture(&source);
     request.development = false;
     let mut census = census::Census::default();
@@ -328,8 +319,53 @@ fn route_projection_threads_share_one_index_and_routing_table() {
     assert!(prepared.files.len() >= 16, "{:?}", prepared.files.keys());
     let threads = census.publication_work.projection_threads.borrow().len();
     assert_eq!(threads, 4);
+    (prepared, work)
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn route_projection_threads_share_one_index_and_routing_table() {
+    let (_, work) = project_on_four_threads(
+        r#"component App
+  view
+    column
+      text top(nav).name
+      link href=path("home")
+        text "Home"
+"#,
+    );
     let (metadata, table_checks, launches) = work.counts();
     assert_eq!(launches, 16);
     let indexes = work.indexes.load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!((indexes, metadata, table_checks), (1, 1, 1));
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn route_projection_threads_share_constant_guards() {
+    let (prepared, work) = project_on_four_threads(
+        r#"component App
+  view
+    column
+      if top(nav).name == "home"
+        if true
+          row role="tablist"
+            button "A" role="tab"
+            button "B" role="tab"
+      link href=path("home")
+        text "Home"
+"#,
+    );
+    assert_eq!(
+        work.guard_scans.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    let helpers: Vec<_> = prepared
+        .files
+        .iter()
+        .filter(|(path, _)| path.ends_with(".html"))
+        .filter(|(_, bytes)| std::str::from_utf8(bytes).unwrap().contains("ArrowRight"))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(helpers, ["index.html"]);
 }

@@ -17,6 +17,10 @@ pub(crate) enum Script {
 }
 
 pub(crate) fn select(plan: &Plan) -> Selection {
+    select_arms(plan, plan.facts.route_arms.clone().unwrap_or_default())
+}
+
+pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Selection {
     if !plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop && b.id == PropId::AccessibilityRole as u16
     }) {
@@ -25,9 +29,10 @@ pub(crate) fn select(plan: &Plan) -> Selection {
     let mut lists = BTreeMap::new();
     let mut members = Vec::new();
     let mut authored = BTreeSet::new();
+    for &(id, arm) in expr::constant_guards(plan) {
+        arms.entry(id).or_insert(arm);
+    }
     let mut guarded = plan.unselected();
-    let mut arms = plan.facts.route_arms.clone().unwrap_or_default();
-    expr::constant_guards(&guarded, &mut arms, true);
     guarded.facts.route_arms = (!arms.is_empty()).then_some(arms);
     let mut failures = vec![None; guarded.regions.len()];
     for (id, node) in plan.nodes.iter().enumerate() {
@@ -121,12 +126,6 @@ pub(crate) fn select(plan: &Plan) -> Selection {
         authored.clear();
     }
     Selection { script, authored }
-}
-
-pub(crate) fn select_arms(plan: &Plan, arms: BTreeMap<u32, usize>) -> Selection {
-    let mut selected = plan.unselected();
-    selected.facts.route_arms = Some(arms);
-    select(&selected)
 }
 
 pub(crate) fn emit(html: &mut Vec<u8>, root: Option<&str>, script: Script) {

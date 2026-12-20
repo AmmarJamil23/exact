@@ -1025,12 +1025,21 @@ pub(crate) fn collect(
     if let Some(m) = manifest {
         head::emit(plan, m, &mut result, &mut add)?;
     }
+    for row in &plan.icons {
+        if let Some(file) = exact_core_plan::icons::icon_of(plan, row).and_then(icon_file) {
+            add(&mut result, &file)?;
+        }
+    }
     let fonts = plan.faces.iter().map(|face| plan.str(face.source));
     let urls = sources.iter().map(String::as_str).chain(fonts);
     for (name, _) in urls.filter_map(local_asset) {
         add(&mut result, name)?;
     }
     Ok(result)
+}
+
+pub(crate) fn icon_file(icon: exact_kernel_style::Icon<'_>) -> Option<String> {
+    (icon.path.is_empty() && !icon.svg.is_empty()).then(|| format!("assets/{}", icon.svg))
 }
 
 pub(crate) fn fingerprint(digest: &mut Sha256, assets: &Cache, inputs: &BTreeMap<String, Vec<u8>>) {

@@ -138,11 +138,7 @@ pub(crate) fn inline_run(tag: &str, href: bool) -> &str {
     }
 }
 
-pub(crate) fn element<'a>(
-    plan: &exact_plan::Plan,
-    kind: NodeType,
-    props: &'a PropList,
-) -> Result<(&'a str, &'static str), String> {
+pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &'static str), String> {
     super::props::editor_scope(
         kind == NodeType::Control
             && !matches!(
@@ -161,7 +157,6 @@ pub(crate) fn element<'a>(
     if kind == NodeType::Image {
         let source = props.str(PropId::ImageSource).unwrap_or_default();
         if source.starts_with("symbol:") {
-            super::props::symbol(plan, source)?;
             return Ok(("svg", SVG));
         }
     }
@@ -657,7 +652,7 @@ pub(crate) fn plan_element_in(
     } else {
         kind
     };
-    let (tag, ns) = element(plan, kind, &props)?;
+    let (tag, ns) = element(kind, &props)?;
     Ok((tag.into(), if ns == SVG { SVG } else { HTML }))
 }
 
