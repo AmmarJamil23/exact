@@ -427,26 +427,22 @@ pub(crate) fn implementation_imports(
         let Some((root, _)) = located(app_root, interface) else {
             continue;
         };
+        let Some(targets) = sub["implementationTargets"].as_array() else {
+            continue;
+        };
+        let choices = &manifest["implementations"][interface];
         let mut overrides = Vec::new();
-        for target in sub["implementationTargets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let Some(target) = target.as_str() else {
-                continue;
-            };
+        for target in targets.iter().filter_map(Value::as_str) {
             let selected =
                 implementation_for(app_root, interface, &root, target).map_err(refuse)?;
-            if selected.as_ref().is_some_and(|(name, _, _)| name == owner) {
+            let name = selected.as_ref().map(|p| p.0.as_str());
+            if name == Some(owner) {
                 continue;
             }
-            if manifest["implementations"][interface][target].is_string() {
+            if matches!(choices.get(target), Some(Value::Null | Value::String(_))) {
                 overrides.push(target.to_owned());
             } else {
-                let bound = selected
-                    .as_ref()
-                    .map_or("none", |(name, _, _)| name.as_str());
+                let bound = name.unwrap_or("none");
                 return Err(refuse(format!(
                     "bake-implementation-unbound: import `{}` from `{owner}` covers {target}, but `{interface}` binds `{bound}`; bind `{owner}` in app.json or remove the import",
                     plan.str(row.declared)

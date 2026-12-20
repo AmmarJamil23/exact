@@ -1363,6 +1363,15 @@ fn implementation_declarations_with_the_same_name_remain_distinct() {
         6,
         "{rust}"
     );
+    let off = r#"{"app":{"id":"test.sensor","name":"Sensor"},"implementations":{"@scratch/sensor":{"ios":null}}}"#;
+    std::fs::write(app.0.join("app.json"), off).unwrap();
+    let (plan, _) = contract::compile_path_all(&path, false).unwrap();
+    for row in &plan.modules {
+        let sub: serde_json::Value = serde_json::from_str(plan.str(row.substitute)).unwrap();
+        if sub["owner"].is_string() {
+            assert_eq!(sub["implementationOverrides"], serde_json::json!(["ios"]));
+        }
+    }
     std::fs::remove_file(app.0.join("app.json")).unwrap();
     std::fs::write(
         app.0.join("package.json"),
