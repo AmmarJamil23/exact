@@ -1,7 +1,36 @@
 import UIKit
 
+extension SnapAreas {
+  // UIKit pages only to multiples of the viewport. Holes, partial-width
+  // items, scroll padding and optional stops still use the authored solver.
+  fileprivate func pagesByWidth(
+    _ id: UInt32, _ port: ExactSceneSnapPort, width: CGFloat, content: CGFloat
+  )
+    -> Bool
+  {
+    guard port.axes == 1, port.mandatory != 0, port.padding_left == 0, port.padding_right == 0,
+      width > 0, let areas = groups[id], areas.count > 1,
+      abs(CGFloat(areas.count) * width - content) < 0.5
+    else { return false }
+    var covered = Set<Int>()
+    return areas.values.allSatisfy { area in
+      let x = CGFloat(area.x)
+      let page = (x / width).rounded()
+      return area.stop_always != 0 && area.x_align != 0
+        && abs(CGFloat(area.width) - width) < 0.5 && abs(x - page * width) < 0.5
+        && page >= 0 && page < CGFloat(areas.count) && covered.insert(Int(page)).inserted
+    }
+  }
+}
+
 class SnapScroll: SnapScrollBase {
   var snapDragOrigin: CGPoint?
+  fileprivate var settling: (from: CGPoint, to: CGPoint, size: CGSize, content: CGSize)?
+
+  override func setContentOffset(_ offset: CGPoint, animated: Bool) {
+    settling = nil
+    super.setContentOffset(offset, animated: animated)
+  }
 }
 
 #if !REPORTS
@@ -9,12 +38,35 @@ class SnapScroll: SnapScrollBase {
     func scrollViewWillBeginDragging(_ scroll: UIScrollView) {
       beginSnapDrag(self, scroll)
     }
+    func scrollViewDidEndDecelerating(_ scroll: UIScrollView) {
+      endSnap(self, scroll)
+    }
+    func scrollViewDidEndDragging(_ scroll: UIScrollView, willDecelerate decelerate: Bool) {
+      if !decelerate { endSnap(self, scroll) }
+    }
   }
 #endif
 
+@MainActor func endSnap(_ host: SessionView, _ scroll: UIScrollView) {
+  if !scroll.isTracking { (scroll as? SnapScroll)?.settling = nil }
+}
+
 @MainActor func beginSnapDrag(_ host: SessionView, _ scroll: UIScrollView) {
   guard let view = scroll as? SnapScroll else { return }
-  view.snapDragOrigin = scroll.contentOffset
+  var origin = scroll.contentOffset
+  if let (from, to, size, content) = view.settling,
+    size == scroll.bounds.size, content == scroll.contentSize
+  {
+    // A new flick can catch the previous one between release and its stop.
+    // Count that stop once, even when the strip is wider than a page.
+    func start(_ now: CGFloat, _ a: CGFloat, _ b: CGFloat) -> CGFloat {
+      min(a, b) < now && now < max(a, b) ? b : now
+    }
+    origin.x = start(origin.x, from.x, to.x)
+    origin.y = start(origin.y, from.y, to.y)
+  }
+  view.settling = nil
+  view.snapDragOrigin = origin
   #if !os(tvOS)
     let id = UInt32(clamping: scroll.tag)
     let inset = scroll.adjustedContentInset
@@ -63,6 +115,9 @@ extension SessionView {
       height: max(0, size.height - inset.top - inset.bottom - credit.top - credit.bottom))
     target.pointee = s.snapAreas.target(
       id, port, target.pointee, range: range, visible: visible, dragOrigin: view?.snapDragOrigin)
+    if let view, view.snapDragOrigin != nil {
+      view.settling = (scroll.contentOffset, target.pointee, size, scroll.contentSize)
+    }
   }
 }
 

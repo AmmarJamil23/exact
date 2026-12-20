@@ -206,6 +206,7 @@ extension SessionView: UIScrollViewDelegate {
   private func flushSkipped(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
     guard views[id] === scroll else { return }
+    endSnap(self, scroll)
     resumeListPlacementsHook(self, scroll)
     reports.settleWork.removeValue(forKey: id)?.cancel()
     setRowRasterScrollerActive(self, id, false)
@@ -426,4 +427,5 @@ private func rebalanceImagePriorities(_: some UIView) {}
 private func scrollDragStartHook(_: some UIView, _: UInt32) {}
 private func beginListGestureHook(_: some UIView, _: UIScrollView) {}
 private func resumeListPlacementsHook(_: some UIView, _: UIScrollView) {}
+private func endSnap(_: some UIView, _: UIScrollView) {}
 private func beginSnapDrag(_: some UIView, _: UIScrollView) {}

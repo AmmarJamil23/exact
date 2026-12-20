@@ -66,7 +66,7 @@ pub fn layout_values() -> Vec<(StylePropId, StyleValue)> {
     for id in 1..=StylePropId::LAST.0 {
         let property = StylePropId(id);
         for value in candidates() {
-            if !property.accepts(value) || property.admission_gap(value, false).is_some() {
+            if !property.accepts(value) {
                 continue;
             }
             let rule = StyleRule {
