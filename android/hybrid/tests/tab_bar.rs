@@ -1,5 +1,103 @@
-//! Hostless integration tests for native `UITabBarController` + `navigationTabAccessory`
-//! projection (`LLP 1059`, `LLP 1212`).
+//! Android choice indicators and tab bar projection (LLP 1059, LLP 1212).
+
+#[cfg(exact_native)]
+mod wire;
+
+#[cfg(exact_native)]
+#[test]
+fn choice_paint_tracks_the_displayed_state() {
+    use exact_android::{FixedMeasure, Session};
+    use exact_engine_api::{SafeAreaInsets, Viewport};
+
+    let plan = contract::compile(
+        r##"
+component Choices:
+  state large = false
+  state second = false
+  action pick(value: bool):
+    large = value
+  action switchTab(value: bool):
+    second = value
+  view:
+    column:
+      row(role="radiogroup", aria-label="Size", gap=8, flex-wrap="wrap"):
+        button("Small", role="radio", aria-checked=!large, press=pick(false), testId="small")
+        button("Large", role="radio", aria-checked=large, press=pick(true), testId="large")
+      row(role="tablist"):
+        button("Home", role="tab", aria-selected=!second, press=switchTab(false), testId="home")
+        button("Search", role="tab", aria-selected=second, press=switchTab(true), testId="search")
+      button("Custom", role="radio", aria-checked=large, appearance="none", testId="custom")
+      button("Custom tab", role="tab", aria-selected=second, appearance="none", testId="custom-tab")
+"##,
+    )
+    .unwrap();
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut session = Session::boot(
+        &plan.encode(),
+        1,
+        viewport,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let [small, large, home, search, custom, custom_tab] =
+        ["small", "large", "home", "search", "custom", "custom-tab"]
+            .map(|name| scene.by_test_id(name).unwrap());
+    let check = |scene: &wire::Mirror, radio, tab| {
+        for id in [small, large, custom] {
+            let node = &scene.nodes[&id];
+            assert_eq!(node.background >> 24 != 0, id == radio, "{}", node.test_id);
+        }
+        for id in [home, search, custom_tab] {
+            let node = &scene.nodes[&id];
+            assert_eq!(
+                node.border_widths[2] > 0. && node.border_colors[2] >> 24 != 0,
+                id == tab,
+                "{}",
+                node.test_id
+            );
+        }
+    };
+    check(&scene, small, home);
+    for (id, radio, tab) in [
+        (large, large, home),
+        (search, large, search),
+        (small, small, search),
+    ] {
+        assert!(session.press(
+            scene.revision,
+            id,
+            scene.nodes[&id].generation,
+            scene.revision
+        ));
+        let change = scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert!(!change.whole);
+        check(&scene, radio, tab);
+    }
+    #[cfg(exact_dynamic_colours)]
+    {
+        use exact_android::dynamic_colours::{
+            MaterialRole, DYNAMIC_PALETTE_WORDS, DYNAMIC_ROLE_COUNT,
+        };
+        let mut palette = [0; DYNAMIC_PALETTE_WORDS];
+        let fill = 0xff344455u32;
+        let ink = 0xff99aabbu32;
+        palette[DYNAMIC_ROLE_COUNT + MaterialRole::SecondaryContainer as usize] = fill as i32;
+        palette[DYNAMIC_ROLE_COUNT + MaterialRole::Primary as usize] = ink as i32;
+        assert!(session.set_dark(true));
+        assert!(session.set_dynamic_palette(&palette).unwrap());
+        scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        check(&scene, small, search);
+        assert_eq!(scene.nodes[&small].background, fill);
+        assert_eq!(scene.nodes[&search].border_colors[2], ink);
+    }
+}
 
 #[cfg(all(exact_native, exact_canvas_images, exact_dynamic_colours))]
 mod tab_bar_tests {
@@ -136,7 +234,8 @@ component App:
             FixedMeasure,
         )
         .unwrap();
-        let _ = session.take_and_acknowledge_delta().unwrap();
+        let mut scene = crate::wire::Mirror::default();
+        scene.apply(&session.take_and_acknowledge_delta().unwrap());
 
         let bar =
             portable_tab_bar(&session).expect("root symbol tablist must publish Table::TabBar");
@@ -183,9 +282,13 @@ component App:
         // Pressing the second tab control switches selected_index to 1.
         let tab1_node = items[0].0.node;
         let tab2_node = items[1].0.node;
+        assert!(scene.nodes[&tab1_node].border_widths[2] > 0.);
+        assert_eq!(scene.nodes[&tab2_node].border_widths[2], 0.);
         let tab2_gen = session.snapshot().item(tab2_node).unwrap().node.generation;
         assert!(session.press(session.snapshot().header.revision, tab2_node, tab2_gen, 10));
-        let _ = session.take_and_acknowledge_delta().unwrap();
+        scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert_eq!(scene.nodes[&tab1_node].border_widths[2], 0.);
+        assert!(scene.nodes[&tab2_node].border_widths[2] > 0.);
         let bar2 = portable_tab_bar(&session).expect("tab bar after tab switch");
         assert_eq!(bar2.selected_index, 1);
 

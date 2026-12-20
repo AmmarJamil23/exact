@@ -639,6 +639,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// Combine readers of the same element before sampling its native view.
     pub fn next_view_target(&self, cursor: &mut usize) -> Option<(SlotId, u8)> {
+        // Explicit observations need every region. Style reads carry one bit per
+        // family of four physical edges above the region and guide flags.
+        fn requested(fields: u8, edges: u16) -> u8 {
+            if fields & 1 != 0 || edges == 0 {
+                return fields;
+            }
+            let mut mask = fields | 1;
+            for family in 0..4 {
+                if edges & (0xf << (family * 4)) != 0 {
+                    mask |= 4 << family;
+                }
+            }
+            mask
+        }
         let resources = self.geometry_samples();
         let views = self.core.layout_driver().and_then(|d| d.view_regions());
         let count = resources.map_or(0, |s| s.views.len());
@@ -646,10 +660,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             while let Some(req) = samples.views.get(*cursor) {
                 *cursor += 1;
                 if let Some(slot) = samples.entry(req.first)?.target {
-                    let layout = views
-                        .and_then(|v| v.get(&slot))
-                        .is_some_and(|r| r.edges != 0);
-                    return Some((slot, req.fields | u8::from(layout)));
+                    let edges = views.and_then(|v| v.get(&slot)).map_or(0, |r| r.edges);
+                    return Some((slot, requested(req.fields, edges)));
                 }
             }
         }
@@ -657,7 +669,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         for (&slot, reader) in views?.range(start..) {
             *cursor = count + slot.slot as usize + 1;
             if reader.edges != 0 && !resources.is_some_and(|s| s.view_targets.contains_key(&slot)) {
-                return Some((slot, 1));
+                return Some((slot, requested(0, reader.edges)));
             }
         }
         None

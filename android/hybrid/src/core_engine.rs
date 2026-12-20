@@ -12,6 +12,17 @@ pub(crate) const SNAP: bool = matches!(LINKS.native, Some(tables) if tables.snap
 #[cfg(all(exact_native, not(exact_core_product)))]
 pub(crate) const SNAP: bool = true;
 
+// A role requires a property word. A projected tab bar also needs tab routes.
+#[cfg(all(exact_native, exact_core_product))]
+pub(crate) const TABS: bool = LINKS.property_mask & exact_core_plan::TABS != 0;
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) const TABS: bool = true;
+
+#[cfg(all(exact_native, exact_core_product))]
+pub(crate) const CHOICES: bool = LINKS.property_mask & exact_core_plan::PROPERTY_WORDS != 0;
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) const CHOICES: bool = true;
+
 #[cfg(exact_core_product)]
 pub(crate) type CoreEngine = exact_core_engine::CoreEngine<
     { LINKS.data.is_some() },

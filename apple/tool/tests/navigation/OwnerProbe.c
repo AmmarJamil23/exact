@@ -60,6 +60,8 @@ int32_t exact_session_resize_placed_chain(void *s, const ExactViewportSample *sa
     return exact_session_resize_placed(s, sample, gap);
 }
 
+static uint8_t view_fields = 3;
+void probe_view_fields(uint8_t fields) { view_fields = fields; }
 static ExactLayoutRegions view_regions;
 static ExactSafeAreaInsets view_guide;
 ExactLayoutRegions probe_view_regions(void) { return view_regions; }
@@ -68,7 +70,7 @@ uint8_t exact_session_next_view_geometry(void *s, size_t *cursor, ExactContentOw
     if (*cursor != 0) return 0;
     *cursor = 1;
     *out = (ExactContentOwnerId){.node = 93, .generation = 2};
-    return 3;
+    return view_fields;
 }
 int32_t exact_session_update_view_geometry(void *s, uint64_t revision, ExactContentOwnerId id, const ExactLayoutRegions *regions, const ExactSafeAreaInsets *guide) {
     if (id.node != 93 || id.generation != 2) return -1;

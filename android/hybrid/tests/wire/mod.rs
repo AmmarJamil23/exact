@@ -51,6 +51,7 @@ pub struct Node {
     pub content_width: f32,
     pub content_height: f32,
     pub background: u32,
+    pub border_widths: [f32; 4],
     pub border_colors: [u32; 4],
     pub text_color: u32,
     pub has_text_color: bool,
@@ -235,7 +236,7 @@ impl Mirror {
             }
             if mask & MASK_PAINT != 0 {
                 node.background = r.u32();
-                r.take(16);
+                node.border_widths = std::array::from_fn(|_| r.f32());
                 node.border_colors = [r.u32(), r.u32(), r.u32(), r.u32()];
                 r.take(16);
             }

@@ -841,8 +841,9 @@ component App
         targets.push(pair);
     }
     assert_eq!(targets.len(), 2);
-    for id in [card, other] {
-        assert!(targets.contains(&(id, 1)));
+    // The card reads all four families. The second view reads only ordinary readable content.
+    for (id, mask) in [(card, 0b11_1101), (other, 0b01_0001)] {
+        assert!(targets.contains(&(id, mask)), "{targets:?}");
         assert!(scene.row::<ViewMargins>(id.node).is_some());
     }
     assert_eq!(
@@ -924,7 +925,7 @@ component App
     sync_snapshot(&mut engine, &mut scene);
     let id = mounted(&mut engine, &scene, "card");
     let mut cursor = 0;
-    assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 3)));
+    assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 0b111)));
     assert_eq!(engine.next_view_geometry(&mut cursor), None);
     let actual = LayoutRegions::some([[0., 0., 0., 33.]; 5]);
     assert_eq!(
@@ -933,7 +934,7 @@ component App
     );
     sync_snapshot(&mut engine, &mut scene);
     assert_eq!(node_frame(&mut engine, &scene, "child").0, 33.);
-    for (fields, x) in [(2, 7.), (3, 0.)] {
+    for (fields, x) in [(2, 7.), (0b111, 0.)] {
         let node = node_id(&mut engine, "toggle");
         assert_eq!(
             engine.post(exact_engine_api::Event::Press { node }),
@@ -1433,7 +1434,7 @@ component App
     regions.edges[1] = [0., 5., 0., 30.];
     for (active, other) in [(3, 1), (1, 3), (3, 1)] {
         let mut cursor = 0;
-        assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 1)));
+        assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 0b101)));
         assert_eq!(engine.next_view_geometry(&mut cursor), None);
         let report = |e: &mut CoreEngine, s: &Snapshot, r| {
             e.update_view_geometry(s.header.revision, id, r, None)
@@ -1457,5 +1458,37 @@ component App
         engine.post(exact_engine_api::Event::Press { node });
         assert_eq!(engine.run(), Verdict::Accepted);
         sync_snapshot(&mut engine, &mut scene);
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn mounted_regions_share_a_full_observation_and_keep_corner_requests_separate() {
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Regions = { layoutMargins: Insets? }
+type Box = { observations: Regions? }
+component App
+  resource measured = exactGeometry("full") as shape Box
+  view
+    column
+      column id="full" testId="full" height=60 padding-left="var(--exact-readable-content-inset-left, 2px)"
+      column testId="outer" height=60 padding-right="var(--exact-layout-margins-corners-inset-right, 1px)"
+      column testId="inner" height=60 padding-top="var(--exact-readable-content-corners-inset-top, 4px)"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let mut cursor = 0;
+    let targets: Vec<_> = std::iter::from_fn(|| engine.next_view_geometry(&mut cursor)).collect();
+    assert_eq!(targets.len(), 3);
+    for (name, mask) in [("full", 1), ("outer", 0b1001), ("inner", 0b10_0001)] {
+        assert!(
+            targets.contains(&(mounted(&mut engine, &scene, name), mask)),
+            "{targets:?}"
+        );
     }
 }
