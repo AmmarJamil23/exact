@@ -1,15 +1,27 @@
 use exact_plan::{
     asm::Asm,
     builder::PlanBuilder,
-    bytes::{Reader, Writer},
     collection::{
-        Admission, CollectionPlan, Declaration, Error, Operation, Refusal, WriteSite, DIGEST,
-        KEY_ASCENDING, MAGIC, ORIGIN,
+        Admission, CollectionPlan, Declaration, Error, Operation, Refusal, WriteSite,
+        KEY_ASCENDING, ORIGIN,
     },
     BindingKind, BindingsRow, FieldsId, Opcode, Plan, RegionKind, StrId, TypeKind, Value,
 };
 
+#[path = "support/collection_body.rs"]
+mod collection_body;
+use collection_body::{envelope, guarded_body, split};
+
 fn base_plan(operation: Operation, named: bool, marker: [Opcode; 2]) -> (Plan, Declaration) {
+    let (builder, decl) = collection(operation, named, marker);
+    (builder.finish().unwrap(), decl)
+}
+
+fn collection(
+    operation: Operation,
+    named: bool,
+    marker: [Opcode; 2],
+) -> (PlanBuilder, Declaration) {
     let mut b = PlanBuilder::new(1, 1);
     let string = b.primitive(TypeKind::String);
     b.primitive(TypeKind::Number);
@@ -108,17 +120,12 @@ fn base_plan(operation: Operation, named: bool, marker: [Opcode; 2]) -> (Plan, D
         entities: vec![String::new(); 2],
         served: None,
     };
-    (b.finish().unwrap(), decl)
+    (b, decl)
 }
 
 fn patch_marker_pop_to_bind(bytes: &[u8]) -> Vec<u8> {
-    let mut r = Reader::new(bytes);
-    assert_eq!(r.bytes(4).unwrap(), MAGIC);
-    assert_eq!(r.u64().unwrap(), DIGEST);
-    let block_len = r.u32().unwrap();
-    let block = r.bytes(block_len as usize).unwrap();
-    let body_len = r.u32().unwrap();
-    let mut body = r.bytes(body_len as usize).unwrap().to_vec();
+    let (block, body) = split(bytes);
+    let mut body = body.to_vec();
     let pat = [Opcode::Pop as u8, Opcode::None as u8, Opcode::Pop as u8];
     let pat_unit = [Opcode::Pop as u8, Opcode::Unit as u8, Opcode::Pop as u8];
     let at = body
@@ -127,14 +134,7 @@ fn patch_marker_pop_to_bind(bytes: &[u8]) -> Vec<u8> {
         .expect("marker pattern")
         + 2;
     body[at] = Opcode::BindLocal as u8;
-    let mut w = Writer::default();
-    w.bytes(MAGIC);
-    w.u64(DIGEST);
-    w.u32(block.len() as u32);
-    w.bytes(block);
-    w.u32(body.len() as u32);
-    w.bytes(&body);
-    w.into_vec()
+    envelope(block, &body)
 }
 
 #[test]
@@ -175,140 +175,34 @@ fn only_a_named_add_site_may_bind_its_made_key_at_the_marker() {
 
 #[test]
 fn seeded_collection_body_refuses_component_and_frame_tables() {
-    use exact_plan::{
-        asm::Asm,
-        builder::PlanBuilder,
-        bytes::Writer,
-        collection::{
-            Admission, CollectionPlan, Declaration, Error, DIGEST, KEY_ASCENDING, MAGIC, ORIGIN,
-        },
-        table_id, ActionsRange, ArmsId, ArmsRange, BindingKind, BindingsRow, ComponentDefFramesRow,
-        ComponentDefsId, ComponentDefsRow, DerivesRange, FieldsId, PlanError, RegionKind,
-        RegionsId, RegionsRow, SlotsRange, StrId, TypeKind, Value,
-    };
-    let mut b = PlanBuilder::new(1, 1);
-    let string = b.primitive(TypeKind::String);
-    let shape = b.record("Note", &[("id", string)]);
-    let key = FieldsId(b.plan().types[shape.0 as usize].fields.start);
+    use exact_plan::{table_id, ActionsRange, DerivesRange, PlanError, SlotsRange};
+
+    let (mut b, decl) = collection(Operation::Add, true, [Opcode::None, Opcode::BindLocal]);
+    let control = CollectionPlan::encode(b.plan(), std::slice::from_ref(&decl)).unwrap();
+    CollectionPlan::decode(&control, Admission::Open).unwrap();
+    let (block, body) = split(&control);
+    assert_eq!(guarded_body(b.plan(), decl.region), body);
+
     let unit = b.constant(&Value::Unit);
-    let failure = b.record(
-        "Failure",
-        &[("code", string), ("message", string), ("reason", string)],
+    let (_, arms) = b.region(RegionKind::Each, None, None, 0, unit, unit, 1);
+    let def = b.component_def("Card", arms[0], DerivesRange { start: 0, len: 0 });
+    b.component_def_frame(
+        def,
+        SlotsRange { start: 0, len: 0 },
+        ActionsRange { start: 0, len: 0 },
     );
-    let outcome = b.option(failure);
-    let none = b.constant(&Value::Option(None));
-    let bool_ty = b.primitive(TypeKind::Bool);
-    let disabled = b.constant(&Value::Bool(false));
-    let enabled = b.constant(&Value::Bool(true));
-    let pending = b.slot("notes.pending", bool_ty, enabled);
-    let current = b.slot("notes.current", bool_ty, disabled);
-    let collection_failure = b.slot("notes.failure", outcome, none);
-    let pitch = b.constant(&Value::Number(48.0));
-    let root = b.node(0, None, None, 0, &[], &[], None);
-    let list = b.node(
-        4,
-        Some(root),
-        None,
-        0,
-        &[
-            BindingsRow {
-                kind: BindingKind::Prop,
-                id: 37,
-                expr: enabled,
-                written: true,
-            },
-            BindingsRow {
-                kind: BindingKind::Prop,
-                id: 79,
-                expr: pitch,
-                written: true,
-            },
-        ],
-        &[],
-        None,
-    );
-    let mut empty = Asm::new();
-    empty.list(0);
-    let empty = b.code(empty);
-    let mut item_key = Asm::new();
-    item_key.load_item(0).field(0);
-    let item_key = b.code(item_key);
-    let (region, _) = b.region(RegionKind::Each, Some(list), None, 0, empty, item_key, 1);
-    let mut plan = b.finish().unwrap();
-
-    let arm_id = ArmsId(plan.arms.len() as u32);
-    let region_id = RegionsId(plan.regions.len() as u32);
-    plan.arms.push(exact_plan::ArmsRow { region: region_id });
-    plan.regions.push(RegionsRow {
-        kind: RegionKind::Each,
-        parent: None,
-        arm: None,
-        order: 0,
-        subject: unit,
-        key: unit,
-        arms: ArmsRange {
-            start: arm_id.0,
-            len: 1,
-        },
+    let plan = b.finish().unwrap();
+    let refused = Error::Format(PlanError::UnadmittedTable {
+        id: table_id::COMPONENT_DEFS,
+        table: "component_defs",
     });
-    plan.component_defs.push(ComponentDefsRow {
-        name: StrId(0),
-        arm: arm_id,
-        props: DerivesRange { start: 0, len: 0 },
-    });
-    plan.component_def_frames.push(ComponentDefFramesRow {
-        def: ComponentDefsId(0),
-        slots: SlotsRange { start: 0, len: 0 },
-        action_props: ActionsRange { start: 0, len: 0 },
-    });
-    plan.validate().unwrap();
-
-    let decl = Declaration {
-        name: "notes".into(),
-        shape,
-        key,
-        authority: ORIGIN,
-        order: vec![KEY_ASCENDING],
-        region,
-        pitch: 48.0,
-        pending,
-        current,
-        failure: collection_failure,
-        sites: Default::default(),
-        entities: vec![String::new()],
-        served: None,
-    };
-    let mut block = Writer::default();
-    block.u8(1);
-    block.string(&decl.name);
-    block.u32(decl.shape.0);
-    block.u32(decl.key.0);
-    block.u8(decl.authority);
-    block.u8(decl.order.len() as u8);
-    block.bytes(&decl.order);
-    block.u32(decl.region.0);
-    block.f64(decl.pitch);
-    block.u32(decl.pending.0);
-    block.u32(decl.current.0);
-    block.u32(decl.failure.0);
-    block.u32(0);
-    block.u32(1);
-    block.string("");
-    let block = block.into_vec();
-    let body = plan.encode();
-    let mut env = Writer::default();
-    env.bytes(MAGIC);
-    env.u64(DIGEST);
-    env.u32(block.len() as u32);
-    env.bytes(&block);
-    env.u32(body.len() as u32);
-    env.bytes(&body);
-    let env = env.into_vec();
     assert_eq!(
-        CollectionPlan::decode(&env, Admission::Open),
-        Err(Error::Format(PlanError::UnadmittedTable {
-            id: table_id::COMPONENT_DEFS,
-            table: "component_defs",
-        }))
+        CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap_err(),
+        refused,
+    );
+    let bytes = envelope(block, &guarded_body(&plan, decl.region));
+    assert_eq!(
+        CollectionPlan::decode(&bytes, Admission::Open),
+        Err(refused)
     );
 }
