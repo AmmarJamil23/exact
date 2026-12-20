@@ -216,14 +216,14 @@ pub(super) fn registry(entries: &[Operation], commands: &str, separate: bool, ou
         if separate {
             writeln!(
                 operations,
-                "    if let provider = resolve({module}Provider(), [{grants}]) {{"
+                "    if let provider = resolve({module}Provider(), {grants}) {{"
             )
             .unwrap();
         } else {
             writeln!(
                 operations,
                 r#"    if let provider = host.module({module}Provider()) {{
-      (host.services as? ExactSDKHost)?.bind(provider.context, context, grants: [{grants}])"#
+      (host.services as? ExactSDKHost)?.bind(provider.context, context, grants: {grants})"#
             )
             .unwrap();
         }

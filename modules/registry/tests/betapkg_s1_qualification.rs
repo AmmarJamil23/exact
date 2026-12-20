@@ -43,7 +43,7 @@ const SPECS: &[BetaPackageSpec] = &[
         dir: "device",
         slice: "core",
         rust_files: &["src/lib.rs", "src/native.rs"],
-        swift: &["swift/ExactDevice.swift"],
+        swift: &["swift/DeviceInfo.swift", "swift/ExactDevice.swift"],
         kotlin: &["android/ExactDevice.kt"],
         web: &["web/device.mjs"],
         targets: &[Target::Ios, Target::Android, Target::Web],
