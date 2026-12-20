@@ -170,6 +170,10 @@ struct PlanProject<'a> {
 }
 
 impl<'a> PlanProject<'a> {
+    fn child(self, ty: TypesId) -> Self {
+        Self { ty, ..self }
+    }
+
     fn unwrap_options(self) -> (TypesId, usize) {
         let mut ty = self.ty;
         let mut options = 0usize;
@@ -249,12 +253,9 @@ impl Visit for PlanProject<'_> {
             items.skip_remaining(Self::READ_FLOAT)?;
             return Ok(Self::mismatch(self.plan, inner, "an array"));
         }
-        let elem = row.elem.unwrap();
+        let item = self.child(row.elem.unwrap());
         let base = items.value_scratch_len();
-        while let Some(res) = items.next(PlanProject {
-            plan: self.plan,
-            ty: elem,
-        })? {
+        while let Some(res) = items.next(item)? {
             match res {
                 Ok(v) => items.push_value(v),
                 Err(e) => {
@@ -287,40 +288,37 @@ impl Visit for PlanProject<'_> {
         };
         let mut cursor = 0usize;
         while let Some(key) = members.key()? {
-            let found = if fields
+            let matches = |f: &exact_plan::FieldsRow| self.plan.str(f.name) == key;
+            let found = fields
                 .get(cursor)
-                .is_some_and(|f| self.plan.str(f.name) == key)
-            {
-                Some(cursor)
+                .is_some_and(matches)
+                .then_some(cursor)
+                .or_else(|| fields.iter().position(matches));
+            if let Some(i) = found {
+                cursor = i + 1;
+                slots[i] = Some(members.value(self.child(fields[i].ty))?);
             } else {
-                fields.iter().position(|f| self.plan.str(f.name) == key)
-            };
-            match found {
-                Some(i) => {
-                    cursor = i + 1;
-                    slots[i] = Some(members.value(PlanProject {
-                        plan: self.plan,
-                        ty: fields[i].ty,
-                    })?);
-                }
-                None => members.skip_value(Self::READ_FLOAT)?,
+                members.skip_value(Self::READ_FLOAT)?;
             }
         }
         let base = members.value_scratch_len();
-        for (slot, field) in slots.iter_mut().zip(fields) {
-            let v = match slot.take() {
+        for (slot, id) in slots.iter_mut().zip(range.iter()) {
+            let field = self.plan.field(id);
+            let default = || {
+                let bytes = self.plan.default_for_field(id)?;
+                Some(Value::from_bytes(bytes).map_err(|_| "invalid field default".to_owned()))
+            };
+            let name = || self.plan.str(field.name);
+            let v = match slot.take().or_else(default) {
                 Some(Ok(v)) => v,
                 Some(Err(e)) => {
                     members.truncate_values(base);
-                    return Ok(Err(format!("field `{}`: {e}", self.plan.str(field.name))));
+                    return Ok(Err(format!("field `{}`: {e}", name())));
                 }
                 None if self.plan.type_(field.ty).kind == TypeKind::Option => Value::Option(None),
                 None => {
                     members.truncate_values(base);
-                    return Ok(Err(format!(
-                        "field `{}` is missing",
-                        self.plan.str(field.name)
-                    )));
+                    return Ok(Err(format!("field `{}` is missing", name())));
                 }
             };
             members.push_value(v);
@@ -709,32 +707,28 @@ mod tests {
         let flag = b.primitive(TypeKind::Bool);
         let opt_text = b.option(text);
         let mode = b.string_enum(&["open".into(), "closed".into()]);
-        let item = b.record(
+        let label = Value::Option(Some(Rc::new(Value::str("draft"))));
+        let item = b.record_with_defaults(
             "Item",
             &[
-                ("id", num),
-                ("title", text),
-                ("done", flag),
-                ("note", opt_text),
-                ("mode", mode),
+                ("id", num, None),
+                ("title", text, None),
+                ("done", flag, Some(&Value::Bool(false))),
+                ("note", opt_text, None),
+                ("mode", mode, None),
+                ("label", opt_text, Some(&label)),
             ],
         );
         let items = b.list(item);
         let src = b.source("api", &[], items);
-        b.fetch(src, "GET", "/", "", &[], &[], "json", "", "/data/0/~01");
-        b.fetch(
-            src,
-            "POST",
-            "/gql",
-            "",
-            &[],
-            &[],
-            "graphql",
-            "",
-            "/data/items",
-        );
-        b.fetch(src, "GET", "/", "", &[], &[], "json", "", "no-slash");
-        b.fetch(src, "POST", "/gql", "", &[], &[], "graphql", "", "/0/items");
+        for (method, url, body, pointer) in [
+            ("GET", "/", "json", "/data/0/~01"),
+            ("POST", "/gql", "graphql", "/data/items"),
+            ("GET", "/", "json", "no-slash"),
+            ("POST", "/gql", "graphql", "/0/items"),
+        ] {
+            b.fetch(src, method, url, "", &[], &[], body, "", pointer);
+        }
         let plan = b.plan();
 
         let rest_cases: &[&[u8]] = &[
@@ -742,6 +736,8 @@ mod tests {
             br#"{"data":[{"~1":[{"id":1,"title":"old","title":"new","done":true,"note":null,"mode":"open"}]}]}"#,
             br#"{"data":[{"~1":[{"id":1,"title":"bad","done":true,"mode":"invalid"}]}]}"#,
             br#"{"data":[{"~1":[{"id":1,"done":true,"mode":"open"}]}]}"#,
+            br#"{"data":[{"~1":[{"id":1,"title":"new","mode":"open"}]}]}"#,
+            br#"{"data":[{"~1":[{"id":1,"title":"new","done":null,"mode":"open"}]}]}"#,
             br#"{"data":[{"~1":"not-an-array"}]}"#,
             br#"{"data":[{"~1":[]}],"data":[{}]}"#,
             br#"{"data":[{"~1":[false,{"ignored":[1,]}]}]}"#,
@@ -758,6 +754,7 @@ mod tests {
         let gql_cases: &[&[u8]] = &[
             br#"{"data":{"items":[{"id":7,"title":"g","done":false,"note":"n","mode":"open"}]}}"#,
             br#"{"data":{"items":[]},"errors":[{"message":"boom","extensions":{"code":"E_BOOM"}}]}"#,
+            br#"{"data":{"items":[{"id":7,"title":"old","mode":"open","label":null}]}}"#,
             br#"{"errors":[{"message":"first"},{"message":"second"}],"data":null}"#,
             br#"{"errors":[{"extensions":{"code":"ONLY_CODE"}}]}"#,
             br#"{"errors":["non-object"]}"#,
