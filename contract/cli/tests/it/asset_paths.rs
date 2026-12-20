@@ -381,40 +381,51 @@ fn literal_svg_images_are_build_inputs_even_before_the_file_exists() {
 }
 
 #[test]
-fn svg_image_build_inputs_are_reported_to_cargo() {
-    const CHILD: &str = "EXACT_TEST_SVG_RERUN";
+fn cargo_tracks_svg_images_and_api_settings() {
+    use std::fs::write;
+    const CHILD: &str = "EXACT_TEST_RERUN";
     if let Some(entry) = std::env::var_os(CHILD) {
         contract::rerun_if_changed(std::path::Path::new(&entry));
         return;
     }
-    let dir = AppDir::new(&app(concat!(
+    let images = app(concat!(
         "      image \"assets/picture.svg\"\n",
         "      image \"deck/nested/missing.svg\"\n",
-    )));
-    std::fs::write(dir.0.join("assets/picture.svg"), "<svg/>").unwrap();
+    ));
+    let api = r#"api demo:
+  url "{env:TEST_API_BASE}"
+  source ping() -> string:
+    get "/ping""#;
+    let dir = AppDir::new(&format!("{api}\n{images}"));
+    let root = &dir.0;
+    write(root.join("assets/picture.svg"), "<svg/>").unwrap();
+    let manifest = r#"{"app":{"id":"org.example.api","name":"API"},"env":["TEST_API_BASE"]}"#;
+    write(root.join("app.json"), manifest).unwrap();
+    write(root.join(".env"), "TEST_API_BASE=https://stage.example").unwrap();
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "asset_paths::svg_image_build_inputs_are_reported_to_cargo",
+            "asset_paths::cargo_tracks_svg_images_and_api_settings",
             "--nocapture",
         ])
-        .env(CHILD, dir.0.join("app.contract"))
+        .env(CHILD, root.join("app.contract"))
+        .env_remove("TEST_API_BASE")
         .env_remove("EXACT_BAKE_PACKAGE_DIR")
         .output()
         .unwrap();
     assert!(child.status.success(), "{child:?}");
     let output = String::from_utf8(child.stdout).unwrap();
-    for line in [
-        format!(
-            "cargo:rerun-if-changed={}",
-            dir.0.join("assets/picture.svg").display()
-        ),
-        format!(
-            "cargo:metadata=exact-optional-input={}",
-            dir.0.join("deck/nested/missing.svg").display()
-        ),
-        format!("cargo:rerun-if-changed={}", dir.0.display()),
-    ] {
-        assert!(output.lines().any(|found| found == line), "{output}");
+    let check = |line: String| assert!(output.lines().any(|s| s == line), "{output}");
+    check("cargo:rerun-if-env-changed=TEST_API_BASE".into());
+    check(format!("cargo:rerun-if-changed={}", root.display()));
+    let expect = |directive: &str, file: &str| {
+        let path = root.join(file);
+        check(format!("cargo:{directive}={}", path.display()));
+    };
+    for file in ["assets/picture.svg", "app.json", ".env"] {
+        expect("rerun-if-changed", file);
+    }
+    for file in ["deck/nested/missing.svg", ".env.local"] {
+        expect("metadata=exact-optional-input", file);
     }
 }
