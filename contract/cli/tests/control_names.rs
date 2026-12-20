@@ -135,6 +135,22 @@ fn every_unnamed_control_is_refused_by_its_reason_and_every_name_is_seen() {
     assert_eq!((REFUSED.len(), ACCEPTED.len()), (27, 19));
 }
 
+#[test]
+fn icon_buttons_read_the_last_image_label_with_or_without_merging() {
+    for (merge, id) in [
+        ("", "lower-control-image-unnamed"),
+        (" a11y-merge=true", "lower-a11y-merge-empty"),
+    ] {
+        for (first, last) in [("alt", "aria-label"), ("aria-label", "alt")] {
+            let button = format!("button press=go{merge}\n  image \"symbol:add\"");
+            let blank = app(&format!("{button} {first}=\"Add\" {last}=\"\""));
+            assert_eq!(contract::compile(&blank).unwrap_err().id, id);
+            let named = app(&format!("{button} {first}=\"\" {last}=\"Add\""));
+            contract::compile(&named).unwrap();
+        }
+    }
+}
+
 /// The bare form of each refusal is warned of nowhere: the refusal replaced the warning.
 #[test]
 fn no_warning_says_what_the_refusal_says() {

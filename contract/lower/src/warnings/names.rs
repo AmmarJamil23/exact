@@ -1,20 +1,11 @@
 //! A control with no accessible name does not compile (LLP 1172.024 V11).
 //!
-//! A control is an element a person presses, edits or picks with: a `button`, a `link`, a
-//! text field (`input` of a text type, `textarea`), a checkbox or switch, a radio button, a slider
-//! (`range`), a date or time picker, a file picker, a `select` and each of its `option`s, and any
-//! element with a written widget role. Its name
-//! is the first of: a non-empty `aria-labelledby`; a non-empty `aria-label`; and, for a
-//! button, a link, an option and a role named from its content, that content: a text that is not the empty string, or
-//! an image with a non-empty `alt`, anywhere inside it. Nothing else names it: a
-//! `placeholder` is gone once the field holds text and is no `accessibilityLabel` on
-//! UIKit, and a symbol's own name is the glyph's ("plus"), not what the control does, and
-//! nothing on the web. This is WAI-ARIA's accessible name computation (accname 1.2 §4.3,
-//! steps 2B, 2C and 2F; HTML-AAM's `alt` for an image) cut to what UIKit also carries as
-//! a control's `accessibilityLabel`. A control hidden from assistive technology
-//! (`aria-hidden`) needs none. A name the compiler cannot see is accepted: a text or label
-//! bound to state (whether it is empty at run time is the walk's to read), and a use or
-//! slot left unexpanded. A drawn shape takes its activation from a named control around it.
+//! A widget needs a label or, for a role named from content, visible
+//! text or a named image. Neither a placeholder nor a symbol's glyph
+//! name tells a screen reader what the control does (AccName §4.3).
+//! Check literal names here. The hostless walk checks bound names.
+//! Hidden controls need no name. A named control around a drawn shape
+//! supplies its activation.
 
 use super::BOXES;
 use crate::LowerError;
@@ -128,7 +119,8 @@ fn hidden(attrs: &[Attr]) -> bool {
 
 /// Whether an element names itself.
 fn own(attrs: &[Attr]) -> bool {
-    given(attrs, "aria-labelledby") || given(attrs, "aria-label")
+    given(attrs, "aria-labelledby")
+        || crate::a11y_merge::explicit_label(attrs).is_some_and(|label| !blank(label))
 }
 
 /// Why `nodes` give no name as content, or `None` when one of them does. An `if`, `for` or
@@ -150,7 +142,7 @@ fn content(nodes: &[Node], in_svg: bool) -> Option<Unnamed> {
                     Some(v) => blank(v).then_some(Unnamed::Nothing),
                     None => content(children, in_svg),
                 },
-                "image" => (!given(attrs, "alt")).then_some(Unnamed::Image),
+                "image" => Some(Unnamed::Image),
                 // An `svg`'s shapes are drawn and read as nothing; its `text` is words.
                 "svg" => content(children, true).min(Some(Unnamed::Image)),
                 "blockquote" | "ul" | "ol" | "li" => content(children, in_svg),
