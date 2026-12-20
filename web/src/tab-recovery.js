@@ -1,4 +1,4 @@
-const doc=root.getRootNode();
+const doc=root.getRootNode(),scope=root.body??root;
 const groups=Object.keys(rules).map(r=>'[role='+r+']').join(',');
 const group=n=>n.closest?.(groups);
 const mount=root.nodeType===1?root:null;
@@ -14,15 +14,12 @@ function members(p){
 const eligible=n=>!n.closest(':disabled,[inert],[aria-disabled=true],dialog:not([open])')&&
     n.checkVisibility({visibilityProperty:1})&&[...n.getClientRects()].some(r=>r.width*r.height);
 const state=new WeakMap();
-let focused=doc.activeElement;
-(root.body??root)._blurTabs=id=>{
-    if(id===undefined||focused?.id===id)focused=null;
-};
+scope._tabFocus=doc.activeElement;
 function update(p){
     if(!p?.isConnected||!root.contains(p)||p.hasAttribute('data-exact-key')||
         p.closest('[data-exact-tabs]')!==mount)return;
     const all=members(p),live=new Set(all.filter(eligible)),active=doc.activeElement;
-    const prev=state.get(p),old=prev?.stop;
+    const prev=state.get(p),old=prev?.stop,focused=scope._tabFocus;
     const lost=old&&old===focused&&!live.has(old);
     const take=lost&&(!active||active===doc.body||active===old);
     let stop=live.has(active)?active:null;
@@ -38,17 +35,17 @@ function update(p){
         const index=n===stop?0:-1;
         if(n.tabIndex!==index)n.tabIndex=index;
     }
-    if(lost)focused=null;
+    if(lost)scope._tabFocus=null;
     if(take)stop?.focus();
 }
 root.addEventListener('focusin',e=>{
-    focused=e.target;
-    update(group(focused));
+    scope._tabFocus=e.target;
+    update(group(e.target));
 });
 root.addEventListener('focusout',e=>{
-    if(e.relatedTarget)focused=null;
+    if(e.relatedTarget)scope._tabFocus=null;
     else queueMicrotask(()=>{
-        if(focused===e.target&&eligible(focused))focused=null;
+        if(scope._tabFocus===e.target&&eligible(e.target))scope._tabFocus=null;
     });
 });
 function scan(node,dirty){
