@@ -583,6 +583,18 @@ mod tests {
     }
 
     #[test]
+    fn record_defaults_respect_refinements_without_a_constructor() {
+        for field in ["number where 0..10 = 11", r#"string where !isEmpty = """#] {
+            let src =
+                format!("type Note = {{ n: {field} }}\ncomponent App:\n  view:\n    text \"ok\"\n");
+            let file = contract_syntax::parse(&src).unwrap();
+            let error = crate::check(&file, |_| false).err().expect(field);
+            assert_eq!(error.id, "type-refinement-violated");
+            assert_eq!(error.span.col, src.rfind("= ").unwrap() as u32 + 3);
+        }
+    }
+
+    #[test]
     fn record_defaults_reach_task_and_sequence_expressions() {
         let file = contract_syntax::parse(
             r#"type Cue = { id: string, on: bool = true, ms: number = 120 }
