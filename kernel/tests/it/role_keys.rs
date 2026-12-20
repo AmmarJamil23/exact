@@ -193,7 +193,8 @@ fn shared_role_key_cases() {
                             let answer =
                                 kernel.role_step(view, key, axis, |_| true).or_else(|| {
                                     let mut typed = TypeAhead::default();
-                                    let step = kernel.role_type_ahead(view, key, 0., &mut typed)?;
+                                    let step =
+                                        kernel.role_type_ahead(view, key, 0., &mut typed, &[])?;
                                     step.order.first().map(|&id| (id, step.press))
                                 });
                             let want = case.expected.as_ref().unwrap();
@@ -220,7 +221,7 @@ fn shared_role_key_cases() {
                                 .values()
                                 .copied()
                                 .filter(|id| {
-                                    kernel.role_tab_stop(*id, focused, |_| true) == Some(true)
+                                    kernel.role_tab_stop(*id, focused, &[], |_| true) == Some(true)
                                 })
                                 .collect();
                             let expected: Vec<_> = case.stop.iter().map(|id| ids[id]).collect();
@@ -254,8 +255,8 @@ fn host_focusability_inert_and_display_filter_destinations_and_entry() {
         kernel.role_step(a, "ArrowRight", None, |id| id != b),
         Some((c, false))
     );
-    assert_eq!(kernel.role_tab_stop(b, None, |id| id != a), Some(true));
-    assert_eq!(kernel.role_tab_stop(a, Some(a), |_| false), Some(true));
+    assert_eq!(kernel.role_tab_stop(b, None, &[], |id| id != a), Some(true));
+    assert_eq!(kernel.role_tab_stop(a, Some(a), &[], |_| false), Some(true));
     for prop in [
         PropId::Inert,
         PropId::Disabled,
@@ -309,7 +310,7 @@ fn host_focusability_inert_and_display_filter_destinations_and_entry() {
         kernel.role_step(a, "ArrowRight", None, |_| true),
         Some((a, false))
     );
-    assert_eq!(kernel.role_tab_stop(a, None, |_| true), Some(false));
+    assert_eq!(kernel.role_tab_stop(a, None, &[], |_| true), Some(false));
     kernel
         .apply(
             4,
@@ -357,7 +358,7 @@ fn host_focusability_inert_and_display_filter_destinations_and_entry() {
         kernel.role_step(a, "ArrowRight", None, |_| true),
         Some((a, false))
     );
-    assert_eq!(kernel.role_tab_stop(a, None, |_| true), Some(false));
+    assert_eq!(kernel.role_tab_stop(a, None, &[], |_| true), Some(false));
 }
 
 /// Home and End go to the first and last member the host can focus, which
@@ -397,11 +398,11 @@ fn home_and_end_reach_the_first_member_the_host_can_focus() {
         Some((b, false))
     );
     assert_eq!(
-        kernel.role_step_order(b, "Home", None).unwrap().order,
+        kernel.role_step_order(b, "Home", None, &[]).unwrap().order,
         vec![a, b, c]
     );
     assert_eq!(
-        kernel.role_step_order(b, "End", None).unwrap().order,
+        kernel.role_step_order(b, "End", None, &[]).unwrap().order,
         vec![c, b, a]
     );
 }
@@ -460,11 +461,19 @@ fn native_radios_in_a_radiogroup_are_no_painted_members() {
                 None,
                 "{id} {key}"
             );
-            assert_eq!(kernel.role_step_order(id, key, None), None, "{id} {key}");
+            assert_eq!(
+                kernel.role_step_order(id, key, None, &[]),
+                None,
+                "{id} {key}"
+            );
         }
         for focused in [None, Some(3), Some(id)] {
-            assert_eq!(kernel.role_tab_stop(id, focused, |_| true), None, "{id}");
-            assert_eq!(kernel.role_tab_order(id, focused), None, "{id}");
+            assert_eq!(
+                kernel.role_tab_stop(id, focused, &[], |_| true),
+                None,
+                "{id}"
+            );
+            assert_eq!(kernel.role_tab_order(id, focused, &[]), None, "{id}");
         }
         assert_eq!(kernel.role_recovery_order(id), None, "{id}");
     }
@@ -804,6 +813,9 @@ fn watch_focus_captures_reordered_order_at_removal_commit_boundary() {
             ],
         )
         .unwrap();
+        let step = k.role_step_order(a, "ArrowRight", None, &[dlg]).unwrap();
+        assert_eq!(step.order.first().copied(), hide_outer.then_some(c));
+        assert_eq!(k.role_tab_stop(a, None, &[dlg], |_| true), Some(hide_outer));
         let removed = k.take_removed_focus();
         assert_eq!(removed.is_some(), hide_outer, "hide_outer={hide_outer}");
         if hide_outer {
@@ -859,7 +871,7 @@ fn a_letter_in_a_menu_steps_to_the_item_it_starts() {
     let mut typed = TypeAhead::default();
     let mut at = ids["Cortana"];
     let mut step = |key: &str, now: f64| {
-        let order = kernel.role_type_ahead(at, key, now, &mut typed)?.order;
+        let order = kernel.role_type_ahead(at, key, now, &mut typed, &[])?.order;
         if let Some(first) = order.first() {
             at = *first;
         }
@@ -881,13 +893,13 @@ fn a_letter_in_a_menu_steps_to_the_item_it_starts() {
     // The menu itself, no item of it focused, searches from its first item.
     let mut typed = TypeAhead::default();
     let from_menu = kernel
-        .role_type_ahead(ids["menu"], "d", 0., &mut typed)
+        .role_type_ahead(ids["menu"], "d", 0., &mut typed, &[])
         .unwrap()
         .order;
     assert_eq!(from_menu, [ids["Data"], ids["Dora"]]);
     let mut typed = TypeAhead::default();
     assert_eq!(
-        kernel.role_type_ahead(ids["Ada"], "Tab", 0., &mut typed),
+        kernel.role_type_ahead(ids["Ada"], "Tab", 0., &mut typed, &[]),
         None
     );
     assert_eq!(

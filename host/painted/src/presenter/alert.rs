@@ -104,9 +104,13 @@ impl<D: DataSource> Presenter<D> {
         crate::paint::look::neutral() && !self.has_windows() && !self.has_bars()
     }
     pub(super) fn alert_roots(&self) -> Vec<ViewId> {
+        self.open_roots(true)
+    }
+    fn open_roots(&self, include_modals: bool) -> Vec<ViewId> {
         let k = self.host.kernel();
         self.alerts
             .iter()
+            .filter(|a| include_modals || !a.modal)
             .filter_map(|a| k.node_by_key(a.key).map(|n| n.id))
             .collect()
     }
@@ -218,18 +222,14 @@ impl<D: DataSource> Presenter<D> {
             .map(|open| open.modal)
     }
     fn sync_shown_popovers(&mut self) -> Result<(), String> {
-        let ids: Vec<ViewId> = self
-            .alerts
-            .iter()
-            .filter(|a| !a.modal)
-            .filter_map(|a| self.host.kernel().node_by_key(a.key).map(|n| n.id))
-            .collect();
-        self.host.show_authored_popovers(ids)
+        self.host.show_authored_popovers(self.open_roots(false))
     }
     fn alert_kind(&self, id: ViewId, modal: bool) -> Option<Kind> {
         let k = self.host.kernel();
         let n = k.node(id)?;
-        if n.props.bool(PropId::Inert) == Some(true) || self.parent_inert(id) {
+        if n.props.bool(PropId::Inert) == Some(true)
+            || self.parent_inert(id) && (!modal || !self.host.navigation_root_active(id))
+        {
             return None;
         }
         if !modal {

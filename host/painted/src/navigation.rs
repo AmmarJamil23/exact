@@ -628,6 +628,7 @@ impl Navigation {
         // above it does not hide: the menu a shell shows in its own window,
         // which the page counts closed, holds a tooltip written in it.
         let mut in_shown = false;
+        let mut modal = false;
         while let Some(id) = at {
             let Some(node) = kernel.node(id) else { break };
             let (mut hidden, inert) = self
@@ -643,7 +644,11 @@ impl Navigation {
             // What a shell's bar stands for shows in the bar, not the page.
             let gone = closed || lifted && self.lifted.contains(&id);
             result.0 |= hidden || gone;
-            result.1 |= inert || gone || node.props.bool(PropId::Inert) == Some(true);
+            result.1 |= inert || gone || !modal && node.props.bool(PropId::Inert) == Some(true);
+            // A modal escapes authored inert ancestors. Covered routes still block input.
+            modal |= !popover
+                && node.props.str(PropId::SemanticTag) == Some("dialog")
+                && !kernel.is_closed_dialog(id);
             result.2 |= Some(id) == self.arriving;
             if roots.contains(&id) {
                 break;

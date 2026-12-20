@@ -616,7 +616,7 @@ impl<D: DataSource> Bridge<D> {
         let json = self.host.as_ref().and_then(|h| {
             let kernel = h.runner().kernel();
             let stop = kernel
-                .role_tab_order(view, (focused != 0).then_some(focused))
+                .role_tab_order(view, (focused != 0).then_some(focused), &[])
                 .map(|s| {
                     format!(
                         "{{\"group\":{},\"role\":\"{}\",\"held\":{},\"order\":[{}]}}",
@@ -627,7 +627,7 @@ impl<D: DataSource> Bridge<D> {
                     )
                 });
             let step = (!key.is_empty())
-                .then(|| kernel.role_step_order(view, &key, None))
+                .then(|| kernel.role_step_order(view, &key, None, &[]))
                 .flatten()
                 .map(|s| {
                     format!(

@@ -595,7 +595,7 @@ pub struct RoleStep {
     pub group: ViewId,
     /// The group's role, a row of the `roles` table.
     pub role: &'static str,
-    /// The eligible members the key moves to, in the order they are tried.
+    /// The eligible members in key order. As for recovery, stop at the host's open roots.
     /// Home's and End's hold the focused member in its place when it is
     /// eligible: reached first, it is that end and the key moves nothing.
     pub order: Vec<ViewId>,
@@ -806,6 +806,11 @@ impl Kernel {
         None
     }
 
+    fn member_group(&self, view: ViewId) -> Option<(ViewId, &'static crate::RoleKeys)> {
+        self.role_group(view, true)
+            .or_else(|| self.role_group(view, false))
+    }
+
     fn role_members(&self, group: ViewId, row: &crate::RoleKeys) -> Vec<ViewId> {
         let Some(node) = self.node(group) else {
             return Vec::new();
@@ -958,10 +963,6 @@ impl Kernel {
             && self.hidden_in(view, true, shown) == Some(false)
     }
 
-    fn role_eligible(&self, view: ViewId) -> bool {
-        self.role_eligible_in(view, &[])
-    }
-
     /// The first answer `found` gives at `view` or, walking up, its nearest
     /// ancestor.
     fn closest<T>(&self, view: ViewId, found: impl Fn(&NodeRef<'_>) -> Option<T>) -> Option<T> {
@@ -1011,7 +1012,7 @@ impl Kernel {
             let role = node.props.str(PropId::AccessibilityRole);
             matches!(role, Some("tablist" | "menu")).then_some(())
         };
-        if !self.role_eligible(invoker)
+        if !self.role_eligible_in(invoker, &[])
             || self.role_menu_disabled(invoker)
             || self.closest(invoker, grouped).is_some()
         {
@@ -1035,7 +1036,7 @@ impl Kernel {
         axis: Option<crate::RoleAxis>,
         mut can_focus: impl FnMut(ViewId) -> bool,
     ) -> Option<(ViewId, bool)> {
-        let step = self.role_step_order(view, key, axis)?;
+        let step = self.role_step_order(view, key, axis, &[])?;
         let to = step
             .order
             .into_iter()
@@ -1045,12 +1046,13 @@ impl Kernel {
     }
 
     /// `role_step` for a host that applies its "can focus" itself: the
-    /// eligible members the key moves to, in the order they are tried.
+    /// eligible members in key order. As for recovery, stop at the host's open roots.
     pub fn role_step_order(
         &self,
         view: ViewId,
         key: &str,
         axis: Option<crate::RoleAxis>,
+        shown: &[ViewId],
     ) -> Option<RoleStep> {
         use crate::{Direction, RoleAxis};
         let (group, row, forward) = [true, false].into_iter().find_map(|children| {
@@ -1074,33 +1076,25 @@ impl Kernel {
             };
             Some((group, row, forward))
         })?;
-        let members = self.role_members(group, row);
-        let at = members.iter().position(|id| *id == view)?;
-        let (before, after) = (&members[..at], &members[at + 1..]);
-        // Past one end, around from the other when the row wraps.
-        let around = |part: &[ViewId]| if row.wraps { part.to_vec() } else { Vec::new() };
-        let order: Vec<ViewId> = match forward {
-            Some(true) => after.iter().copied().chain(around(before)).collect(),
-            Some(false) => before
-                .iter()
-                .rev()
-                .copied()
-                .chain(around(after).into_iter().rev())
-                .collect(),
-            // Home and End go to the first and last eligible member the host
-            // can focus (D1), which only the host's predicate settles: every
-            // member from that end, the focused one in its place. Reached
-            // first, it is that end and the key moves nothing.
-            None if key == "Home" => members,
-            None => members.into_iter().rev().collect(),
-        };
+        let mut order = self.role_members(group, row);
+        if forward == Some(false) || key == "End" {
+            order.reverse();
+        }
+        // Home and End include the current member. An arrow starts just past it.
+        if forward.is_some() {
+            let start = order.iter().position(|id| *id == view)? + 1;
+            if row.wraps {
+                order.rotate_left(start);
+                order.pop();
+            } else {
+                order.drain(..start);
+            }
+        }
+        order.retain(|id| self.role_eligible_in(*id, shown));
         Some(RoleStep {
             group,
             role: row.role,
-            order: order
-                .into_iter()
-                .filter(|id| self.role_eligible(*id))
-                .collect(),
+            order,
             press: row.press && forward.is_some(),
         })
     }
@@ -1112,9 +1106,7 @@ impl Kernel {
 
     /// Recovery order within an open top-layer root's visibility and inert boundary.
     pub fn role_recovery_order_in(&self, view: ViewId, shown: &[ViewId]) -> Option<RoleRecovery> {
-        let (group, row) = self
-            .role_group(view, true)
-            .or_else(|| self.role_group(view, false))?;
+        let (group, row) = self.member_group(view)?;
         let group_key = self.node(group)?.key;
         let members = self.role_members(group, row);
         let at = members.iter().position(|id| *id == view)?;
@@ -1183,17 +1175,14 @@ impl Kernel {
         key: &str,
         now_ms: f64,
         typed: &mut TypeAhead,
+        shown: &[ViewId],
     ) -> Option<RoleStep> {
         let role = self.node(view)?.props.str(PropId::AccessibilityRole);
         let (group, row) = crate::ROLE_KEYS
             .iter()
             .find(|row| row.descendants && role == Some(row.role))
             .map(|row| (view, row))
-            .or_else(|| {
-                [true, false]
-                    .into_iter()
-                    .find_map(|children| self.role_group(view, children))
-            })
+            .or_else(|| self.member_group(view))
             .filter(|(_, row)| row.type_ahead)?;
         let fresh = typed.at_ms.is_some_and(|at| now_ms - at <= TYPE_AHEAD_MS);
         if key.chars().count() != 1 || key == " " && !fresh {
@@ -1230,7 +1219,7 @@ impl Kernel {
             .copied()
             .filter(|id| {
                 !(again && *id == view)
-                    && (*id == view || self.role_eligible(*id))
+                    && (*id == view || self.role_eligible_in(*id, shown))
                     && label(*id).starts_with(&prefix)
             })
             .collect();
@@ -1251,24 +1240,27 @@ impl Kernel {
         &self,
         view: ViewId,
         focused: Option<ViewId>,
+        shown: &[ViewId],
         mut can_focus: impl FnMut(ViewId) -> bool,
     ) -> Option<bool> {
-        let stop = self.role_tab_order(view, focused)?;
-        let stop = if stop.held {
-            stop.order.first().copied()
-        } else {
-            stop.order.into_iter().find(|id| can_focus(*id))
-        };
-        Some(stop == Some(view))
+        let stop = self.role_tab_order(view, focused, shown)?;
+        let first = stop
+            .order
+            .into_iter()
+            .find(|id| stop.held || can_focus(*id));
+        Some(first == Some(view))
     }
 
     /// `role_tab_stop` for a host that applies its "can focus" itself:
     /// `view`'s group and the members that can be its stop, in the order
     /// they are tried.
-    pub fn role_tab_order(&self, view: ViewId, focused: Option<ViewId>) -> Option<RoleStop> {
-        let (group, row) = self
-            .role_group(view, true)
-            .or_else(|| self.role_group(view, false))?;
+    pub fn role_tab_order(
+        &self,
+        view: ViewId,
+        focused: Option<ViewId>,
+        shown: &[ViewId],
+    ) -> Option<RoleStop> {
+        let (group, row) = self.member_group(view)?;
         let stop = |held, order| RoleStop {
             group,
             role: row.role,
@@ -1292,7 +1284,7 @@ impl Kernel {
         // The named member first, then the rest in tree order.
         let (named, rest): (Vec<_>, Vec<_>) = all
             .into_iter()
-            .filter(|id| allowed(*id) && self.role_eligible(*id))
+            .filter(|id| allowed(*id) && self.role_eligible_in(*id, shown))
             .partition(|id| {
                 self.node(*id).is_some_and(|n| {
                     n.props.bool(entry) == Some(true) || n.props.str(entry) == Some("true")

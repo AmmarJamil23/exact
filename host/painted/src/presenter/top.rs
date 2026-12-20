@@ -1046,7 +1046,6 @@ impl<D: DataSource> Presenter<D> {
     /// none, from the first. Whether a row took it: one that starts none, or
     /// Space with no search under way, goes on to the menu's other keys.
     fn surface_type_ahead(&mut self, name: &str, now_ms: f64) -> bool {
-        let held = self.modifiers();
         let Some(open) = self
             .top
             .open
@@ -1055,18 +1054,10 @@ impl<D: DataSource> Presenter<D> {
         else {
             return false;
         };
-        if held.ctrl || held.alt || held.meta {
-            return false;
-        }
         let from = open
             .focused
             .map_or(open.node, |i| open.layout.targets[i].node);
-        let mut typed = std::mem::take(&mut self.type_ahead);
-        let step = self
-            .host
-            .kernel()
-            .role_type_ahead(from, name, now_ms, &mut typed);
-        self.type_ahead = typed;
+        let step = self.menu_match(from, name, now_ms);
         let (Some(step), Some(open)) = (step, self.top.open.as_mut()) else {
             return false;
         };

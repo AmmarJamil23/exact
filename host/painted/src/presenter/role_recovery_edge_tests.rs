@@ -991,9 +991,8 @@ fn non_contiguous_interaction_batches_do_not_swallow_intervening_commits() {
 
 #[test]
 fn top_layer_dialog_under_hidden_ancestor_recovers_focus() {
-    // Reviewer B #5: removing a focused tab inside an open top-layer dialog whose outer page
-    // container has a hidden placement (matching focus_rendered_tests) or visibility: hidden
-    // ancestor (overridden on the dialog) must recover focus to the surviving neighbour C.
+    // The modal escapes the inert page. ArrowRight must reach B
+    // before deleting it moves focus to its surviving neighbour C.
     const SOURCE: &str = r#"component App
   state tabs = ["a", "b", "c"]
   action dropB
@@ -1001,7 +1000,7 @@ fn top_layer_dialog_under_hidden_ancestor_recovers_focus() {
   view
     column width=480 height=400
       button "Open" id="open" testId="open" commandfor="dlg" command="show-modal" width=100 height=40
-      column testId="outer" visibility="hidden"
+      column testId="outer" visibility="hidden" inert=true
         dialog id="dlg" testId="dlg" visibility="visible" aria-label="Tabs" width=300 height=160
           row role="tablist" aria-label="Dlg tabs"
             for t in tabs key=t
@@ -1015,7 +1014,9 @@ fn top_layer_dialog_under_hidden_ancestor_recovers_focus() {
     p.brush
         .placements
         .insert(outer, crate::placement::Placement::Hidden);
-    assert!(p.set_focus(Some(id(&p, "b")), 1.).is_none());
+    assert_eq!(p.focus(), Some(id(&p, "a")));
+    p.key_down("ArrowRight", 1.);
+    assert_eq!(p.focus(), Some(id(&p, "b")));
     p.key_down(" ", 2.);
     p.run_commands(|| ());
     assert_eq!(

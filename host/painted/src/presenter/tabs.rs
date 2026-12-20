@@ -47,51 +47,7 @@ impl<D: DataSource> Presenter<D> {
             && (boxed.contains(&id) || self.inline_shown(id))
     }
 
-    pub(super) fn tab_key(&mut self, id: ViewId, name: &str, now_ms: f64) -> bool {
-        let held = self.modifiers();
-        if held.ctrl || held.alt || held.meta {
-            return false;
-        }
-        // The kernel answers `None` for a view or key that is not a group's.
-        let Some(step) = self.host.kernel().role_step_order(id, name, None) else {
-            return false;
-        };
-        let boxed = self.shown_boxes();
-        let next = step
-            .order
-            .into_iter()
-            .find(|id| self.role_focusable(*id, &boxed))
-            .unwrap_or(id);
-        if next != id {
-            if let Some(error) = self.set_focus(Some(next), now_ms) {
-                eprintln!("exact: {error}");
-            }
-            if step.press {
-                self.note_press(next);
-                self.activate_with(next, now_ms, false);
-            }
-        }
-        true
-    }
-
-    /// A printable key at a menu's item moves the focus to the next item it starts
-    /// (`Kernel::role_type_ahead`). Whether the key was the menu's; one that starts no item, or
-    /// Space with no search under way, is left to the page.
-    pub(super) fn type_ahead_key(&mut self, id: ViewId, name: &str, now_ms: f64) -> bool {
-        let held = self.modifiers();
-        if held.ctrl || held.alt || held.meta {
-            return false;
-        }
-        let mut typed = std::mem::take(&mut self.type_ahead);
-        let step = self
-            .host
-            .kernel()
-            .role_type_ahead(id, name, now_ms, &mut typed);
-        self.type_ahead = typed;
-        // Only for a menu's key: the shown boxes lay the page out.
-        let Some(step) = step else {
-            return false;
-        };
+    fn move_in_group(&mut self, id: ViewId, step: exact_kernel::RoleStep, now_ms: f64) -> bool {
         let boxed = self.shown_boxes();
         let Some(next) = step
             .order
@@ -104,14 +60,55 @@ impl<D: DataSource> Presenter<D> {
             if let Some(error) = self.set_focus(Some(next), now_ms) {
                 eprintln!("exact: {error}");
             }
+            if step.press {
+                self.note_press(next);
+                self.activate_with(next, now_ms, false);
+            }
         }
         true
+    }
+
+    pub(super) fn tab_key(&mut self, id: ViewId, name: &str, now_ms: f64) -> bool {
+        let held = self.modifiers();
+        if held.ctrl || held.alt || held.meta {
+            return false;
+        }
+        let shown = self.alert_roots();
+        let Some(step) = self.host.kernel().role_step_order(id, name, None, &shown) else {
+            return false;
+        };
+        self.move_in_group(id, step, now_ms);
+        true
+    }
+
+    /// A printable key that matches no menu item is left to the page.
+    pub(super) fn type_ahead_key(&mut self, id: ViewId, name: &str, now_ms: f64) -> bool {
+        self.menu_match(id, name, now_ms)
+            .is_some_and(|step| self.move_in_group(id, step, now_ms))
+    }
+
+    pub(super) fn menu_match(
+        &mut self,
+        id: ViewId,
+        name: &str,
+        now_ms: f64,
+    ) -> Option<exact_kernel::RoleStep> {
+        let held = self.modifiers();
+        if held.ctrl || held.alt || held.meta {
+            return None;
+        }
+        let shown = self.alert_roots();
+        self.host
+            .kernel()
+            .role_type_ahead(id, name, now_ms, &mut self.type_ahead, &shown)
     }
 
     pub(super) fn tab_stop(&self, id: ViewId, boxed: &BTreeSet<ViewId>) -> bool {
         self.host
             .kernel()
-            .role_tab_stop(id, self.focus, |id| self.role_focusable(id, boxed))
+            .role_tab_stop(id, self.focus, &self.alert_roots(), |id| {
+                self.role_focusable(id, boxed)
+            })
             .unwrap_or_else(|| self.focus_stop(id, boxed))
     }
 
