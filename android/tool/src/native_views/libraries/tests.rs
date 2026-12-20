@@ -50,6 +50,11 @@ manifest = '''<manifest xmlns:android="http://schemas.android.com/apk/res/androi
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
 </manifest>'''
 one = Path('modules/one/android')
+damaged = one/'unreadable.aar'
+with zipfile.ZipFile(damaged, 'w') as z:
+    for name in ['AndroidManifest.xml', 'res/raw/text.txt', 'classes.jar']:
+        z.writestr(name, 'before')
+damaged.write_bytes(damaged.read_bytes().replace(b'before', b'broken'))
 with zipfile.ZipFile(one/'map.aar', 'w') as z:
     z.writestr('AndroidManifest.xml', manifest)
     for path in ['proguard.txt', 'jni/arm64-v8a/librender.so', 'prefab/modules/render/include/map.hpp',
@@ -84,6 +89,9 @@ fn expect_issue(path: &str, problem: &str, remedy: &str) {
 #[test]
 fn seeded_aar_bad_jar_and_manifest_do_not_hide_other_entries() {
     for path in [
+        "one -> unreadable.aar!/AndroidManifest.xml",
+        "one -> unreadable.aar!/res/raw/text.txt",
+        "one -> unreadable.aar!/classes.jar",
         "one -> map.aar!/libs/empty.jar",
         "two -> broken.aar",
         "two -> empty.jar",
@@ -91,7 +99,9 @@ fn seeded_aar_bad_jar_and_manifest_do_not_hide_other_entries() {
     ] {
         expect_issue(&format!("local/{path}:"), "Supply", "valid");
     }
-    assert!(!report().contains("Traceback"));
+    for error in ["Traceback", "Set a qualified package name"] {
+        assert!(!report().contains(error), "{}", report());
+    }
 }
 
 #[test]
@@ -101,43 +111,27 @@ fn seeded_aar_feature_after_an_unsupported_component() {
     expect_issue(path, "uses-feature android.hardware.wifi", "Use a library");
 }
 
-fn unsupported_entry(file: &str, remedy: &str) {
-    expect_issue(
-        &format!("local/one -> map.aar!/{file}:"),
-        "unsupported",
-        remedy,
-    );
-}
-
 #[test]
-fn seeded_aar_consumer_rules() {
-    unsupported_entry("proguard.txt", "without consumer shrinker rules");
-}
-
-#[test]
-fn seeded_aar_native_code() {
-    unsupported_entry(
-        "jni/arm64-v8a/librender.so",
-        "without native shared objects",
-    );
-}
-
-#[test]
-fn seeded_aar_prefab() {
-    unsupported_entry(
-        "prefab/modules/render/include/map.hpp",
-        "without Prefab files",
-    );
-}
-
-#[test]
-fn seeded_aar_resource_path() {
-    unsupported_entry("res/../escape.xml", "supported resource paths");
-}
-
-#[test]
-fn seeded_aar_assets() {
-    unsupported_entry("assets/map.json", "without embedded assets");
+fn seeded_aar_reports_unsupported_entries_with_remedies() {
+    for (file, remedy) in [
+        ("proguard.txt", "without consumer shrinker rules"),
+        (
+            "jni/arm64-v8a/librender.so",
+            "without native shared objects",
+        ),
+        (
+            "prefab/modules/render/include/map.hpp",
+            "without Prefab files",
+        ),
+        ("res/../escape.xml", "supported resource paths"),
+        ("assets/map.json", "without embedded assets"),
+    ] {
+        expect_issue(
+            &format!("local/one -> map.aar!/{file}:"),
+            "unsupported",
+            remedy,
+        );
+    }
 }
 
 #[test]
