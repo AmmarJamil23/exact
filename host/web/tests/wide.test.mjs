@@ -680,12 +680,11 @@ check('the author\'s placeholder in the root route takes the detail pane while n
   // As the lowerer writes it: `display: none` but where the split shows it (LLP 1116.006 D2).
   const own = '<div navigationSplit="placeholder" id="own" style="display:none;gap:8px"><span id="own-text">Pick a person</span><button id="own-add">Add</button></div>';
   return inChrome(page(`<main id="nav" navigationKey="1" navigationBack="back" style="width:100%;height:100%;position:relative">${list('r1', 1, true, '', own)}${detail('r2', 2)}</main>`), async (evaluate, size) => {
-    const hit = `(e => document.elementFromPoint(box(e)[0] + box(e)[2] / 2, box(e)[1] + box(e)[3] / 2)?.id)`;
-    // Wide, nothing chosen: the author's box is the pane beside the list, its content centred and pressable; no host line.
-    // The pane starts where a detail would, past the list's divider, which the neutral look draws as a 1 px border
-    // inside the list's box, and ends at the window's edge.
-    expect(await evaluate(`[box('r1'), box('own'), shown('own'), Math.round(box('own-text')[0] + box('own-text')[2] / 2), ${hit}('own-add'), placeholder('nav'), document.getElementById('nav').hasAttribute('data-exact-split-empty')]`))
-      .toEqual([[0, 0, 320, 800], [320, 0, 960, 800], true, 800, 'own-add', null, false]);
+    // The pane fills the width past the list's divider. Round the centre once, even for an odd label width.
+    expect(await evaluate(`{
+      const centre = id => { const {x, y, width, height} = document.getElementById(id).getBoundingClientRect(); return [x + width / 2, y + height / 2]; };
+      [box('r1'), box('own'), shown('own'), Math.round(centre('own-text')[0]), document.elementFromPoint(...centre('own-add'))?.id, placeholder('nav'), document.getElementById('nav').hasAttribute('data-exact-split-empty')]
+    }`)).toEqual([[0, 0, 320, 800], [320, 0, 960, 800], true, 800, 'own-add', null, false]);
     // A narrower wide window: the pane follows.
     await size(1000);
     expect(await evaluate(`box('own')`)).toEqual([320, 0, 680, 800]);
