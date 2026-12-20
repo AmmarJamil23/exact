@@ -582,6 +582,7 @@ dependencies = [
  "exact-gpu-device",
  "exact-gpu-manifest",
  "exact-gpu-metal",
+ "libc",
  "objc2 0.6.5",
  "objc2-quartz-core 0.3.2",
 ]
