@@ -37,11 +37,6 @@ pub(crate) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
     let Some(vn) = file.vnext().filter(|vn| !vn.data_decls.is_empty()) else {
         return Ok(());
     };
-    let defaults = vn
-        .field_defaults
-        .iter()
-        .map(|((shape, field), value)| ((shape.as_str(), field.as_str()), value))
-        .collect();
 
     // Index shape-field refinements and top-level data refinements.
     let mut field_refinements: BTreeMap<(&str, &str), &ScalarRefinement> = BTreeMap::new();
@@ -62,7 +57,6 @@ pub(crate) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
         validate_one(
             decl,
             shapes,
-            &defaults,
             &field_refinements,
             data_refinements.get(decl.name.as_str()).copied(),
         )?;
@@ -73,7 +67,6 @@ pub(crate) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
 fn validate_one(
     decl: &DataDecl,
     shapes: &mut Shapes,
-    defaults: &BTreeMap<(&str, &str), &Expr>,
     field_refinements: &BTreeMap<(&str, &str), &ScalarRefinement>,
     refinement: Option<&ScalarRefinement>,
 ) -> Result<(), TypeError> {
@@ -115,7 +108,6 @@ fn validate_one(
     };
     let mut validator = Validator {
         shapes,
-        defaults,
         field_refinements,
         display,
         span: decl.span,
@@ -183,7 +175,6 @@ enum Input<'a> {
 
 struct Validator<'a> {
     shapes: &'a Shapes,
-    defaults: &'a BTreeMap<(&'a str, &'a str), &'a Expr>,
     field_refinements: &'a BTreeMap<(&'a str, &'a str), &'a ScalarRefinement>,
     display: &'a str,
     span: Span,
@@ -397,9 +388,11 @@ impl Validator<'_> {
         for (fname, fty) in fields {
             let key = (shape_name, fname.as_str());
             let child_ptr = append_ptr(ptr, fname);
-            let input = by_key
-                .remove(fname.as_str())
-                .or_else(|| self.defaults.get(&key).map(|expr| Input::Inline(expr)));
+            let input = by_key.remove(fname.as_str()).or_else(|| {
+                self.shapes
+                    .field_default(shape_name, fname)
+                    .map(Input::Inline)
+            });
             let (val, at) = match input {
                 Some(Input::Json(v)) => (self.validate(v, fty, &child_ptr)?, span),
                 Some(Input::Inline(v)) => (self.eval(v, fty, &child_ptr)?, v.span()),

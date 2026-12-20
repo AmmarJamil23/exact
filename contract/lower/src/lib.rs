@@ -247,7 +247,6 @@ pub(crate) struct Lowerer<'a> {
     pub b: PlanBuilder,
     window_margin_themes: std::cell::OnceCell<Vec<exact_kernel_style::style::theme::Table>>,
     margin_values: &'a BTreeMap<Span, (Span, Box<str>)>,
-    field_defaults: Option<&'a BTreeMap<(String, String), Expr>>,
     pub theme: Vec<theme::ThemeEntry>,
     inherited_dials: Vec<(String, exact_forma::Kind)>,
     sites: Option<Sites>,
@@ -438,7 +437,6 @@ fn lower_with_sites(
         b: PlanBuilder::new(exact_kernel_style::SCHEMA_DIGEST, compiler_identity()),
         window_margin_themes: std::cell::OnceCell::new(),
         margin_values: &file.names.margin_values,
-        field_defaults: file.names.vnext().map(|vn| &vn.field_defaults),
         theme: Vec::new(),
         inherited_dials: Vec::new(),
         sites: capture.is_mapped().then(|| Sites::declared(file, ex, capture)),
@@ -908,15 +906,14 @@ impl<'a> Lowerer<'a> {
                 if let Some(id) = self.ty_ids.get(name) {
                     return Ok(*id);
                 }
-                let fields = self.types.shapes.map.get(name).cloned().unwrap_or_default();
+                let shapes = &self.types.shapes;
                 let mut resolved = Vec::new();
-                for (fname, fty) in &fields {
-                    let default = self
-                        .field_defaults
-                        .and_then(|defaults| defaults.get(&(name.clone(), fname.clone())))
+                for (fname, fty) in shapes.map.get(name).into_iter().flatten() {
+                    let default = shapes
+                        .field_default(name, fname)
                         .map(field_default_value)
                         .transpose()?;
-                    resolved.push((fname.clone(), self.ty_id(fty)?, default));
+                    resolved.push((fname, self.ty_id(fty)?, default));
                 }
                 let refs: Vec<(&str, TypesId, Option<&Value>)> = resolved
                     .iter()

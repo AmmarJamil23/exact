@@ -110,7 +110,29 @@ pub(crate) struct RecordUpdateShapes {
     by_span: BTreeMap<Span, String>,
 }
 
+pub(crate) type Defaults = BTreeMap<String, BTreeMap<String, Expr>>;
+
+pub(crate) fn defaults(file: &contract_syntax::File) -> Option<Arc<Defaults>> {
+    let fields = &file.names.vnext()?.field_defaults;
+    if fields.is_empty() {
+        return None;
+    }
+    let mut table = Defaults::new();
+    for ((shape, field), literal) in fields {
+        table
+            .entry(shape.clone())
+            .or_default()
+            .insert(field.clone(), literal.clone());
+    }
+    Some(Arc::new(table))
+}
+
 impl Shapes {
+    /// Borrow the declared literal at each site that omits the field.
+    pub fn field_default(&self, shape: &str, name: &str) -> Option<&Expr> {
+        self.defaults.as_ref()?.get(shape)?.get(name)
+    }
+
     /// The nominal shape resolved for a `base with { ... }` expression at `span`.
     pub fn record_update_shape(&self, span: Span) -> Option<String> {
         self.record_updates
@@ -244,7 +266,11 @@ pub(crate) fn infer_fields(
         let missing: Vec<&str> = fields
             .iter()
             .enumerate()
-            .filter(|(i, (f, _))| Some(f.as_str()) != generated_key && !given[*i])
+            .filter(|(i, (f, _))| {
+                Some(f.as_str()) != generated_key
+                    && !given[*i]
+                    && shapes.field_default(shape, f).is_none()
+            })
             .map(|(_, (f, _))| f.as_str())
             .collect();
         if !missing.is_empty() {
@@ -592,6 +618,28 @@ mod tests {
             assert_eq!(error.id, "type-refinement-violated");
             assert_eq!(error.span.col, src.rfind("= ").unwrap() as u32 + 3);
         }
+    }
+
+    #[test]
+    fn record_default_text_is_owned_once_when_rows_omit_it() {
+        let file = contract_syntax::parse(
+            r#"type Note = { body: string = "One draft shared by these rows" }
+data notes: Note[] = [Note(), Note()]
+"#,
+        )
+        .unwrap();
+        let mut pending = vec![
+            file.field_default("Note", "body").unwrap(),
+            file.data_decls()[0].inline_expr.as_ref().unwrap(),
+        ];
+        let mut strings = std::collections::BTreeSet::new();
+        while let Some(expr) = pending.pop() {
+            if let contract_syntax::Expr::Str(s, _) = expr {
+                strings.insert(s.as_ptr());
+            }
+            pending.extend(expr.operands());
+        }
+        assert_eq!(strings.len(), 1);
     }
 
     #[test]
