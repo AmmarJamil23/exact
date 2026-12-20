@@ -303,16 +303,15 @@ export const entitlements = (app, team = null, debuggable = true, reach = null, 
   Object.assign(dict, clipEntitlements(app, { prefix: prefix ?? SIMULATOR_PREFIX, profile }));
   if ((app.widgetAppId ? hasEntries(app) : inCohort(app)) && !app.widgetTV && !app.widgetHost) {
     dict['com.apple.security.application-groups'] = [widgetGroup(app)];
-    const owner = app.widgetAppId ?? app.clipParent ?? app.id;
-    // An unsigned device archive has no profile prefix until it is signed.
-    if (prefix || simulator) dict['keychain-access-groups'] = [`${prefix ?? SIMULATOR_PREFIX}.${owner}`, ...(simulator && !team ? [owner] : [])];
+    keychain ??= app.widgetAppId ?? app.clipParent ?? app.id;
     // An activity a server advances (LLP 1126 D9): the app alone reads the update tokens, so the extension
     // (`widgetAppId`) signs none. The value is the grant's too (`entitlementValue`), so one app with both has one.
     if (grantEntitlements(app, ['aps-environment']).length && activityEntries(app).some(entry => entry.push === true)) dict['aps-environment'] = entitlementValue('aps-environment', debuggable);
   }
   const inbox = inboxGroup ?? (shareTargetOn(app.manifest.share_target, 'ios') && !app.widgetAppId && !app.widgetTV && !app.widgetHost && !app.clipParent ? widgetGroup(app) : null);
   if (inbox) dict['com.apple.security.application-groups'] = [inbox];
-  if (keychain) dict['keychain-access-groups'] = [`${prefix ?? SIMULATOR_PREFIX}.${keychain}`, ...(simulator && !team ? [keychain] : [])]; // a share handler's (LLP 1133.024 D4)
+  // An unsigned device archive has no profile prefix until it is signed.
+  if (keychain && (prefix || simulator)) dict['keychain-access-groups'] = [`${prefix ?? SIMULATOR_PREFIX}.${keychain}`, ...(simulator && !team ? [keychain] : [])];
   // @ref LLP 1038 D8 — `handle_links`' derived applinks, then the raw list; tvOS and widget extensions sign no link claim (LLP 1156.008.000 D6.2).
   const domains = app.widgetAppId ? [] : claimedDomains(app).filter((d) => !app.widgetTV || !d.startsWith('applinks:'));
   // @ref LLP 1069.006 D2 — a claimed https auth callback needs `webcredentials:` (the bake's derivation from the `auth.callback` grants, LLP 1069.008).

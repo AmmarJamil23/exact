@@ -1,9 +1,7 @@
 import { capturePrivacyManifest, writePrivacyManifest } from './privacy.mjs';
-// @ref LLP 1133.024 D4, D22 item 5 — app extensions of more than one kind:
-// what an appex compile links with, and the share extension, which links
-// no Exact runtime and writes only its inbox in the App Group.
-import { relative, resolve } from 'node:path';
-import { mkdirSync, mkdtempSync, writeFileSync, copyFileSync, cpSync, existsSync, readFileSync, rmSync } from 'node:fs';
+// @ref LLP 1133.024 D4, D22 item 5 — extension builds and share delivery.
+import { dirname, relative, resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, writeFileSync, copyFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { plistFile } from './assets.mjs';
 import { stripProductionExecutable } from './link.mjs';
 import { appleActivationRule, applePresentation, appleShareMembers, appleSharePage, shareTargetOn } from '../../scripts/share-target.mjs';
@@ -149,17 +147,8 @@ export function shareInfo(app, group = null, platform = 'ios') {
   return { ExactShareTarget: JSON.stringify(target), ExactAppIdentifier: app.id, ...(group ? { ExactShareGroup: group } : {}) };
 }
 
-/** The share extension (D4 and D6, amended 2026-11-15) in `bundle`'s `PlugIns/ExactShare.appex`: the host's one Swift
- * extension, parameterized by its Info.plist (the group, the app's id, the mapped members, each files member's UTIs,
- * the activation rule and the post button's word). It holds the one presentation the app declares: that
- * presentation's source is compiled and its controller is the principal class. For an app that maps `url` it also
- * holds Exact's page script, which Safari runs in a shared page, and the code that reads its answer. `entitlements`
- * is the extension's plist text; `sign(extension, path)` signs it.
- *
- * `shared`, the app's ExactCore framework (widgets.mjs `sharedWidgetCore`), is given for an app with a share handler
- * (D4, amended 2026-11-22): the extension then links it and the snapshot archive, compiles `ShareHandle.swift` under
- * `EXACT_SHARE_HANDLE`, and carries the bake's plans and TypeScript pair, which the handler runs. Without it the
- * extension is built as it was before handlers existed. */
+/** Only an iOS handler links ExactCore. It reads the plan and module from its own bundle, so both
+ * must come from this bake even when a newer generation has reached the app. */
 export function packageShareExtension({ app, bundle, directory, sdk, triple, device = false, platform = 'ios', group, entitlements, sign, runApple, production, symbols = directory, profile = null, shared = null }) {
   const mac = platform === 'macos', contents = mac ? resolve(bundle, 'Contents') : bundle;
   const target = app.manifest.share_target;
@@ -173,7 +162,7 @@ export function packageShareExtension({ app, bundle, directory, sdk, triple, dev
   const appInfo = JSON.parse(runApple('plutil', ['-convert', 'json', '-o', '-', resolve(contents, 'Info.plist')], { read: true }).stdout);
   const versions = Object.fromEntries(['CFBundleVersion', 'CFBundleShortVersionString', mac ? 'LSMinimumSystemVersion' : 'MinimumOSVersion'].map(key => [key, appInfo[key]]).filter(([, v]) => v !== undefined));
   const params = target.params ?? {}, page = appleSharePage(target), handle = shared ? target.handle : null;
-  // A handler answers in the confirmation, its default where it runs (D4, amended 2026-11-22).
+  const typescript = handle && existsSync(resolve(app.dir, 'app.ts'));
   const presentation = target.apple?.presentation ?? (handle ? 'confirmation' : applePresentation(target));
   const [principalClass, presentationSource] = presentation === 'confirmation'
     ? ['ExactShareConfirmationViewController', 'ShareConfirmation.swift'] : ['ExactShareViewController', 'ShareViewController.swift'];
@@ -185,7 +174,7 @@ export function packageShareExtension({ app, bundle, directory, sdk, triple, dev
     ExactAppGroup: group, ExactAppIdentifier: app.id, ExactShareParams: ['title', 'text', 'url'].filter(k => params[k]), ExactShareMembers: appleShareMembers(target),
     ...(target.apple?.postTitle ? { ExactSharePostTitle: target.apple.postTitle } : {}),
     // The runtime's keys, as the widget extension reads them (widgets.mjs `widgetExtensionInfo`).
-    ...(handle ? { ExactShareHandle: handle, ExactWidgetTypeScript: existsSync(resolve(app.dir, 'app.ts')),
+    ...(handle ? { ExactShareHandle: handle, ExactWidgetTypeScript: typescript,
       ...(appInfo.ExactKeychainAccessGroup ? { ExactKeychainAccessGroup: appInfo.ExactKeychainAccessGroup } : {}),
       ...(appInfo.NSAppTransportSecurity ? { NSAppTransportSecurity: appInfo.NSAppTransportSecurity } : {}) } : {}),
     NSExtension: { NSExtensionPointIdentifier: 'com.apple.share-services', NSExtensionPrincipalClass: principalClass,
@@ -197,10 +186,10 @@ export function packageShareExtension({ app, bundle, directory, sdk, triple, dev
     mkdirSync(resources, { recursive: true });
     copyFileSync(resolve(root, 'host/apple/share/SharePage.js'), resolve(resources, 'SharePage.js'));
   }
-  if (handle) for (const tree of ['plans', 'typescript']) {
-    const from = resolve(contents, tree);
-    if (existsSync(from)) cpSync(from, resolve(extensionContents, tree), { recursive: true });
-    else if (tree === 'plans' || existsSync(resolve(app.dir, 'app.ts'))) throw new Error(`host/apple: the bake wrote no ${tree} tree for the share handler (${from})`);
+  if (handle) for (const file of ['plans/share.plan', ...(typescript ? ['typescript/app.hbc', 'typescript/app.module.json'] : [])]) {
+    const destination = resolve(extensionContents, file);
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(resolve(contents, file), destination);
   }
   mkdirSync(directory, { recursive: true });
   const entitlementPath = resolve(directory, 'share-entitlements.plist');
