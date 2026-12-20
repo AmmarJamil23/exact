@@ -220,6 +220,13 @@ pub fn reads_window(plan: &Plan, row: &ResourcesRow, change: Option<(Page, Page)
             })
 }
 
+pub fn project_document(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Value> {
+    if plan.str(row.source) == exact_plan::page::SOURCE && row.args.len == 0 && row.each.len == 0 {
+        return project_record(plan, row.ty, |name| Page::default().field(name));
+    }
+    project(plan, row, facts)
+}
+
 pub fn project_with_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Value> {
     if plan.str(row.source) != exact_plan::page::SOURCE {
         return project(plan, row, facts);

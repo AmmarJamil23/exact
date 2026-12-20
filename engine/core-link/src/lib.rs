@@ -259,6 +259,9 @@ pub const fn dynamic(column: StyleColumn) -> Links {
     dynamic_for::<BOUND_ROWS>(column)
 }
 
+/// A published URL uses the browser's page facts even on a native build machine.
+pub static DOCUMENT_DATA: exact_core_plan::SourceLinks = development::DATA.with_document();
+
 /// Dynamic links for hosts whose scene catalogue admits image nodes even without
 /// `--cfg exact_canvas_images` (such as Apple companion image archives).
 pub const fn dynamic_images(column: StyleColumn) -> Links {

@@ -25,57 +25,53 @@ pub struct SourceLinks {
 
 impl SourceLinks {
     /// Select the committed layout reader only for plans with geometry resources.
-    pub const fn with_geometry(&self) -> Self {
-        Self {
-            geometry: Some(crate::state::geometry::project),
-            ..*self
-        }
+    pub const fn with_geometry(mut self) -> Self {
+        self.geometry = Some(crate::state::geometry::project);
+        self
     }
 
     /// Select synchronous projection in the destination's field order.
-    pub const fn with_viewport(&self) -> Self {
-        Self {
-            viewport: Some(exact_core_data::viewport::project),
-            ..*self
-        }
+    pub const fn with_viewport(mut self) -> Self {
+        self.viewport = Some(exact_core_data::viewport::project);
+        self
     }
 
     /// Select synchronous `exactSurface("terminal")` host surface projection
     /// (LLP 1211 D6; linked only by terminal hosts).
-    pub const fn with_terminal_surface(&self) -> Self {
-        Self {
-            terminal_surface: Some(exact_core_data::terminal_surface::project),
-            ..*self
-        }
+    pub const fn with_terminal_surface(mut self) -> Self {
+        self.terminal_surface = Some(exact_core_data::terminal_surface::project);
+        self
     }
 
     /// Select synchronous host-owned fact resources (`exactTime`, `exactDelivery`,
     /// `exactActivities`, `exactSurface`) and activity mutations.
-    pub const fn with_host_facts(&self) -> Self {
-        Self {
-            host_facts: Some(if self.page {
-                exact_core_data::host_facts::project_with_page
-            } else {
-                exact_core_data::host_facts::project
-            }),
-            ..*self
-        }
+    pub const fn with_host_facts(mut self) -> Self {
+        self.host_facts = Some(if self.page {
+            exact_core_data::host_facts::project_with_page
+        } else {
+            exact_core_data::host_facts::project
+        });
+        self
     }
 
     /// Link the page projector independently of time, delivery, activities and surfaces.
-    pub const fn with_page(&self) -> Self {
-        if self.page {
-            return *self;
-        }
-        Self {
-            page: true,
-            host_facts: Some(if self.host_facts.is_some() {
+    pub const fn with_page(mut self) -> Self {
+        if !self.page {
+            self.page = true;
+            self.host_facts = Some(if self.host_facts.is_some() {
                 exact_core_data::host_facts::project_with_page
             } else {
                 exact_core_data::host_facts::project_page
-            }),
-            ..*self
+            });
         }
+        self
+    }
+
+    /// Read the browser's page facts throughout admission and URL settlement.
+    pub const fn with_document(mut self) -> Self {
+        self.page = true;
+        self.host_facts = Some(exact_core_data::host_facts::project_document);
+        self
     }
 
     pub const fn reads_page(&self) -> bool {
@@ -84,11 +80,9 @@ impl SourceLinks {
 
     /// Select account partition sources (`exactAccount`, `exactSignIn`, `exactSignOut`)
     /// and sealed credential header handles.
-    pub const fn with_accounts(&self) -> Self {
-        Self {
-            accounts: true,
-            ..*self
-        }
+    pub const fn with_accounts(mut self) -> Self {
+        self.accounts = true;
+        self
     }
 
     const fn select(mut self) -> Self {

@@ -1026,3 +1026,25 @@ component App
     assert!(!html.contains("min-height:unset;"));
     assert!(!html.contains("text-align:unset;"));
 }
+
+#[test]
+fn snapshot_reads_the_web_platform_before_loading_data() {
+    let source = r#"routes nav:
+  home "/" render=build
+enum Host = *"ios" | "web"
+type Page = { platform: Host }
+source load(path: string) -> string:
+  url "https://viewport.example/{path}"
+component App:
+  resource page = exactPage() as shape Page
+  resource answer = load(page.platform == "web" ? "value" : "native") as shape string
+  view:
+    column:
+      text page.platform
+      text answer
+"#;
+    let (temp, result) = publish("snapshot-page", source, false, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(temp.path().join("snapshot-page/index.html")).unwrap();
+    assert!(html.contains(">web<") && html.contains(">Ready<"), "{html}");
+}

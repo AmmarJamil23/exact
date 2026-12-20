@@ -4,40 +4,34 @@ use crate::plan::Plan;
 use exact_core_engine::{CoreEngine, DevStyleSnapshot, HostInputs};
 use exact_diag::Diagnostic;
 use exact_engine_api::{
-    Engine, Measurement, Metrics, Platform, Reply, StyledPlatform, Verdict, DEFAULT_VIEWPORT,
+    Engine, Measurement, Metrics, Reply, StyledPlatform, Verdict, DEFAULT_VIEWPORT,
 };
 use exact_plan::{asm::Asm, BindingKind, NodesId, Stdlib};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
 
 struct MonospacePlatform;
-impl Platform for MonospacePlatform {
-    fn measure(&self, text: &str, size: f32, _: f32) -> Metrics {
+impl StyledPlatform for MonospacePlatform {
+    fn measure(&self, r: &Measurement<'_>) -> Metrics {
+        let size = r.runs[0].style.font_size;
+        let chars: usize = r.runs.iter().map(|run| run.text.chars().count()).sum();
         Metrics {
-            width: text.chars().count() as f32 * size * 0.6,
+            width: chars as f32 * size * 0.6,
             height: size,
             baseline: size * 0.8,
         }
     }
 }
-impl StyledPlatform for MonospacePlatform {
-    fn measure(&self, r: &Measurement<'_>) -> Metrics {
-        let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
-        Platform::measure(self, &text, r.runs[0].style.font_size, f32::INFINITY)
-    }
-}
 
-pub(crate) fn open_engine(plan: &exact_plan::Plan, url: &str) -> Result<CoreEngine, String> {
-    let mut engine = CoreEngine::new_origin(
-        plan.clone(),
-        1,
-        HostInputs {
-            viewport: DEFAULT_VIEWPORT,
-            platform: Box::new(MonospacePlatform),
-            column: exact_kernel_style::style::metrics::column(),
-        },
-        false,
-    )?;
+fn open_engine(plan: &exact_plan::Plan, url: &str) -> Result<CoreEngine, String> {
+    let host = HostInputs {
+        viewport: DEFAULT_VIEWPORT,
+        platform: Box::new(MonospacePlatform),
+        column: exact_kernel_style::style::metrics::column(),
+    };
+    let mut links = exact_core_link::development(plan, host.column, false);
+    links.data = Some(&exact_core_link::DOCUMENT_DATA);
+    let mut engine = CoreEngine::selected(plan.clone(), 1, host, links)?;
     engine.open(url).map_err(|e| format!("{e:?}"))?;
     Ok(engine)
 }
