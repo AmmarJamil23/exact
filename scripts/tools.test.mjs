@@ -281,6 +281,17 @@ test('a set built here is taken over a fresh debug compiler, which answers once 
   }
 }, 60000);
 
+test.skipIf(process.platform === 'win32')('Forma names run a cached compiler with this checkout as its root', () => {
+  const m = machine([{ source: 'built', inputs: ours }], { rust: false });
+  try {
+    writeFileSync(m.bin('contract'), '#!/bin/sh\nprintf %s "$EXACT_ROOT" > "$4/$3"\n');
+    const run = `import { writeFormaNames } from './scripts/forma-names.mjs';
+      for (const lang of ['swift', 'kotlin']) writeFormaNames({ dir: process.env.HOME, manifest: { forma: true } }, lang);`;
+    execFileSync(process.execPath, ['-e', run], { cwd: ROOT, env: { ...m.env, EXACT_ROOT: m.env.HOME } });
+    for (const lang of ['swift', 'kotlin']) assert.equal(readFileSync(resolve(m.env.HOME, lang), 'utf8'), ROOT);
+  } finally { m.done(); }
+});
+
 test('a fresh debug compiler takes precedence for dev flags and over an allowed fetched set', () => {
   const built = machine([{ source: 'built', inputs: ours }], { rust: true });
   const fetched = machine([{ source: 'fetched', inputs: ours }], { rust: false });
