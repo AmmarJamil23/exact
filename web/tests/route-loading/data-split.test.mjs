@@ -9,7 +9,7 @@
 // route's module is dropped when Back or a new visit supersedes it. A cold entry reads
 // its query as the monolithic publication does, and an app that only reads data splits and
 // navigates the same way, drawing both branches of its item route and a home branch on a query
-// that names a route. A stack view whose `notfound` screen the compiler wrote draws both
+// that names a route. A stack view whose `notfound` screen the compiler wrote draws all
 // branches of its item route from the item's module. The loader's manifest work is counted
 // at 8, 64 and 512 units against LLP 1177.022 §4.3, and loaders that fetch twice or scan the
 // manifest are refused.
@@ -669,7 +669,7 @@ for (const engine of Object.keys(engines)) {
     stayedReplaced(await replacedWhileOpening(await suiteBrowser(engine, engines[engine])));
   }, 120000);
 
-  test(`${engine} a stack view behind the written notfound draws both item branches from the item module`, async () => {
+  test(`${engine} a stack view behind the written notfound draws all item branches from the item module`, async () => {
     const {out, regions} = sites.stack;
     const {continuation: runtime, templates} = regions;
     const browser = await suiteBrowser(engine, engines[engine]);
@@ -683,6 +683,11 @@ for (const engine of Object.keys(engines)) {
       await page.getByTestId('open-item').click();
       await page.waitForURL(`${origin}items/a`);
       await texted(page, 'item-first', 'First stack item view');
+      await texted(page, 'item-second-id', 'Second stack view of a');
+      await page.getByTestId('toggle-details').click();
+      await texted(page, 'summary', 'Details hidden');
+      assert.equal(await page.getByTestId('item-second-id').count(), 0);
+      await page.getByTestId('toggle-details').click();
       await texted(page, 'item-second-id', 'Second stack view of a');
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=heading]')].some(n => n.textContent === 'Item a'));
       assert.deepEqual(modules.filter(path => path === templates.item), [templates.item], 'the item module is fetched once');
