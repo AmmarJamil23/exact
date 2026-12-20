@@ -122,11 +122,44 @@ extension SessionView: UIContextMenuInteractionDelegate {
   ) -> UITargetedPreview? {
     guard let link = interaction as? LinkMenu, let scene = snapshot,
       let preview = configuration.identifier as? LinkMenu.PreviewID, preview.matches(link, scene),
-      let view = link.view, let target = linkPreviewTarget(view)
+      var view = link.view, !view.isHidden, !view.bounds.isEmpty
     else { return nil }
     let parameters = UIPreviewParameters()
     parameters.backgroundColor = .clear
+    // Lift a mounted list row with its controls, never the card shared by several rows.
+    if let id = UInt32(exactly: scene.parent(link.id)), let row = views[id],
+      view.superview === row, let parent = row.superview
+    {
+      let site: ExactSceneSite? = scene.row(id, .site)
+      let grouped = (site?.grouped_edges ?? 0) & 1 != 0
+      if grouped || UInt32(exactly: scene.parent(id)).map(scene.role) == .list {
+        view = row
+        if row.layer.backgroundColor == nil, let paint: ExactScenePaint = scene.row(id, .paint) {
+          let fill = packedControlColour(paint.background_light, paint.background_dark)
+          parameters.backgroundColor = fill.resolvedColor(with: row.traitCollection)
+        }
+        if grouped, let mask = parent.layer.mask as? CAShapeLayer, let path = mask.path {
+          let origin = row.convert(mask.frame.origin, from: parent)
+          var local = row.transform.inverted()
+          local.tx = origin.x
+          local.ty = origin.y
+          let outline = UIBezierPath(cgPath: path)
+          outline.apply(local)
+          let bounds = CGPath(rect: row.bounds, transform: nil)
+          parameters.visiblePath = UIBezierPath(cgPath: outline.cgPath.intersection(bounds))
+        }
+      }
+    }
+    guard let target = linkPreviewTarget(view) else { return nil }
     return UITargetedPreview(view: view, parameters: parameters, target: target)
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+    dismissalPreviewForItemWithIdentifier identifier: NSCopying
+  ) -> UITargetedPreview? {
+    contextMenuInteraction(
+      interaction, configuration: configuration, highlightPreviewForItemWithIdentifier: identifier)
   }
 
   func contextMenuInteraction(
