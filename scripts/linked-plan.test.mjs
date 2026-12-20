@@ -995,6 +995,9 @@ test('Windows watches trace a shared parent once per launch and pick up source a
     rmSync(output); linkOutput(first);
     expect(pendingSourceInputs(shared, hashes)).toEqual(siblings);
 
+    const directory = bakeSourceInputs({dir:first, manifest:{}}, [output + '/'], []);
+    expect(pendingSourceInputs(directory, hashes)).toEqual([]);
+
     const record = bakeSourceInputs(app, paths, [output]);
     expect(pendingSourceInputs(record)).toEqual([]);
     writeFileSync(paths[0], 'ignored output');
