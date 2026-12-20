@@ -635,13 +635,13 @@ fn mapped_array_tokens_are_unsigned_ascii_without_leading_zeroes() {
 
 #[test]
 fn both_collection_paths_spell_an_omitted_number_but_reject_explicit_null() {
-    let p = source("type Row = { n: number = 3, k: number? = -2 }", "Row[]", "");
+    let shape = "type Row = { n: number = 3, k: number? = -1152921504606846976 }";
+    let p = source(shape, "Row[]", "");
     let (row, ty) = (&p.fetches[0], p.resources[0].ty);
-    let flat = |body: &[u8]| decode_bound(&p, row, ty, body).0;
-    let mapped = |body: &[u8]| {
-        crate::decode_bound_mapped(&p, row, ty, &["/v/n".into(), "/v/k".into()], body).0
-    };
-    let expected = flat(br#"[{"n":3,"k":-2}]"#).unwrap();
+    let flat = |body| decode_bound(&p, row, ty, body).0;
+    let paths = ["/v/n".into(), "/v/k".into()];
+    let mapped = |body| crate::decode_bound_mapped(&p, row, ty, &paths, body).0;
+    let expected = flat(br#"[{"n":3,"k":-1152921504606846976}]"#).unwrap();
     assert_eq!(flat(b"[{}]"), Some(expected.clone()));
     assert_eq!(mapped(b"[{}]"), Some(Ok(expected)));
     let present = flat(br#"[{"n":1.0,"k":null}]"#).unwrap();
