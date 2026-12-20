@@ -247,6 +247,7 @@ pub(crate) struct Lowerer<'a> {
     pub b: PlanBuilder,
     window_margin_themes: std::cell::OnceCell<Vec<exact_kernel_style::style::theme::Table>>,
     margin_values: &'a BTreeMap<Span, (Span, Box<str>)>,
+    field_defaults: Option<&'a BTreeMap<(String, String), Expr>>,
     pub theme: Vec<theme::ThemeEntry>,
     inherited_dials: Vec<(String, exact_forma::Kind)>,
     sites: Option<Sites>,
@@ -437,6 +438,7 @@ fn lower_with_sites(
         b: PlanBuilder::new(exact_kernel_style::SCHEMA_DIGEST, compiler_identity()),
         window_margin_themes: std::cell::OnceCell::new(),
         margin_values: &file.names.margin_values,
+        field_defaults: file.names.vnext().map(|vn| &vn.field_defaults),
         theme: Vec::new(),
         inherited_dials: Vec::new(),
         sites: capture.is_mapped().then(|| Sites::declared(file, ex, capture)),
@@ -909,11 +911,18 @@ impl<'a> Lowerer<'a> {
                 let fields = self.types.shapes.map.get(name).cloned().unwrap_or_default();
                 let mut resolved = Vec::new();
                 for (fname, fty) in &fields {
-                    resolved.push((fname.clone(), self.ty_id(fty)?));
+                    let default = self
+                        .field_defaults
+                        .and_then(|defaults| defaults.get(&(name.clone(), fname.clone())))
+                        .map(field_default_value)
+                        .transpose()?;
+                    resolved.push((fname.clone(), self.ty_id(fty)?, default));
                 }
-                let refs: Vec<(&str, TypesId)> =
-                    resolved.iter().map(|(n, t)| (n.as_str(), *t)).collect();
-                let id = self.b.record(name, &refs);
+                let refs: Vec<(&str, TypesId, Option<&Value>)> = resolved
+                    .iter()
+                    .map(|(n, t, d)| (n.as_str(), *t, d.as_ref()))
+                    .collect();
+                let id = self.b.record_with_defaults(name, &refs);
                 self.ty_ids.insert(name.clone(), id);
                 id
             }
@@ -1280,5 +1289,19 @@ impl<'a> Lowerer<'a> {
             locals,
             parent_tag,
         )
+    }
+}
+
+fn field_default_value(expr: &Expr) -> Result<Value, LowerError> {
+    match expr {
+        Expr::Number(n, _) => Ok(Value::Number(*n)),
+        Expr::Str(s, _) => Ok(Value::str(s)),
+        Expr::Bool(b, _) => Ok(Value::Bool(*b)),
+        Expr::Some(inner, _) => field_default_value(inner).map(Value::some),
+        _ => err(
+            "lower-field-default",
+            "expected a literal field default",
+            expr.span(),
+        ),
     }
 }

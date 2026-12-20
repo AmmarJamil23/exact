@@ -13,6 +13,7 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
     let mut base_mask: u128 = 0;
     let mut comp_mask: u128 = 0;
     let mut frames_mask: u128 = 0;
+    let mut default_mask: u128 = 0;
     let mut timer_mask: u128 = 0;
     let mut failure_mask: u128 = 0;
     let mut paginated_mask: u128 = 0;
@@ -56,6 +57,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             frames_mask |= bit;
         } else if t.component_extension {
             comp_mask |= bit;
+        } else if t.default_extension {
+            default_mask |= bit;
         } else if t.timer_extension {
             timer_mask |= bit;
         } else if t.failure_extension {
@@ -71,7 +74,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             core_mask |= bit;
         }
     }
-    let all_mask = base_mask | comp_mask | frames_mask | paginated_mask | failure_mask | timer_mask;
+    let all_mask = core_mask | opt_mask;
+    let _ = writeln!(w, "    /// Mask admitting literal record defaults.\n    pub const DEFAULT_MASK: u128 = {default_mask:#034x};");
     let _ = writeln!(w, "    /// Mask admitting delays evaluated at arm time.\n    pub const TIMER_MASK: u128 = {timer_mask:#034x};");
     let _ = writeln!(w, "    /// Mask admitting mutation failure handlers.\n    pub const FAILURE_MASK: u128 = {failure_mask:#034x};");
     let _ = writeln!(
@@ -623,7 +627,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     }
 
     const SCHEMA_TABLES: u128 = (1 << table_id::TYPES) | (1 << table_id::FIELDS)
-        | (1 << table_id::SOURCES) | (1 << table_id::SOURCE_PARAMS);
+        | (1 << table_id::SOURCES) | (1 << table_id::SOURCE_PARAMS) | table_id::DEFAULT_MASK;
 
     /// Read a GUI plan's strings, type graph and source signatures for a store codec.
     /// Checks the format and optional table digests, framing, references and type cycles.
@@ -633,6 +637,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         plan.validate_header_refs::<{ Self::SCHEMA_TABLES }>()?;
         plan.validate_rows_in::<{ Self::SCHEMA_TABLES }>(&mut plan.code.reader())?;
         plan.validate_acyclic_types()?;
+        plan.validate_field_defaults()?;
         Ok(crate::TypeSchema {
             strings: plan.strings,
             types: plan.types,
@@ -776,7 +781,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             let at = r.position();
             let bytes = r.bytes(n)?;
             Ok(match pools {
-                _ if SCHEMA_ONLY => alloc::borrow::Cow::Borrowed(&[]),
+                _ if SCHEMA_ONLY && (bit == 2 || ext_opt_tables_declared & table_id::DEFAULT_MASK == 0) => alloc::borrow::Cow::Borrowed(&[]),
                 Some(lent) => alloc::borrow::Cow::Borrowed(&lent[at..at + n]),
                 None if bit == 2 && compact_code && n >= crate::code_pool::PAGED_CODE_THRESHOLD => {
                     deferred_code = Some(bytes);
@@ -1042,6 +1047,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(w, "        self.validate_rows_in::<ADMITTED>(code)?;");
     let _ = writeln!(w, "        self.validate_base_semantics_in(code)?;");
+    let _ = writeln!(w, "        if (ADMITTED & table_id::DEFAULT_MASK) != 0 {{ self.validate_field_defaults()?; }}");
     let _ = writeln!(w, "        if (ADMITTED & table_id::FAILURE_MASK) != 0 {{ self.validate_mutation_failures()?; }}");
     let _ = writeln!(
         w,

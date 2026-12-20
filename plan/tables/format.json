@@ -1277,6 +1277,14 @@
         {"name": "route", "codec": "idx:routes"},
         {"name": "form", "codec": "bool"}
       ]
+    },
+    {
+      "name": "field_defaults", "format_extension": true, "default_extension": true,
+      "_comment": "One encoded literal per defaulted record field in ascending field order.",
+      "fields": [
+        {"name": "field", "codec": "idx:fields"},
+        {"name": "value", "codec": "bytes"}
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",
