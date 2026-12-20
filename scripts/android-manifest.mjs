@@ -85,9 +85,9 @@ export const CALLS_PUSH_MAVEN = [
  * `dev.exact.calls_push=true` meta-data, and—when `@exact/push` is not bound—standalone `CallsPushService` + FCM libs. */
 export function withCallsPush(bound, callsPush) {
   if (!callsPush) return bound;
-  const hasPush = bound.some(b => b.extension === 'push');
+  const hasPush = bound.some(b => b.name === '@exact/push');
   return bound.map(b => {
-    if (b.extension !== 'calls') return b;
+    if (b.name !== '@exact/calls') return b;
     const pushDir = b.dirs?.[0] ? resolve(b.dirs[0], '../android-push') : null;
     const dirs = pushDir && existsSync(pushDir) && !b.dirs.includes(pushDir) ? [...b.dirs, pushDir] : (b.dirs ?? []);
     const maven = hasPush ? b.maven : [...new Set([...(b.maven ?? []), ...CALLS_PUSH_MAVEN])];
@@ -103,7 +103,7 @@ export function withCallsPush(bound, callsPush) {
 
 /** Optional `ExtensionRoster` overrides for host-side `@exact/calls` cold push and FCM token lookup. */
 export const callsRosterOverrides = bound => {
-  const calls = bound.find(b => b.extension === 'calls');
+  const calls = bound.find(b => b.name === '@exact/calls');
   if (!calls) return [];
   return [
     '    override val callsCarrier: dev.exact.canvas.CallsPushCarrier = exact.calls.CallsCarrier',

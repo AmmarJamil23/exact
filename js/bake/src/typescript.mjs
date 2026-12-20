@@ -1303,7 +1303,7 @@ export function androidImplementations(app, extensions, unbound) {
   return moduleInterfaces(app).filter(i=>extensions[i.name.split('/').at(-1)] === i.name).flatMap(i=>{
     const impl = hostImplementation(app, i, 'android', unbound);
     if (!impl) return [];
-    return [{extension:i.name.split('/').at(-1),className:impl.json.class,reader:impl.json.reader === true,dirs:impl.json.sources.kotlin.map(d=>resolve(impl.dir,d)),views:packageViewTags(i,impl),mavenSource:resolve(impl.dir,'exact.json'),maven:impl.json.maven === undefined ? [] : impl.json.maven,mavenRepositories:impl.json.mavenRepositories === undefined ? [] : impl.json.mavenRepositories,manifest:impl.json.manifest ?? null,start:i.declaration?.start==='load'}];
+    return [{name:i.name,extension:i.name.split('/').at(-1),className:impl.json.class,reader:impl.json.reader === true,dirs:impl.json.sources.kotlin.map(d=>resolve(impl.dir,d)),views:packageViewTags(i,impl),mavenSource:resolve(impl.dir,'exact.json'),maven:impl.json.maven === undefined ? [] : impl.json.maven,mavenRepositories:impl.json.mavenRepositories === undefined ? [] : impl.json.mavenRepositories,manifest:impl.json.manifest ?? null,start:i.declaration?.start==='load'}];
   });
 }
 

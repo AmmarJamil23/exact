@@ -81,8 +81,10 @@ export function androidBindings(dir, extensions, compat) {
   const unbound = new Map(), providers = extensions ? androidImplementations(dir, extensions, unbound) : [];
   const empty = Object.fromEntries(Array.from(unbound, ([name, impl]) => [name, impl.name]));
   const kotlin = Object.fromEntries(providers.map(({ extension, mavenSource }) => [extension, relative(dir, mavenSource).split(sep).join('/')]));
-  const boundPackages = extensions && new Set(providers.map(({ extension }) => extensions[extension]));
-  return { unbound, boundPackages, identity: { empty, kotlin }, bound: withCallsPush(providers, compat?.reach?.rows?.some(r => r.grant === 'device.calls-push')) };
+  const boundPackages = extensions && new Set(providers.map(b => b.name));
+  const bound = withCallsPush(providers, compat?.reach?.rows?.some(r => r.grant === 'device.calls-push'));
+  const firebasePackage = boundPackages?.has('@exact/push') ? '@exact/push' : bound.some(b => b.callsPush) ? '@exact/calls' : null;
+  return { unbound, boundPackages, identity: { empty, kotlin }, bound, firebasePackage };
 }
 
 /** Writes the notification resources under `res` (emptied first) and returns what the build says: `null` when the
@@ -151,16 +153,16 @@ const ANDROID_READER_INPUTS = [
 
 /** Binary-input paths for an Android APK build receipt: reader Kotlin/Gradle, app Kotlin/locks, bound package Kotlin, and Firebase config. */
 export function androidHostInputs(root, app, { compat, extensions, env = process.env, inventories } = {}) {
-  const { bound, unbound, boundPackages, identity } = androidBindings(app.dir, extensions, compat);
+  const { bound, unbound, boundPackages, identity, firebasePackage } = androidBindings(app.dir, extensions, compat);
   // An installed dependency can become the first provider without either package changing.
   if (Object.keys(extensions ?? {}).length) inventories?.push({ kind: 'android-providers', name: 'Android providers', path: app.dir, identity });
   const required = ANDROID_READER_INPUTS.map((path) => resolve(root, path));
   const optional = ['modules/android', 'gradle.lockfile', 'gradle-verification.xml'].map(path => resolve(app.dir, path));
   for (const impl of unbound.values()) required.push(resolve(impl.root, 'package.json'), resolve(impl.dir, 'exact.json'));
   for (const impl of bound) required.push(...impl.dirs, impl.mavenSource);
-  if (bound.some(b => b.extension === 'push' || b.callsPush)) {
+  if (firebasePackage) {
     const configs = targetConfigs(app.manifest, 'android', (compat?.embedded?.trust ?? env.EXACT_UPDATE_TRUST) !== 'production');
-    const path = ['push', 'calls'].map(ext => boundPackages.has(extensions[ext]) && configs.get(extensions[ext])?.given?.googleServices).find(Boolean);
+    const path = ['@exact/push', '@exact/calls'].map(name => boundPackages.has(name) && configs.get(name)?.given?.googleServices).find(Boolean);
     const id = (app.manifest.host?.android?.id ?? app.manifest.app?.id ?? app.id).replaceAll('-', '_');
     optional.push(...readGoogleServices(app.dir, id, path).files);
   }
