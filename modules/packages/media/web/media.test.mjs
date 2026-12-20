@@ -41,12 +41,11 @@ function makeMediaEnv(clockRef, { delayGetUserMedia = false, delayPhoto = false,
       this.finish();
     }
     // A recorder that stops delivers its chunks, then its `stop` event, after the call.
-    finish() {
+    async finish() {
       this.state = "inactive";
-      setTimeout(() => {
-        for (const bytes of recorded) this.ondataavailable?.({ data: new Blob([bytes]) });
-        this.onstop?.();
-      }, 0);
+      await Promise.resolve();
+      for (const bytes of recorded) this.ondataavailable?.({ data: new Blob([bytes]) });
+      this.onstop?.();
     }
   }
 
@@ -156,13 +155,10 @@ describe("@exact/media web adapters (P9 slices + combined)", () => {
     expect(await hasMovieFragment(new Blob([truncated]))).toBe(false);
   });
 
-  test("audio slice prevents getUserMedia TOCTOU race, guards inactive stop(), and always stops tracks", async () => {
+  test("a short recording stays readable when the browser stops first and the app collects it later", async () => {
     const clock = { now: 1_000 };
     const harness = makeMediaEnv(clock, { delayGetUserMedia: true, throwOnInactiveStop: true });
-    const audio = createAudioMediaSession(harness.env);
-
-    // Fire two concurrent startAudioRecording() calls BEFORE getUserMedia resolves:
-    // second MUST immediately reject with AlreadyRecording!
+    const audio = createAudioMediaSession({ ...harness.env, temporaryFile: () => "app:/tmp/note" });
     const first = audio.startAudioRecording();
     await expect(audio.startAudioRecording()).rejects.toMatchObject({ code: "AlreadyRecording" });
     harness.releaseGetUserMedia();
@@ -171,11 +167,11 @@ describe("@exact/media web adapters (P9 slices + combined)", () => {
     expect(harness.recorders.length).toBe(1);
     expect(harness.recorders[0].started).toBe(true);
 
-    // Simulate recorder already stopped (state === "inactive"): stopAudioRecording MUST NOT throw InvalidStateError and MUST stop tracks.
-    harness.recorders[0].finish();
     clock.now = 2_750;
+    await harness.recorders[0].finish();
+    clock.now = 700_000;
     const output = await audio.stopAudioRecording();
-    expect(output).toEqual({ durationMs: 1_750, fragmentedMp4: false });
+    expect(output).toEqual({ durationMs: 1_750, fragmentedMp4: false, path: "app:/tmp/note" });
     expect(harness.tracks[0].stopped).toBe(true);
 
     audio.destroy();
