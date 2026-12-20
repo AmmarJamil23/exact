@@ -75,34 +75,8 @@ impl<'a> Walk<'a> {
                     bound.push(name);
                     self.binders.push((name, *span));
                 }
-                Stmt::Assign { target, expr, span } => {
-                    #[cfg(test)]
-                    if self.fault == Fault::BeforeWrite {
-                        written.entry(target).or_default().push(Write {
-                            span: *span,
-                            guard: guard.clone(),
-                            calls: self.calls.clone(),
-                            fields: None,
-                        });
-                    }
-                    self.reads(expr, guard, written, bound, None, &[], None);
-                    // Assigning the snapshot value to itself cannot change any read.
-                    if matches!(expr, Expr::Ident(n, _) if n == target && !bound.contains(&n.as_str()))
-                    {
-                        continue;
-                    }
-                    // Changed discriminators cannot prove exclusion under both rules.
-                    let changed = |name: &str| name == target || self.derives.contains_key(name);
-                    forget_where(guard, changed);
-                    for w in written.values_mut().flatten() {
-                        forget_where(&mut w.guard, changed);
-                    }
-                    written.entry(target).or_default().push(Write {
-                        span: *span,
-                        guard: guard.clone(),
-                        calls: self.calls.clone(),
-                        fields: copied(target, expr, bound),
-                    });
+                Stmt::Assign { target, expr, .. } => {
+                    self.assign(target, expr, guard, written, bound);
                 }
                 Stmt::Command { args, .. } | Stmt::Send { args, .. } => {
                     for e in args {
@@ -203,6 +177,42 @@ impl<'a> Walk<'a> {
         }
         bound.truncate(depth);
         self.binders.truncate(bind_depth);
+    }
+
+    fn assign(
+        &mut self,
+        target: &'a str,
+        expr: &'a Expr,
+        guard: &mut Guard,
+        written: &mut Written<'a>,
+        bound: &mut Vec<&'a str>,
+    ) {
+        #[cfg(test)]
+        if self.fault == Fault::BeforeWrite {
+            written.entry(target).or_default().push(Write {
+                span: self.statement,
+                guard: guard.clone(),
+                calls: self.calls.clone(),
+                fields: None,
+            });
+        }
+        self.reads(expr, guard, written, bound, None, &[], None);
+        // Assigning the snapshot value to itself cannot change any read.
+        if matches!(expr, Expr::Ident(n, _) if n == target && !bound.contains(&n.as_str())) {
+            return;
+        }
+        // Changed discriminators cannot prove exclusion under both rules.
+        let changed = |name: &str| name == target || self.derives.contains_key(name);
+        forget_where(guard, changed);
+        for w in written.values_mut().flatten() {
+            forget_where(&mut w.guard, changed);
+        }
+        written.entry(target).or_default().push(Write {
+            span: self.statement,
+            guard: guard.clone(),
+            calls: self.calls.clone(),
+            fields: copied(target, expr, bound),
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -638,6 +648,30 @@ enum Fault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_read_at_the_call_limit_names_every_caller() {
+        use contract_syntax::inline::calls::LIMIT;
+        let src = "component App\n  state n = 0\n  action go\n    n = 1\n    let old = n\n  view\n    text n.toString()\n";
+        let file = contract_syntax::parse(src).unwrap();
+        let mut expanded = contract_syntax::expand(&file).unwrap();
+        let body = &mut expanded.root.actions[0].body;
+        for line in 2..LIMIT {
+            *body = vec![Stmt::Call {
+                action: format!("step{line}"),
+                body: std::mem::take(body),
+                args: vec![],
+                authored: 0,
+                curried: 0,
+                binding: None,
+                span: Span::point(line as u32 + 10, 1),
+            }];
+        }
+        let errors = check(&file, &expanded);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].id, "analyze-read-after-assign");
+        assert_eq!(errors[0].related.len(), LIMIT - 1);
+    }
+
     #[test]
     fn fixtures_refuse_each_seeded_analysis_fault() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
