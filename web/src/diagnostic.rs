@@ -105,11 +105,7 @@ pub(crate) fn compiler_refusal(
         return diagnostic;
     }
     let mut diagnostic = match error.id.as_str() {
-        "target-secret-header" => refusal(
-            STATIC,
-            error.message,
-            "Let the same-origin backend add the header",
-        ),
+        "target-secret-header" => refusal(STATIC, error.message, "Use the account server"),
         "app-auth-required" => crate::admission::account_refusal(
             error.auth_required_construct().unwrap_or(&error.message),
             None,
