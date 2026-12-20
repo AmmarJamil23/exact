@@ -16,14 +16,8 @@ import { registerPublications } from './support/publications.mjs';
 import { appShortcuts } from './support/app-shortcuts.mjs';
 
 for (const engine of ['chromium','firefox']) for (const dev of [false,true]) {
-  test(`the app routes unclaimed shortcuts in ${engine} (dev=${dev})`, async () => {
-    const host = engine === 'chromium' ? browser : await suiteBrowser(engine);
-    try {
-      await appShortcuts(build, (html, run) => visit(html, run, undefined, host), engine, dev);
-    } finally {
-      if (host !== browser) await host.close();
-    }
-  });
+  test(`the app routes unclaimed shortcuts in ${engine} (dev=${dev})`, () =>
+    appShortcuts(build, (html, run) => visit(html, run, undefined, engine), engine, dev));
 }
 
 const root = resolve(import.meta.dir, '../..');
@@ -118,20 +112,22 @@ function publish(name, source, dev) {
   return readFileSync(join(out, 'index.html'), 'utf8');
 }
 
-async function visit(html, run, answer, host = browser) {
-  let content, page;
+async function visit(html, run, answer, engine = 'chromium', options) {
+  let content, page, host;
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0,
     fetch: request => answer?.(new URL(request.url).pathname)
       ?? new Response(content, { headers: { 'content-type': 'text/html' } }),
   });
   try {
     content = typeof html === 'function' ? html(server.url.origin) : html;
-    page = await host.newPage();
+    host = engine === 'chromium' ? browser : await suiteBrowser(engine);
+    page = await host.newPage(options);
     await run(page, server.url);
   }
   finally {
     await page?.context().close();
     server.stop(true);
+    if (host !== browser) await host?.close();
   }
 }
 
@@ -434,79 +430,68 @@ theme
 for (const engine of ['chromium', 'firefox']) for (const dev of [false, true]) {
   test(`a delayed tooltip follows the live keyed target in a scrolling modal in ${engine} (dev=${dev})`, async () => {
     const html = publish(`modal-tooltip-${engine}-${dev}`, tooltipFixture(), dev);
-    const host = engine === 'chromium' ? browser : await suiteBrowser(engine);
-    try {
-      await visit(html, async (page, url) => {
-        await page.goto(url.href);
-        await page.getByRole('button', { name: 'Open' }).click();
-        const row = page.getByRole('dialog').getByRole('button', { name: 'One', exact: true });
-        const open = page.locator('[role=tooltip]:popover-open');
-        await page.clock.install();
-        await page.clock.pauseAt(new Date(Date.now() + 1000));
-        const enter = () => row.evaluate(n => {
-          const r = n.getBoundingClientRect();
-          n.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, clientX: r.left + 18 }));
-        });
-        await enter();
-        await page.clock.runFor(200);
-        await row.locator(':scope > *').first().evaluate(n => {
-          n.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: n.parentElement }));
-        });
-        await page.getByRole('button', { name: 'Order' }).evaluate(n => n.click());
-        await page.clock.runFor(179);
-        expect(await open.count()).toBe(0);
-        await page.clock.runFor(1);
-        expect(await open.textContent({timeout:1000})).toBe('One');
-        const rect = await row.boundingBox(), tip = await open.boundingBox();
-        expect(Math.abs(tip.x + tip.width / 2 - (rect.x + 18))).toBeLessThan(2);
-        expect(await open.evaluate(n => [n.closest('dialog').matches(':modal'), getComputedStyle(n).pointerEvents])).toEqual([true, 'none']);
-        await page.getByTestId('scroll').dispatchEvent('scroll');
-        expect(await open.count()).toBe(0);
-        await page.getByRole('dialog').getByRole('button', { name: 'Two', exact: true }).focus();
-        await page.keyboard.press('Tab');
-        expect(await row.evaluate(n => n.matches(':focus-visible'))).toBe(true);
-        await page.clock.runFor(200);
-        expect(await open.count()).toBe(1);
-        const centered = await open.boundingBox();
-        expect(Math.abs(centered.x + centered.width / 2 - (rect.x + rect.width / 2))).toBeLessThan(2);
-        await page.keyboard.press('Escape');
-        expect(await open.count()).toBe(0);
-        expect(await row.evaluate(n => n === document.activeElement && n.closest('dialog').open)).toBe(true);
-        await enter();
-        await page.clock.runFor(380);
-        await row.dispatchEvent('pointerdown');
-        expect(await open.count()).toBe(0);
-        await enter();
-        await row.dispatchEvent('pointerout');
-        await page.clock.runFor(380);
-        expect(await open.count()).toBe(0);
-        await enter();
-        await page.getByRole('button', { name: 'Remove' }).evaluate(n => n.click());
-        await page.clock.runFor(380);
-        expect(await open.count()).toBe(0);
-        await page.getByRole('dialog').getByRole('button', { name: 'Two', exact: true }).dispatchEvent('pointerover');
-        await page.keyboard.press('Escape');
-        expect(await page.locator('dialog:modal').count()).toBe(0);
-        await page.clock.runFor(380);
-        expect(await open.count()).toBe(0);
-      }, undefined, host);
-    } finally {
-      if (host !== browser) await host.close();
-    }
+    await visit(html, async (page, url) => {
+      await page.goto(url.href);
+      await page.getByRole('button', { name: 'Open' }).click();
+      const row = page.getByRole('dialog').getByRole('button', { name: 'One', exact: true });
+      const open = page.locator('[role=tooltip]:popover-open');
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now() + 1000));
+      const enter = () => row.evaluate(n => {
+        const r = n.getBoundingClientRect();
+        n.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, clientX: r.left + 18 }));
+      });
+      await enter();
+      await page.clock.runFor(200);
+      await row.locator(':scope > *').first().evaluate(n => {
+        n.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: n.parentElement }));
+      });
+      await page.getByRole('button', { name: 'Order' }).evaluate(n => n.click());
+      await page.clock.runFor(179);
+      expect(await open.count()).toBe(0);
+      await page.clock.runFor(1);
+      expect(await open.textContent({timeout:1000})).toBe('One');
+      const rect = await row.boundingBox(), tip = await open.boundingBox();
+      expect(Math.abs(tip.x + tip.width / 2 - (rect.x + 18))).toBeLessThan(2);
+      expect(await open.evaluate(n => [n.closest('dialog').matches(':modal'), getComputedStyle(n).pointerEvents])).toEqual([true, 'none']);
+      await page.getByTestId('scroll').dispatchEvent('scroll');
+      expect(await open.count()).toBe(0);
+      await page.getByRole('dialog').getByRole('button', { name: 'Two', exact: true }).focus();
+      await page.keyboard.press('Tab');
+      expect(await row.evaluate(n => n.matches(':focus-visible'))).toBe(true);
+      await page.clock.runFor(200);
+      expect(await open.count()).toBe(1);
+      const centered = await open.boundingBox();
+      expect(Math.abs(centered.x + centered.width / 2 - (rect.x + rect.width / 2))).toBeLessThan(2);
+      await page.keyboard.press('Escape');
+      expect(await open.count()).toBe(0);
+      expect(await row.evaluate(n => n === document.activeElement && n.closest('dialog').open)).toBe(true);
+      await enter();
+      await page.clock.runFor(380);
+      await row.dispatchEvent('pointerdown');
+      expect(await open.count()).toBe(0);
+      await enter();
+      await row.dispatchEvent('pointerout');
+      await page.clock.runFor(380);
+      expect(await open.count()).toBe(0);
+      await enter();
+      await page.getByRole('button', { name: 'Remove' }).evaluate(n => n.click());
+      await page.clock.runFor(380);
+      expect(await open.count()).toBe(0);
+      await page.getByRole('dialog').getByRole('button', { name: 'Two', exact: true }).dispatchEvent('pointerover');
+      await page.keyboard.press('Escape');
+      expect(await page.locator('dialog:modal').count()).toBe(0);
+      await page.clock.runFor(380);
+      expect(await open.count()).toBe(0);
+    }, undefined, engine);
   }, 15000);
 }
 
 test('tooltip drag and background policies work independently', () => pointerPolicies(build, visit));
 test('opt-in tooltips follow focused controls and center small pointer targets', () => followingHints(build, visit));
 for (const engine of ['chromium', 'firefox']) {
-  test(`pointer movement inside a button takes over a keyboard tooltip once in ${engine}`, async () => {
-    const host = engine === 'chromium' ? browser : await suiteBrowser(engine);
-    try {
-      await pointerHints(build, (html, run) => visit(html, run, undefined, host), engine);
-    } finally {
-      if (host !== browser) await host.close();
-    }
-  });
+  test(`pointer movement and touch distinguish keyboard tooltips in ${engine}`, () =>
+    pointerHints(build, (html, run) => visit(html, run, undefined, engine, {hasTouch:true}), engine));
 }
 test('a dialog reopened under a still pointer keeps its keyboard tooltip on resize', () => dialogHints(build, visit));
 test('a visual shortcut hint leaves focus and dialog Escape with the control', () => shortcutHints(build, visit));
