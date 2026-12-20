@@ -24,7 +24,7 @@ import {buildTreeFile, serveBuildTree, listPublicFiles, publicFileCards, readSta
 import {gameShells} from '../game/app/shells.mjs';
 import {formatProofError, proofFailureRow} from '../game/proof.mjs';
 import {pendingBuildInputs, readManifest} from './app.mjs';
-import {carriesWebView, desktopWindow, noWindowsHost, webViewArgs, webViewProduct} from '../host/windows/build.mjs';
+import {carriesWebView, desktopWindow, noWindowsHost, webViewArgs, webViewProduct, writePackagedReceipt} from '../host/windows/build.mjs';
 mkdirSync(resolve(import.meta.dir, '../target'), { recursive: true });
 
 test('TypeScript captures accept physical path aliases and reject declarations outside them', async () => {
@@ -983,12 +983,14 @@ test('ancestor source watches include ordinary native source changes', () => {
 test('private Windows tests share input reads across sessions and reloads only within the run', async () => {
   const dir = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-windows-run-')));
   const target = resolve(dir, 'target'), output = resolve(target, 'windows'), bake = resolve(target, 'bake');
-  const input = resolve(dir, 'helper.rs'), source = resolve(dir, 'data.txt'), exe = resolve(output, 'Probe.exe');
+  const input = resolve(dir, 'helper.rs'), source = resolve(dir, 'data.txt');
+  const exe = resolve(output, 'Probe.exe'), web = resolve(output, 'exact_web.dll');
   const receipt = resolve(bake, 'windows-fixture.build.json'), old = new Date('2000-01-01T00:00:00Z');
   const write = (file, data) => { writeFileSync(file, data); utimesSync(file, old, old); };
   const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
-  const triple = spyOn(apps, 'bakeTarget').mockReturnValue('fixture');
-  const launch = spyOn(processes, 'spawn').mockImplementation(bin => {
+  using sweep = spyOn(await import('./sweep.mjs'), 'startSweep').mockImplementation(() => {});
+  using triple = spyOn(apps, 'bakeTarget').mockReturnValue('fixture');
+  using launch = spyOn(processes, 'spawn').mockImplementation(bin => {
     expect(bin).toBe(exe);
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null,
@@ -998,27 +1000,28 @@ test('private Windows tests share input reads across sessions and reloads only w
     child.stdin.on('finish', () => { child.exitCode = 0; child.emit('close', 0); });
     return child;
   });
-  const reads = spyOn(fs, 'readFileSync');
+  using reads = spyOn(fs, 'readFileSync');
   const count = path => reads.mock.calls.filter(([file]) => file === path).length;
   try {
     mkdirSync(output, { recursive: true });
     mkdirSync(bake);
-    write(resolve(target, '.exact-sweep.json'), JSON.stringify({ disabled: true }));
     write(resolve(dir, 'app.json'), JSON.stringify({ name: 'Probe', app: { id: 'test.probe', name: 'Probe' }, host: { windows: {} } }));
     write(resolve(dir, 'app.contract'), 'component App\n  text "Probe"\n');
-    for (const path of [input, source, exe]) write(path, 'one');
+    for (const path of [input, source, exe, web]) write(path, 'one');
     const env = {
       EXACT_WINDOWS_OUTPUT: output, EXACT_BAKE_OUTPUT: bake, LOCALAPPDATA: target, PROBE_ENDPOINT: 'launch',
       EXACT_WINDOWS_BIN: undefined, EXACT_PROOF_PRODUCTS: undefined, EXACT_NO_CACHE: '0',
     };
     const build = {
-      version: 1, trust: 'development', compat: { inputs: { platform: 'windows' } },
+      version: 1, trust: 'development', compat: { inputs: { app: 'test.probe', platform: 'windows' }, embedded: { assets: [] } },
       binary: { inputs: [{ path: input, name: 'helper.rs', sha256: digest(input) }], missing: [], directories: [] },
       sourceInputs: bakeSourceInputs({ dir, manifest: {} }, [source], [target]),
       settings: { dir, env: { PROBE_ENDPOINT: { source: 'environment', value: 'built', launch: true } } },
       products: [{ path: exe, sha256: digest(exe) }],
     };
     write(receipt, JSON.stringify(build));
+    const app = apps.resolveApp(dir), save = () => writePackagedReceipt(app, build, output, [{ path: web, sha256: digest(web) }]);
+    save();
     const authored = { properties: [], tests: [{ name: 'first', steps: [{ op: 'reload', line: 1 }] }, { name: 'second', steps: [] }] };
     const run = atResult => runTests({ host: 'windows', app: dir, env, authored, file: resolve(dir, 'app.test.contract'), atResult });
     reads.mockClear();
@@ -1026,7 +1029,7 @@ test('private Windows tests share input reads across sessions and reloads only w
     expect(launch).toHaveBeenCalledTimes(3);
     expect([count(input), count(source)]).toEqual([1, 1]);
     expect(triple).toHaveBeenCalledTimes(1);
-    expect(count(exe)).toBeGreaterThanOrEqual(3);
+    expect([count(exe), count(web)]).toEqual([3, 3]);
     await expect(run(() => {
       expect([count(input), count(source)]).toEqual([2, 2]);
       write(input, 'two');
@@ -1037,56 +1040,87 @@ test('private Windows tests share input reads across sessions and reloads only w
     write(source, 'one');
     await expect(run(() => { delete env.PROBE_ENDPOINT; })).rejects.toThrow(/import\.meta\.env\.PROBE_ENDPOINT/);
     env.PROBE_ENDPOINT = 'launch';
-    await expect(run(() => write(exe, 'two'))).rejects.toThrow(/build is stale: .*Probe\.exe/);
-    write(exe, 'one');
-    await expect(run(() => write(receipt, '{}'))).rejects.toThrow(/invalid compiler build receipt/);
+    await expect(run(() => {
+      delete env.PROBE_ENDPOINT;
+      write(receipt, JSON.stringify({ ...build, settings: { env: build.settings.env } }));
+    })).rejects.toThrow(/invalid compiler build receipt/);
+    write(receipt, JSON.stringify(build));
+    env.PROBE_ENDPOINT = 'launch';
+    for (const path of [exe, web]) {
+      await expect(run(() => write(path, 'two'))).rejects.toThrow(`build is stale: ${path}`);
+      write(path, 'one');
+    }
+    await expect(run(() => rmSync(resolve(output, 'receipt.json'), { force: true }))).rejects.toThrow(/package receipt/);
+    save();
+    await expect(run(() => writePackagedReceipt(app, build, output))).rejects.toThrow(/package receipt/);
+    save();
+    const incomplete = { ...build, binary: { ...build.binary, directories: null } };
+    for (const invalid of ['{}', 'null', '{', JSON.stringify(incomplete)]) {
+      await expect(run(() => write(receipt, invalid))).rejects.toThrow(/invalid compiler build receipt/);
+      write(receipt, JSON.stringify(build));
+    }
     write(receipt, JSON.stringify({ ...build, trust: 'production' }));
     reads.mockClear();
     expect(await run()).toMatchObject({ passed: 2, failed: 0 });
     expect([count(input), count(source)]).toEqual([3, 3]);
   } finally {
-    reads.mockRestore();
-    launch.mockRestore();
-    triple.mockRestore();
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('packaged native freshness rejects changed source and copied binary bytes', () => {
+test('packaged native freshness rejects changed sources, binaries and static files', () => {
   const root=mkdtempSync(resolve(tmpdir(),'exact-package-receipt-'));
   // Cargo's executable is the crate's; the package names it for the app, as Visual Studio would.
-  const app={id:'com.exact.game',displayName:'Game: Two',crate:()=>'game-windows'};
-  const receipt=resolve(root,'build.json'), source=resolve(root,'source.rs'), built=resolve(root,'cargo/game-windows.exe'), binary=resolve(root,'Game- Two.exe'), gpu=resolve(root,'game.dll');
+  const app={dir:root,id:'com.exact.game',displayName:'Game: Two',crate:()=>'game-windows'};
+  const receipt=resolve(root,'build.json'), copy=resolve(root,'compat.json'), source=resolve(root,'source.rs'), built=resolve(root,'cargo/game-windows.exe'), binary=resolve(root,'Game- Two.exe'), gpu=resolve(root,'game.dll');
   const digest=path=>createHash('sha256').update(readFileSync(path)).digest('hex');
+  const hashes = new Map(), changes = (selected = app) => packagedBuildChanges(receipt, root, selected, { hashes });
   try {
-    expect(packagedBuildChanges(receipt,root,app)).toEqual(['missing compiler build receipt']);
+    expect(changes()).toEqual(['missing compiler build receipt']);
     mkdirSync(resolve(root,'cargo')); writeFileSync(built,'exe');
     for(const path of [source,binary,gpu]) writeFileSync(path,path===binary?'exe':path);
-    const build={version:1,binary:{inputs:[{path:source,name:'source',sha256:digest(source)}],missing:[],directories:[]},products:[built,gpu].map(path=>({path,sha256:digest(path)}))};
-    writeFileSync(receipt,JSON.stringify(build));
-    expect(packagedBuildChanges(receipt,root,app)).toEqual(['invalid compiler build receipt']);
-    build.sourceInputs=bakeSourceInputs({dir:root,manifest:{}},[],[root]);
-    writeFileSync(receipt,JSON.stringify(build));
-    expect(packagedBuildChanges(receipt,root,app)).toEqual([]);
-    writeFileSync(source,'changed'); expect(packagedBuildChanges(receipt,root,app)).toEqual(['source']);
-    writeFileSync(source,source); writeFileSync(gpu,'changed'); expect(packagedBuildChanges(receipt,root,app)).toEqual([gpu]);
-    rmSync(binary); expect(packagedBuildChanges(receipt,root,app)).toEqual([binary,gpu]);
-  } finally { rmSync(root,{recursive:true,force:true}); }
-});
-
-
-test('packaged native freshness verifies executable-relative shader bytes', () => {
-  const root=mkdtempSync(resolve(tmpdir(),'exact-package-shaders-'));
-  const receipt=resolve(root,'build.json'), binary=resolve(root,'game.exe'), shader=resolve(root,'shaders/fog.wgsl');
-  const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
-  try {
-    mkdirSync(resolve(root,'shaders')); writeFileSync(binary,'exe'); writeFileSync(shader,'shader');
-    writeFileSync(receipt,JSON.stringify({version:1,binary:{inputs:[],missing:[],directories:[]},sourceInputs:bakeSourceInputs({dir:root,manifest:{}},[],[root]),products:[{path:binary,sha256:digest('exe')}]}));
-    writeFileSync(resolve(root,'compat.json'),JSON.stringify({embedded:{assets:[{name:'shaders/fog.wgsl',bytes:6,sha256:digest('shader')}]}}));
-    const app={id:'com.exact.game',displayName:'game',crate:()=>'game-windows'};
-    expect(packagedBuildChanges(receipt,root,app)).toEqual([]);
-    writeFileSync(shader,'edited'); expect(packagedBuildChanges(receipt,root,app)).toEqual([shader]);
-    rmSync(shader); expect(packagedBuildChanges(receipt,root,app)).toEqual([shader]);
+    const build={version:1,trust:'development',binary:{inputs:[{path:source,name:'source',sha256:digest(source)}],missing:[],directories:[]},products:[built,gpu].map(path=>({path,sha256:digest(path)}))};
+    build.sourceInputs=bakeSourceInputs({dir:root,manifest:{}},[resolve(root,'optional.txt')],[root]);
+    const files = ['shaders/fog.wgsl', 'assets/icon@2x.png', 'deck/sub/index.html'];
+    const libraries = ['exact_web.dll', 'vcruntime140.DLL'].map(name => resolve(root, name));
+    const paths = [...libraries, ...files.map(name => resolve(root, name))];
+    for (const path of paths) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, 'copy');
+    }
+    const assets = files.map(name => ({ name, bytes: 4, sha256: digest(resolve(root, name)) }));
+    build.compat = { inputs: { app: app.id, platform: 'windows' }, embedded: { assets } };
+    writePackagedReceipt(app, build, root, libraries.map(path => ({ path, sha256: digest(path) })));
+    for (const patch of [
+      { sourceInputs: { ...build.sourceInputs, inputs: [] } },
+      { sourceInputs: { ...build.sourceInputs, outputs: [null] } },
+      { sourceInputs: null }, { products: [null] },
+      { binary: { ...build.binary, links: [null] } },
+      { binary: { ...build.binary, inputs: [null] } },
+      { binary: { ...build.binary, files: build.binary.inputs, inputs: [] } },
+      { compat: { inputs: build.compat.inputs } },
+      { compat: { ...build.compat, target: 'another-target' } },
+    ]) {
+      writeFileSync(receipt, JSON.stringify({ ...build, ...patch }));
+      expect(changes()).toEqual(['invalid compiler build receipt']);
+    }
+    writeFileSync(receipt, JSON.stringify(build));
+    expect(changes()).toEqual([]);
+    expect(changes({ ...app, dir: dirname(built) })).toEqual(['invalid compiler build receipt']);
+    expect(changes({ ...app, id: 'com.exact.other' })).toEqual(['invalid compiler build receipt']);
+    for (const path of paths) {
+      writeFileSync(copy, JSON.stringify(build.compat));
+      writeFileSync(path, 'edit');
+      expect(changes()).toEqual([path]);
+      rmSync(copy);
+      expect(changes()).toEqual([path]);
+      rmSync(path);
+      expect(changes()).toEqual([path]);
+      writeFileSync(path, 'copy');
+    }
+    writeFileSync(source,'changed'); expect(changes()).toEqual(['source']);
+    writeFileSync(source,source); writeFileSync(gpu,'changed'); expect(changes()).toEqual([gpu]);
+    rmSync(binary); expect(changes()).toEqual([binary,gpu]);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 

@@ -27,8 +27,9 @@ import { chooseSimulator, phone, simulatorLaunch, simulatorTempDirectory } from 
 import { selectedAppleBuild } from '../host/apple/link.mjs';
 import { androidDevice } from './agent-android.mjs';
 import { findLinuxBin } from './app-shells.mjs';
-import { bakeOutput, gpuModules, linuxBinary, moduleDirectory, pendingBuildInputs, readBuilds, resolveApp, windowsFile, shaderWatchRoots, webDist } from './app.mjs';
-import { directoryInputSnapshot, missingInputChanges, outputRoots, packageTests, sameWatchedDirectory, sameWatchedFile, watchedTree, watchLinkTrace, watchOutput } from './cargo-dep-info.mjs';
+import { packagedProducts, readPackagedBuild, readWindowsCompilerBuild } from '../host/windows/build.mjs';
+import { bakeOutput, carriesWebView, executableName, gpuModules, linuxBinary, moduleDirectory, pendingBuildInputs, readBuilds, resolveApp, windowsFile, shaderWatchRoots, webDist } from './app.mjs';
+import { directoryInputSnapshot, inputDigest, missingInputChanges, outputRoots, packageTests, sameWatchedDirectory, sameWatchedFile, sha256, watchedTree, watchLinkTrace, watchOutput } from './cargo-dep-info.mjs';
 import { HOST_CRATES } from './cargo-check.mjs';
 import { partitionWebRoots, webSourceRoots } from '../host/web/build.mjs';
 import { changedContractReads } from './web-build.mjs';
@@ -870,34 +871,34 @@ export function depInfoChanges(bin, app = null) {
   return [...new Set([...newer, ...replaced, ...sourceInputChanges(sources).map(shown)])];
 }
 
-/** A packaged Windows app keeps compiler provenance in the private bake cache.
- * Require both unchanged source inputs and the exact copied executable/DLLs. */
-export function packagedBuildChanges(receipt, directory, app, { launch, hashes } = {}) {
-  if (!existsSync(receipt)) return ['missing compiler build receipt'];
-  const build = JSON.parse(readFileSync(receipt, 'utf8'));
-  if (build.version !== 1 || !build.binary?.inputs || !build.sourceInputs?.inputs || !build.sourceInputs.inventory || !build.sourceInputs.outputs || !build.products?.length) return ['invalid compiler build receipt'];
-  const changed = pendingBuildInputs(build, { includeSources: true, launch, hashes: build.trust === 'development' ? hashes : undefined });
-  const products = build.products.filter(product => /\.(exe|dll)$/.test(product.path));
-  if (!products.some(product => product.path.endsWith('.exe'))) changed.push('receipt has no executable');
-  changed.push(...packagedProductChanges(build, directory, app));
-  const compatibility = resolve(directory, 'compat.json');
-  if (existsSync(compatibility)) {
-    const assets = JSON.parse(readFileSync(compatibility, 'utf8')).embedded?.assets ?? [];
-    for (const asset of assets.filter(asset => /^shaders\/[A-Za-z_][A-Za-z0-9_]*\.wgsl$/.test(asset.name))) {
-      const path = resolve(directory, asset.name);
-      try {
-        const bytes = readFileSync(path);
-        if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) changed.push(path);
-      } catch { changed.push(path); }
-    }
+/** Compare the Windows package and its sources with the private compiler receipt. */
+export function packagedBuildChanges(receipt, directory, app, { launch, hashes, packaged = readPackagedBuild(directory), exe = executableName(app) + '.exe' } = {}) {
+  const build = readWindowsCompilerBuild(receipt, app);
+  if (!build) return [existsSync(receipt) ? 'invalid compiler build receipt' : 'missing compiler build receipt'];
+  if (build.trust !== 'development') hashes = undefined;
+  const changed = pendingBuildInputs(build, { includeSources: true, launch, hashes });
+  if (!exe.endsWith('.exe') || !build.products.some(p => windowsFile(app, p.path) === exe)) changed.push('receipt has no executable');
+  // The package alone records the web view and runtime DLLs.
+  const products = packaged?.products ?? [];
+  if (!products.some(p => p.path === exe) || (carriesWebView(build) && !products.some(p => p.path === 'exact_web.dll'))) changed.push('incomplete Windows package receipt');
+  changed.push(...new Set(packagedProductChanges(packagedProducts(build, products), directory, app)));
+  // Only these three trees are copied beside the executable. A partial copy may lose compat.json too.
+  for (const { name, bytes, sha256 } of build.compat.embedded.assets) {
+    if (!/^(assets|deck|shaders)\//.test(name)) continue;
+    const path = resolve(directory, name);
+    if (slashRelative(directory, path) !== name) return ['invalid compiler build receipt'];
+    try {
+      const info = statSync(path, { bigint: !!hashes });
+      if (Number(info.size) !== bytes || inputDigest(path, hashes, info) !== sha256) changed.push(path);
+    } catch { changed.push(path); }
   }
   return changed;
 }
 
-function packagedProductChanges(build, directory, app) {
-  return build.products.filter(product => /\.(exe|dll)$/.test(product.path)).flatMap(product => {
+function packagedProductChanges(products, directory, app, hashes = new Map()) {
+  return products.flatMap(product => {
     const path = resolve(directory, windowsFile(app, product.path));
-    return fileDigest(path) === product.sha256 ? [] : [path];
+    return fileDigest(path, hashes) === product.sha256 ? [] : [path];
   });
 }
 
@@ -1037,7 +1038,7 @@ export function otherHosts(app, kept = []) {
   return path => paths.has(path);
 }
 
-const fileDigest = path => { try { return createHash('sha256').update(readFileSync(path)).digest('hex'); } catch { return null; } };
+const fileDigest = (path, hashes) => { try { return hashes ? inputDigest(path, hashes) : sha256(path); } catch { return null; } };
 
 /** A native bake must name the backend this drive selected before any app process starts. `command` is the rebuild
  * the refusal names. */
@@ -1055,19 +1056,16 @@ export function refuseBackendOrigin(build, app, command = null) {
     `Rebuild for ${selected.origin}${command ? ` (${command})` : ''}, or select this baked backend explicitly with --backend ${actual}`);
 }
 
-/** Check and return the baked backend for carriers without the default Apple build check. A portable executable's record is bound
- * to its bytes; an interrupted bake cannot authorize the executable left from the preceding build. A packaged
- * Windows directory carries its own receipt (host/windows/build.mjs `writePackagedReceipt`), since the bake cache
- * keeps only a target's latest build and a directory packaged before it would lose its record. */
+/** Bind the backend to the executable's bytes. A Windows package keeps its own receipt
+ * because a later bake for the same target replaces the compiler receipt. */
 export function refuseBinaryBackend(bin, app, { receipt, ordinary, packaged = false, command = packaged ? `bun host/windows/build.mjs ${app.crate('windows')}` : null } = {}) {
   let build = null;
   if (packaged) {
-    let record = null;
-    try { record = JSON.parse(readFileSync(resolve(dirname(bin), 'receipt.json'), 'utf8')).build; } catch { /* packaged without one */ }
-    const digest = fileDigest(bin);
-    if (record?.products?.some(product => product.path.endsWith('.exe') && product.sha256 === digest)) {
+    const record = readPackagedBuild(dirname(bin)), productHashes = new Map();
+    const digest = record && fileDigest(bin, productHashes);
+    if (record?.products.some(product => product.path.endsWith('.exe') && product.sha256 === digest)) {
       build = record;
-      refuseStale('windows', bin, packagedProductChanges(build, dirname(bin), app), command);
+      refuseStale('windows', bin, packagedProductChanges(build.products, dirname(bin), app, productHashes), command);
     }
   } else if (receipt) {
     build = selectedAppleBuild(bin, [receipt], app.id);

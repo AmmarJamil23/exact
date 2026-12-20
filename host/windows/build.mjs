@@ -301,20 +301,45 @@ export function assertNoVcRuntimeImports(path, bytes = readFileSync(path)) {
   }
 }
 
-/** Read the previously packaged products list from `output/receipt.json`, or `null` if absent or unreadable. */
-export function readPackagedProducts(output) {
-  try {
-    const parsed = JSON.parse(readFileSync(resolve(output, 'receipt.json'), 'utf8'));
-    return Array.isArray(parsed?.build?.products) ? parsed.build.products : null;
-  } catch { return null; }
+function readWindowsReceipt(path) {
+  try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; }
 }
+
+const hasPaths = rows => Array.isArray(rows) && rows.every(row => typeof row?.path === 'string');
+const hasDigests = rows => Array.isArray(rows) && rows.every(row => typeof row?.path === 'string' && typeof row.sha256 === 'string');
+const pathList = paths => Array.isArray(paths) && paths.every(path => typeof path === 'string');
+
+export function readPackagedBuild(output) {
+  const build = readWindowsReceipt(resolve(output, 'receipt.json'))?.build;
+  return hasDigests(build?.products) ? build : null;
+}
+
+export function readWindowsCompilerBuild(path, app) {
+  const build = readWindowsReceipt(path);
+  if (build?.version !== 1) return null;
+  const { binary, sourceInputs: sources, compat, products, settings } = build;
+  if (compat?.inputs?.platform !== 'windows' || compat.inputs.app !== app.id || sources?.inventory?.paths?.[0] !== app.dir) return null;
+  if (compat.target && basename(path) !== `windows-${compat.target}.build.json`) return null;
+  // Even an app without assets watches the missing assets and deck directories.
+  if (!hasDigests(sources.inputs) || !sources.inputs.length) return null;
+  if (![sources.outputs, sources.inventory.paths, sources.inventory.outputs].every(pathList)) return null;
+  if (!hasDigests(binary?.inputs) || (binary.files && binary.files.length !== binary.inputs.length)) return null;
+  if (![binary.missing, binary.watchOutputs ?? [], build.optionalInputs ?? []].every(pathList)) return null;
+  if (!hasPaths(binary.directories) || !hasPaths(binary.links ?? [])) return null;
+  if (!hasDigests(products) || !products.length) return null;
+  if (settings && (!settings.env || settings.dir !== app.dir)) return null;
+  const assets = compat.embedded?.assets;
+  return Array.isArray(assets) && assets.every(asset => typeof asset?.name === 'string') ? build : null;
+}
+
+export const readPackagedProducts = output => readPackagedBuild(output)?.products ?? null;
 
 /** The packaged copy's compatibility receipt, written with the exact numbers the bake recorded. */
 export function writePackagedCompat(output, compat) {
   writeAtomic(resolve(output, 'compat.json'), stringifyExactJson(compat, 2) + '\n');
 }
 
-const packagedProducts = (build, extras) => build.products.filter(p => /\.(exe|dll)$/.test(p.path)).concat(extras);
+export const packagedProducts = (build, extras) => build.products.filter(p => /\.(exe|dll)$/.test(p.path)).concat(extras);
 
 /** Check every name, digest and static-CRT import before replacing any file. */
 export function captureWindowsProducts(app, build, output, extras, staticCrt) {

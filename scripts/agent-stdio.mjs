@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appleRunBinary, appleArtifacts, assertAppleIdentity } from '../host/apple/build.mjs';
-import { noWindowsHost } from '../host/windows/build.mjs';
+import { noWindowsHost, readPackagedBuild } from '../host/windows/build.mjs';
 import { phone, phoneBridge, phoneStartupFailure, phoneLaunch, crashReports, displayPictureReply } from '../host/apple/devices.mjs';
 import { resolveApp, executableName, linuxBinary, bakeOutput, bakeTarget, scopeAppTarget } from './app.mjs';
 import { checkedApp, linuxRebuild, macSandboxed, nativeBuild, ownVerb, planOverride, rebuildCommand, refuseBuild } from './agent-build.mjs';
@@ -128,7 +128,7 @@ export async function openStdio({ host, plan, world, size, app, appServerUrl, en
   // `missingBuild`: every test of a run would fail on it alike, so a test run stops at the first (LLP 1156.006.000 D8).
   if (!existsSync(device ? deviceBundle : bin)) throw Object.assign(new Error(rebuild ? `run ${rebuild} first` : `EXACT_MAC_BIN names no file: ${bin}`), { missingBuild: !!rebuild });
   let backend;
-  if (!macBuild) {
+  if (!macBuild && (!windows || childEnv.EXACT_WINDOWS_BIN || childEnv.EXACT_PROOF_PRODUCTS)) {
     const receipt = portable ? undefined : device ? resolve(deviceBundle, 'receipt.json')
       : /\.app\/Contents\/MacOS\/[^/]+$/.test(resolve(bin)) ? resolve(bin, '../../Resources/receipt.json') : resolve(dirname(bin), 'receipt.json');
     const ordinary = linux && (selectedBin || childEnv.EXACT_LINUX_BIN) ? linuxPlanBinary(a, {}) : null;
@@ -140,8 +140,10 @@ export async function openStdio({ host, plan, world, size, app, appServerUrl, en
     const check = windowsCheck ?? {};
     check.target ??= bakeTarget('windows');
     const receipt = resolve(bakeOutput(a, childEnv), `windows-${check.target}.build.json`);
-    const changed = packagedBuildChanges(receipt, dirname(bin), a, { launch: childEnv, hashes: check.hashes });
-    refuseStale('windows', bin, changed, windowsRebuild());
+    const packaged = readPackagedBuild(dirname(bin));
+    const changed = packagedBuildChanges(receipt, dirname(bin), a, { launch: childEnv, hashes: check.hashes, packaged, exe: basename(bin) });
+    refuseStale('windows', bin, changed, rebuild);
+    refuseBackendOrigin(packaged, a, rebuild);
   }
   else if ((linux && childEnv.EXACT_LINUX_BIN) || (android && childEnv.EXACT_ANDROID_BIN)) unchecked(host, android ? 'EXACT_ANDROID_BIN' : 'EXACT_LINUX_BIN');
   else if (android && bin.endsWith('.apk')) refuseStale(host, bin, [...apkChanges(a, bin), ...bakedSettingChanges(bin, a)], androidRebuild(a, true));
