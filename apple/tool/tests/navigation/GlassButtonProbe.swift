@@ -210,6 +210,33 @@ struct GlassButtonProbeMain {
     host.addSubview(btn)
     host.views[1] = btn
 
+    func syncButton() {
+      host.syncMaterialFace(1)
+      btn.layoutIfNeeded()
+    }
+
+    if #available(iOS 26, *) {
+      var face = UIButton.Configuration.glass()
+      face.title = "Continue with account"
+      face.image = UIImage(systemName: "star")
+      let glass = SceneButton(frame: CGRect(x: 16, y: 16, width: 318, height: 48))
+      glass.configuration = face
+      host.addSubview(glass)
+      func content() -> [CGRect] {
+        glass.layoutIfNeeded()
+        return [glass.imageView!, glass.titleLabel!].map { $0.convert($0.bounds, to: glass) }
+      }
+      let portrait = content()
+      glass.frame.size.width = 660
+      check(content() != portrait, "widening the glass did not move its content")
+      glass.frame.size.width = 318
+      if #unavailable(iOS 27) {
+        check(glass.layer.needsLayout(), "no content layout pending after the glass resized")
+      }
+      check(content() == portrait, "the symbol and title kept the landscape placement")
+      glass.removeFromSuperview()
+    }
+
     // Self-check scoped pixel reader on known black, white, and transparent views.
     let swatch = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 12))
     swatch.backgroundColor = .black
@@ -222,8 +249,7 @@ struct GlassButtonProbeMain {
     let clearSwatch = samplePixels(swatch)
     check(clearSwatch.dark == 0 && clearSwatch.bright == 0, "clear swatch count wrong")
 
-    // 1. Live config replacement keeps configuration non-nil, invokes handler, and responds to tintColorDidChange.
-    //    Also verify enabled .filled() performs zero effect table reads (B3).
+    // Live configuration updates and enabled fill reads (B3).
     snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable)
     snap.materials[1] = ExactSceneMaterial(node: 1, button_style: 4)
     snap.captions[1] = (first: 2, title: "First")
@@ -264,112 +290,70 @@ struct GlassButtonProbeMain {
       exit(0)
     #else
 
-      var sawNilConfig = false
       var handlerCalls = 0
+      func syncUpdates() -> Int {
+        handlerCalls = 0
+        syncButton()
+        return handlerCalls
+      }
       btn.configurationUpdateHandler = { button in
         handlerCalls += 1
-        if button.configuration == nil { sawNilConfig = true }
+        check(button.configuration != nil, "configurationUpdateHandler saw nil configuration")
       }
       refreshButton(btn)
-      handlerCalls = 0
-      // A transformer-only font change must keep configuration non-nil and re-run the handler.
       host.platformFonts[2] = .systemFont(ofSize: 20, weight: .semibold)
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
-      check(!sawNilConfig, "configurationUpdateHandler saw nil configuration")
-      check(handlerCalls > 0, "handler did not re-run on live configuration update")
+      check(syncUpdates() > 0, "handler did not re-run on live configuration update")
       // Re-sync with identical properties must leave the live configuration alone.
       btn.configuration?.imagePlacement = .top
       btn.layoutIfNeeded()
-      handlerCalls = 0
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
-      check(!sawNilConfig, "configurationUpdateHandler saw nil configuration")
       check(
-        handlerCalls == 0 && btn.configuration?.imagePlacement == .top,
+        syncUpdates() == 0 && btn.configuration?.imagePlacement == .top,
         "unchanged syncMaterialFace replaced live configuration")
-      handlerCalls = 0
       snap.captions[1] = (first: 2, title: "Second")
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
-      check(!sawNilConfig, "configurationUpdateHandler saw nil configuration")
-      check(handlerCalls > 0, "handler did not re-run on title update")
+      check(syncUpdates() > 0, "handler did not re-run on title update")
       if #available(iOS 17.0, *) {
         handlerCalls = 0
         host.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
         host.layoutIfNeeded()
-        host.syncMaterialFace(1)
-        btn.layoutIfNeeded()
+        syncButton()
         check(handlerCalls > 0, "handler did not re-run on content size category change")
-        handlerCalls = 0
-        host.syncMaterialFace(1)
-        btn.layoutIfNeeded()
-        check(handlerCalls == 0, "repeat syncMaterialFace after trait change was not idempotent")
+        check(syncUpdates() == 0, "repeat syncMaterialFace after trait change was not idempotent")
         host.traitOverrides.preferredContentSizeCategory = .unspecified
         host.layoutIfNeeded()
-        host.syncMaterialFace(1)
-        btn.layoutIfNeeded()
+        syncButton()
 
         handlerCalls = 0
         host.traitOverrides.legibilityWeight = .bold
         host.layoutIfNeeded()
-        host.syncMaterialFace(1)
-        btn.layoutIfNeeded()
+        syncButton()
         check(handlerCalls > 0, "handler did not re-run on legibilityWeight change")
-        handlerCalls = 0
-        host.syncMaterialFace(1)
-        btn.layoutIfNeeded()
         check(
-          handlerCalls == 0,
+          syncUpdates() == 0,
           "repeat syncMaterialFace after legibilityWeight change was not idempotent")
         host.traitOverrides.legibilityWeight = .regular
         host.layoutIfNeeded()
-        host.syncMaterialFace(1)
-        btn.layoutIfNeeded()
+        syncButton()
       }
       // Isolated direct image, tint, and titleInk invalidations.
       let probeStar = UIImage(systemName: "star.fill")!.withRenderingMode(.alwaysTemplate)
       btn.setImage(probeStar, for: .normal)
-      handlerCalls = 0
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
-      check(handlerCalls > 0 && btn.configuration?.image === probeStar, "direct image swap missed")
-      handlerCalls = 0
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
-      check(handlerCalls == 0, "unchanged direct image was not idempotent")
+      check(syncUpdates() > 0 && btn.configuration?.image === probeStar, "direct image swap missed")
+      check(syncUpdates() == 0, "unchanged direct image was not idempotent")
       btn.setImage(nil, for: .normal)
-      handlerCalls = 0
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
-      check(handlerCalls > 0 && btn.configuration?.image == nil, "direct image clear missed")
+      check(syncUpdates() > 0 && btn.configuration?.image == nil, "direct image clear missed")
 
       snap.materials[1] = ExactSceneMaterial(
         node: 1, tinted: 1, tint_light: 0x00AA_FFFF, tint_dark: 0x0088_DDFF, button_style: 4)
-      handlerCalls = 0
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
-      check(handlerCalls > 0, "tint change did not invalidate button face signature")
-      handlerCalls = 0
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
-      check(handlerCalls == 0, "repeat syncMaterialFace after tint change was not idempotent")
+      check(syncUpdates() > 0, "tint change did not invalidate button face signature")
+      check(syncUpdates() == 0, "repeat syncMaterialFace after tint change was not idempotent")
       snap.materials[1] = ExactSceneMaterial(node: 1, button_style: 4)
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
+      syncButton()
 
       snap.inks[2] = (light: 0xFF00_00FF, dark: 0xFF44_44FF)
-      handlerCalls = 0
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
-      check(handlerCalls > 0, "titleInk change did not invalidate button face signature")
-      handlerCalls = 0
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
-      check(handlerCalls == 0, "repeat syncMaterialFace after titleInk change was not idempotent")
+      check(syncUpdates() > 0, "titleInk change did not invalidate button face signature")
+      check(syncUpdates() == 0, "repeat syncMaterialFace after titleInk change was not idempotent")
       snap.inks.removeValue(forKey: 2)
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
+      syncButton()
 
       handlerCalls = 0
       host.tintAdjustmentMode = .dimmed
@@ -381,8 +365,7 @@ struct GlassButtonProbeMain {
 
       // 2. Removing caption must not read back stale titleLabel.font into the next configuration.
       snap.captions.removeValue(forKey: 1)
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
+      syncButton()
       let transformed = btn.configuration?.titleTextAttributesTransformer?.transform(
         AttributeContainer())
       check(
