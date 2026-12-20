@@ -755,3 +755,35 @@ fn one_published_root_chain_serves_every_install_that_holds_one_of_its_roots() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn ios_activation_keeps_the_installed_launch_pair_together() {
+    for plan in ["hello.plan", "origin.plan"] {
+        let mut fixture = Fixture::new();
+        fixture.envelope.target = "ios-arm64".into();
+        let pair = [(plan, b"plan".as_slice()), ("app.ibc", b"script")];
+        fixture.embedded.assets = Arc::new(fixture.manifest(&pair).assets);
+        let mut store = fixture.open();
+        let good = fixture.install(&mut store, 1, &pair);
+        for (index, (name, empty)) in [(plan, false), ("app.ibc", false), ("app.ibc", true)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut manifest = fixture.manifest(&pair);
+            if empty {
+                manifest.assets.insert(name.into(), blob(b""));
+            } else {
+                manifest.assets.remove(name);
+            }
+            let signed = fixture.signed(2 + index as u64, &manifest);
+            let id = store.stage_update(signed.input(), SCHEMA).unwrap();
+            for result in [
+                store.missing_blobs(id).map(drop),
+                store.activate_at(id, SCHEMA, || Some(NOW)),
+            ] {
+                assert!(matches!(result, Err(Error::Envelope(reason)) if reason.contains(name)));
+            }
+            assert_eq!(store.select_launch().unwrap(), ActiveRelease::Staged(good));
+        }
+    }
+}
