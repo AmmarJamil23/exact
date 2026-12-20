@@ -2,10 +2,9 @@
 // source into an unsigned IPA, for a machine that cannot build one itself (no Xcode, or Linux without the Apple cross
 // SDK) or asked to with EXACT_BUILD=1. EXACT_BUILD_URL names another instance of the service.
 //
-// The upload is the app's files as git blob ids: the service asks for the ones it lacks. The build uses the SDK
-// snapshot of this checkout's commit on main, and a checkout with changes of its own sends them as a patch against
-// that snapshot. The service's last build of the app is the next one's base (`.exact/exact-build.json`), which it
-// repacks in seconds when nothing native changed. The token, from an Expo device login, is ~/.exact-build-token.
+// The service requests missing app blobs by Git ID and applies local SDK changes to its Exact 2 snapshot.
+// Only development builds can reuse the last build in .exact/exact-build.json when native inputs match.
+// Expo device login saves the token in ~/.exact-build-token.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -217,9 +216,8 @@ export async function buildIpa(app, ipa, { checkout, options = {}, env = process
   };
   const { commit, patch } = await sdkSource(checkout, app.dir, lookup);
   const record = resolve(app.dir, '.exact/exact-build.json');
-  const last = existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')) : null;
-  // A release build is never repacked, so it names no base.
-  const query = new URLSearchParams({ exact: commit, ...(last?.id && last.url === base && options.profile !== 'release' ? { base: last.id } : {}), ...options });
+  const last = options.profile !== 'release' && existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')) : null;
+  const query = new URLSearchParams({ exact: commit, ...(last?.id && last.url === base ? { base: last.id } : {}), ...options });
   const { files, blobs, name } = appFiles(app.dir);
   if (patch) { const id = createHash('sha1').update(`blob ${patch.length}\0`).update(patch).digest('hex'); files[`${name}/${SDK_PATCH}`] = [id, '100644']; blobs.set(id, patch); }
   say(`share: building on Exact Build (${base}) with Exact ${commit.slice(0, 9)}${patch ? `, and this checkout's changes (${patch.length >> 10} KiB)` : ''}`);

@@ -116,6 +116,7 @@ test.skipIf(!Bun.which('npx') || !Bun.which('node'))('share signs in, builds on 
     expect(seen).not.toContain('POST /auth/device/req1');
     expect(own('.exact-build-token-')).toHaveLength(0);
 
+    await Bun.write(resolve(app, '.exact/exact-build.json'), '{'); // Interrupted write before a release build.
     const shared = await share('--login', '1234');
     expect(shared.status, shared.stderr).toBe(0);
     expect(JSON.parse(shared.stdout)).toMatchObject({ url: 'https://appdrop.app/d/abc123', build: 1, action: 'created' });
