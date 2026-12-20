@@ -41,22 +41,23 @@ impl SaveStore {
         let refuse = |what: &str, why: io::Error| failure(dir, what, why);
         fs::create_dir_all(dir).map_err(|why| refuse("be made", why))?;
         let stem = stem(surface);
-        let lock = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        // A lock that follows the save would stay on the old file after a rename.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+        let lock = options
             .create(true)
             .truncate(false)
             .write(true)
             .open(dir.join(format!("{stem}.lock")))
             .map_err(|why| refuse("open its lock", why))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                return Err(Refusal(format!(
-                    "the world's save directory {} is already locked by another session for {surface}; fix: close the existing session before mounting {surface} again",
-                    dir.display()
-                )));
-            }
-            Err(TryLockError::Error(why)) => return Err(refuse("take its lock", why)),
-        }
+        lock.try_lock().map_err(|why| match why {
+            TryLockError::WouldBlock => Refusal(format!(
+                "the world's save directory {} is already locked by another session for {surface}; fix: close the existing session before mounting {surface} again",
+                dir.display()
+            )),
+            TryLockError::Error(why) => refuse("take its lock", why),
+        })?;
         Ok(Self {
             dir: dir.to_path_buf(),
             save: dir.join(format!("{stem}.save")),
@@ -186,15 +187,9 @@ mod tests {
         store.set_aside(b"refused-b").unwrap();
         assert_eq!(fs::read(dir.join("world.aside")).unwrap(), b"refused-a");
         assert_eq!(fs::read(dir.join("world.aside.2")).unwrap(), b"refused-b");
-        let mut names: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        assert_eq!(
-            names,
-            ["world.aside", "world.aside.2", "world.lock", "world.save"]
-        );
+        assert!(dir.join("world.save").is_file());
+        assert!(dir.join("world.lock").is_file());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
         drop(store);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -203,16 +198,14 @@ mod tests {
     fn failed_set_aside_inhibits_overwriting_the_existing_save() {
         let dir = scratch("inhibit");
         let store = SaveStore::open(&dir, "world").unwrap();
-        store.keep(b"incompatible-save").unwrap();
+        let old = b"incompatible-save";
+        store.keep(old).unwrap();
         fs::create_dir(dir.join("world.aside")).unwrap();
-        let why = store.set_aside(b"incompatible-save").unwrap_err();
+        let why = store.set_aside(old).unwrap_err();
         assert!(why.0.contains("set-aside"), "{why:?}");
         let blocked = store.keep(b"fresh-world").unwrap_err();
         assert!(blocked.0.contains("refused to replace"), "{blocked:?}");
-        assert_eq!(
-            fs::read(dir.join("world.save")).unwrap(),
-            b"incompatible-save"
-        );
+        assert_eq!(fs::read(dir.join("world.save")).unwrap(), old);
         drop(store);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -221,14 +214,20 @@ mod tests {
     fn opening_an_already_locked_surface_refuses_without_blocking() {
         let dir = scratch("busy");
         let first = SaveStore::open(&dir, "world").unwrap();
-        let why = SaveStore::open(&dir, "world").err().expect("busy refusal");
+        let Refusal(msg) = SaveStore::open(&dir, "world").err().unwrap();
         assert!(
-            why.0.contains("already locked") && why.0.contains("fix:"),
-            "{why:?}"
+            msg.contains("already locked") && msg.contains("fix:"),
+            "{msg}"
         );
         drop(first);
-        let second = SaveStore::open(&dir, "world").unwrap();
-        drop(second);
+        drop(SaveStore::open(&dir, "world").unwrap());
+        #[cfg(unix)]
+        {
+            fs::remove_file(dir.join("world.lock")).unwrap();
+            std::os::unix::fs::symlink("world.save", dir.join("world.lock")).unwrap();
+            assert!(SaveStore::open(&dir, "world").is_err());
+            assert!(!dir.join("world.save").exists());
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

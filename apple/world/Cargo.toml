@@ -22,6 +22,9 @@ exact-game-mount = { path = "../../game/mount" }
 exact-game-session = { path = "../../game/session" }
 exact-gpu-device = { path = "../../gpu/device" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_vendor = "apple")'.dependencies]
 exact-gpu-metal = { path = "../../gpu/metal" }
 objc2 = "0.6.5"
