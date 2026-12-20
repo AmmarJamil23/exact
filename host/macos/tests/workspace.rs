@@ -293,3 +293,44 @@ component App:
     missing["rows"] = json!("absent");
     assert!(config(missing).unwrap().validate_workspace(&plan).is_err());
 }
+
+#[test]
+fn seeded_named_window_bounds_reach_the_bundle_independently() {
+    let mut manifest: Value = serde_json::from_str(include_str!("menus/links/app.json")).unwrap();
+    let parse = |input: &Value| MacosAppConfig::parse_json(&input.to_string(), "links");
+    let xml = render_info_plist(&parse(&manifest).unwrap()).unwrap();
+    let (main, settings) = xml
+        .split_once("<key>settings</key>")
+        .expect("missing Settings bounds");
+    assert!(main.contains("<real>1140</real>") && main.contains("<real>820</real>"));
+    assert!(settings.contains("<real>560</real>") && settings.contains("<real>520</real>"));
+    for (key, bad) in [
+        ("minWidth", json!(541)),
+        ("height", json!(0)),
+        ("width", json!("540")),
+        ("keepRunning", json!(true)),
+    ] {
+        let mut invalid = manifest.clone();
+        invalid["host"]["macos"]["window"]["named"]["settings"][key] = bad;
+        assert!(parse(&invalid).unwrap_err().contains("named"));
+    }
+    let named = &mut manifest["host"]["macos"]["window"]["named"];
+    let size = named["settings"].take();
+    *named = json!({"compose&send": size});
+    assert!(render_info_plist(&parse(&manifest).unwrap())
+        .unwrap()
+        .contains("<key>compose&amp;send</key>"));
+    for bad in [
+        json!({"settings":{"width":540}}),
+        json!({"main":size}),
+        json!({"_blank":size}),
+        json!({"window-2":size}),
+    ] {
+        manifest["host"]["macos"]["window"]["named"] = bad;
+        assert!(parse(&manifest).unwrap_err().contains("named"));
+    }
+    manifest["host"]["macos"]["window"]["named"] = json!({});
+    assert!(!render_info_plist(&parse(&manifest).unwrap())
+        .unwrap()
+        .contains("<key>named</key>"));
+}
