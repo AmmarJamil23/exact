@@ -980,6 +980,7 @@ fn inline_nodes(
                 args,
                 children,
                 span,
+                ..
             } if ctx.retained(name, *span) && !ctx.lifts_state(children) => {
                 vnext::inline_compiled_use(name, args, children, *span, subst, ctx, &mut out)
             }
@@ -1140,7 +1141,9 @@ fn rename_nodes(
                 args,
                 children,
                 span,
+                caller,
             } => Node::Use {
+                caller: *caller,
                 name: name.clone(),
                 args: renamed_values(args, map),
                 // A fill no one renders is not copied; one placeholder keeps the

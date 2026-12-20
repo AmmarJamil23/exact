@@ -888,6 +888,7 @@ pub(super) fn compile_file(
         span,
     });
     wrapper.view = vec![Node::Use {
+        caller: 0,
         name: root.name,
         args: root
             .props

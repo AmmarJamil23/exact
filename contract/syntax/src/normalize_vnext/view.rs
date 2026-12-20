@@ -94,7 +94,9 @@ pub(super) fn normalize_view_nodes(
                 args,
                 children,
                 span,
+                caller,
             } => out.push(Node::Use {
+                caller: *caller,
                 name: name.clone(),
                 args: args.clone(),
                 children: normalize_view_nodes(children, styles)?,

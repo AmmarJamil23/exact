@@ -365,10 +365,10 @@ impl VisitSpans for Node {
                 visit(span);
             }
             Self::Use {
-                name: _,
                 args,
                 children,
                 span,
+                ..
             } => {
                 args.visit_spans(visit);
                 children.visit_spans(visit);

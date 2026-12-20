@@ -326,6 +326,7 @@ fn extract_node(
             args,
             children,
             span: uspan,
+            ..
         } => {
             if let Some(Some(tmpl)) = templates.and_then(|map| map.get(name.as_str())) {
                 let arg_map: BTreeMap<String, Expr> = args

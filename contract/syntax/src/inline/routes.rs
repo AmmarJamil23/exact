@@ -296,6 +296,7 @@ fn build_outlet(file: &File, routes: &RoutesDecl, span: Span) -> Vec<Node> {
     if let Some(shell) = routes.fields.iter().find(|f| f.name == "shell") {
         if let Expr::Ident(shell_name, _) = &shell.value {
             return vec![Node::Use {
+                caller: 0,
                 name: shell_name.clone(),
                 args: Vec::new(),
                 children: inner,
@@ -405,6 +406,7 @@ fn build_split_empty_nodes(
                 },
             ],
             children: vec![Node::Use {
+                caller: 0,
                 name: comp_name,
                 args: Vec::new(),
                 children: Vec::new(),
@@ -445,6 +447,7 @@ fn build_pending_outlet_node(routes: &RoutesDecl, span: Span) -> Node {
     let wrap = |comp: Option<String>| -> Vec<Node> {
         let children = match comp {
             Some(name) => vec![Node::Use {
+                caller: 0,
                 name,
                 args: Vec::new(),
                 children: Vec::new(),
@@ -652,6 +655,7 @@ fn build_route_arms(file: &File, routes: &RoutesDecl, settled_guards: bool) -> V
             tag: 0,
             cond,
             then: vec![Node::Use {
+                caller: 0,
                 name: comp_name.clone(),
                 args,
                 children: Vec::new(),

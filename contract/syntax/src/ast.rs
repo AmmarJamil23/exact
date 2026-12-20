@@ -1024,6 +1024,8 @@ pub enum Node {
     /// `Name(arg=expr, …)`, with the nodes indented under it filling the
     /// component's `slot` (LLP 1017 P4b).
     Use {
+        /// Instance that wrote the call, relative to the enclosing shared body.
+        caller: u32,
         /// The component.
         name: String,
         /// Named arguments.

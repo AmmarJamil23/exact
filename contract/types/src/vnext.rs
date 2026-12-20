@@ -879,6 +879,7 @@ fn check_preview_nodes(nodes: &[Node], scope: &Scope, types: &Types, file: &File
                 args,
                 children,
                 span,
+                ..
             } => {
                 check_preview_nodes(children, scope, types, file, sink);
                 let Some(ci) = file.components.iter().position(|c| &c.name == name) else {

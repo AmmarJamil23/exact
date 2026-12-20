@@ -12,7 +12,8 @@ fn place(entry: &mut Value, parent: Option<NodesId>, arm: Option<ArmsId>, order:
 impl SourceMap {
     /// Add declaration placement and direct binding values to the compiler map.
     pub fn detailed_plan_map(&self, plan: &Plan, bytes: &[u8]) -> String {
-        let mut doc: Value = serde_json::from_str(&self.json(bytes)).expect("compiler map is JSON");
+        let mut doc: Value =
+            serde_json::from_str(&self.map_json(bytes, true)).expect("compiler map is JSON");
         let uses = crate::module_targets::module_uses(plan, self);
         if !uses.is_empty() {
             doc["moduleUses"] = json!(uses);
@@ -72,7 +73,7 @@ impl SourceMap {
         for frame in &plan.component_use_frames {
             fills[frame.use_id.0 as usize] = frame.slot_arm.map(|a| a.0);
         }
-        for (i, &id) in self.sites.component_map_order.iter().enumerate() {
+        for (i, &(id, _)) in self.sites.component_map_order.iter().enumerate() {
             let call = plan.component_use(id);
             let entry = &mut doc["component_uses"][i];
             place(entry, call.parent, call.arm, call.order);

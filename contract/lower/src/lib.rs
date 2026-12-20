@@ -995,8 +995,9 @@ impl<'a> Lowerer<'a> {
                 args,
                 children,
                 span,
+                caller,
             } => self.lower_component_use(
-                name, args, children, *span, parent, arm, order, scope, locals, parent_tag,
+                name, args, children, *span, *caller, parent, arm, order, scope, locals, parent_tag,
             ),
             Node::Children { span } => self.lower_component_slot(*span, parent, arm, order),
             Node::When {

@@ -998,6 +998,7 @@ impl<'a> Rewriter<'a> {
                     args,
                     children,
                     span,
+                    ..
                 } => {
                     self.scope.rename(Kind::Component, name, *span)?;
                     // A component's argument is a value: `class`, `animation`

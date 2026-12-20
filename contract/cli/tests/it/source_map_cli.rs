@@ -14,11 +14,11 @@ fn detailed_map_keeps_each_slot_fill_in_its_callers_branch() {
     column:
       if active:
         Card():
-          Label()
+          Wrapper()
           h2 "Title" font-size=24
       else:
         Card():
-          Label()
+          Wrapper()
           text "Other" font-size=size
       match Load.Ready:
         Ready:
@@ -41,6 +41,10 @@ component Card:
 component Label:
   view:
     button "Label"
+
+component Wrapper:
+  view:
+    Label()
 "#,
     );
     let build = |flag| {
@@ -82,11 +86,14 @@ component Label:
     let slot = &map["component_slots"][0];
     assert_eq!(slot["parent"], 4);
     let calls = map["component_uses"].as_array().unwrap();
-    let at = |line: u32| calls.iter().find(|c| c["line"] == line).unwrap();
-    for (branch, line) in [7, 11].into_iter().enumerate() {
-        let call = at(line);
+    assert!(plain["component_uses"][0].get("chain").is_none());
+    for (branch, line) in [7u32, 11].into_iter().enumerate() {
+        let call = &calls[2 * branch + 1];
+        assert_eq!(call["line"], line);
         assert_eq!(call["body"], nodes[4]["arm"]);
-        let label = at(line + 1);
+        let label = &calls[2 * branch];
+        assert_eq!(label["line"], 38);
+        assert_eq!(label["chain"][0]["line"], line + 1);
         assert_eq!(label["arm"], call["slot_arm"]);
         assert_eq!(label["body"], nodes[6]["arm"]);
         assert_eq!(call["body"], slot["body"]);

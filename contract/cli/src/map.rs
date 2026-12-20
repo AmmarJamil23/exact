@@ -812,11 +812,37 @@ impl SourceMap {
         out
     }
 
+    fn write_chain(&self, out: &mut Vec<u8>, caller: u32) {
+        out.extend_from_slice(b",\"chain\":[");
+        let mut instance = caller as usize;
+        let mut first = true;
+        while let Some((parent, span)) = self.sites.instances[instance]
+            .parent
+            .zip(self.sites.instances[instance].span)
+        {
+            if !first {
+                out.push(b',');
+            }
+            first = false;
+            out.push(b'{');
+            self.at(out, span);
+            out.extend_from_slice(b",\"component\":");
+            quote(out, &self.sites.instances[parent as usize].component);
+            out.push(b'}');
+            instance = parent as usize;
+        }
+        out.push(b']');
+    }
+
     /// Values, so the caller supplies the encoded bytes *after* baking.
     /// `nodes[site].bare_reason` is the first default-button refusal (LLP 1104
     /// D2). The agent can join it by plan digest and site, as it joins row
     /// origins, and render `bare: <reason>` in `layout`. Hosts need no new prop.
     pub fn json(&self, plan_bytes: &[u8]) -> String {
+        self.map_json(plan_bytes, false)
+    }
+
+    pub(crate) fn map_json(&self, plan_bytes: &[u8], detail: bool) -> String {
         // Serialize directly: no second tree of JSON objects proportional to
         // all nodes and repeated call chains on the edit-to-plan path.
         let mut out = Vec::with_capacity(self.sites.nodes.len() * 256);
@@ -869,25 +895,7 @@ impl SourceMap {
                 out.extend_from_slice(b",\"library\":");
                 quote(&mut out, identity);
             }
-            out.extend_from_slice(b",\"chain\":[");
-            let mut instance = node.instance as usize;
-            let mut first = true;
-            while let Some((parent, span)) = self.sites.instances[instance]
-                .parent
-                .zip(self.sites.instances[instance].span)
-            {
-                if !first {
-                    out.push(b',');
-                }
-                first = false;
-                out.push(b'{');
-                self.at(&mut out, span);
-                out.extend_from_slice(b",\"component\":");
-                quote(&mut out, &self.sites.instances[parent as usize].component);
-                out.push(b'}');
-                instance = parent as usize;
-            }
-            out.push(b']');
+            self.write_chain(&mut out, node.instance);
             // The chain as a page's walk up its tree meets it, where that differs: a slot's host is a step, a
             // component that only renders another none (stage 15 D3). Written once in `walks`, each node naming
             // its own by index (`walk`): the copies of a component share theirs.
@@ -1029,7 +1037,7 @@ impl SourceMap {
             .expect("the full map retains the compiler's paths");
         if !self.sites.component_uses.is_empty() {
             out.extend_from_slice(b",\"component_uses\":[");
-            for (i, id) in self.sites.component_map_order.iter().enumerate() {
+            for (i, (id, caller)) in self.sites.component_map_order.iter().enumerate() {
                 let span = self.sites.component_uses[id.0 as usize];
                 let end = self.end(span);
                 if i != 0 {
@@ -1037,6 +1045,9 @@ impl SourceMap {
                 }
                 out.push(b'{');
                 self.at(&mut out, span);
+                if detail {
+                    self.write_chain(&mut out, *caller);
+                }
                 write!(
                     out,
                     ",\"end_line\":{},\"extent_col\":{}}}",

@@ -1097,6 +1097,7 @@ impl<'a> Resolver<'a> {
                     args,
                     children,
                     span,
+                    ..
                 } => {
                     self.refer("component", name, *span, None, None);
                     for a in args {

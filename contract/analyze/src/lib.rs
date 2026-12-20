@@ -442,6 +442,7 @@ fn check_node(n: &Node, scope: &Scope, view: &View<'_>, errors: &mut Vec<Analyze
                 args,
                 children,
                 span,
+                ..
             } => {
                 errors.extend(check_view(children, scope, view));
                 if !file.components.iter().any(|x| &x.name == name) {

@@ -79,7 +79,7 @@ pub struct Sites {
     /// Call sites indexed by plan use ID.
     pub component_uses: Vec<Span>,
     /// Both JSON maps list slot fills before the call that supplies them.
-    pub component_map_order: Vec<exact_plan::ComponentUsesId>,
+    pub component_map_order: Vec<(exact_plan::ComponentUsesId, u32)>,
     /// The declaring instance of each plan region.
     pub regions: Vec<u32>,
     /// Each plan region's `if`, `for` or `match` declaration: its first token and its last.
