@@ -41,4 +41,5 @@ test "A note the reply leaves unpinned shows no pin":
   at "/"
   answer fetch "https://notes.example/notes" with 200 [{"id":1,"title":"Groceries","pinned":true},{"id":2,"title":"Ideas"}]
   expect tree has "pinned-1"
+  expect text "title-2" == "Ideas"
   expect tree missing "pinned-2"
