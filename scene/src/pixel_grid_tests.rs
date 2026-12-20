@@ -95,6 +95,13 @@ fn retiring_a_large_window_releases_node_and_pixel_storage() {
     let mut grid = PixelGrid::default();
     producer.walked(window(1024)).unwrap().unwrap();
     grid.update(producer.snapshot(), true, 2., &[], []);
+    let mut moved = producer.snapshot().clone();
+    moved.items.get_mut(&1).unwrap().node.y = 0.125;
+    assert_eq!(grid.update(&moved, false, 2., &[1], []).len(), 1024);
+    assert!(grid.stack.capacity() >= 1023);
+    assert!(grid.update(&moved, false, 2., &[], []).is_empty());
+    assert!(grid.stack.capacity() <= 256);
+    assert!(grid.changed.capacity() <= 64);
     let mut scaled = PixelGrid::default();
     assert_eq!(scaled.update(producer.snapshot(), false, 2., &[], []).len(), 1024);
     producer.acknowledge(&Acknowledgement::new(1, 1, 1)).unwrap();
@@ -160,4 +167,25 @@ fn delta_frames_match_the_absolute_edges_of_a_fresh_tree() {
             }
         }
     }
+}
+
+#[test]
+fn one_sparse_node_does_not_reserve_a_second_index_for_the_window() {
+    use crate::{Producer, Tables};
+    let children: Vec<_> = (2..=1024).chain([u32::MAX]).collect();
+    let mut items = vec![node_item(1, 1, 0., 0, children.clone())];
+    items.extend(children.into_iter().map(|id| node_item(id, 1, 0.125, 0, vec![])));
+    let mut producer = Producer::new(1, 1).unwrap();
+    producer.walked(Tables { roots: vec![1], items, ..Tables::default() }).unwrap();
+    let scene = producer.snapshot();
+    let mut grid = PixelGrid::default();
+    grid.update(scene, true, 3., &[], []);
+    for id in [2, 1024, u32::MAX] {
+        assert_eq!(scene.parent(id), Some(1));
+        assert_eq!(project(&grid, id, 0.125, 10.), (1. / 3., 10.));
+    }
+    let capacities =
+        [scene.items.index.capacity(), scene.parents.capacity(), grid.origins.capacity()];
+    println!("capacities for 1,025 nodes {capacities:?}");
+    assert!(capacities.iter().all(|&n| n <= 1024 + 16), "{capacities:?}");
 }

@@ -98,7 +98,7 @@ pub(super) unsafe fn check_scroll(
     let children = window.children();
     let email = &children.fields[0];
     // Query both provider types against the same moving window.
-    let plain = email.automation();
+    let plain = email.automation()?;
     let secure = exact_windows_password::Element::new(email.hwnd, "Private code".into());
     let check_visibility = |offscreen: bool| -> Result<()> {
         for provider in [&plain, secure.provider()] {
@@ -515,8 +515,8 @@ pub(super) unsafe fn check_contrast(window: &Window, page: Page) -> Result<()> {
 fn seeded_markdown_repaints_unchanged_text_after_a_fence_edit() -> Result<()> {
     let source = include_str!("../../letter.contract")
         .replace("textarea value", r#"textarea markup="markdown" value"#)
-        .replace("A walk by the river?", r"``\n\n*future*");
-    run(&source, Trial::Markdown)
+        .replace("A walk by the river?", r"``\n\n*future* ~~past~~ **now**");
+    run(&source, Trial::Markdown(check_markdown))
 }
 
 #[cfg(feature = "markdown")]
@@ -524,18 +524,18 @@ pub(super) unsafe fn check_markdown(window: &Window) -> Result<()> {
     let note = &window.children().fields[1];
     window.activate(1);
     let store = note.store();
-    let text: ITextProvider2 = note
-        .automation()
-        .GetPatternProvider(UIA_TextPattern2Id)?
-        .cast()?;
+    let text = actions::text_provider(note)?;
+    let full = text.DocumentRange()?;
+    let find = |s: &str| full.FindText(&s.into(), false, false);
+    let words = [find("future")?, find("past")?, find("now")?];
     let row = |ticks: &str| -> Result<_> {
         InvalidateRect(Some(note.hwnd), None, false).ok()?;
         UpdateWindow(note.hwnd).ok()?;
-        let expected = format!("{ticks}\n\n*future*");
+        let expected = format!("{ticks}\n\n*future* ~~past~~ **now**");
         assert_eq!(store.value()?, expected);
-        assert_eq!(text.DocumentRange()?.GetText(-1)?.to_string(), expected);
+        actions::check_styles(&text, &words, &expected)?;
         let offset = ticks.len() + 2;
-        let rows = store.span_rects(offset..offset + 8)?;
+        let rows = store.span_rects(offset..expected.len())?;
         assert_eq!(rows.len(), 1);
         let mut area = RECT::default();
         GetClientRect(note.hwnd, &mut area)?;
@@ -704,7 +704,7 @@ pub(super) unsafe fn check_read_only(window: &Window, events: &Receiver<Event>) 
     let background = |field: &Control| -> Result<()> {
         assert_eq!(GetFocus(), field.hwnd);
         assert_ne!(GetForegroundWindow(), window.hwnd);
-        let provider = field.automation();
+        let provider = field.automation()?;
         let focused = bool::try_from(&provider.GetPropertyValue(UIA_HasKeyboardFocusPropertyId)?)?;
         let text: ITextProvider2 = provider.GetPatternProvider(UIA_TextPattern2Id)?.cast()?;
         let mut active = Default::default();
@@ -778,6 +778,7 @@ pub(super) unsafe fn check(
     let note = &window.children().fields[1];
     let hwnd = note.hwnd;
     assert_eq!(GetFocus(), hwnd);
+    let painted = || note.store().painted_selection().unwrap().0;
     let press = |key, ctrl, count| press_key(window, note, key, ctrl, false, count);
     let edits = || {
         events.try_iter().filter_map(|event| match event {
@@ -825,8 +826,7 @@ pub(super) unsafe fn check(
     );
     assert_eq!(note.store().value()?, format!("{long}WX"));
 
-    // Leave room for both the pre-edit layout and the last paragraph.
-    // Ctrl+End should restore the edited caret before another paint.
+    // Leave room for Ctrl+End to restore the edited caret alongside Undo.
     note.store().invalidate_layout();
     let draft = "Latin עברית كتب ".repeat(512);
     let first = format!("A{draft}\n{}", "row\n".repeat(40));
@@ -851,10 +851,7 @@ pub(super) unsafe fn check(
             "return waited, submitted={submit}"
         );
         assert_eq!(caret(hwnd)?, edited);
-        assert_eq!(
-            note.store().painted_selection().unwrap().0,
-            end + 1..end + 1
-        );
+        assert_eq!(painted(), end + 1..end + 1);
         assert!(drain(form, None).is_empty());
     }
     // A jump to a different cold paragraph must request its own paint.
@@ -869,7 +866,7 @@ pub(super) unsafe fn check(
     let middle = first.encode_utf16().count();
     assert_eq!(note.store().selection(), middle..middle);
     settle(hwnd)?;
-    assert_eq!(note.store().painted_selection().unwrap().0, middle..middle);
+    assert_eq!(painted(), middle..middle);
     press(VK_END, true, 1)?;
     assert!(!note.store().preparing());
     assert_eq!(caret(hwnd)?, edited);
@@ -913,19 +910,24 @@ pub(super) unsafe fn check(
     }
     assert!(late.is_empty(), "Left waited for layout before {late:?}");
 
+    let mut area = RECT::default();
+    GetClientRect(hwnd, &mut area)?;
+    let pixels = || readback::pixels_across(hwnd, area, area.right);
+    // Give each case distinct ink even at the end of the paragraph.
+    for key in [VK_LEFT, VK_RIGHT, VK_END, VK_DOWN] {
+        let text = format!("Stop {} ", key.0).repeat(4096);
+        let selected = held::shortcut(window, note, key, pixels, || paste(form, &text))?;
+        let changes = drain(form, None);
+        assert_eq!(changes.len(), 3);
+        assert_eq!(changes[0], (selected, "X".into()));
+        assert_eq!(changes[0], changes[2]);
+    }
+
     // Compare both active ends before and after layout, across a hard
     // break and with one visible left-to-right endpoint on the same line.
-    for (i, (key, reverse)) in [
-        (VK_LEFT, false),
-        (VK_RIGHT, false),
-        (VK_LEFT, true),
-        (VK_RIGHT, true),
-    ]
-    .into_iter()
-    .cycle()
-    .take(8)
-    .enumerate()
-    {
+    for i in 0..8 {
+        let key = if i % 2 == 0 { VK_LEFT } else { VK_RIGHT };
+        let reverse = i % 4 >= 2;
         let body = "Latin עברית كتب ".repeat(256);
         let text = match i {
             0..4 => format!("אבג{i}{body}\n🦊{body}{i} كتب"),
@@ -968,16 +970,21 @@ pub(super) unsafe fn check(
         while note.store().preparing() {
             paint(hwnd)?;
         }
-        assert_eq!(note.store().painted_selection().unwrap().0, 0..end);
+        assert_eq!(painted(), 0..end);
         press(key, false, 1)?;
         note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
         assert_eq!(settle(hwnd)?, placed);
         assert_eq!(drain(form, None), [(at..at, "X".into())]);
     }
-    // Jump back to a word, step into it, then select that letter
-    // from its other side. Replay with painted rows after Undo.
+    // Select the first grapheme from its far edge. Repeat after Undo on painted rows.
     for (prefix, first, rest, step, back) in [
         ("", "d", "raft", VK_RIGHT, VK_LEFT),
+        ("", "서", "울", VK_RIGHT, VK_LEFT),
+        ("", "한", "국", VK_RIGHT, VK_LEFT),
+        ("", "कि", "ताब", VK_RIGHT, VK_LEFT),
+        ("", "বি", "কেল", VK_RIGHT, VK_LEFT),
+        ("", "2", "048", VK_RIGHT, VK_LEFT),
+        ("\u{2067}", "٢", "٠٤٨", VK_RIGHT, VK_LEFT),
         ("", "ש", "לום", VK_LEFT, VK_RIGHT),
         ("", "ك", "تب", VK_LEFT, VK_RIGHT),
         ("\u{202e}ABC\r\n", "h", "ello", VK_RIGHT, VK_LEFT),
@@ -991,7 +998,7 @@ pub(super) unsafe fn check(
     ] {
         let before = format!("{prefix}{}", "Latin עברית كتب ".repeat(256));
         let expected = before.encode_utf16().count();
-        let letter = expected..expected + first.encode_utf16().count();
+        let selected = expected..expected + first.encode_utf16().count();
         let text = format!("{before}{first}{rest}");
         paste(form, &text)?;
         let replace = || -> Result<()> {
@@ -999,29 +1006,27 @@ pub(super) unsafe fn check(
             assert_eq!(note.store().selection(), expected..expected);
             press(step, false, 1)?;
             press_key(window, note, back, false, true, 1)?;
-            assert_eq!(note.store().selection(), letter);
+            assert_eq!(note.store().selection(), selected);
             note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
             Ok(())
         };
         replace()?;
         assert!(note.store().preparing());
-        assert_eq!(drain(form, None), [(letter.clone(), "X".into())]);
+        assert_eq!(drain(form, None), [(selected.clone(), "X".into())]);
         let placed = settle(hwnd)?;
         assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
-        // Undo restores the selected letter, so there is no caret.
+        // Undo restores a selection, so there is no caret.
         while note.store().preparing() {
             paint(hwnd)?;
         }
-        assert_eq!(note.store().painted_selection().unwrap().0, letter);
-        assert_eq!(
-            drain(form, None),
-            [(expected..expected + 1, first.to_owned())]
-        );
+        assert_eq!(painted(), selected);
+        let undo = (expected..expected + 1, first.to_owned());
+        assert_eq!(drain(form, None), [undo]);
         press(VK_END, true, 1)?;
         settle(hwnd)?;
         replace()?;
         assert_eq!(settle(hwnd)?, placed);
-        assert_eq!(drain(form, None), [(letter, "X".into())]);
+        assert_eq!(drain(form, None), [(selected, "X".into())]);
     }
     // The break before a selected paragraph is outside the selection.
     // Its endpoints may be in visual order only after layout.
@@ -1047,11 +1052,7 @@ pub(super) unsafe fn check(
     .into_iter()
     .enumerate()
     {
-        let text = format!(
-            "{index} {}{}",
-            "Latin עברית كتب ".repeat(4096),
-            "alpha beta ".repeat(30)
-        );
+        let text = format!("{index} {long}{}", "alpha beta ".repeat(30));
         paste(form, &text)?;
         let mut reference = None;
         for queued in [true, false] {
@@ -1228,7 +1229,7 @@ pub(super) unsafe fn check(
         document.Pop(TF_POPF_ALL)?;
         let service = windows_core::ComObject::new(Listener {
             text: text.clone(),
-            provider: field.automation(),
+            provider: field.automation()?,
             reply,
             fired: Cell::new(false),
         });

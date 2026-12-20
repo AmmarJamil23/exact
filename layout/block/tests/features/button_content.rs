@@ -35,8 +35,8 @@ fn button(children: u32, edit: Option<u32>) -> (SimpleTree, NodeKey, Vec<NodeKey
     let mut style = sized(300., 360.);
     configure_button_content(&mut style).unwrap();
     assert!(
-        style.columns.is_none(),
-        "a button without column properties allocated a column style"
+        style.block.is_none(),
+        "a plain button allocated optional block properties"
     );
     let root = tree.insert(None, style);
     let keys = (0..children)

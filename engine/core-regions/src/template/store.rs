@@ -1,11 +1,9 @@
 //! Lazy, deduplicated lowering storage for [`super::Forest`].
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
+use crate::mounted::{body_hash, FastMap};
 use alloc::rc::Rc;
+use alloc::{string::String, vec::Vec};
 use exact_core::keyed::tree::{FieldEntry, FieldRun};
-use exact_core_eval::{run, Scope, Step, Trap};
+use exact_core_eval::{op, ResourcePart, Scope, Step, Trap};
 use exact_plan::{BindingsId, Code, NodesId, Opcode, Plan, RegionKind, SlotsId, Value};
 
 use super::components::ComponentScope;
@@ -151,10 +149,91 @@ pub(crate) fn eval_literal(p: &Plan, code: Code) -> Result<Value, Trap> {
     }
 }
 
-/// An executable bytecode unit: either a zero-allocation direct literal or shared lowered steps.
+/// A single-load expression evaluated directly without allocating an evaluator stack.
+#[derive(Clone, Copy)]
+pub(crate) enum DirectOp {
+    Item(u16),
+    Index(u16),
+    Bound(u16),
+    Slot(u32),
+    Derive(u32),
+    Prop(u32),
+    Resource(u32, ResourcePart),
+}
+
+impl DirectOp {
+    fn len(self) -> usize {
+        match self {
+            Self::Item(_) | Self::Index(_) | Self::Bound(_) => 3,
+            _ => 5,
+        }
+    }
+
+    fn run(self, p: &Plan, scope: &mut dyn Scope, depth: usize) -> Result<Value, Trap> {
+        match self {
+            Self::Item(d) => scope.item(d, 0),
+            Self::Index(d) => scope.index(d, 0),
+            Self::Bound(d) => scope.bound(d, 0),
+            Self::Slot(id) => {
+                let slot = SlotsId(id);
+                if depth != 0
+                    && p.slot(slot)
+                        .owner
+                        .is_some_and(|a| scope.cut(Some(p.arm(a).region.0)).is_none())
+                {
+                    return Err(Trap::BadScope { pc: 0, depth: 0 });
+                }
+                scope.slot(slot, 0)
+            }
+            Self::Derive(id) => scope.derive(id, 0),
+            Self::Prop(id) => op::direct_derive(p, scope, id, depth),
+            Self::Resource(id, part) => scope.resource(id, part, 0),
+        }
+    }
+}
+
+fn direct_op(p: &Plan, bytes: &[u8]) -> Option<ExecBody> {
+    use DirectOp::*;
+    let (&wire, args) = bytes.strip_suffix(&[Opcode::Return as u8])?.split_first()?;
+    let opcode = Opcode::from_wire(wire)?;
+    let (args, field) = match args {
+        [load @ .., op, a, b] if *op == Opcode::Field as u8 && matches!(load.len(), 2 | 4) => {
+            (load, Some(u16::from_le_bytes([*a, *b])))
+        }
+        _ => (args, None),
+    };
+    let load = match (opcode, args) {
+        (Opcode::LoadItem, [a, b]) => Item(u16::from_le_bytes([*a, *b])),
+        (Opcode::LoadIndex, [a, b]) => Index(u16::from_le_bytes([*a, *b])),
+        (Opcode::LoadBound, [a, b]) => Bound(u16::from_le_bytes([*a, *b])),
+        (_, [a, b, c, d]) => {
+            let id = u32::from_le_bytes([*a, *b, *c, *d]);
+            match opcode {
+                Opcode::LoadSlot if (id as usize) < p.slots.len() => Slot(id),
+                Opcode::LoadDerive if !p.derives.get(id as usize)?.unsettled => Derive(id),
+                Opcode::LoadDerive if p.component_prop(id).is_some() => Prop(id),
+                _ if id as usize >= p.resources.len() => return None,
+                Opcode::LoadResource => Resource(id, ResourcePart::Value),
+                Opcode::PendingResource => Resource(id, ResourcePart::Pending),
+                Opcode::FailedResource => Resource(id, ResourcePart::Failed),
+                Opcode::CurrentResource => Resource(id, ResourcePart::Current),
+                Opcode::HasMoreResource => Resource(id, ResourcePart::HasMore),
+                Opcode::CappedResource => Resource(id, ResourcePart::Capped),
+                Opcode::PendingMoreResource => Resource(id, ResourcePart::PendingMore),
+                Opcode::FailedMoreResource => Resource(id, ResourcePart::FailedMore),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(ExecBody::Direct(load, field))
+}
+
+/// An executable bytecode unit: a direct literal, a single-load fast path, or shared steps.
 #[derive(Clone)]
 pub(crate) enum ExecBody {
     Literal(Code),
+    Direct(DirectOp, Option<u16>),
     Steps(Rc<[Step]>),
 }
 
@@ -163,15 +242,29 @@ impl ExecBody {
     pub(crate) fn return_pc(&self) -> usize {
         match self {
             Self::Literal(code) => code.len as usize - 1,
+            Self::Direct(load, field) => load.len() + usize::from(field.is_some()) * 3,
             Self::Steps(s) => s.last().map_or(0, |st| st.pc),
         }
     }
 
     #[inline]
     pub(crate) fn run(&self, p: &Plan, scope: &mut dyn Scope) -> Result<Value, Trap> {
+        self.run_at_depth(p, scope, 0)
+    }
+
+    pub(crate) fn run_at_depth(
+        &self,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        depth: usize,
+    ) -> Result<Value, Trap> {
         match self {
             Self::Literal(code) => eval_literal(p, *code),
-            Self::Steps(s) => run(s, p, scope),
+            Self::Direct(load, None) => load.run(p, scope, depth),
+            Self::Direct(load, Some(i)) => {
+                op::record_field(&load.run(p, scope, depth)?, *i, load.len())
+            }
+            Self::Steps(s) => exact_core_eval::run_at_depth(s, p, scope, depth),
         }
     }
 
@@ -183,18 +276,17 @@ impl ExecBody {
         scope: &mut dyn Scope,
     ) -> Result<Value, Trap> {
         match self {
-            Self::Literal(code) => eval_literal(p, *code),
             Self::Steps(s) => scratch.run(s, p, scope),
+            other => other.run(p, scope),
         }
     }
 }
 
-/// Deduplicated on-demand bytecode lowering table.
 pub(super) struct StepArena {
     lower: Lower,
-    bodies: Vec<(Code, Rc<[Step]>)>,
-    by_span: BTreeMap<(u32, u32), u32>,
-    by_hash: BTreeMap<u64, u32>,
+    bodies: Vec<(Code, ExecBody)>,
+    by_span: FastMap<(u32, u32), u32>,
+    by_hash: FastMap<u64, u32>,
 }
 
 impl StepArena {
@@ -202,8 +294,8 @@ impl StepArena {
         Self {
             lower,
             bodies: Vec::new(),
-            by_span: BTreeMap::new(),
-            by_hash: BTreeMap::new(),
+            by_span: FastMap::new(),
+            by_hash: FastMap::new(),
         }
     }
 
@@ -216,33 +308,32 @@ impl StepArena {
         if let Some(&id) = self.by_span.get(&key) {
             return Ok(id);
         }
-        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
+        let hash = body_hash(&bytes);
         if let Some(&id) = self.by_hash.get(&hash) {
             if p.code_at(self.bodies[id as usize].0) == bytes {
                 self.by_span.insert(key, id);
                 return Ok(id);
             }
         }
-        let steps: Rc<[Step]> =
-            Rc::from((self.lower)(&bytes).map_err(|_| Trap::Malformed { pc: 0 })?);
+        let entry = match direct_op(p, &bytes) {
+            Some(body) => body,
+            None => ExecBody::Steps(Rc::from(
+                (self.lower)(&bytes).map_err(|_| Trap::Malformed { pc: 0 })?,
+            )),
+        };
         let id = self.bodies.len() as u32;
-        self.bodies.push((code, steps));
+        self.bodies.push((code, entry));
         self.by_span.insert(key, id);
         self.by_hash.entry(hash).or_insert(id);
         Ok(id)
     }
 
-    pub(super) fn steps(&self, id: u32) -> Option<&Rc<[Step]>> {
-        self.bodies.get(id as usize).map(|(_, steps)| steps)
+    pub(super) fn entry(&self, id: u32) -> Option<&ExecBody> {
+        self.bodies.get(id as usize).map(|(_, b)| b)
     }
 
     fn exec(&self, id: u32, code: Code) -> ExecBody {
-        match self.steps(id) {
-            Some(steps) => ExecBody::Steps(steps.clone()),
-            None => ExecBody::Literal(code),
-        }
+        self.entry(id).cloned().unwrap_or(ExecBody::Literal(code))
     }
 
     pub(super) fn program(&mut self, p: &Plan, code: Code) -> Result<ExecBody, Trap> {
@@ -277,11 +368,10 @@ impl super::Forest {
     }
 
     pub(super) fn ensure_node(&self, p: &Plan, id: u32) -> Result<FieldRun, Trap> {
-        let mut bodies = self.bodies.borrow_mut();
         self.nodes.borrow_mut().resolve(
             id,
             |fields| (self.resolver)(p, id, fields).map_err(|_| Trap::Malformed { pc: 0 }),
-            |b| bodies.intern(p, p.binding(b).expr),
+            |b| self.bodies.borrow_mut().intern(p, p.binding(b).expr),
         )
     }
 
@@ -292,30 +382,21 @@ impl super::Forest {
         key: String,
         mut evaluate: impl FnMut(
             FieldEntry<BindingsId>,
-            Option<&Rc<[Step]>>,
+            Option<&ExecBody>,
         ) -> Result<Option<Value>, Trap>,
     ) -> Result<exact_core::keyed::tree::Node<Value>, Trap> {
         let entry = self.ensure_node(p, id)?;
         let bodies = self.bodies.borrow();
         self.nodes
             .borrow()
-            .evaluate(entry, id, key, |fe| evaluate(fe, bodies.steps(fe.body)))
+            .evaluate(entry, id, key, |fe| evaluate(fe, bodies.entry(fe.body)))
     }
 
     pub(super) fn region_exec(&self, p: &Plan, region: u32) -> Result<crate::Region, Trap> {
         let r = &p.regions[region as usize];
         let mut regions = self.regions.borrow_mut();
-        let mut bodies = self.bodies.borrow_mut();
         let entry = regions.get_or_try_insert(region, || {
-            let held = match *p.code_at(r.subject) {
-                [load, a, b, c, d, end] if end == Opcode::Return as u8 => {
-                    let id = u32::from_le_bytes([a, b, c, d]);
-                    load == Opcode::LoadSlot as u8
-                        || (load == Opcode::LoadDerive as u8
-                            && p.derives.get(id as usize).is_some_and(|d| !d.unsettled))
-                }
-                _ => false,
-            };
+            let mut bodies = self.bodies.borrow_mut();
             let subject = bodies.intern(p, r.subject)?;
             let key = (r.kind == RegionKind::Each)
                 .then(|| bodies.intern(p, r.key))
@@ -323,9 +404,16 @@ impl super::Forest {
             Ok::<_, Trap>(crate::Region {
                 subject,
                 key,
-                computed: !held,
+                computed: !matches!(
+                    bodies.entry(subject),
+                    Some(ExecBody::Direct(
+                        DirectOp::Slot(_) | DirectOp::Derive(_),
+                        None
+                    ))
+                ),
             })
         })?;
+        let bodies = self.bodies.borrow();
         Ok(crate::Region {
             subject: bodies.exec(entry.subject, r.subject),
             key: entry.key.map(|id| bodies.exec(id, r.key)),

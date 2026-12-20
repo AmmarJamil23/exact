@@ -115,7 +115,11 @@ fn compiler_attributes_answer_in_text_json_and_listings() {
     let all: Value = serde_json::from_str(&stdout(&vocab(&["--json"]))).unwrap();
     let listing = stdout(&vocab(&["--all"]));
     for (name, accepts, rule) in [
-        ("class", "class=(cond ? A : B)", "node's own attributes win"),
+        (
+            "class",
+            "class=(cond ? A : other ? B : none)",
+            "node's own attributes win",
+        ),
         ("part", "string literal", "parts"),
         ("cardInset", "cardInset=8", "inset-grouped"),
         ("-exact-row-look", "platform", "grouped list"),
@@ -260,4 +264,12 @@ fn diagnostics_and_recipes_name_no_retired_exact_mjs_tooling() {
         !notif.message.contains("exact.mjs") && notif.message.contains("scheduleLocal"),
         "{notif}"
     );
+}
+
+#[test]
+fn viewport_lookup_points_to_segments_and_current_syntax() {
+    let answer = stdout(&vocab(&["exactViewport"]));
+    assert!(answer.contains("horizontalViewportSegments"));
+    assert!(answer.contains("safe-area-inset-"));
+    assert!(answer.contains("component Reply:"));
 }

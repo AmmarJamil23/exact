@@ -1,4 +1,4 @@
-// A web app signed in through a same-origin cookie session (LLP 1172.009 E5, E11, E15),
+// A web app signed in through a cookie session (LLP 1172.009 E5, E11, E15),
 // driven in Chromium, Firefox and WebKit against a backend for the page that sets an
 // `HttpOnly` session cookie. No script on the page reads a token: the cookie is absent from
 // `document.cookie` and page storage stays empty. Each signed-in account gets its own
@@ -6,6 +6,7 @@
 // after the session confirms the login and fenced the moment it changes, in this tab or
 // another, before the session is asked again. Each behaviour has a seed, a mutation of the
 // published page or of the backend, that the same case refuses.
+import {staticSite} from './auth-cookie/static.mjs';
 import {login, session, withLogin} from './auth-cookie/login.mjs';
 import assert from 'node:assert/strict';
 import {afterAll, beforeAll, test} from 'bun:test';
@@ -282,8 +283,7 @@ async function openTab(context, violations, path = '/', before = async () => {})
 const text = (tab, id) => tab.getByTestId(id).textContent();
 const until = (tab, expected, id = 'state') => tab.waitForFunction(
   ([id, text]) => document.querySelector(`[data-testid="${id}"]`)?.textContent === text, [id, expected], {timeout: patience});
-// The account handle on the app's root element, read by expressions Playwright evaluates
-// outside the page's policy.
+test('static routed page uses a separate cookie backend', () => staticSite({publish, served, MANIFEST, until}), 60000);
 const HANDLE = "[...document.querySelectorAll('*')].find(n => n.exactAccount)?.exactAccount";
 const account = (tab, call, ...args) => tab.evaluate(`${HANDLE}.${call}(...${JSON.stringify(args)})`);
 // A call that settles to its value, or to the message it was refused with.
@@ -1483,7 +1483,7 @@ for (const engine of Object.keys(engines)) {
     'unchecked account answer': [switching, edit('    accountValid(raw);', ''), [], /Timeout|bob/],
     'continuation from any send': [continuing, edit('if(request.change){\n    if(entry.source===accountSignIn&&!answer.failure',
       'if(true){\n    if(!answer.failure'), [], /continued an ordinary send/],
-    'continuation to any origin': [continuing, edit('(next.origin===location.origin||next.origin===issuer.origin)', '(true)'), [], /evil/],
+    'continuation to any origin': [continuing, edit('(next.origin===accountOrigin||next.origin===issuer.origin)', '(true)'), [], /evil/],
     'continuation at any scheme': [continuing, edit("const web=next.protocol==='https:'||", 'const web=true||'), [], /blob/],
     // (h) A partition that cannot open, reported as a sign-out.
     'storage failure as sign-out': [unavailable, edit("}catch(error){throw Error('account storage is unavailable: '",

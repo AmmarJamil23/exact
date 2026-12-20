@@ -18,6 +18,9 @@ final class SessionView: SessionViewBase {
   lazy var buttonBezels = MacButtonBezels()
   var views: [UInt32: NSView] = [:]
   var retiredViews = MacRetiredViews()
+  var idleTrim: Timer?
+  var updateFonts = MacUpdateFonts()
+  var batchRecycleAllowed: Bool?
   var testIdSlots: [UInt32: UInt32] = [:]
   var testIds: [UInt32: String] = [:]
   var identifierCursor: OpaquePointer?
@@ -54,7 +57,7 @@ final class SessionView: SessionViewBase {
   let sessionId: UInt64
   let isPrimaryWindow, rootedWindow: Bool
   var keyListeners = MacKeyListeners()
-  var editorKeys = MacEditorKeys()
+  var editorData = MacEditorData()
   var editorIdle = AppEditorIdle()
   var isWindowKey = false {
     didSet {
@@ -144,6 +147,9 @@ final class SessionView: SessionViewBase {
     retireMacStatusItems(self)
     scrollReports.cancel()
     fieldStorage = nil
+    boxShadowHostStorage = nil
+    idleTrim?.invalidate()
+    idleTrim = nil
     retiredViews = MacRetiredViews()
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
@@ -190,8 +196,7 @@ final class SessionView: SessionViewBase {
 
   /// AppKit propagates the window's appearance on the next display pass.
   var isDarkAppearance: Bool {
-    let ap = window?.appearance ?? appearance ?? effectiveAppearance
-    return ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    macAppearanceIsDark(window?.appearance ?? appearance ?? effectiveAppearance)
   }
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -448,6 +453,7 @@ final class SessionView: SessionViewBase {
         if accepted {
           scrollGeometry.schedule(self)
           drainAppHostCommands(self, session, ack)
+          refreshAppSelection(self)
         }
       }
       drainClipboardWrites(self)
@@ -497,9 +503,11 @@ final class SessionView: SessionViewBase {
   func applyMacHostCommands(_ commands: [(UInt32, UInt32)]) {
     var reveal = MacReveal()
     var url = MacURLCommand()
-    var replacement = MacTextReplacement()
+    var field = MacFieldCommand()
+    var replacement = MacTextReplacement(self, commands.compactMap { $0.0 == 61 ? $0.1 : nil })
     for (kind, arg) in commands {
-      if replacement.consume(self, kind, arg) { continue }
+      let selection = field.consume(self, kind, arg, replacement)
+      if replacement.consume(self, kind, arg) || selection { continue }
       if !url.consume(self, kind, arg) {
         applyMacHostCommand(kind, arg, &reveal)
       }
@@ -521,6 +529,7 @@ final class SessionView: SessionViewBase {
     case 16...52, 54...56, Float.leastNormalMagnitude.bitPattern...: reveal.apply(self, arg, kind)
     case 2: focusMacNodeById(arg, notifyEngine: true)
     case 60: selectMacFieldText(self, arg)
+    case 66: clearMacDocumentSelection(self)
     case 3:
       let prevId = activeFocusedMacNodeId()
       let owner = macInputWindow(self)
@@ -769,10 +778,10 @@ final class SessionView: SessionViewBase {
     var anyWorldFound = false
     var allWorldsCaptured = true
     func flushLayers(_ v: NSView) {
-      if let text = v as? SceneTextView, text.layer != nil {
+      if let text = v as? MacTextRaster, text.layer != nil {
         text.updateLayer(allowDefer: false)
       } else if v.wantsUpdateLayer && v.layer != nil
-        && (v is MacButtonFace || v is SceneBoxView || isMacVectorView(v))
+        && (v is SceneDrawingView || v is SceneBoxView)
       {
         v.updateLayer()
       }
@@ -862,7 +871,10 @@ final class SessionView: SessionViewBase {
           if op == "shortcut" { return parts.count >= 2 && dispatchAppShortcutSpec(self, parts[1]) }
           guard let id = targetId() else { return false }
           switch op {
-          case "press": timed { _ = performAccessiblePress(id) }
+          case "press":
+            let start = CFAbsoluteTimeGetCurrent()
+            guard performAccessiblePress(id) else { return false }
+            timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
           case "submit": timed { deliverAppFieldSubmit(self, id) }
           case "type":
             guard let session, let snapshot, let node = snapshot.node(id) else { return false }
@@ -879,10 +891,16 @@ final class SessionView: SessionViewBase {
             return op == "select"
               ? scriptMacSelectControl(view, value) : scriptMacRangeControl(view, value)
           case "toggle": return views[id].map(scriptMacToggleControl) == true
+          case "scroll":
+            guard let value, let offset = Double(value), offset.isFinite else { return false }
+            let start = CFAbsoluteTimeGetCurrent()
+            guard scriptAppScroll(self, id, offset) else { return false }
+            timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+          case "scroll-settle": return scriptAppScrollSettle(self, id)
           case "contextmenu":
             guard let view = views[id] else { return false }
             let mid = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
-            _ = triggerContextMenu(for: id, at: view.convert(mid, to: self))
+            return triggerContextMenu(for: id, at: view.convert(mid, to: self))
           default: return false
           }
           return true
@@ -951,13 +969,6 @@ final class SessionView: SessionViewBase {
           guard parts.count >= 2 else { continue }
           let name = parts[1].lowercased()
           applyWindowScheme(name == "dark" ? 2 : name == "light" ? 1 : 0)
-        case "scroll":
-          guard let y = value.flatMap(Double.init), let id = targetId() else { continue }
-          let start = CFAbsoluteTimeGetCurrent()
-          guard scriptAppScroll(self, id, y) else { continue }
-          timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
-        case "scroll-settle":
-          guard let id = targetId(), scriptAppScrollSettle(self, id) else { continue }
         case "hover":
           guard let id = targetId(), let v = views[id], v.window === pointerRoot.window else {
             continue

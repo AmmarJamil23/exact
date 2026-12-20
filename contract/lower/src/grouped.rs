@@ -194,18 +194,22 @@ pub(crate) fn split(attrs: &[Attr]) -> (Vec<Attr>, Option<Vec<Attr>>) {
     if !attrs.iter().any(|a| a.name.starts_with(MARK)) {
         return (Vec::new(), None);
     }
-    let (sheet, rest): (Vec<Attr>, Vec<Attr>) = attrs
-        .iter()
-        .cloned()
-        .partition(|a| a.name.starts_with(MARK));
-    let sheet = sheet
-        .into_iter()
-        .filter(|a| ![BUTTON_CONTEXT, SEPARATED, actions::ACTION_MARK].contains(&a.name.as_str()))
-        .map(|a| Attr {
-            name: a.name[MARK.len()..].to_owned(),
-            ..a
-        })
-        .collect();
+    let mut sheet = Vec::new();
+    let mut rest = Vec::with_capacity(attrs.len());
+    for a in attrs {
+        if let Some(stripped) = a.name.strip_prefix(MARK) {
+            if ![BUTTON_CONTEXT, SEPARATED, actions::ACTION_MARK].contains(&a.name.as_str()) {
+                sheet.push(Attr {
+                    name: stripped.to_owned(),
+                    value: a.value.clone(),
+                    span: a.span,
+                    written: a.written,
+                });
+            }
+        } else {
+            rest.push(a.clone());
+        }
+    }
     (sheet, Some(rest))
 }
 fn s(name: &str, value: &str, span: Span) -> Attr {

@@ -35,7 +35,7 @@ export async function test(game, [filter], { env = process.env } = {}) {
  * and at every pin, and from a fresh start in a process that already ran it. */
 export async function prove(game, _, { env = process.env } = {}) {
   if (!existsSync(join(game.dir, 'examples/drive.rs'))) throw new Refusal('the game has no examples/drive.rs, the drive a proof runs', 'write one as the starter has it: exact_game_scenario::drive_program::<TheGame>(drive)');
-  await run([join(game.engine, 'game/scripts/architectures'), ...(game.own ? ['--game', game.dir] : []), '--histories', game.name, 'drive'], { cwd: game.dir, env: cargoEnv(game, [], env) });
+  await run([process.execPath, join(game.engine, 'game/scripts/architectures'), ...(game.own ? ['--game', game.dir] : []), '--histories', game.name, 'drive'], { cwd: game.dir, env: cargoEnv(game, [], env) });
 }
 
 /** Select by directory because another game can share the page name. Pin both toolchains

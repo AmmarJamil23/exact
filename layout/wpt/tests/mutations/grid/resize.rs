@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     css,
-    mutations::{global_function_name, GridChecks, GridResize},
+    mutations::{global_counter, global_function_name, GridChecks, GridResize},
 };
 
 impl<'a> Input<'a> {
@@ -29,9 +29,7 @@ impl<'a> Input<'a> {
         self.exact_word("for")?;
         self.expect("(")?;
         let index = self.fresh_name(&mut names)?;
-        // This classic script writes a global counter. Keep it distinct
-        // from the functions it will call on later iterations.
-        if index.len() != 1 || !index.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        if !global_counter(index) {
             return None;
         }
         counters.insert(index);
@@ -73,7 +71,7 @@ impl<'a> Input<'a> {
         Some(Helper {
             arguments: Arguments::Array,
             writes,
-            selector: Some(Selectors::grid_check(query)?),
+            selector: Some(Selectors::stable_check(query)?),
         })
     }
 
@@ -202,7 +200,7 @@ pub(crate) fn grid_load(
     Some(ParsedScript {
         actions,
         has_done_call: true,
-        guard: None,
+        guards: vec![],
         grid_resize: Some(GridResize {
             grid,
             checks: GridChecks::SizesAndOffsets,
@@ -261,7 +259,7 @@ pub(in crate::mutations) fn track_edits(body: &str, doc: &Document<'_>) -> Optio
         return None;
     }
     let query = format!(".{class}");
-    let selectors = Selectors::grid_check(&query)?;
+    let selectors = Selectors::stable_check(&query)?;
     let indices = doc.select_indices(&selectors);
     let [grid] = indices.as_slice() else {
         return None;
@@ -306,7 +304,7 @@ pub(in crate::mutations) fn track_edits(body: &str, doc: &Document<'_>) -> Optio
     Some(ParsedScript {
         actions,
         has_done_call: false,
-        guard: None,
+        guards: vec![],
         grid_resize: Some(GridResize {
             grid: *grid,
             checks: GridChecks::Edges,

@@ -1017,7 +1017,6 @@ fn random_valid_and_refused_sequence_matches_clone_reference() {
                         .parents
                         .iter()
                         .filter(|(_, p)| actual.parents.contains_key(p))
-                        .map(|(&x, &p)| (x, p))
                         .collect();
                     if pairs.is_empty() {
                         r.labels.push(Label { node: 999_999, ..Label::default() });

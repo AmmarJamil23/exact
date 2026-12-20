@@ -226,13 +226,18 @@ const coveredCases = [
     id: 'home-failure', before: 'none', input: 'error', after: 'error', failure: true},
 ];
 
+async function observeDelivery(page, includeTurn = false) {
+  const entries = await functionEntries(page, includeTurn ? ['turn', 'deliver'] : ['deliver']);
+  await page.call('Profiler.stopPreciseCoverage');
+  await page.evaluate('globalThis.deliveryReceipts = []');
+  await page.call('Debugger.setBreakpoint', {location: entries.deliver.location,
+    condition: '(queueMicrotask(() => deliveryReceipts.push(verdict)), false)'});
+  return entries;
+}
+
 async function coveredDelivery(mode, journey, seeded) {
-  return withDeliveryPage(join('covered', mode), async ({page, call, requests, held, reply}) => {
-    const entries = await functionEntries(page, seeded ? ['turn', 'deliver'] : ['deliver']);
-    await call('Profiler.stopPreciseCoverage');
-    await page.evaluate('globalThis.deliveryReceipts = []');
-    await call('Debugger.setBreakpoint', {location: entries.deliver.location,
-      condition: '(queueMicrotask(() => deliveryReceipts.push(verdict)), false)'});
+  return withDeliveryPage(join('covered', mode), async ({page, requests, held, reply}) => {
+    const entries = await observeDelivery(page, seeded);
     const click = id => page.evaluate(`${get(id)}.click()`);
     const read = id => page.evaluate(`${get(id)}?.textContent`);
     const inert = id => page.evaluate(`!!${get(id)}.closest('[inert]')`);
@@ -323,7 +328,12 @@ describe('resource delivery', () => {
           EXACT_DELIVERY_MOUNT_SIBLING_OUTPUT: join(temp, 'mount-sibling'),
           EXACT_DELIVERY_SCROLL_MEMBERSHIP_OUTPUT: join(temp, 'membership'),
           EXACT_DELIVERY_VIRTUAL_SCROLL_OUTPUT: join(temp, 'virtual'),
-          EXACT_DELIVERY_COVERED_OUTPUT: join(temp, 'covered')},
+          EXACT_DELIVERY_COVERED_OUTPUT: join(temp, 'covered'),
+          EXACT_DELIVERY_REFRESH_OUTPUT: join(temp, 'refresh'),
+          EXACT_DELIVERY_TIMED_OUTPUT: join(temp, 'timed'),
+          EXACT_DELIVERY_VIEWPORT_OUTPUT: join(temp, 'viewport'),
+          EXACT_DELIVERY_WRITES_OUTPUT: join(temp, 'writes'),
+          EXACT_DELIVERY_REFUSAL_OUTPUT: join(temp, 'refusal')},
         stdout: 'inherit', stderr: 'inherit',
       });
       expect(await cargo.exited).toBe(0);
@@ -354,6 +364,122 @@ describe('resource delivery', () => {
 
     test(mode + ' refuses an omitted input for the pane outlet', async () => {
       await delivery({mode, size: 0, counted: false, directory: join('outlet', mode), outlet: true, seed: 'outlet'});
+    }, 30000);
+
+    test(mode + ' refreshes only the named read and retains its value until delivery', async () => {
+      for (const seed of [false, true]) {
+        await withDeliveryPage(join('refresh', mode), async ({page, held, reply}) => {
+          await page.load();
+          await page.evaluate(`${get('open-a')}.click()`);
+          await reply(await held('/a'), 'First');
+          const detail = `${get('detail-a')}?.textContent`;
+          await fixtureReady(page, 'first detail reply', `${detail}==='First'`);
+          const requests = await page.evaluate(`{
+            const send = fetch, calls = [];
+            window.fetch = (url, options) => {
+              calls.push([url, options.cache]);
+              return send(url, options);
+            };
+            ${get('reload')}.click();
+            calls;
+          }`);
+          expect(requests).toEqual([[replyURL + (seed ? '/home' : '/a'), 'reload']]);
+          expect(await page.evaluate(detail)).toBe('First');
+          if (seed) return;
+          await reply(await held('/a', 1), 'Fresh');
+          await fixtureReady(page, 'refreshed detail', `${detail}==='Fresh'`);
+          expect(await page.evaluate('errors')).toEqual([]);
+        }, seed ? html => {
+          expect(html.split('forced.add(1);')).toHaveLength(2);
+          return html.replace('forced.add(1);', 'forced.add(0);');
+        } : undefined);
+      }
+    }, 30000);
+
+    for (const variant of ['timed', 'viewport', 'writes']) {
+      test(mode + ' ' + variant + ' a timer refresh opens an earlier read gated by the pending reply', async () => {
+        const run = seed => withDeliveryPage(join(variant, mode), async ({page, call, held, reply}) => {
+          await call('Page.addScriptToEvaluateOnNewDocument', {source: `
+            let now = 0, wake;
+            window.exactClock = {
+              now: () => now,
+              clear: () => wake = undefined,
+              set: (fire, delay) => wake = {fire, delay},
+            };
+            const send = fetch;
+            window.calls = [];
+            window.fetch = (url, options) => {
+              calls.push([url, options.cache]);
+              return send(url, options);
+            };
+          `});
+          await page.load();
+          await page.evaluate(`${get('open-a')}.click()`);
+          const batch = [[replyURL + '/home', 'reload'], [replyURL + '/item-a', 'reload']];
+          if (variant === 'viewport') expect(await page.evaluate(`Number(${get('width')}.textContent)`)).toBeGreaterThan(0);
+          const first = await page.evaluate('calls.splice(0)');
+          if (seed) {
+            expect(first).toEqual(batch.slice(1));
+            return;
+          }
+          expect(first).toEqual(batch);
+          await reply(await held('/item-a'), 'First');
+          const detail = `${get('detail-a')}?.textContent`;
+          await fixtureReady(page, 'timer before refresh', `${detail}==='First'`);
+          expect(await page.evaluate('wake.delay')).toBe(300);
+          expect(await page.evaluate('now = 300; wake.fire(); calls.splice(0)')).toEqual(batch);
+          expect(await page.evaluate(detail)).toBe('First');
+          await reply(await held('/item-a', 1), 'Fresh');
+          await fixtureReady(page, 'timer after refresh', `${detail}==='Fresh'`);
+          expect(await page.evaluate('[calls, errors, !!wake]')).toEqual([[], [], false]);
+        }, seed ? html => {
+          const ordered = /for\(const index of (\[[\d, ]+\])\)\{const row=(?:\$c\.)?resources\[index\];/g;
+          expect(html.match(ordered)).toHaveLength(1);
+          return html.replace(ordered, (loop, order) =>
+            loop.replace(order, JSON.stringify(JSON.parse(order).map((_, index) => index))));
+        } : undefined);
+        await run(false);
+        await run(true);
+      }, 30000);
+    }
+
+    test(mode + ' a refused detail cancels the home request before its late reply', async () => {
+      for (const seed of [false, true]) {
+        await withDeliveryPage(join('refusal', mode), async ({page, call}) => {
+          await call('Page.addScriptToEvaluateOnNewDocument', {source: `
+            window.exactClock = {now: () => 0, set() {}, clear() {}};
+            window.requests = [];
+            window.fetch = (url, {signal}) => new Promise(resolve => requests.push({
+              url, signal, reply: (value, bad) => resolve(Response.json({value, bad})),
+            }));
+          `});
+          await observeDelivery(page);
+          await page.evaluate(`${get('open-a')}.click()`);
+          expect(await page.evaluate('requests.map(r => r.url)')).toEqual([
+            replyURL + '/home', replyURL + '/item-a',
+          ]);
+          await page.evaluate("requests[1].reply('Invalid', true)");
+          await fixtureReady(page, 'refused detail', `${get('detail-state')}?.textContent==='Failed'`);
+          const cancelled = await page.evaluate('requests[0].signal.aborted');
+          // Complete even after abort. The covered pane repaints when Back reveals it.
+          await page.evaluate("requests[0].reply('Stale', false)");
+          await fixtureReady(page, 'late home delivery', 'deliveryReceipts.length === 2');
+          expect(await page.evaluate('deliveryReceipts[0]')).toBe('CommitRefused');
+          if (mode === 'development') {
+            // Only the delivery log records a cancelled ticket's own verdict.
+            expect(await page.evaluate('document.body.exact.deliveries.map(d => [d.ticket, d.verdict])'))
+              .toEqual([[2, 'CommitRefused'], [1, seed ? 'Accepted' : 'Cancelled']]);
+          }
+          await page.evaluate(`${get('previous')}.click()`);
+          await fixtureReady(page, 'revealed home', "location.pathname==='/' && !navigation.transition");
+          const home = await page.evaluate(`[${get('home-value')}.textContent, ${get('home-pending')}.textContent, requests.length, errors]`);
+          expect([cancelled, ...home]).toEqual([!seed, seed ? 'Stale' : 'Empty', 'Settled', 2, []]);
+        }, seed ? html => {
+          const release = 'function release(){';
+          expect(html.split(release)).toHaveLength(2);
+          return html.replace(release, release + 'if(resources[1].failed)return;');
+        } : undefined);
+      }
     }, 30000);
 
     for (const journey of coveredCases) {

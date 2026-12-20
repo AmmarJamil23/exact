@@ -37,7 +37,7 @@ const settle=async()=>{for(let i=0;i<4;i++)await new Promise(done=>setTimeout(do
 const capture=()=>{const frames=roots.map(root=>Object.fromEntries(ids.map(id=>[id,root.find(id)?.textContent??'missing'])));return copies===1?frames[0]:frames;};
 await settle();const frames=[capture()],effects=[modalEffects];
 for(const step of steps){if(step.press){const node=roots[step.copy??0].find(step.press);if(!node?.onclick)throw Error('missing handler '+step.press);node.onclick({stopPropagation(){},target:node});}
-  else{if(!pending[step.reply])throw Error('missing request '+step.reply);pending[step.reply]({status:step.status??200,headers:new Headers(step.headers),text:async()=>JSON.stringify(step.body)});pending[step.reply]=null;}
+  else{if(!pending[step.reply])throw Error('missing request '+step.reply);pending[step.reply]({status:step.status??200,headers:new Headers(step.headers),text:async()=>step.rawBody??JSON.stringify(step.body)});pending[step.reply]=null;}
   await settle();frames.push(capture());effects.push(modalEffects);}
 const objects=v=>{const set=new Set();function visit(v){if(v&&typeof v==='object'){set.add(v);Object.values(v).forEach(visit)}}visit(v);return set};
 const aliased=()=>{const a=objects(context.states[0]),b=objects(context.states[1]);return [...a].some(v=>b.has(v))};

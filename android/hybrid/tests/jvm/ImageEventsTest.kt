@@ -274,6 +274,43 @@ internal object ImageEventsTest {
             drain()
             expect("47/1/1/$IMAGE_ERROR")
 
+            val blue = 0xff0078e6.toInt()
+            val orange = 0xffee700f.toInt()
+            fun reply(color: Int, policy: String): HttpReply {
+                val image = BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB)
+                image.setRGB(0, 0, color)
+                val bytes = java.io.ByteArrayOutputStream()
+                ImageIO.write(image, "png", bytes)
+                return HttpReply(200, listOf("Cache-Control" to policy), bytes.toByteArray())
+            }
+            fun redisplay(mode: String, policy: String, expected: Int) {
+                val url = "https://example.invalid/$mode.png"
+                fun current() = store.getOrFetch(url, 32, 32)?.getPixel(0, 0)
+                fun next() = checkNotNull(replies.poll(5, TimeUnit.SECONDS)) { "no GET for $mode" }
+                show(1 to url)
+                val first = next()
+                if (mode != "late") {
+                    first(reply(blue, policy))
+                    drain()
+                    expect("${scene.revision}/1/1/$IMAGE_LOAD")
+                    check(current() == blue)
+                }
+                show()
+                show(1 to url)
+                if (mode == "late") first(reply(blue, policy))
+                if (expected == orange) {
+                    check(current() == null) { "$mode showed old pixels before GET 2" }
+                    next()(reply(orange, policy))
+                }
+                drain()
+                expect("${scene.revision}/1/1/$IMAGE_LOAD")
+                check(current() == expected && replies.isEmpty()) { "$mode reused the wrong response" }
+            }
+            // Removing no-store makes the first bitmap observable again on remount.
+            redisplay("control", "private, max-age=600", blue)
+            redisplay("late", "private, no-store", orange)
+            redisplay("visible", "private, No-Store", orange)
+
             show(missing)
             store.shutdown()
             drain()

@@ -74,8 +74,8 @@ impl exact_session::Carries for Panics {
         self.0.test_preference(name, value)
     }
 
-    fn test_viewport(&mut self, size: Viewport, edges: SafeAreaInsets) -> Verdict {
-        self.0.test_viewport(size, edges)
+    fn test_viewport(&mut self, sample: ViewportSample) -> Verdict {
+        self.0.test_viewport(sample)
     }
     fn dispatch_type(
         &mut self,

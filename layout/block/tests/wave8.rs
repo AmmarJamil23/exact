@@ -237,6 +237,83 @@ fn txn_run(job: &mut LayoutJob, root: NodeKey, w: i32, solver: Solver) -> (Fragm
 }
 
 #[test]
+fn editing_size_containment_resizes_an_empty_item_and_its_parent() {
+    for (display, solver) in [
+        (Display::Block, Solver::Block),
+        (Display::Flex, Solver::Flex),
+        (Display::Grid, Solver::Grid),
+    ] {
+        let mut tree = SimpleTree::default();
+        let parent = tree.insert(None, BoxStyle { display, ..block() });
+        let item = |width, height| {
+            let mut style = block();
+            *style.size_containment_mut() = SizeContainment {
+                inline: Some(u(width)),
+                block: Some(u(height)),
+            };
+            style
+        };
+        let child = tree.insert(Some(parent), item(37, 21));
+        let mut job = common::session(tree);
+        let check = |job: &LayoutJob, root, width, height| {
+            let parent = job.arena().get(root);
+            let f = job.arena().get(parent.children.get(0).unwrap().fragment);
+            assert_eq!(parent.size.height, u(height), "{display:?}");
+            let used = if display == Display::Flex { width } else { 200 };
+            assert_eq!(
+                [f.size.width, f.size.height],
+                [u(used), u(height)],
+                "{display:?}"
+            );
+        };
+        job.start(parent, space(200), solver).unwrap();
+        let first = finish(&mut job, 1).root;
+        check(&job, first, 37, 21);
+        job.begin_txn();
+        job.txn_set_style(child, item(83, 42));
+        let (edited, _) = txn_run(&mut job, parent, 200, solver);
+        while !job.commit_txn(&mut Budget::new(1)) {}
+        check(&job, edited, 83, 42);
+    }
+}
+
+#[test]
+fn a_contained_item_keeps_its_automatic_track_minimum_only_in_grid() {
+    for (display, flex_direction, solver, expected) in [
+        (Display::Flex, FlexDirection::Row, Solver::Flex, 8),
+        (Display::Flex, FlexDirection::Column, Solver::Flex, 8),
+        (Display::Grid, FlexDirection::Row, Solver::Grid, 35),
+    ] {
+        let mut tree = SimpleTree::default();
+        let parent = tree.insert(
+            None,
+            BoxStyle {
+                display,
+                flex_direction,
+                ..common::sized(8., 8.)
+            },
+        );
+        let mut style = block();
+        *style.size_containment_mut() = SizeContainment {
+            inline: Some(u(35)),
+            block: Some(u(35)),
+        };
+        let item = tree.insert(Some(parent), style);
+        tree.insert(Some(item), common::sized(60., 60.));
+        let mut job = common::session(tree);
+        job.start(parent, space(8), solver).unwrap();
+        let root = finish(&mut job, 1).root;
+        let parent = job.arena().get(root);
+        let child = job.arena().get(parent.children.get(0).unwrap().fragment);
+        assert_eq!(
+            [child.size.width, child.size.height],
+            [u(expected); 2],
+            "{display:?} {flex_direction:?}"
+        );
+    }
+}
+
+#[test]
 fn an_edited_table_cell_changes_the_intrinsic_width_of_its_parent() {
     let leaf = |width| Rc::new(LeafMetrics::fixed([u(width), u(10)]));
     for (display, solver) in [
@@ -1010,6 +1087,11 @@ fn check_scroll_rows(port_height: LengthValue) {
             tree.insert(
                 Some(port),
                 BoxStyle {
+                    position: if i == 80 {
+                        Position::Relative
+                    } else {
+                        Position::Static
+                    },
                     size: [LengthValue::Auto, height],
                     margin: [lpx(1.), lpx(0.), lpx(2.), lpx(0.)],
                     ..block()
@@ -1169,6 +1251,29 @@ fn check_scroll_rows(port_height: LengthValue) {
         } else {
             while !job.commit_txn(&mut Budget::new(1)) {}
         }
+    }
+
+    // A relative row shifted beyond the content box can extend the scroll range.
+    // Adding the offset must retire the proof even when the next port is as wide.
+    let row = job.tree().children(port)[81];
+    let mut shifted = job.tree().style(row).clone();
+    shifted.inset[3] = lpx(40.);
+    for (left, right) in [(0., 84.), (84., 0.)] {
+        let mut style = job.tree().style(port).clone();
+        style.padding = [lpx(106.), lpx(right), lpx(34.), lpx(left)];
+        job.begin_txn();
+        if left == 0. {
+            job.txn_set_style(row, shifted.clone());
+        }
+        job.txn_set_style(port, style.clone());
+        let (got, _) = at(&mut job, root, 440, 7);
+        let (mut fresh, other, _) = build(false, 20);
+        fresh.begin_txn();
+        fresh.txn_set_style(row, shifted.clone());
+        fresh.txn_set_style(port, style);
+        let (expected, _) = at(&mut fresh, other, 440, u32::MAX);
+        assert_same_geometry(job.arena(), got, fresh.arena(), expected);
+        while !job.commit_txn(&mut Budget::new(1)) {}
     }
 
     // A simultaneous width or content edit must invalidate the old placements.

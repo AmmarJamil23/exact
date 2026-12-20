@@ -31,9 +31,16 @@ fn resolve(browser: &OsStr) -> Result<PathBuf, String> {
         ))
     }
 }
+
+pub struct Page<'a> {
+    pub path: &'a str,
+    pub html: &'a str,
+    pub check_ahem_at_load: bool,
+}
+
 /// Replays each page and the converter's reading of it, serving the browser
 /// nothing but `files` and the readings. Returns the replay's record.
-pub fn replay(browser: &Path, files: &Files, pages: &[(&str, &str)]) -> String {
+pub fn replay(browser: &Path, files: &Files, pages: &[Page<'_>]) -> String {
     let mut stdin = Vec::new();
     let mut frame = |path: &str, bytes: &[u8]| {
         stdin.extend_from_slice(path.as_bytes());
@@ -44,15 +51,24 @@ pub fn replay(browser: &Path, files: &Files, pages: &[(&str, &str)]) -> String {
     for (path, bytes) in files {
         frame(path, bytes);
     }
-    for (path, html) in pages {
-        let served = reading::path(path);
+    for page in pages {
+        let served = reading::path(page.path);
         assert!(!files.contains_key(&served), "{served} is in the checkout");
-        frame(&served, html.as_bytes());
+        frame(&served, page.html.as_bytes());
     }
     let mut child = Command::new("bun")
         .arg("tests/browser.mjs")
         .arg(browser)
-        .args(pages.iter().map(|(path, _)| path))
+        .args(pages.iter().flat_map(|page| {
+            [
+                page.path,
+                if page.check_ahem_at_load {
+                    "check-ahem"
+                } else {
+                    "standard"
+                },
+            ]
+        }))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -123,6 +139,47 @@ mod seeds {
             "",
             r#"<div id="t" style="width:20px;height:10px" data-expected-width="20"></div>"#,
         );
+        let subgrid = format!(
+            r#"<!doctype html>{HARNESS}{AHEM}
+            <body style="font:20px/1 Ahem" onload="checkLayout('#t')">
+            <div id="t" style="display:inline-grid;grid-template-columns:auto auto">
+                <div style="display:grid;grid-template-columns:subgrid;grid-column:1 / -1;align-items:baseline">
+                    <div style="display:grid;grid-template-columns:subgrid" data-expected-height="20">XX</div>
+                    <div style="display:grid;grid-template-columns:subgrid;font-size:30px" data-offset-x="48">Y</div>
+                </div>
+            </div>"#
+        );
+        let lines = simple("", crate::findings::first_line::GRID);
+        let resized = format!(
+            "<!doctype html>{HARNESS}{}{}",
+            crate::findings::overflow::RESIZED,
+            crate::findings::overflow::GROW
+        );
+        let measured = format!(
+            "<!doctype html>{HARNESS}{}",
+            crate::findings::overflow::MEASURED
+        );
+        let shifted_grid = simple("", crate::findings::overflow::SPANNING);
+        let vertical = simple(
+            "",
+            r#"<div id="t" style="display:inline-flex" data-expected-width="22">
+                <span style="writing-mode:vertical-rl;line-height:22px">Some text</span>
+            </div>"#,
+        );
+        let flex_after_break = simple(
+            "",
+            r#"First<br>Second<box-row id="t" style="display:flex;width:240px">
+                <box-item style="position:relative;padding-left:25%">
+                    <div style="width:40px;height:10px" data-offset-x="60"></div>
+                </box-item>
+            </box-row>"#,
+        );
+        let quirks = |body| simple("", body).replacen("<!DOCTYPE html>", "", 1);
+        let ratio = quirks(crate::findings::flex_percentages::RATIO);
+        let limits = quirks(crate::findings::flex_percentages::LIMITS);
+        let wrappers = quirks(crate::findings::flex_percentages::WRAPPERS);
+        let flex_edit = |body: &str| format!("<!doctype html>{HARNESS}{body}");
+        let auto_height = flex_edit(crate::findings::flex_relayout::AUTO);
         let graphic = simple(
             "",
             r#"<div style="width:240px"><svg id="t" viewBox="0 0 6 1"
@@ -190,6 +247,88 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("flex-padding-before-load", flex_edit(crate::findings::flex_relayout::PADDING), "pass"),
+            same("remove-flex-items", flex_edit(crate::findings::flex_relayout::REMOVE), "pass"),
+            same("flex-auto-height", auto_height.clone(), "pass"),
+            Seed {
+                edit: Some(("body.fit>.frame{height:auto!important}", "")),
+                ..same("stale-flex-height", auto_height, "reading-differs")
+            },
+            same("subgrid-at-load", subgrid, "pass"),
+            same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
+            Seed {
+                edit: Some(("column-count:3;", "column-count:2;")),
+                ..same(
+                    "missing-empty-column",
+                    simple("", crate::findings::containment::COLUMNS),
+                    "reading-differs",
+                )
+            },
+            same("contained-scroll", simple("", crate::findings::containment::SCROLL), "pass"),
+            same("resized-scrollport", resized.clone(), "pass"),
+            Seed {
+                edit: Some(("height=\"900px\"", "height=\"9px\"")),
+                ..same("stale-hidden-content", resized, "reading-differs")
+            },
+            same("measured-flex-sizes", measured.clone(), "pass"),
+            Seed {
+                edit: Some(("base + dx", "base - dx")),
+                ..same("stale-flex-expectation", measured, "reading-differs")
+            },
+            same("flex-scrollport", simple("", crate::findings::overflow::FLEX_ITEM), "pass"),
+            same("intrinsic-scrollport", simple("", crate::findings::overflow::COLUMNS), "pass"),
+            same("grid-scroll-height", shifted_grid.clone(), "pass"),
+            Seed {
+                edit: Some(("top:100%;", "top:50%;")),
+                ..same("stale-grid-overflow", shifted_grid, "reading-differs")
+            },
+            Seed {
+                edit: Some(("width:83px;", "width:38px;")),
+                ..same(
+                    "stale-contained-overflow",
+                    simple("", crate::findings::containment::SCROLL),
+                    "reading-differs",
+                )
+            },
+            same("contained-size", simple("", crate::findings::containment::BOX), "pass"),
+            Seed {
+                edit: Some(("contain-intrinsic-width:37px;", "contain-intrinsic-width:none;")),
+                ..same(
+                    "missing-inner-width",
+                    simple("", crate::findings::containment::BOX),
+                    "reading-differs",
+                )
+            },
+            same("quirks-flex", ratio.clone(), "pass"),
+            Seed {
+                edit: Some(("<p style=\"", "<p style=\"margin-top:16px;")),
+                ..same("quirks-author-margin", ratio, "reading-differs")
+            },
+            same("quirks-limits", limits.clone(), "pass"),
+            Seed {
+                edit: Some(("<html ", "<!doctype html><html ")),
+                ..same("lost-quirks-limits", limits, "reading-differs")
+            },
+            same("quirks-wrappers", wrappers.clone(), "pass"),
+            Seed {
+                edit: Some(("<html ", "<!doctype html><html ")),
+                ..same("lost-quirks-mode", wrappers, "reading-differs")
+            },
+            same("first-line-grid", lines.clone(), "pass"),
+            same("vertical-flex-line", vertical.clone(), "pass"),
+            Seed {
+                // The width still passes, but the browser must catch the shorter line.
+                edit: Some(("Some text", "X")),
+                ..same("shortened-vertical-line", vertical, "reading-differs")
+            },
+            Seed {
+                edit: Some(("::first-line{line-height:8px}", "::first-line{line-height:35px}")),
+                ..same("taller-first-line", lines.clone(), "reading-differs")
+            },
+            Seed {
+                edit: Some(("::first-letter{line-height:56px}", "::first-letter{line-height:32px}")),
+                ..same("shorter-first-letter", lines, "reading-differs")
+            },
             Seed {
                 edit: Some(("height = '60px'", "height = '90px'")),
                 ..same(
@@ -441,6 +580,20 @@ mod seeds {
                     "reading-differs",
                 )
             },
+            Seed {
+                edit: Some(("flex-basis:stretch;", "flex-basis:auto;")),
+                ..same(
+                    "stretch-flex-basis",
+                    simple(
+                        "",
+                        r#"<p>Row</p><div style="display:flex;width:120px">
+                            <div id="t" style="width:23px;flex:0 1 stretch;margin:10%;border:3px solid"
+                                data-expected-client-width="90"></div>
+                        </div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             same(
                 "anonymous-line-overflow",
                 simple(
@@ -452,6 +605,17 @@ mod seeds {
                 ),
                 "fails",
             ),
+            Seed {
+                name: "flex-without-preceding-break",
+                believed: flex_after_break.replace("<br>", " "),
+                original: flex_after_break.clone(),
+                edit: None,
+                status: "reading-differs",
+            },
+            Seed {
+                edit: Some(("padding-left:25%;", "padding-left:0px;")),
+                ..same("flex-without-item-padding", flex_after_break, "reading-differs")
+            },
             same(
                 "two-calls",
                 page(
@@ -634,13 +798,55 @@ mod seeds {
             };
             expected.push_str(&format!("{path}\t{}\t{tests}\t{calls}\n", seed.status));
             files.insert(path.clone(), seed.original.into_bytes());
-            pages.push((path, html));
+            pages.push((path, html, run.check_ahem_at_load));
         }
         let pages: Vec<_> = pages
             .iter()
-            .map(|(p, h)| (p.as_str(), h.as_str()))
+            .map(|(path, html, check)| Page {
+                path,
+                html,
+                check_ahem_at_load: *check,
+            })
             .collect();
         assert_eq!(replay(&browser, &files, &pages), expected);
+
+        assert!(pages.iter().any(|page| page.check_ahem_at_load));
+        let missing = "css/exact-seed/missing-reading-face.html";
+        let same_geometry = "css/exact-seed/identical-reading-geometry.html";
+        let original = page(
+            "",
+            AHEM,
+            r#"<div id="t" style="font:20px/2 Ahem;width:100px;height:50px" data-expected-height="50">X</div>"#,
+            READY,
+        );
+        let reading = original.replace(AHEM, "");
+        for path in [same_geometry, missing] {
+            files.insert(path.to_owned(), original.as_bytes().to_vec());
+        }
+        let unloaded = Page {
+            path: pages[0].path,
+            html: pages[0].html,
+            check_ahem_at_load: true,
+        };
+        let geometry = Page {
+            path: same_geometry,
+            html: &reading,
+            check_ahem_at_load: false,
+        };
+        let missing_face = Page {
+            path: missing,
+            html: &reading,
+            check_ahem_at_load: true,
+        };
+        let record = replay(&browser, &files, &[unloaded, geometry, missing_face]);
+        assert_eq!(
+            record.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "css/exact-seed/control.html\tfails\t1\t1",
+                "css/exact-seed/identical-reading-geometry.html\tpass\t1\t1",
+                "css/exact-seed/missing-reading-face.html\treading-differs\t1\t1",
+            ]
+        );
 
         // Only the supplied bytes are served: without the checker the
         // control page cannot complete, though the checkout holds it.

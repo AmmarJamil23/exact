@@ -256,9 +256,11 @@ fn check_remounts(p: &Plan) {
         "shared", "shared", "shared", "other", "other", "shared", "shared",
     ][..];
     let hidden = &["closed"][..];
+    // Only the two distinct conditional strings need steps. The visibility
+    // slot and both forwarded props load directly, including on remount.
     for (open, expected, count) in [
-        (false, hidden, 1),
-        (true, shown, 4),
+        (false, hidden, 0),
+        (true, shown, 2),
         (false, hidden, 0),
         (true, shown, 0),
     ] {
@@ -275,6 +277,7 @@ fn check_remounts(p: &Plan) {
         let calls = CALLS.take();
         assert_eq!(calls.len(), count, "{calls:?}");
         for body in calls {
+            assert!(body.len() > 6, "lowered a direct load {body:?}");
             assert!(checked.contains(&body) && used.insert(body));
         }
         live = next;

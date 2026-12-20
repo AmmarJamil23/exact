@@ -3,10 +3,11 @@
 use super::*;
 
 pub(super) const POPOVER_ERR: &str =
-    "UIKit requires an alert dialog, navigation bar menu or link menu for this popover";
+    "UIKit requires a named popover, alert dialog, navigation bar menu or link menu";
 
 #[derive(Default)]
 pub(super) struct Menus {
+    pub panels: BTreeSet<u32>,
     pub openers: BTreeMap<u32, u32>,
     pub actions: BTreeSet<u32>,
     contexts: BTreeMap<u32, u32>,
@@ -63,6 +64,15 @@ impl Dialogs {
             }
             let name = root.id.as_ref().ok_or(POPOVER_ERR)?;
             let props = &self.parts.get(&node).ok_or(POPOVER_ERR)?.0;
+            if !name.with_str(str::is_empty)
+                && props.string(StringProperty::RoleTokens).is_none_or(|role| {
+                    role.with_str(exact_core_plan::native_tables::uikit_panel_role)
+                })
+                && matches!(props.carried().as_ref().and_then(|c| c.get(PropId::Popover as u16)), Some(Value::Str(mode)) if mode.with_str(exact_core_plan::native_tables::uikit_panel_mode))
+            {
+                result.panels.insert(node);
+                continue;
+            }
             if !UIKIT_BAR_MENUS
                 || name.with_str(str::is_empty)
                 || !props

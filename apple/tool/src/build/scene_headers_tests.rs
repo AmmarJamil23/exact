@@ -112,3 +112,34 @@ fn audio_changes_only_the_audio_bit_of_each_native_schema_version() {
         assert_eq!(plain ^ audio, 1 << 16, "{flags:?}");
     }
 }
+
+#[test]
+fn hatches_changes_only_the_hatches_bit_of_each_native_schema_version() {
+    let version = |swift: &str| {
+        swift
+            .lines()
+            .find_map(|line| line.strip_prefix("let sceneSchema: UInt32 = "))
+            .unwrap()
+            .parse::<u32>()
+            .unwrap()
+    };
+    for flags in catalogues() {
+        let [admission, vectors, true, true, images, tier2] = flags else {
+            continue;
+        };
+        let mode = if tier2 { Own::Tier2 } else { Own::Core };
+        let mut own = Selected::of(&BuildAction::LinkOwn(mode));
+        let [plain, hatches] = [false, true].map(|enabled| {
+            own.packages.hatches = if enabled {
+                vec!["marker".into()]
+            } else {
+                Vec::new()
+            };
+            let (header, swift) = own.scene_headers(admission, vectors, true, true, images);
+            assert!(header.contains("drag_start"), "{flags:?}");
+            assert_eq!(header.contains("ExactSceneHatch"), enabled, "{flags:?}");
+            version(swift)
+        });
+        assert_eq!(plain ^ hatches, 1 << 17, "{flags:?}");
+    }
+}

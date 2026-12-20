@@ -287,3 +287,38 @@ component App:
     }
     assert_eq!(children, 4);
 }
+
+#[test]
+fn button_invocations_open_and_dismiss_an_ordinary_uikit_popover() {
+    use crate::failure_tests::{Host, Op};
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    main:
+      button "Open" popovertarget="details" testId="open"
+      column id="details" popover="auto" width=240 height=120 testId="details":
+        text "Details"
+        button "Done" popovertarget="details" popovertargetaction="hide" testId="close"
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    let opened = host.apply(&Op::Open("/"));
+    let taken = host.apply(&Op::Present);
+    assert!(taken.starts_with("taken"), "{opened}, {taken}");
+    let details = host.node("details");
+    assert_eq!(
+        host.scene
+            .row::<exact_scene::Dialog>(details)
+            .unwrap()
+            .0
+            .kind,
+        3
+    );
+    for (id, command) in [("open", "toggle-popover"), ("close", "hide-popover")] {
+        let button = host.node(id);
+        let row = host.scene.row::<exact_scene::Invocation>(button).unwrap().0;
+        assert_eq!(row.target, details);
+        assert_eq!(row.command, exact_scene::native_command(command).unwrap());
+    }
+}

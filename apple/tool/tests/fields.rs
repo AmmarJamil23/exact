@@ -182,6 +182,7 @@ fn the_queue_question_immediately_follows_the_take_entry() {
     let guard = concat!(
         "guard acknowledgement == nil, let session = session else {\n",
         "      drainHapticCommands(self)\n",
+        "      drainDeliveryChecks(self)\n",
         "      drainClipboardWrites(self)\n",
         "      rearmWakeIfClock()\n",
         "      return\n",
@@ -319,5 +320,37 @@ fn a_product_name_does_not_select_the_image_field_probe() -> Result<()> {
         .map_err(|error| error.to_string())?;
     assert!(entries.contains("exact_clock_shown_field_edit_queued"));
     assert!(!entries.contains("exact_images_clock_shown_field_edit_queued"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "links the Markdown editor into a simulator core product"]
+fn markdown_editor_links_its_commands_in_a_core_product() -> Result<()> {
+    let directory = build::product_directory("markdown-editor-source");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let source = directory.join("app.contract");
+    fs::write(
+        &source,
+        r#"component App:
+  state note = "A note"
+  view:
+    textarea bind=note markup="markdown" aria-label="Note"
+"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "markdown-editor",
+        &source,
+    )?;
+    let header = fs::read_to_string(product.bundle.parent().unwrap().join("Links.h"))
+        .map_err(|error| error.to_string())?;
+    for name in ["exact_mac_markdown(", "exact_mac_markdown_free("] {
+        assert_eq!(header.matches(name).count(), 1, "{name}");
+    }
     Ok(())
 }

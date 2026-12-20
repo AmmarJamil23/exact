@@ -1,5 +1,12 @@
 import AppKit
 
+extension NSEvent {
+  // Offscreen windows can receive events with only a window number.
+  func belongs(to receiver: NSWindow) -> Bool {
+    window === receiver || (window == nil && windowNumber == receiver.windowNumber)
+  }
+}
+
 extension NSView {
   fileprivate func windowHit(at point: NSPoint) -> NSView? {
     guard let window, var root = window.contentView else { return nil }

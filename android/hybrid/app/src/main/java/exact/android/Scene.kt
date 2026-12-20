@@ -162,6 +162,7 @@ class SceneNode(var id: Int) {
         if (singleLine) source.replace('\n', ' ').replace('\r', ' ') else source
 
     var lineHeight: Float = 0f
+    var letterSpacing: Float = 0f
     var textAlign: Int = 0
     val tabularNums: Boolean get() = (textFlags and 1) != 0
     var opacity: Float = 1f
@@ -265,6 +266,7 @@ class SceneNode(var id: Int) {
         bgColor = 0; borderTop = 0f; borderRight = 0f; borderBottom = 0f; borderLeft = 0f
         borderColorTop = 0; borderColorRight = 0; borderColorBottom = 0; borderColorLeft = 0
         radiusTL = 0f; radiusTR = 0f; radiusBR = 0f; radiusBL = 0f
+        letterSpacing = 0f
         textColor = 0; fontSize = 0f; fontWeight = 400; fontFamily = 0; textFlags = 0; maxLines = 0; lineHeight = 0f
         textAlign = 0; opacity = 1f; objectFit = FIT_FILL
         clipEnabled = false; clipX = 0f; clipY = 0f; clipW = 0f; clipH = 0f
@@ -593,6 +595,7 @@ class SceneState : PlacementOwner() {
             val oldX = node.x
             val oldY = node.y
             val oldW = node.width
+            val oldHints = node.fieldHints
             val oldH = node.height
             val oldBg = node.bgColor
             val oldBT = node.borderTop
@@ -613,6 +616,7 @@ class SceneState : PlacementOwner() {
             val oldFontFamily = node.fontFamily
             val oldTextFlags = node.textFlags
             val oldMaxLines = node.maxLines
+            val oldLetterSpacing = node.letterSpacing
             val oldLineHeight = node.lineHeight
             val oldTextAlign = node.textAlign
             val oldOpacity = node.opacity
@@ -718,22 +722,7 @@ class SceneState : PlacementOwner() {
                 node.radiusBL = buf.float
             }
 
-            if ((mask and MASK_TEXT_STYLE) != 0) {
-                node.textColor = buf.int
-                node.fontSize = buf.float
-                node.fontWeight = buf.short.toInt() and 0xFFFF
-                node.lineHeight = buf.float
-                node.textAlign = buf.get().toInt() and 0xFF
-                node.textFlags = buf.get().toInt() and 0xFF
-                node.opacity = buf.float
-                node.objectFit = buf.get().toInt() and 0xFF
-                node.fontFamily = buf.short.toInt() and 0xFFFF
-                node.maxLines = when {
-                    node.singleLine -> 1
-                    node.ellipsize -> buf.int.also { require(it > 1) }
-                    else -> 0
-                }
-            }
+            if (mask and MASK_TEXT_STYLE != 0) node.readTextStyle(buf)
 
             if ((mask and MASK_CLIP) != 0) {
                 node.clipEnabled = buf.get().toInt() != 0
@@ -778,13 +767,13 @@ class SceneState : PlacementOwner() {
                 if (DATE_PICKERS) removePicker(id)
                 node.fieldHints = when (val tag = buf.get().toInt() and 0xFF) {
                     0 -> null
-                    1 -> FieldHints(buf.int, buf.int)
+                    1, 3, 5, 6 -> buf.readFieldHints(tag)
                     2 -> {
                         check(DATE_PICKERS && mask and MASK_TEXT_STR != 0)
                         readPicker(node, buf)
                         null
                     }
-                    3 -> FieldHints(buf.int, buf.int, buf.float, buf.float, buf.float, buf.float)
+                    4 -> FieldHints(0, 0, buf.float, buf.float, buf.float, buf.float)
                     else -> error("unexpected field_hints tag $tag")
                 }
             }
@@ -900,19 +889,21 @@ class SceneState : PlacementOwner() {
                 scrollableTopologyChanged = true
             }
 
-            val textStyleChanged =
+            val textChanged =
+                oldText != node.text ||
+                (node.kind == KIND_TEXT && oldHints != node.fieldHints) ||
+                oldTextColor != node.textColor ||
                 oldFontSize != node.fontSize ||
                 oldFontWeight != node.fontWeight ||
                 oldFontFamily != node.fontFamily ||
                 oldTextFlags != node.textFlags ||
                 oldMaxLines != node.maxLines ||
+                oldLetterSpacing != node.letterSpacing ||
                 oldLineHeight != node.lineHeight ||
                 oldTextAlign != node.textAlign
             if (isNew ||
                 (INLINE_PARAGRAPHS && childrenChanged && node.kind == KIND_TEXT) ||
-                oldText != node.text ||
-                textStyleChanged ||
-                oldTextColor != node.textColor ||
+                textChanged ||
                 oldW != node.width
             ) {
                 node.cachedLayout = null
@@ -955,8 +946,7 @@ class SceneState : PlacementOwner() {
                 oldRTR != node.radiusTR ||
                 oldRBR != node.radiusBR ||
                 oldRBL != node.radiusBL ||
-                oldTextColor != node.textColor ||
-                textStyleChanged ||
+                textChanged ||
                 oldOpacity != node.opacity ||
                 oldObjectFit != node.objectFit ||
                 oldClipEnabled != node.clipEnabled ||
@@ -966,7 +956,6 @@ class SceneState : PlacementOwner() {
                 oldClipH != node.clipH ||
                 oldInert != node.inert ||
                 (childrenChanged && !node.isScrollable) ||
-                oldText != node.text ||
                 oldUrl != node.imageUrl
 
             if (visualChanged) {

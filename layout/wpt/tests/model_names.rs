@@ -203,20 +203,12 @@ pub fn size_keyword(value: &str) -> Option<SizeKeyword> {
     }
 }
 
-pub fn intrinsic_keyword(value: &str) -> Option<IntrinsicSizeKeyword> {
-    match value {
-        "min-content" => Some(IntrinsicSizeKeyword::MinContent),
-        "max-content" => Some(IntrinsicSizeKeyword::MaxContent),
-        "fit-content" => Some(IntrinsicSizeKeyword::FitContent),
-        _ => None,
-    }
-}
-
-pub fn keyword_css(kw: IntrinsicSizeKeyword) -> &'static str {
-    match kw {
-        IntrinsicSizeKeyword::MinContent => "min-content",
-        IntrinsicSizeKeyword::MaxContent => "max-content",
-        IntrinsicSizeKeyword::FitContent => "fit-content",
+pub fn intrinsic_keyword(keyword: SizeKeyword) -> Option<IntrinsicSizeKeyword> {
+    match keyword {
+        SizeKeyword::MinContent => Some(IntrinsicSizeKeyword::MinContent),
+        SizeKeyword::MaxContent => Some(IntrinsicSizeKeyword::MaxContent),
+        SizeKeyword::FitContent => Some(IntrinsicSizeKeyword::FitContent),
+        SizeKeyword::Stretch | SizeKeyword::Content => None,
     }
 }
 

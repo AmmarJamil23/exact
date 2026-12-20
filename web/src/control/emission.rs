@@ -55,6 +55,8 @@ pub(crate) struct RowHooks {
     pub listeners: String,
     pub retire: String,
     pub retired_events: bool,
+    pub root_capture: bool,
+    pub client_shell: bool,
     pub menu_pointer: bool,
     pub layout_pan: bool,
     pub retain_events: bool,
@@ -72,7 +74,7 @@ pub(crate) struct RowHooks {
     pub(crate) text_input: bool,
     /// An admitted document's rows (LLP 1172.011.000 §9); otherwise the reference bodies.
     pub(crate) ordered: bool,
-    /// The route commit blurs a focused node that listens for `blur` (`events::focused_blur`).
+    /// A departing field delivers its native change and blur before the route paints.
     pub(crate) route_blur: bool,
     /// A removed row retires the managed controls inside it.
     pub(crate) control_drop: bool,
@@ -95,6 +97,8 @@ impl Default for RowHooks {
             listeners: String::new(),
             retire: String::new(),
             retired_events: false,
+            root_capture: false,
+            client_shell: false,
             menu_pointer: false,
             layout_pan: false,
             retain_events: false,

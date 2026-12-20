@@ -191,3 +191,143 @@ fn a_new_window_reads_each_repeated_declaration_once() {
     }
     assert_eq!(engine.view.sites.repeated_reads.get(), 2);
 }
+
+#[test]
+fn list_controls_keep_their_own_menu_target() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      for i in range(2) key=i:
+        button(testId=`open-${i}`, popovertarget=`menu-${i}`, popovertargetaction="hide"):
+          text(`Open ${i}`)
+        column(id=`menu-${i}`, popover="auto", testId=`panel-${i}`):
+          text("Menu")
+        button(testId=`plain-${i}`):
+          text("Other")
+"#,
+    )
+    .unwrap();
+    let mut engine: CoreEngine = CoreEngine::open_terminal(
+        plan,
+        1,
+        Box::new(Cell),
+        Viewport {
+            width: 300.,
+            height: 240.,
+            font: 16.,
+        },
+        exact_core_link::terminal(),
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    let (_, display) = engine.take_revision_with_display(None).unwrap().unwrap();
+    let menu = |name: String| {
+        display
+            .nodes
+            .values()
+            .find(|m| m.test_id.as_ref() == Some(&name))
+            .unwrap()
+            .popover
+            .as_deref()
+    };
+    for i in 0..2 {
+        let action = menu(format!("open-{i}")).unwrap();
+        assert!(action.hide);
+        assert_eq!(action.target.as_ref(), Some(&format!("menu-{i}")));
+        assert!(menu(format!("panel-{i}")).is_some());
+        assert!(menu(format!("plain-{i}")).is_none());
+    }
+}
+
+#[cfg(feature = "desktop-audio")]
+#[test]
+fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
+    let plan = contract::compile(
+        r#"component App:
+  state paused = true
+  state source = "first"
+  state result = "waiting"
+  action key(name: string):
+    if name == "t":
+      paused = !paused
+    if name == "n":
+      source = "next"
+  action finish:
+    result = "ended"
+    paused = true
+  action failed(reason: string):
+    result = reason
+    paused = true
+  view:
+    column keydown=key:
+      audio source paused=paused ended=finish error=failed testId="track"
+      text "Player"
+"#,
+    )
+    .unwrap();
+    let links = exact_core_plan::Links {
+        native: Some(&exact_core_plan::native_tables::NativeTables::DESKTOP_AUDIO),
+        ..exact_core_link::dynamic(exact_core_plan::StyleColumn::Neutral)
+    };
+    let mut engine: CoreEngine = CoreEngine::open_terminal(
+        plan,
+        1,
+        Box::new(Cell),
+        Viewport {
+            width: 320.,
+            height: 240.,
+            font: 16.,
+        },
+        links,
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    let mut previous = None;
+    let mut update = |engine: &mut CoreEngine| {
+        let (rev, next) = engine
+            .take_revision_with_display(previous.as_ref())
+            .unwrap()
+            .expect("a hidden audio change must reach the presenter");
+        assert_eq!(
+            engine.acknowledge(Acknowledgement {
+                session: rev.header.session,
+                generation: rev.header.generation,
+                revision: rev.header.revision,
+            }),
+            Verdict::Accepted
+        );
+        assert_eq!(next.audio.len(), 1);
+        let track = next.audio.values().next().unwrap().clone();
+        previous = Some(next);
+        track
+    };
+    let first = update(&mut engine);
+    assert!(first.paused);
+    assert_eq!(first.source, "first");
+    assert!(engine.dispatch_terminal_key(None, None, "t").unwrap());
+    let playing = update(&mut engine);
+    assert!(!playing.paused);
+    assert!(engine.dispatch_terminal_key(None, None, "n").unwrap());
+    let next = update(&mut engine);
+    assert_eq!(next.source, "next");
+    engine.audio_event(&playing, AudioEvent::Ended).unwrap();
+    let mut retired = next.clone();
+    retired.generation += 1;
+    engine.audio_event(&retired, AudioEvent::Error).unwrap();
+    assert_eq!(
+        engine.slot_by_name("result").and_then(|v| v.as_str()),
+        Some("waiting")
+    );
+    engine.audio_event(&next, AudioEvent::Ended).unwrap();
+    assert_eq!(
+        engine.slot_by_name("result").and_then(|v| v.as_str()),
+        Some("ended")
+    );
+    assert!(update(&mut engine).paused);
+    engine.audio_event(&next, AudioEvent::Error).unwrap();
+    assert_eq!(
+        engine.slot_by_name("result").and_then(|v| v.as_str()),
+        Some("error")
+    );
+}

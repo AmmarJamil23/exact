@@ -78,3 +78,17 @@ fn an_append_defers_releasing_the_full_prefix_but_a_reset_drops_it() {
         Some(&Value::list(vec![]))
     );
 }
+
+#[test]
+fn committing_an_eager_read_releases_the_previous_prefix() {
+    let mut cache = Cache::new(group_views(&plan(false)).remove(&0).unwrap());
+    let first = Value::list(vec![Value::Number(9.)]);
+    let pages = Value::list(vec![Value::record(vec![first.clone(), Value::NONE])]);
+    assert_eq!(cache.committed(0, &pages), Some(&first));
+    cache.invalidate(false);
+    let next = Value::list(vec![Value::Number(9.), Value::Number(10.)]);
+    cache.commit_reads([(0, next.clone())].into());
+    let view = &cache.views[&0];
+    assert_eq!(view.value.get(), Some(&next));
+    assert!(view.previous.borrow().is_none());
+}

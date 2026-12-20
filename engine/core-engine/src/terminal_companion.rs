@@ -161,6 +161,10 @@ pub struct TerminalNodeMeta {
     pub preferences: Option<Box<FieldPreferences>>,
     pub destructive: bool,
     pub popover: Option<Box<terminal_menus::Popover>>,
+    #[cfg(feature = "shortcut-menu")]
+    pub context_popover: Option<String>,
+    #[cfg(feature = "shortcut-menu")]
+    pub auto_menu: bool,
     pub dialog_command: Option<(String, String)>,
     pub toggle: bool,
     pub value: Option<String>,
@@ -214,12 +218,30 @@ impl TerminalNodeMeta {
     }
 }
 
+#[cfg(feature = "desktop-audio")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioTrack {
+    pub node: u32,
+    pub generation: u32,
+    pub source: String,
+    pub paused: bool,
+}
+
+#[cfg(feature = "desktop-audio")]
+pub enum AudioEvent {
+    Ended,
+    Error,
+}
+
 /// Companion snapshot locked to a specific `exact_scene::Revision` sequence number.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerminalCompanion {
     pub revision: u64,
     pub open_modals: Vec<String>,
     pub nodes: BTreeMap<u32, TerminalNodeMeta>,
+    #[cfg(feature = "desktop-audio")]
+    pub audio: BTreeMap<u32, AudioTrack>,
+    pub insets: BTreeMap<u32, [f32; 4]>,
     pub scopes: BTreeMap<u32, exact_core_plan::paint::ColourScope>,
 }
 
@@ -288,11 +310,7 @@ fn href(row: &TextNode) -> Option<String> {
 }
 
 fn carried_str(row: &TextNode, prop: PropId) -> Option<String> {
-    let set = row.properties.carried()?;
-    match set.get(prop as u16)? {
-        exact_core::scene_delta::columns::Value::Str(s) => s.try_string().ok(),
-        _ => None,
-    }
+    carried::owned_text(&row.properties, prop)
 }
 
 fn negative_tab_index(row: &TextNode) -> bool {
@@ -330,6 +348,12 @@ fn carried_metadata(row: &TextNode, meta: &mut TerminalNodeMeta) -> bool {
         return false;
     }
     meta.controls = carried_str(row, PropId::AccessibilityControls);
+    #[cfg(feature = "shortcut-menu")]
+    {
+        meta.context_popover = carried_str(row, PropId::ContextPopover);
+        meta.auto_menu = row.properties.has_role_token("menu")
+            && carried_str(row, PropId::Popover).as_deref() == Some("auto");
+    }
     meta.live = carried_str(row, PropId::AccessibilityLive);
     meta.dataset = carried_str(row, PropId::Dataset);
     meta.height_drag = carried_str(row, PropId::HeightDragFor).is_some();
@@ -393,7 +417,7 @@ where
         self.session
             .as_ref()
             .and_then(|s| s.open_modals())
-            .map(|m| m.iter().cloned().collect())
+            .map(<[String]>::to_vec)
             .unwrap_or_default()
     }
 
@@ -467,6 +491,47 @@ where
         Ok(None)
     }
 
+    #[cfg(feature = "desktop-audio")]
+    fn track(&self, node: u32, row: &TextNode) -> Option<AudioTrack> {
+        use exact_core::scene_delta::columns::Value;
+        let props = row.properties.carried()?;
+        Some(AudioTrack {
+            node,
+            generation: self.slot_generation(row.id)?,
+            source: carried_str(row, PropId::Src).unwrap_or_default(),
+            paused: !matches!(props.get(PropId::Paused as u16), Some(Value::Bool(false))),
+        })
+    }
+
+    pub(super) fn shown_row(&self, node: u32, generation: u32) -> Option<TextNode> {
+        let (session, slot) = self.shown_node(node, generation)?;
+        session.reader().get(slot)
+    }
+
+    /// The presenter must also reject callbacks from a superseded load of the same source.
+    #[cfg(feature = "desktop-audio")]
+    pub fn audio_event(&mut self, track: &AudioTrack, event: AudioEvent) -> Result<(), String> {
+        use exact_plan::{EventKind, Value};
+        let Some(row) = self.shown_row(track.node, track.generation) else {
+            return Ok(());
+        };
+        let media = self
+            .session
+            .as_ref()
+            .and_then(|session| self.view.sites.site(session.core(), row.id));
+        if !matches!(media, Some((exact_scene::Kind::Video, _)))
+            || carried_str(&row, PropId::Src).as_deref().unwrap_or("") != track.source
+        {
+            return Ok(());
+        }
+        match event {
+            AudioEvent::Ended => self.companion_event(track.node, EventKind::Ended, None),
+            AudioEvent::Error => {
+                self.companion_event(track.node, EventKind::Error, Some(Value::str("error")))
+            }
+        }
+    }
+
     #[cfg(not(exact_native))]
     fn has_terminal_metadata_change<const SPARSE: bool>(
         &self,
@@ -492,6 +557,12 @@ where
                 None if SPARSE => &plain,
                 None => continue,
             };
+            #[cfg(feature = "desktop-audio")]
+            if let Some(old) = previous.audio.get(&node_num) {
+                if self.track(node_num, row).as_ref() != Some(old) {
+                    return true;
+                }
+            }
             if negative_tab_index(row) != prev.negative_tab_index
                 || carried_bool(row, PropId::RetainFocus) != prev.retain_focus
                 || carried_str(row, PropId::Dataset) != prev.dataset
@@ -523,11 +594,14 @@ where
                 || paint.as_ref().and_then(|p| p.glass_tint) != prev.glass_tint
                 || paint.as_ref().and_then(|p| tint(row, p)) != prev.tint
                 || paint.as_ref().and_then(|p| p.colour_scope()) != previous.scopes.get(&node_num).copied()
+                || reader.reader_extended(row.id).and_then(|e| e.content_insets()) != previous.insets.get(&node_num).copied()
                 || carried_bool(row, PropId::Destructive) != prev.destructive
             {
                 return true;
             }
+            let mut opacity = 1.0;
             if let Some(style) = reader.computed_style(row.id) {
+                opacity = style.opacity();
                 let mut next = TerminalNodeMeta::default();
                 presentation::<SPARSE>(session.core(), row, &style, &mut next);
                 if next.paragraph != prev.paragraph
@@ -542,10 +616,7 @@ where
                     return true;
                 }
             }
-            let next = paint
-                .and_then(|paint| paint.opacity)
-                .or_else(|| reader.computed_style(row.id).map(|style| style.opacity()))
-                .unwrap_or(1.0);
+            let next = paint.and_then(|p| p.opacity).unwrap_or(opacity);
             if next.to_bits() != prev.opacity.to_bits() {
                 return true;
             }
@@ -565,6 +636,8 @@ where
                     crate::state::PendingHostCommand::Share(_)
                     | crate::state::PendingHostCommand::SetPageZoom(_)
                     | crate::state::PendingHostCommand::RevealInsets(..)
+                    | crate::state::PendingHostCommand::TextRange(..)
+                    | crate::state::PendingHostCommand::RemoveAllRanges
                     | crate::state::PendingHostCommand::ScrollBy(..)
                     | crate::state::PendingHostCommand::Reveal(..) => continue,
                     crate::state::PendingHostCommand::FocusWindow => {
@@ -628,6 +701,18 @@ where
         modal_node: Option<u32>,
         chord: &str,
     ) -> Result<bool, String> {
+        self.dispatch_display_key(node, modal_node, chord, None)
+    }
+
+    /// Desktop input has a key name, separate Shift, Control, Alt and Meta
+    /// states, and a repeat flag. A terminal supplies one encoded chord.
+    pub fn dispatch_display_key(
+        &mut self,
+        node: Option<u32>,
+        modal_node: Option<u32>,
+        key: &str,
+        stroke: Option<([bool; 4], bool)>,
+    ) -> Result<bool, String> {
         let Some(session) = self.session.as_mut() else {
             return Ok(false);
         };
@@ -672,31 +757,20 @@ where
         let modals_before = session.open_modals().map(<[String]>::to_vec);
         let work_before = session.queued_terminal_work_count();
         let changed = session
-            .dispatch_at(
-                slot,
-                exact_plan::EventKind::Key,
-                Some(exact_plan::Value::str(chord)),
-                None,
-            )
+            .dispatch_terminal_key(slot, key, || match stroke {
+                Some((held, repeat)) => {
+                    crate::carried::keyboard_record(key, held, ("", repeat, false))
+                }
+                None => crate::carried::keyboard_event(key, None).1,
+            })
             .map_err(|e| format!("key dispatch failed: {e:?}"))?;
-        let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
-        if routed {
-            routing::reproject::<DATA, ROUTES, SELECT>(
-                &self.plan,
-                session,
-                self.window.split_geometry(),
-                &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
-            );
-        }
         let acted = !changed.is_empty()
             || session.root_font_preference() != font_before
             || session.commands().len() > cmds_before
             || session.open_modals().map(<[String]>::to_vec) != modals_before
             || session.queued_terminal_work_count() > work_before;
-        if acted || routed {
-            self.view.status.changed(routed);
+        if acted {
+            self.after_companion_event(&changed);
         }
         Ok(acted)
     }
@@ -729,11 +803,7 @@ where
         action: &exact_engine_api::FieldAction,
     ) -> bool {
         use exact_engine_api::FieldAction::{Blur, Focus};
-        let Some(session) = self.session.as_ref() else {
-            return false;
-        };
-        let reader = session.reader();
-        let Some(id) = self.view.numbers.resolve(&reader, node) else {
+        let Some((session, id)) = self.mounted_node(node) else {
             return false;
         };
         if session
@@ -746,7 +816,8 @@ where
             return false;
         }
         let (_, bubble) = submit::focus_events(matches!(action, Focus));
-        reader
+        session
+            .reader()
             .ancestor(id, |slot| session.handler(slot, bubble).is_some())
             .is_some()
     }
@@ -820,8 +891,7 @@ where
         node: u32,
         sites: &[exact_core_plan::remote::Site],
     ) -> Option<(usize, exact_core_plan::remote::Content<'_>)> {
-        let session = self.session.as_ref()?;
-        let slot = self.view.numbers.resolve(&session.reader(), node)?;
+        let (session, slot) = self.mounted_node(node)?;
         exact_core_plan::remote::mounted(session, slot, sites)
     }
 
@@ -856,17 +926,10 @@ where
         let Some(p) = exact_scene::parse_reorder_drop_payload(payload) else {
             return Ok(());
         };
-        let Some((target, item, before, record)) = self.prepare_drop(node, generation, p) else {
+        let Some((target, args)) = self.prepare_drop(node, generation, p) else {
             return Ok(());
         };
-        let Some(session) = self.session.as_mut() else {
-            return Ok(());
-        };
-        let changed = session
-            .dispatch_reorder_drop(target, item, before, record, None)
-            .map_err(|e| format!("reorder dispatch failed: {e:?}"))?;
-        self.after_companion_event(&changed);
-        Ok(())
+        self.companion_dispatch_at(target, exact_plan::EventKind::Reorderdrop, None, &args)
     }
 
     pub fn terminal_gesture(
@@ -889,10 +952,7 @@ where
     // Text delivery already falls back to change when there is no input
     // handler. Only a field with both handlers needs a separate commit.
     pub fn terminal_needs_commit(&self, node: u32) -> bool {
-        let Some(session) = self.session.as_ref() else {
-            return false;
-        };
-        let Some(slot) = self.view.numbers.resolve(&session.reader(), node) else {
+        let Some((session, slot)) = self.mounted_node(node) else {
             return false;
         };
         [exact_plan::EventKind::Input, exact_plan::EventKind::Change]
@@ -909,10 +969,7 @@ where
     }
 
     pub fn terminal_focus(&mut self, node: u32, entered: bool) -> Result<(), String> {
-        let Some(session) = self.session.as_ref() else {
-            return Ok(());
-        };
-        let Some(id) = self.view.numbers.resolve(&session.reader(), node) else {
+        let Some((_, id)) = self.mounted_node(node) else {
             return Ok(());
         };
         let route = self
@@ -924,6 +981,10 @@ where
             }
         }
         Ok(())
+    }
+
+    pub fn terminal_context_menu(&mut self, node: u32) -> Result<(), String> {
+        self.companion_event(node, exact_plan::EventKind::Contextmenu, None)
     }
 
     pub fn terminal_hover(&mut self, node: u32, entered: bool) -> Result<(), String> {
@@ -950,10 +1011,7 @@ where
         payload: Option<exact_plan::Value>,
         args: &[exact_plan::Value],
     ) -> Result<(), String> {
-        let Some(session) = self.session.as_ref() else {
-            return Ok(());
-        };
-        let Some(slot) = self.view.numbers.resolve(&session.reader(), node) else {
+        let Some((session, slot)) = self.mounted_node(node) else {
             return Ok(());
         };
         if session.handler(slot, event).is_none() {
@@ -982,19 +1040,12 @@ where
     }
 
     pub(super) fn after_companion_event(&mut self, changed: &[exact_plan::SlotsId]) {
-        let Some(session) = self.session.as_mut() else {
+        if self.session.is_none() {
             return;
-        };
-        let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
+        }
+        let routed = self.router_changed(changed);
         if routed {
-            routing::reproject::<DATA, ROUTES, SELECT>(
-                &self.plan,
-                session,
-                self.window.split_geometry(),
-                &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
-            );
+            self.reproject(self.window.split_geometry());
         }
         self.view.status.changed(routed);
     }
@@ -1044,70 +1095,76 @@ where
         &self,
         revision: u64,
     ) -> TerminalCompanion {
-        let Some(session) = self.session.as_ref() else {
-            return TerminalCompanion {
-                revision,
-                ..Default::default()
-            };
+        let mut companion = TerminalCompanion {
+            revision,
+            open_modals: self.open_modals(),
+            ..Default::default()
         };
-        let open_modals = session
-            .open_modals()
-            .map(<[String]>::to_vec)
-            .unwrap_or_default();
+        let Some(session) = self.session.as_ref() else {
+            return companion;
+        };
         let reader = session.style_reader();
         let raw_reader = session.reader();
-        let mut nodes = BTreeMap::new();
-        let mut scopes = BTreeMap::new();
         let mut sheets = Vec::new();
         let plain = TerminalNodeMeta::plain();
         let mut append = |item: &exact_scene::Item, row: &TextNode| {
             let node_num = item.node.node;
             let box_size = [item.node.width, item.node.height];
             let slot_id = row.id;
-            let site_info = self.view.sites.site(session.core(), slot_id);
             let mut meta = TerminalNodeMeta::plain();
             meta.id = string(row, StringProperty::Id);
-            meta.test_id = string(row, StringProperty::TestId).or_else(|| {
-                session
-                    .role(slot_id)
-                    .and_then(|(_, name)| name.map(str::to_owned))
-            });
+            meta.test_id = string(row, StringProperty::TestId);
+            let sites = &self.view.sites;
+            let mut site_info = sites.authored(slot_id);
+            if site_info.is_none() {
+                let (decl, name) = session.display_site(slot_id);
+                site_info = decl.and_then(|d| sites.repeated_site(d));
+                meta.test_id = meta.test_id.or_else(|| name.map(str::to_owned));
+            } else if meta.test_id.is_none() {
+                meta.test_id = session.role(slot_id).and_then(|r| r.1).map(str::to_owned);
+            }
             meta.href = href(row);
             let carried = carried_metadata(row, &mut meta);
             meta.placeholder = string(row, StringProperty::Placeholder);
             meta.value = string(row, StringProperty::Value);
             meta.image_source = string(row, StringProperty::ImageSource);
             meta.semantic_tag = string(row, StringProperty::SemanticTag);
-            let role_tokens = string(row, StringProperty::RoleTokens);
+            #[cfg(feature = "desktop-audio")]
+            if matches!(site_info, Some((exact_scene::Kind::Video, _))) {
+                if let Some(track) = self.track(node_num, row) {
+                    if meta.semantic_tag.as_deref() != Some("audio") {
+                        meta.image_source = Some(track.source.clone());
+                    }
+                    companion.audio.insert(node_num, track);
+                }
+            }
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)
-                || role_tokens
-                    .as_deref()
-                    .is_some_and(|r| r.split_ascii_whitespace().any(|t| t == "log"));
+                || row.properties.has_role_token("log");
             if let Some((_, site)) = site_info {
                 let ctrl = self.view.sites.control(site);
                 meta.secure = ctrl.is_some_and(|t| t.eq_ignore_ascii_case("password"));
                 if site.declaration != exact_core_plan::lists::VIEW {
-                    let decl = exact_plan::NodesId(site.declaration);
-                    let declaration = self.plan.node(decl);
-                    let target = carried_str(row, PropId::Popovertarget);
-                    if target.is_some() || carried_str(row, PropId::Popover).is_some() {
-                        meta.popover = Some(Box::new(terminal_menus::Popover {
-                            site: site.declaration,
-                            target,
-                            hide: carried_str(row, PropId::Popovertargetaction).as_deref()
-                                == Some("hide"),
-                            right: declaration.bindings.iter().any(|id| {
-                                let b = self.plan.binding(id);
-                                b.kind == exact_plan::BindingKind::Style
-                                    && b.id == exact_schema::StyleId::PositionArea as u16
-                            }),
-                        }));
+                    let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
+                    if carried {
+                        let target = carried_str(row, PropId::Popovertarget);
+                        if target.is_some() || carried_str(row, PropId::Popover).is_some() {
+                            meta.popover = Some(Box::new(terminal_menus::Popover {
+                                site: site.declaration,
+                                target,
+                                hide: carried_str(row, PropId::Popovertargetaction).as_deref()
+                                    == Some("hide"),
+                                right: declaration.bindings.iter().any(|id| {
+                                    let b = self.plan.binding(id);
+                                    b.kind == exact_plan::BindingKind::Style
+                                        && b.id == exact_schema::StyleId::PositionArea as u16
+                                }),
+                            }));
+                        }
+                        meta.has_gesture = meta.dataset.is_some()
+                            && exact_core_plan::presentation::has_gesture(&self.plan, &declaration);
                     }
-                    meta.has_gesture = meta.dataset.is_some()
-                        && exact_core_plan::presentation::has_gesture(&self.plan, &declaration);
                     for h in declaration.handlers.iter() {
-                        let hr = self.plan.handler(h);
-                        match hr.event {
+                        match self.plan.handler(h).event {
                             exact_plan::EventKind::Press => meta.has_press = true,
                             exact_plan::EventKind::Hover => meta.has_hover = true,
                             exact_plan::EventKind::Key => meta.has_key = true,
@@ -1125,7 +1182,7 @@ where
             let paint =
                 site_info.and_then(|(_, site)| reader.paint(site.declaration, row, box_size));
             if let Some(scope) = paint.as_ref().and_then(|p| p.colour_scope()) {
-                scopes.insert(node_num, scope);
+                companion.scopes.insert(node_num, scope);
             }
             meta.navigation = navigation(row);
             if meta.has_gesture {
@@ -1152,6 +1209,8 @@ where
             if let Some(ext) = reader.reader_extended(slot_id) {
                 if let Some(scroll) = ext.scroll() {
                     meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);
+                } else if let Some(edges) = ext.content_insets() {
+                    companion.insets.insert(node_num, edges);
                 }
             }
             use exact_scene::{flag, Kind};
@@ -1164,7 +1223,7 @@ where
                 return None;
             }
             let handle = meta.height_drag.then_some(slot_id);
-            nodes.insert(node_num, meta);
+            companion.nodes.insert(node_num, meta);
             handle
         };
         for item in self.view.last.iter().flat_map(|p| p.tables.items.iter()) {
@@ -1179,16 +1238,11 @@ where
             }
         }
         for owner in sheets {
-            if let Some(meta) = nodes.get_mut(&owner) {
+            if let Some(meta) = companion.nodes.get_mut(&owner) {
                 meta.height_owner = true;
             }
         }
-        TerminalCompanion {
-            revision,
-            open_modals,
-            nodes,
-            scopes,
-        }
+        companion
     }
 }
 

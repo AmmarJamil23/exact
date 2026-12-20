@@ -139,3 +139,44 @@ fn ids(names: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
+
+#[test]
+fn migrate_reports_nested_files_and_only_rewrites_the_selected_source() {
+    let child = b"shape Note\n  id: string\ncomponent Badge\n  view\n    text \"Badge\"\n";
+    let (out, scratch) = super::run(
+        "exact migrate --from-exact2",
+        &[
+            (
+                "app.contract",
+                b"use Badge from \"./ui/badge.contract\"\ncomponent App:\n  view:\n    Badge()\n",
+            ),
+            ("ui/badge.contract", child),
+        ],
+    );
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    let path = scratch.0.join("ui/badge.contract");
+    assert_eq!(std::fs::read(&path).unwrap(), child);
+    let rewrite = || {
+        exact_cli::run(
+            &[
+                "migrate".into(),
+                "ui/badge.contract".into(),
+                "--write".into(),
+            ],
+            &scratch.0,
+        )
+    };
+    let wrote = rewrite();
+    assert_eq!(wrote.exit_code, 0, "{:?}", wrote.findings);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "type Note = {\n  id: string,\n}\ncomponent Badge:\n  view:\n    text \"Badge\"\n"
+    );
+    assert_eq!(rewrite().exit_code, 0);
+    let scan = exact_cli::run(&["migrate".into(), "--from-exact2".into()], &scratch.0);
+    assert!(scan.result["checklist"]
+        .to_string()
+        .contains("ui/badge.contract: unchanged"));
+    let invalid = exact_cli::run(&["migrate".into(), "--write".into()], &scratch.0);
+    assert_ne!(invalid.exit_code, 0);
+}

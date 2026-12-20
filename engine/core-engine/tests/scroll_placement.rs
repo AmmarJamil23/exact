@@ -88,6 +88,20 @@ impl Lab {
         lab
     }
 
+    #[cfg(target_os = "ios")]
+    fn commands(&mut self) -> Vec<exact_core_engine::HostCommand> {
+        let h = self.snapshot.header;
+        let mut commands = self
+            .engine
+            .take_acknowledged_host_commands(Acknowledgement::new(
+                h.session,
+                h.revision,
+                h.generation,
+            ));
+        commands.extend(self.engine.take_host_commands());
+        commands
+    }
+
     fn find(&mut self, test_id: &str) -> u32 {
         let Ok(Answered::Node(Some(node))) = self.engine.sync(Question::Find {
             test_id: test_id.into(),
@@ -99,14 +113,18 @@ impl Lab {
 
     fn take(&mut self) -> Option<Revision> {
         let revision = self.engine.take_revision().unwrap()?;
-        self.snapshot.apply(&revision).unwrap();
+        self.present(&revision);
+        Some(revision)
+    }
+
+    fn present(&mut self, revision: &Revision) {
+        self.snapshot.apply(revision).unwrap();
         let h = revision.header;
         assert_eq!(
             self.engine
                 .acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
             Verdict::Accepted
         );
-        Some(revision)
     }
 
     fn row(&self) -> Option<ScrollPlacement> {
@@ -122,10 +140,14 @@ impl Lab {
     }
 
     fn press(&mut self, test_id: &str) {
+        self.run_press(test_id);
+        self.take();
+    }
+
+    fn run_press(&mut self, test_id: &str) {
         let node = self.find(test_id);
         assert_eq!(self.engine.post(Event::Press { node }), Verdict::Queued);
         assert_eq!(self.engine.run(), Verdict::Accepted);
-        self.take();
     }
 
     /// A drag or its deceleration, then rest at `offset`.
@@ -257,6 +279,24 @@ fn prepends_publish_their_cumulative_displacement_until_answered() {
     assert_eq!(lab.row(), None);
     lab.scroll(560., 680.);
     assert_eq!(lab.row(), None, "the placement's echo started a placement");
+}
+
+#[test]
+fn an_answer_from_the_displayed_list_waits_for_the_frame_in_flight() {
+    let mut lab = Lab::boot("");
+    lab.drag_to(400., 600.);
+    lab.press("prepend");
+    let shift = lab.row().unwrap();
+
+    lab.run_press("add");
+    let next = lab.engine.take_revision().unwrap().unwrap();
+    lab.answer(shift, 80., 480.);
+    lab.present(&next);
+    assert_eq!(lab.row(), Some(shift));
+
+    lab.take().expect("withdraw the answered shift");
+    assert_eq!(lab.row(), None);
+    assert!(lab.take().is_none());
 }
 
 #[test]
@@ -640,6 +680,136 @@ fn an_unechoed_answer_moves_the_readers_baseline() {
         Some(0),
         "a finger held at the end did not follow at rest"
     );
+}
+
+// A nearest reveal of a visible element leaves UIKit's offset unchanged.
+#[cfg(target_os = "ios")]
+#[test]
+fn an_element_reveal_during_a_drag_supersedes_only_its_lists_end() {
+    use exact_core_engine::{HostCommand, RevealPosition};
+
+    for (separate, outside, report_range) in [
+        (true, true, false),
+        (false, false, false),
+        (true, false, false),
+        (false, false, true),
+        (true, false, true),
+    ] {
+        let target = if outside { "outside" } else { "target16" };
+        let append = if separate {
+            ""
+        } else {
+            "count = count + 1\n    "
+        };
+        let app = source("scrollFollowEnd=true", 20)
+            .replace("row testId=", "row id=`target${i}` testId=")
+            .replace(
+                "button testId=\"add\"",
+                "button id=\"outside\" testId=\"add\"",
+            )
+            .replace(
+                r#"scrollIntoView("feed", 0, block="start")"#,
+                &format!(
+                    r#"{append}scrollIntoView("{target}", block="nearest", behavior="instant")"#
+                ),
+            );
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(600., 600.);
+        lab.notice(1, 600.);
+        if separate {
+            lab.press("add");
+        }
+        lab.press("jump");
+        let commands = lab.commands();
+        let target = lab.find(if outside { "add" } else { "item-16" });
+        assert!(
+            matches!(commands.as_slice(), [HostCommand::Reveal(id, RevealPosition::Align { block: 3, .. })] if *id == target)
+        );
+        if report_range {
+            lab.scroll(600., 640.);
+        }
+        lab.notice(1, 600.);
+        assert_eq!(
+            lab.row().map(|r| r.kind),
+            outside.then_some(0),
+            "separate={separate}, outside={outside}, report_range={report_range}"
+        );
+        if !outside {
+            lab.press("add");
+            assert_eq!(lab.row(), None);
+            lab.press("prepend");
+            assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+        }
+    }
+}
+
+// UIKit reads the current snapshot again at rest, before taking another frame.
+#[cfg(target_os = "ios")]
+#[test]
+fn an_element_reveal_retires_a_deferred_prepend_before_rest() {
+    for separate in [false, true] {
+        let prepend = if separate {
+            ""
+        } else {
+            "before = before + 2\n    "
+        };
+        let app = source("", 20)
+            .replace("row testId=", "row id=`target${i}` testId=")
+            .replace(
+                r#"scrollIntoView("feed", 0, block="start")"#,
+                &format!(
+                    r#"{prepend}scrollIntoView("target12", block="nearest", behavior="instant")"#
+                ),
+            );
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(400., 600.);
+        lab.notice(1, 400.);
+        if separate {
+            lab.press("prepend");
+            assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+        }
+        lab.press("jump");
+        assert_eq!(
+            lab.row(),
+            None,
+            "published an obsolete shift, separate={separate}"
+        );
+        // A new drag can interrupt deceleration before the first rest notice.
+        lab.notice(2, 400.);
+        lab.notice(1, 480.);
+        lab.notice(2, 400.);
+        assert_eq!(lab.row(), None);
+        lab.press("prepend");
+        assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+    }
+}
+
+// A later prepend has already advanced core's reading row. UIKit still
+// reports its old offset when the finger lifts, before applying the shift.
+#[cfg(target_os = "ios")]
+#[test]
+fn rest_after_a_reveal_keeps_a_new_unapplied_prepend_in_the_window() {
+    let app = source("", 200)
+        .replace("row testId=", "row id=`target${i}` testId=")
+        .replace("before = before + 2", "before = before + 60")
+        .replace(
+            r#"scrollIntoView("feed", 0, block="start")"#,
+            r#"scrollIntoView("target102", block="nearest", behavior="instant")"#,
+        );
+    let mut lab = Lab::from_source(&app, Some(0.5));
+    lab.drag_to(4000., 7800.);
+    lab.notice(1, 4000.);
+    lab.press("jump");
+    assert_eq!(lab.commands().len(), 1);
+    lab.press("prepend");
+    let shift = lab.row().expect("the later prepend keeps its correction");
+    assert_eq!((shift.kind, shift.total), (1, 2400.));
+    lab.notice(1, 4000.);
+    assert_eq!(lab.row(), Some(shift));
+    assert!(lab.mounted("item-162"), "lost the shifted reading row");
+    assert!(!lab.mounted("item-102"), "prepared the old offset");
+    lab.answer(shift, 2400., 6400.);
+    assert_eq!(lab.row(), None);
 }
 
 /// An empty chat that follows its end reports no position. Its first page that

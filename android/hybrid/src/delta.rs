@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(exact_dynamic_colours)]
 use crate::dynamic_colours;
 #[cfg(exact_native)]
-use crate::material;
+use crate::{fields::uses_insets, material};
 use crate::{
     Session, AX_VALUE_MAX, AX_VALUE_TAIL_MAGIC, FLAG_AX_CHECKED, FLAG_AX_COLLAPSED,
     FLAG_AX_EXPANDED, FLAG_AX_HIDDEN, FLAG_AX_INVALID, FLAG_AX_LIVE_ASSERTIVE, FLAG_AX_LIVE_OFF,
@@ -95,18 +95,12 @@ impl Session {
     }
 
     #[inline]
-    fn placeholder_role_argb(&self, dark: bool) -> Option<u32> {
+    fn placeholder_role_argb(&self, _dark: bool) -> Option<u32> {
         #[cfg(exact_dynamic_colours)]
-        {
-            self.dynamic_colours
-                .palette
-                .map(|p| p.role(dynamic_colours::MaterialRole::OnSurfaceVariant, dark))
+        if let Some(p) = self.dynamic_colours.palette {
+            return Some(p.role(dynamic_colours::MaterialRole::OnSurfaceVariant, _dark));
         }
-        #[cfg(not(exact_dynamic_colours))]
-        {
-            let _ = dark;
-            None
-        }
+        None
     }
 
     // A theme refresh and a full revision use the same scene order and metadata.
@@ -257,6 +251,14 @@ impl Session {
                 0
             });
             *entry |= bit;
+            // Geometry carries the button role and state. The radio radius also follows its size.
+            #[cfg(exact_native)]
+            if crate::core_engine::CHOICES
+                && bit & MASK_GEOM != 0
+                && _item.node.kind == Kind::Button as u32
+            {
+                *entry |= MASK_PAINT;
+            }
             // Each calendar button caption combines the ISO value and current bounds.
             #[cfg(all(exact_native, exact_date_input))]
             if _item.node.kind == Kind::Date as u32 && bit & (MASK_TEXT_STR | MASK_META_STR) != 0 {
@@ -317,7 +319,6 @@ impl Session {
                     }
                 }
             }
-            #[cfg(all(exact_native, exact_android_placement))]
             touched_scrolls.extend(rev.scroll_extents.iter().map(|row| row.node));
             let mut feedback = std::mem::take(&mut self.prev_quiet);
             for (&id, previous) in &mut feedback {
@@ -384,6 +385,12 @@ impl Session {
             for row in &rev.roles {
                 add_mask(row.node, MASK_GEOM);
             }
+            #[cfg(exact_native)]
+            if crate::core_engine::TABS {
+                for row in &rev.tab_bar_items {
+                    add_mask(row.node, MASK_PAINT);
+                }
+            }
             for row in &rev.paints {
                 add_mask(row.node, MASK_PAINT);
             }
@@ -422,47 +429,33 @@ impl Session {
                 #[cfg(not(all(exact_native, exact_scene_admission)))]
                 let track_scopes = false;
                 if !self.sent_nodes.is_empty() && (track_scopes || has_accent_text) {
-                    let root_count = (rev.header.roots as usize).min(rev.children.len());
-                    let prev_roots_set: Option<std::collections::HashSet<u32>> =
-                        (self.roots.len() > 8).then(|| self.roots.iter().copied().collect());
-                    for &r in &rev.children[..root_count] {
-                        let was_root = match &prev_roots_set {
-                            Some(set) => set.contains(&r),
-                            None => self.roots.contains(&r),
-                        };
-                        if !was_root {
-                            if let Some(item) = snapshot.item(r) {
-                                if self.sent_nodes.get(&r) == Some(&item.node.generation) {
-                                    moved.push(r);
-                                }
-                            }
+                    // Treat the root list as the children of a virtual parent.
+                    let mut collect_moved = |prev: &[u32], next: &[u32]| {
+                        if prev == next {
+                            return;
                         }
-                    }
-                    for n in &rev.nodes {
-                        let Some(item) = snapshot.item(n.node) else {
-                            continue;
-                        };
-                        let prev = self.sent_children.get(&n.node).map(Vec::as_slice);
-                        if prev == Some(item.children.as_slice()) {
-                            continue;
-                        }
-                        let prev_set: Option<std::collections::HashSet<u32>> = prev
-                            .filter(|p| p.len() > 8)
-                            .map(|p| p.iter().copied().collect());
-                        for &c in &item.children {
-                            let retained = match (&prev_set, prev) {
-                                (Some(set), _) => set.contains(&c),
-                                (None, Some(p)) => p.contains(&c),
-                                (None, None) => false,
+                        let prior: Option<std::collections::HashSet<u32>> =
+                            (prev.len() > 8).then(|| prev.iter().copied().collect());
+                        for &id in next {
+                            let retained = match &prior {
+                                Some(set) => set.contains(&id),
+                                None => prev.contains(&id),
                             };
-                            if retained {
-                                continue;
+                            if !retained
+                                && snapshot.item(id).is_some_and(|item| {
+                                    self.sent_nodes.get(&id) == Some(&item.node.generation)
+                                })
+                            {
+                                moved.push(id);
                             }
-                            if let Some(c_item) = snapshot.item(c) {
-                                if self.sent_nodes.get(&c) == Some(&c_item.node.generation) {
-                                    moved.push(c);
-                                }
-                            }
+                        }
+                    };
+                    let root_count = (rev.header.roots as usize).min(rev.children.len());
+                    collect_moved(&self.roots, &rev.children[..root_count]);
+                    for n in &rev.nodes {
+                        if let Some(item) = snapshot.item(n.node) {
+                            let prev = self.sent_children.get(&n.node).map(Vec::as_slice);
+                            collect_moved(prev.unwrap_or_default(), &item.children);
                         }
                     }
                 }
@@ -537,7 +530,7 @@ impl Session {
             }
             #[cfg(exact_native)]
             for row in &rev.field_insets {
-                if crate::fields::is_textarea(snapshot, row.node) {
+                if uses_insets(snapshot, row.node) {
                     add_mask(row.node, MASK_META_STR);
                 }
             }
@@ -550,8 +543,9 @@ impl Session {
                 let bit = match Table::of(r.table) {
                     Some(Table::Authored) => MASK_GEOM,
                     #[cfg(exact_native)]
+                    Some(Table::TabBarItem) if crate::core_engine::TABS => MASK_PAINT,
+                    #[cfg(exact_native)]
                     Some(Table::ScrollPosition) => MASK_GEOM,
-                    #[cfg(all(exact_native, exact_android_placement))]
                     Some(Table::ScrollExtent) if self.prev_quiet.contains_key(&id) => MASK_SCROLL,
                     #[cfg(exact_native)]
                     Some(Table::SnapPort | Table::SnapArea) if crate::core_engine::SNAP => {
@@ -575,9 +569,7 @@ impl Session {
                     #[cfg(exact_native)]
                     Some(Table::FieldHints) => MASK_META_STR,
                     #[cfg(exact_native)]
-                    Some(Table::FieldInsets) if crate::fields::is_textarea(snapshot, id) => {
-                        MASK_META_STR
-                    }
+                    Some(Table::FieldInsets) if uses_insets(snapshot, id) => MASK_META_STR,
                     #[cfg(all(exact_native, exact_date_input))]
                     Some(Table::FormControl) => MASK_META_STR,
                     #[cfg(exact_canvas_images)]
@@ -873,50 +865,31 @@ impl Session {
             }
 
             if mask & MASK_PAINT != 0 {
+                let p = self
+                    .snapshot
+                    .row::<Paint>(id)
+                    .map_or_else(Paint::default, |(p, _)| *p);
+                let shade = |light, night| if dark { night } else { light };
+                let mut bg = shade(p.background_light, p.background_dark);
                 #[allow(unused_mut)]
-                let (
-                    mut bg,
-                    mut top,
-                    mut right,
-                    mut bottom,
-                    mut left,
-                    mut bt,
-                    mut br,
-                    mut bb,
-                    mut bl,
-                    tl_x,
-                    tr_x,
-                    br_x,
-                    bl_x,
-                ) = if let Some((p, _)) = self.snapshot.row::<Paint>(id) {
-                    (
-                        if dark {
-                            p.background_dark
-                        } else {
-                            p.background_light
-                        },
-                        p.top,
-                        p.right,
-                        p.bottom,
-                        p.left,
-                        if dark { p.top_dark } else { p.top_light },
-                        if dark { p.right_dark } else { p.right_light },
-                        if dark { p.bottom_dark } else { p.bottom_light },
-                        if dark { p.left_dark } else { p.left_light },
-                        p.top_left_x,
-                        p.top_right_x,
-                        p.bottom_right_x,
-                        p.bottom_left_x,
-                    )
-                } else {
-                    (0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0)
-                };
+                let mut widths = [p.top, p.right, p.bottom, p.left];
+                #[allow(unused_mut)]
+                let mut borders = [
+                    shade(p.top_light, p.top_dark),
+                    shade(p.right_light, p.right_dark),
+                    shade(p.bottom_light, p.bottom_dark),
+                    shade(p.left_light, p.left_dark),
+                ];
+                #[allow(unused_mut)]
+                let mut corners = [
+                    p.top_left_x,
+                    p.top_right_x,
+                    p.bottom_right_x,
+                    p.bottom_left_x,
+                ];
                 #[cfg(exact_dynamic_colours)]
                 {
-                    let mut channels = dynamic_colours::PaintChannels {
-                        bg,
-                        borders: [bt, br, bb, bl],
-                    };
+                    let mut channels = dynamic_colours::PaintChannels { bg, borders };
                     dynamic_colours::apply_paint_roles(
                         &self.snapshot,
                         id,
@@ -926,7 +899,7 @@ impl Session {
                         &mut channels,
                     );
                     bg = channels.bg;
-                    [bt, br, bb, bl] = channels.borders;
+                    borders = channels.borders;
                 }
                 #[cfg(exact_native)]
                 if let Some((mat, _)) = self.snapshot.row::<Material>(id) {
@@ -934,14 +907,8 @@ impl Session {
                         mat,
                         dark,
                         &mut bg,
-                        &mut top,
-                        &mut right,
-                        &mut bottom,
-                        &mut left,
-                        &mut bt,
-                        &mut br,
-                        &mut bb,
-                        &mut bl,
+                        &mut widths,
+                        &mut borders,
                     );
                 }
                 if (bg & 0xFF) == 0 && !bare && crate::fields::field_surface(n.kind) {
@@ -955,12 +922,23 @@ impl Session {
                     let fallback: Option<u32> = None;
                     bg = fallback.unwrap_or(if dark { 0x1E29_3BFF } else { 0xF1F5_F9FF });
                 }
+                #[cfg(exact_native)]
+                if crate::core_engine::CHOICES {
+                    self.apply_choice_paint(
+                        n,
+                        dark,
+                        &mut bg,
+                        &mut corners,
+                        &mut widths[2],
+                        &mut borders[2],
+                    );
+                }
                 push_u32(&mut buf, rgba_to_argb(bg));
-                push_floats(&mut buf, [top, right, bottom, left]);
-                for color in [bt, br, bb, bl] {
+                push_floats(&mut buf, widths);
+                for color in borders {
                     push_u32(&mut buf, rgba_to_argb(color));
                 }
-                push_floats(&mut buf, [tl_x, tr_x, br_x, bl_x]);
+                push_floats(&mut buf, corners);
             }
 
             if mask & MASK_TEXT_STYLE != 0 {
@@ -989,17 +967,13 @@ impl Session {
                 let font = self.snapshot.row::<Font>(id).map(|(f, _)| f.size);
                 let font_size = font.or_else(|| heading.map(|h| h.size)).unwrap_or_default();
                 let mut font_weight = heading.map_or(400, |h| h.weight as u16);
-                #[allow(unused_mut)]
-                let mut line_height = 0.0f32;
                 let mut text_align = 0u8;
                 #[allow(unused_mut)]
                 let mut text_flags = 0u8;
-                #[cfg(exact_typography)]
-                let mut max_lines = 0;
-                #[allow(unused_mut)]
-                let mut font_family = 0u16;
                 #[allow(unused_mut)]
                 let mut opacity = 1.0f32;
+                #[allow(unused_mut)]
+                let (mut line_height, mut font_family, mut spacing, mut max_lines) = (0., 0, 0., 0);
                 #[cfg(exact_canvas_images)]
                 let object_fit = self.snapshot.row::<ImageStyle>(id).map_or(0u8, |(s, _)| {
                     if s.tint != 0 {
@@ -1050,6 +1024,7 @@ impl Session {
                             1 => 0xc0,
                             _ => 0x80,
                         };
+                        spacing = ts.spacing;
                         font_family = ts.family.min(u32::from(u16::MAX)) as u16;
                     }
                 }
@@ -1072,15 +1047,18 @@ impl Session {
                 push_f32(&mut buf, font_size);
                 push_u16(&mut buf, font_weight);
                 push_f32(&mut buf, line_height);
-                buf.push(text_align);
+                // The alignment byte announces an optional spacing after the line limit.
+                buf.push(text_align | (u8::from(spacing != 0.) << 7));
                 // Bits 2 and 3 already encode inline text decoration.
                 buf.push(text_flags | (has_text_color << 4));
                 push_f32(&mut buf, opacity);
                 buf.push(object_fit);
                 push_u16(&mut buf, font_family);
-                #[cfg(exact_typography)]
                 if max_lines > 1 {
                     push_u32(&mut buf, max_lines);
+                }
+                if spacing != 0. {
+                    push_f32(&mut buf, spacing);
                 }
             }
 
@@ -1095,9 +1073,7 @@ impl Session {
 
             if mask & MASK_SCROLL != 0 {
                 let scroll = if let Some((lo, hi, _)) = feedback {
-                    let (ew, eh) = scroll_extent(&self.snapshot, &item.children, 0.0, 0.0);
-                    #[cfg(all(exact_native, exact_android_placement))]
-                    let eh = self.list_extent_height(id).unwrap_or(eh);
+                    let (ew, eh) = scroll_extent(&self.snapshot, item);
                     [ew.max(n.width), eh.max(n.height), lo, hi]
                 } else {
                     [0.0, 0.0, f32::INFINITY, f32::NEG_INFINITY]
@@ -1336,7 +1312,18 @@ impl Session {
     }
 }
 
-fn scroll_extent(snap: &Snapshot, ids: &[u32], ox: f32, oy: f32) -> (f32, f32) {
+fn scroll_extent(snap: &Snapshot, item: &exact_scene::Item) -> (f32, f32) {
+    let (w, h) = snap
+        .row::<exact_scene::ScrollExtent>(item.node.node)
+        .map_or((0., 0.), |(e, _)| (e.width, e.height));
+    if w > 0. && h > 0. {
+        return (w, h);
+    }
+    let (iw, ih) = child_extent(snap, &item.children, 0., 0.);
+    (if w > 0. { w } else { iw }, if h > 0. { h } else { ih })
+}
+
+fn child_extent(snap: &Snapshot, ids: &[u32], ox: f32, oy: f32) -> (f32, f32) {
     let mut mw = 0.0f32;
     let mut mh = 0.0f32;
     for &id in ids {
@@ -1348,7 +1335,7 @@ fn scroll_extent(snap: &Snapshot, ids: &[u32], ox: f32, oy: f32) -> (f32, f32) {
         mw = mw.max(x + item.node.width);
         mh = mh.max(y + item.node.height);
         if item.node.flags & flag::SCROLLS == 0 && !item.children.is_empty() {
-            let (iw, ih) = scroll_extent(snap, &item.children, x, y);
+            let (iw, ih) = child_extent(snap, &item.children, x, y);
             mw = mw.max(iw);
             mh = mh.max(ih);
         }

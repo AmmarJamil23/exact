@@ -96,6 +96,7 @@ fn publish_history_commit_matrix() {
       column popover="manual":
 {optional}"#
     );
+    let held = split.replace("input input=edit", "input input=edit blur=edit(draft)");
     let split_sensitive = split.replace("input input=edit", "input type=\"password\" input=edit");
     let split_marker = split.replace("state draft = \"\"", "state draft = \"const view=\"");
     let extent = "text \"Other content\" height=";
@@ -461,6 +462,7 @@ component Stack:
         ("mounted-many", &mounted_many),
         ("split", split),
         ("split-popover", &popover),
+        ("split-held", &held),
         ("split-sensitive", &split_sensitive),
         ("split-scroll", &cold),
         ("split-marker", &split_marker),

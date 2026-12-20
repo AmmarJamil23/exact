@@ -3,6 +3,26 @@ import {test} from 'bun:test';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 
 export function transferCases({records, recordDeparture, source, redirectSource, variant, drive, serve, eventually, replaceOnce, engines, release}) {
+  for (const engine of engines) {
+    for (const target of ['', '_self']) {
+      test(`${engine} target="${target}" keeps the session on the first link and the return`, () =>
+        drive(engine, release(), async ({page, open, arrived}) => {
+          await page.getByTestId('increment').click();
+          const follow = async link => {
+            await link.evaluate((node, value) => { node.target = value; }, target);
+            await link.click();
+          };
+          await follow(open);
+          await arrived();
+          const count = page.getByTestId('count');
+          assert.equal(await count.textContent(), '1', 'the cold link retains the count');
+          await follow(page.getByTestId('home'));
+          await open.waitFor();
+          assert.equal(await count.textContent(), '1', 'the active session retains the count');
+        }), 60000);
+    }
+  }
+
   async function wrongPress(engine, wrong, seed) {
     const site = release();
     const start = performance.now();

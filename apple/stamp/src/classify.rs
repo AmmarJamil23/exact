@@ -5,8 +5,8 @@ use crate::fs_confined::sorted_entries;
 use crate::host_manifest::{sha256_hex, HostPackManifest, HostPartPin, HostTemplate};
 use crate::manifest_impact::{self, ManifestImpact};
 use crate::plist::{
-    derive_plan_grants, options_from_manifest, render_entitlements_plist, render_privacy_manifest,
-    BundleOverrides, PlistOptions,
+    derive_plan_grants, options_from_manifest, render_privacy_manifest, BundleOverrides,
+    Entitlements, PlistOptions,
 };
 use crate::{Flavor, SdkTarget, StampError};
 use contract::PortCompiled;
@@ -102,6 +102,7 @@ pub(crate) struct ClassifiedCompiled {
     pub plan: Plan,
     pub plan_bytes: Vec<u8>,
     pub plist: PlistOptions,
+    pub entitlements: Entitlements,
     pub map: contract::SourceMap,
 }
 
@@ -134,8 +135,8 @@ pub(crate) fn classify_and_compile(
                 format!("Contract compile failed: {messages}"),
             )
         })?;
-    let (plan, map, is_collection) = match compiled {
-        PortCompiled::Ordinary(p, m) => (p, m, false),
+    let (plan, map, is_collection, account) = match compiled {
+        PortCompiled::Ordinary(p, m) => (p, m, false, false),
         PortCompiled::Collection(c) => {
             if req.development_host.is_some() {
                 contract_reason(
@@ -147,7 +148,8 @@ pub(crate) fn classify_and_compile(
                     ),
                 );
             }
-            (c.plan.plan().clone(), c.map, true)
+            let account = c.plan.account_partition().is_some();
+            (c.plan.plan().clone(), c.map, true, account)
         }
     };
     if let Err(errors) = contract::check_plan_target(&plan, "ios", Some(&map), &contract_path) {
@@ -155,7 +157,8 @@ pub(crate) fn classify_and_compile(
             contract_reason(&mut reasons, "target_unsupported", err.to_string());
         }
     }
-    match crate::clipboard_writer(&plan, &manifest.json) {
+    let writer = crate::clipboard_writer(&plan, &manifest.json);
+    match &writer {
         Ok(true) if req.development_host.is_some() => contract_reason(
             &mut reasons,
             "clipboard_writer_unlinked",
@@ -166,10 +169,11 @@ pub(crate) fn classify_and_compile(
     }
     let plan_bytes = plan.encode();
     let plan_digest = sha256_hex(&plan_bytes);
+    let packages = plan.package_extensions();
     let (host, template) = if let Some(dev) = req.development_host {
         let template = dev.manifest.select_template(req.sdk)?;
-        let unused = plan.package_extensions().is_empty()
-            && unused_local_packages(req.app_dir, &manifest.json["packages"]);
+        let unused =
+            packages.is_empty() && unused_local_packages(req.app_dir, &manifest.json["packages"]);
         classify_manifest(
             &manifest,
             template,
@@ -225,16 +229,21 @@ pub(crate) fn classify_and_compile(
     } else {
         Flavor::Release
     };
-    let (plist, mut entitlements) = options_from_manifest(
+    let plist = options_from_manifest(
         &manifest,
-        flavor,
         req.overrides,
         template.map_or(&manifest.name, |t| &t.executable_name),
         req.development_host.map(|dev| dev.manifest.sdk.clone()),
     )?;
-    // The iOS simulator kills an ad hoc signed app at launch when its
-    // signature carries `get-task-allow`.
-    entitlements.get_task_allow &= req.sdk == SdkTarget::Device;
+    let local = packages.values().any(|id| id.starts_with("local/"));
+    let entitlements = Entitlements::new(
+        &manifest,
+        &plist.bundle_id,
+        req.sdk,
+        flavor == Flavor::Development,
+        local || exact_core_link::plan_uses_native_views(&plan),
+        account,
+    );
     let stampable = flavor == Flavor::Development && reasons.is_empty();
     let build_mode = plan_ios_build_mode(
         req.host_target,
@@ -248,17 +257,18 @@ pub(crate) fn classify_and_compile(
             flavor,
             sdk: req.sdk,
             stampable,
-            module_link: module_link(&plan, &reasons),
+            module_link: module_link(&plan, &reasons, writer == Ok(true), local, &packages),
             build_mode,
             plan_digest,
             host,
             native_reasons: reasons,
             grants,
-            entitlements: render_entitlements_plist(&entitlements),
+            entitlements: entitlements.plist(false),
             privacy_manifest,
             symbol_archive: template.and_then(|t| t.symbols_id.clone()),
         },
         manifest,
+        entitlements,
         plist,
         plan,
         plan_bytes,
@@ -311,6 +321,20 @@ fn unused_local_packages(root: &Path, packages: &serde_json::Value) -> bool {
     })
 }
 
+fn unknown_key(reasons: &mut Vec<NativeReason>, scope: &str, key: &str) {
+    push(
+        reasons,
+        "unknown_manifest_key",
+        format!("unclassified key `{scope}{key}` fails closed"),
+        Some("app.json"),
+        Some(format!("/{}{key}", scope.replace('.', "/"))),
+    );
+}
+
+fn manifest_entries(value: &serde_json::Value) -> BTreeMap<&String, &serde_json::Value> {
+    value.as_object().into_iter().flatten().collect()
+}
+
 fn classify_manifest(
     manifest: &contract::Manifest,
     template: &HostTemplate,
@@ -318,41 +342,19 @@ fn classify_manifest(
     routed: bool,
     reasons: &mut Vec<NativeReason>,
 ) {
-    let Some(root) = manifest.json.as_object() else {
-        return;
-    };
-    for (key, value) in root.iter().collect::<BTreeMap<_, _>>() {
+    use ManifestImpact::*;
+    for (key, value) in manifest_entries(&manifest.json) {
         match manifest_impact::top_level(key) {
-            None => push(
-                reasons,
-                "unknown_manifest_key",
-                format!("unclassified key `{key}` fails closed"),
-                Some("app.json"),
-                Some(format!("/{key}")),
-            ),
-            Some(
-                ManifestImpact::MetadataOnly
-                | ManifestImpact::StampPlist
-                | ManifestImpact::StampEntitlements,
-            ) => {}
-            Some(ManifestImpact::Scoped) if key == "app" => {
-                if let Some(obj) = value.as_object() {
-                    for k in obj.keys().collect::<BTreeSet<_>>() {
-                        if manifest_impact::app_key(k).is_none() {
-                            push(
-                                reasons,
-                                "unknown_manifest_key",
-                                format!("unclassified key `app.{k}` fails closed"),
-                                Some("app.json"),
-                                Some(format!("/app/{k}")),
-                            );
-                        }
+            None => unknown_key(reasons, "", key),
+            Some(Scoped) if key == "app" => {
+                for (k, _) in manifest_entries(value) {
+                    if manifest_impact::app_key(k).is_none() {
+                        unknown_key(reasons, "app.", k);
                     }
                 }
             }
-            Some(ManifestImpact::Scoped) if key == "host" => classify_host(value, reasons),
-            Some(ManifestImpact::Scoped) => {}
-            Some(ManifestImpact::StampPayload) => match key.as_str() {
+            Some(Scoped) if key == "host" => classify_host(value, reasons),
+            Some(StampPayload) => match key.as_str() {
                 "deploy" => {
                     if let Some(mode) = value.pointer("/store/ios").and_then(|v| v.as_str()) {
                         if mode != "0" {
@@ -379,66 +381,25 @@ fn classify_manifest(
                 }
                 _ => {}
             },
-            Some(ManifestImpact::NativeBinary)
+            Some(NativeBinary)
                 if key == "start_url" && (!routed || matches!(value.as_str(), Some("" | "/"))) => {}
-            Some(ManifestImpact::NativeBinary) if key == "packages" && unused_local_packages => {}
-            Some(ManifestImpact::NativeBinary) => {
-                classify_native_key(manifest, key, value, reasons)
-            }
+            Some(NativeBinary) if key == "packages" && unused_local_packages => {}
+            Some(NativeBinary) => classify_native_key(manifest, key, value, reasons),
+            Some(Scoped | MetadataOnly | StampPlist | StampEntitlements) => {}
         }
     }
 }
 
 fn classify_host(value: &serde_json::Value, reasons: &mut Vec<NativeReason>) {
-    let Some(host_obj) = value.as_object() else {
-        return;
-    };
-    for (plat, plat_val) in host_obj.iter().collect::<BTreeMap<_, _>>() {
-        match manifest_impact::host_platform(plat) {
-            None => push(
-                reasons,
-                "unknown_manifest_key",
-                format!("unclassified key `host.{plat}` fails closed"),
-                Some("app.json"),
-                Some(format!("/host/{plat}")),
-            ),
-            Some(ManifestImpact::Scoped) if plat == "ios" => {
-                if let Some(ios) = plat_val.as_object() {
-                    for (k, v) in ios.iter().collect::<BTreeMap<_, _>>() {
-                        match manifest_impact::host_ios_key(k) {
-                            None => push(
-                                reasons,
-                                "unknown_manifest_key",
-                                format!("unclassified key `host.ios.{k}` fails closed"),
-                                Some("app.json"),
-                                Some(format!("/host/ios/{k}")),
-                            ),
-                            Some(ManifestImpact::NativeBinary)
-                                if k == "infoPlist" || k == "entitlements" =>
-                            {
-                                push(
-                                    reasons,
-                                    "raw_plist_or_entitlements_refused",
-                                    format!("raw `host.ios.{k}` dictionaries are refused"),
-                                    Some("app.json"),
-                                    Some(format!("/host/ios/{k}")),
-                                );
-                            }
-                            Some(ManifestImpact::NativeBinary)
-                                if (k == "backgroundModes"
-                                    && v.as_array().is_some_and(Vec::is_empty))
-                                    || (k == "webBrowser" && v.as_bool() == Some(false)) => {}
-                            Some(ManifestImpact::NativeBinary) => {
-                                push(
-                                    reasons,
-                                    "manifest_native_binary",
-                                    format!("`host.ios.{k}` requires a native iOS binary"),
-                                    Some("app.json"),
-                                    Some(format!("/host/ios/{k}")),
-                                );
-                            }
-                            Some(_) => {}
-                        }
+    for (platform, settings) in manifest_entries(value) {
+        match manifest_impact::host_platform(platform) {
+            None => unknown_key(reasons, "host.", platform),
+            Some(ManifestImpact::Scoped) if platform == "ios" => {
+                for (key, value) in manifest_entries(settings) {
+                    match manifest_impact::host_ios_key(key) {
+                        None => unknown_key(reasons, "host.ios.", key),
+                        Some(ManifestImpact::NativeBinary) => classify_ios_key(key, value, reasons),
+                        Some(_) => {}
                     }
                 }
             }
@@ -447,50 +408,54 @@ fn classify_host(value: &serde_json::Value, reasons: &mut Vec<NativeReason>) {
     }
 }
 
+fn classify_ios_key(key: &str, value: &serde_json::Value, reasons: &mut Vec<NativeReason>) {
+    let (kind, detail) = match key {
+        "backgroundModes" if value.as_array().is_some_and(Vec::is_empty) => return,
+        "webBrowser" if value == false => return,
+        "infoPlist" | "entitlements" => (
+            "raw_plist_or_entitlements_refused",
+            format!("raw `host.ios.{key}` dictionaries are refused"),
+        ),
+        _ => (
+            "manifest_native_binary",
+            format!("`host.ios.{key}` requires a native iOS binary"),
+        ),
+    };
+    let pointer = format!("/host/ios/{key}");
+    push(reasons, kind, detail, Some("app.json"), Some(pointer));
+}
+
 fn classify_native_key(
     manifest: &contract::Manifest,
     key: &str,
     value: &serde_json::Value,
     reasons: &mut Vec<NativeReason>,
 ) {
-    match key {
-        "rust" if manifest.rust_mode("ios", true).ok() == Some("off") => {}
-        "link" => {
-            if let Some(arr) = value.as_array() {
-                if arr.is_empty() {
-                    return;
-                }
-                if arr.iter().any(|v| v.as_str() == Some("sqlite")) {
-                    push(
-                        reasons,
-                        "sqlite_unlinked",
-                        "`link` requests `sqlite`, excluded from prebuilt hosts (rules/DEFERRED.md)",
-                        Some("app.json"),
-                        Some("/link".into()),
-                    );
-                    return;
-                }
-            }
-            push(
-                reasons,
-                "manifest_native_binary",
-                format!("`link` requests native capabilities: {value}"),
-                Some("app.json"),
-                Some("/link".into()),
-            );
+    let list = value.as_array();
+    let (kind, detail) = match key {
+        "rust" if manifest.rust_mode("ios", true).ok() == Some("off") => return,
+        "worlds" if value.as_object().is_some_and(|m| m.is_empty()) => return,
+        "link" | "modules" | "launch" | "widgets" | "live_activities" | "shortcuts"
+        | "file_handlers" | "protocol_handlers" | "data" | "background_tasks"
+            if list.is_some_and(Vec::is_empty) =>
+        {
+            return
         }
-        "worlds" if value.as_object().is_some_and(|m| m.is_empty()) => {}
-        "modules" | "launch" | "widgets" | "live_activities" | "shortcuts" | "file_handlers"
-        | "protocol_handlers" | "data" | "background_tasks"
-            if value.as_array().is_some_and(Vec::is_empty) => {}
-        _ => push(
-            reasons,
+        "link" if list.is_some_and(|links| links.iter().any(|v| v == "sqlite")) => (
+            "sqlite_unlinked",
+            "`link` requests `sqlite`, excluded from prebuilt hosts (rules/DEFERRED.md)".into(),
+        ),
+        "link" => (
+            "manifest_native_binary",
+            format!("`link` requests native capabilities: {value}"),
+        ),
+        _ => (
             "manifest_native_binary",
             format!("`{key}` requires a native iOS binary"),
-            Some("app.json"),
-            Some(format!("/{key}")),
         ),
-    }
+    };
+    let pointer = format!("/{key}");
+    push(reasons, kind, detail, Some("app.json"), Some(pointer));
 }
 
 fn scan_dir(
@@ -562,9 +527,14 @@ fn scan_dir(
 
 // A local link can satisfy only the named gaps in the stamp template. In particular
 // the simulator template has a different engine from the module host.
-fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
-    let packages = plan.package_extensions();
-    if !packages.values().any(|id| id.starts_with("local/"))
+fn module_link(
+    plan: &Plan,
+    reasons: &[NativeReason],
+    writer: bool,
+    local: bool,
+    packages: &BTreeMap<&str, &str>,
+) -> bool {
+    if !(local || writer)
         || packages.values().any(|id| {
             !id.starts_with("local/") && *id != exact_core_plan::clipboard_identity::PACKAGE_ID
         })
@@ -579,15 +549,14 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
         return false;
     }
     reasons.iter().all(|r| match r.kind.as_str() {
-        "native_module_dir" => r.path.as_deref() == Some("modules"),
-        "manifest_native_binary" => {
-            matches!(
-                r.key.as_deref(),
-                Some("/apple" | "/grants" | "/packages" | "/protocol_handlers")
-            )
-        }
+        "native_module_dir" => local && r.path.as_deref() == Some("modules"),
+        "manifest_native_binary" => match r.key.as_deref() {
+            Some("/grants" | "/protocol_handlers") => true,
+            Some("/apple" | "/packages") => local,
+            _ => false,
+        },
+        "native_views_unsupported" => local,
         "surface_not_linked"
-        | "native_views_unsupported"
         | "svg_vectors_unsupported"
         | "clipboard_writer_unlinked"
         | "core_engine_unsupported" => true,

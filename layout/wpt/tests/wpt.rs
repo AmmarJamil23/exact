@@ -56,6 +56,7 @@ struct Run {
     reading: Reading,
     /// The converter's reading of the document as HTML, for the browser replay.
     html: Option<String>,
+    check_ahem_at_load: bool,
 }
 
 impl Run {
@@ -65,6 +66,7 @@ impl Run {
             area: None,
             reading: Reading::default(),
             html: None,
+            check_ahem_at_load: false,
         }
     }
 }
@@ -78,6 +80,7 @@ fn evaluate(
 ) -> Run {
     let mut area = None;
     let mut html_reading = None;
+    let mut check_ahem_at_load = false;
     let result = catch_unwind(AssertUnwindSafe(|| {
         let html = Html::parse_document(source);
         document::encoding(source, &html)?;
@@ -90,6 +93,7 @@ fn evaluate(
             return Ok::<_, String>((outcome, reading));
         }
         let case = model::convert(&doc, path, files, font)?;
+        check_ahem_at_load = doc.ahem == document::AhemLoad::CheckAtLoad;
         let checks = Checks::new(&doc, &case)?;
         area = Some(case.area);
         html_reading = Some(reading::html(&doc, &case.reading));
@@ -118,6 +122,7 @@ fn evaluate(
             area,
             reading,
             html: html_reading,
+            check_ahem_at_load,
         },
         Ok(Err(reason)) => Run::unsupported(reason),
         Err(payload) => {
@@ -131,6 +136,7 @@ fn evaluate(
                 area,
                 reading: Reading::default(),
                 html: None,
+                check_ahem_at_load: false,
             }
         }
     }

@@ -72,11 +72,10 @@ pub enum Release<'a> {
 
 struct Armed {
     word: String,
-    line: u32,
+    unmet_line: Option<u32>,
     reply: Result<Reply, Failure>,
     // None means every release; Some(0) means exhausted.
     left: Option<u32>,
-    met: bool,
 }
 
 impl Armed {
@@ -85,8 +84,8 @@ impl Armed {
     }
 
     fn unmet(&self) -> Option<String> {
-        (self.left.is_some() && !self.met)
-            .then(|| format!("line {}: `{}` matched no release", self.line, self.word))
+        let line = self.unmet_line?;
+        Some(format!("line {line}: `{}` matched no release", self.word))
     }
 }
 
@@ -152,12 +151,25 @@ impl Prefixes {
     }
 }
 
+pub(super) fn module_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = String> + '_ {
+    plan.modules
+        .iter()
+        .filter(|m| !m.live && plan.str(m.package).starts_with("local/"))
+        .map(|m| plan.str(plan.source(m.source).name).to_owned())
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Faults(Arc<Mutex<Table>>);
 
 #[derive(Default)]
 pub(crate) struct Table {
     fetch: Prefixes,
+    /// While any response is armed, every live request needs a local reply.
+    active_answers: usize,
+    permission: Option<contract::test_permission::Permission>,
+    call_shapes: HashMap<String, Option<exact_js_value::Shape>>,
+    granted: Option<bool>,
+    modules: Vec<String>,
     calls: HashMap<String, Armed>,
     pub hits: Vec<Hit>,
     pub watch_failures: bool,
@@ -172,6 +184,9 @@ impl Faults {
     pub fn watching(steps: &[Step]) -> Self {
         let mut table = Table::default();
         for step in steps {
+            if let Step::AnswerCall { source, .. } = step {
+                table.call_shapes.insert(source.clone(), None);
+            }
             if let Step::ExpectFetch { assertion, .. } = step {
                 let filter = table.fetch.filter(&assertion.prefix, &assertion.method);
                 if let FetchCheck::HasHeader(name) = &assertion.check {
@@ -213,15 +228,71 @@ impl Table {
         }
     }
 
+    pub fn prepare_calls(&mut self, plan: &exact_plan::Plan) -> Result<(), String> {
+        self.permission = contract::test_permission::permission(plan);
+        self.modules = module_calls(plan).collect();
+        for (name, shape) in &mut self.call_shapes {
+            let row = plan
+                .sources
+                .iter()
+                .find(|s| plan.str(s.name) == name)
+                .ok_or_else(|| format!("No source declared for {name}"))?;
+            *shape = Some(exact_js_value::Shape::from_plan(plan, row.ty)?);
+        }
+        Ok(())
+    }
+
     pub fn arm(&mut self, step: &Step) -> bool {
-        let armed = |kind, left| Armed {
-            word: step.failure_line().expect("a failure step"),
-            line: step.span().line,
-            reply: Err(kind),
+        if let Step::Prefer { name, value, span } = step {
+            if self.permission.as_ref().is_some_and(|p| p.name == name) {
+                self.granted = match value.as_str() {
+                    "granted" => Some(true),
+                    "denied" => Some(false),
+                    _ => {
+                        self.errors
+                            .push(format!("{span}: {name} takes granted or denied"));
+                        None
+                    }
+                };
+                return true;
+            }
+        }
+        let armed = |word, reply, left: Option<u32>| Armed {
+            word,
+            unmet_line: left.map(|_| step.span().line),
+            reply,
             left,
-            met: false,
+        };
+        let failure = || step.failure_line().expect("a failure step");
+        let mut retire = |prior: Option<Armed>| {
+            if let Some(rule) = prior {
+                self.active_answers -=
+                    usize::from(matches!(rule.reply, Ok(Reply::Response { .. })));
+                self.errors.extend(rule.unmet());
+            }
         };
         let prior = match step {
+            Step::AnswerCall { source, body, span } => {
+                let Some(Some(shape)) = self.call_shapes.get(source) else {
+                    self.errors
+                        .push(format!("{span}: no ordinary source for {source}"));
+                    return true;
+                };
+                let value = match exact_js_value::from_json_text(body, shape) {
+                    Ok(value) => value,
+                    Err(why) => {
+                        self.errors
+                            .push(format!("{span}: answer call {source:?}: {why}"));
+                        return true;
+                    }
+                };
+                let rule = armed(
+                    format!("answer call {source:?}"),
+                    Ok(Reply::Called(Ok(value.to_bytes()))),
+                    None,
+                );
+                self.calls.insert(source.clone(), rule)
+            }
             Step::AnswerFetch {
                 prefix,
                 method,
@@ -230,17 +301,12 @@ impl Table {
                 body,
                 ..
             } => {
-                let rule = Armed {
-                    word: format!("answer fetch {prefix:?}"),
-                    line: step.span().line,
-                    reply: Ok(Reply::Response {
-                        status: *status,
-                        headers: headers.clone(),
-                        body: body.as_bytes().to_vec(),
-                    }),
-                    left: None,
-                    met: false,
+                let reply = Reply::Response {
+                    status: *status,
+                    headers: headers.clone(),
+                    body: body.as_bytes().to_vec(),
                 };
+                let rule = armed(format!("answer fetch {prefix:?}"), Ok(reply), None);
                 self.fetch.filter(prefix, method).rule.replace(rule)
             }
             Step::FailFetch {
@@ -256,7 +322,7 @@ impl Table {
                     Some(FetchWord::Status) => FailureKind::Status,
                     Some(FetchWord::Decode) => FailureKind::Decode,
                 };
-                let rule = armed(Failure::Fetch(kind), *times);
+                let rule = armed(failure(), Err(Failure::Fetch(kind)), *times);
                 self.fetch.filter(prefix, &None).rule.replace(rule)
             }
             Step::FailCall {
@@ -270,19 +336,19 @@ impl Table {
                     CallWord::BadArguments => CallFailureKind::BadArguments,
                     CallWord::Unavailable => CallFailureKind::Unavailable,
                 };
-                self.calls
-                    .insert(source.clone(), armed(Failure::Call(kind), Some(*times)))
+                let rule = armed(failure(), Err(Failure::Call(kind)), Some(*times));
+                self.calls.insert(source.clone(), rule)
             }
             Step::PassFetch { prefix, .. } => {
                 for filter in self.fetch.filters(prefix).values_mut() {
-                    self.errors
-                        .extend(filter.rule.take().and_then(|r| r.unmet()));
+                    retire(filter.rule.take());
                 }
                 return true;
             }
             _ => return false,
         };
-        self.errors.extend(prior.and_then(|rule| rule.unmet()));
+        retire(prior);
+        self.active_answers += usize::from(matches!(step, Step::AnswerFetch { .. }));
         #[cfg(test)]
         self.counts.arm();
         true
@@ -303,6 +369,40 @@ impl Table {
             let _ = self.lookup(release);
         }
         let Some((armed, name)) = self.lookup(release) else {
+            if let Release::Call(source) = release {
+                if let Some(permission) = self.permission.as_ref().filter(|p| p.source == source) {
+                    if let Some(granted) = self.granted {
+                        let answer = if granted {
+                            Ok(exact_plan::Value::Unit.to_bytes())
+                        } else {
+                            Err(CallFailure::new(
+                                CallFailureKind::Unavailable,
+                                permission.denial,
+                            ))
+                        };
+                        if let Err(why) = door(Reply::Called(answer)) {
+                            self.errors.push(why);
+                        }
+                        return true;
+                    }
+                }
+                if self.modules.iter().any(|n| n == source) {
+                    let why =
+                        format!("No double for {source:?}. Add an answer call or fail call step.");
+                    self.errors.push(why.clone());
+                    let _ = door(Reply::Called(Err(CallFailure::new(
+                        CallFailureKind::Unavailable,
+                        why,
+                    ))));
+                    return true;
+                }
+            }
+            if let (Release::Fetch(work), true) = (release, self.active_answers > 0) {
+                let (method, url) = (&work.method, &work.url);
+                self.errors.push(format!(
+                    "No reply for {method} {url}. Add `answer fetch` or `fail fetch`."
+                ));
+            }
             return false;
         };
         let reply = armed.reply.clone().unwrap_or_else(|kind| kind.reply(name));
@@ -310,7 +410,7 @@ impl Table {
             Ok(None) => {}
             Ok(Some(work)) => {
                 armed.left = armed.left.map(|n| n - 1);
-                armed.met = true;
+                armed.unmet_line = None;
                 self.hits.push(Hit { work, reply });
             }
             Err(why) => {

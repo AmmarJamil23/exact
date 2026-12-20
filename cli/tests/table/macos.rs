@@ -45,18 +45,33 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
       input type="color" value=hex aria-label="Text color" change=picked
       column role=(hex == "" ? "group" : "marquee"):
         text hex
+      input type="file" aria-label="Upload"
+      input type="radio" aria-label="Pick"
+      input type="datetime-local" aria-label="Start"
+      if hex == "":
+        input type="file" role="marquee" aria-label="Conditional upload"
 "##;
     let files: Files = &[("app.contract", source.as_bytes())];
     let (check, _) = run("exact check macos --strict", files);
     let keys = [
-        ("host.macos.unpresented-role.marquee", &[6, 8][..]),
+        ("host.macos.unpresented-role.marquee", &[6, 8, 14][..]),
         ("host.macos.unpresented-field.color", &[7][..]),
+        ("host.macos.unpresented-control.file", &[10, 14][..]),
+        ("host.macos.unpresented-control.radio", &[11][..]),
+        ("host.macos.unpresented-control.datetime-local", &[12][..]),
     ];
     assert_eq!(check.exit_code, 1, "{check:?}");
     for (key, lines) in keys {
         let expected: Vec<_> = lines.iter().map(|&line| ("app.contract", line)).collect();
         assert_eq!(finding_sites(&check, key), expected);
-        assert!(finding(&check, key).unwrap().expected.is_some());
+        let diagnostic = finding(&check, key).unwrap();
+        assert!(diagnostic.expected.is_some());
+        if let Some(word) = key.strip_prefix("host.macos.unpresented-control.") {
+            assert_eq!(
+                diagnostic.message,
+                format!("AppKit cannot present input type={word:?}")
+            );
+        }
     }
     if cfg!(target_os = "macos") {
         let (build, scratch) = run("exact build macos --unsigned", files);
@@ -71,7 +86,11 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
         }
         assert!(!scratch.0.join(".exact/build/macos").exists());
     }
-    let shown = source.replace("marquee", "group");
+    let shown = source
+        .replace("marquee", "group")
+        .replace("type=\"file\"", "type=\"checkbox\"")
+        .replace("type=\"radio\"", "type=\"date\"")
+        .replace("type=\"datetime-local\"", "type=\"time\"");
     for ty in ["text", "email", "password"] {
         let app = shown.replace("type=\"color\"", &format!("type=\"{ty}\""));
         let (out, _) = run(

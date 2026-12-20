@@ -1,3 +1,4 @@
+use super::super::tests::installed_rows;
 use super::*;
 use crate::state::work_tests::allocation_work;
 
@@ -602,12 +603,6 @@ fn stationary_text_visits_identities_only_for_partial_updates() {
             );
         }
     }
-}
-
-fn installed_rows(s: &crate::Session) -> (&Rows, &Instances<Value>) {
-    let region = s.state.as_ref().unwrap().region.as_ref().unwrap();
-    let kept = region.rows.as_ref().unwrap().1.as_ref();
-    (kept.downcast_ref::<Rows>().unwrap(), &region.live)
 }
 
 #[test]

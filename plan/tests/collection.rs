@@ -551,6 +551,14 @@ fn argument_parameter_bounds_match_the_ordinary_action_validator() {
 }
 
 #[test]
+fn shared_argument_offsets_require_identical_lengths() {
+    assert_refused(Refusal::Argument, |_, decl| {
+        decl.sites[2].argument = decl.sites[0].argument;
+        decl.sites[2].argument.len -= 1;
+    });
+}
+
+#[test]
 fn argument_cannot_start_at_the_final_return() {
     assert_refused(Refusal::Argument, |_, decl| {
         let code = &mut decl.sites[0].argument;
@@ -860,24 +868,8 @@ fn malformed_envelopes_are_refused_before_the_body() {
     );
 }
 
-#[test]
-fn site_count_is_independent_of_the_turn_limit() {
-    let (mut plan, mut decl) = notes(false);
-    for mut site in decl.sites.clone().into_iter().cycle().take(6) {
-        let action = plan.action(site.action).clone();
-        site.action = ActionsId(plan.actions.len() as u32);
-        plan.actions.push(action);
-        decl.sites.push(site);
-    }
-    assert_eq!(decl.sites.len(), 9);
-    let bytes = CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap();
-    assert_eq!(
-        CollectionPlan::decode(&bytes, Admission::Open)
-            .unwrap()
-            .declaration(),
-        &decl
-    );
-}
+#[path = "collection/write_sites.rs"]
+mod write_sites;
 
 #[path = "support/collection_symbols.rs"]
 mod collection_symbols;

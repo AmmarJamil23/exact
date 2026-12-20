@@ -8,7 +8,7 @@ use std::{
 
 fn independent_axes(style: &BoxStyle) -> bool {
     style.aspect_ratio.is_none()
-        && style.columns.is_none()
+        && style.block.is_none()
         && style.float == FloatSide::None
         && style.overflow == [Overflow::Visible; 2]
         && style.min_size == [LengthValue::Auto; 2]
@@ -353,30 +353,41 @@ impl Build<'_, '_, '_> {
             })
     }
 
-    pub(super) fn add_lines(
+    pub(super) fn add_fixed_lines(
         &mut self,
+        index: usize,
         key: NodeKey,
-        writing: Writing,
         text: &str,
-        line: LeafMetrics,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
+        let writing = self.styles[index].writing;
+        if let Some(&line) = self.single_lines.get(&index) {
+            self.insert_line(key, writing, line);
+            return Ok(true);
+        }
+        let Some(&line) = self.fixed_lines.get(&index) else {
+            return Ok(false);
+        };
         for word in text.split('\u{2028}') {
             if word.is_empty() || !word.bytes().all(|c| c.is_ascii_alphanumeric()) {
                 return Err("font".into());
             }
-            let child = self.tree.insert(
-                Some(key),
-                BoxStyle {
-                    display: Display::Block,
-                    writing,
-                    leaf_sizing: LeafSizing::BlockText,
-                    ..Default::default()
-                },
-            );
-            self.tree
-                .set_measured_leaf(child, self.tree.epoch(child), Some(Rc::new(line)))
-                .expect("new line has no children");
+            self.insert_line(key, writing, line);
         }
-        Ok(())
+        Ok(true)
+    }
+
+    fn insert_line(&mut self, key: NodeKey, writing: Writing, line: LeafMetrics) {
+        let child = self.tree.insert(
+            Some(key),
+            BoxStyle {
+                display: Display::Block,
+                writing,
+                leaf_sizing: LeafSizing::BlockText,
+                ..Default::default()
+            },
+        );
+        self.tree
+            .set_measured_leaf(child, self.tree.epoch(child), Some(Rc::new(line)))
+            .expect("new line has no children");
     }
 }

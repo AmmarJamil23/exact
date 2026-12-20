@@ -8,7 +8,7 @@ export function demangle(names) {
   const gnu = spawnSync('c++filt', ['--version'], { encoding: 'utf8' }).stdout?.startsWith('GNU');
   return execFileSync('c++filt', gnu ? ['-i'] : [], {
     input: names.join('\n') + '\n', encoding: 'utf8', maxBuffer: 1 << 28,
-  }).trimEnd().split('\n');
+  }).trimEnd().split(/\r?\n/);
 }
 
 /** Removes custom sections, including names, from the delivered module. */

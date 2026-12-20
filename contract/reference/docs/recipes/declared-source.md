@@ -34,31 +34,38 @@ component Now
 - **The answer** is the JSON at `pointer` (`/data/items/0`), read field by field: other
   fields are left out, an absent `option` is `none`, anything else missing is `shape`.
   Rename in a `derive`.
-- **A failure** is a TypeScript `fetch`'s: `offline`, `timeout`, `refused`; `error` for a
-  status outside 200–299.
+- **A failure** can be `offline`, `timeout` or `refused`. For an HTTP error, Exact reads
+  a top-level string `reason` from the JSON body. Only successful replies use `pointer`.
+  For example, a 409 with `{"reason":"duplicate_post"}` sets both `failure(x).reason`
+  and `failure(x).code` to `"duplicate_post"`. Without a nonempty string, `reason`
+  is `""` and `code` is `"error"`.
 
-## GraphQL, with a token the data module keeps
+## GraphQL through your backend
+
+Replace `https://api.example.com/graphql` with your backend's endpoint.
+The backend keeps the provider token and adds the `Authorization` header
+when it sends the query upstream. Allow only the query and repositories
+the caller may read. The app needs no account or secret grant for this
+public lookup.
 
 ```contract
 type Repo = {
   name: string,
 }
 
-source repo(owner: string, name: string) -> Repo
-  url "https://api.github.com/graphql"
-  header "Authorization" "Bearer {secret:github.token}"
+source repo(owner: string, name: string) -> Repo:
+  url "https://api.example.com/graphql"
   graphql "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { name } }"
   pointer "/data/repository"
 
-component App
+component App:
   resource r = repo("example", "project") as shape Repo else empty()
-  view
+  view:
     text r.name testId="repo"
 ```
 
-A reply's `errors` fail it with `error` (`extensions.code` is `failure(r).reason`). The
-secret needs `secret.keep github.token` in `app.ts`'s grants; while it is absent nothing
-is sent (`refused`). A `send` takes `method "POST"` and `body json`.
+A reply's `errors` fail it with `error` (`extensions.code` is `failure(r).reason`).
+A `send` takes `method "POST"` and `body json`.
 
 To show a proposed value while a write is in flight, use a Contract `derive`
 such as `derive shown = pending(saved) ? proposed : item`. A mutation that

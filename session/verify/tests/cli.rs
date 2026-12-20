@@ -105,6 +105,49 @@ fn hello_passes_with_its_receipt() {
     assert_eq!(listed(&hello.0), before);
 }
 
+#[test]
+fn verify_walks_past_clipboard_url_and_video_controls() {
+    let app = Copy::of("tests/apps/unnamed", "video-controls");
+    std::fs::write(
+        app.0.join("app.json"),
+        r#"{"app":{"id":"org.example.clip","name":"Clip"},"grants":["clipboard.write"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"component Clip:
+  state ready = true
+  action visit:
+    copyText("Clip")
+    openURL("https://example.org/clip")
+    ready = false
+  view:
+    column:
+      video src="https://example.org/clip.mp4" controls=ready width=240 height=120
+      if ready:
+        button "Visit" press=visit testId="visit"
+      else:
+        text "Done" testId="status"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "visit the clip":
+  tap "visit"
+  expect text "status" == "Done"
+"#,
+    )
+    .unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    let walked = fact(&receipt, "no-runtime-error");
+    assert_eq!(walked["verdict"], "held", "{walked}");
+    assert_eq!(walked["evidence"]["walk"]["states"], 2, "{walked}");
+    assert_eq!(receipt["result"]["properties"][0]["verdict"], "held", "{receipt}");
+    let preview = run(&app.0, &["check", "--strict"]);
+    assert_eq!(preview["exit_code"], 0, "{preview}");
+}
+
 /// The routed fixture's press that pushes a URL the location table refuses is a refused turn:
 /// its receipt says no input panicked, and the session the walk ran in stands where it was.
 #[test]
@@ -258,6 +301,7 @@ component App:
     std::fs::write(
         app.0.join("app.test.contract"),
         r#"test "Save":
+  expect request GET "https://example.org/other"
   answer fetch "https://example.org/items" with 200 {"saved": true}
   tap "save"
   expect fetch "https://example.org/items" has header "Content-Type"
@@ -265,6 +309,7 @@ component App:
   expect fetch "https://example.org/items" has header "aUtHoRiZaTiOn"
   expect fetch "https://example.org/items" times == 1
 test "a response header cannot satisfy a request check":
+  expect request GET "https://example.org/other"
   answer fetch "https://example.org/items" with 200 header "X-Missing" "yes" {"saved": true}
   tap "save"
   expect fetch "https://example.org/items" has header "X-Missing"
@@ -665,7 +710,8 @@ fn termination_names_each_input_even_when_the_runtime_meter_trips() {
     let within_receipt = run(&within.0, &["verify", "--depth", "1"]);
     let over_receipt = run(&over.0, &["verify", "--depth", "1"]);
     let witness = fact(&over_receipt, "no-runtime-error")["detail"].as_str().unwrap();
-    assert!(witness.contains("IterationLimit"), "{witness}");
+    assert!(witness.contains("IterationLimit { pc: "), "{witness}");
+    assert!(witness.contains("65,536 list steps"), "{witness}");
     assert!(!fact(&within_receipt, "no-runtime-error")["detail"]
         .as_str()
         .unwrap()
@@ -1275,7 +1321,7 @@ component App:
 }
 
 #[test]
-fn verify_checks_the_transformed_reply_after_the_request_assertion() {
+fn seeded_typescript_reads_the_reply_selected_when_the_request_arrives() {
     let app = Copy::of("tests/apps/unnamed", "transform");
     std::fs::write(
         app.0.join("app.contract"),
@@ -1300,26 +1346,60 @@ component App:
         "export function formatTitle(title: string): string { return title.toUpperCase(); }",
     )
     .unwrap();
-    let test = app.0.join("app.test.contract");
-    let source = r#"test "fixture"
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "immediate"
+  answer fetch "https://fixture.invalid/item" with 200 {"title":"ok"}
+  clock data
+  expect request GET "https://fixture.invalid/item"
+  expect no requests
+  expect text "title" == "OK"
+  expect no failures
+test "held"
   answer fetch "https://fixture.invalid/item" with 200 {"title":"ok"}
   before data
   expect state item.title == ""
   expect text "title" == ""
   expect fetch "https://fixture.invalid/item" has header "x-client"
+  expect request GET "https://fixture.invalid/item"
+  answer fetch "https://fixture.invalid/item" with 200 {"title":"later"}
   clock data
   expect fetch "https://fixture.invalid/item" times == 1
-  expect request GET "https://fixture.invalid/item"
   expect no requests
   expect text "title" == "OK"
   expect no failures
-"#;
-    std::fs::write(&test, source).unwrap();
+  pass fetch "https://fixture.invalid/item"
+  reload
+  expect request GET "https://fixture.invalid/item"
+  expect text "title" == ""
+test "wrong text"
+  answer fetch "https://fixture.invalid/item" with 200 {"title":"ok"}
+  before data
+  clock data
+  expect request GET "https://fixture.invalid/item"
+  expect text "title" == "wrong"
+test "unmatched"
+  answer fetch "https://fixture.invalid/other" with 200 {"title":"ok"}
+  expect request GET "https://fixture.invalid/item"
+  clock data
+"#,
+    )
+    .unwrap();
+    let tested = run(&app.0, &["test"]);
+    let rows = &tested["result"]["tests"];
     let receipt = run(&app.0, &["verify"]);
-    assert_eq!(receipt["result"]["properties"][0]["verdict"], "held", "{receipt}");
-    std::fs::write(test, source.replace("OK", "wrong")).unwrap();
-    let receipt = run(&app.0, &["verify"]);
-    let failed = &receipt["result"]["properties"][0];
-    assert_eq!(failed["verdict"], "false", "{receipt}");
-    assert!(failed["detail"].as_str().unwrap().contains(r#"got Some("OK")"#));
+    let claims = &receipt["result"]["properties"];
+    for i in 0..2 {
+        assert_eq!(rows[i]["failures"], serde_json::json!([]), "{tested}");
+        assert_eq!(rows[i]["injected"].as_array().unwrap().len(), 1);
+        assert_eq!(claims[i]["verdict"], "held", "{receipt}");
+    }
+    assert_eq!(claims[2]["verdict"], "false", "{receipt}");
+    assert!(claims[2]["detail"].as_str().unwrap().contains(r#"got Some("OK")"#));
+    assert_eq!(rows[3]["injected"], serde_json::json!([]));
+    let missing = rows[3]["failures"].as_array().unwrap();
+    assert_eq!(missing.len(), 1, "{}", rows[3]);
+    assert!(missing[0].as_str().unwrap().contains("GET https://fixture.invalid/item"));
+    assert_eq!(claims[3]["verdict"], "unknown");
+    assert_eq!(claims[3]["obligation"], missing[0]);
 }

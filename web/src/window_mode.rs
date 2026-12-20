@@ -145,6 +145,26 @@ pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -
         js.push_str(if floating { "const pinWord=(table,tuple)=>modeWords[table[tuple]],tupleIndex=word=>modeWords.indexOf(word);" } else { "const pinWord=word=>word,tupleIndex=()=>0;" });
         js.push_str(include_str!("window-pins.js"));
     }
+    if plan.facts.route_blur.get() {
+        // Blur belongs to the pending route. It cannot update the saved slots that
+        // acceptMode keeps for independently committed input.
+        js.push_str(
+            "function joinMode(mode){
+  const p=modeTurn=mode.parent;
+  if(mode.word)Object.assign(p.word??=[],mode.word);
+  if(p.parent)for(const edit of mode.edits)p.edits.push(edit);
+",
+        );
+        js.push_str(select(census.development, "  p.present=mode.present;\n"));
+        if pins {
+            js.push_str(
+                "  for(const node of mode.dirty||[])(p.dirty??=new Set()).add(node);
+  for(const node of mode.mounts||[])(p.mounts??=[]).push(node);
+",
+            );
+        }
+        js.push('}');
+    }
     let pin_writes = select(pins, "paintPins(changed?modePins.keys():dirty,word);");
     let keep = "if(p.present&&mode.present)p.present=mode.present;";
     let latest = select(census.development, keep);
@@ -167,18 +187,31 @@ function acceptMode(mode){{
 pub(crate) fn turn(plan: &Plan, mut source: String, pins: bool) -> Result<String, String> {
     let repair =
         "if(mode.dirty||mode.innerWrites&&mode.edits.length){prepared=view();commitView();}";
-    let repair = select(!crate::resource::sources::platforms(plan), repair);
+    // The route snapshot restores pin rows too. Recommitting the departure
+    // here would overwrite the entry that Back has already reached.
+    let repair = select(
+        !plan.facts.route_blur.get() && !crate::resource::sources::platforms(plan),
+        repair,
+    );
     let prune = select(pins, "prunePins(mode);");
     let refuse = format!("{repair}}}finally{{modeTurn=mode.parent;{prune}if(mode.undo!==undefined||mode.dirty)writeMode(mode.undo??modeTuple,mode.dirty);}}");
     let local = final_write(plan);
     let begin = "const mode={parent:modeTurn,saved:saved.slots};modeTurn=mode;";
     let publish = "if(mode.word){undo=r.dataset.exactMode;writeMode(mode.word);}";
     let body = "body(mode);mode.edits=edits;";
+    let (publish_mode, accept_mode) = if plan.facts.route_blur.get() {
+        (
+            "if(!routeBlur.field)publishMode(mode);",
+            "if(routeBlur.field)joinMode(mode);else acceptMode(mode);",
+        )
+    } else {
+        ("publishMode(mode);", "acceptMode(mode);")
+    };
     for (anchor, compact, full) in [
         ("/*mode.begin*/", "const mode={};let undo;", begin),
         ("/*mode.body*/", "body(mode);", body),
-        ("/*mode.publish*/", publish, "publishMode(mode);"),
-        ("/*mode.accept*/", "", "acceptMode(mode);"),
+        ("/*mode.publish*/", publish, publish_mode),
+        ("/*mode.accept*/", "", accept_mode),
         ("/*mode.restore*/", "", "try{"),
         ("/*mode.refuse*/", "if(undo)writeMode(undo);", &refuse),
     ] {

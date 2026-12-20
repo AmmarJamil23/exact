@@ -1,8 +1,8 @@
 //! Hostless unit and W1 seeded failure tests for `hybrid_verify` (`LLP 1224.000` D3).
 
 use crate::hybrid_verify::{
-    check_cleartext, check_platform_needed, no_naga_symbols, no_wgsl_payload, normalize_package,
-    resolve_expectations, verify_hybrid_with, HybridExpectation, HybridTools, HybridVerifyOptions,
+    check_cleartext, check_platform_needed, no_naga_symbols, no_wgsl_payload, resolve_expectations,
+    verify_hybrid_with, HybridExpectation, HybridTools, HybridVerifyOptions,
 };
 use crate::tests::elf;
 use crate::world_table::WorldPackage;
@@ -321,34 +321,42 @@ fn hybrid_verify_accepts_plain_and_asset_backed_world_apks() {
 #[test]
 fn hybrid_verify_app_json_normalizes_hyphens_and_respects_package_override() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("app.json"),
-        r#"{"app":{"id":"org.exact3.plant-life","name":"Plant Life"},"worlds":{"world":"exact-game-plant-life"}}"#,
-    )
-    .unwrap();
-    let exp = resolve_expectations(&HybridVerifyOptions {
-        app_dir: Some(dir.path().to_path_buf()),
-        ..Default::default()
-    })
-    .unwrap();
+    let mut manifest = serde_json::json!({
+        "app": {"id":"org.exact3.plant-life", "name":"Plant Life"},
+        "worlds": {"world":"exact-game-plant-life"}
+    });
+    let resolve = |json: &serde_json::Value, package_override| {
+        std::fs::write(dir.path().join("app.json"), json.to_string()).unwrap();
+        resolve_expectations(&HybridVerifyOptions {
+            app_dir: Some(dir.path().to_owned()),
+            package_override,
+            ..Default::default()
+        })
+    };
+    let exp = resolve(&manifest, None).unwrap();
     assert_eq!(exp.package, "org.exact3.plant_life");
     assert_eq!(exp.world.as_ref().unwrap().spec.stem, "plant-life");
     assert_eq!(exp.min_sdk, 33);
 
+    manifest["host"]["android"]["applicationId"] = "org.example.play_app".into();
+    let store = resolve(&manifest, None).unwrap();
+    assert_eq!(store.package, "org.example.play_app");
+    assert_eq!(store.world, exp.world);
+
     // Explicit --package overrides package only, preserving app.json world detection.
-    let exp_override = resolve_expectations(&HybridVerifyOptions {
-        app_dir: Some(dir.path().to_path_buf()),
-        package_override: Some("com.custom.plant-demo".into()),
-        ..Default::default()
-    })
-    .unwrap();
+    let exp_override = resolve(&manifest, Some("com.custom.plant-demo".into())).unwrap();
     assert_eq!(exp_override.package, "com.custom.plant_demo");
     assert_eq!(exp_override.world, exp.world);
 
-    assert_eq!(
-        normalize_package("org.exact3.plant-life").unwrap(),
-        "org.exact3.plant_life"
-    );
+    for bad in [
+        serde_json::json!({"id":"org.bad"}),
+        serde_json::json!({"applicationId":"org.bad-id"}),
+    ] {
+        manifest["host"]["android"] = bad;
+        assert!(resolve(&manifest, None)
+            .unwrap_err()
+            .contains("host.android.applicationId"));
+    }
 }
 
 #[test]
@@ -957,30 +965,51 @@ fn seeded_hybrid_verify_refuses_bad_bundled_assets_empty_deflated_and_entry_over
     )
     .unwrap_err();
     assert!(err.contains("more than 16 non-image entries"), "{err}");
+}
 
-    // Seeded total ZIP entry overflow (> 512 total entries).
-    let mut too_many_total: Vec<(String, Vec<u8>, u16)> = vec![
-        ("AndroidManifest.xml".into(), b"manifest".to_vec(), 0),
-        ("resources.arsc".into(), b"res".to_vec(), 0),
-        ("classes.dex".into(), dex_plain.clone(), 0),
-        ("assets/app.plan".into(), minimal_plan_bytes().to_vec(), 0),
-        ("lib/arm64-v8a/libexact_android.so".into(), so.clone(), 0),
-    ];
-    for i in 0..508 {
-        too_many_total.push((format!("assets/app_assets/p{i}.png"), b"png".to_vec(), 0));
-    }
-    let total_refs: Vec<(&str, &[u8], u16)> = too_many_total
-        .iter()
-        .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+#[test]
+fn seeded_hybrid_apk_entry_limit_counts_every_file() {
+    let so = elf(PAGE);
+    let dex = minimal_dex("Lexact/android/ExactActivity;");
+    let images: Vec<_> = (0..507)
+        .map(|i| format!("assets/app_assets/a{i:03}.png"))
         .collect();
-    let err = verify_hybrid_with(
-        &build_zip(&total_refs, true),
-        &HybridVerifyOptions::default(),
-        &plain_exp,
-        &MockTools::plain("com.exact.hello", false),
-    )
-    .unwrap_err();
+    let mut entries: Vec<(&str, &[u8], u16)> = vec![
+        ("assets/app.plan.admission.json", b"{}", 0),
+        ("AndroidManifest.xml", b"manifest", 0),
+        ("resources.arsc", b"res", 0),
+        ("classes.dex", &dex, 0),
+        ("assets/app.plan", minimal_plan_bytes(), 0),
+        ("lib/arm64-v8a/libexact_android.so", &so, 0),
+    ];
+    entries.extend(images.iter().map(|name| (name.as_str(), &b"png"[..], 0)));
+    let limit = "hybrid APK has 513 entries. The limit is 512 total entries. Reduce the number of bundled files.";
+
+    // All 507 images fit until the admission file joins the unsigned APK.
+    let stage = tempfile::tempdir().unwrap();
+    let unsigned = stage.path().join("unsigned.apk");
+    std::fs::write(&unsigned, build_zip(&entries[1..], false)).unwrap();
+    crate::check_hybrid_entries(&unsigned).unwrap();
+    std::fs::write(&unsigned, build_zip(&entries, false)).unwrap();
+    assert_eq!(crate::check_hybrid_entries(&unsigned).unwrap_err(), limit);
+
+    let options = HybridVerifyOptions::default();
+    let expected = resolve_expectations(&options).unwrap();
+    let tools = MockTools::plain(&expected.package, false);
+    let verify = |apk: &[u8]| verify_hybrid_with(apk, &options, &expected, &tools);
+    verify(&build_zip(&entries[..512], true)).unwrap();
+    let mut apk = build_zip(&entries, true);
+    assert_eq!(verify(&apk).unwrap_err(), limit);
+
+    // The single-disk and total entry counts must agree before either is trusted.
+    let end = apk.len() - 22;
+    apk[end + 8..end + 10].copy_from_slice(&512u16.to_le_bytes());
+    let err = verify(&apk).unwrap_err();
     assert!(err.contains("ZIP directory is malformed"), "{err}");
+
+    // Even matching counts cannot claim more headers than fit in the directory.
+    apk[end + 8..end + 12].fill(0xff);
+    assert_eq!(verify(&apk).unwrap_err(), err);
 }
 
 #[test]

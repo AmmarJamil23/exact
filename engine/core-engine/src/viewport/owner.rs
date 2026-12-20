@@ -7,7 +7,8 @@ where
     Self: DataPath,
 {
     /// Requested UIKit view measurements. Bit zero selects layout regions,
-    /// bit one selects the readable content guide.
+    /// bit one selects the readable content guide. Bits two through five
+    /// restrict regions to the requested families when nonzero.
     pub fn next_view_geometry(&self, cursor: &mut usize) -> Option<(ContentOwnerId, u8)> {
         if self.view.status.in_flight() || self.view.status.recovering() {
             return None;
@@ -36,7 +37,7 @@ where
         regions: exact_engine_api::LayoutRegions,
         guide: Option<SafeAreaInsets>,
     ) -> Verdict {
-        let bands = to_core_regions(regions).units();
+        let bands = regions.units();
         if regions.present && bands.is_none() {
             return Verdict::AppRefused;
         }
@@ -59,11 +60,18 @@ where
 
     /// Return only mounted scroll ports requested by a geometry reader.
     pub fn next_scroll_geometry(&self, cursor: &mut usize) -> Option<(ContentOwnerId, u8)> {
-        if !DATA || self.view.status.in_flight() || self.view.status.recovering() {
+        self.next_acknowledged_scroll_geometry(cursor)
+            .map(|(id, fields, _)| (id, fields))
+    }
+
+    pub fn next_acknowledged_scroll_geometry(
+        &self,
+        cursor: &mut usize,
+    ) -> Option<(ContentOwnerId, u8, Option<ScrollMeasurement>)> {
+        if self.view.status.in_flight() || self.view.status.recovering() {
             return None;
         }
         self.next_projected_scroll_geometry(cursor)
-            .map(|(id, fields, _)| (id, fields))
     }
 
     /// The worker pins these identities to its outgoing frame. Reports still
@@ -211,7 +219,7 @@ where
         let edges = |s: SafeAreaInsets| [s.top, s.right, s.bottom, s.left];
         let root = Some(edges(frames.content_safe));
         let mut chain = [
-            band(0, g.pane, Some(edges(report.safe_area))),
+            band(0, g.pane, Some(edges(g.pane_safe))),
             band(0, g.presenter, Some(edges(g.presenter_safe))),
             band(2, g.session, Some(edges(g.session_safe))),
             band(3, frames.content, root),
@@ -235,6 +243,15 @@ where
         keyboard: f32,
     ) -> Verdict {
         self.report_owner(owner, report, Some(keyboard), None, None, &[])
+    }
+
+    /// Install the local margin of an inset list before opening the session.
+    pub fn set_grouped_card_floor(&mut self, points: f32) -> Result<(), &'static str> {
+        self.host.grouped_card_floor = Some(
+            exact_core::layout_seam::point_units(points)
+                .map_err(|_| "invalid grouped list margin")?,
+        );
+        Ok(())
     }
 
     /// Report one controller's allocation and physical minimum margins atomically.
@@ -273,7 +290,7 @@ where
         if !exact_core_plan::NativeBand::valid_chain(chain) {
             return Verdict::AppRefused;
         }
-        let bands = to_core_regions(regions).units();
+        let bands = regions.units();
         if regions.present && bands.is_none() {
             return Verdict::AppRefused;
         }
@@ -319,6 +336,7 @@ where
                 {
                     return Verdict::AppRefused;
                 }
+                block.grouped_card_floor = self.host.grouped_card_floor;
                 block.minimum_margins = Some(sides.map(|v| (f64::from(v) * 64. + 0.5) as i32));
             }
             Some(block)
@@ -348,7 +366,14 @@ where
             .string(exact_core::scene_delta::StringProperty::NavigationKey)
             .is_some();
         #[cfg(exact_native)]
+        let dialog = snapshot
+            .row::<exact_scene::Dialog>(owner.node)
+            .is_some_and(|(row, _)| row.kind == 1);
+        #[cfg(not(exact_native))]
+        let dialog = false;
+        #[cfg(exact_native)]
         let mounted = mounted
+            || dialog
             || (next.is_none() && session.has_content_owner(slot))
             || crate::carried::controller_child(snapshot, owner.node);
         if !mounted || row.layout.and_then(|l| l.parent).is_none() {
@@ -369,7 +394,8 @@ where
         });
         #[cfg(not(exact_native))]
         let scroll_bar = None;
-        let Ok(changed) = session.update_owner(slot, next, modal_route, resize_content, scroll_bar)
+        let Ok(changed) =
+            session.update_owner(slot, next, modal_route, resize_content, scroll_bar, dialog)
         else {
             return Verdict::CommitRefused;
         };

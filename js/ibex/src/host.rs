@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-const CONSOLE_BYTES_PER_CALL: usize = 64 * 1024;
+pub(super) const CONSOLE_BYTES_PER_CALL: usize = 64 * 1024;
 const CONSOLE_TRUNCATED: &str = "[console truncated]";
 
 const ENTROPY_BUFFER_BYTES: usize = 4096;
@@ -275,21 +275,17 @@ impl CallHostState {
         )
     }
 
-    fn record_console(&mut self, level: &str, msg: &str) {
+    fn record_console_line(&mut self, level: &str, line: String, msg_len: usize) {
         let Some(left) = self.console_left else {
             return;
         };
-        let line_bytes = level
-            .len()
-            .max(3)
-            .saturating_add(msg.len())
-            .saturating_add(3);
+        let line_bytes = level.len().max(3).saturating_add(msg_len).saturating_add(3);
         self.console_left = left.checked_sub(line_bytes);
         if self.console_left.is_none() {
             self.console_lines.push(CONSOLE_TRUNCATED.into());
             return;
         }
-        self.console_lines.push(format!("[{level}] {msg}"));
+        self.console_lines.push(line);
     }
 
     /// Record that a line passed what is left of the call's console bytes, as
@@ -349,16 +345,19 @@ fn is_error_object(vm: &Vm, val: JsValue) -> bool {
     false
 }
 
-fn format_console_arg(vm: &mut Vm, val: JsValue) -> String {
+fn push_console_arg(vm: &mut Vm, val: JsValue, out: &mut String) {
     if val.is_null() {
-        return "null".into();
+        out.push_str("null");
+        return;
     }
     if val.is_undefined() {
-        return "undefined".into();
+        out.push_str("undefined");
+        return;
     }
     if val.is_object() {
         if is_error_object(vm, val) {
-            return vm.format_value(val);
+            out.push_str(&vm.format_value(val));
+            return;
         }
         let saved = vm.push_root(val);
         let res = json_stringify(vm, val);
@@ -367,13 +366,15 @@ fn format_console_arg(vm: &mut Vm, val: JsValue) -> String {
         if let Ok(s) = res {
             if let Some(p) = s.as_ptr() {
                 if s.is_string() {
-                    return unsafe { heap_string_to_rust(&vm.heap, p) };
+                    out.push_str(&borrow_vm_str(vm, p));
+                    return;
                 }
             }
         }
-        return vm.format_value(v_live);
+        out.push_str(&vm.format_value(v_live));
+        return;
     }
-    vm.format_value(val)
+    out.push_str(&vm.format_value(val));
 }
 
 fn make_console_cb(state: Rc<RefCell<CallHostState>>, level: &'static str) -> CapCallback {
@@ -388,24 +389,29 @@ fn make_console_cb(state: Rc<RefCell<CallHostState>>, level: &'static str) -> Ca
         for &a in args {
             vm.push_root(a);
         }
-        let mut msg = String::new();
+        let prefix_len = level.len() + 3;
+        let mut line = String::with_capacity(prefix_len + left.min(args.len().saturating_mul(8)));
+        line.push('[');
+        line.push_str(level);
+        line.push_str("] ");
         let mut overflow = false;
         for i in 0..args.len() {
             if i > 0 {
-                msg.push(' ');
+                line.push(' ');
             }
             let v = vm.root_at(saved + i);
             let units = v.as_ptr().filter(|_| v.is_string()).map_or(0, |p| unsafe {
                 ibex_vm::string::string_parts(&vm.heap, p).2 as usize
             });
-            overflow = msg.len().saturating_add(units) > left;
+            let msg_len = line.len() - prefix_len;
+            overflow = msg_len.saturating_add(units) > left;
             if !overflow {
                 if let Some(p) = v.as_ptr().filter(|_| v.is_string()) {
-                    msg.push_str(&borrow_vm_str(vm, p));
+                    line.push_str(&borrow_vm_str(vm, p));
                 } else {
-                    msg.push_str(&format_console_arg(vm, v));
+                    push_console_arg(vm, v, &mut line);
                 }
-                overflow = msg.len() > left;
+                overflow = (line.len() - prefix_len) > left;
             }
             if overflow {
                 break;
@@ -415,7 +421,8 @@ fn make_console_cb(state: Rc<RefCell<CallHostState>>, level: &'static str) -> Ca
         if overflow {
             state.borrow_mut().console_overflow();
         } else {
-            state.borrow_mut().record_console(level, &msg);
+            let msg_len = line.len() - prefix_len;
+            state.borrow_mut().record_console_line(level, line, msg_len);
         }
         Ok(JsValue::UNDEFINED)
     })
@@ -559,7 +566,7 @@ fn make_subtle_digest_cb() -> CapCallback {
 pub(crate) fn prelude_callbacks(
     state: Rc<RefCell<CallHostState>>,
     grants: StatelessGrants,
-    fixed: Option<i64>,
+    fixed: impl Fn() -> Option<i64> + 'static,
 ) -> [CapCallback; PRELUDE_CAP_COUNT] {
     let deny = || -> CapCallback { Box::new(|vm, _, _| Err(vm.make_type_error(RANDOM_DENIED))) };
     let now = crate::clock::now(grants.clock, fixed, state.borrow().counters.clone());

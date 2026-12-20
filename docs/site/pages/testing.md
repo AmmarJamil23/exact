@@ -55,6 +55,8 @@ Put `prefer` lines first to set preferences before the app opens, or between ste
 | `prefer root-font-size "24px"` | Sets the size of `1rem`. Quote a positive number with or without `px`. |
 | `prefer visibility-state hidden` | Hides the page and clears its focus. Use `visible` to show it and restore focus. |
 | `prefer safe-area "47 0 34 0"` | Sets the top, right, bottom and left insets in logical points. Use four nonnegative numbers. |
+| `prefer hinge "390 24"` | Sets the hinge start and gap along the long axis, measured from the left or top in points. Leave room for both panes. Rotation turns the hinge with the safe edges. |
+| `fold 130` | Splits the long axis into adjacent halves by default. Use `fold 0` or `fold 180` for one pane. Set the display size separately with `size` or `resize`. Run `contract vocab exactViewport` for a complete layout test. |
 | `rotate landscapeLeft` | Turns the viewport and its safe area to `landscapeLeft`, `landscapeRight`, `portrait` or `portraitUpsideDown`. |
 | `tap "id"` | Presses the node. A disabled control fails the step. |
 | `type "id" "text"` | Sets a field's text. |
@@ -80,9 +82,54 @@ For each photo, `pick` supplies a file handle, name, media type and byte count. 
 
 The [Contract lookup card](../../@main/contract/reference/CARD.md) lists more steps. `exact test` names the step when it cannot run one without a host.
 
+## Answer a source or module
+
+In `exact test`, use the source or operation's exported name, even when
+the app imports it under an alias. Put the answer before the first
+action that needs it. It stays in effect until the test replaces it.
+
+```contract-test
+test "Look up a label":
+  answer source "load" with "Ready"
+  answer call "normalize" with "BAR"
+  expect text "label" == "Ready"
+  tap "run"
+  expect text "result" == "BAR"
+  expect no failures
+```
+
+These steps answer one-shot calls in ordinary apps. The reply must fit
+the declared type. Use `null` for a command with no result. To fail a
+call once, use `fail call "normalize" as unavailable times 1`.
+
+For local notifications, set `prefer permission.notifications granted`
+or `prefer permission.notifications denied`. The permission belongs to
+one test. The denied case reports `PermissionDenied` and the test never
+shows a system prompt.
+
+## Set up a test server
+
+Run a disposable test server on loopback. Set `EXACT_TEST_SERVER` to its
+origin, such as `http://127.0.0.1:9090`, in the environment of `exact test`.
+The `request` step sends JSON directly to that server. It accepts 2xx
+responses unless you give an exact status.
+
+```contract-test
+test "The server refuses a duplicate":
+  request POST "/items" {"title":"Bread"} expect 201
+  request POST "/items" {"title":"Bread"} expect 409
+  expect no requests
+```
+
+To send a request as a fixture user, add `as shopper` before `expect`
+and supply a JSON object mapping `shopper` to a test bearer token in
+`EXACT_TEST_PERSONAS`. Use disposable credentials. The driver follows
+no redirects and leaves the server's data in place. Setup requests
+stay outside the app's request count and fetch fixtures.
+
 ## Answer requests
 
-A test answers no request unless you say so. An `answer fetch` line above the first test answers every matching request as soon as the app sends it. The URL is a prefix.
+The app’s hostless HTTP requests stay local. Put `answer fetch` above the first test to share a reply across tests. The URL is a prefix.
 
 ```contract-test
 answer fetch "https://api.example.com/meal" method GET with 200 {"title":"Breakfast"}
@@ -94,6 +141,8 @@ test "The meal loads":
 ```
 
 Each launch, reload or user input starts a new batch of HTTP requests. `expect request` and `expect no requests` read and clear that batch, including requests a fixture answered.
+
+While any `answer fetch` rule is active, every request needs a matching `answer fetch` or `fail fetch`. A missing reply fails the test and names the method and URL. To inspect requests without answering them, leave out the replies. Use `pass fetch "prefix"` to clear all rules at that prefix.
 
 Both forms of `expect fetch` match requests from the first launch through reloads. A request matches as soon as the app sends it, even if it gets no answer, fails or is cancelled. Neither check clears the batch. Clearing the batch leaves both checks unchanged.
 
@@ -130,6 +179,57 @@ test "Save sends a content type":
 If several requests match, `has header` checks the last one the app sent, regardless of reply order. It fails if none matched or if that request lacked the header. You can check for `Authorization` without reading or printing its value.
 
 The [Notes tests](../../@main/apps/notes/app.test.contract) also check the body of each save request with `expect request` and retry after a failed read.
+
+### Pass a reply to TypeScript
+
+Declare the HTTP source in `app.contract` and pass the decoded value to a function in `app.ts`. A [stateless TypeScript function](typescript.md#what-a-function-can-use) has no `fetch` global in the app or in a test.
+
+```contract
+type Item = { title: string }
+
+source loadItem() -> Item:
+  url "https://fixture.invalid/item"
+
+component App:
+  resource item = loadItem() as shape Item else empty(title="")
+  resource label = formatTitle(item.title) as shape string else empty()
+  view:
+    column:
+      text label testId="title"
+      if failed(item):
+        text "Could not load the item" testId="load-error"
+      if failed(label):
+        text "Could not format the title" testId="format-error"
+```
+
+In `app.ts`, format the title.
+
+```ts
+export function formatTitle(title: string): string {
+  return title.toUpperCase();
+}
+```
+
+In `app.test.contract`, check both the request and the text the function returned.
+
+```contract-test
+answer fetch "https://fixture.invalid/item" with 200 {"title":"ok"}
+
+test "Show the title":
+  expect request GET "https://fixture.invalid/item"
+  expect text "title" == "OK"
+
+test "Keep the reply selected when the request arrived":
+  before data
+  expect request GET "https://fixture.invalid/item"
+  expect text "title" == ""
+  answer fetch "https://fixture.invalid/item" with 200 {"title":"later"}
+  clock data
+  expect no requests
+  expect text "title" == "OK"
+```
+
+`before data` lets you inspect the loading screen. `clock data` delivers the held reply and waits for TypeScript to finish. Changing the fixture affects only future requests.
 
 ## Run the tests
 

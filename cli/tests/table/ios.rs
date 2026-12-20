@@ -73,10 +73,7 @@ component Recorder:
         &[("app.json", manifest), ("app.contract", entry)],
     );
     assert_eq!(out.exit_code, 1);
-    assert_eq!(
-        finding_sites(&out, "modules.send"),
-        [("app.contract", 8), ("app.contract", 9)]
-    );
+    assert_eq!(finding_sites(&out, "modules.send"), [("app.contract", 8)]);
     let d = finding(&out, "modules.send").unwrap();
     assert_eq!(out.result["errors"], 1);
     let consequences: Vec<_> = d
@@ -84,22 +81,11 @@ component Recorder:
         .iter()
         .map(|c| c.actual.as_deref().unwrap())
         .collect();
-    assert_eq!(
-        consequences,
-        [
-            "command.scheduleLocal",
-            "completion.modules",
-            "send.modules"
-        ]
-    );
-    for detail in [
-        "no linked provider",
-        "`pickMedia` from `@exact/photos`",
-        "`scheduleLocal` from `@exact/notifications`",
-    ] {
+    assert_eq!(consequences, ["completion.modules", "send.modules"]);
+    for detail in ["no linked provider", "`pickMedia` from `@exact/photos`"] {
         assert!(d.message.contains(detail), "{d:?}");
     }
-    assert!(!d.message.contains("clipboard"));
+    assert!(!d.message.contains("clipboard") && !d.message.contains("scheduleLocal"));
     let repair = d.expected.as_deref().unwrap();
     assert!(repair.contains("exact module new") && repair.contains("modules/<slug>/ios/"));
     let exact_diag::Action::Command { argv } = &d.fixes[0].action else {
@@ -198,6 +184,70 @@ fn distinguishes_computed_touch_action_from_other_computed_styles() {
 }
 
 #[test]
+fn ios_warns_only_for_purposes_missing_from_the_selected_providers() {
+    let source = br#"use allowed from "local/where"
+use scan from "local/camera"
+component App:
+  mutation answer as shape bool
+  action locate:
+    send answer = allowed()
+  action capture:
+    send answer = scan()
+  view:
+    column:
+      button "Locate" press=locate
+      button "Scan" press=capture
+"#;
+    let manifest = br#"{
+      "app": {"id": "com.example.map", "name": "Map"},
+      "packages": ["local/where", "local/camera"],
+      "grants": ["geolocation", "media.camera"],
+      "apple": {"permissions": {
+        "NSCameraUsageDescription": "Scan an item.",
+        "NSMicrophoneUsageDescription": "Record a note.",
+        "NSLocationWhenInUseUsageDescription": "Show nearby items."
+      }}
+    }"#;
+    let files: super::Files = &[
+        ("app.contract", source),
+        ("app.json", manifest),
+        (
+            "modules/where/module.contract",
+            b"module:\n  requires geolocation\n  async allowed() -> bool\n",
+        ),
+        ("modules/where/ios/Where.swift", b""),
+        (
+            "modules/camera/module.contract",
+            b"module:\n  requires media.camera\n  present scan() -> bool\n",
+        ),
+        ("modules/camera/ios/Camera.swift", b""),
+    ];
+    let microphone = "apple.permissions.NSMicrophoneUsageDescription";
+    for cmd in ["exact check ios", "exact build ios --release --plan"] {
+        let (out, _) = run(cmd, files);
+        assert_eq!(out.exit_code, 0, "{cmd}: {:?}", out.findings);
+        let [warning] = out.findings.as_slice() else {
+            panic!("{cmd} expected one omitted purpose, got {:?}", out.findings);
+        };
+        assert_eq!(warning.id, "check.warning");
+        assert_eq!(warning.actual.as_deref(), Some(microphone));
+        assert!(warning.message.contains(microphone));
+        assert!(warning.message.contains("Info.plist"));
+    }
+    assert_eq!(run("exact check ios --strict", files).0.exit_code, 1);
+    assert!(run("exact check", files).0.findings.is_empty());
+
+    let mut unused = files.to_vec();
+    unused[0].1 = b"component App:\n  view:\n    text \"Items\"\n";
+    let (out, _) = run("exact check ios", &unused);
+    assert_eq!(out.findings.len(), 3, "{:?}", out.findings);
+    assert!(finding(&out, "apple.permissions.NSCameraUsageDescription").is_some());
+    let location = "apple.permissions.NSLocationWhenInUseUsageDescription";
+    assert!(finding(&out, location).is_some());
+    assert!(finding(&out, microphone).is_some());
+}
+
+#[test]
 fn stateless_fetch_grant_is_one_warning_for_checks_and_mobile_builds() {
     let contract = b"component App:\n  resource answer = probe() as shape string else empty()\n  view:\n    text answer\n";
     let entry = br#"export function probe() { return typeof fetch; }
@@ -225,4 +275,67 @@ export const grants = "net.fetch https://api.example.test";"#;
     let plain = b"component App:\n  view:\n    text \"Ready\"\n";
     let (out, _) = run("exact check ios", &[("app.contract", plain), files[1]]);
     assert!(out.findings.is_empty(), "{:?}", out.findings);
+}
+
+#[test]
+fn notifications_are_linked_on_standalone_apple_hosts_and_web() {
+    let entry = br#"use scheduleLocal from "@exact/notifications"
+component App:
+  action remind:
+    scheduleLocal(id="review", title="Read", body="Chapter 3", requestPermission=true)
+  view:
+    button "Notify" press=remind
+"#;
+    let manifest = br#"{
+      "app": {"id": "dev.exact.sample", "name": "Sample"},
+      "packages": ["@exact/notifications"],
+      "grants": ["notifications.deliver"]
+    }"#;
+    for op in ["exact check ios", "exact check macos", "exact check web"] {
+        let (out, _) = run(op, &[("app.json", manifest), ("app.contract", entry)]);
+        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    }
+}
+
+#[test]
+fn notification_permission_is_scoped_to_the_authored_case() {
+    let manifest = br#"{"app":{"id":"dev.exact.read","name":"Read"},"packages":["@exact/notifications"],"grants":["notifications.deliver"]}"#;
+    let entry = br#"use scheduleLocal from "@exact/notifications"
+component App:
+  action remind:
+    scheduleLocal(id="review", title="Read", body="Chapter 3", requestPermission=true)
+  view:
+    button "Notify" press=remind testId="notify"
+"#;
+    let tests = br#"test "approved":
+  prefer permission.notifications granted
+  tap "notify"
+  expect no failures
+test "blocked":
+  prefer permission.notifications denied
+  tap "notify"
+  expect no failures
+test "absent":
+  tap "notify"
+  expect no failures
+"#;
+    let (out, _) = run(
+        "exact test",
+        &[
+            ("app.json", manifest),
+            ("app.contract", entry),
+            ("app.test.contract", tests),
+        ],
+    );
+    let rows = out.result["tests"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{:?}", out.findings);
+    assert_eq!(rows[0]["failures"], serde_json::json!([]), "{rows:?}");
+    assert!(
+        rows[1]["failures"].to_string().contains("PermissionDenied"),
+        "{rows:?}"
+    );
+    assert!(
+        !rows[2]["failures"].as_array().unwrap().is_empty(),
+        "{rows:?}"
+    );
 }

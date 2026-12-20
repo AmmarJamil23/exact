@@ -1030,10 +1030,12 @@ pub struct WindowFrames {
     pub content: SegmentRect,
     pub display: SegmentRect,
     pub content_safe: SafeAreaInsets,
+    /// Window points per page point for the document allocation.
+    pub page_zoom: f64,
 }
 
 /// Raw AppKit sheet measurements. All frames are in the sheet window's
-/// coordinates. The allocation supplies the pane's own safe area.
+/// coordinates. A zoomed column's layout can use different insets from its native view.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SheetGeometry {
@@ -1041,6 +1043,7 @@ pub struct SheetGeometry {
     pub presenter: SegmentRect,
     pub session: SegmentRect,
     pub display: SegmentRect,
+    pub pane_safe: SafeAreaInsets,
     pub presenter_safe: SafeAreaInsets,
     pub session_safe: SafeAreaInsets,
     pub content: SafeAreaInsets,
@@ -1054,6 +1057,8 @@ pub struct SheetGeometry {
 pub struct WindowInsets {
     pub content: Option<SafeAreaInsets>,
     pub screen: Option<SafeAreaInsets>,
+    /// With a hierarchy, report session, content and screen in window points.
+    /// Without one, the host supplies the logical layout values directly.
     pub frames: Option<WindowFrames>,
     /// Geometry-only reports retain the last system scheme.
     pub system_dark: Option<bool>,

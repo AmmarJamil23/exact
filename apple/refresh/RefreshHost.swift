@@ -224,6 +224,7 @@ final class RefreshHost: NSObject {
   }
 
   func retire(_ id: UInt32, view: UIView?, keepingDisplay: Bool = false) {
+    guard !entries.isEmpty || !nodeByControl.isEmpty else { return }
     if let entry = entries.removeValue(forKey: id) {
       teardown(entry, keepingDisplay: keepingDisplay)
     }

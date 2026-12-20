@@ -2,8 +2,8 @@
 #[cfg(feature = "quads")]
 pub mod hardware;
 use display::{
-    frame::{Clip, Grid},
-    paint::{finish, Label, Native, Quad, View},
+    frame::{inner, Clip, Grid, Radii},
+    paint::{finish, Label, Native, Palette, Quad, View},
     Frame, Rect,
 };
 use exact_scene::{
@@ -179,7 +179,7 @@ impl Drop for Apartment {
 // Bound scratch space even for a paragraph much larger than the viewport.
 const TILE_WIDTH: i32 = 1024;
 const TILE_HEIGHT: i32 = 64;
-type Shape = (Style, Option<f32>, i32, i32, bool, u32);
+type Shape = (Style, Option<f32>, i32, i32, bool, u32, bool);
 
 /// Per-window DirectWrite metrics and drawing on the window's STA thread.
 pub struct Labels {
@@ -247,7 +247,9 @@ impl Labels {
         };
         let centered = label.button || label.field(view);
         let height = paragraph.and_then(|p| p.line_height);
-        let key = (style, height, rect.w, rect.h, centered, alignment);
+        let ellipsis = meta.is_some_and(|m| m.text_overflow == 1)
+            && matches!(style.space, WhiteSpace::Nowrap | WhiteSpace::Pre);
+        let key = (style, height, rect.w, rect.h, centered, alignment, ellipsis);
         // The same layout may still be in a displayed text layer. Set its
         // alignments only on a miss. Every paint recomputes origin and clip.
         let cached = self
@@ -271,6 +273,14 @@ impl Labels {
                 }
                 if centered {
                     layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                }
+                if ellipsis {
+                    let sign = self.measure.factory.CreateEllipsisTrimmingSign(&layout)?;
+                    let trim = DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        ..Default::default()
+                    };
+                    layout.SetTrimming(&trim, &sign)?;
                 }
             }
             if label.text.len() <= 256 {
@@ -472,6 +482,16 @@ fn blend(pixel: &mut u32, bgra: &[u8], opacity: u32) {
 }
 
 impl Native for Labels {
+    fn focus(&self, frame: &mut Frame, rect: Rect, radii: Radii, clip: Clip, palette: Palette) {
+        let scale = self.grid.scale().1;
+        let width = |dips: f32| [((dips * scale).round() as i32).max(1); 4];
+        let outer = width(2.);
+        let ink = palette.pick([0x000000ff, 0xffffffff]);
+        frame.border(rect, radii, outer, [ink; 4], clip);
+        let (rect, radii) = inner(rect, radii, outer);
+        frame.border(rect, radii, width(1.), [ink ^ 0xffffff00; 4], clip);
+    }
+
     fn grid(&self) -> Grid {
         self.grid
     }

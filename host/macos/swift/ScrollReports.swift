@@ -20,6 +20,13 @@ struct MacScrollPolicy: Equatable {
   }
 }
 
+@MainActor protocol MacPull: AnyObject {
+  func begin() -> Bool
+  func update(_ event: NSEvent)
+  func cancel()
+  func remove()
+}
+
 struct MacWheelState {
   var unsentBegan: NSEvent?
   var dragging = false
@@ -47,6 +54,7 @@ struct MacScrollReport {
 }
 
 final class MacScrollReports {
+  var textImages: MacRowImages?
   var deferredDocuments: [ObjectIdentifier: FlippedDocumentView] = [:]
 
   var pending: [UInt32: MacScrollReport] = [:]
@@ -68,11 +76,32 @@ final class MacScrollReports {
   }
 
   func cancel() {
+    textImages = nil
     if let obs = observer { CFRunLoopObserverInvalidate(obs) }
     observer = nil
     needsFlushAfterDrain = false
-    pending.removeAll(keepingCapacity: true)
+    pending.removeAll()
   }
+
+  @MainActor func trimForIdle() {
+    textImages = nil
+    compactMacDict(&deferredDocuments, floor: 16)
+    compactMacDict(&pending, floor: 16)
+    compactMacDict(&quiet, floor: 16)
+    compactMacDict(&due, floor: 16)
+    compactMacArray(&answers, floor: 16)
+  }
+}
+
+@MainActor func trimMacScrollReports(_ host: SessionView) -> Bool {
+  let reports = host.scrollReportsStorage as? MacScrollReports
+  // A held knob can have no pending report until the next clip movement.
+  guard reports?.pending.isEmpty != false, reports?.due.isEmpty != false,
+    reports?.textImages?.active != true,
+    !host.views.values.contains(where: { ($0 as? SceneScrollView)?.isLiveScrolling == true })
+  else { return false }
+  reports?.trimForIdle()
+  return true
 }
 
 @discardableResult

@@ -543,13 +543,19 @@ impl Engine for DeliveryProbe {
 }
 
 #[cfg(exact_host_appkit)]
-#[test]
-fn scrolling_can_publish_at_the_delivery_limit_with_more_replies_waiting() {
+fn scrolling_worker(
+    capacity: usize,
+) -> (
+    Worker<DeliveryProbe>,
+    Receiver<()>,
+    mpsc::Sender<()>,
+    Receiver<()>,
+) {
     let (entered, first) = channel();
     let (release, resume) = channel();
     let (wake, wakes) = channel();
     let worker = Worker::start(
-        2,
+        capacity,
         move || DeliveryProbe {
             frames: true,
             pause_on: Some((1, entered, resume)),
@@ -561,6 +567,45 @@ fn scrolling_can_publish_at_the_delivery_limit_with_more_replies_waiting() {
     )
     .unwrap();
     worker.post_scroll_or_wake(motion(1, 4, 120.)).unwrap();
+    (worker, first, release, wakes)
+}
+
+#[cfg(all(exact_host_appkit, exact_native))]
+#[test]
+fn a_reply_batch_observes_the_wheel_listener_generation() {
+    for generation in [1, 2] {
+        let (worker, first, release, wakes) = scrolling_worker(8);
+        let tick = |g| {
+            native(
+                Target::new(4, 8, g),
+                NativeEvent::Wheel,
+                3,
+                "1,2,0,-3,0,0,changed,0",
+            )
+        };
+        worker.post_pointer_coalesced(tick(1)).unwrap();
+        worker.deliver(1, reply()).unwrap();
+        first.recv_timeout(Duration::from_secs(5)).unwrap();
+        let last_reply = worker.deliver(2, reply()).unwrap();
+        let (last_tick, _) = worker.post_pointer_coalesced(tick(generation)).unwrap();
+        release.send(()).unwrap();
+
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        let frame = worker.drain();
+        let through = if generation == 1 {
+            last_reply
+        } else {
+            last_tick
+        };
+        assert_eq!(frame.revision_through, through);
+        assert_eq!(frame.revision.unwrap().unwrap().utf8, [2]);
+    }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn scrolling_can_publish_at_the_delivery_limit_with_more_replies_waiting() {
+    let (worker, first, release, wakes) = scrolling_worker(2);
     worker.deliver(1, reply()).unwrap();
     first.recv_timeout(Duration::from_secs(5)).unwrap();
     let second = worker.deliver(2, reply()).unwrap();

@@ -88,3 +88,28 @@ fn replacements_keep_live_and_explicit_ranges_separate() {
         (3, 0),
     ]));
 }
+
+#[test]
+fn selection_and_document_clear_leave_replacement_words_to_both_apple_hosts() {
+    use exact_core_engine::{RangeMode, TextRange};
+    let range = TextRange {
+        offsets: [1, 3],
+        mode: RangeMode::Backward,
+        generation: 17,
+        revision: (2_u64 << 32) | 4,
+    };
+    let commands = [
+        HostCommand::TextRange(9, Box::new(range)),
+        HostCommand::RemoveAllRanges,
+    ];
+    assert!(commands.into_iter().flat_map(host_command_wire).eq([
+        (67, 9),
+        (68, 17),
+        (69, 4),
+        (70, 2),
+        (71, 1),
+        (72, 3),
+        (73, 2),
+        (66, 0),
+    ]));
+}

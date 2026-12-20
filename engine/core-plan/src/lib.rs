@@ -9,9 +9,7 @@ extern crate alloc;
 extern crate self as exact_core_plan;
 #[doc(hidden)]
 pub mod vocab;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use vocab::no_std_prelude::*;
+use alloc::{format, string::String, vec, vec::Vec};
 mod catalog;
 /// Identifiers belong to the package. The plan reader must also build without std.
 #[path = "../../../modules/packages/clipboard/src/identity.rs"]
@@ -28,7 +26,7 @@ pub mod baked;
 pub use code::{
     admit_clipboard, clipboard_command, clipboard_module, clipboard_writer_required,
     deferred_evaluation_order, derive_evaluation_order, native_action_entries,
-    resource_evaluation_order, ClipboardSite,
+    resource_evaluation_order, wheel_consumption, ClipboardSite,
 };
 mod code;
 #[cfg(any(exact_host_appkit, exact_key_routes))]
@@ -55,6 +53,7 @@ pub use exact_core_data::{
 };
 pub use exact_core_eval::{untyped, ReadSite, Trap};
 mod field;
+pub use field::style_refusal;
 pub mod live_time;
 mod panels;
 pub use panels::{native_bar, tabs};
@@ -93,7 +92,7 @@ pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, delivery_check_key,
     dialog_commands_required, haptic_commands_required, has_app_sources, list_seek_required,
     needs_dialogs, never_wakes, open_url_required, root_font_command_required,
-    surface_resource_reads,
+    surface_resource_reads, uses_range_frame,
 };
 mod regions;
 mod sites;
@@ -102,7 +101,7 @@ pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use sites::{
     ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
-    needs_clips, needs_date_picker, needs_switch, Site,
+    needs_clips, needs_date_picker, needs_switch, range_inputs, Site,
 };
 pub use sites::{
     button_size, button_size_binding, button_sizes, implicit_control_size, measured_button_style,
@@ -113,7 +112,9 @@ pub use exact_scroll_placement::{
     Ack as PlacementAck, Payload as PlacementPayload, Request as PlacementRequest,
 };
 #[cfg(not(exact_core_no_std))]
-pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
+pub use state::hooks::{geometry_record, ActionHook, CanonicalPlanOptions, RootSettings};
+#[cfg(exact_host_appkit)]
+pub use state::HistoryStep;
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_bar, geometry_chrome,
     geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
@@ -130,20 +131,21 @@ pub const fn supports_colour_roles(column: Option<StyleColumn>) -> bool {
         && !matches!(column, Some(StyleColumn::Ios))
 }
 
-/// Contract `InputEvent` in field order with a collapsed UTF-16 selection.
+/// Contract `InputEvent` in field order with UTF-16 offsets.
 pub fn input_record(
     value: &Value,
     checked: bool,
-    caret: usize,
+    [start, end]: [usize; 2],
+    direction: &str,
     kind: &str,
     data: Option<&str>,
 ) -> Value {
     Value::record(vec![
         value.clone(),
         Value::Bool(checked),
-        Value::Number(caret as f64),
-        Value::Number(caret as f64),
-        Value::str("none"),
+        Value::Number(start as f64),
+        Value::Number(end as f64),
+        Value::str(direction),
         Value::str(kind),
         data.map_or(Value::NONE, |s| Value::some(Value::str(s))),
         Value::Bool(false),
@@ -216,65 +218,55 @@ pub struct Bodies {
 /// validation entry private so only a PlanView can supply a validated plan.
 #[derive(Clone, Copy)]
 pub struct Decoder {
-    validate: for<'a> fn(
-        exact_plan::input::PlanView<'a>,
-        bool,
-    ) -> Result<&'a Plan, exact_plan::PlanError>,
+    validate: exact_plan::input::Validator,
     paged: bool,
+    #[cfg(not(exact_literal_timers))]
+    timer_delays: bool,
 }
 
 impl Decoder {
-    const fn tables(properties: u32) -> u128 {
-        let mut mask = exact_plan::table_id::BASE_MASK;
-        if properties & DECODE_COMPONENTS != 0 {
-            mask |= exact_plan::table_id::COMPONENT_MASK | exact_plan::table_id::FRAMES_MASK;
+    const fn tables(
+        properties: u32,
+        failures: bool,
+        timer_delays: bool,
+    ) -> exact_plan::input::Tables {
+        exact_plan::input::Tables {
+            components: properties & DECODE_COMPONENTS != 0,
+            paginated: properties & PAGINATED != 0,
+            failures,
+            timer_delays,
         }
-        if properties & PAGINATED != 0 {
-            mask |= exact_plan::table_id::PAGINATED_MASK;
-        }
-        mask
     }
 
     pub const fn new(properties: u32, paged: bool) -> Self {
-        Self::select(properties, paged, 0)
+        Self::select(properties, paged, false, false)
     }
 
     pub const fn with_failures(properties: u32, paged: bool) -> Self {
-        Self::select(properties, paged, exact_plan::table_id::FAILURE_MASK)
+        Self::select(properties, paged, true, false)
     }
 
-    const fn select(properties: u32, paged: bool, extra: u128) -> Self {
-        const BASE: u128 = Decoder::tables(0);
-        const COMPONENT: u128 = Decoder::tables(DECODE_COMPONENTS);
-        const RESOURCES: u128 = Decoder::tables(PAGINATED);
-        const ALL: u128 = Decoder::tables(DECODE_COMPONENTS | PAGINATED);
-        const FAILURE: u128 = exact_plan::table_id::FAILURE_MASK;
-        let validate = match Self::tables(properties) | extra {
-            BASE => Self::check::<BASE, BASE>,
-            COMPONENT => Self::check::<COMPONENT, COMPONENT>,
-            RESOURCES => Self::check::<BASE, RESOURCES>,
-            ALL => Self::check::<COMPONENT, ALL>,
-            m if m == BASE | FAILURE => Self::check::<{ BASE | FAILURE }, { BASE | FAILURE }>,
-            m if m == COMPONENT | FAILURE => {
-                Self::check::<{ COMPONENT | FAILURE }, { COMPONENT | FAILURE }>
-            }
-            m if m == RESOURCES | FAILURE => {
-                Self::check::<{ BASE | FAILURE }, { RESOURCES | FAILURE }>
-            }
-            m if m == ALL | FAILURE => Self::check::<{ COMPONENT | FAILURE }, { ALL | FAILURE }>,
-            _ => unreachable!(),
-        };
-        Self { validate, paged }
+    pub const fn with_timer_delays(properties: u32, paged: bool, failures: bool) -> Self {
+        Self::select(properties, paged, failures, true)
     }
 
-    fn check<const ORDINARY: u128, const RESOURCES: u128>(
-        input: exact_plan::input::PlanView<'_>,
-        pages: bool,
-    ) -> Result<&Plan, exact_plan::PlanError> {
-        if pages {
-            input.validated::<RESOURCES>()
-        } else {
-            input.validated::<ORDINARY>()
+    const fn select(properties: u32, paged: bool, failures: bool, timer_delays: bool) -> Self {
+        Self {
+            validate: Self::tables(properties, failures, timer_delays).validator(),
+            paged,
+            #[cfg(not(exact_literal_timers))]
+            timer_delays,
+        }
+    }
+
+    const fn reads_timer_delays(&self) -> bool {
+        #[cfg(exact_literal_timers)]
+        {
+            false
+        }
+        #[cfg(not(exact_literal_timers))]
+        {
+            self.timer_delays
         }
     }
 }
@@ -287,6 +279,8 @@ pub struct Links {
     pub clipboard: Option<fn(&Plan, ClipboardSite<'_>, bool, &mut Option<bool>) -> bool>,
     /// The host may name a metric column distinct from its typography column.
     pub style_column: Option<StyleColumn>,
+    /// The UIKit grouped cell’s text inset in layout units, sampled at session creation.
+    pub uikit_row_inset: Option<i32>,
     /// The plan sets a property whose words select layout, publication or secure input, has a
     /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
     /// table with no unit, makes a call in a guard, toggles display or matches an option, sets a
@@ -353,8 +347,8 @@ pub fn sets_root_font(used: &Counts) -> bool {
 }
 
 #[inline]
-fn android_opener(host: AdmissionHost) -> bool {
-    support::URL_ROWS && host == AdmissionHost::AndroidCanvas
+fn url_opener(host: AdmissionHost, apple: bool, preview: bool) -> bool {
+    preview || apple || (support::URL_ROWS && host == AdmissionHost::AndroidCanvas)
 }
 
 impl Links {
@@ -393,12 +387,12 @@ impl Links {
     /// whenever `DECODE_COMPONENTS` is set on `property_mask` (typed routes OR
     /// compiled components), independently of `COMPONENTS` execution linking.
     pub const fn admitted_tables_mask(&self) -> u128 {
-        let tables = Decoder::tables(self.property_mask);
-        if matches!(self.data, Some(d) if d.failures) {
-            tables | exact_plan::table_id::FAILURE_MASK
-        } else {
-            tables
-        }
+        Decoder::tables(
+            self.property_mask,
+            matches!(self.data, Some(d) if d.failures),
+            self.property_mask & TIMERS != 0 && self.decoder.reads_timer_delays(),
+        )
+        .mask()
     }
 
     pub const fn selection(&self) -> u32 {
@@ -487,16 +481,27 @@ impl Links {
         self.target_lookup::<SELECT>(self.admission_host())
     }
 
+    fn preview(&self, host: AdmissionHost) -> bool {
+        cfg!(not(exact_core_product))
+            && host == AdmissionHost::Portable
+            && self.native.is_some_and(|tables| tables.preview)
+    }
+
     fn target_lookup<const SELECT: u32>(
         self,
         host: AdmissionHost,
     ) -> impl Fn(&str) -> Option<Lower> {
         let host = host.presenter();
+        let preview = self.preview(host);
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
+        let apple = appkit || uikit;
+        let rotation = apple || preview || host == AdmissionHost::AndroidCanvas;
+        let clipboard_writer = self.property_mask & CLIPBOARD_WRITER != 0
+            && (host.supports_clipboard()
+                || host == AdmissionHost::Portable && self.clipboard.is_some());
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
-        let image_errors = uikit
-            || appkit
+        let image_errors = apple
             || host == AdmissionHost::Gtk
             || (host == AdmissionHost::AndroidCanvas
                 && (IMAGE_NODES || SELECT & self.property_mask & IMAGES != 0))
@@ -524,40 +529,55 @@ impl Links {
             }
             let selected = SELECT & self.property_mask;
             let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
+            #[cfg(feature = "desktop-audio")]
+            if host == AdmissionHost::Portable
+                && self.native.is_some_and(|tables| tables.desktop_audio)
+                && matches!(key, "handlers.event.ended" | "handlers.event.error")
+            {
+                return Some(Lower::Metadata);
+            }
+            #[cfg(feature = "text-export")]
+            if host == AdmissionHost::Portable
+                && self.native.is_some_and(|tables| tables.text_export)
+                && key == "command.saveFile.text"
+            {
+                return Some(Lower::Metadata);
+            }
             let terminal = self.style_column == Some(StyleColumn::Terminal);
+            if appkit && !cfg!(exact_core_no_std) && support::APPKIT_SELECTION.contains(&key) {
+                return metadata(!key.starts_with("command.") || selected & HOST_COMMANDS != 0);
+            }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
-                    (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
+                    (rotation || !matches!(key, "style.rotate" | "style.rotate_axis"))
+                        && (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
                         && (host != AdmissionHost::Portable || uikit || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
                         && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
-                .or_else(|| {
-                    (host.supports_clipboard()
-                        && key == "command.copyText"
-                        && self.property_mask & CLIPBOARD_WRITER != 0)
-                        .then_some(Lower::Metadata)
-                })
-                .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
+                .or_else(|| metadata(clipboard_writer && key == "command.copyText"))
+                .or_else(|| metadata(apple && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")))
                 .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
                 .or_else(|| (SELECT & CARRIED != 0).then(|| support::screen(host, key, self.property_mask)).flatten())
-                .or_else(|| metadata(uikit && key == "handlers.event.scrolldragstart"))
+                .or_else(|| metadata(uikit && matches!(key, "handlers.event.scrolldragstart" | "handlers.event.selectionchange")))
                 .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {
-                    (appkit && matches!(key,
+                    (appkit && (matches!(key,
                         "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup"
-                        | "timers.wait.2"))
+                        | "timers.wait.2")
+                        || (support::WHEEL_ROWS && support::APPKIT_WHEEL_EVENTS.contains(&key))))
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| {
                     (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText" | "command.setRangeText"))
-                            || (android_opener(host) && key == "command.openURL")
+                            || (apple && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.selectText" | "command.setRangeText" | "command.setSelectionRange"))
+                            || (url_opener(host, apple, preview) && key == "command.openURL")
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })
                 .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
+                .or_else(|| metadata(self.decoder.reads_timer_delays() && selected & TIMERS != 0 && key == "table.timer_delays"))
                 .or_else(|| metadata(key == "table.mutation_failures" && self.data.is_some_and(|d| d.failures)))
                 .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))
                 .or_else(|| terminal.then(|| terminal::lookup(key)).flatten())
@@ -657,7 +677,8 @@ impl Links {
                     .entry(alloc::format!("opcode.{name}"))
                     .or_default() += 1;
             }
-            if let Some(f) = i.function {
+            if i.op == Opcode::Call {
+                let f = Stdlib::from_wire(i.args[0] as u8).unwrap();
                 let key = alloc::format!("stdlib.{}", f.name());
                 if lookup(&key).is_none() {
                     *admission.missing.entry(key).or_default() += 1;

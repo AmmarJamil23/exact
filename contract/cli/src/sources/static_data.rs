@@ -12,9 +12,15 @@ use crate::CompileError;
 use contract_syntax::ast::vnext::{LoadedDataFile, StaticDataFormat};
 use std::path::{Path, PathBuf};
 
-/// Refuse `data ... from "..."` declarations when compiling raw source text without a file path.
-/// Inline `data name: T = expr` declarations need no external file and are allowed.
-pub(crate) fn check_text_data_decls(file: &contract_syntax::File) -> Result<(), CompileError> {
+/// A raw source string has no directory for build settings or data files.
+pub(crate) fn check_text_inputs(file: &contract_syntax::File) -> Result<(), CompileError> {
+    if let Some((key, span)) = file.vnext().and_then(|v| v.api_settings.first()) {
+        return Err(name_error(
+            "source-line",
+            format!("Compile the app by path to resolve {key} from its app.json settings"),
+            *span,
+        ));
+    }
     if let Some(d) = file.data_decls().iter().find(|d| d.inline_expr.is_none()) {
         return Err(CompileError {
             pass: "use",

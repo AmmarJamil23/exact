@@ -26,15 +26,16 @@ use layout::driver;
 pub use layout::layout_link;
 mod native;
 pub use native::{
-    admit_ios, admit_ios_account, android_style_refusals, app_clipboard_writer, clipboard_writer,
-    emit_appkit, emit_appkit_development, emit_module_development, emit_native,
+    admit_ios, admit_ios_account, android_presenter_refusals, app_clipboard_writer,
+    clipboard_writer, emit_appkit, emit_appkit_development, emit_module_development, emit_native,
     emit_native_with_colours, emit_uikit, emit_uikit_development, emit_uikit_with_sites,
-    enable_plan_updates, AndroidStyleRefusal, UIKIT_PAINT_REPAIR,
+    enable_plan_updates, AndroidPresenterRefusal, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod predicates;
 pub mod reader;
 mod style;
+pub use style::app_accent;
 pub mod tier2;
 
 pub use development::development;
@@ -43,7 +44,7 @@ pub use fonts::{
     plan_uses_select, serialize_custom_font_stacks,
 };
 pub use predicates::{
-    literal_gesture, plan_uses_accent_color, plan_uses_android_transforms,
+    literal_gesture, plan_paints_accent, plan_uses_accent_color, plan_uses_android_transforms,
     plan_uses_border_patterns, plan_uses_color_scheme, plan_uses_colour_roles, plan_uses_dialogs,
     plan_uses_element_scroll, plan_uses_field_commands, plan_uses_growing_textarea,
     plan_uses_host_commands, plan_uses_hrefs, plan_uses_image_events, plan_uses_images,
@@ -130,9 +131,10 @@ const DYNAMIC_STYLES: StyleUnit = StyleUnit {
 /// no metric column and refuses a value one decides; [`dynamic`] is these links for a
 /// session in a column.
 pub const DYNAMIC: Links = Links {
-    decoder: exact_core_plan::Decoder::with_failures(
+    decoder: exact_core_plan::Decoder::with_timer_delays(
         u32::MAX,
         exact_plan::code_pool::PAGING_AVAILABLE,
+        true,
     ),
     product: None,
     clipboard: Some(exact_core_plan::admit_clipboard::<true>),
@@ -158,6 +160,7 @@ pub const DYNAMIC: Links = Links {
         | exact_core_plan::ROOT_FONT
         | exact_core_plan::HOST_COMMANDS,
     style_column: None,
+    uikit_row_inset: None,
     layout: Some(exact_core_layout::driver_all_without_inline),
     body: exact_core_plan::Bodies {
         admits: None,
@@ -479,6 +482,8 @@ fn emit_for_with_sites(
     // Admission and product emission must ask the same metric reader.
     let (style_links, column) = match (terminal_surface, literal_colours, host) {
         (true, _, _) => (terminal(), StyleColumn::Terminal),
+        // Computed choices use the parser directly. Give it the same column as the Android session.
+        (_, false, AdmissionHost::AndroidCanvas) => (dynamic(StyleColumn::Web), StyleColumn::Web),
         (_, false, _) => (DYNAMIC, exact_kernel_style::style::metrics::column()),
         (_, true, AdmissionHost::AppKit) => (APPKIT_LITERAL_COLOURS, StyleColumn::Web),
         _ => (DYNAMIC_LITERAL_COLOURS, StyleColumn::Web),
@@ -619,11 +624,6 @@ fn emit_for_with_sites(
     if host == AdmissionHost::UIKit && !paint_gaps.is_empty() {
         return Err(native::paint_refusal(p, paint_gaps));
     }
-    let decoder = if p.mutation_failures.is_empty() {
-        "new"
-    } else {
-        "with_failures"
-    };
     let mut data = "None".to_owned();
     if uses_data {
         let local = p
@@ -773,9 +773,16 @@ fn emit_for_with_sites(
                 && (plan_uses_element_scroll(p) || has("command.share") || has("command.openURL")),
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
+    let failures = !p.mutation_failures.is_empty();
+    let decoder = if !p.has_timer_delays() {
+        let name = if failures { "with_failures" } else { "new" };
+        format!("{name}({property_mask}, PAGED_CODE)")
+    } else {
+        format!("with_timer_delays({property_mask}, PAGED_CODE, {failures})")
+    };
     writeln!(
         out,
-        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder}({property_mask}, PAGED_CODE),\n    style_column: {style_column},\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
+        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder},\n    style_column: {style_column},\n    uikit_row_inset: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
     )
     .unwrap();
     Ok((out, uses_data))
@@ -942,8 +949,10 @@ fn style_entries(
                         (F::Border(i), V::Role(role)) => {
                             format!("role(exact_core_plan::paint::PaintField::Border({i}), {role})")
                         }
-                        (F::Background, V::Pair(c)) => format!("background({c:?})"),
-                        (F::Border(i), V::Pair(c)) => format!("border({i}, {c:?})"),
+                        (F::Background, V::Accent(c)) if host == AdmissionHost::UIKit => format!("accent_background({c:?})"),
+                        (F::Border(i), V::Accent(c)) if host == AdmissionHost::UIKit => format!("accent_border({i}, {c:?})"),
+                        (F::Background, V::Pair(c) | V::Accent(c)) => format!("background({c:?})"),
+                        (F::Border(i), V::Pair(c) | V::Accent(c)) => format!("border({i}, {c:?})"),
                         (F::Border(i), V::Current) => format!("border_current({i})"),
                         (F::Fill, c @ (V::None | V::Current | V::Pair(_) | V::Role(_))) => {
                             format!("fill(exact_core_plan::paint::VectorColor::{c:?})")

@@ -29,6 +29,7 @@ exact_core_plan::Links {
     property_mask: 128,
     decoder: exact_core_plan::Decoder::new(128, PAGED_CODE),
     style_column: None,
+    uikit_row_inset: None,
     run: Some(exact_core_eval::run),
     layout: Some(exact_core_layout::driver_block_without_inline),
     routes: None,

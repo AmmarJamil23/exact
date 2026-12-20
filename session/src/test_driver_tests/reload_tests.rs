@@ -50,7 +50,7 @@ test "fresh install":
 #[test]
 fn seeded_invalid_settings_fail_before_open_instead_of_taking_the_default() {
     let dir = Dir::fresh().unwrap();
-    let limit = exact_plan_observe::PERSIST_LIMIT;
+    let limit = 256 * 1024;
     let full = "ø".repeat((limit - 2) / 2);
     let source = format!(
         r#"component App:
@@ -303,4 +303,8 @@ test "unknown name":
     {
         assert!(row.1[0].contains(word), "{row:?}");
     }
+    let launch = &out.findings[0];
+    assert_eq!(launch.lost.as_deref(), Some("Nothing ran."));
+    assert!(launch.actual.is_none());
+    assert_eq!(out.findings[3].lost.as_deref(), Some("The test failed."));
 }

@@ -48,6 +48,7 @@ final class Snapshot {
   var link = ExactSceneHref()
   var published = ExactSceneNode()
   var path = "/first"
+  func sideText(_ id: UInt32, _ table: Table) -> String { path }
   var covered = false
   func row(_ id: UInt32, _ table: Table) -> ExactSceneHref? { link }
   func node(_ id: UInt32) -> ExactSceneNode? { published }
@@ -56,7 +57,6 @@ final class Snapshot {
   }
   func inert(_ id: UInt32) -> Bool { covered }
 }
-func appHrefValue(_ scene: Snapshot, _ id: UInt32) -> String { scene.path }
 @MainActor
 func postAppNativeEvent(
   _ host: SessionView, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String,

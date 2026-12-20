@@ -2,9 +2,6 @@
 //! `clamp()`, `env()`). Unlinked products (such as `#![no_std]` `hello`) carry
 //! `math: None` and link zero bytes of comparison-tree evaluation.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_core::{
     layout_seam::{FontCalculation, LayoutEnv},
     style_ir::{BodyFont, ComputedStyle, StyleValue},
@@ -116,6 +113,12 @@ impl MathEnv<'_> {
 
     fn window_edge(&self, edge: u8) -> Option<f64> {
         let value = *self.safe_area.get(usize::from(edge))?;
+        self.mark_read(|r| r.window |= 1 << edge);
+        Some(f64::from(value))
+    }
+
+    fn window_region(&self, region: u8, edge: u8) -> Option<f64> {
+        let value = self.regions.inset_or(region, edge, self.safe_area)?;
         self.mark_read(|r| r.window |= 1 << edge);
         Some(f64::from(value))
     }
@@ -326,14 +329,10 @@ fn px_leaf(op: MathOp, env: &MathEnv<'_>) -> Option<Option<f64>> {
             Some(f64::from(env.pane.map_or(0, |q| q.bar[side])) / 64.)
         }
         MathOp::EnvInset(edge) => env.window_edge(edge),
-        MathOp::Region(region, edge) => env
-            .regions
-            .inset_or(region, edge, env.safe_area)
-            .map(f64::from),
-        MathOp::RegionPlus(region, edge, plus) => env
-            .regions
-            .inset_or(region, edge, env.safe_area)
-            .map(|v| f64::from(v) + f64::from(plus)),
+        MathOp::Region(region, edge) => env.window_region(region, edge),
+        MathOp::RegionPlus(region, edge, plus) => {
+            env.window_region(region, edge).map(|v| v + f64::from(plus))
+        }
         MathOp::Segment(var, x, y) => segment_wide(env, var, x, y),
         MathOp::SegmentPlus(var, x, y, plus) => {
             segment_wide(env, var, x, y).map(|v| v + f64::from(plus))

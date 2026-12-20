@@ -1,6 +1,4 @@
-//! A product on the incremental core (LLP 1190 C8): the links generated for its plan and
-//! the Apple session's archive built for them, in place of a catalogue archive. The
-//! current engine stays every product's default; this is a second, explicit build.
+//! Select a catalogue session or compile the links for a dedicated product (LLP 1190 C8).
 use super::*;
 
 const FIX: [&str; 7] = [
@@ -48,6 +46,7 @@ pub(super) struct Selected {
     pub(super) module_host: bool,
     pub(super) packages: super::native_views::local::Packages,
     development: bool,
+    text_root: bool,
     own: Option<Own>,
     observed: bool,
     stress_lab: bool,
@@ -69,14 +68,18 @@ pub(super) struct Selected {
     pub(super) bar_menus: bool,
     pub(super) arrangement: bool,
     pub(super) key_routes: bool,
+    pub(super) selection_events: bool,
     pub(super) file_picker: bool,
     pub(super) bound_path: bool,
     pub(super) date_picker: bool,
     select_control: bool,
     switch_control: bool,
+    pub(super) grouped_rows: bool,
     wall_clock: bool,
+    bundle_version: bool,
     pub(super) button_metrics: bool,
     root_settings: bool,
+    timer_delays: bool,
     links: Option<String>,
 }
 
@@ -152,7 +155,12 @@ pub fn build_app_core_from(options: Options, app: &str, source: &Path) -> Result
     product_for(options, app, source, Own::Core, false)
 }
 
-/// Link a standalone Simulator app under the identity declared in its manifest.
+/// Link an app selected by source path, preserving the identity declared in app.json.
+pub fn build_path(options: Options, app: &str, source: &Path, core: bool) -> Result<Product> {
+    options.link_standalone(app, source, BuildAction::LinkPath { core })
+}
+
+/// Require an explicit identity for a standalone Simulator app.
 pub fn build_simulator_app(app: &str, source: &Path) -> Result<Product> {
     Options::release(true).link_standalone(app, source, BuildAction::LinkSimulatorApp)
 }
@@ -201,7 +209,9 @@ impl Selected {
     pub(super) fn of(action: &BuildAction<'_>) -> Self {
         let (own, observed) = match action {
             BuildAction::ModuleHost(_) => (Some(Own::DynamicCore), false),
-            BuildAction::LinkSimulatorApp => (Some(Own::Core), false),
+            BuildAction::LinkPath { core: true } | BuildAction::LinkSimulatorApp => {
+                (Some(Own::Core), false)
+            }
             BuildAction::LinkOwn(own) => (Some(*own), false),
             BuildAction::LinkObserved(own) => (Some(*own), true),
             _ => (None, false),
@@ -231,6 +241,10 @@ impl Selected {
         manifest: &serde_json::Value,
         standalone: bool,
     ) -> std::result::Result<(), String> {
+        self.timer_delays = plan.has_timer_delays();
+        if standalone && self.timer_delays && self.own.is_none() {
+            self.own = Some(Own::Core);
+        }
         self.button_metrics = super::button_metrics::sized(plan);
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
         self.audio = crate::admit::audio(plan, manifest, per_app)?;
@@ -265,8 +279,18 @@ impl Selected {
             }
             self.orientationlock = true;
         }
+        let hatches = self.packages.has_hatches();
+        if hatches && !per_app {
+            return Err("UIKit element hatches require a per-app standalone UIKit archive".into());
+        }
         let screen = self.wakelock || self.orientationlock;
-        if !self.audio && !local && !self.clipboard_writer && !screen && !self.button_metrics {
+        if !self.audio
+            && !local
+            && !hatches
+            && !self.clipboard_writer
+            && !screen
+            && !self.button_metrics
+        {
             return Ok(());
         }
         match self.own {
@@ -280,6 +304,47 @@ impl Selected {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn configure_plan_providers(
+        &mut self,
+        plan: &exact_plan::Plan,
+        manifest: &serde_json::Value,
+        (has_canvas, resident, origin): (bool, bool, bool),
+    ) -> Result<()> {
+        super::native_views::configure(&mut self.packages, has_canvas, resident)?;
+        if self.module_host {
+            self.packages.enable_installed_abi();
+        }
+        let standalone = !resident && !origin && !has_canvas && !self.worlds;
+        self.select_app_providers(plan, manifest, standalone)
+            .map_err(Into::into)
+    }
+
+    #[cfg(test)]
+    pub(super) fn select_plan_providers(
+        &mut self,
+        plan: &exact_plan::Plan,
+        manifest: &serde_json::Value,
+        app_dir: &Path,
+        flags: (bool, bool, bool),
+    ) -> Result<()> {
+        self.packages = super::native_views::local::ios(plan, app_dir)?;
+        self.configure_plan_providers(plan, manifest, flags)
+    }
+
+    pub(super) fn select_session_archive(
+        &self,
+        plan: Option<&exact_plan::Plan>,
+        dedicated_base: bool,
+        ibex_carrier: bool,
+        development_app: Option<&Path>,
+    ) -> (bool, Option<SessionArchive>) {
+        let dedicated = self.is_some() || dedicated_base;
+        let archive = plan
+            .filter(|_| !dedicated)
+            .and_then(|plan| SessionArchive::for_plan(plan, ibex_carrier, development_app));
+        (dedicated, archive)
     }
 
     /// Auto-promotes an ordinary or core product to Tier-2 inline text (`LLP 1186.003` D1)
@@ -388,6 +453,21 @@ impl Selected {
         self.module_host || self.is_dynamic_core()
     }
 
+    pub(super) fn base_session(&mut self, plan: &exact_plan::Plan) -> &'static str {
+        self.text_root = !self.development
+            && !self.packages.selected()
+            && !self.delivery_check
+            && exact_core_plan::plain_text_root(plan)
+            && plan.populated_tables_mask() & !exact_plan::input::TEXT_ROOT_TABLES == 0;
+        if self.text_root {
+            "session"
+        } else {
+            // Transport exports the general session. Without a request entry
+            // the linker strips the carrier.
+            "transport"
+        }
+    }
+
     pub(super) fn select_plan_updates(&mut self, updates: bool) {
         if let (true, Some(links)) = (updates, &mut self.links) {
             exact_core_link::enable_plan_updates(links);
@@ -430,13 +510,15 @@ impl Selected {
         registry: &mut String,
     ) -> Result<()> {
         self.switch_control = exact_core_plan::needs_switch(plan);
-        if !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
+        self.grouped_rows = exact_core_plan::presentation::has_grouped_rows(plan);
+        if !self.text_root && !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
             return Ok(());
         }
         if matches!(self.own, Some(Own::Core | Own::Tier2)) {
             self.images = images;
             self.select_control = exact_core_link::plan_uses_select(plan);
             self.key_routes = crate::selection::window_keys(plan);
+            self.bundle_version = exact_core_plan::host_facts::reads_bundle_version(plan);
             self.wall_clock = exact_origin_state::time::reads_wall_clock(plan);
             self.root_settings = plan.root_settings_required();
             let mut gaps = Vec::new();
@@ -507,6 +589,11 @@ impl Selected {
         };
         let image_shims = if images { CORE_IMAGE_SHIMS } else { "" };
         *registry = format!("import UIKit\n{OPENS}\n{entries}{image_shims}");
+        if self.text_root {
+            registry.push_str(
+                "@inline(__always) func fixedTextRoot(_: SessionView) -> Bool { true }\n",
+            );
+        }
         Ok(())
     }
 
@@ -578,15 +665,20 @@ impl Selected {
             audio: self.audio,
             bar_menus: self.bar_menus,
             arrangement: self.arrangement,
+            hatches: self.packages.has_hatches(),
             key_routes: self.key_routes,
+            selection_events: self.selection_events,
             file_picker: self.file_picker,
             bound_path: self.bound_path,
             date_picker: self.date_picker,
             select_control: self.select_control,
             switch_control: self.switch_control,
+            grouped_rows: self.grouped_rows,
             wall_clock: self.wall_clock,
+            bundle_version: self.bundle_version || self.delivery_check,
             button_metrics: self.button_metrics,
             root_settings: self.root_settings,
+            timer_delays: self.timer_delays,
             ..Default::default()
         }
     }
@@ -626,7 +718,7 @@ const OPENS: &str = "func appLinks(_ openAtCreation: Bool = true) -> UnsafeMutab
 /// Core products with images publish `ImageSource` and `ImageStyle` directly through the
 /// primary scene tables, so `ImageHost.swift` reads sources from `exact_snapshot_side_text`
 /// without linking the companion image archive.
-const CORE_IMAGE_SHIMS: &str = "\
+pub(super) const CORE_IMAGE_SHIMS: &str = "\
 func exact_images_snapshot_source(_ raw: UnsafeRawPointer?, _ id: UInt32, _ count: UnsafeMutablePointer<Int>?) -> UnsafePointer<UInt8>? {
   exact_snapshot_side_text(raw, SceneTable.imagesource.rawValue, UInt64(id), count)
 }
@@ -688,7 +780,7 @@ pub fn link_wall_clock(header: &mut String, swift: &mut String, worker: bool, or
 }
 
 /// The directory, under a product's own, that its session archive is built in, and the
-/// cfg that selects the core in it. No catalogue recipe has either.
+/// cfg that selects the core in it. The catalogue shares the cfg for fixed text.
 const DIRECTORY: &str = "rust-core";
 const DIRECTORY_TIER2: &str = "rust-core-tier2";
 const DYNAMIC_DIRECTORY: &str = "rust-core-dynamic";
@@ -699,24 +791,14 @@ const TIER2_TEXT: &str = "exact_tier2_text";
 
 fn core_archive_args(directory: &str, target: &str, piece: &str) -> Vec<String> {
     let (package, _) = package_for(piece).expect("admitted core product piece");
-    strings(&[
+    let mut args = strings(&[
         "rustc",
         "--locked",
         "--offline",
         "--message-format=json-render-diagnostics",
-        "-p",
-        package,
-        "--release",
-        "--lib",
-        "--target",
-        target,
-        "--crate-type",
-        "staticlib",
-        "--target-dir",
-        directory,
-        "--config",
-        catalogue::RELEASE_CONFIG,
-    ])
+    ]);
+    args.extend(staticlib_args(target, directory, package));
+    args
 }
 
 fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>) -> Vec<String> {
@@ -774,8 +856,10 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         (plan.worlds, "exact_apple_world"),
         (plan.tier2, TIER2_TEXT),
         (plan.switch_control, "exact_switch_control"),
+        (plan.grouped_rows, "exact_grouped_rows"),
         (plan.root_settings, "exact_root_settings"),
         (plan.wall_clock, "exact_wall_clock"),
+        (plan.bundle_version, "exact_bundle_version"),
     ] {
         if enabled {
             flags.extend(["--cfg", flag]);
@@ -785,11 +869,13 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         flags.extend(["--cfg", SELECTS]);
         for (enabled, flag) in [
             (plan.delivery_check, "exact_delivery_check"),
+            (!plan.timer_delays, "exact_literal_timers"),
             (plan.button_metrics, "exact_button_metrics"),
             (plan.select_control, "exact_select_control"),
             (plan.key_routes, "exact_key_routes"),
             (plan.bar_menus, "exact_bar_menus"),
             (plan.arrangement, "exact_arrangement"),
+            (plan.hatches, "exact_hatches"),
             (plan.file_picker, "exact_file_input"),
             (plan.bound_path, "exact_bound_path"),
             (plan.date_picker, "exact_date_input"),
@@ -810,14 +896,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     for cfg in host_cfgs(plan, links) {
         flags.extend(["--cfg", cfg]);
     }
-    if !plan.development && plan.target.ends_with("-darwin") {
-        // Keep the speed profile for engine, layout and UTF-8 validation.
-        flags.extend([
-            "-Cpasses=mergefunc",
-            "-Cllvm-args=-mergefunc-use-aliases",
-            "-Cllvm-args=-tail-merge-size=2",
-        ]);
-    }
+    flags.extend_from_slice(macos_release_flags(target, plan.development));
     push_rustflags(&mut args, &flags);
     args
 }
@@ -841,6 +920,7 @@ fn dynamic_recipe(
     for cfg in [
         SELECTS,
         DYNAMIC,
+        "exact_selection_events",
         "exact_bar_menus",
         "exact_arrangement",
         "exact_date_input",
@@ -852,9 +932,10 @@ fn dynamic_recipe(
         flags.extend(["--cfg", "exact_bound_path"]);
     }
     if !extra_cfgs.contains(&"exact_host_appkit") {
-        flags.extend(["--cfg", "exact_key_routes"]);
+        flags.extend(["--cfg", IOS_DEVELOPMENT, "--cfg", "exact_key_routes"]);
         flags.extend(["--cfg", "exact_file_input"]);
         flags.extend(["--cfg", "exact_switch_control"]);
+        flags.extend(["--cfg", "exact_grouped_rows"]);
         flags.extend(["--cfg", "exact_select_control"]);
     }
     catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
@@ -945,6 +1026,8 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
+    pub selection_events: bool,
+    pub mac_replacements: bool,
     pub mac_markdown: bool,
     pub geometry_observers: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
@@ -960,15 +1043,19 @@ pub struct CoreArchivePlan {
     pub audio: bool,
     pub bar_menus: bool,
     pub arrangement: bool,
+    pub hatches: bool,
     pub key_routes: bool,
     pub file_picker: bool,
     pub bound_path: bool,
     pub date_picker: bool,
     pub select_control: bool,
     pub switch_control: bool,
+    pub grouped_rows: bool,
     pub wall_clock: bool,
+    pub bundle_version: bool,
     pub button_metrics: bool,
     pub root_settings: bool,
+    pub timer_delays: bool,
     pub mac_store: Option<PathBuf>,
     pub mac_store_package: Option<mac_store::Package>,
     /// Names of app calls routed to the native store.
@@ -981,6 +1068,7 @@ impl CoreArchivePlan {
     pub fn uses_no_std(&self) -> bool {
         !self.development
             && !self.host_requires_std
+            && !self.bundle_version
             && !self.root_settings
             && !self.button_metrics
             && !self.images
@@ -1004,8 +1092,11 @@ pub fn core_archive_recipe(
     links_path: Option<&str>,
 ) -> Result<Vec<String>> {
     admit(plan.development, &plan.catalogue, &plan.piece)?;
-    if links_path.is_none() && (plan.audio || plan.wakelock || plan.orientationlock) {
-        return Err("Generate per-app links for audio, wakelock or orientationlock.".into());
+    if links_path.is_none() && (plan.audio || plan.hatches || plan.wakelock || plan.orientationlock)
+    {
+        return Err(
+            "Generate per-app links for audio, hatches, wakelock or orientationlock.".into(),
+        );
     }
     let mut args = recipe_for_plan(directory, plan, links_path);
     if plan.debug_info {
@@ -1018,36 +1109,30 @@ pub fn core_archive_recipe(
 }
 
 fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static str> {
-    let mut extra_cfgs = Vec::new();
-    if plan.mac_store.is_some() {
-        extra_cfgs.push("exact_mac_store");
-    }
-    if plan.literal_colours {
-        extra_cfgs.push("exact_no_scene_colours");
-    }
-    if plan.appkit_host {
-        extra_cfgs.push("exact_host_appkit");
-        if plan.development && links_path.is_none() && (plan.app_modules || plan.app_module_views) {
-            extra_cfgs.extend([SELECTS, DYNAMIC]);
-        }
-        if plan.geometry_observers {
-            extra_cfgs.push("exact_geometry_observers");
-        }
-        if plan.mac_markdown {
-            extra_cfgs.push("exact_mac_markdown");
-        }
-        if plan.mac_reader {
-            extra_cfgs.push("exact_mac_reader");
-        }
-        if plan.piece == "inputs" && plan.app_modules {
-            extra_cfgs.push("exact_mac_modules");
-        }
-        // The inputs archive accepts owned replies from either Mac provider.
-        if plan.piece == "inputs" && (plan.ibex_carrier || plan.mac_store.is_some()) {
-            extra_cfgs.push("exact_mac_calls");
-        }
-    }
-    extra_cfgs
+    let dynamic =
+        plan.development && links_path.is_none() && (plan.app_modules || plan.app_module_views);
+    let inputs = plan.piece == "inputs";
+    let calls = inputs && (plan.ibex_carrier || plan.mac_store.is_some());
+    let mac = plan.appkit_host;
+    [
+        (!mac && plan.development, IOS_DEVELOPMENT),
+        (plan.mac_store.is_some(), "exact_mac_store"),
+        (plan.literal_colours, "exact_no_scene_colours"),
+        (mac, "exact_host_appkit"),
+        (mac && dynamic, SELECTS),
+        (mac && dynamic, DYNAMIC),
+        (mac && plan.geometry_observers, "exact_geometry_observers"),
+        (mac && plan.mac_markdown, "exact_mac_markdown"),
+        (plan.selection_events, "exact_selection_events"),
+        (mac && plan.selection_events, "exact_mac_selection"),
+        (mac && plan.mac_replacements, "exact_mac_replacements"),
+        (mac && plan.mac_reader, "exact_mac_reader"),
+        (mac && inputs && plan.app_modules, "exact_mac_modules"),
+        (mac && calls, "exact_mac_calls"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, flag)| enabled.then_some(flag))
+    .collect()
 }
 
 /// Build a stampable dynamic-core staticlib archive for a target (`aarch64-apple-darwin` on macOS)
@@ -1067,6 +1152,7 @@ pub fn build_target_dynamic_core_archive(
         cfgs.extend([
             "exact_host_appkit",
             "exact_mac_markdown",
+            "exact_mac_selection",
             "exact_geometry_observers",
         ]);
     }
@@ -1124,22 +1210,39 @@ fn archive(out: &Path, plan: &CoreArchivePlan, links_source: Option<&str>) -> Re
         .ok_or_else(|| Failure::Internal(format!("Cargo reported no {library} archive")))
 }
 
-/// The chosen static library, where Cargo's own messages say it wrote it.
-pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf> {
-    let archives = messages
+// Escapes can hide a matching name or reason from the plain-text filter.
+pub(super) fn artifacts<'a>(
+    messages: &'a str,
+    needle: &'a str,
+) -> impl Iterator<Item = serde_json::Value> + 'a {
+    messages
         .lines()
+        .filter(move |line| {
+            line.contains('\\') || line.contains(needle) && line.contains("\"compiler-artifact\"")
+        })
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|row| row["reason"] == "compiler-artifact" && row["target"]["name"] == library)
+        .filter(|row| row["reason"] == "compiler-artifact")
+}
+
+pub(super) fn archives<'a>(
+    messages: &'a str,
+    library: &'a str,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    artifacts(messages, library)
+        .filter(move |row| row["target"]["name"] == library)
         .filter_map(|row| {
-            let files = row["filenames"].as_array()?;
-            let archive = |path: &&str| Path::new(path).extension().is_some_and(|e| e == "a");
-            files
+            row["filenames"]
+                .as_array()?
                 .iter()
                 .filter_map(|path| path.as_str())
-                .find(archive)
+                .find(|path| Path::new(path).extension().is_some_and(|e| e == "a"))
                 .map(PathBuf::from)
-        });
-    archives.last()
+        })
+}
+
+/// The chosen static library, where Cargo's own messages say it wrote it.
+pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf> {
+    archives(messages, library).last()
 }
 
 #[cfg(test)]
@@ -1157,3 +1260,7 @@ mod orientationlock_tests;
 #[cfg(test)]
 #[path = "audio_tests.rs"]
 mod audio_tests;
+
+#[cfg(test)]
+#[path = "hatches_tests.rs"]
+mod hatches_tests;

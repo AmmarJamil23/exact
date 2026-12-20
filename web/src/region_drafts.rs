@@ -155,17 +155,6 @@ pub(super) fn split_drafts(
         };
         format!("const regionViews=new Map(),regionLoads=new Map();{factory}const view={view}")
     };
-    let slots = resource::slots(plan);
-    let excluded = if crate::routes::visit_state(plan) {
-        crate::visit_writes::indices(plan, slots, &census.visit_excluded)?
-    } else {
-        Vec::new()
-    };
-    let mut live = String::new();
-    for index in excluded {
-        // The visit snapshot must still see the declaration.
-        live.push_str(&format!("s{index}=regionState.slots[{index}]??s{index};"));
-    }
     // Each template reads the session through one context argument; what the session binds
     // and rebinds is read from the session module itself.
     let draft = Handoff {
@@ -175,7 +164,7 @@ pub(super) fn split_drafts(
         paths: "{}",
         ..Default::default()
     };
-    let draft = continuation(script, document, &view_for("{}"), &live, draft, false)?;
+    let draft = continuation(script, document, &view_for("{}"), draft, false)?;
     let (modules, context) = crate::chunk_api::close_templates(&raw_templates, &draft)?;
     let templates: BTreeMap<_, _> = modules
         .iter()
@@ -213,15 +202,14 @@ pub(super) fn split_drafts(
         let Some(document) = scripts.get(file) else {
             continue;
         };
-        let original = String::from_utf8(files[file].clone()).map_err(|e| e.to_string())?;
+        let original_bytes = &files[file];
+        let _ = std::str::from_utf8(original_bytes).map_err(|e| e.to_string())?;
         let start = document
             .activation
             .start
             .checked_sub(document.shape_bytes)
             .ok_or("Document shape table range")?;
         let activation = start..document.activation.end;
-        let before = &original[..start];
-        let after = &original[document.activation.end..];
         let runner = if document.draft.is_none() {
             Some(plan.boot(url).map_err(|d| d.message)?)
         } else {
@@ -345,7 +333,8 @@ pub(super) fn split_drafts(
             cold::attach_stack(plan, index, runner.as_ref(), &mut code, true, false)?;
             carries_timers |= !timers.is_empty();
             outcome.shells.push((file.clone(), shell.clone()));
-            files.insert(shell.clone(), original.clone().into_bytes());
+            let copy = files[file].clone();
+            files.insert(shell.clone(), copy);
             cold_documents.push((
                 shell.clone(),
                 activation.clone(),
@@ -375,7 +364,11 @@ pub(super) fn split_drafts(
             cold_documents.push((file.clone(), activation, code, source, needs_cover, index));
         } else {
             outcome.stripped.insert(file.clone());
-            files.insert(file.clone(), format!("{before}{after}").into_bytes());
+            let bytes = &files[file];
+            let mut stripped = Vec::with_capacity(start + (bytes.len() - document.activation.end));
+            stripped.extend_from_slice(&bytes[..start]);
+            stripped.extend_from_slice(&bytes[document.activation.end..]);
+            files.insert(file.clone(), stripped);
         }
     }
     if !query_shells.is_empty() {
@@ -410,14 +403,13 @@ pub(super) fn split_drafts(
     }
     if !cold_documents.is_empty() {
         // Keep the original prelude when it serves every cold document.
-        let keep_covering = document.edits.iter().any(|edit| edit.covering)
+        let keep_covering = document.edits.iter().any(super::Edit::removes_cover)
             && cold_documents.iter().all(|(_, _, _, _, needs, _)| *needs);
         let covering = !keep_covering && cold_documents.iter().any(|(_, _, _, _, needs, _)| *needs);
         let continuation = continuation(
             script,
             document,
             &view,
-            &live,
             Handoff {
                 literal_build,
                 redirects,

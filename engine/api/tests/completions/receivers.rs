@@ -153,6 +153,24 @@ fn scene_kinds(key: &str, ty: &str, native: bool) -> BTreeSet<String> {
         .collect()
 }
 
+#[cfg(exact_native)]
+#[test]
+fn wheel_and_history_follow_the_existing_native_events() {
+    use exact_scene::NativeEvent;
+
+    assert_eq!(NativeEvent::ScrollDragStart as u32, 40);
+    assert_eq!(NativeEvent::Toggle as u32, 41);
+    #[cfg(exact_geometry_observers)]
+    {
+        assert_eq!(NativeEvent::Resize as u32, 42);
+        assert_eq!(NativeEvent::Intersect as u32, 43);
+    }
+    assert_eq!(NativeEvent::SelectionChange as u32, 44);
+    assert_eq!(NativeEvent::RangeReplacement as u32, 45);
+    assert_eq!(NativeEvent::Wheel as u32, 46);
+    assert_eq!(NativeEvent::HistorySwipe as u32, 47);
+}
+
 pub fn current() -> BTreeSet<String> {
     let mut found = enum_names::names::<exact_engine_api::Event>("exact_engine_api::Event");
     found.extend(enum_names::names::<exact_engine_api::Reply>(
@@ -170,6 +188,9 @@ pub fn current() -> BTreeSet<String> {
         let kinds = enum_names::names::<exact_scene::NativeEvent>("exact_scene::NativeEvent");
         let core = scene_kinds("native_events", "NativeEvent", true);
         let mut selected = core.clone();
+        if cfg!(exact_geometry_observers) {
+            selected.extend(scene_kinds("geometry_events", "NativeEvent", true));
+        }
         if cfg!(exact_canvas_field_events) {
             selected.extend(scene_kinds("native_field_events", "NativeEvent", true));
         }
@@ -177,7 +198,7 @@ pub fn current() -> BTreeSet<String> {
             kinds, selected,
             "the compiled native product accepts the complete declaration table"
         );
-        // The inventory lists core configurations; the native matrix exercises field events too.
+        // The native matrix also checks optional events outside the core configurations.
         found.extend(core);
     }
     for (file, namespace) in [

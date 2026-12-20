@@ -1,27 +1,34 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use super::*;
 use exact_core::{scene_delta::Properties, SlotId};
-#[cfg(not(exact_core_product))]
-pub(crate) use exact_core_plan::input_record;
 use exact_core_plan::vocab::PropId;
-use exact_engine_api::{Verdict, Write};
-use exact_plan::{EventKind, Value};
-use exact_scene::Kind;
+
+fn control_event(value: &Value, checked: bool) -> Value {
+    exact_core_plan::input_record(value, checked, [0, 0], "none", "", None)
+}
+
+#[cfg(any(not(exact_core_product), exact_native, feature = "form-controls"))]
+fn toggle_event(props: &Properties, checked: bool) -> Value {
+    use exact_core::scene_delta::StringProperty;
+    // An explicit empty value stays empty. Only an omitted value defaults to "on".
+    let value = props
+        .string(StringProperty::Value)
+        .map_or_else(|| Value::str("on"), |text| text.with_str(Value::str));
+    control_event(&value, checked)
+}
 
 #[cfg(any(exact_native, all(feature = "form-controls", not(exact_core_no_std))))]
-pub(crate) fn payload(
+pub(crate) fn control_args(
     node_kind: Option<Kind>,
     value: &str,
     properties: impl FnOnce() -> Option<Properties>,
-) -> Option<(Value, String)> {
+) -> Option<(Value, Value)> {
     Some(match node_kind {
         Some(Kind::Checkbox | Kind::Switch) => {
-            let b = matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "1" | "on"
-            );
-            (Value::Bool(b), b.to_string())
+            let value = value.trim();
+            let checked = value == "1"
+                || value.eq_ignore_ascii_case("true")
+                || value.eq_ignore_ascii_case("on");
+            (Value::Bool(checked), toggle_event(&properties()?, checked))
         }
         #[cfg(any(
             not(exact_core_product),
@@ -32,7 +39,7 @@ pub(crate) fn payload(
             let multiple =
                 properties().is_some_and(|props| props.flag(PropId::Multiple as u16) == Some(true));
             let files = picked_files(value, multiple)?;
-            (files, String::new())
+            (files, control_event(&Value::str(""), false))
         }
         Some(Kind::Range) => {
             let parsed = value.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
@@ -42,9 +49,14 @@ pub(crate) fn payload(
                     crate::carried::sanitize_range_value(min, max, step, parsed)
                 })
                 .unwrap_or(parsed);
-            (Value::Number(sanitized), format!("{sanitized}"))
+            let text = Value::str(&format!("{sanitized}"));
+            (Value::Number(sanitized), control_event(&text, false))
         }
-        _ => (Value::str(value), value.to_owned()),
+        _ => {
+            let text = Value::str(value);
+            let record = control_event(&text, false);
+            (text, record)
+        }
     })
 }
 
@@ -142,20 +154,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: crate::DataPath,
 {
-    pub(crate) fn deliver_control_event(
-        &mut self,
-        id: SlotId,
-        kind: EventKind,
-        payload: Value,
-        input_record: Value,
-        writes: &mut Vec<Write>,
-    ) -> Verdict {
-        let sample = self.prepare_input();
-        let session = self.session.as_mut().expect("mounted target");
-        let result = session.dispatch_control_event(id, kind, payload, input_record, sample);
-        self.finish_input(id, kind, result, writes)
-    }
-
     #[cfg(any(not(exact_core_product), exact_date_input))]
     fn control_events(&self, id: SlotId, commit: bool) -> (bool, bool) {
         use EventKind::{Change, Input};
@@ -178,8 +176,9 @@ where
     ) -> Verdict {
         use EventKind::{Change, Input};
         let (has_input, has_change) = events;
+        let args = [payload, record];
         if !has_input && has_change {
-            return self.deliver_control_event(id, Change, payload, record, writes);
+            return self.deliver_action_args(id, Change, &args, writes);
         }
         #[cfg(all(
             feature = "form-controls",
@@ -190,8 +189,7 @@ where
             .as_ref()
             .and_then(|s| s.open_modals()?.last())
             .cloned();
-        let verdict =
-            self.deliver_control_event(id, Input, payload.clone(), record.clone(), writes);
+        let verdict = self.deliver_action_args(id, Input, &args, writes);
         if verdict != Verdict::Accepted || !has_change {
             return verdict;
         }
@@ -216,8 +214,7 @@ where
         });
         if still_live {
             let refused_before = self.log.refused.len();
-            if self.deliver_control_event(id, Change, payload, record, writes) != Verdict::Accepted
-            {
+            if self.deliver_action_args(id, Change, &args, writes) != Verdict::Accepted {
                 self.log.refused.truncate(refused_before);
             }
         }
@@ -385,10 +382,7 @@ where
         Accepted
     }
 
-    #[cfg(all(
-        feature = "development",
-        not(any(exact_core_no_std, exact_core_product))
-    ))]
+    #[cfg(exact_engine_development)]
     pub(super) fn authored_pick(
         &mut self,
         node: u32,
@@ -435,7 +429,7 @@ where
                     && props.flag(PropId::Editable as u16) != Some(false)
             },
             files,
-            input_record(&Value::str(""), false, 0, "", None),
+            control_event(&Value::str(""), false),
             writes,
         )
     }
@@ -461,7 +455,8 @@ where
         if !valid_date_or_time(kind, text, props.as_ref()) {
             return Verdict::CommitRefused;
         }
-        let record = Value::record(vec![Value::str(text), Value::str(""), Value::Bool(false)]);
+        let value = Value::str(text);
+        let record = control_event(&value, false);
         self.deliver_input_then_change(
             id,
             self.control_events(id, true),
@@ -470,7 +465,7 @@ where
                     && (!cfg!(feature = "form-controls")
                         || valid_date_or_time(kind, text, Some(props)))
             },
-            Value::str(text),
+            value,
             record,
             writes,
         )
@@ -550,7 +545,6 @@ where
         id: SlotId,
         writes: &mut Vec<Write>,
     ) -> Option<Verdict> {
-        use exact_core::scene_delta::StringProperty;
         if !self.hostless_input() {
             return None;
         }
@@ -565,15 +559,12 @@ where
         let props = session.reader().get(id)?.properties;
         let next = SELECT & exact_core_plan::CARRIED == 0
             || props.flag(PropId::Checked as u16) != Some(true);
-        let raw = props.owned(StringProperty::Value).ok().flatten();
-        let value = Value::str(raw.as_deref().unwrap_or("on"));
-        let record = input_record(&value, next, 0, "", None);
         Some(self.deliver_input_then_change(
             id,
             events,
             |_, _| true,
             Value::Bool(next),
-            record,
+            toggle_event(&props, next),
             writes,
         ))
     }

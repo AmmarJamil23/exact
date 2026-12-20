@@ -144,6 +144,7 @@ pub struct LeafMemo {
     pub env: EnvRevision,
     pub min_w: i32,
     pub max_w: i32,
+    pub invariant_from: i32,
     pub nat_h: i32,
     pub nat_baseline: i32,
     pub nat_block_cap: i32,
@@ -161,6 +162,7 @@ impl LeafMemo {
             env,
             min_w: NO_LEAF_UNIT,
             max_w: NO_LEAF_UNIT,
+            invariant_from: NO_LEAF_UNIT,
             nat_h: 0,
             nat_baseline: NO_LEAF_UNIT,
             nat_block_cap: NO_LEAF_UNIT,
@@ -242,10 +244,14 @@ impl Pending {
     }
     #[inline]
     fn pop_front(&mut self) -> Option<Release> {
-        match self.first.pop_front() {
+        let work = match self.first.pop_front() {
             None if self.after != 0 => self.refill(),
             work => work,
+        };
+        if self.first.capacity() > RELEASE_PER_CHARGE && self.is_empty() {
+            self.first = VecDeque::new();
         }
+        work
     }
     #[inline(never)]
     fn refill(&mut self) -> Option<Release> {
@@ -613,23 +619,21 @@ impl FragmentArena {
         id
     }
     pub fn get(&self, id: FragmentId) -> Rc<Fragment> {
-        Rc::new(
-            self.store
-                .borrow()
-                .fragments
-                .get(&id)
-                .expect("unknown fragment")
-                .0
-                .clone(),
-        )
+        Rc::new(self.borrow(id).clone())
+    }
+    /// Borrows a fragment by reference without cloning.
+    /// Drop the returned guard before mutating the arena.
+    #[inline]
+    pub fn borrow(&self, id: FragmentId) -> core::cell::Ref<'_, Fragment> {
+        core::cell::Ref::map(self.store.borrow(), |s| {
+            &s.fragments.get(&id).expect("unknown fragment").0
+        })
     }
     /// Reads a fragment by reference without cloning.
     /// The closure must not mutate the arena.
     #[inline]
     pub fn with<R>(&self, id: FragmentId, f: impl FnOnce(&Fragment) -> R) -> R {
-        let store = self.store.borrow();
-        let frag = &store.fragments.get(&id).expect("unknown fragment").0;
-        f(frag)
+        f(&self.borrow(id))
     }
     /// If `parent` has a non-provisional child fragment at `index` for `node`,
     /// returns `(child_id, epoch)`.

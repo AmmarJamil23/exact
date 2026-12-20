@@ -18,6 +18,7 @@ import { registerScrollbarLayoutTests } from './scrollbar-layout.mjs';
 import { registerDocsRouteTests } from './docs-routes.mjs';
 import { registerVersioningTests } from './versioning.mjs';
 import { registerWebMcpTests } from './webmcp.mjs';
+import { registerLandingArtTests } from './landing-art.mjs';
 
 const STATE_PREFIX = 'dev.exact.docs:';
 const dist = resolve(import.meta.dir, '../dist');
@@ -82,6 +83,7 @@ async function visit(page, path, interactive = true) {
 async function withPage(options, run) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options });
   context.setDefaultTimeout(15000);
+  await context.route('https://api.github.com/repos/expo/exact', route => route.fulfill({ json: { stargazers_count: 1234 } }));
   try { await run(await context.newPage()); } finally { await context.close(); }
 }
 
@@ -1061,9 +1063,11 @@ for (const [from, label, path, title] of [
   }));
 }
 
-test('landing page links thicken their underline on hover and show a keyboard focus ring', () => withPage({ reducedMotion: 'reduce' }, async page => {
+registerLandingArtTests({ visit, withPage });
+
+test('landing page links and copy control have no underline at rest or hover and show a keyboard focus ring', () => withPage({ reducedMotion: 'reduce' }, async page => {
   await visit(page, '/');
-  const links = await page.locator('#landing-header a[href], #landing-actions a[href]').all();
+  const links = await page.locator('#landing-header a[href], #landing-actions a[href], #landing-actions button').all();
   expect(links.length).toBeGreaterThan(0);
   for (const link of links) {
     const label = await link.innerText();
@@ -1071,16 +1075,15 @@ test('landing page links thicken their underline on hover and show a keyboard fo
       await Promise.all(a.getAnimations().map(animation => animation.finished));
       const style = getComputedStyle(a);
       return {
-        color: style.color,
-        decoration: [style.textDecorationLine, style.textDecorationThickness],
+        decoration: style.textDecorationLine,
         focusVisible: a.matches(':focus-visible'),
         outline: style.outlineStyle === 'none' ? null : [style.outline, style.outlineOffset],
       };
     });
     const rest = await read();
-    expect(rest, label).toMatchObject({ decoration: ['underline', '1px'], outline: null });
+    expect(rest, label).toMatchObject({ decoration: 'none', outline: null });
     await link.hover();
-    expect(await read(), label).toEqual({ ...rest, decoration: ['underline', '2px'] });
+    expect(await read(), label).toEqual(rest);
     await page.mouse.move(0, 0);
     await link.press('Tab');
     await page.keyboard.press('Shift+Tab');

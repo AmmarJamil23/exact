@@ -24,9 +24,13 @@ struct AppWindowUpdates {
     defer { host.windowUpdates.applying = false }
     var reveal = MacReveal()
     var url = MacURLCommand()
-    var replacement = MacTextReplacement()
+    var field = MacFieldCommand()
+    var replacement = MacTextReplacement(host, updates.compactMap { $0.kind == 61 ? $0.arg : nil })
+    let finish = holdWorkerEdits(session, replacement)
+    defer { finish?() }
     for update in updates {
-      if !replacement.consume(host, update.kind, update.arg)
+      let selection = field.consume(host, update.kind, update.arg, replacement)
+      if !replacement.consume(host, update.kind, update.arg) && !selection
         && !url.consume(host, update.kind, update.arg)
       {
         if update.kind == 0 {

@@ -8,11 +8,11 @@
 //! activation adopts (LLP 1177.022 I2). The runtime names each route's module first (`const
 //! regionPaths=`, as a continuation does, so the host checks it the same way), runs the
 //! document's, and delivers the held presses in order, once, to the controls still present.
-//! A route's module also holds its view (`data_arms`), which a later navigation fetches when
-//! it first shows the route. Every module is authenticated by the import map's integrity
+//! A navigation fetches any missing views of its route, including shared views
+//! (`data_arms`). Every module is authenticated by the import map's integrity
 //! before it runs (I8). A failed fetch refuses the presses held for it, and the next press
 //! fetches again (I1).
-use super::{chunk, cold, Files};
+use super::{chunk, cold, data_arms::GROUP, Files};
 use crate::{census::Census, plan::Plan, resource};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -30,7 +30,29 @@ const SCRIPT_END: &str = "})();</script>";
 /// press gets back the values its fields held when it was pressed, a later one only the edits made
 /// since the press before it, and after the last a field edited since gets what it holds now, each
 /// change delivered as the input it was. Any other field keeps what the presses left in it.
-fn runtime(library: Option<&str>, mouse: bool) -> String {
+fn runtime(
+    library: Option<&str>,
+    mouse: bool,
+    groups: &BTreeMap<&str, Vec<&str>>,
+    cooperative: bool,
+) -> String {
+    let restore = if groups.is_empty() {
+        String::new()
+    } else {
+        let names = serde_json::to_string(groups).unwrap();
+        format!("const regionGroups={names};for(const r of routes)if(Object.hasOwn(regionGroups,r))for(const g of regionGroups[r])if(!routes.includes(g))routes.push(g);")
+    };
+    // Keep the capture listener installed between tasks. Read the last draft
+    // after the last yield, before activation can publish a new field value.
+    let argument = library.map_or("", |_| ",regionLibrary");
+    let remove = "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();";
+    let open = format!("m.default(regionScript{argument})");
+    let (before, after) = if cooperative {
+        let start = format!(";{YIELD_BOOT}{remove}const [match,resume]={open}??[];if(background&&match)await pause();const ");
+        (start, "if(resume?.()===false)return;".to_owned())
+    } else {
+        (",".to_owned(), format!("{remove}{open};"))
+    };
     format!(
         concat!(
             "{library}const regionLoaded=globalThis.__exactLoaded=new Map(),regionLoads=new Map();",
@@ -46,15 +68,14 @@ fn runtime(library: Option<&str>, mouse: bool) -> String {
             "if(Array.isArray(rs?.tabs))for(const t of rs.tabs)",
             "if(t?.[0]===rs.tab&&Array.isArray(t?.[1]))for(const e of t[1])",
             "if(Object.hasOwn(regionPaths,e?.[1])&&!routes.includes(e[1]))routes.push(e[1]);",
-            "return regionOpening??=Promise.all(routes.map(regionModule)).then(([m])=>{{",
-            "const r=regionScript.parentElement,held=door.held,map=regionScript.previousElementSibling,",
+            "{restore}return regionOpening??=Promise.all(routes.map(regionModule)).then({wait}([m])=>{{",
+            "const r=regionScript.parentElement,held=door.held,map=regionScript.previousElementSibling{before}",
             "now=door.values(),put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
             "if(n.isConnected&&(n.value!==value||n.checked!==checked)&&!(was?.[i]?.[1]===value&&was[i][2]===checked)){{",
             "n.value=value;n.checked=checked;",
             "for(const type of['input','change'])n.dispatchEvent(new Event(type,{{bubbles:true}}));}}}};",
             "r.removeEventListener('click',door,true);door.held=null;",
-            "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();",
-            "m.default(regionScript{argument});",
+            "{after}",
             "let last;for(const[n,values{event}]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n){enabled})n.{click};}}",
             "if(last)put(now,last);}},error=>{{regionOpening=null;throw error;}});}}"
         ),
@@ -62,9 +83,20 @@ fn runtime(library: Option<&str>, mouse: bool) -> String {
         enabled = if mouse { "&&!n.closest(':disabled')" } else { "" },
         click = crate::active::events::replay_click(mouse),
         library = library.unwrap_or_default(),
-        argument = if library.is_some() { ",regionLibrary" } else { "" },
+        restore = restore,
+        before = before,
+        after = after,
+        wait = if cooperative { "async" } else { "" },
     )
 }
+
+const YIELD_BOOT: &str = concat!(
+    "const pause=()=>globalThis.scheduler?.postTask?scheduler.postTask(()=>{},{priority:'background'}):",
+    "new Promise(done=>{const {port1,port2}=new MessageChannel();",
+    "port1.onmessage=()=>{port1.close();port2.close();done()};port2.postMessage(0)});",
+    "const background=!rs&&!location.search&&!location.hash&&!document.querySelector('style[data-exact-viewport-pending]');",
+    "if(background){await pause();if(!r.isConnected)return;}"
+);
 
 /// The runtime module's own bindings, which shared code may not read as globals.
 const RUNTIME_NAMES: [&str; 5] = [
@@ -110,7 +142,7 @@ fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
             "<script>{{const s=document.currentScript,r=s.parentElement,",
             "open=()=>Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},d))",
             ".catch(e=>{{d.held?.splice(0);console.error(e)}}),",
-            "d=e=>{{if(!d.held||e.target.closest('a[href]'))return;",
+            "d=e=>{{if(e.target.closest('a[href]'))return;",
             "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values(){event}]);open();}};",
             "d.values=()=>Array.from(r.querySelectorAll('input:not([type=file]),select,textarea'),",
             "n=>[n,n.value,n.checked]);",
@@ -164,43 +196,67 @@ fn shares(plan: &Plan, documents: &[(String, String)], written: bool) -> bool {
         return documents.len() > 1;
     }
     let fallback = plan.route_index().fallback();
-    let mut static_pages_docs = 0usize;
-    let mut first_route = None;
-    for (url, _) in documents {
-        let Some(route) = plan.route_pattern(url).or(fallback) else {
-            continue;
-        };
-        if written && plan.routes[route].notfound {
-            continue;
-        }
-        if crate::static_pages::is_static_pages_route(plan, &plan.routes[route]) {
-            static_pages_docs += 1;
-            if static_pages_docs >= 2 {
-                return true;
-            }
-        }
-        match first_route {
-            None => first_route = Some(route),
-            Some(first) if route != first => return true,
-            Some(_) => {}
-        }
-    }
-    false
+    let mut routes = documents.iter().filter_map(|(url, _)| {
+        let route = plan.route_pattern(url).or(fallback)?;
+        (!written || !plan.routes[route].notfound).then_some(route)
+    });
+    let Some(first) = routes.next() else {
+        return false;
+    };
+    routes.any(|r| r != first || crate::static_pages::is_static_pages_route(plan, &plan.routes[r]))
 }
 
-/// The module form of an emitted activation: its body, run with the boot that opens it.
-fn route_module(activation: &str, _census: &Census) -> Result<String, String> {
-    let body = activation
-        .strip_prefix(crate::expr::SCRIPT_START)
+fn activation_body<'a>(html: &'a [u8], range: Range<usize>, file: &str) -> Result<&'a str, String> {
+    html.get(range)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|activation| activation.strip_prefix(crate::expr::SCRIPT_START))
         .and_then(|rest| rest.strip_suffix(SCRIPT_END))
-        .ok_or("A data split activation is not one emitted script")?;
+        .ok_or_else(|| format!("Expected one emitted script for the activation in {file}"))
+}
+
+fn route_module(body: &str, _census: &Census) -> String {
     #[cfg(test)]
     if _census.publication_work.evaluate_in_data_module {
-        return Ok(format!(
-            "export default function(regionScript){{{body}eval('0');}}"
-        ));
+        return format!("export default function(regionScript){{{body}eval('0');}}");
     }
-    Ok(format!("export default function(regionScript){{{body}}}"))
+    format!("export default function(regionScript){{{body}}}")
+}
+
+// The listener stays in each module and the capture and stamp functions can
+// move to the library. Match comments so a field's label can quote a hook.
+fn select_waits(source: &str, moved: bool) -> Result<std::borrow::Cow<'_, str>, String> {
+    const START: &str = "/*split-blur{*/";
+    const END: &str = "/*}split-blur*/";
+    if !source.contains(START) {
+        return Ok(source.into());
+    }
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::mjs())
+        .with_options(oxc_parser::ParseOptions {
+            allow_return_outside_function: true,
+            ..Default::default()
+        })
+        .parse();
+    if let Some(error) = parsed.diagnostics.first() {
+        return Err(format!("A route session does not parse: {error:?}"));
+    }
+    let mut cuts = Vec::new();
+    for comment in &parsed.program.comments {
+        let start = comment.span.start as usize;
+        let body = comment.span.end as usize;
+        if &source[start..body] == START {
+            let end = body
+                + source[body..]
+                    .find(END)
+                    .ok_or("Missing end of split-blur")?;
+            if moved {
+                cuts.extend([start..body, end..end + END.len()]);
+            } else {
+                cuts.push(start..end + END.len());
+            }
+        }
+    }
+    Ok(super::data_library::splice(source, 0..source.len(), &[], &cuts).into())
 }
 
 /// Splits every document whose activation was emitted in module form. A route whose
@@ -226,15 +282,8 @@ pub(crate) fn split(
             .or(fallback)
             .ok_or_else(|| format!("{file} serves no route"))?;
         let route = plan.str(plan.routes[index].name);
-        let activation =
-            std::str::from_utf8(&files[file][range.clone()]).map_err(|e| e.to_string())?;
-        if !activation.starts_with(crate::expr::SCRIPT_START) {
-            return Err(format!(
-                "A data split activation for {file} (route {route}) does not start with script wrapper: {:?}",
-                &activation[..activation.len().min(80)]
-            ));
-        }
-        let mut module = route_module(activation, census)?;
+        let html = files.get(file).ok_or("Missing data split document")?;
+        let mut module = route_module(activation_body(html, range.clone(), file)?, census);
         if crate::sdui::publish::plan_uses_sdui(plan) {
             module = crate::sdui::publish::rewrite_dynamic_styles_to_cssom(&module);
         }
@@ -251,12 +300,8 @@ pub(crate) fn split(
     let library = match super::data_library::share(&modules, &RUNTIME_NAMES)? {
         Some((library, split)) => {
             modules = split;
-            views.extend(modules.keys().map(|&route| (route, String::new())));
-            let selectors = &census.route_selectors;
-            #[cfg(test)]
-            let selectors = &seeded(selectors, &census.publication_work);
-            let mut library = super::data_arms::split(&library, &mut views, selectors)?;
-            views.retain(|_, view| !view.is_empty());
+            let split = super::data_arms::split(&library, &modules, &mut views, plan, census)?;
+            let mut library = split.unwrap_or(library);
             if !views.is_empty() {
                 share_start(&mut library, &mut modules)?;
             }
@@ -268,13 +313,31 @@ pub(crate) fn split(
         }
         None => None,
     };
+    let moved = !views.is_empty();
+    let library = library
+        .as_deref()
+        .map(|text| select_waits(text, moved))
+        .transpose()?;
     let mut region_files = Files::new();
     let mut templates = BTreeMap::new();
     for (route, module) in &mut modules {
-        if let Some(view) = views.get(route) {
+        if let Some(view) = views.get(*route) {
             module.push_str(view);
         }
-        templates.insert(*route, chunk(&mut region_files, module));
+        templates.insert(
+            *route,
+            chunk(&mut region_files, &select_waits(module, moved)?),
+        );
+    }
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for (name, view) in &views {
+        let name = name.as_str();
+        if let Some(group) = name.strip_prefix(GROUP) {
+            templates.insert(name, chunk(&mut region_files, &select_waits(view, true)?));
+            for member in group.split('+') {
+                groups.entry(member).or_default().push(name);
+            }
+        }
     }
     let manifest = serde_json::to_string(&templates).unwrap();
     let mouse = plan.takes_mouse_record();
@@ -282,7 +345,7 @@ pub(crate) fn split(
         &mut region_files,
         &format!(
             "const regionPaths={manifest};{}",
-            runtime(library.as_deref(), mouse)
+            runtime(library.as_deref(), mouse, &groups, census.cooperative_boot)
         ),
     );
     let integrity: BTreeMap<_, _> = region_files
@@ -304,14 +367,14 @@ pub(crate) fn split(
         let route = plan.str(plan.routes[index].name);
         let Some(template) = templates.get(route) else {
             // Its own script stands in for the boot the activation names.
+            let body = activation_body(html, range.clone(), &file)?;
             let inline = format!(
-                "{}const regionScript=document.currentScript;",
-                crate::expr::SCRIPT_START
+                "{}const regionScript=document.currentScript;{}{}",
+                crate::expr::SCRIPT_START,
+                select_waits(body, false)?,
+                SCRIPT_END
             );
-            html.splice(
-                range.start..range.start + crate::expr::SCRIPT_START.len(),
-                inline.bytes(),
-            );
+            html.splice(range, inline.bytes());
             continue;
         };
         // Its own module, and the module of each route below it that holds a view of its own.
@@ -322,6 +385,11 @@ pub(crate) fn split(
             };
             if routes.is_empty() || views.contains_key(name) {
                 routes.push((name, path));
+            }
+            for &group in groups.get(name).into_iter().flatten() {
+                if !routes.iter().any(|(key, _)| *key == group) {
+                    routes.push((group, &templates[group]));
+                }
             }
         }
         let boot = boot(&runtime, &routes, mouse);
@@ -387,22 +455,6 @@ fn share_start(library: &mut String, modules: &mut BTreeMap<&str, String>) -> Re
         .into();
     }
     Ok(())
-}
-
-/// The selectors as a seed leaves them: none when every view stays in the library, or only
-/// each route's first.
-#[cfg(test)]
-fn seeded(
-    selectors: &BTreeMap<(String, String), String>,
-    work: &crate::census::PublicationWork,
-) -> BTreeMap<(String, String), String> {
-    let mut seen = std::collections::BTreeSet::new();
-    selectors
-        .iter()
-        .filter(|_| !work.keep_data_views)
-        .filter(|(_, route)| !work.one_data_arm || seen.insert(route.as_str()))
-        .map(|(test, route)| (test.clone(), route.clone()))
-        .collect()
 }
 
 #[cfg(test)]

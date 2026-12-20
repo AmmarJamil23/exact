@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn inspect<const SELECT: u32>(
     p: &Plan,
     links: &Links,
+    host: AdmissionHost,
     site: &mut impl FnMut(AdmissionSite, &str),
     record: &mut impl FnMut(&str, usize),
 ) {
@@ -18,7 +19,7 @@ pub(super) fn inspect<const SELECT: u32>(
     let mut oversized = 0;
     let viewport = links.data.and_then(|data| data.viewport);
     let terminal_surface = links.data.and_then(|data| data.terminal_surface);
-    let host_facts = links.data.and_then(|data| data.host_facts);
+    let projector = links.data.and_then(|data| data.host_facts);
     // A reply must fit the declared resource type. Until it arrives, the
     // engine must be able to construct a stand-in of that type.
     for (index, r) in p.resources.iter().enumerate() {
@@ -40,29 +41,29 @@ pub(super) fn inspect<const SELECT: u32>(
         let answer = (r.each.len == 0 && !page)
             .then_some(r.ty)
             .or(p.type_(r.ty).elem);
-        let sampled_viewport = viewport.is_some() && src == "exactViewport";
+        let viewport = viewport.filter(|_| src == "exactViewport");
         let sampled_surface = terminal_surface.is_some() && src == "exactSurface";
-        let sampled_host = !sampled_surface
-            && host_facts.is_some()
-            && exact_core_data::host_facts::is_host_resource(src);
+        let project = projector.filter(|_| !sampled_surface && host_facts::is_host_resource(src));
         let geometry = matches!(src, "exactGeometry" | "exactNativeChain");
         if geometry && state::geometry::checked(p, r, links.data.and_then(|d| d.geometry)).is_none()
         {
             missing_resource("resources.geometry-fields");
         }
-        let sampled = geometry || sampled_viewport || sampled_surface || sampled_host;
-        if sampled_viewport
-            && (r.args.len != 0
-                || r.each.len != 0
-                || viewport.is_none_or(|f| f(p, r.ty, &Default::default()).is_none()))
-        {
-            missing_resource("resources.viewport-fields");
+        let sampled = geometry || viewport.is_some() || sampled_surface || project.is_some();
+        if let Some(read) = viewport {
+            if r.args.len != 0 || r.each.len != 0 || read(p, r.ty, &Default::default()).is_none() {
+                missing_resource("resources.viewport-fields");
+            }
         }
         if sampled_surface && !terminal::surface_fields_ok(p, r, terminal_surface) {
             missing_resource("resources.terminal-surface-fields");
         }
-        if sampled_host && host_facts.is_none_or(|f| f(p, r, &Default::default()).is_none()) {
-            missing_resource("resources.host-fact-fields");
+        if let Some(project) = project {
+            let mut facts = host_facts::HostFacts::default();
+            facts.delivery.production = (host == AdmissionHost::UIKit).then_some(true);
+            if project(p, r, &facts).is_none() {
+                missing_resource("resources.host-fact-fields");
+            }
         }
         if signature.is_some_and(|s| {
             (!sampled && !answer.is_some_and(|a| exact_core_data::same_type(p, s.ty, a)))

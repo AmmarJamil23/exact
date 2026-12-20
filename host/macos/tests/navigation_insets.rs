@@ -11,6 +11,24 @@ static NAVIGATION: LazyLock<exact_plan::Plan> = LazyLock::new(|| {
 });
 
 #[test]
+fn bitmap_cache_links_only_for_scroll_or_shadow_plans() {
+    for (body, expected) in [
+        (r#"text "Plain""#, false),
+        ("scroll height=80", true),
+        (r#"column box-shadow="0 2px 6px black""#, true),
+    ] {
+        let plan = contract::compile(&format!("component App\n  view\n    {body}\n")).unwrap();
+        let cfg = MacosAppConfig::defaults_for("bitmaps");
+        let (_, links) = emit_links(&select_for_plan(&plan, &cfg, true));
+        assert_eq!(
+            links.contains("class MacImageClockCache"),
+            expected,
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn authored_scroll_positions_select_the_writer_on_both_owners() {
     let positions = contract::compile(include_str!("mail/positions.contract")).unwrap();
     for worker in [true, false] {
@@ -61,17 +79,18 @@ fn vector_sources(full_text: bool) -> String {
 #[test]
 fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
     let recycle = include_str!("../swift/RowRecycle.swift");
-    let cache = &recycle[recycle.find("@MainActor final class MacRowImages").unwrap()..];
+    let cache = &recycle[recycle.find("struct MacTextImageKey").unwrap()..];
     let plan = contract::compile(include_str!("mail/positions.contract")).unwrap();
     let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("rows"), true);
     assert!(selected.worker_engine);
     let (_, links) = emit_links(&selected);
-    let row = &links[links.find("@MainActor func appRowImage(").unwrap()..];
+    let base = &links[links.find("typealias MacTextBase =").unwrap()..];
     let source = [
         &vector_sources(true),
         include_str!("../swift/DeferredDisplays.swift"),
+        include_str!("../swift/BitmapCache.swift"),
         cache,
-        &row[..row.find("\n}").unwrap() + 2],
+        &base[..base.find("\n}").unwrap() + 2],
         exact_scene::EXGL_SWIFT,
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),
@@ -81,6 +100,24 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
     .join("\n");
     let (header, _) = exact_apple_tool::build::scene_headers(false, true, true, true, false, true);
     run_swift(&source, Some(header));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_idle_layer_memory_and_pixel_parity() {
+    run_appkit(&[
+        include_str!("../swift/ActualSize.swift"),
+        include_str!("../swift/IdentifiedView.swift"),
+        include_str!("../swift/Borders.swift"),
+        include_str!("../swift/Controls.swift"),
+        include_str!("../swift/Text.swift"),
+        include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
+        include_str!("../swift/Vectors.swift"),
+        exact_scene::EXGL_SWIFT,
+        include_str!("../../../apple/selection/GlyphLayout.swift"),
+        include_str!("../swift/GlyphText.swift"),
+        include_str!("IdleLayerParity.swift"),
+    ]);
 }
 
 #[cfg(target_os = "macos")]
@@ -110,17 +147,24 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         ..links.find("struct ScrollPositionWrites").unwrap()];
     run_appkit(&[
         &format!("enum Plain {{\n{stub}\n}}"),
-        include_str!("../swift/ActualSize.swift"),
+        include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/MacDeferredWrites.swift"),
+        include_str!("../swift/Borders.swift").split_once("func macPaintMatches").unwrap().0,
+        "enum MacBoxBorder { static func suppress(_ layer: CAShapeLayer) -> CAShapeLayer { layer } }",
         &scroll,
+        include_str!("../swift/GeometryClip.swift"),
         include_str!("../swift/InspectorReader.swift"),
+        include_str!("../swift/IdentifiedView.swift"),
         include_str!("../swift/ScrollReports.swift"),
         include_str!("../swift/StripReader.swift"),
         include_str!("../swift/DeferredDisplays.swift"),
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),
+        include_str!("../swift/MacRefresh.swift"),
+        include_str!("Pull.swift"),
         include_str!("ScrollInsets.swift"),
         include_str!("SheetClearance.swift"),
+        include_str!("ZoomScroll.swift"),
         include_str!("ListPlacementRows.swift"),
     ]);
 }
@@ -167,6 +211,15 @@ fn run_swift(source: &str, header: Option<&str>) {
     assert!(Command::new(dir.join("main")).status().unwrap().success());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_scroll_geometry_reads_only_changed_ports() {
+    run_appkit(&[
+        include_str!("../swift/ScrollGeometry.swift"),
+        include_str!("ScrollReaders.swift"),
+    ]);
+}
+
 #[test]
 fn adjusted_scroll_reads_link_only_for_scroll_readers() {
     let source = r#"
@@ -194,6 +247,11 @@ component App
             assert!(!selected.viewport);
             let (header, swift) = emit_links(&selected);
             assert_eq!(swift.contains("final class MacScrollGeometry"), reads);
+            assert_eq!(swift.contains("class MacGeometryClip:"), reads);
+            assert_eq!(
+                swift.contains("typealias MacGeometryClip = NSClipView"),
+                !reads
+            );
             assert_eq!(
                 header.contains("exact_worker_next_scroll_geometry"),
                 reads && worker
@@ -207,6 +265,7 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     let cfg = MacosAppConfig::defaults_for("apple-navigation");
     let selected = select_for_plan(&NAVIGATION, &cfg, true);
     let (_, swift) = emit_links(&selected);
+    assert!(!swift.contains(include_str!("../swift/PageZoom.swift")));
     assert!(swift.contains("exact_session_navigation_clearance("));
     assert!(swift.contains("row.scroll != 0"));
     assert!(selected.scroll_indicators);
@@ -259,12 +318,27 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     }
     let mut origin = selected;
     origin.origin = true;
-    assert!(emit_links(&origin)
-        .1
-        .contains("exact_origin_view_scroll_quiet(session, node, lo, hi)"));
-    assert!(!emit_links(&origin)
-        .1
-        .contains("exact_session_navigation_clearance("));
+    let links = emit_links(&origin).1;
+    assert!(links.contains("let queryAppScrollQuiet = exact_origin_view_scroll_quiet"));
+    assert!(!links.contains("exact_session_navigation_clearance("));
+}
+
+#[test]
+fn image_extension_links_data_only_for_inline_rasters() {
+    let cfg = MacosAppConfig::defaults_for("apple-images");
+    for (source, enabled) in [("symbol:star", false), ("data:image/png;base64,AA==", true)] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column:
+      text "data:image/png;base64,AA=="
+      image "{source}"
+"#
+        ))
+        .unwrap();
+        let (_, swift) = emit_links(&select_for_plan(&plan, &cfg, true));
+        assert_eq!(swift.contains("Data(base64Encoded:"), enabled);
+    }
 }
 
 #[test]
@@ -291,27 +365,28 @@ fn image_extension_links_only_for_authored_edges() {
 #[cfg(target_os = "macos")]
 #[test]
 fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
-    run_swift(
-        concat!(
-            include_str!("../../../apple/image-pipeline/ImagePixels.swift"),
-            include_str!("../swift/ActualSize.swift"),
-            include_str!("../swift/IdentifiedView.swift"),
-            include_str!("../swift/Borders.swift"),
-            include_str!("../swift/Images.swift"),
-            include_str!("../../../apple/image-pipeline/ImageEdges.swift"),
-            include_str!("ImageEdges.swift"),
-            include_str!("../../../apple/swift/ImageLoad.swift"),
-            include_str!("../swift/ImageEvents.swift"),
-            include_str!("ImageResults.swift"),
-        ),
-        Some(exact_scene_images::C_HEADER),
-    );
+    let mut source = exact_apple_tool::build::image_data_swift(true);
+    source.push_str(concat!(
+        include_str!("../../../apple/image-pipeline/ImagePixels.swift"),
+        include_str!("../swift/ActualSize.swift"),
+        include_str!("../swift/IdentifiedView.swift"),
+        include_str!("../swift/Borders.swift"),
+        include_str!("../swift/Images.swift"),
+        include_str!("../../../apple/image-pipeline/ImageEdges.swift"),
+        include_str!("ImageEdges.swift"),
+        include_str!("images/AppImageFiles.swift"),
+        include_str!("../../../apple/swift/ImageLoad.swift"),
+        include_str!("../swift/ImageEvents.swift"),
+        include_str!("ImageResults.swift"),
+    ));
+    run_swift(&source, Some(exact_scene_images::C_HEADER));
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn route_owner_retry_keeps_the_latest_sample_or_clear_for_the_live_generation() {
     run_appkit(&[
+        include_str!("../swift/ActualSize.swift"),
         include_str!("../swift/PlainSheet.swift"),
         include_str!("../swift/RouteOwners.swift"),
         include_str!("RouteOwnerDelivery.swift"),

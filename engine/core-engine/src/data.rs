@@ -2,12 +2,10 @@ use super::*;
 #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
 mod subscriptions;
 use crate::input::WindowCommit;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_core::door::DoorVerdict;
 use exact_core::CoreVerdict;
 use exact_core_plan::{host_facts::HostFacts, ActionError, Due, TicketState, WorkCapability};
+use exact_plan::page::Page;
 
 #[derive(Clone, Debug)]
 pub struct Capability {
@@ -204,14 +202,6 @@ pub struct SurfaceMessage {
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<false, EDITS, ROUTES, SELECT>
 {
-    pub fn set_window_page(&mut self, _focused: bool, _kept: bool, _restores: u16) -> Verdict {
-        Verdict::Accepted
-    }
-
-    pub fn set_window_focus(&mut self, _focused: bool) -> Verdict {
-        Verdict::Accepted
-    }
-
     /// Data-free products carry no `exactSurface(name)` records.
     pub fn set_surface_record(&mut self, _name: &str, _json: Option<&str>) -> Verdict {
         Verdict::Dropped
@@ -249,6 +239,38 @@ where
         })
     }
 
+    /// Publish a change to the place, host resources or live time elements in one turn.
+    pub fn update_host_facts(&mut self, update: impl FnOnce(&mut HostFacts)) -> Verdict {
+        match self.try_update_host_facts(|facts| {
+            update(facts);
+            Ok(())
+        }) {
+            Ok(()) => Verdict::Accepted,
+            Err(_) => Verdict::CommitRefused,
+        }
+    }
+
+    /// Update locale, time zone, and launch seed for `t` and `exactTime`.
+    pub fn set_place(
+        &mut self,
+        locale: &str,
+        format_locale: &str,
+        time_zone: &str,
+        seed: f64,
+    ) -> Verdict {
+        let whole_seed = exact_core_plan::vocab::f64_fract_is_zero(seed);
+        if !(seed.is_finite() && seed >= 0.0 && whole_seed) {
+            return Verdict::AppRefused;
+        }
+        self.update_host_facts(|facts| {
+            facts.locale = locale.into();
+            facts.format_locale = format_locale.into();
+            facts.resolved_locale = locale.into();
+            facts.time_zone = time_zone.into();
+            facts.seed = seed;
+        })
+    }
+
     fn try_update_host_facts(
         &mut self,
         update: impl FnOnce(&mut HostFacts) -> Result<(), &'static str>,
@@ -273,6 +295,74 @@ where
         Ok(())
     }
 
+    fn window_sample(&self) -> Option<Page> {
+        self.host.facts.as_ref().and_then(|f| f.window_page)
+    }
+
+    pub(super) fn window_page(&self) -> Page {
+        self.window_sample().unwrap_or_default()
+    }
+
+    /// Focus alone cannot make a hidden window visible.
+    pub fn set_window_focus(&mut self, focused: bool) -> Verdict {
+        self.set_window_visibility(focused, self.window_page().hidden)
+            .map_or(Verdict::CommitRefused, |_| Verdict::Accepted)
+    }
+
+    /// A kept window can report several restores in one sample after a retry.
+    pub fn set_window_page(&mut self, focused: bool, kept: bool, restores: u16) -> Verdict {
+        let page = Page {
+            has_focus: focused && !kept,
+            hidden: kept,
+            persisted: kept,
+            restores,
+            ..self.window_page()
+        };
+        self.publish_window_page(page)
+            .map_or(Verdict::CommitRefused, |_| Verdict::Accepted)
+    }
+
+    /// Backgrounding leaves the window's restoration history intact.
+    /// Only a changed subscription needs a host drain.
+    pub fn set_window_visibility(
+        &mut self,
+        focused: bool,
+        hidden: bool,
+    ) -> Result<bool, ActionError> {
+        self.publish_window_page(Page {
+            has_focus: focused && !hidden,
+            hidden,
+            ..self.window_page()
+        })
+    }
+
+    fn publish_window_page(&mut self, page: Page) -> Result<bool, ActionError> {
+        let previous = self.window_sample();
+        let current = previous.unwrap_or_default();
+        if !DATA || current == page {
+            return Ok(false);
+        }
+        let changed = if let Some(session) = self.session.as_mut() {
+            let changed = session.set_window_page(page)?;
+            if changed {
+                self.view.status.changed(false);
+            }
+            changed
+        } else {
+            self.plan.resources.iter().any(|row| {
+                exact_core_plan::host_facts::reads_window(&self.plan, row, Some((current, page)))
+            })
+        };
+        // A focus-only reader still needs to reject focus between stop and start.
+        if changed || previous.is_some() {
+            self.host
+                .facts
+                .get_or_insert_with(Default::default)
+                .window_page = Some(page);
+        }
+        Ok(changed)
+    }
+
     /// A check has no arguments. All requests in a turn join the same transfer.
     pub fn take_delivery_check(&mut self) -> bool {
         self.session.as_mut().is_some_and(|session| {
@@ -288,15 +378,11 @@ where
         if !DATA {
             return Verdict::Accepted;
         }
-        match self.try_update_host_facts(|facts| {
+        self.update_host_facts(|facts| {
             facts.delivery.check_status = status;
             facts.delivery.seq = seq;
             facts.delivery.staged = staged;
-            Ok(())
-        }) {
-            Ok(()) => Verdict::Accepted,
-            Err(_) => Verdict::CommitRefused,
-        }
+        })
     }
 
     /// Deliver each committed clipboard argument in action order.
@@ -503,11 +589,7 @@ where
                     refresh_frames = false;
                     engine.sync_geometry_frames();
                 }
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(exact_engine_development)]
                 let details = engine.dev_snapshot_slots().map(|old| {
                     let handler = engine
                         .due_action(due)
@@ -559,11 +641,7 @@ where
                     *through = at;
                     halted = true;
                 }
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(exact_engine_development)]
                 if let Some((old, handler)) = details {
                     engine.describe_last_turn(None, handler, old, false);
                     refresh_frames = engine.authored_test();
@@ -584,10 +662,7 @@ where
             let done = pre_sampled_live.or_else(|| self.read_live_now());
             if let Some(done) = done {
                 if let Some(session) = self.session.as_mut() {
-                    let rem = (done - session.now()).max(0.);
-                    if rem > 0. {
-                        let _ = session.advance(rem);
-                    }
+                    clock_arm::advance_to(session, done);
                     for &(pos, due, at) in &live_fired {
                         session.reschedule_live_due(due, at, done, cutoff);
                         if let Some(turn) = self.log.turns.get_mut(pos) {
@@ -630,10 +705,7 @@ where
         if scheduled.map(|(at, _)| at) != step.scheduled_ms {
             return Verdict::StaleGeneration;
         }
-        let advance_by = (start_now - session.now()).max(0.);
-        if advance_by > 0. {
-            let _ = session.advance(advance_by);
-        }
+        clock_arm::advance_to(session, start_now);
         let mut windows = WindowCommit::default();
         let (verdict, writes) = match scheduled {
             Some((_, due)) => self.run_firing(due, live, cutoff, &mut windows),
@@ -641,10 +713,7 @@ where
         };
         if live && verdict == Verdict::Accepted {
             let session = self.session.as_mut().unwrap();
-            let rem = (end_now - session.now()).max(0.);
-            if rem > 0. {
-                let _ = session.advance(rem);
-            }
+            clock_arm::advance_to(session, end_now);
             if let Some((at, due)) = scheduled {
                 session.reschedule_live_due(due, at, end_now, cutoff);
             }
@@ -718,94 +787,45 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     pub(super) fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
-        let ticket = cap.record.ticket();
         #[cfg(not(exact_core_no_std))]
-        let live_reply = cap.info.session == self.view.scene.session()
+        let now = if cap.info.session == self.view.scene.session()
             && self
                 .session
                 .as_ref()
-                .is_some_and(|session| matches!(session.work_state(cap.record), TicketState::Live));
-        #[cfg(not(exact_core_no_std))]
-        let live_now = if live_reply {
+                .is_some_and(|s| matches!(s.work_state(cap.record), TicketState::Live))
+        {
             self.read_live_now()
         } else {
             None
         };
         #[cfg(exact_core_no_std)]
-        let live_now = None;
+        let now = None;
+        let arrival = now.and_then(|t| Arrival::try_from(t).ok()?.with_observation(t).ok());
         #[cfg(not(exact_core_no_std))]
-        let arrival = live_now.and_then(|t| {
-            Arrival::try_from(t)
-                .ok()
-                .and_then(|a| a.with_observation(t).ok())
-        });
-        #[cfg(not(exact_core_no_std))]
-        let has_timer_or_poll_due = |engine: &Self, cutoff: f64| {
-            engine
-                .session
-                .as_ref()
-                .and_then(|s| s.due_for_clock(true))
-                .is_some_and(|(at, due)| at <= cutoff && !due.is_mutation())
-        };
-        #[cfg(not(exact_core_no_std))]
-        if let Some(now) = live_now {
-            if has_timer_or_poll_due(self, now) {
-                if let Some(arm) = self.internal_arm() {
-                    let _ = self.drive_due_with_live(now, Some((&arm, arrival)), Some(now));
-                    self.timing.arm.retire();
-                }
-            }
+        if let Some(now) = now {
+            self.fire_around_reply(now, arrival);
             if let Some(session) = self.session.as_mut() {
-                let by = (now - session.now()).max(0.);
-                if by > 0. {
-                    let _ = session.advance(by);
-                }
+                clock_arm::advance_to(session, now);
                 session.set_change_key(Some(now));
             }
         }
-        #[cfg(all(feature = "development", not(exact_core_product)))]
-        let old_slots = self.dev_snapshot_slots();
-        let (verdict, writes) = self.land_reply(cap, reply, live_now);
+        let verdict = self.record_reply(cap, reply, now, arrival, false);
         #[cfg(not(exact_core_no_std))]
-        if let Some(session) = self.session.as_mut() {
-            session.set_change_key(None);
+        if let Some(now) = now.filter(|_| verdict == Verdict::Accepted) {
+            self.fire_around_reply(now, arrival);
         }
-        #[cfg(test)]
-        if verdict == Verdict::CommitRefused
-            && self.tests.seed == crate::Seed::RefusalDropsProjection
-        {
-            self.view.last = None;
-        }
-        #[cfg(all(test, not(exact_native)))]
-        match (self.tests.seed, verdict, &mut self.view.last) {
-            (crate::Seed::RefusalForgetsRoot, Verdict::CommitRefused, Some(last)) => {
-                last.rows.remove(self.view.sites.roots[0]);
+        verdict
+    }
+
+    #[cfg(not(exact_core_no_std))]
+    fn fire_around_reply(&mut self, now: f64, arrival: Option<Arrival>) {
+        let due = self.session.as_ref().and_then(|s| s.due_for_clock(true));
+        if due.is_some_and(|(at, due)| at <= now && !due.is_mutation()) {
+            if let Some(arm) = self.internal_arm() {
+                self.drive_due_with_live(now, Some((&arm, arrival)), Some(now));
+                self.timing.arm.retire();
             }
-            (crate::Seed::SpentDropsProjection, Verdict::Consumed, last) => *last = None,
-            _ => {}
         }
-        #[cfg(not(exact_core_no_std))]
-        {
-            let verdict =
-                self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
-            #[cfg(all(feature = "development", not(exact_core_product)))]
-            if let Some(old_slots) = old_slots {
-                self.describe_last_turn(None, None, old_slots, false);
-            }
-            if verdict == Verdict::Accepted {
-                if let Some(now) = live_now {
-                    if has_timer_or_poll_due(self, now) {
-                        if let Some(arm) = self.internal_arm() {
-                            let _ = self.drive_due_with_live(now, Some((&arm, arrival)), Some(now));
-                            self.timing.arm.retire();
-                        }
-                    }
-                }
-            }
-            verdict
-        }
-        #[cfg(exact_core_no_std)]
-        self.record(Cause::Deliver(ticket), verdict, writes)
     }
 
     #[cfg(not(exact_core_no_std))]
@@ -815,25 +835,54 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         reply: Reply,
         arrival: Option<Arrival>,
     ) -> Verdict {
-        let ticket = cap.record.ticket();
         let target = arrival.map(|a| a.observed_ms().unwrap_or(a.ms()));
         if let Some(session) = self.session.as_mut() {
             if let Some(now) = target {
-                let by = (now - session.now()).max(0.);
-                if by > 0. {
-                    let _ = session.advance(by);
-                }
+                clock_arm::advance_to(session, now);
             }
             session.set_change_key(arrival.map(|a| a.ms()));
         }
-        #[cfg(all(feature = "development", not(exact_core_product)))]
+        self.record_reply(cap, reply, target, arrival, true)
+    }
+
+    fn record_reply(
+        &mut self,
+        cap: &Capability,
+        reply: Reply,
+        now: Option<f64>,
+        arrival: Option<Arrival>,
+        _replay: bool,
+    ) -> Verdict {
+        #[cfg(exact_engine_development)]
         let old_slots = self.dev_snapshot_slots();
-        let (verdict, writes) = self.land_reply(cap, reply, target);
+        let (verdict, writes) = self.land_reply(cap, reply, now);
+        #[cfg(not(exact_core_no_std))]
         if let Some(session) = self.session.as_mut() {
             session.set_change_key(None);
         }
-        let verdict = self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
-        #[cfg(all(feature = "development", not(exact_core_product)))]
+        #[cfg(test)]
+        if !_replay {
+            if verdict == Verdict::CommitRefused
+                && self.tests.seed == crate::Seed::RefusalDropsProjection
+            {
+                self.view.last = None;
+            }
+            #[cfg(not(exact_native))]
+            match (self.tests.seed, verdict, &mut self.view.last) {
+                (crate::Seed::RefusalForgetsRoot, Verdict::CommitRefused, Some(last)) => {
+                    last.rows.remove(self.view.sites.roots[0]);
+                }
+                (crate::Seed::SpentDropsProjection, Verdict::Consumed, last) => *last = None,
+                _ => {}
+            }
+        }
+        let verdict = self.record_with_arrival(
+            Cause::Deliver(cap.record.ticket()),
+            verdict,
+            writes,
+            arrival,
+        );
+        #[cfg(exact_engine_development)]
         if let Some(old_slots) = old_slots {
             self.describe_last_turn(None, None, old_slots, false);
         }
@@ -978,27 +1027,22 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             _ => Vec::new(),
         };
         let forbids_keep = http && exact_core_plan::kept::forbids_keep(&resp_headers);
-        let cond_kept = if http {
-            self.kept
-                .as_deref_mut()
-                .and_then(|s| s.conditional.remove(&cap.info.ticket))
-        } else {
-            None
-        };
-        let asked_for_kept = if http {
-            resource
-                .filter(|&i| exact_core_plan::kept::kept_declared(&self.plan, i))
-                .and_then(|i| session.resource_asked(i).map(|a| (i, a.to_vec())))
-        } else {
-            None
-        };
+        let cond_kept = self
+            .kept
+            .as_deref_mut()
+            .filter(|_| http)
+            .and_then(|s| s.conditional.remove(&cap.info.ticket));
+        let asked_for_kept = resource
+            .filter(|&i| http && exact_core_plan::kept::kept_declared(&self.plan, i))
+            .and_then(|i| session.resource_asked(i).map(|a| (i, a.to_vec())));
         let mut resolved_from_304: Option<(usize, [u8; 32])> = None;
         let answer = match (http, reply) {
-            (true, Reply::Response { status: 304, .. }) => {
-                let matched = cond_kept.and_then(|(cond_res, expected_key)| {
-                    if resource != Some(cond_res) {
-                        return None;
-                    }
+            (true, Reply::Response { status, body, .. }) if (200..300).contains(&status) => {
+                session.http_answer(cap.record, &body)
+            }
+            (true, Reply::Response { status, body, .. }) => {
+                let revalidation = cond_kept.filter(|_| status == 304);
+                let matched = revalidation.and_then(|(cond_res, expected_key)| {
                     let (_, args) = asked_for_kept.as_ref().filter(|(i, _)| *i == cond_res)?;
                     let store = self.kept.as_deref()?;
                     let current_key = exact_core_plan::kept::request_key_scoped(
@@ -1020,23 +1064,15 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     Ok(val)
                 } else {
                     let row = self.plan.fetch_named(source).expect("declared HTTP source");
-                    Err(WorkFailure::new(
-                        "error",
-                        &format!("{source}: HTTP 304 from {}", self.plan.str(row.origin)),
-                        "",
-                    ))
+                    let origin = self.plan.str(row.origin);
+                    let reason = self
+                        .links
+                        .fetches
+                        .and_then(|link| link.failure)
+                        .map_or_else(String::new, |failure| (failure.http_reason)(&body));
+                    let message = format!("{source}: HTTP {status} from {origin}");
+                    Err(WorkFailure::new("error", &message, &reason))
                 }
-            }
-            (true, Reply::Response { status, body, .. }) if (200..300).contains(&status) => {
-                session.http_answer(cap.record, &body)
-            }
-            (true, Reply::Response { status, .. }) => {
-                let row = self.plan.fetch_named(source).expect("declared HTTP source");
-                Err(WorkFailure::new(
-                    "error",
-                    &format!("{source}: HTTP {status} from {}", self.plan.str(row.origin)),
-                    "",
-                ))
             }
             (true, Reply::Failed { kind, message }) => {
                 let code = match kind {
@@ -1238,65 +1274,6 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         (verdict, writes)
     }
 
-    pub(super) fn window_page(&self) -> exact_plan::page::Page {
-        self.host
-            .facts
-            .as_ref()
-            .and_then(|f| f.window_page)
-            .unwrap_or_default()
-    }
-
-    /// Window activation is independent of the first responder and session activity.
-    /// Keep the sample across opens, including a window opened in the background.
-    pub fn set_window_focus(&mut self, focused: bool) -> Verdict {
-        let page = self.window_page();
-        self.set_window_page(focused, page.persisted, page.restores)
-    }
-
-    /// The host sends a complete sample. A retry can arrive after several restores.
-    pub fn set_window_page(&mut self, focused: bool, kept: bool, restores: u16) -> Verdict {
-        let current = self.window_page();
-        let page = exact_plan::page::Page {
-            has_focus: focused && !kept,
-            hidden: kept,
-            persisted: kept,
-            restores,
-            ..current
-        };
-        if current == page {
-            return Verdict::Accepted;
-        }
-        if let Some(session) = self.session.as_mut() {
-            match session.set_window_page(page) {
-                Ok(false) => return Verdict::Accepted,
-                Ok(true) => self.view.status.changed(false),
-                Err(_) => return Verdict::CommitRefused,
-            }
-        } else if !self.plan.resources.iter().any(|row| {
-            exact_core_plan::host_facts::reads_window(&self.plan, row, Some((current, page)))
-        }) {
-            return Verdict::Accepted;
-        }
-        self.host
-            .facts
-            .get_or_insert_with(Default::default)
-            .window_page = Some(page);
-        Verdict::Accepted
-    }
-
-    /// Transactionally update host-owned facts (`exactTime`, `exactDelivery`,
-    /// `exactActivities`, `exactSurface`, and `<time datetime=...>` context) and
-    /// re-settle any observing resources or live time elements.
-    pub fn update_host_facts(&mut self, update: impl FnOnce(&mut HostFacts)) -> Verdict {
-        match self.try_update_host_facts(|facts| {
-            update(facts);
-            Ok(())
-        }) {
-            Ok(()) => Verdict::Accepted,
-            Err(_) => Verdict::CommitRefused,
-        }
-    }
-
     /// Update or clear one `exactSurface(name)` JSON record.
     ///
     /// Security invariants (LLP 1183.011 / LLP 1230 D8):
@@ -1342,27 +1319,6 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.update_host_facts(|facts| {
             facts.epoch_at_zero = epoch_at_zero;
             facts.utc_offset = utc_offset;
-        })
-    }
-
-    /// Update locale, time zone, and launch seed (`exactTime`).
-    pub fn set_place(
-        &mut self,
-        locale: &str,
-        format_locale: &str,
-        time_zone: &str,
-        seed: f64,
-    ) -> Verdict {
-        let whole_seed = exact_core_plan::vocab::f64_fract_is_zero(seed);
-        if !(seed.is_finite() && seed >= 0.0 && whole_seed) {
-            return Verdict::AppRefused;
-        }
-        self.update_host_facts(|facts| {
-            facts.locale = locale.into();
-            facts.format_locale = format_locale.into();
-            facts.resolved_locale = locale.into();
-            facts.time_zone = time_zone.into();
-            facts.seed = seed;
         })
     }
 

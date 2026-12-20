@@ -8,6 +8,11 @@ pub fn test(request: &Request) -> Outcome {
 }
 
 pub fn verify(request: &Request) -> Outcome {
+    if let Some(out) = super::check::configured(request, "app.contract", false) {
+        if out.result["ok"] != true {
+            return Outcome::refused(out.findings);
+        }
+    }
     with_replays(exact_session::cli::verify(request))
 }
 

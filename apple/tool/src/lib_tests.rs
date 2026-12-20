@@ -310,7 +310,17 @@ fn build_request_checks_the_plan_before_prebuilding() {
     };
     assert_eq!(issue.nodes, [exact_plan::NodesId(0)]);
     assert_eq!(issue.key.as_deref(), Some("host.ios.unpresented-iframe"));
-    assert!(issue.message.contains("iframe"), "{issue:?}");
+    for hint in [
+        "iframe",
+        "app-owned widget",
+        "Build a widget",
+        "modules/AUTHORING.md",
+    ] {
+        assert!(
+            issue.message.contains(hint),
+            "missing {hint:?} in {issue:?}"
+        );
+    }
     assert_eq!(resident.to_string(), issue.message);
     let refused = build_request_from(&request, &unsupported, prebuild_probe);
     assert_eq!(refused.findings[0].id, "apple.check-failed");
@@ -421,7 +431,6 @@ pub(crate) fn link_directory(
 }
 
 use crate::sign::Signer;
-use exact_apple_stamp::SdkTarget;
 
 #[cfg(unix)]
 #[test]
@@ -468,38 +477,17 @@ fn a_signer_is_explicit_then_rcodesign_on_the_path() {
 #[test]
 fn rcodesign_signs_where_codesign_takes_flags() {
     let bundle = Path::new("/build/App.app");
-    let entitlements = Path::new("/build/entitlements.plist");
-    let arguments = |signer: Signer, sdk: SdkTarget| {
+    let arguments = |signer: Signer| {
         signer
-            .command(sdk, bundle, entitlements)
+            .command(bundle)
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect::<Vec<_>>()
     };
     let rcodesign = Signer::Rcodesign(std::path::PathBuf::from("/usr/local/bin/rcodesign"));
+    assert_eq!(arguments(rcodesign), ["sign", "/build/App.app"]);
     assert_eq!(
-        arguments(rcodesign.clone(), SdkTarget::Device),
-        [
-            "sign",
-            "--entitlements-xml-file",
-            "/build/entitlements.plist",
-            "/build/App.app"
-        ]
-    );
-    // The simulator reads its entitlements from the linker sections.
-    assert_eq!(
-        arguments(rcodesign, SdkTarget::Simulator),
-        ["sign", "/build/App.app"]
-    );
-    assert_eq!(
-        arguments(Signer::codesign(), SdkTarget::Device),
-        [
-            "--force",
-            "--sign",
-            "-",
-            "--entitlements",
-            "/build/entitlements.plist",
-            "/build/App.app"
-        ]
+        arguments(Signer::codesign()),
+        ["--force", "--sign", "-", "/build/App.app"]
     );
 }

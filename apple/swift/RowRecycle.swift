@@ -63,7 +63,9 @@ extension SessionView {
   func poolRemovedView(_ id: UInt32, _ view: UIView) -> Bool {
     let vt = type(of: view)
     let k = ObjectIdentifier(vt)
-    guard isPoolableView(vt), (pool.views[k]?.count ?? 0) < 128 else { return false }
+    guard !hasActiveHatch(self, view), isPoolableView(vt), (pool.views[k]?.count ?? 0) < 128 else {
+      return false
+    }
     resetRecycledCommon(id, view)
     (view as? UIControl)?.isEnabled = true
     (view.isHidden, view.alpha) = (false, 1)
@@ -112,7 +114,8 @@ extension SessionView {
     var (seenOld, seenNew, result) = (Set<UInt32>(), Set<UInt32>(), RowRecyclePlan())
     func matches(_ old: UInt32, _ new: UInt32) -> ExactSceneNode? {
       guard !seenOld.contains(old), !seenNew.contains(new), gone.contains(old),
-        !(views[old].map { chromeOwnsReadoutView(self, old, $0) } ?? false),
+        !(views[old].map { chromeOwnsReadoutView(self, old, $0) || hasActiveHatch(self, $0) }
+          ?? false),
         let a = snapshot.node(old), let b = rows[new],
         a.kind == b.kind, a.tier == b.tier, (a.flags ^ b.flags) & shapeFlags == 0
       else { return nil }
@@ -192,6 +195,7 @@ extension SessionView {
 private func resetRecycledLabel(_: some UIView, _: UIView) {}
 private func resetRecycledVideo(_: some UIView, _: UIView) {}
 private func resetRecycledNativeView(_: some UIView, _: UIView) {}
+private func hasActiveHatch(_: some UIView, _: UIView) -> Bool { false }
 private func resetRecycledMaterial(_: some UIView, _: UInt32, _: UIView) {}
 private func resetRecycledBoxShadow(_: some UIView, _: UInt32) {}
 private func resetRecycledTransform(_: some UIView, _: UInt32, _: UIView) {}

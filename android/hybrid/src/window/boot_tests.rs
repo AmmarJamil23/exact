@@ -509,6 +509,7 @@ fn root_settings_and_clock_belong_to_the_opening_window() {
     store.lock().unwrap().insert("count".into(), "2".into());
     app.settings = Some(preferences(&store));
     let clock = crate::WallClockSample {
+        installed_version: None,
         epoch_ms: 1_765_883_820_000.0,
         utc_offset_minutes: 480.0,
         time_zone: "Asia/Singapore".into(),

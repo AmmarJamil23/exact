@@ -1,5 +1,6 @@
 //! The platform owns live offsets. Only a listener or a list window needs a report.
 use super::*;
+mod surface;
 use exact_engine_api::ScrollPosition;
 use gtk4::{Adjustment, Overlay, ScrolledWindow, Viewport};
 
@@ -322,6 +323,7 @@ glib::wrapper! {
 
 #[derive(Default)]
 struct LayerData {
+    surface: std::cell::OnceCell<Box<surface::Surface>>,
     rows: Rc<Rows>,
 }
 
@@ -329,11 +331,32 @@ struct LayerData {
 impl ObjectSubclass for LayerData {
     const NAME: &'static str = "ExactDesktopScrollLayer";
     type Type = Layer;
+    type Interfaces = (gtk4::Accessible,);
     type ParentType = Fixed;
 }
 impl ObjectImpl for LayerData {}
 impl FixedImpl for LayerData {}
-impl WidgetImpl for LayerData {}
+impl AccessibleImpl for LayerData {
+    fn first_accessible_child(&self) -> Option<gtk4::Accessible> {
+        self.obj().realize_rows();
+        self.parent_first_accessible_child()
+    }
+}
+impl WidgetImpl for LayerData {
+    fn focus(&self, direction: gtk4::DirectionType) -> bool {
+        self.obj().realize_rows();
+        self.parent_focus(direction)
+    }
+    fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+        if !self
+            .surface
+            .get()
+            .is_some_and(|s| s.paint(&self.obj(), snapshot))
+        {
+            self.parent_snapshot(snapshot);
+        }
+    }
+}
 
 fn layers(field: &Widget) -> impl Iterator<Item = Layer> {
     let mut next = field.parent();

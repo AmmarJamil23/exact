@@ -114,7 +114,7 @@ fn seeded_tx_single_session_splitting_derive_pruning_tab_keys_and_guards() {
             !home_html.contains("ORDER_ONLY_MARKER"),
             "/ must prune sibling /order view; elig={elig} has_guards={} guarded_frames={} fwd={:?} regions={:?}",
             crate::regions::has_multi_route_guards(&p),
-            crate::regions::guarded_frames_pub(&p),
+            crate::regions::guarded_frames(&p),
             p.handlers
                 .iter()
                 .map(|h| (h.event, crate::regions::forwards_link(&p, h)))
@@ -319,6 +319,14 @@ fn seeded_tx_plain_patch_tx_split_supports_cold_patch_keep_and_wake() {
             && !pricing.contains("function each("),
         "zero-request routed plan must omit dead delivery and unused each helpers"
     );
+    let authored = src.replace(
+        "Pricing Header",
+        "Pricing /*tx.cold.nav*/ /*tx.region.val*/",
+    );
+    let (_dir, out, built) = build_app(&authored);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let html = std::fs::read_to_string(out.join("pricing/index.html")).unwrap();
+    assert!(html.contains("Pricing /*tx.cold.nav*/ /*tx.region.val*/"));
 }
 
 #[test]
@@ -503,4 +511,15 @@ fn seeded_tx_request_resource_tx_split_splits_routes() {
         missing,
         vec!["controlEditor".to_string(), "kept".to_string()]
     );
+}
+
+#[test]
+fn folded_strings_use_inline_script_escaping() {
+    for text in ["plain", "-->", "</script>", "a\u{2028}b", "\"\\"] {
+        let value = exact_plan::Value::str(text);
+        assert_eq!(
+            super::js_value(&value).unwrap(),
+            crate::resource::quote(text)
+        );
+    }
 }

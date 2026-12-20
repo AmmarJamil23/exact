@@ -1,6 +1,6 @@
 use super::{
-    grid, values, BoxStyle, CalcTable, ConstraintSpace, Display, Document, GridTrackSize,
-    LengthValue, QuestionKind, Resolved,
+    grid, values, BoxStyle, CalcTable, ConstraintSpace, Display, Document, GridLine, GridStyle,
+    GridTrackSize, LengthValue, QuestionKind, Resolved,
 };
 use crate::mutations::{ElementRef, ScriptAction};
 use exact_layout_grid::{auto_repeat_count, GridLineNames};
@@ -37,6 +37,23 @@ pub(super) fn validate_placement_edits(
 }
 
 impl Resolved {
+    pub(super) fn grid_placement(
+        &self,
+        parent: &Self,
+        tracks: &GridStyle,
+    ) -> Result<[[GridLine; 2]; 2], String> {
+        let unnamed = GridLineNames::default();
+        let resolve = |axis: usize, count| {
+            let names = parent.grid_line_names[axis].as_ref().unwrap_or(&unnamed);
+            let edges = self.grid_placement_raw[axis].each_ref().map(String::as_str);
+            names.resolve_pair(edges, count, true)
+        };
+        Ok([
+            resolve(0, tracks.columns.len())?,
+            resolve(1, tracks.rows.len())?,
+        ])
+    }
+
     pub(super) fn apply_grid_tracks(
         &mut self,
         style: &mut BoxStyle,

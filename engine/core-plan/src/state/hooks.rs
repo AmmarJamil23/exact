@@ -7,12 +7,9 @@ use alloc::rc::Rc;
 use core::cell::RefCell;
 use exact_core_eval::ResourcePart;
 
-/// Only boxes whose visible bounds differ from layout need a second entry.
-#[derive(Default)]
-pub(super) struct ActionFrames {
-    layout: BTreeMap<String, [f64; 4]>,
-    transformed: BTreeMap<String, [f64; 4]>,
-}
+mod geometry;
+pub use geometry::geometry_record;
+pub(super) use geometry::Geometry;
 
 /// A session's host preferences for declared root `state ... persist` values.
 /// Return `None` for absent or unreadable settings. Saves follow accepted turns.
@@ -96,10 +93,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         transformed: BTreeMap<String, [f64; 4]>,
     ) {
         if let Some(state) = self.state.as_mut() {
-            state.geometry_frames = ActionFrames {
-                layout,
-                transformed,
-            };
+            state.geometry_frames.frames = layout;
+            state.geometry_frames.transformed = transformed;
         }
     }
 
@@ -129,17 +124,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         writes: Vec<(SlotsId, Value)>,
         journal: Vec<String>,
     ) -> Result<Vec<SlotsId>, ActionError> {
-        self.settle(
-            &Context::default(),
-            |_, _| {
-                Ok(ActionIntents {
-                    writes,
-                    journal,
-                    ..Default::default()
-                })
-            },
-            |_, _| Ok(()),
-        )
+        self.settle_intents(ActionIntents {
+            writes,
+            journal,
+            ..Default::default()
+        })
     }
 
     /// Write port facts that stand through a refused publication rollback: immediate reads
@@ -901,7 +890,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
                     out.extend_from_slice(&bytes);
                 }
-                if let (Some(routes), Some(r_slot)) = (&state.routes, router_slot) {
+                if let (Some((routes, _)), Some(r_slot)) = (state.routing(), router_slot) {
                     if let Some(router) = routes.router(&state.graph.slots[r_slot].value) {
                         out.push(1);
                         out.extend_from_slice(&(router.tab.len() as u64).to_le_bytes());
@@ -1023,51 +1012,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         (visit_map, ticket_map)
     }
-}
-
-pub(super) fn eval_geometry(
-    frames: &ActionFrames,
-    op: exact_plan::Stdlib,
-    args: &[Value],
-    pc: usize,
-) -> Result<Value, Trap> {
-    if matches!(op, exact_plan::Stdlib::Frame | exact_plan::Stdlib::Measure) {
-        let Some(id) = args.first().and_then(Value::as_str) else {
-            return Err(Trap::TypeMismatch {
-                pc,
-                op: Opcode::Call,
-            });
-        };
-        let bounds = match op {
-            exact_plan::Stdlib::Frame => {
-                frames.transformed.get(id).or_else(|| frames.layout.get(id))
-            }
-            _ => frames.layout.get(id),
-        };
-        let answer = match bounds {
-            Some(&[x, y, w, h]) => alloc::vec![
-                Value::Number(x),
-                Value::Number(y),
-                Value::Number(w),
-                Value::Number(h),
-                Value::Bool(false),
-                Value::Bool(false),
-            ],
-            None => alloc::vec![
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Bool(false),
-                Value::Bool(true),
-            ],
-        };
-        return Ok(Value::record(answer));
-    }
-    Err(Trap::MissingCapability {
-        pc,
-        capability: "geometry",
-    })
 }
 
 /// Seed options passed through [`Session::canonical_encode`].

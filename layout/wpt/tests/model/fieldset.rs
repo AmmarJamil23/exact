@@ -49,7 +49,7 @@ pub(super) fn prepare(
             || style.aspect_ratio.is_some()
             || style.align_content != AlignContent::Normal
             || style.overflow != [Overflow::Visible; 2]
-            || style.columns.is_some()
+            || style.block.is_some()
             || styles[id].margin_trim.is_some()
             || computed[id].text.white_space != WhiteSpace::Normal
         {

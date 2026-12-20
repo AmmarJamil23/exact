@@ -13,6 +13,8 @@ path = "src/main.rs"
 exact-static-web = { path = "../../web" }
 exact-js-ts-build = { path = "../../js/ts-build" }
 exact-js-ibex = { path = "../../js/ibex" }
+exact-pkg-notifications = { path = "../../modules/packages/notifications" }
+exact-pkg-media = { path = "../../modules/packages/media" }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard" }
 exact-pkg-background = { path = "../../modules/packages/background" }
 exact-module-schema = { path = "../../modules/schema" }
@@ -32,6 +34,7 @@ exact-core-link = { path = "../../engine/core-link" }
 exact-engine-origin = { path = "../../engine/origin" }
 exact-origin-state = { path = "../../engine/origin-state" }
 contract = { path = "../../contract/cli" }
+contract-types = { path = "../../contract/types" }
 exact-op = { path = "../../cli/op" }
 exact-session-host = { path = "../../session/host" }
 exact-diag = { path = "../../diag" }

@@ -26,6 +26,7 @@ tempfile = "3"
 icu_casemap = { version = "2.3", default-features = false, features = ["compiled_data"] }
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 unicode-ident = "1"
+resvg = { version = "0.51.0", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -236,18 +236,45 @@ fn window_appearance_repaints_inherited_layers_and_respects_a_pinned_scope() -> 
 }
 
 #[test]
-#[ignore = "reads one mounted UIKit paragraph across style-only and text changes"]
+#[ignore = "checks UIKit inline runs, gradients and inset shadows across updates"]
 fn inline_runs_keep_spacing_weight_and_ink_on_the_owning_label() -> Result<()> {
     fn check(row: &Value) {
         assert_eq!(row["failures"], serde_json::json!([]), "{row}");
-        assert_eq!(row["comparisons"], 81, "{row}");
+        assert_eq!(row["comparisons"], 156, "{row}");
     }
     let source = include_str!("inline.contract");
     check_paint_colours(source, "--paint-runs", check)?;
     // Without the hidden run the product uses the flat accessibility traversal.
     let flat = source.replace("        text \"decoration\" aria-hidden=true\n", "");
     assert_ne!(flat, source);
-    check_paint_colours(&flat, "--paint-runs", check)
+    check_paint_colours(&flat, "--paint-runs", check)?;
+    // Static products can link dynamic shadows without the colour-scope presenter.
+    let inherited = source.replace(r#" color-scheme=(stage == 2 ? "dark" : "light")"#, "");
+    assert_ne!(inherited, source);
+    check_paint_colours(&inherited, "--paint-runs", check)
+}
+
+#[test]
+#[ignore = "changes UIKit shadow owners and a route controller without a new scene"]
+fn dynamic_shadows_follow_individual_owners_without_colour_scopes() -> Result<()> {
+    for (fixture, mode, owners) in [
+        (
+            include_str!("shadow-owners.contract"),
+            "--paint-shadow-owners",
+            6,
+        ),
+        (
+            include_str!("shadow-route.contract"),
+            "--paint-shadow-route",
+            1,
+        ),
+    ] {
+        check_paint_colours(fixture, mode, |row| {
+            assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+            assert_eq!(row["comparisons"], 3 * 3 * owners, "{row}");
+        })?;
+    }
+    Ok(())
 }
 
 #[test]

@@ -4,27 +4,13 @@
 
 extern crate alloc;
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
-#[cfg(exact_core_no_std)]
 pub(crate) use alloc::collections::BTreeMap as FastMap;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use exact_core::door::CapabilityRecord;
 use exact_core::{CoreFault, Turn};
 use exact_core_eval::{QuestionSite, ResourcePart, Scope, Step, Trap};
 use exact_plan::{FetchesRow, Items, Plan, TypeKind, TypesId, Value};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
 #[cfg(not(exact_core_no_std))]
 pub(crate) use std::collections::HashMap as FastMap;
 
@@ -124,12 +110,17 @@ impl Failure {
     }
 
     pub fn new(code: &str, message: &str, reason: &str) -> Self {
-        let exposed = if reason.is_empty() { code } else { reason };
-        Self(Cause::Report(Value::record(vec![
-            Value::str(exposed),
+        let detail = Value::str(reason);
+        let exposed = if reason.is_empty() {
+            Value::str(code)
+        } else {
+            detail.clone()
+        };
+        Self(Cause::Report(Value::Record(Items::from([
+            exposed,
             Value::str(message),
-            Value::str(reason),
-        ])))
+            detail,
+        ]))))
     }
 
     fn report(&self) -> &Value {
@@ -217,12 +208,18 @@ pub type PageReply = fn(&Plan, &FetchesRow, TypesId, &[u8], (u64, usize)) -> Ans
 /// held value's own allocation.
 pub type FetchReply = fn(&Plan, &FetchesRow, TypesId, &[u8], Option<&Value>) -> Option<Value>;
 
+/// Linked only when the plan reads failure records.
+pub struct FetchFailures {
+    pub decode: fn(&Plan, &FetchesRow, TypesId, &[u8]) -> Failure,
+    pub http_reason: fn(&[u8]) -> String,
+}
+
 #[derive(Clone, Copy)]
 pub struct FetchLink {
     pub request: FetchRequest,
     pub page: Option<PageReply>,
     pub reply: FetchReply,
-    pub failure: Option<fn(&Plan, &FetchesRow, TypesId, &[u8]) -> Failure>,
+    pub failure: Option<&'static FetchFailures>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -311,11 +308,11 @@ struct Resource {
     pub context: usize,
     pub placeholder: Value,
     baked: Option<Baked>,
-    args: Vec<Vec<Step>>,
-    gate: Option<Vec<Step>>,
+    args: Box<[Box<[Step]>]>,
+    gate: Option<Box<[Step]>>,
     /// A component-owned resource's second gate entry: whether its instance
     /// is mounted (LLP 1191 S4b). Read only while the gate is closed.
-    mount: Option<Vec<Step>>,
+    mount: Option<Box<[Step]>>,
     held: Asked,
     // A keyed family or a sequential page chain, never both.
     family: Option<Box<dyn core::any::Any>>,
@@ -324,7 +321,7 @@ struct Resource {
     fetch: Option<(FetchesRow, FetchLink)>,
 }
 struct Baked {
-    args: Vec<Value>,
+    args: Items,
     bytes: exact_plan::Bytes,
     ready: core::cell::Cell<bool>,
 }
@@ -426,8 +423,12 @@ impl Resource {
         if !force && held.asked.as_deref() == Some(slice) {
             return Ok(None);
         }
-        let baked_hit =
-            !force && held.asked.is_none() && self.baked.as_ref().is_some_and(|b| b.args == slice);
+        let baked_hit = !force
+            && held.asked.is_none()
+            && self
+                .baked
+                .as_ref()
+                .is_some_and(|b| b.args.as_slice() == slice);
         let args = take_items(self.args.len(), &mut stack, heap);
         if baked_hit {
             if let Some(value) = Value::from_bytes(plan.bytes(self.baked.as_ref().unwrap().bytes))
@@ -845,12 +846,14 @@ impl<
                 });
             }
             let mut early = Vec::new();
-            if let Question::Ask { work, .. } = &question {
-                for _ in 1..repeats.get(&index).copied().unwrap_or(0) {
-                    early.try_reserve(1)?;
-                    let cap = prepared.issue(turn)?;
-                    prepared.retire(turn, cap)?;
-                    early.push((cap, work.clone()));
+            if !repeats.is_empty() {
+                if let Question::Ask { work, .. } = &question {
+                    for _ in 1..repeats.get(&index).copied().unwrap_or(0) {
+                        early.try_reserve(1)?;
+                        let cap = prepared.issue(turn)?;
+                        prepared.retire(turn, cap)?;
+                        early.push((cap, work.clone()));
+                    }
                 }
             }
             let cap = matches!(&question, Question::Ask { .. })
@@ -999,6 +1002,13 @@ impl<
                 self.live.insert(capability.ticket, (capability, target));
             }
             self.push_work(capability, work);
+        }
+        #[cfg(not(exact_core_no_std))]
+        if self.live.capacity() > 32 && self.live.len().saturating_mul(4) < self.live.capacity() {
+            self.live.shrink_to(self.live.len() * 2);
+        }
+        if self.pending_failures.is_empty() && self.pending_failures.capacity() > 16 {
+            self.pending_failures = Vec::new();
         }
     }
 }
@@ -1177,14 +1187,14 @@ fn lower<
         let baked = (!sampled && row.initial.len != 0 && row.initial_args.len != 0)
             .then(|| match Value::from_bytes(plan.bytes(row.initial_args)) {
                 Ok(Value::List(items)) if items.len() == row.args.len as usize => Some(Baked {
-                    args: items.to_vec(),
+                    args: items,
                     bytes: row.initial,
                     ready: Default::default(),
                 }),
                 _ => None,
             })
             .flatten();
-        let body = |i| lower(&plan.code_at(plan.arg(i).expr));
+        let body = |i| lower(&plan.code_at(plan.arg(i).expr)).map(Vec::into_boxed_slice);
         resources.push(Resource {
             name: name.into(),
             source: source.into(),
@@ -1192,7 +1202,12 @@ fn lower<
             context: row.context as usize,
             placeholder,
             baked,
-            args: row.args.iter().map(body).collect::<Result<_, _>>()?,
+            args: row
+                .args
+                .iter()
+                .map(body)
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice(),
             gate: row.gate.iter().next().map(body).transpose()?,
             mount: row.gate.iter().nth(1).map(body).transpose()?,
             held: Asked::default(),
@@ -1367,11 +1382,8 @@ fn zero(plan: &Plan, ty: TypesId) -> Option<Value> {
         TypeKind::Unit => Value::Unit,
         TypeKind::Option => Value::NONE,
         TypeKind::List => Value::list(Vec::new()),
-        TypeKind::Record => Value::record(
-            row.fields
-                .iter()
-                .map(|f| zero(plan, plan.field(f).ty))
-                .collect::<Option<_>>()?,
-        ),
+        TypeKind::Record => {
+            viewport::collect_record::<16>(row.fields, |f| zero(plan, plan.field(f).ty))?
+        }
     })
 }

@@ -9,7 +9,7 @@ pub(in crate::desktop) struct Mounts {
     rows: RefCell<Vec<(Target, Widget)>>,
 }
 
-pub(super) fn plain(c: &Control) -> bool {
+pub(in crate::desktop) fn plain(c: &Control) -> bool {
     c.passive
         && c.role == Role::Listitem
         && c.state == 0

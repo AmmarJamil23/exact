@@ -374,6 +374,39 @@ fn collect_texts(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+#[test]
+#[ignore = "builds and launches both iOS flavors on a Simulator"]
+fn delivery_production_matches_the_installed_binary_without_an_updater() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    fs::write(
+        &source,
+        r#"type Delivery = { production: bool }
+component App:
+  resource d = exactDelivery() as shape Delivery
+  view:
+    text (d.production ? "Release" : "Development")
+"#,
+    )
+    .unwrap();
+    let mut device = Simulator::fresh_named("i4843-delivery-flavor").unwrap();
+    for (development, label) in [(true, "Development"), (false, "Release")] {
+        let options = Options {
+            development,
+            ..OPTIONS
+        };
+        let app = build::build_app_core_from(options, "delivery-flavor", &source).unwrap();
+        device.install(&app).unwrap();
+        let (tree, pid) = device
+            .launch(&app, &format!("delivery-{label}.json"), &[])
+            .unwrap();
+        device.stop(pid).unwrap();
+        let mut texts = Vec::new();
+        collect_texts(&tree["sessions"], &mut texts);
+        assert_eq!(texts, [label], "{tree}");
+    }
+}
+
 struct Journey {
     device: Simulator,
     app: Product,
@@ -883,7 +916,7 @@ fn simulator_manual_delivery_check() {
     let source = dir.path().join("app.contract");
     let screen = |title: &str| {
         format!(
-            r#"type Delivery = {{ checkStatus: string, staged: bool, seq: number }}
+            r#"type Delivery = {{ checkStatus: string, staged: bool, seq: number, production: bool }}
 component App:
   resource delivery = exactDelivery() as shape Delivery
   state taps = 0
@@ -893,6 +926,7 @@ component App:
   view:
     column padding=32 gap=16:
       text "{title}"
+      text (delivery.production ? "Production" : "Development")
       text `Release ${{delivery.seq}}`
       text `Check ${{delivery.checkStatus}} after ${{taps}}`
       if delivery.staged:
@@ -916,7 +950,7 @@ component App:
     );
     fs::write(&source, screen("Embedded")).unwrap();
     let app = build::build_app_core_from(OPTIONS, "scene-admission", &source).unwrap();
-    let device = Simulator::fresh_named("i4842-manual-delivery").unwrap();
+    let device = Simulator::fresh_named("i4843-manual-delivery").unwrap();
     device.install(&app).unwrap();
     let mut journey = Journey {
         device,
@@ -938,7 +972,12 @@ component App:
     first.screen("Check checking after 2");
     drop(pending);
     let selected = first.screen("Check selected after 2");
-    for text in ["Embedded", "Release 0", "Ready on next launch"] {
+    for text in [
+        "Embedded",
+        "Production",
+        "Release 0",
+        "Ready on next launch",
+    ] {
         assert!(selected.iter().any(|t| t == text), "{selected:?}");
     }
     assert_eq!(
@@ -983,6 +1022,7 @@ component App:
     let running = next.screen("Check current after 1");
     assert!(running.iter().any(|t| t == "Successor"));
     assert!(running.iter().any(|t| t == "Release 2"));
+    assert!(running.iter().any(|t| t == "Production"));
     assert!(!running.iter().any(|t| t == "Ready on next launch"));
     assert_eq!(origin.requests(), ["/metadata.json"]);
     journey.stop(&next);

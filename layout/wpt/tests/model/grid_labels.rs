@@ -10,6 +10,52 @@ pub(super) fn fixed(tracks: &[GridTrackSize]) -> bool {
             .all(|t| matches!(t, GridTrackSize::Length(LengthValue::Px(_))))
 }
 
+// A single anonymous item occupies the first explicit column. Its text
+// can overflow that column, but cannot resize a fixed track or consume
+// space for an overlay scrollbar (CSS Grid 2 §§8.5 and 12.4).
+pub(super) fn scroll_widths(
+    doc: &Document<'_>,
+    computed: &[parity::Computed],
+    body: usize,
+) -> Option<BTreeSet<usize>> {
+    if !doc.stable_when_logging() || !crate::compare::only_item_widths(doc, body) {
+        return None;
+    }
+    let mut grids = BTreeSet::new();
+    for child in &doc.elements[body].children {
+        let i = match *child {
+            Child::Text(ref t) if css_whitespace(t) => continue,
+            Child::Element(i) if super::metadata(&doc.elements[i].name) => continue,
+            Child::Element(i) => i,
+            Child::Text(_) => return None,
+        };
+        let s = &computed[i].style;
+        if s.display != Display::Grid
+            || s.position != Position::Static
+            || s.float != FloatSide::None
+            || s.writing != Writing::default()
+            || s.overflow[1] != Overflow::Scroll
+            || !matches!(
+                s.size[0],
+                LengthValue::Keyword(SizeKeyword::MinContent | SizeKeyword::MaxContent)
+            )
+            || s.aspect_ratio.is_some()
+            || s.grid_container.auto_flow.axis != GridFlowAxis::Row
+            || s.grid_container.auto_repeat[0].is_some()
+            || !fixed(&s.grid.columns)
+            || !s.gap.into_iter().all(LengthValue::is_nonneg_finite_px)
+            || !doc.elements[i]
+                .children
+                .iter()
+                .all(|child| matches!(child, Child::Text(_)))
+        {
+            return None;
+        }
+        grids.insert(i);
+    }
+    Some(grids)
+}
+
 // With no items or variable tracks the min-content and max-content sizes
 // coincide. Moving the static position cannot change the fit between them.
 pub(super) fn fixed_empty_grid(doc: &Document<'_>, i: usize, computed: &parity::Computed) -> bool {

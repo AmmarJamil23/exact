@@ -68,6 +68,7 @@ pub(crate) struct ColdControls {
     pub reader: bool,
     pub submit: bool,
     pub mounted_reader: bool,
+    pub persisted_text: bool,
     /// The cold document mounts a managed control, which the reference writer's activation adopts.
     pub mounted: bool,
     pub discrete: bool,
@@ -214,6 +215,9 @@ pub(crate) fn cold_doors(
     retain_focus: bool,
 ) {
     let focus = include_str!("control/retain-focus.js");
+    if active && cold.persisted_text {
+        html.insert_str(0, ordinary::RELOAD_EDITS);
+    }
     if active && (cold.actions() || cold.reader) {
         admission::writer();
         let mut script = String::from("<script>{const s=document.currentScript,r=s.parentNode;");
@@ -407,6 +411,7 @@ pub(crate) struct Hooks {
     fresh_only: bool,
     pub(crate) adopt_discrete: bool,
     pub(crate) startup_restore: bool,
+    pub(crate) persisted_text: bool,
     pub(crate) cold_ime: bool,
     pub(crate) continuation: bool,
     pub(crate) presses: bool,
@@ -419,6 +424,7 @@ pub(crate) struct Hooks {
     editable: bool,
     checked: bool,
     pub(crate) change: bool,
+    pub(crate) route_blur: bool,
     readers: bool,
     click: bool,
     pub(crate) general_events: bool,
@@ -463,7 +469,7 @@ pub(crate) fn activate(plan: &Plan, page: &mut crate::projection::Page) -> Resul
             page.region_edits.push(crate::regions::Edit::at(
                 crate::expr::SCRIPT_START.len(),
                 &activation,
-                Some(continuing),
+                continuing,
             ));
         }
         page.activation
@@ -666,11 +672,14 @@ impl Hooks {
     pub(crate) fn finish_adoption(&self, js: &mut String, presses: bool, refused: &str) {
         if self.ordinary {
             if self.activates_early() {
-                js.push_str(if refused == "true" {
-                    COLD_MODELS
+                if refused == "true" {
+                    if self.persisted_text {
+                        js.push_str("r._draftEdits?.();");
+                    }
+                    js.push_str(COLD_MODELS);
                 } else {
-                    "controlActivate();"
-                });
+                    js.push_str("controlActivate();");
+                }
             }
             return;
         }
@@ -1262,6 +1271,28 @@ impl Hooks {
         Ok(owned(&format!("{unread}{restored}{observations}{parsed}{kept}")).into_owned())
     }
 
+    // Native blur delivers a pending edit first. Only that field's trusted
+    // change may join the turn while it publishes the destination.
+    fn change_listener(&self) -> &'static str {
+        if self.route_blur {
+            "n.onchange=e=>{const run=()=>controlRun(n,e,n._change);return e.isTrusted?routeFieldEvent(e,run):run()};"
+        } else {
+            "n.onchange=e=>controlRun(n,e,n._change);"
+        }
+    }
+
+    fn change_reader(&self) -> String {
+        if !self.change {
+            return String::new();
+        }
+        let listener = self.change_listener();
+        let blur = pick(
+            self.ordinary || self.other_rows,
+            "if(n._control===1)n.onblur=()=>{if(n._offer)controlOffer(n,null)};",
+        );
+        format!("n._change=events?.find(e=>e.event[0]==='change')?.press||(row.event?.[0]==='change'?row.press:null);if(n._change){{{listener}{blur}}}")
+    }
+
     #[rustfmt::skip]
     pub(crate) fn rows(&self, retire: &str, conditional: bool) -> RowHooks {
         if self.ordinary { return self.ordinary_rows(retire, conditional); }
@@ -1337,16 +1368,13 @@ impl Hooks {
             let editor = pick(self.text, "if(n._control===2)controlEditor(n);else ");
             let gesture = pick(self.range_cancel, "if(n.type==='range'&&n._change){n.onpointerdown=controlNextEdit;n.onpointercancel=()=>controlCancel(n)}");
             let escape = pick(self.select_change, "if(n.localName==='select'&&n._change)n.onkeydown=e=>{if(e.key==='Escape'&&n._offer)controlCancel(n)};");
-            let mut change = if self.change {
-                let blur = pick(self.other_rows, "if(n._control===1)n.onblur=()=>{if(n._offer)controlOffer(n,null)};");
-                format!("n._change=events?.find(e=>e.event[0]==='change')?.press||(row.event?.[0]==='change'?row.press:null);if(n._change){{n.onchange=e=>controlRun(n,e,n._change);{blur}}}")
-            } else { String::new() };
+            let mut change = self.change_reader();
             let mut input = pick(self.input, "n._input=events?.find(e=>e.event[0]==='input')?.press||(!row.event&&!events||row.event?.[0]==='input'?row.press:null);");
             let mut lookup = "const events=row.events;";
             let known_input = self.reader.and_then(text::Reader::input);
             let direct;
             if self.input && self.change && !self.other_rows {
-                let change_door = "if(n._change)n.onchange=e=>controlRun(n,e,n._change);";
+                let change_door = format!("if(n._change){}", self.change_listener());
                 if !self.text_multi {
                     lookup = "const kind=row.event?.[0]??'input';";
                     input = "n._input=kind==='input'?row.press:null;";

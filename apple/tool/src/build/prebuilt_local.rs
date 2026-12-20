@@ -1,5 +1,5 @@
 use crate::tool_command;
-use exact_session_host::lease::process_identity;
+use exact_session_host::lease::{process_identity, PROCESS_START_ENV};
 use std::time::Duration;
 
 const CHECKSUM: &str = "executable.sha256";
@@ -45,6 +45,7 @@ impl BuilderIdentity {
         // An unreaped process still has a start time but can no longer own a lock.
         let output = tool_command("ps")
             .args(["-p", &self.pid.to_string(), "-o", "stat=", "-o", "lstart="])
+            .envs(PROCESS_START_ENV)
             .output()
             .map_err(|e| format!("cannot inspect the host builder: {e}; restore ps"))?;
         if output.status.code() == Some(1) {

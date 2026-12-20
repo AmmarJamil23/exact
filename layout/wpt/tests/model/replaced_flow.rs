@@ -1,6 +1,6 @@
 use super::{
-    css_whitespace, parity, BoxStyle, Build, Child, Display, Document, FloatSide, LengthValue,
-    Position, WhiteSpace, Writing,
+    css_whitespace, flow::only_child, parity, BoxStyle, Build, Child, Display, Document, FloatSide,
+    LengthValue, Position, WhiteSpace, Writing,
 };
 
 pub(super) fn single_replaced_atom(
@@ -33,17 +33,6 @@ fn replaced_child<'a>(
         && item.position == Position::Static
         && item.float == FloatSide::None)
         .then_some(item)
-}
-
-fn only_child(doc: &Document<'_>, i: usize) -> Option<usize> {
-    let mut contents = doc.elements[i]
-        .children
-        .iter()
-        .filter(|c| !matches!(c, Child::Text(t) if css_whitespace(t)));
-    let (Some(Child::Element(id)), None) = (contents.next(), contents.next()) else {
-        return None;
-    };
-    Some(*id)
 }
 
 // A preceding paragraph can move the float but cannot change the height

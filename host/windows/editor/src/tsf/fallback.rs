@@ -11,18 +11,20 @@ use windows_core::{implement, ComObject, Interface, OutRef, Ref, Result, PCWSTR}
 
 #[derive(Clone, PartialEq)]
 struct Options {
-    locale: Option<Box<[u16]>>,
+    locale: Option<[u16; 32]>,
     numbers: Option<IDWriteNumberSubstitution>,
     direction: DWRITE_READING_DIRECTION,
     collection: Option<IDWriteFontCollection>,
-    family: Option<Box<[u16]>>,
+    family: Option<[u16; 32]>,
     stretch: DWRITE_FONT_STRETCH,
 }
 
 // A Markdown span can change either value before the next font lookup.
 #[derive(Eq, Hash, PartialEq)]
 struct Lookup {
-    text: Box<[u16]>,
+    // DirectWrite text has an explicit length and may include U+0000.
+    text: [u16; 16],
+    count: u32,
     weight: i32,
     style: i32,
 }
@@ -209,6 +211,12 @@ unsafe fn short_mapping(
     None
 }
 
+fn padded<const N: usize>(units: &[u16]) -> Option<[u16; N]> {
+    let mut value = [0; N];
+    value.get_mut(..units.len())?.copy_from_slice(units);
+    Some(value)
+}
+
 // DirectWrite can pass an isolated piece of the paragraph. A prefix of
 // a larger source is different even if its first characters agree.
 unsafe fn request(
@@ -229,33 +237,29 @@ unsafe fn request(
     if n != count || p.is_null() {
         return None;
     }
-    let text = std::slice::from_raw_parts(p, n as usize).into();
+    let text = padded(std::slice::from_raw_parts(p, count as usize))?;
     source.GetTextAtPosition(count, &mut p, &mut n).ok()?;
     if n != 0 {
         return None;
     }
     let mut locale = std::ptr::null_mut();
     source.GetLocaleName(0, &mut n, &mut locale).ok()?;
-    if n < count {
-        return None;
-    }
-    let name = |p: PCWSTR| -> Option<Option<Box<[u16]>>> {
+    (n >= count).then_some(())?;
+    let name = |p: PCWSTR| {
         if p.is_null() {
             return Some(None);
         }
-        let units = p.as_wide();
-        (units.len() <= 32).then(|| Some(units.into()))
+        padded(p.as_wide()).map(Some)
     };
     let locale = name(PCWSTR(locale))?;
     let family = name(family)?;
     let mut numbers = None;
     source.GetNumberSubstitution(0, &mut n, &mut numbers).ok()?;
-    if n < count {
-        return None;
-    }
+    (n >= count).then_some(())?;
     Some((
         Lookup {
             text,
+            count,
             weight: weight.0,
             style: style.0,
         },
@@ -356,14 +360,11 @@ impl IDWriteFontFallback_Impl for Local_Impl {
                 )?;
                 Ok(reply)
             };
-            let short = table
+            let reply = table
                 .as_ref()
                 .filter(|t| t.dense)
-                .and_then(|_| short_mapping(source, start, count, map));
-            let reply = match short {
-                Some(reply) => reply,
-                None => map(count)?,
-            };
+                .and_then(|_| short_mapping(source, start, count, map))
+                .map_or_else(|| map(count), Ok)?;
             if let (Some(table), Some(key)) = (table, key) {
                 if let Ok(mut entries) = table.by_text.try_lock() {
                     if entries.len() < 1024 {

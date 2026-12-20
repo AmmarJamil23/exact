@@ -1,4 +1,5 @@
 //! Scalar leaves update through the same prepared rows and DOM patcher.
+use crate::active::events::replace_once as hook;
 use crate::{active, plan::Plan, projection::props};
 use exact_kernel_style::PropId;
 use exact_plan::{BindingKind, NodesId, Opcode, TypeKind};
@@ -180,7 +181,6 @@ pub(crate) fn indices(plan: &Plan, codes: &[exact_plan::Code]) -> Vec<usize> {
 }
 const HOOKS: &[(&str,&str)] = &[
     ("bindingCache.set(identity,{inputs,value,scope:captured.scope});", "bindingCache.set(identity,{inputs,value,scope:captured.scope});leafLinks('b|'+identity,value);"),
-    ("function commitView(){patch(r,prepared);", "function commitView(){leafCommit();patch(r,prepared);"),
     ("node._row=row;", "node._row=row;leafAttach(node,row);"),
     ("function cacheRefuse(){", "function cacheRefuse(){leafClear();"),
 ];
@@ -188,7 +188,12 @@ pub(crate) fn turn(plan: &Plan, source: String) -> Result<String, String> {
     if !enabled(plan) {
         return Ok(source);
     }
-    crate::active::events::replace_once(
+    let source = hook(
+        &source,
+        "patch(r,prepared);",
+        "leafCommit();patch(r,prepared);",
+    )?;
+    hook(
         &source,
         "/*turn.validate*/prepared=view();",
         "/*turn.validate*/prepared=leafPrepare(saved.slots,view);",
@@ -215,28 +220,21 @@ const WORK: &[&str] = &[
 fn instrument(source: &str) -> Result<String, String> {
     let mut source = source.to_owned();
     for from in WORK {
-        source = crate::active::events::replace_once(
-            &source,
-            from,
-            &format!("{from}$work.leafWork++;"),
-        )?;
+        source = hook(&source, from, &format!("{from}$work.leafWork++;"))?;
     }
     Ok(source)
 }
-pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
+pub(crate) fn wire(plan: &Plan, script: String) -> Result<String, String> {
     if !enabled(plan) {
         return Ok(script);
     }
-    for (from, to) in HOOKS {
-        script = crate::active::events::replace_once(&script, from, to)?;
-    }
+    let script = crate::bindings::hooks(&script, HOOKS)?;
     let region = crate::bindings::region_store(plan.facts.flat_view.get());
-    script = crate::active::events::replace_once(
+    hook(
         &script,
         &region,
         &format!("{region}leafLinks('r|'+identity,value);"),
-    )?;
-    Ok(script)
+    )
 }
 
 pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
@@ -258,7 +256,7 @@ pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
         const UNLINK: &str = "for(const link of leafOwners.get(owner)||[]){leafParents.get(link.value)?.delete(owner);}";
         const ROWS: &str = "const rows=Array.isArray(value)?value:value?.children,links=[];";
         let reuse = "if(rows&&rows===leafOwners.get(owner)?.[0]?.rows)return;";
-        crate::active::events::replace_once(
+        hook(
             source,
             &format!("{UNLINK}{ROWS}"),
             &format!("{ROWS}{reuse}{UNLINK}"),
@@ -273,7 +271,7 @@ pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
     };
     // Window stubs have no leaf bindings. Only their mounted rows do.
     let helper = if !plan.resource_pages.is_empty() && crate::list_window::enabled(plan) {
-        crate::active::events::replace_once(
+        hook(
             &helper,
             "if(rows)for(let at=",
             "if(rows&&!rows._page)for(let at=",
@@ -282,8 +280,7 @@ pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
         helper
     };
     let helper = crate::shapes::arguments(plan, helper, crate::shapes::LEAF)?;
-    let helper = if plan.facts.flat_view.get() {
-        let hook = crate::active::events::replace_once;
+    let mut helper = if plan.facts.flat_view.get() {
         let helper = hook(&helper, "version(site)", "version(site,key)")?;
         let helper = hook(
             &helper,
@@ -298,13 +295,23 @@ pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
     } else {
         helper
     };
-    let helper = if plan.facts.covered_regions.get() {
-        journal(&helper)?
-    } else {
-        helper
-    };
+    if plan.facts.cache_journal.get() {
+        helper = journal(&helper)?;
+        if plan.facts.route_blur.get() {
+            // Restoring a reused parent skips leaves painted directly on their mounted nodes.
+            helper = hook(
+                &helper,
+                "patch({children:[node],firstElementChild:node},[row]);",
+                "{
+  const group={children:[node],firstElementChild:node};
+  cacheUndo?.push([patch,group,[node._row]]);
+  patch(group,[row]);
+}",
+            )?;
+        }
+    }
     let caches = crate::bindings::cache_declarations(plan);
-    crate::active::events::replace_once(
+    hook(
         &bindings,
         caches,
         &format!("{caches}const leafInputs=[{inputs}];{helper}"),
@@ -337,29 +344,19 @@ fn journal(source: &str) -> Result<String, String> {
             "function leafClear(){leafParents=new WeakMap();leafRows=new WeakMap();leafOwners.clear();leafNodes.clear();leafSlots.clear();leafPaint.clear();}",
             "function leafClear(){leafPaint.clear();}",
         ),
+        (
+            "if(old&&old.value!==value)",
+            "if(old?.value===value)return value;if(old)",
+        ),
+        // Every view produces a fresh outer array. Only cached child arrays need links.
+        ("leafLinks('root',rows);", ""),
+        ("if(!value?.tag)continue;", "if(!leafRows.has(value))continue;"),
+        (
+            "leafOwners.set(owner,links);",
+            "if(links.length)leafOwners.set(owner,links);else leafOwners.delete(owner);",
+        ),
     ];
-    let source = HOOKS
-        .iter()
-        .try_fold(source.to_owned(), |runtime, (from, to)| {
-            crate::active::events::replace_once(&runtime, from, to)
-        })?;
-    let source = crate::active::events::replace_once(
-        &source,
-        "if(old&&old.value!==value)",
-        "if(old?.value===value)return value;if(old)",
-    )?;
-    // Every view produces a fresh outer array. Only cached child arrays need links.
-    let source = crate::active::events::replace_once(&source, "leafLinks('root',rows);", "")?;
-    let source = crate::active::events::replace_once(
-        &source,
-        "if(!value?.tag)continue;",
-        "if(!leafRows.has(value))continue;",
-    )?;
-    let source = crate::active::events::replace_once(
-        &source,
-        "leafOwners.set(owner,links);",
-        "if(links.length)leafOwners.set(owner,links);else leafOwners.delete(owner);",
-    )?;
+    let source = crate::bindings::hooks(source, HOOKS)?;
     Ok(format!(
         "function leafRestore(link,value){{link.rows[link.at]=link.value=value;}}function leafRemove(readers,identity){{readers.delete(identity);}}{source}"
     ))

@@ -128,6 +128,7 @@ pub mod tags;
 pub mod termination;
 mod theme;
 mod timers;
+pub use timers::timer_interval;
 mod tips;
 mod tools;
 mod type_tokens;
@@ -763,7 +764,7 @@ fn lower_body<'a>(
         );
     }
     l.tools(file)?;
-    l.timers(&root.tasks, &scope)?;
+    l.timers(file, &scope)?;
     l.sequences(&root.sequences, &scope)?;
     // The view, inlined (by `expand`, above).
     let view = &root.view;

@@ -177,14 +177,19 @@ impl LayoutRow {
                 0
             },
             border: borders.map_or_else(Default::default, |read| read(style)),
-            #[cfg(exact_native)]
-            field_insets: match self.interior.as_deref() {
-                Some([LayoutInterior::FieldInsets(edges)]) => *edges,
-                _ => [0; 4],
-            },
-            scroll_bounds: match self.interior.as_deref() {
+            bounds: match self.interior.as_deref() {
                 Some([LayoutInterior::Scroll(bounds)]) => *bounds,
-                _ => ScrollBounds::default(),
+                interior => {
+                    let mut bounds = ScrollBounds::default();
+                    if let Some([LayoutInterior::FieldInsets(edges)]) = interior {
+                        bounds.padding = *edges;
+                    }
+                    #[cfg(all(exact_native, exact_android_canvas))]
+                    if matches!(self.kind, LayoutKind::Field | LayoutKind::TextArea) {
+                        [bounds.top, _, bounds.overflow_bottom, _] = style.scroll_margins();
+                    }
+                    bounds
+                }
             },
             typography: style.typography(),
             interactive: style.interactive(),
@@ -225,7 +230,7 @@ impl LayoutSeam {
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
         let row = self.row(id)?;
-        let mut style = row.style.get().try_copy()?;
+        let mut style = row.style.get().clone();
         for (index, property) in [
             StylePropId::TOP,
             StylePropId::RIGHT,
@@ -290,16 +295,36 @@ impl LayoutSeam {
         if id == peer {
             return None;
         }
-        let (row, other) = (self.rows.get(id)?, self.rows.get(peer)?);
-        if row.kind != other.kind
-            || row.site.ptr_key() != other.site.ptr_key()
-            || row.state != other.state
-            || row.inline != other.inline
+        let row = self.rows.get(id)?;
+        self.peer_style(
+            peer,
+            row.parent,
+            row.kind,
+            &row.site,
+            &row.state,
+            &row.inline,
+        )
+    }
+
+    pub(super) fn peer_style(
+        &self,
+        peer: SlotId,
+        parent: Option<SlotId>,
+        kind: LayoutKind,
+        site: &StyleSite,
+        state: &SelectorState,
+        inline: &InlineStyle,
+    ) -> Option<Shared> {
+        let other = self.rows.get(peer)?;
+        if kind != other.kind
+            || site.ptr_key() != other.site.ptr_key()
+            || (*state != other.state && site.reads_state())
+            || *inline != other.inline
         {
             return None;
         }
-        if row.parent != other.parent {
-            let parent = self.rows.get(row.parent?)?;
+        if parent != other.parent {
+            let parent = self.rows.get(parent?)?;
             let previous = self.rows.get(other.parent?)?;
             if !parent.style.0.identical(&previous.style.0) {
                 return None;
@@ -423,7 +448,7 @@ pub type ShaperAttachHook =
 
 /// Inputs consumed when booting a fresh layout session.
 pub struct SessionInputs {
-    #[cfg(exact_mac_markdown)]
+    #[cfg(exact_markdown_runs)]
     pub markdown_runs: Option<MarkdownRuns>,
     /// Host dimensions before rounding the layout constraints.
     pub viewport_points: Option<[f32; 2]>,
@@ -453,7 +478,7 @@ impl From<u64> for SessionInputs {
     fn from(id: u64) -> Self {
         Self {
             id,
-            #[cfg(exact_mac_markdown)]
+            #[cfg(exact_markdown_runs)]
             markdown_runs: None,
             viewport_points: None,
             insets: [0; 4],
@@ -498,7 +523,7 @@ impl SessionInputs {
         let mut result = CoreSession::with_borders(self.id, borders);
         result.layout.link(self.column, styles);
         result.layout.body = self.body;
-        #[cfg(exact_mac_markdown)]
+        #[cfg(exact_markdown_runs)]
         {
             result.layout.markdown_runs = self.markdown_runs;
         }
@@ -775,7 +800,7 @@ impl Turn<'_> {
     /// uses the current application style, including edits during a drag.
     pub fn present_height(&mut self, id: SlotId, height: Option<f32>) -> Result<(), CoreFault> {
         self.stage(|s| {
-            let mut style = s.layout.style(id).ok_or(CoreFault::StaleSlot)?.try_copy()?;
+            let mut style = s.layout.style(id).ok_or(CoreFault::StaleSlot)?.clone();
             if let Some(h) = height {
                 if !h.is_finite() || h < 0. || !style.border_box {
                     return Err(CoreFault::InvalidPlan);
@@ -860,8 +885,11 @@ impl Turn<'_> {
         })
     }
     /// The source stays available for bindings when a label switches markup.
-    #[cfg(not(exact_mac_markdown))]
     pub fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<(), CoreFault> {
+        #[cfg(exact_markdown_runs)]
+        if self.session.layout.markdown_runs.is_some() {
+            return self.set_markdown_runs(id, enabled);
+        }
         self.stage(|s| {
             if let Some(driver) = s.layout_links.driver.as_mut() {
                 s.layout.needs_flush |= driver.set_markdown(id, enabled)?;
@@ -949,12 +977,11 @@ impl Turn<'_> {
     pub fn set_view_regions(
         &mut self,
         id: SlotId,
-        generation: u32,
-        bands: Option<[[i32; 4]; 4]>,
+        report: driver::ViewReport,
     ) -> Result<(), CoreFault> {
         self.stage(|s| {
             if let Some(driver) = s.layout_links.driver.as_mut() {
-                driver.set_view_regions(id, generation, bands);
+                driver.set_view_regions(id, report);
                 s.layout.needs_flush = true;
             }
             Ok(())
@@ -1027,6 +1054,7 @@ impl Turn<'_> {
             site,
             InlineStyle::default(),
             None,
+            None,
         )?;
         self.body_paint(id, None)?;
         Ok(id)
@@ -1039,10 +1067,14 @@ impl Turn<'_> {
         space: Constraints,
         site: StyleSite,
         inline: InlineStyle,
+        peer: Option<SlotId>,
         before: Option<&mut crate::keyed::InsertPoint>,
     ) -> Result<SlotId, CoreFault> {
         let id = self.create_text(text)?;
         self.stage(|s| {
+            if cfg!(exact_text_root) && parent.is_some() {
+                return Err(CoreFault::InvalidPlan);
+            }
             let Some(Write::Create(_, text_val)) = s.scratch.writes.last() else {
                 return Err(CoreFault::StaleSlot);
             };
@@ -1058,6 +1090,7 @@ impl Turn<'_> {
                 id,
                 row,
                 text,
+                peer,
                 &mut s.scratch.journal,
                 &mut s.layout_links.driver,
             )?;
@@ -1097,6 +1130,9 @@ impl Turn<'_> {
     }
     pub fn selector_state(&mut self, id: SlotId, change: StateChange) -> Result<(), CoreFault> {
         self.stage(|s| {
+            if !s.layout.row(id)?.state.changes(change) {
+                return Ok(());
+            }
             let row = s.layout.edit(id, &mut s.scratch.journal)?;
             if row.site.event(&mut row.state, change)? {
                 s.layout
@@ -1120,6 +1156,10 @@ impl Turn<'_> {
     ) -> Result<(), CoreFault> {
         let run = self.style_run.filter(|(target, _, _)| *target == id);
         let change = self.stage(|s| {
+            let current = s.layout.row(id)?.inline.get(property);
+            if value.is_some() && current == value {
+                return Ok(InlineChanges::Clean);
+            }
             let row = s.layout.edit(id, &mut s.scratch.journal)?;
             let pixel =
                 |operand| matches!(operand, Some(StyleOperand::Value(StyleValue::Length(_))));
@@ -1129,7 +1169,7 @@ impl Turn<'_> {
                     StylePropId::TOP | StylePropId::RIGHT | StylePropId::BOTTOM | StylePropId::LEFT
                 )
                 && pixel(value)
-                && pixel(row.inline.get(property));
+                && pixel(current);
             let initial = run.map_or(1, |(_, _, n)| n);
             Ok(if !row.inline.set(property, value, initial)? {
                 InlineChanges::Clean
@@ -1280,6 +1320,6 @@ impl ViewQuery<'_, '_> {
     }
     pub fn computed_style(&mut self, id: SlotId) -> Result<ComputedStyle, CoreFault> {
         self.turn
-            .guarded(|s| s.layout.style(id).ok_or(CoreFault::StaleSlot)?.try_copy())
+            .guarded(|s| Ok(s.layout.style(id).ok_or(CoreFault::StaleSlot)?.clone()))
     }
 }

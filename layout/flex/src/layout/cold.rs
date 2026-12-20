@@ -31,6 +31,14 @@ impl Layout {
         let b = 1 - self.c.main;
         let item = &mut self.items[self.i];
         let style = ctx.tree.style(item.node);
+        if item.quirks_bound {
+            // The container's limits can clamp the measured height in
+            // either direction. The leaf needs the unclamped preference
+            // to apply both limits again against the packed line.
+            item.cross = item.metrics.size[1];
+            item.metrics.min[1] = item.metrics.edges[1];
+            item.metrics.max[1] = None;
+        }
         let fit = item
             .stretch_bound
             .then(|| item.fit_line_limits(style, &self.c, line_cross));
@@ -63,6 +71,11 @@ impl Layout {
         );
         if let QuestionKind::Layout(space) = &mut question.kind {
             space.stretch_fit[1 - item.axis] = fit;
+            if item.quirks_bound {
+                // A preferred percentage keeps its original basis.
+                space.percent_basis[1] = Some(line_cross);
+                space.ignore_own_size[1] |= style.size[1].is_percentage();
+            }
         }
         FrameStep::Ask(question)
     }

@@ -152,7 +152,7 @@ fn a_full_queue_defers_geometry_observations_but_refuses_other_input() {
             exact_scene::NativeEvent::Intersect,
         ] {
             let mut admitted = 0;
-            while session.queue_input(target, identity, observe(kind), ptr::null_mut()) {
+            while session.queue_input(target, &identity, observe(kind), ptr::null_mut()) {
                 admitted += 1;
                 assert!(admitted <= 2 * WORKER_QUEUE_CAPACITY, "queue never filled");
             }
@@ -160,7 +160,7 @@ fn a_full_queue_defers_geometry_observations_but_refuses_other_input() {
         }
         let pressed = session.queue_input(
             target,
-            identity,
+            &identity,
             Event::Press { node: target.node },
             ptr::null_mut(),
         );

@@ -187,9 +187,10 @@ test('routed item resources reconcile their arguments once before requests',asyn
   expect(await evaluate(open)).toEqual({Ok:'/'});
   expect(await evaluate(targets)).not.toEqual(['header','answers','answers']);
   await reply(3);
-  expect(original.split('sync();gates();').length-1).toBe(1);
+  const prepare=';gates();';
+  expect(original.split(prepare).length-1).toBe(1);
   const openFailure=`(()=>{try{${open};return null;}catch(error){return error.message;}})()`;
-  await load('wrong-gates',original.replace('sync();gates();','sync();routeGates();'));
+  await load('wrong-gates',original.replace(prepare,';routeGates();'));
   expect(await evaluate(openFailure)).toContain('undefined');
   const derive='const v=items[0];return derived(1,k,';expect(original.split(derive).length-1).toBe(1);
   await load('derive-frame',original.replace(derive,'return derived(1,k,'));

@@ -372,8 +372,34 @@ fn author_inline_link_example_publishes() {
     let (_, anchor) = html
         .split_once(r#"See </span><a href="https://example.org/details""#)
         .expect("anchor immediately after the first run");
-    let (_, following) = anchor.split_once('>').unwrap();
+    let (attributes, following) = anchor.split_once('>').unwrap();
+    assert!(
+        attributes.contains(r#" rel="noopener noreferrer""#),
+        "{html}"
+    );
     assert!(following.starts_with("details</a><span> here."), "{html}");
+}
+
+#[test]
+fn tab_role_does_not_allow_rel_on_unlinked_text() {
+    let source = r#"component App:
+  view:
+    main:
+      text "Standalone" role="tab" rel="search"
+      text:
+        text "Plain" role="tab" rel="search"
+"#;
+    let markdown = guide();
+    let findings = checked_site(blocks(&markdown, "json")[0], source, false).unwrap_err();
+    for tag in ["div", "span"] {
+        let message = format!("property rel is not supported on {tag}");
+        assert!(
+            findings
+                .iter()
+                .any(|d| d.id == "web.static-required" && d.message.starts_with(&message)),
+            "{findings:#?}"
+        );
+    }
 }
 
 #[test]

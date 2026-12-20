@@ -1169,6 +1169,12 @@ component NotFound
         fit_node.height
     );
     ack(&mut engine, &r2);
+    // A late size for an absent sheet must leave the mounted sheet alone.
+    assert_eq!(
+        engine.set_modal_container_bounds(u32::MAX, 500., 300.),
+        Verdict::Idle
+    );
+    assert!(engine.take_revision().unwrap().is_none());
     assert_eq!(engine.dismiss_modal(fit_entry.visit), Verdict::Accepted);
     let r3 = engine.take_revision().unwrap().unwrap();
     ack(&mut engine, &r3);

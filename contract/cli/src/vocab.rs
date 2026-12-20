@@ -845,7 +845,7 @@ const MIDI_SOURCE: &str = "reserved source, `resource midi = exactMIDI() as shap
 
 /// `@exact/notifications`' names (LLP 1209.003 D1/D2), which a package declares
 /// in `modules/registry/declarations/notifications.json`.
-const NOTIFICATIONS: &str = "a name of the standard package `@exact/notifications` (`modules/registry/declarations/notifications.json`, LLP 1209.003 D1/D2): declare `@exact/notifications` in `app.json`, then `use scheduleLocal, subscribePush, unsubscribePush from \"@exact/notifications\"` with the `notifications.deliver` / `notifications.push` capability grants. `scheduleLocal(id, title)` schedules a local reminder whose tap routes via URL; `subscribePush()` and `unsubscribePush()` manage push subscriptions (`showNotification`, `closeNotification`, `notificationclick`, `setAppBadge`, `clearAppBadge`, and `notificationStatus` are not part of `@exact/notifications`)";
+const NOTIFICATIONS: &str = "On the web and in standalone iOS and macOS apps without collections, use `scheduleLocal` from `@exact/notifications` with the `notifications.deliver` grant. Pass `body` for detail and `requestPermission=true` from a button press. Standalone iOS apps can call `subscribePush` and `unsubscribePush` with the `notifications.push` grant and an APNs provisioning profile (LLP 1209.003 D1).";
 
 /// A host command: an action statement, never a value.
 fn command_text(name: &str) -> String {

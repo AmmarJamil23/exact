@@ -476,6 +476,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "DeleteDismissal.swift",
         "LinkOffer.swift",
         "FieldKeys.swift",
+        "MarkdownMenu.swift",
         "SessionChain.swift",
         "NativeChain.swift",
         "ViewGeometry.swift",
@@ -507,6 +508,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
             "{presenter} applies revisions"
         );
     }
+    assert!(NON_APPLIER.contains(&"TextAreaSelection.swift"));
 }
 
 #[test]
@@ -742,14 +744,6 @@ fn apple_off_main_lookup_scroll_priority_backoff_and_transport_invariants_hold_1
         let bin = out_dir.join("check");
         // Compile standalone Darwin host binary exercising ImageDecodeScheduler, ImageFailureBackoff,
         // classifyImagePriority, and ImageDiskCache's lock-bounded off-main lookup queue directly.
-        let disk_src = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("image-pipeline/ImageDiskCache.swift"),
-        )
-        .unwrap();
-        let sched_src = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("image-pipeline/ImageDecodeScheduler.swift"),
-        )
-        .unwrap();
         let exls_helper = carrier
             .split("    private static func isAllowedExlsURL(")
             .nth(1)
@@ -758,18 +752,29 @@ fn apple_off_main_lookup_scroll_priority_backoff_and_transport_invariants_hold_1
         let exls_src = format!("import Foundation\nfunc isAllowedExlsURL({exls_helper}");
         // Keep only the platform-agnostic parts of ImageDiskCache (above decodeImage which imports UIKit)
         // and ImageDecodeScheduler (above extension ImageLoader.Flight) so it compiles cleanly on macOS.
-        let disk_core = disk_src
+        let disk_core = disk
             .replace("import UIKit\n", "")
+            .replace("private static func encodeExic", "static func encodeExic")
             .split("  static func decodeImage(")
             .next()
             .unwrap()
             .to_owned()
             + "  static func decodeExic(_ raw: Data) -> CachedEntry? {\n"
-            + disk_src
+            + disk
                 .split("  static func decodeExic(_ raw: Data) -> CachedEntry? {\n")
                 .nth(1)
-                .unwrap();
-        let sched_core = sched_src
+                .unwrap()
+            + r#"
+extension ImageDiskCache {
+  func withPausedWrites(_ body: () -> Void) {
+    io.suspend()
+    defer { io.resume() }
+    body()
+    lookupQueue.sync(flags: .barrier) {}
+  }
+}
+"#;
+        let sched_core = sched
             .split("extension ImageLoader.Flight {")
             .next()
             .unwrap();
@@ -860,6 +865,43 @@ for i in 0..<20 {
 precondition(group.wait(timeout: .now() + 5) == .success, "lookupAsync timed out")
 precondition(!sawMain, "lookupAsync callback ran on main thread!")
 precondition(hits == 10, "expected 10 cache hits, got \(hits)")
+// Decode a slice with a nonzero start index. Its payload must still share the file's storage.
+let headers = [("cAcHe-CoNtRoL", " \tMAX-age = \"60\", stale-while-revalidate=30"), ("Age", "70")]
+func policy(_ extra: [(String, String)]) -> ImageDiskCache.EntryMeta? {
+  ImageDiskCache.parseMeta(url: url.absoluteString, headers: headers + extra, byteLen: 1024, nowWallMs: 17)
+}
+let meta = policy([])!
+precondition(meta.maxAgeMs == 0 && meta.swrMs == 20_000 && meta.policyMaxAgeMs == 60_000)
+precondition(policy([("VARY", "Accept, \tCookie")]) == nil && policy([("Cache-Control", "no-store")]) == nil)
+let huge = String(repeating: "9", count: 40)
+precondition(policy([("Cache-Control", "max-age=\(huge)")])!.policyMaxAgeMs == .max)
+precondition(policy([("Cache-Control", "max-age=\(huge)x")])!.policyMaxAgeMs == 60_000)
+let body = Data(repeating: 0xa5, count: meta.byteLen)
+var file = Data([0, 0]) + ImageDiskCache.encodeExic(meta: meta, body: body)
+let slice = file.dropFirst(2)
+let entry = ImageDiskCache.decodeExic(slice)!
+precondition(entry.meta.staleRemainingMs == 20_000 && entry.data == body)
+slice.withUnsafeBytes { source in
+  entry.data.withUnsafeBytes { payload in
+    precondition(payload.baseAddress == source.baseAddress! + source.count - body.count, "copied EXIC body")
+  }
+}
+file[file.endIndex - body.count - 1] = 0xff
+precondition(ImageDiskCache.decodeExic(file.dropFirst(2)) == nil, "accepted invalid UTF-8 in EXIC metadata")
+let replacement = Data("new-bytes".utf8)
+let unrelated = DispatchGroup()
+cache.withPausedWrites {
+  cache.store(url, response: resp, data: replacement)
+  group.enter()
+  cache.lookupAsync(url) { entry in
+    precondition(entry?.data == replacement, "lookup overtook a pending write")
+    group.leave()
+  }
+  unrelated.enter()
+  cache.lookupAsync(other) { _ in unrelated.leave() }
+  precondition(unrelated.wait(timeout: .now() + 5) == .success, "unrelated lookup waited for a write")
+}
+precondition(group.wait(timeout: .now() + 5) == .success, "lookup did not resume after write")
 let small = ImageDiskCache(partition: "small", maxBytes: 1024, baseDirectory: base)
 for i in 0..<2 {
   small.storeSync(url.appendingPathComponent("\(i)"), response: resp, data: Data(count: 480))
@@ -974,6 +1016,10 @@ print("OK_1240_005")
         let compile = Command::new("xcrun")
             .args([
                 "swiftc",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/image-pipeline/ImagePixels.swift"
+                ),
                 out_dir.join("Disk.swift").to_str().unwrap(),
                 out_dir.join("Sched.swift").to_str().unwrap(),
                 out_dir.join("Exls.swift").to_str().unwrap(),

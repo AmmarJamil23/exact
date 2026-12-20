@@ -47,6 +47,33 @@ fn test_plan() -> (Plan, SlotsId, SlotsId) {
 }
 
 #[test]
+fn fixed_rounds_the_binary_value_and_decimal_places_whole_units() {
+    use exact_plan::Stdlib::{FormatDecimal, ToFixed};
+
+    let (plan, _, _) = test_plan();
+    for (function, value, digits, expected) in [
+        (ToFixed, 2.5, 0, "3"),
+        (ToFixed, -1.25, 1, "-1.3"),
+        (ToFixed, 0.375, 2, "0.38"),
+        (ToFixed, 1.005, 2, "1.00"),
+        (ToFixed, -0.001, 2, "-0.00"),
+        (ToFixed, -0.0, 2, "0.00"),
+        (ToFixed, 1e21, 2, "1e+21"),
+        (FormatDecimal, 1e21, 2, "10000000000000000000.00"),
+        (FormatDecimal, -7.0, 3, "-0.007"),
+        (FormatDecimal, 2.5, 1, ""),
+    ] {
+        let args = [Value::Number(value), Value::Number(f64::from(digits))];
+        let result = exact_core_eval::format::formatting(function, &args, &plan);
+        assert_eq!(
+            result,
+            Some(Value::str(expected)),
+            "{function:?}({value}, {digits})"
+        );
+    }
+}
+
+#[test]
 fn growing_stacks_isolate_derives_and_callbacks() {
     let (plan, s0, _) = test_plan();
     let mut a = Asm::new();
@@ -390,4 +417,49 @@ fn a_short_callback_cannot_use_its_callers_operands() {
             Err(trap)
         );
     }
+}
+
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn property_lookup_allocates_only_the_result_and_checks_the_whole_object() {
+    let lookup = |s| native_props::string_property(s, "title");
+    let json = r#"{"title":"old","more":[{"title":"\u00E9"},false,1e-3],"title":"新"}"#;
+    let (title, count, _, _) = allocations::measure(|| lookup(json));
+    assert_eq!(title.as_deref(), Some("新"));
+    assert_eq!(count, 1);
+    assert_eq!(lookup(r#"{"title":"ok","t\u0069tle":null}"#), None);
+    assert_eq!(lookup(r#"{"title":"ok","more":["\uD800"]}"#), None);
+    assert_eq!(lookup(r#"{"title":"ok"} null"#), None);
+}
+
+#[test]
+fn a_filter_copies_the_kept_prefix_only_at_the_first_rejection() {
+    let (plan, slot, _) = test_plan();
+    let mut wire = Asm::new();
+    let end = wire.label();
+    wire.load_slot(slot)
+        .each_item(Opcode::Filter, end)
+        .load_local(0)
+        .number(0.)
+        .simple(Opcode::Gt)
+        .place(end);
+    let steps = lower(&wire.finish()).unwrap();
+    let filter = |items| {
+        let mut scope = TestScope {
+            slots: vec![Value::list(items)],
+            derives: vec![],
+        };
+        allocations::measure(|| run(&steps, &plan, &mut scope).unwrap())
+    };
+    let (mixed, _, _, _) = filter([1., 2., 0., 3., 0., 4.].map(Value::Number).to_vec());
+    assert_eq!(
+        mixed,
+        Value::list([1., 2., 3., 4.].map(Value::Number).to_vec())
+    );
+    let (_, one, _, _) = filter(vec![Value::Number(1.)]);
+    let (all, many, _, _) = filter(vec![Value::Number(1.); 128]);
+    assert_eq!(all, Value::list(vec![Value::Number(1.); 128]));
+    assert_eq!(many, one);
 }

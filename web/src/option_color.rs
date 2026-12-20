@@ -7,35 +7,18 @@ use std::{collections::BTreeSet, rc::Rc};
 
 pub(crate) type Literals = Option<Rc<BTreeSet<StrId>>>;
 
-fn restored(plan: &Plan, id: u32) -> bool {
-    plan.facts
-        .visit_restored_slots
-        .borrow()
-        .binary_search(&id)
-        .is_ok()
-}
-
-// A root background needs one proven payload. A swatch can instead select
-// among checked declarations at runtime, including after visit restoration.
-pub(crate) fn payload<'a>(plan: &'a Plan, id: u32) -> Result<Option<&'a str>, String> {
-    if plan.type_(plan.slots[id as usize].ty).kind != TypeKind::Option {
-        return Ok(None);
+// A root background needs one proven payload. A swatch can select
+// among checked declarations at runtime.
+pub(crate) fn payload<'a>(plan: &'a Plan, id: u32) -> Option<&'a str> {
+    if plan.type_(plan.slots.get(id as usize)?.ty).kind != TypeKind::Option {
+        return None;
     }
-    let Some(names) = literals(plan, id).filter(|names| names.len() == 1) else {
-        return Ok(None);
-    };
-    if restored(plan, id) {
-        return Err("root background option can be restored by a browser visit; use explicit literal color alternatives".into());
-    }
-    Ok(names.first().map(|&name| plan.str(name)))
+    let names = literals(plan, id).filter(|names| names.len() == 1)?;
+    names.first().map(|&name| plan.str(name))
 }
 
 pub(crate) fn tokens<'a>(plan: &'a Plan, id: u32) -> impl Iterator<Item = &'a str> {
-    let names = if restored(plan, id) {
-        None
-    } else {
-        literals(plan, id)
-    };
+    let names = literals(plan, id);
     plan.theme.iter().filter_map(move |row| {
         (Kind::of(row.kind) == Some(Kind::Color)
             && names.as_ref().is_none_or(|set| set.contains(&row.name)))

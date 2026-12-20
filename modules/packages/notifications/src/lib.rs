@@ -449,7 +449,7 @@ pub fn schema() -> ModuleSchema {
         ],
         providers: vec![ProviderDecl {
             name: "default".into(),
-            default_for_targets: vec![Target::Ios, Target::Android, Target::Web],
+            default_for_targets: vec![Target::Ios, Target::Android, Target::Web, Target::Macos],
             targets: vec![
                 TargetSupport {
                     target: Target::Ios,
@@ -470,7 +470,11 @@ pub fn schema() -> ModuleSchema {
                     "createNotificationsSession",
                     "Remote push is not available on the web yet. `scheduleLocal` remains available for local reminders.",
                 ),
-                refused(Target::Macos, desktop),
+                local_only(
+                    Target::Macos,
+                    "UNUserNotificationCenter",
+                    "macOS supports scheduleLocal only. Remote push is unavailable.",
+                ),
                 refused(Target::Linux, desktop),
                 refused(Target::Windows, desktop),
                 refused(Target::Tvos, "tvOS does not show interactive notification banners."),
@@ -500,6 +504,18 @@ pub fn schema() -> ModuleSchema {
                         },
                         optional: false,
                         doc: "Notification title.".into(),
+                    },
+                    FieldDecl {
+                        name: "body".into(),
+                        ty: TypeRef::String { max_bytes: Some(4096) },
+                        optional: true,
+                        doc: "Text below the title.".into(),
+                    },
+                    FieldDecl {
+                        name: "requestPermission".into(),
+                        ty: TypeRef::Bool,
+                        optional: true,
+                        doc: "Ask for permission from a foreground user action on web and Apple.".into(),
                     },
                 ],
                 result: TypeRef::Unit,

@@ -303,19 +303,26 @@ fn mac_scale_pivot_uses_the_native_transform_and_only_links_when_needed() {
             admission.missing
         );
     }
-    // AppKit reads closed planar choices from the scene; the Android canvas keeps literals.
     let chevron = contract::compile(
         "component App:\n  state on = false\n  view:\n    view rotate=(on ? \"90deg\" : \"none\")\n",
     )
     .unwrap();
-    let android = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
-        .admit_on(
-            exact_core_plan::AdmissionHost::AndroidCanvas,
-            &chevron,
-            |_, _| {},
-        )
-        .unwrap();
-    assert!(android.missing.contains_key("value.style.rotate"));
+    let android = |plan| {
+        exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
+            .admit_on(
+                exact_core_plan::AdmissionHost::AndroidCanvas,
+                plan,
+                |_, _| {},
+            )
+            .unwrap()
+            .missing
+    };
+    assert!(android(&chevron).is_empty());
+    let free = contract::compile(
+        "component App:\n  state angle = \"45deg\"\n  view:\n    view rotate=angle\n",
+    )
+    .unwrap();
+    assert!(android(&free).contains_key("value.style.rotate"));
     let product = exact_core_link::emit_appkit(&chevron, false, false, true, true).unwrap();
     assert!(product.contains(".with_rotation::<true, false>()"));
 }
@@ -469,14 +476,53 @@ fn linear_background_uses_native_paint_and_refuses_unrepresented_stops() {
 }
 
 #[test]
+fn textarea_selection_links_only_for_an_observed_editor() {
+    let config = MacosAppConfig::defaults_for("Draft");
+    for (handler, observed) in [("", false), ("selectionchange=moved", true)] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state report = ""
+  action moved(e: InputEvent):
+    report = e.value
+  view:
+    textarea aria-label="Draft" {handler}
+"#
+        ))
+        .unwrap();
+        exact_core_link::admit_ios(&plan, false).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.field_selection, observed);
+        if observed {
+            assert!(selected.native_hints && selected.captured.is_some_and(|c| c.shown));
+        }
+    }
+}
+
+#[test]
 fn selectable_paragraph_only_links_the_native_reader_when_needed() {
     let config = MacosAppConfig::defaults_for("Reader");
-    for (view, on) in [
-        ("text \"Read\" user-select=\"none\"", false),
-        ("text \"Read\" user-select=\"text\"", true),
-        ("text \"Read\" tabindex=0 user-select=\"none\"", false),
+    for (view, on, linked) in [
+        (
+            r#"text "Read" markup="markdown" user-select="text" data-markdown-links="true""#,
+            true,
+            true,
+        ),
+        (
+            r#"text "Read" markup="markdown" user-select="text" data-markdown-links="false""#,
+            true,
+            false,
+        ),
+        (
+            r#"text "Read" markup="markdown" user-select="text" data-topic="map""#,
+            true,
+            false,
+        ),
+        (r#"text "Read" user-select="none""#, false, false),
+        (r#"text "Read" user-select="text""#, true, false),
+        (r#"text "Read" tabindex=0 user-select="none""#, false, false),
         (
             "column user-select=\"none\":\n      button:\n        text \"Go\"",
+            false,
             false,
         ),
     ] {
@@ -493,6 +539,13 @@ fn selectable_paragraph_only_links_the_native_reader_when_needed() {
                 "{view}"
             );
             assert_eq!(links.contains("text.enabledTextCheckingTypes = 0"), on);
+            assert_eq!(links.contains("func replaceParagraph("), on, "{view}");
+            assert_eq!(links.contains("struct ParagraphLinks:"), on, "{view}");
+            assert_eq!(
+                links.contains("SceneTable.paragraphlinks"),
+                linked,
+                "{view}"
+            );
             assert_eq!(links.contains("content.textStorage = NSTextStorage("), on);
             if on {
                 assert!(features.native_hints);
@@ -570,6 +623,10 @@ fn image_results_link_only_the_events_the_image_reads() {
             let selected = select_for_plan(&plan, &config, release);
             let (_, swift) = emit_links(&selected);
             assert_eq!(swift.contains("class ImageLoadHost"), !handlers.is_empty());
+            assert_eq!(
+                swift.contains("scene.sideText(id, .imagesource)"),
+                !handlers.is_empty()
+            );
             assert_eq!(swift.contains("event: .load)"), handlers.contains("load="));
             assert_eq!(
                 swift.contains("event: .imageerror)"),
@@ -586,12 +643,21 @@ fn image_results_link_only_the_events_the_image_reads() {
 fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
     let vectors = include_str!("../swift/Vectors.swift");
     assert!(vectors.contains("guard key != drawing else { return }"));
+    let outline = vectors
+        .split_once("func setOutline(")
+        .unwrap()
+        .1
+        .split("func setPath(")
+        .next()
+        .unwrap();
+    assert!(outline.contains("bindings[node, default: BoundShape()].path = path"));
+    assert!(outline.contains("(shapeLayers[node] as? CAShapeLayer)?.path = path"));
     let path = vectors.split_once("func setPath(").unwrap().1;
     assert!(path
         .split("func setRadius(")
         .next()
         .unwrap()
-        .contains("layer.path = CGMutablePath()"));
+        .contains("setOutline(node, CGMutablePath())"));
     let cfg = MacosAppConfig::defaults_for("Icons");
     let dir = tempfile::tempdir().unwrap();
 
@@ -790,5 +856,30 @@ fn wall_clock_follows_the_resource_even_without_a_timer() {
             );
             assert!(!header.contains("exact_session_refresh_wall_clock"));
         }
+    }
+}
+
+#[test]
+fn dialog_owner_does_not_require_a_router_or_programmatic_commands() {
+    let config = MacosAppConfig::defaults_for("Review");
+    for (role, sheet) in [("", true), ("role=\"alertdialog\"", false)] {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      button "Ask" commandfor="sheet" command="show-modal"
+      dialog id="sheet" {role}:
+        text "Content"
+        button "Done" commandfor="sheet" command="close"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(!selected.router && !selected.dialog_commands);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(links.contains("let exact_session_update_owner ="), sheet);
+        assert_eq!(links.contains("final class AppRoutePane"), sheet);
+        assert!(!links.contains("class MacRouteSheet"));
+        assert!(!links.contains("func attachRoute("));
     }
 }

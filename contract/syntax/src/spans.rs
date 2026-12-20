@@ -117,6 +117,7 @@ leaves!(
 
 impl VisitSpans for VNextSyntax {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
+        self.api_settings.visit_spans(visit);
         for expr in self.prop_defaults.values_mut() {
             expr.visit_spans(visit);
         }
@@ -238,7 +239,7 @@ structs! {
     PlatformWords { platform, package, words }
     UseDecl { names, path, span }
     UseName { name, alias, span }
-    StyleDecl { name, base, params, attrs, reduced_motion, span }
+    StyleDecl { name, base, params, attrs, media, span }
     ShapeDecl { name, fields, span }
     EnumDecl { name, variants, span }
     VariantDecl { name, fields, span }
@@ -310,6 +311,7 @@ record_variants! {
         Size { width, height, span }, At { location, span }, Epoch { value, span }, TimeZone { zone, span },
         Stored { name, value, span },
         Locale { tag, span }, Prefer { name, value, span }, Seed { seed, span }, Fresh { seed, span }, BeforeData { span },
+        AnswerCall { source, body, span },
         AnswerFetch { prefix, method, status, headers, body, span }, FailFetch { prefix, kind, times, span }, FailCall { source, kind, times, span }, PassFetch { prefix, span }, Request { method, path, body, persona, status, span }, Type { target, text, append, span }, TypeRefusal { target, text, append, span }, Key { target, key, phase, duration, span },
         Pick { target, paths, span }, Authorize { cancel, span }, Clipboard { target, edit, text, span },
         Clock { arg, span }, Reload { span }, Close { span }, Back { span }, Resize { width, height, span }, Screenshot { path, span }, ExpectRefusal { target, span }, ExpectTree { target, present, span }, ExpectDisabled { target, disabled, span }, ExpectFocused { target, span },
@@ -604,6 +606,7 @@ impl Step {
             | Step::BeforeData { span }
             | Step::AnswerFetch { span, .. }
             | Step::FailFetch { span, .. }
+            | Step::AnswerCall { span, .. }
             | Step::FailCall { span, .. }
             | Step::PassFetch { span, .. }
             | Step::Request { span, .. }

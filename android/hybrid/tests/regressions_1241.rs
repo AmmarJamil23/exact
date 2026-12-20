@@ -354,6 +354,36 @@ fn authored_scroll_positions_reach_the_host_without_a_layout_change() {
 }
 
 #[test]
+fn scroll_travel_tracks_padding_inside_a_border_without_moving_the_child() {
+    let source = r##"component App:
+  state padded = true
+  action toggle:
+    padded = !padded
+  view:
+    column:
+      scroll testId="port" width=200 height=100 box-sizing="border-box" border-style="solid" border-width=10 border-color="#123456" padding-bottom=(padded ? 16 : 0):
+        column testId="body" height=80 flex-shrink=0
+      button "Toggle" press=toggle testId="toggle" appearance="none"
+"##;
+    let (mut session, mut mirror) = boot_scroll_listener(source);
+    let port = mirror.by_test_id("port").unwrap();
+    let body = mirror.by_test_id("body").unwrap();
+    let toggle = mirror.by_test_id("toggle").unwrap();
+    let initial = mirror.nodes[&body].frame;
+    for (turn, travel) in [16., 0., 16.].into_iter().enumerate() {
+        if turn != 0 {
+            let generation = mirror.nodes[&toggle].generation;
+            assert!(session.press(mirror.revision, toggle, generation, turn as u64));
+            let frame = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+            assert!(!frame.whole);
+        }
+        let node = &mirror.nodes[&port];
+        assert_eq!(mirror.nodes[&body].frame, initial);
+        assert_eq!(node.content_height - node.frame[3], travel);
+    }
+}
+
+#[test]
 fn scroll_listeners_use_the_engine_axis_even_with_overflow_in_both_directions() {
     let source = r#"component App:
   state reading = "unreported"
@@ -376,6 +406,8 @@ fn scroll_listeners_use_the_engine_axis_even_with_overflow_in_both_directions() 
     let rail = mirror.by_test_id("rail").unwrap();
     let column = mirror.by_test_id("column").unwrap();
     let quiet = mirror.by_test_id("quiet").unwrap();
+    assert_eq!(mirror.nodes[&rail].content_height, 120.);
+    assert_eq!(mirror.nodes[&column].content_width, 240.);
     assert!(mirror.nodes[&rail].reports_scroll_x && !mirror.nodes[&rail].inert);
     assert!(!mirror.nodes[&column].reports_scroll_x);
     assert!(!mirror.nodes[&quiet].reports_scroll_x);

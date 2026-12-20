@@ -158,10 +158,11 @@ Compiler intrinsics and special forms additionally include:
 | `DeclaredShape(field=value, …)` | Construct a record | `Day(key="mon", ml=0)` is a `Day` |
 | `base with { field: value, … }` | Update a record | `d with { ml: d.ml + 250 }` is `d` with `ml` changed |
 
-`failure(x).code` preserves a domain refusal code (`SLOT_FULL`, `E_RULE`, `E_OFFLINE`)
-when the source throws an error carrying that string as `reason`. Otherwise it uses
-one of six infrastructure words, by what reached the runner
-([`data/seam/src/failure.rs`](../../../data/seam/src/failure.rs)):
+`failure(x).code` preserves a nonempty string `reason` from a source error.
+For a declared HTTP source, a failed status outside 200–299 reads `reason`
+from the top level of the JSON body. The success `pointer` and shape do
+not apply. Without a domain code, `failure(x).code` uses one of the six
+[infrastructure codes](../../../data/seam/src/failure.rs) below.
 
 | Code | When |
 | --- | --- |
@@ -173,9 +174,9 @@ one of six infrastructure words, by what reached the runner
 | `error` | Anything else: the source's own error (a TypeScript `throw` or rejection, a Rust source's `Err`), an aborted request, a host that cannot make it, a module over its time budget |
 
 "Let through" means the TypeScript module rethrew the `fetch` or storage
-rejection or did not catch it; an error the module makes of its own is
-`error`. An HTTP error status is an answer, never a failure: a module that
-throws on a 500 fails with `error`. A Rust source's own error is `error` on
+rejection or did not catch it. A module that calls `fetch` receives a
+response even for HTTP 500. If it throws without a reason, its code is
+`error`. A Rust source's own error is `error` on
 every host. A request the caller aborted is `error`. A response over its size
 limit (`exactIndependentHttp.maxResponseBytes`, else the host's 64 MiB; a
 stream's event or message over its ceiling) is `refused` on every host: the
@@ -192,12 +193,27 @@ leaves a later send's failure standing. A failed request retains its previous va
 does not retry, and does not run `then`. A synchronous throw that refuses the sending
 action still rolls that action back; only an admitted request's failure persists.
 
+A mutation can end with `on failed(e):` after the optional `then` clause. Indent
+the handler's actions beneath it. The handler runs once for each failure the
+mutation accepts, with `e` bound to that send's `Failure`. Late replies to
+cancelled or superseded sends and replies to a retired component do not run
+the handler. It cannot send the same mutation, even through an action it calls.
+
+Static web publication refuses `on failed(e):`. For a mutation named `saved`,
+use `if failed(saved):` in the view to show a retry button.
+
 Finite string parameters are written `enum<"draft", "published">`. Members must be
 quoted, distinct strings, with at least one member. A literal call argument must be a
 member; a dynamic argument must have a compatible declared enum type. Shapes may
 use enums too; a source answer outside the declared vocabulary fails its shape check.
 Generated TypeScript uses the corresponding string literal union. An enum's placeholder
 is its first member. Enums use ordinary string values at the data seam.
+
+A named string enum lists distinct quoted members after `=`, as in
+`enum Sort = "price-asc" | *"featured"`. The name `Sort` then stands for
+`enum<"price-asc", "featured">`. A `*` marks at most one member as the default; the
+placeholder is still the first member. Separate the members with `|` on one line, or
+indent one member per line. The first member on a line may take a leading `|`.
 
 `Router`, `Tab`, `Entry`, `Params`, and `SharedFiles` are introduced by routes. The compiler
 also declares `Geometry` (geometry reads), `Failure` (`failure(x)`'s

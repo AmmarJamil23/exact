@@ -3,23 +3,16 @@
 //! The format's positional Router, Tab, Entry and Params values at the
 //! boundary to the pure route operations.
 extern crate alloc;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
-use alloc::borrow::Cow;
+use alloc::borrow::{Cow, ToOwned};
+use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::{format, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
-use exact_plan::{Plan, RoutePresentation, Value};
+use core::ops::Deref;
+use exact_plan::{Items, Plan, RoutePresentation, Value};
 pub use exact_route::{
     active_split_layout, compute_column_rects, encode_uri_component, open,
     project_stacks_for_viewport, project_stacks_with_presentation_requests, replace_entity, reset,
@@ -27,9 +20,6 @@ pub use exact_route::{
     Table, ViewportGeometry, WidthClass, PLACEHOLDER_VISIT_BIT,
 };
 use exact_route::{loc, Tab};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
 
 /// Admit a document load or restore from outside the app on the web.
 /// A fragment belongs to the browser and is not passed here; supply the path and query.
@@ -50,10 +40,11 @@ pub fn canonical_url(plan: &Plan, raw: Option<&str>) -> Result<String, exact_loc
             .type_(ty)
             .fields
             .iter()
-            .map(|id| plan.field(id))
-            .find(|f| plan.str(f.name) == name)
-            .ok_or_else(undeclared)?
-            .ty;
+            .find_map(|id| {
+                let f = plan.field(id);
+                (plan.str(f.name) == name).then_some(f.ty)
+            })
+            .ok_or_else(undeclared)?;
         if name != "params" {
             ty = plan.type_(ty).elem.ok_or_else(undeclared)?;
         }
@@ -118,17 +109,15 @@ fn param_kind<'a>(
 fn parse_param_map(raw: &str) -> impl Iterator<Item = (&str, &str)> {
     raw.split(',')
         .filter(|s| !s.is_empty())
-        .filter_map(|pair| pair.split_once('='))
+        .filter_map(|p| p.split_once('='))
 }
 
 fn enum_lists(plan: &Plan) -> Vec<Vec<&str>> {
     plan.route_params
         .iter()
-        .map(|p| {
-            let r = plan.str(p.enum_values);
-            (!r.is_empty())
-                .then(|| r.split(',').collect())
-                .unwrap_or_default()
+        .map(|p| match plan.str(p.enum_values) {
+            "" => Vec::new(),
+            r => r.split(',').collect(),
         })
         .collect()
 }
@@ -137,7 +126,7 @@ fn typed_params<'a>(
     plan: &'a Plan,
     enums: &'a [Vec<&'a str>],
 ) -> impl Iterator<Item = loc::DeclaredParam<'a>> + 'a {
-    plan.route_params.iter().zip(enums).map(move |(p, v)| {
+    plan.route_params.iter().zip(enums).map(|(p, v)| {
         let def = plan.str(p.default_value);
         loc::DeclaredParam {
             route_index: p.route.0 as usize,
@@ -163,36 +152,51 @@ pub fn check_open_patterns(plan: &Plan) -> Result<(), exact_location::Refusal> {
             required: p.required,
         });
     }
-    let mut patterns = Vec::new();
-    for (r, params) in plan.routes.iter().zip(&params) {
-        if !r.notfound && plan.str(r.pages) != exact_plan::STATIC_PAGES {
-            patterns.push(loc::PathPattern {
-                name: plan.str(r.name),
-                pattern: plan.str(r.pattern),
-                params,
-            });
-        }
-    }
+    let patterns: Vec<_> = plan
+        .routes
+        .iter()
+        .zip(&params)
+        .filter(|(r, _)| !r.notfound && plan.str(r.pages) != exact_plan::STATIC_PAGES)
+        .map(|(r, params)| loc::PathPattern {
+            name: plan.str(r.name),
+            pattern: plan.str(r.pattern),
+            params,
+        })
+        .collect();
     loc::check_path_patterns(&patterns)
 }
 
-#[derive(Clone, Debug)]
+fn with_buf<T: Copy, const N: usize, R>(
+    iter: impl ExactSizeIterator<Item = T>,
+    fill: T,
+    f: impl FnOnce(&[T]) -> R,
+) -> R {
+    let n = iter.len();
+    if n > N {
+        return f(&iter.collect::<Vec<_>>());
+    }
+    let mut a = [fill; N];
+    for (slot, item) in a.iter_mut().zip(iter) {
+        *slot = item;
+    }
+    f(&a[..n])
+}
+
 struct StoredRedirect {
-    from_pattern: String,
-    to_route: String,
-    param_map: String,
+    from_pattern: Box<str>,
+    to_route: Box<str>,
+    param_map: Box<[(Box<str>, Box<str>)]>,
     status: u16,
 }
 
-#[derive(Clone, Debug)]
 struct StoredTypedParam {
     route_index: usize,
-    name: String,
+    name: Box<str>,
     kind: exact_plan::RouteParamKind,
-    enum_values: String,
+    enum_values: Box<[Box<str>]>,
     required: bool,
     identity: bool,
-    default_value: Option<String>,
+    default_value: Option<Box<str>>,
 }
 
 type DeclaredArgs<'a> = (
@@ -204,7 +208,9 @@ type DeclaredArgs<'a> = (
     &'a [loc::WindowPolicy],
 );
 
-pub struct Routes {
+/// What a plan's routes declare, checked once. Nothing writes it once built, so the
+/// threads of one publication read one.
+pub struct RouteTables {
     pub table: exact_route::CheckedTable,
     names: Vec<String>,
     param_order: Vec<usize>,
@@ -216,6 +222,11 @@ pub struct Routes {
     detents: Vec<String>,
     identity_queries: Vec<String>,
     redirects: Vec<StoredRedirect>,
+    plain_routes: Vec<bool>,
+}
+
+pub struct Routes {
+    tables: Arc<RouteTables>,
     refused: Option<String>,
     rooted: bool,
     location_valid: Cell<bool>,
@@ -234,11 +245,7 @@ impl<'a> Selected<'a> {
     /// where it is not on this stack.
     pub fn over(&self, order: u32) -> Option<impl Iterator<Item = u64> + 'a> {
         let at = (order as usize).checked_sub(self.before)?;
-        let over = self.stack.get(at + 1..)?;
-        Some(
-            over.iter()
-                .filter_map(|visit| integer(fields(visit)?.first()?)),
-        )
+        Some(self.stack.get(at + 1..)?.iter().filter_map(visit_id))
     }
 }
 /// A router value's reading and, once a caller has asked, its top visit's spelling.
@@ -249,7 +256,7 @@ struct Read {
 }
 /// One record allocation: what it holds cannot have changed.
 fn same(a: &Value, b: &Value) -> bool {
-    matches!((a, b), (Value::Record(a), Value::Record(b)) if exact_plan::Items::ptr_eq(a, b))
+    matches!((a, b), (Value::Record(a), Value::Record(b)) if Items::ptr_eq(a, b))
 }
 pub fn route_table(p: &Plan) -> Table {
     Table {
@@ -268,9 +275,31 @@ pub fn route_table(p: &Plan) -> Table {
     }
 }
 
+impl Deref for Routes {
+    type Target = RouteTables;
+    fn deref(&self) -> &RouteTables {
+        &self.tables
+    }
+}
+
 impl Routes {
     pub fn new(p: &Plan) -> Result<Self, String> {
         Self::with_index(p, p.routes.len() > 4)
+    }
+
+    /// Routes with their own reading caches over tables other routes checked.
+    pub fn sharing(tables: Arc<RouteTables>) -> Self {
+        Self {
+            tables,
+            refused: None,
+            rooted: false,
+            location_valid: Cell::new(false),
+            last: RefCell::new(None),
+        }
+    }
+
+    pub fn tables(&self) -> &Arc<RouteTables> {
+        &self.tables
     }
 
     pub fn with_index(p: &Plan, indexed: bool) -> Result<Self, String> {
@@ -282,26 +311,49 @@ impl Routes {
         let queries = p
             .query_params
             .iter()
-            .map(|q| p.str(q.name).to_owned())
+            .map(|q| p.str(q.name).into())
             .collect();
         let mut typed_params = Vec::with_capacity(p.route_params.len());
         let mut identity_queries = Vec::new();
+        // A plain spelling already matches the location codec. Every ancestor
+        // must also accept the path without typing it or requiring a query.
+        let mut node_plain: Vec<bool> = table
+            .routes
+            .iter()
+            .map(|r| !r.notfound && r.allowed_values.is_none())
+            .collect();
         for rp in &p.route_params {
             let (raw_enum, raw_default) = (p.str(rp.enum_values), p.str(rp.default_value));
             let name = p.str(rp.name);
+            let ri = rp.route.0 as usize;
+            if let Some(r) = table.routes.get(ri) {
+                let in_path = r
+                    .pattern
+                    .split('/')
+                    .any(|s| s.strip_prefix(':') == Some(name));
+                if (in_path && rp.kind != exact_plan::RouteParamKind::Text)
+                    || (!in_path && rp.required)
+                {
+                    node_plain[ri] = false;
+                }
+            }
             if rp.is_query && rp.identity && !identity_queries.iter().any(|n| n == name) {
                 identity_queries.push(name.to_owned());
             }
+            let enum_values = (!raw_enum.is_empty())
+                .then(|| raw_enum.split(',').map(Box::from).collect())
+                .unwrap_or_default();
             typed_params.push(StoredTypedParam {
-                route_index: rp.route.0 as usize,
-                name: name.to_owned(),
+                route_index: ri,
+                name: Box::from(name),
                 kind: rp.kind,
-                enum_values: raw_enum.to_owned(),
+                enum_values,
                 required: rp.required,
                 identity: rp.identity,
-                default_value: (!raw_default.is_empty()).then(|| raw_default.to_owned()),
+                default_value: (!raw_default.is_empty()).then(|| Box::from(raw_default)),
             });
         }
+        typed_params.sort_by_key(|tp| tp.route_index);
         let mut presentations = Vec::with_capacity(p.routes.len());
         let mut detents = Vec::with_capacity(p.routes.len());
         for r in &p.routes {
@@ -328,18 +380,28 @@ impl Routes {
                 *slot = loc::WindowPolicy::from_u32(w.policy);
             }
         }
-        let mut redirects = Vec::with_capacity(p.redirects.len());
-        for rd in &p.redirects {
-            if let Some(target) = p.routes.get(rd.to_route.0 as usize) {
-                redirects.push(StoredRedirect {
-                    from_pattern: p.str(rd.from_pattern).to_owned(),
-                    to_route: p.str(target.name).to_owned(),
-                    param_map: p.str(rd.param_map).to_owned(),
+        let redirects = p
+            .redirects
+            .iter()
+            .filter_map(|rd| {
+                let target = p.routes.get(rd.to_route.0 as usize)?;
+                Some(StoredRedirect {
+                    from_pattern: Box::from(p.str(rd.from_pattern)),
+                    to_route: Box::from(p.str(target.name)),
+                    param_map: parse_param_map(p.str(rd.param_map))
+                        .map(|(d, s)| (Box::from(d), Box::from(s)))
+                        .collect(),
                     status: rd.status as u16,
-                });
-            }
-        }
-        let routes = Self {
+                })
+            })
+            .collect();
+        let plain_routes = (0..table.routes.len())
+            .map(|i| {
+                let mut chain = core::iter::successors(Some(i), |&j| table.routes[j].parent);
+                chain.by_ref().take(16).all(|j| node_plain[j]) && chain.next().is_none()
+            })
+            .collect();
+        let routes = Self::sharing(Arc::new(RouteTables {
             table,
             names,
             param_order,
@@ -351,11 +413,8 @@ impl Routes {
             detents,
             identity_queries,
             redirects,
-            refused: None,
-            rooted: false,
-            location_valid: Cell::new(false),
-            last: RefCell::new(None),
-        };
+            plain_routes,
+        }));
         routes.check_shape(p)?;
         Ok(routes)
     }
@@ -375,21 +434,42 @@ impl Routes {
         &self.window_policies
     }
 
+    fn typed_for(&self, r: usize) -> &[StoredTypedParam] {
+        let lo = self.typed_params.partition_point(|tp| tp.route_index < r);
+        let hi = self.typed_params[lo..].partition_point(|tp| tp.route_index == r);
+        &self.typed_params[lo..lo + hi]
+    }
+
+    fn fast_plain(&self, raw: &str) -> Option<usize> {
+        if !self.location_valid.get() || !is_fast_path(raw) {
+            return None;
+        }
+        let idx = self.table.matches_pattern_index(raw)?;
+        (*self.plain_routes.get(idx)?).then_some(idx)
+    }
+
     fn with_redirects<T>(&self, f: impl FnOnce(&[loc::Redirect<'_>]) -> T) -> T {
-        let maps: Vec<Vec<_>> = self
+        if self.redirects.is_empty() {
+            return f(&[]);
+        }
+        let pairs: Vec<_> = self
             .redirects
             .iter()
-            .map(|r| parse_param_map(&r.param_map).collect())
+            .flat_map(|r| r.param_map.iter().map(|(d, s)| (d.as_ref(), s.as_ref())))
             .collect();
+        let mut cur = 0;
         let rules: Vec<_> = self
             .redirects
             .iter()
-            .zip(&maps)
-            .map(|(r, param_map)| loc::Redirect {
-                from_pattern: &r.from_pattern,
-                to_route: &r.to_route,
-                param_map,
-                status: r.status,
+            .map(|r| {
+                let s = cur;
+                cur += r.param_map.len();
+                loc::Redirect {
+                    from_pattern: &r.from_pattern,
+                    to_route: &r.to_route,
+                    param_map: &pairs[s..cur],
+                    status: r.status,
+                }
             })
             .collect();
         f(&rules)
@@ -398,94 +478,104 @@ impl Routes {
     fn with_declared<T>(
         &self,
         subset: Option<&[usize]>,
+        with_queries: bool,
         f: impl FnOnce(DeclaredArgs<'_>) -> T,
     ) -> T {
-        let pos_of = |i| subset.map_or(Some(i), |s| s.iter().position(|&x| x == i));
-        let row = |idx: usize| {
-            let r = &self.table.routes[idx];
-            loc::Declared {
-                name: &r.name,
-                pattern: &r.pattern,
-                parent: r.parent.and_then(pos_of),
-                tab: r.tab,
-                notfound: r.notfound,
-                pages: r.allowed_values.clone().map(loc::StaticPages::new),
-            }
-        };
-        let rows: Vec<_> = match subset {
-            Some(s) => s.iter().copied().map(row).collect(),
-            None => (0..self.table.routes.len()).map(row).collect(),
-        };
-        let params: Vec<_> = self.names.iter().map(String::as_str).collect();
-        let queries: Vec<_> = self.queries.iter().map(String::as_str).collect();
-        let (mut kept, mut enums) = (Vec::new(), Vec::new());
-        for tp in &self.typed_params {
-            if let Some(route_index) = pos_of(tp.route_index) {
-                kept.push((route_index, tp));
-                let v = if tp.enum_values.is_empty() {
-                    Vec::new()
-                } else {
-                    tp.enum_values.split(',').collect()
-                };
-                enums.push(v);
+        let all: Vec<usize> =
+            subset.map_or_else(|| (0..self.table.routes.len()).collect(), |_| Vec::new());
+        let indices = subset.unwrap_or(&all);
+        let enums: Vec<&str> = indices
+            .iter()
+            .flat_map(|&r| self.typed_for(r))
+            .flat_map(|tp| tp.enum_values.iter().map(Box::as_ref))
+            .collect();
+        let (mut cur, mut typed) = (0, Vec::new());
+        for (pos, &r) in indices.iter().enumerate() {
+            for tp in self.typed_for(r) {
+                let end = cur + tp.enum_values.len();
+                typed.push(loc::DeclaredParam {
+                    route_index: pos,
+                    name: &tp.name,
+                    kind: param_kind(tp.kind, &enums[cur..end]),
+                    required: tp.required,
+                    identity: tp.identity,
+                    default_value: tp.default_value.as_deref(),
+                });
+                cur = end;
             }
         }
-        let mut typed = Vec::with_capacity(kept.len());
-        for (&(route_index, tp), v) in kept.iter().zip(&enums) {
-            typed.push(loc::DeclaredParam {
-                route_index,
-                name: &tp.name,
-                kind: param_kind(tp.kind, v),
-                required: tp.required,
-                identity: tp.identity,
-                default_value: tp.default_value.as_deref(),
-            });
-        }
-        if let Some(s) = subset {
-            let pol: Vec<_> = s
-                .iter()
-                .map(|&i| self.window_policies.get(i).copied().unwrap_or_default())
-                .collect();
-            f((&rows, &params, &queries, &typed, &[], &pol))
-        } else {
-            self.with_redirects(|rd| {
-                f((&rows, &params, &queries, &typed, rd, &self.window_policies))
+        let rows: Vec<_> = indices
+            .iter()
+            .map(|&idx| {
+                let r = &self.table.routes[idx];
+                let parent = r
+                    .parent
+                    .and_then(|p| subset.map_or(Some(p), |s| s.iter().position(|&x| x == p)));
+                loc::Declared {
+                    name: &r.name,
+                    pattern: &r.pattern,
+                    parent,
+                    tab: r.tab,
+                    notfound: r.notfound,
+                    pages: r.allowed_values.clone().map(loc::StaticPages::new),
+                }
             })
-        }
+            .collect();
+        let q_len = if with_queries { self.queries.len() } else { 0 };
+        with_buf::<_, 32, _>(self.names.iter().map(String::as_str), "", |p| {
+            with_buf::<_, 32, _>(self.queries[..q_len].iter().map(String::as_str), "", |q| {
+                if let Some(s) = subset {
+                    let pols = s
+                        .iter()
+                        .map(|&i| self.window_policies.get(i).copied().unwrap_or_default());
+                    with_buf::<_, 16, _>(pols, loc::WindowPolicy::Current, |pol| {
+                        f((&rows, p, q, &typed, &[], pol))
+                    })
+                } else {
+                    self.with_redirects(|rd| f((&rows, p, q, &typed, rd, &self.window_policies)))
+                }
+            })
+        })
     }
 
-    fn fast_chain<'a>(&self, raw: &'a str) -> Option<(Cow<'a, str>, Vec<usize>)> {
+    fn fast_chain<'a>(&self, raw: &'a str) -> Option<(Cow<'a, str>, [usize; 16], usize)> {
         if raw.contains("_context") || raw.contains("_outlet.") {
             return None;
         }
-        let candidate = if self.redirects.is_empty() {
-            Cow::Borrowed(raw)
-        } else {
-            let (out, _) = self
-                .with_redirects(|rules| {
-                    loc::RedirectTable::rewrite(rules, raw, |name| {
-                        let i = self.table.index_named(name).ok_or_else(loc::undeclared)?;
-                        Ok(self.table.routes[i].pattern.as_str())
-                    })
-                })
-                .ok()?;
-            Cow::Owned(out)
+        let match_url = |s: &str| {
+            let p = s.split(['#', '?']).next().unwrap_or("");
+            is_fast_path(p)
+                .then(|| self.table.matches_pattern_index(p))
+                .flatten()
         };
-        let path = candidate.split(['#', '?']).next().unwrap_or("");
-        if !is_fast_path(path) {
-            return None;
-        }
-        let idx = self
-            .table
-            .index_named(&self.table.matches_pattern(path)?.name)?;
-        // CheckedTable has already rejected cyclic and missing parents.
-        let (mut cur, mut chain) = (Some(idx), Vec::new());
+        // Validated redirects are statically disjoint from every non-static-page route.
+        let no_rd = self.redirects.is_empty();
+        let direct =
+            match_url(raw).filter(|&i| no_rd || self.table.routes[i].allowed_values.is_none());
+        let (candidate, idx) = match direct {
+            Some(idx) => (Cow::Borrowed(raw), idx),
+            None if no_rd => return None,
+            None => {
+                let (out, _) = self
+                    .with_redirects(|rules| {
+                        loc::RedirectTable::rewrite(rules, raw, |name| {
+                            let i = self.table.index_named(name).ok_or_else(loc::undeclared)?;
+                            Ok(self.table.routes[i].pattern.as_str())
+                        })
+                    })
+                    .ok()?;
+                let idx = match_url(&out)?;
+                (Cow::Owned(out), idx)
+            }
+        };
+        let (mut chain, mut len, mut cur) = ([0usize; 16], 0usize, Some(idx));
         while let Some(i) = cur {
-            chain.push(i);
+            *chain.get_mut(len)? = i;
+            len += 1;
             cur = self.table.routes[i].parent;
         }
-        chain.reverse();
-        Some((candidate, chain))
+        chain[..len].reverse();
+        Some((candidate, chain, len))
     }
 
     fn eval_url<T>(
@@ -494,16 +584,17 @@ impl Routes {
         eval: impl Fn(DeclaredArgs<'_>, &str) -> Result<T, loc::Refusal>,
     ) -> Result<T, String> {
         if self.location_valid.get() {
-            if let Some((candidate, chain)) = self.fast_chain(raw) {
-                if let Ok(value) = self.with_declared(Some(&chain), |args| eval(args, &candidate)) {
-                    return Ok(value);
+            if let Some((url, chain, len)) = self.fast_chain(raw) {
+                let has_q = url.contains('?');
+                if let Ok(v) = self.with_declared(Some(&chain[..len]), has_q, |a| eval(a, &url)) {
+                    return Ok(v);
                 }
             }
         }
         // The first successful full lookup also validates the declarations. A
         // refused URL alone tells us nothing about the rest of the table.
         let value = self
-            .with_declared(None, |args| eval(args, raw))
+            .with_declared(None, true, |args| eval(args, raw))
             .map_err(|e| e.to_string())?;
         self.location_valid.set(true);
         Ok(value)
@@ -511,6 +602,9 @@ impl Routes {
 
     /// Resolve static redirects and validate/canonicalize `raw` (`LLP 1212.000` D3 pre-commit check).
     pub fn canonical_url(&self, raw: &str) -> Result<String, String> {
+        if self.fast_plain(raw).is_some() {
+            return Ok(raw.to_owned());
+        }
         self.eval_url(raw, |(r, p, q, t, rd, _), url| {
             loc::canonical_resolved(r, p, q, t, rd, true, Some(url))
         })
@@ -527,18 +621,27 @@ impl Routes {
         if reuse_override == Some(false) {
             return Ok(None);
         }
+        if let Some(idx) = self.fast_plain(raw) {
+            use loc::WindowPolicy as P;
+            let policy = (reuse_override == Some(true))
+                .then_some(P::Reuse)
+                .or_else(|| self.window_policies.get(idx).copied())
+                .unwrap_or_default();
+            let name = &self.table.routes[idx].name;
+            let origin = webpage_origin.map(str::trim).filter(|s| !s.is_empty());
+            return Ok(match policy {
+                P::Current | P::New => None,
+                P::Single => Some(format!("exact:route:{name}")),
+                P::Reuse => Some(match origin {
+                    Some(o) => format!("{}{raw}", o.trim_end_matches('/')),
+                    None => format!("exact:entity:{name}:{raw}"),
+                }),
+            });
+        }
         self.eval_url(raw, |(r, p, q, t, rd, policies), url| {
             if reuse_override == Some(true) {
-                loc::canonical_entity_key_for_policy(
-                    r,
-                    p,
-                    q,
-                    t,
-                    rd,
-                    loc::WindowPolicy::Reuse,
-                    webpage_origin,
-                    url,
-                )
+                let reuse = loc::WindowPolicy::Reuse;
+                loc::canonical_entity_key_for_policy(r, p, q, t, rd, reuse, webpage_origin, url)
             } else {
                 loc::canonical_entity_key(r, p, q, t, rd, policies, webpage_origin, url)
             }
@@ -564,48 +667,48 @@ impl Routes {
         self.canonical_url(raw).unwrap_or_else(|_| raw.to_owned())
     }
     fn check_shape(&self, p: &Plan) -> Result<(), String> {
-        use exact_plan::{TypeKind, TypesId};
-        let check = || -> Option<()> {
-            let fields = |id, name: &str, keys: &[&str]| -> Option<Vec<TypesId>> {
-                let row = p.type_(id);
-                if row.kind != TypeKind::Record
-                    || p.str(row.name) != name
-                    || row.fields.len as usize != keys.len()
-                {
-                    return None;
-                }
-                row.fields
-                    .iter()
-                    .zip(keys)
-                    .map(|(id, key)| {
-                        let f = p.field(id);
-                        (p.str(f.name) == *key).then_some(f.ty)
-                    })
-                    .collect()
-            };
-            let element = |id| {
-                let row = p.type_(id);
-                (row.kind == TypeKind::List).then_some(row.elem).flatten()
-            };
-            let router = fields(p.slot(p.router?).ty, "Router", &["tab", "tabs", "next"])?;
-            let tab = fields(element(router[1])?, "Tab", &["name", "stack"])?;
-            let e = fields(
-                element(tab[1])?,
+        use exact_plan::TypeKind::{List, Number, Record, String as Str};
+        fn rec<S: AsRef<str>>(
+            p: &Plan,
+            id: exact_plan::TypesId,
+            name: &str,
+            keys: &[S],
+        ) -> Option<exact_plan::FieldsRange> {
+            let r = p.type_(id);
+            let ok =
+                r.kind == Record && p.str(r.name) == name && r.fields.len as usize == keys.len();
+            (ok && r
+                .fields
+                .iter()
+                .zip(keys)
+                .all(|(f, k)| p.str(p.field(f).name) == k.as_ref()))
+            .then_some(r.fields)
+        }
+        let ft = |r: exact_plan::FieldsRange, i| p.field(exact_plan::FieldsId(r.start + i)).ty;
+        let list = |id| {
+            let row = p.type_(id);
+            (row.kind == List).then_some(row.elem).flatten()
+        };
+        let ok = (|| -> Option<()> {
+            let r = rec(p, p.slot(p.router?).ty, "Router", &["tab", "tabs", "next"])?;
+            let t = rec(p, list(ft(r, 1))?, "Tab", &["name", "stack"])?;
+            let e = rec(
+                p,
+                list(ft(t, 1))?,
                 "Entry",
                 &["id", "name", "url", "tab", "params", "fragment"],
             )?;
-            let keys: Vec<_> = self.names.iter().map(String::as_str).collect();
-            let params = fields(e[4], "Params", &keys)?;
-            let strings = [router[0], tab[0], e[1], e[2], e[3], e[5]];
-            (p.type_(router[2]).kind == TypeKind::Number
-                && p.type_(e[0]).kind == TypeKind::Number
-                && strings
+            let pr = rec(p, ft(e, 4), "Params", &self.names)?;
+            (p.type_(ft(r, 2)).kind == Number
+                && p.type_(ft(e, 0)).kind == Number
+                && pr
                     .iter()
-                    .chain(&params)
-                    .all(|id| p.type_(*id).kind == TypeKind::String))
+                    .map(|f| p.field(f).ty)
+                    .chain([ft(r, 0), ft(t, 0), ft(e, 1), ft(e, 2), ft(e, 3), ft(e, 5)])
+                    .all(|id| p.type_(id).kind == Str))
             .then_some(())
-        };
-        check().ok_or_else(|| {
+        })();
+        ok.ok_or_else(|| {
             "router slot requires the declared Router, Tab, Entry and Params shapes".into()
         })
     }
@@ -650,34 +753,30 @@ impl Routes {
         }
     }
     pub fn value(&self, r: &Router) -> Value {
-        let tabs = r
-            .tabs
-            .iter()
-            .map(|t| {
-                let stack = t.stack.iter().map(|e| self.entry_value(e)).collect();
-                Value::record(vec![Value::str(&t.name), Value::list(stack)])
-            })
-            .collect();
-        Value::record(vec![
+        let tabs = collect_items(r.tabs.iter().map(|t| {
+            let stack = collect_items(t.stack.iter().map(|e| self.entry_value(e)));
+            Value::Record(Items::from([Value::str(&t.name), Value::List(stack)]))
+        }));
+        Value::Record(Items::from([
             Value::str(&r.tab),
-            Value::list(tabs),
+            Value::List(tabs),
             Value::Number(r.next as f64),
-        ])
+        ]))
     }
     pub fn entry_value(&self, e: &Entry) -> Value {
-        let params = self
-            .names
-            .iter()
-            .map(|n| Value::str(e.params.get(n).map_or("", String::as_str)))
-            .collect();
-        Value::record(vec![
+        let params = collect_items(
+            self.names
+                .iter()
+                .map(|n| Value::str(e.params.get(n).map_or("", String::as_str))),
+        );
+        Value::Record(Items::from([
             Value::Number(e.id as f64),
             Value::str(&e.name),
             Value::str(&e.url),
             Value::str(&e.tab),
-            Value::record(params),
+            Value::Record(params),
             Value::str(&e.fragment),
-        ])
+        ]))
     }
     pub fn entry(&self, value: &Value) -> Option<Entry> {
         let [id, name, url, tab, params, fragment] = fields(value)? else {
@@ -687,7 +786,7 @@ impl Routes {
         if values.len() != self.names.len() {
             return None;
         }
-        let mut params = exact_route::Params::new();
+        let mut params = exact_route::Params::with_capacity(self.names.len());
         for &i in &self.param_order {
             params.insert(self.names[i].clone(), values[i].as_str()?.into());
         }
@@ -722,21 +821,16 @@ impl Routes {
     /// A router value's selected tab, read where the value holds it: none where the tab is
     /// not a declared one. `read` is told each declaration read.
     pub fn selected<'a>(&self, value: &'a Value, read: impl Fn()) -> Option<Selected<'a>> {
-        let [tab, Value::List(tabs), _] = fields(value)? else {
-            return None;
-        };
-        let tab = tab.as_str()?;
+        let (tab, tabs, _) = router_fields(value)?;
         let declared = |route: &exact_route::Route| {
             read();
             route.tab && route.name == tab
         };
         self.table.routes.iter().any(declared).then_some(())?;
         let mut before = 0;
-        for held in tabs.iter() {
-            let [name, Value::List(stack)] = fields(held)? else {
-                return None;
-            };
-            if name.as_str()? == tab {
+        for held in tabs {
+            let (name, stack) = tab_fields(held)?;
+            if name == tab {
                 return Some(Selected { before, stack });
             }
             before += stack.len();
@@ -745,12 +839,11 @@ impl Routes {
     }
     /// Only a retained secondary root can return to the first tab without a pop.
     pub fn tab_return<'a>(&'a self, value: &Value) -> Option<(u64, &'a str)> {
-        if self.rooted {
-            return None;
-        }
+        (!self.rooted).then_some(())?;
         let first = self.table.routes.iter().find(|r| r.tab)?.name.as_str();
-        let selected = self.selected(value, || {})?;
-        let [only] = selected.stack else { return None };
+        let [only] = self.selected(value, || {})?.stack else {
+            return None;
+        };
         let [id, name, _, tab, ..] = fields(only)? else {
             return None;
         };
@@ -758,29 +851,21 @@ impl Routes {
     }
 
     fn current_stack(value: &Value) -> Option<&[Value]> {
-        let [tab, Value::List(tabs), _] = fields(value)? else {
-            return None;
-        };
-        let tab = tab.as_str()?;
-        tabs.iter().find_map(|held| {
-            let [name, Value::List(stack)] = fields(held)? else {
-                return None;
-            };
-            (name.as_str()? == tab).then_some(stack.as_slice())
-        })
+        let (tab, tabs, _) = router_fields(value)?;
+        tabs.iter()
+            .filter_map(tab_fields)
+            .find_map(|(name, stack)| (tab == name).then_some(stack))
     }
     /// Read the selected visit without cloning the router on every drag update.
     pub fn top_visit(&self, value: &Value) -> Option<u64> {
-        fields(Self::current_stack(value)?.last()?)?
-            .first()
-            .and_then(integer)
+        visit_id(Self::current_stack(value)?.last()?)
     }
 
     /// Borrowed visit id at the top of the selected stack when its depth exceeds 1,
     /// matching `exact_route::back()` without cloning the router value.
     pub fn back_top_visit(&self, value: &Value) -> Option<u64> {
         let stack = Self::current_stack(value)?;
-        (stack.len() > 1).then(|| fields(stack.last()?)?.first().and_then(integer))?
+        (stack.len() > 1).then(|| visit_id(stack.last()?)).flatten()
     }
     /// Borrowed visit ids removed by `CoreEngine::back` on the selected stack, matching
     /// `exact_route::back` (top entry when depth > 1) or `exact_route::dismiss_group`
@@ -789,21 +874,15 @@ impl Routes {
         let Some(stack) = Self::current_stack(value) else {
             return Vec::new();
         };
-        let visit_of = |e: &Value| fields(e)?.first().and_then(integer);
-        let start = if let Some(root) = dismiss_root {
-            let Some(pos) = stack.iter().rposition(|e| visit_of(e) == Some(root)) else {
-                return Vec::new();
-            };
-            if pos == 0 {
-                return Vec::new();
-            }
-            pos
-        } else if stack.len() > 1 {
-            stack.len() - 1
-        } else {
-            return Vec::new();
+        let start = match dismiss_root {
+            Some(root) => match stack.iter().rposition(|e| visit_id(e) == Some(root)) {
+                Some(pos) if pos > 0 => pos,
+                _ => return Vec::new(),
+            },
+            None if stack.len() > 1 => stack.len() - 1,
+            None => return Vec::new(),
         };
-        stack[start..].iter().filter_map(visit_of).collect()
+        stack[start..].iter().filter_map(visit_id).collect()
     }
     /// The spelling `spell` gives a router value's reading, `None` for a value that reads
     /// as no router. `spell` is a function of the router alone, so the value last read
@@ -818,9 +897,7 @@ impl Routes {
             if let Some(spelling) = &read.spelling {
                 return Some(spelling.clone());
             }
-            if read.router.is_none() {
-                return None;
-            }
+            read.router.as_ref()?;
         }
         drop(last);
         let router = self.router_rc(value)?;
@@ -832,34 +909,68 @@ impl Routes {
         Some(spelling)
     }
     fn read(&self, value: &Value) -> Option<Router> {
-        let [tab, Value::List(raw_tabs), next] = fields(value)? else {
-            return None;
-        };
+        let (tab, raw_tabs, next) = router_fields(value)?;
         let next = integer(next)?;
-        let (mut names, mut ids) = (BTreeSet::new(), BTreeSet::new());
-        let mut tabs = Vec::with_capacity(raw_tabs.len());
+        const SMALL: usize = 32;
+        let (mut names, mut ids, mut total, mut seen) =
+            (BTreeSet::new(), [0; SMALL], 0, BTreeSet::new());
+        let mut tabs = Vec::<Tab>::with_capacity(raw_tabs.len());
         for value in raw_tabs.iter() {
-            let [name, Value::List(entries)] = fields(value)? else {
-                return None;
+            let (name, entries) = tab_fields(value)?;
+            let duplicate = if raw_tabs.len() <= SMALL {
+                tabs.iter().any(|t| t.name == name)
+            } else {
+                !names.insert(name)
             };
-            let name = name.as_str()?;
-            if !names.insert(name) {
+            if duplicate {
                 return None;
             }
-            let mut stack = Vec::with_capacity(entries.len());
+            let mut stack = Vec::<Entry>::with_capacity(entries.len());
             for v in entries.iter() {
-                let e = self.entry(v)?;
-                if e.tab != name || e.id >= next || ids.len() >= 1 << 31 || !ids.insert(e.id) {
+                let [id, entry_name, url_v, entry_tab, params_v, fragment] = fields(v)? else {
+                    return None;
+                };
+                let id = integer(id)?;
+                if entry_tab.as_str()? != name || id >= next {
                     return None;
                 }
-                let m = self.table.matches(&e.url)?;
-                if exact_route::canonical(&e.url) != e.url
-                    || m.name != e.name
-                    || m.params != e.params
+                if total < SMALL {
+                    if ids[..total].contains(&id) {
+                        return None;
+                    }
+                    ids[total] = id;
+                } else {
+                    if total == SMALL {
+                        seen.extend(ids);
+                    }
+                    if total >= 1 << 31 || !seen.insert(id) {
+                        return None;
+                    }
+                }
+                total += 1;
+                let (url, values) = (url_v.as_str()?, fields(params_v)?);
+                if values.len() != self.names.len()
+                    || (!exact_route::is_canonical(url) && exact_route::canonical(url) != url)
                 {
                     return None;
                 }
-                stack.push(e);
+                let m = self.table.matches_canonical(url)?;
+                if m.name != entry_name.as_str()? || m.params.len() != self.names.len() {
+                    return None;
+                }
+                for ((mk, mv), &i) in m.params.iter().zip(&self.param_order) {
+                    if mk != &self.names[i] || values[i].as_str()? != mv {
+                        return None;
+                    }
+                }
+                stack.push(Entry {
+                    id,
+                    name: m.name,
+                    url: url.into(),
+                    tab: name.into(),
+                    params: m.params,
+                    fragment: fragment.as_str()?.into(),
+                });
             }
             if !stack.first().is_some_and(|e| e.name == name || self.rooted) {
                 return None;
@@ -870,7 +981,7 @@ impl Routes {
             });
         }
         let r = Router {
-            tab: tab.as_str()?.into(),
+            tab: tab.into(),
             tabs,
             next,
         };
@@ -887,6 +998,33 @@ fn is_fast_path(path: &str) -> bool {
         && path
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~'))
+}
+fn collect_items(mut it: impl ExactSizeIterator<Item = Value>) -> Items {
+    let n = it.len();
+    let mut next = || it.next().unwrap();
+    match n {
+        0 => Items::default(),
+        1 => Items::from([next()]),
+        2 => Items::from([next(), next()]),
+        3 => Items::from([next(), next(), next()]),
+        4 => Items::from([next(), next(), next(), next()]),
+        _ => Items::from(it.collect::<Vec<_>>()),
+    }
+}
+fn router_fields(value: &Value) -> Option<(&str, &[Value], &Value)> {
+    let [tab, Value::List(tabs), next] = fields(value)? else {
+        return None;
+    };
+    Some((tab.as_str()?, tabs, next))
+}
+fn tab_fields(value: &Value) -> Option<(&str, &[Value])> {
+    let [name, Value::List(stack)] = fields(value)? else {
+        return None;
+    };
+    Some((name.as_str()?, stack))
+}
+fn visit_id(value: &Value) -> Option<u64> {
+    fields(value)?.first().and_then(integer)
 }
 fn fields(value: &Value) -> Option<&[Value]> {
     match value {

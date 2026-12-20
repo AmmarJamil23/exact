@@ -1,4 +1,5 @@
 const accountApp=/*account.app*/'',accountIssuer=/*account.issuer*/'',accountSession=/*account.session*/'',accountRows=/*account.rows*/[],accountScoped=/*account.scoped*/[],accountSignIn=/*account.sign-in*/-1,accountSignOut=/*account.sign-out*/-1;
+const accountOrigin=new URL(accountSession,location.href).origin;
 const accountBlank=resources.map(row=>row.value),accountUnsent=mutations.map(m=>m.value);
 // Names this tab and the request session. Outside a secure context `randomUUID` is missing.
 function accountId(){return typeof crypto.randomUUID==='function'?crypto.randomUUID():Math.random().toString(36).slice(2)+Date.now().toString(36);}
@@ -71,12 +72,13 @@ function accountSend(request,change=false){
   }
   return request;
 }
-// Checks an answer from the page's own origin before its body is read. The header goes on a
+// Checks an answer from the account origin before its body is read. The header goes on a
 // copy, so the development request trace never holds it.
 async function accountFetch(request,options){
   const url=new URL(request.url,location.href);
   const send=()=>fetch(url.href,options);
-  if(url.origin!==location.origin)return send();
+  if(url.origin!==accountOrigin){options.credentials='omit';return send();}
+  if(accountOrigin!==location.origin)options.credentials='include';
   if(request.check)request.ask=++accountAsked;
   else options.headers=[...options.headers,[loginHeader,request.login]];
   const gen=accountGen;
@@ -264,15 +266,15 @@ function accountReceive(entry,reply,apply){
   }
   return result;
 }
-// A sign-in that succeeded may continue at a provider's authorization page: one on this
-// page's origin or the configured issuer's, over HTTPS or HTTP to a loopback host (a `blob:`
+// A sign-in that succeeded may continue at a provider's authorization page on the
+// account origin or the configured issuer's, over HTTPS or HTTP to a loopback host (a `blob:`
 // URL carries the origin inside it). Every other origin and scheme is refused.
 function accountContinue(raw){
   if(!raw||raw.ok!==true||typeof raw.location!=='string')return;
   let next,issuer;
-  try{next=new URL(raw.location,location.href);issuer=new URL(accountIssuer);}catch{return;}
+  try{next=new URL(raw.location,accountOrigin===location.origin?location.href:accountOrigin);issuer=new URL(accountIssuer);}catch{return;}
   const web=next.protocol==='https:'||next.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(next.hostname);
-  if(web&&(next.origin===location.origin||next.origin===issuer.origin)){
+  if(web&&!next.username&&!next.password&&(next.origin===accountOrigin||next.origin===issuer.origin)){
     // A continuation belongs to the server. Skip the router's link interception.
     /*routed{*/publishing++;
     try{location.assign(next.href);}finally{publishing--;}/*}else{*/location.assign(next.href);/*}routed*/

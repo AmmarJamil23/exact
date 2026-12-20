@@ -6,9 +6,9 @@ use core::fmt;
 use core::panic::RefUnwindSafe;
 
 #[cfg(not(exact_core_no_std))]
-pub(super) type SharedPage = alloc::sync::Arc<Box<[u8]>>;
+pub(super) type SharedPage = alloc::sync::Arc<[u8]>;
 #[cfg(exact_core_no_std)]
-pub(super) type SharedPage = alloc::rc::Rc<Box<[u8]>>;
+pub(super) type SharedPage = alloc::rc::Rc<[u8]>;
 
 #[cfg(not(exact_core_no_std))]
 pub(super) type SharedPaged = alloc::sync::Arc<dyn Pages + Send + Sync + RefUnwindSafe>;
@@ -145,17 +145,26 @@ impl Pages for PagedCode {
 
     /// Stream every uncompressed byte into `out` without polluting the hot-page cache.
     fn write_all(&self, out: &mut Vec<u8>) {
-        out.reserve(self.len);
-        let mut scratch = Vec::with_capacity(PAGE_SIZE);
+        let base = out.len();
+        out.resize(base + self.len, 0);
+        let mut pos = base;
         for page_idx in 0..self.page_count() {
-            let slice = self.read_page_uncached(page_idx, &mut scratch);
-            out.extend_from_slice(slice);
+            let raw_len = self.raw_page_len(page_idx);
+            let stored = self.stored_page(page_idx);
+            let dst = &mut out[pos..pos + raw_len];
+            if stored.len() == raw_len {
+                dst.copy_from_slice(stored);
+            } else {
+                let ok = lz4_decompress_block(stored, dst);
+                assert!(ok, "internally compressed bytecode page must decode");
+            }
+            pos += raw_len;
         }
     }
 
     /// Reconstruct a fresh uncompressed copy without populating the legacy cache.
     fn to_vec(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.len);
+        let mut out = Vec::new();
         self.write_all(&mut out);
         out
     }
@@ -165,7 +174,7 @@ impl Pages for PagedCode {
         if self.len != other.len() {
             return false;
         }
-        let mut scratch = Vec::with_capacity(PAGE_SIZE);
+        let mut scratch = [0u8; PAGE_SIZE];
         let mut pos = 0;
         for page_idx in 0..self.page_count() {
             let slice = self.read_page_uncached(page_idx, &mut scratch);
@@ -185,8 +194,8 @@ impl Pages for PagedCode {
         if self.offsets == other.offsets && self.payload == other.payload {
             return true;
         }
-        let mut a = Vec::with_capacity(PAGE_SIZE);
-        let mut b = Vec::with_capacity(PAGE_SIZE);
+        let mut a = [0u8; PAGE_SIZE];
+        let mut b = [0u8; PAGE_SIZE];
         for page_idx in 0..self.page_count() {
             if self.read_page_uncached(page_idx, &mut a)
                 != other.read_page_uncached(page_idx, &mut b)
@@ -325,16 +334,20 @@ impl PagedCode {
         &self.payload[start..end]
     }
 
-    fn read_page_uncached<'a>(&'a self, page_idx: usize, scratch: &'a mut Vec<u8>) -> &'a [u8] {
+    fn read_page_uncached<'a>(
+        &'a self,
+        page_idx: usize,
+        scratch: &'a mut [u8; PAGE_SIZE],
+    ) -> &'a [u8] {
         let raw_len = self.raw_page_len(page_idx);
         let stored = self.stored_page(page_idx);
         if stored.len() == raw_len {
             return stored;
         }
-        scratch.clear();
-        let ok = lz4_decompress_block(stored, raw_len, scratch);
+        let dst = &mut scratch[..raw_len];
+        let ok = lz4_decompress_block(stored, dst);
         assert!(ok, "internally compressed bytecode page must decode");
-        scratch.as_slice()
+        dst
     }
 
     fn load_page(&self, page_idx: usize) -> SharedPage {
@@ -349,10 +362,10 @@ impl PagedCode {
     fn decompress(&self, page_idx: usize) -> SharedPage {
         let raw_len = self.raw_page_len(page_idx);
         let stored = self.stored_page(page_idx);
-        let mut buf = Vec::with_capacity(raw_len);
-        let ok = lz4_decompress_block(stored, raw_len, &mut buf);
+        let mut scratch = [0u8; PAGE_SIZE];
+        let ok = lz4_decompress_block(stored, &mut scratch[..raw_len]);
         assert!(ok, "internally compressed bytecode page must decode");
-        SharedPage::new(buf.into_boxed_slice())
+        SharedPage::from(&scratch[..raw_len])
     }
 
     #[cfg(not(exact_core_no_std))]
@@ -372,17 +385,19 @@ impl PagedCode {
     }
 }
 
-/// Decompress one LZ4-framed block into `dst`, checking exact output length `expected_len`.
-pub(crate) fn lz4_decompress_block(src: &[u8], expected_len: usize, dst: &mut Vec<u8>) -> bool {
-    dst.clear();
+/// Decompress one LZ4-framed block into `dst`, checking exact output length `dst.len()`.
+pub(crate) fn lz4_decompress_block(src: &[u8], dst: &mut [u8]) -> bool {
+    let src_len = src.len();
+    let dst_len = dst.len();
     let mut ip = 0usize;
-    while ip < src.len() {
+    let mut wp = 0usize;
+    while ip < src_len {
         let token = src[ip];
         ip += 1;
         let mut lit_len = (token >> 4) as usize;
         if lit_len == 15 {
             loop {
-                if ip >= src.len() {
+                if ip >= src_len {
                     return false;
                 }
                 let extra = src[ip] as usize;
@@ -399,26 +414,35 @@ pub(crate) fn lz4_decompress_block(src: &[u8], expected_len: usize, dst: &mut Ve
         let Some(src_end) = ip.checked_add(lit_len) else {
             return false;
         };
-        if src_end > src.len() || dst.len().saturating_add(lit_len) > expected_len {
+        let Some(dst_end) = wp.checked_add(lit_len) else {
+            return false;
+        };
+        if src_end > src_len || dst_end > dst_len {
             return false;
         }
-        dst.extend_from_slice(&src[ip..src_end]);
+        if lit_len <= 16 && ip + 16 <= src_len && wp + 16 <= dst_len {
+            let chunk: [u8; 16] = src[ip..ip + 16].try_into().unwrap();
+            dst[wp..wp + 16].copy_from_slice(&chunk);
+        } else {
+            dst[wp..dst_end].copy_from_slice(&src[ip..src_end]);
+        }
         ip = src_end;
-        if ip == src.len() {
+        wp = dst_end;
+        if ip == src_len {
             break;
         }
-        if ip + 2 > src.len() {
+        if ip + 2 > src_len {
             return false;
         }
         let offset = u16::from_le_bytes([src[ip], src[ip + 1]]) as usize;
         ip += 2;
-        if offset == 0 || offset > dst.len() {
+        if offset == 0 || offset > wp {
             return false;
         }
         let mut match_len = ((token & 0x0f) as usize) + MIN_MATCH;
         if (token & 0x0f) == 15 {
             loop {
-                if ip >= src.len() {
+                if ip >= src_len {
                     return false;
                 }
                 let extra = src[ip] as usize;
@@ -432,23 +456,49 @@ pub(crate) fn lz4_decompress_block(src: &[u8], expected_len: usize, dst: &mut Ve
                 }
             }
         }
-        if dst.len().saturating_add(match_len) > expected_len {
+        let Some(match_end) = wp.checked_add(match_len) else {
+            return false;
+        };
+        if match_end > dst_len {
             return false;
         }
-        let start = dst.len() - offset;
-        if offset >= match_len {
-            dst.extend_from_within(start..start + match_len);
+        let start = wp - offset;
+        if offset >= 16 && match_end + 16 <= dst_len {
+            let mut s = start;
+            let mut d = wp;
+            while d < match_end {
+                let chunk: [u8; 16] = dst[s..s + 16].try_into().unwrap();
+                dst[d..d + 16].copy_from_slice(&chunk);
+                s += 16;
+                d += 16;
+            }
+        } else if offset >= 8 && match_end + 8 <= dst_len {
+            let mut s = start;
+            let mut d = wp;
+            while d < match_end {
+                let chunk: [u8; 8] = dst[s..s + 8].try_into().unwrap();
+                dst[d..d + 8].copy_from_slice(&chunk);
+                s += 8;
+                d += 8;
+            }
+        } else if offset >= match_len {
+            dst.copy_within(start..start + match_len, wp);
         } else if offset == 1 {
             let fill = dst[start];
-            dst.resize(dst.len() + match_len, fill);
+            dst[wp..match_end].fill(fill);
         } else {
-            let mut rem = match_len;
-            while rem > 0 {
-                let chunk = rem.min(dst.len() - start);
-                dst.extend_from_within(start..start + chunk);
-                rem -= chunk;
+            let mut cur = wp;
+            let mut copied = offset;
+            dst.copy_within(start..wp, cur);
+            cur += copied;
+            while cur < match_end {
+                let take = (match_end - cur).min(copied);
+                dst.copy_within(start..start + take, cur);
+                cur += take;
+                copied += take;
             }
         }
+        wp = match_end;
     }
-    dst.len() == expected_len && ip == src.len()
+    wp == dst_len && ip == src_len
 }

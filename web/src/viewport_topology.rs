@@ -1,6 +1,6 @@
 //! Browser media preferences, posture and viewport segments rendered only for selected viewport reads.
 
-use super::{quote, value, viewport_size, Checked, Plan};
+use super::{quote, value, viewport_size, Checked};
 use exact_plan_analysis::{
     viewport::{Contrast, Pointer, Viewport},
     viewport_reads::{Constant, Reads},
@@ -297,18 +297,12 @@ fn pointer_difference(reads: &Reads, baked: Viewport) -> Option<String> {
 }
 
 /// Hide the mount only while the measured answers differ from the snapshot.
-pub(crate) fn paint_guard(
-    plan: &Plan,
-    document: bool,
-    painted: Option<&exact_plan_analysis::viewport_reads::Reads>,
-) -> Checked<String> {
+pub(crate) fn paint_guard(document: bool, reads: &Reads, autofocus: bool) -> Checked<String> {
     if !document {
         return Err(
             "an embedded mount does not measure itself yet; publish a standalone document".into(),
         );
     }
-    let all = plan.viewport_reads();
-    let reads = painted.unwrap_or(all);
     let topology = Watches::new(reads);
     let baked = Viewport::default();
     let pointer = pointer_difference(reads, baked);
@@ -391,8 +385,22 @@ pub(crate) fn paint_guard(
         format!("const v=[{}];if(!{valid})return;", inputs.join(","))
     };
     let condition = differences.join("||");
+    // Subscription handoff removes the guard before the first turn commits.
+    // Let that turn settle which controls are focusable before retrying autofocus.
+    let (show, remove) = if autofocus {
+        (
+            "const show=()=>{if(!guard.isConnected)return;guard.remove();\
+             if(matchMedia('screen').matches)queueMicrotask(()=>{for(const el of root.querySelectorAll('[autofocus]')){\
+             if(document.activeElement!==root)return;\
+             if(!el.closest('[aria-hidden=true]')&&el.checkVisibility({visibilityProperty:true,opacityProperty:true}))\
+             el.focus({preventScroll:true})}})};",
+            "show()",
+        )
+    } else {
+        ("", "guard.remove()")
+    };
     let guard = format!(
-        "<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';const check=()=>{{{sample}if({condition})document.head.append(guard);else guard.remove();}},reveal=()=>{{guard.remove();clearTimeout(timer);{close}removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);{install}check();document.currentScript.remove();}})();</script>"
+        "<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';{show}const check=()=>{{{sample}if({condition})document.head.append(guard);else {remove};}},reveal=()=>{{{remove};clearTimeout(timer);{close}removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);{install}check();document.currentScript.remove();}})();</script>"
     );
     Ok(guard)
 }

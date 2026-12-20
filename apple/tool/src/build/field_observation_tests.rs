@@ -126,11 +126,7 @@ fn uikit_field_listeners_use_the_shared_native_input_entry() {
                         ..Default::default()
                     },
                 );
-                let prefix = if companion {
-                    selected.image_prefix()
-                } else {
-                    selected.prefix()
-                };
+                let prefix = CapturedInputs::publisher(companion);
                 if focus {
                     assert!(swift.contains(&format!("let exact_session_native = {prefix}native")));
                 }

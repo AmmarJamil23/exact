@@ -1,8 +1,5 @@
 //! Out-of-flow native modal dialog containing blocks (`HostBlock { width: Is(W), height: Fit(H) }`).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 
 /// The box a root is laid out in: its viewport, positioned so that it is the containing
 /// block of a box with no positioned box above it.
@@ -34,6 +31,18 @@ impl CoreLayoutDriver {
             out.position = Position::Absolute;
         } else if out.position == Position::Static {
             out.position = Position::Relative;
+        }
+        // Pin both edges so an absolute Android sheet fills its viewport before
+        // measuring its children. The solver still applies margins and max-width.
+        #[cfg(exact_dialogs)]
+        if dialog
+            && out.position == Position::Absolute
+            && out.size[0] == LengthValue::Auto
+            && out.inset[1] == LengthValue::Auto
+            && out.inset[3] == LengthValue::Auto
+        {
+            out.inset[1] = LengthValue::Px(0.);
+            out.inset[3] = LengthValue::Px(0.);
         }
         let resolve = |value, basis, fallback| match value {
             LengthValue::Px(n) => n,
@@ -83,17 +92,11 @@ impl CoreLayoutDriver {
     }
 
     pub(crate) fn apply_covered(&mut self, id: SlotId, covered: bool) -> Result<(), CoreFault> {
-        let present = self.covered.contains(&id);
-        if present == covered {
+        if !set_member(&mut self.covered, id, covered) {
             return Ok(());
         }
-        if self.txn_active && self.covered_before.is_none() {
-            self.covered_before = Some(self.covered.clone());
-        }
-        if covered {
-            self.covered.insert(id);
-        } else {
-            self.covered.remove(&id);
+        if self.txn_active {
+            self.undo.push(DriverUndo::Covered(id, !covered));
         }
         self.restyle_slot(id)?;
         Ok(())
@@ -117,6 +120,19 @@ impl CoreLayoutDriver {
         }
     }
 
+    // The document size stays available for a fit-content height and for withdrawal.
+    pub(super) fn dialog_viewport(&mut self, id: SlotId, space: Constraints) -> Rc<BoxStyle> {
+        let inner = self
+            .observations
+            .as_ref()
+            .and_then(|s| s.containers.get(&id));
+        let size = inner.map_or(space, |&(width, height)| Constraints {
+            width,
+            height: height.unwrap_or(space.height),
+        });
+        self.viewport_box_style(size)
+    }
+
     /// The document and its top-layer boxes each have a solver viewport.
     pub(crate) fn resize_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {
         self.save_meta(id);
@@ -127,7 +143,11 @@ impl CoreLayoutDriver {
         meta.root_mut().space = Some(space);
         let is_top = meta.kind.is_top_layer();
         if let Some(viewport) = meta.viewport() {
-            let vp = self.viewport_box_style(space);
+            let vp = if meta.kind == LayoutKind::Dialog {
+                self.dialog_viewport(id, space)
+            } else {
+                self.viewport_box_style(space)
+            };
             self.job.txn_set_shared_style(viewport, vp);
         }
         if is_top {
@@ -189,6 +209,13 @@ impl CoreLayoutDriver {
             return meta.placed_offset;
         };
         if meta.viewport().is_some() {
+            if let Some(owner) = self.observations.as_ref().and_then(|s| s.owners.get(&slot)) {
+                let [top, _, _, left] = owner.clearance();
+                return LayoutPoint {
+                    x: meta.placed_offset.x + LayoutUnit::from_raw(left),
+                    y: meta.placed_offset.y + LayoutUnit::from_raw(top),
+                };
+            }
             let mut origin = LayoutPoint::default();
             let mut cur = Some(parent);
             while let Some(p) = cur {
@@ -321,13 +348,11 @@ impl CoreLayoutDriver {
     }
 }
 
-fn box_interior(geometry: &Geometry, _kind: LayoutKind) -> Option<LayoutInterior> {
+fn box_interior(geometry: &Geometry, kind: LayoutKind) -> Option<LayoutInterior> {
     let p = geometry.padding;
-    #[cfg(exact_native)]
-    if matches!(
-        _kind,
-        LayoutKind::Text | LayoutKind::AbsentText | LayoutKind::Field | LayoutKind::TextArea
-    ) || (cfg!(exact_select_control) && _kind == LayoutKind::Select)
+    if matches!(kind, LayoutKind::Text | LayoutKind::AbsentText)
+        || cfg!(exact_native) && matches!(kind, LayoutKind::Field | LayoutKind::TextArea)
+        || cfg!(all(exact_native, exact_select_control)) && kind == LayoutKind::Select
     {
         let b = geometry.border;
         let edges = [

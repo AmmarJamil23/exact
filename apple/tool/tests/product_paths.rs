@@ -59,7 +59,7 @@ fn changed_bundle_byte_is_refused() {
 }
 
 #[cfg(target_os = "macos")]
-fn install_icon_link_tools(tools: &Path) {
+fn install_link_tools(tools: &Path) {
     use std::os::unix::fs::PermissionsExt;
 
     // Run the direct linker and bundle ledger with stand-ins for the native tools.
@@ -71,8 +71,16 @@ fn install_icon_link_tools(tools: &Path) {
     tool(
         "cargo",
         r#"
-touch "$EXACT_APPLE_TOOLS/session.a"
-printf '{"reason":"compiler-artifact","target":{"name":"exact_apple_session"},"filenames":["%s/session.a"]}\n' "$EXACT_APPLE_TOOLS"
+pieces="session shown"
+case " $* " in
+  *" -p exact-apple-account-origin "*)
+    printf '%s\n' "$@" > "$EXACT_APPLE_TOOLS/account-args"
+    pieces=account_origin ;;
+esac
+for piece in $pieces; do
+    touch "$EXACT_APPLE_TOOLS/$piece.a"
+    printf '{"reason":"compiler-artifact","target":{"name":"exact_apple_%s"},"filenames":["%s/%s.a"]}\n' "$piece" "$EXACT_APPLE_TOOLS" "$piece"
+done
 "#,
     );
     tool(
@@ -118,11 +126,141 @@ esac
 }
 
 #[cfg(target_os = "macos")]
+fn link_command(tools: &Path, app: &Path, owner: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_exact-apple-tool"));
+    command
+        .current_dir(app)
+        .env(
+            "PATH",
+            std::env::join_paths([tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
+        )
+        .env("EXACT_APPLE_TOOLS", tools)
+        .env("EXACT_HOURLY_PRODUCTS", tools)
+        .env("EXACT_DEVICE_ICON_OWNER", owner)
+        .env_remove("EXACT_DEVICE_DSYM")
+        .env_remove("EXACT_HOURLY_SHARED_PRODUCTS");
+    command
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn account_archive_uses_the_scene_catalogue_read_by_swift() {
+    let temp = tempfile::tempdir().unwrap();
+    let tools = temp.path();
+    install_link_tools(tools);
+    let fixture = root().join("contract/tests/fixtures/account");
+    let source = fs::read_to_string(fixture.join("app.contract")).unwrap();
+    fs::copy(fixture.join("app.json"), tools.join("app.json")).unwrap();
+    let app = tools.join("app.contract");
+    let mut directories = std::collections::BTreeSet::new();
+    for (column, admission) in [("column:", false), ("column color-scheme=\"dark\":", true)] {
+        fs::write(&app, source.replace("column:", column)).unwrap();
+        let output = link_command(tools, tools, "linker")
+            .env("EXACT_HOURLY_PRIVATE_TARGET", tools)
+            .args(["build", "simulator", "--app"])
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let bundle = Path::new(report["result"]["bundle"].as_str().unwrap());
+        let swift = fs::read_to_string(bundle.parent().unwrap().join("Scene.swift")).unwrap();
+        let (_, reader) = build::scene_headers(admission, false, true, true, false, false);
+        assert!(swift == reader, "unexpected Swift catalogue for {column}");
+        let args = fs::read_to_string(tools.join("account-args")).unwrap();
+        let flags = args
+            .lines()
+            .find(|arg| arg.starts_with("build.rustflags="))
+            .unwrap_or("");
+        assert!(
+            flags.contains("exact_typography") && flags.contains("exact_native"),
+            "{args}"
+        );
+        assert_eq!(flags.contains("exact_scene_admission"), admission, "{args}");
+        let directory = args
+            .lines()
+            .skip_while(|arg| *arg != "--target-dir")
+            .nth(1)
+            .unwrap();
+        assert!(directories.insert(directory.to_owned()), "{directory}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_path_build_uses_manifest_identity_in_the_receipt_and_plist() {
+    let temp = tempfile::tempdir().unwrap();
+    let tools = temp.path();
+    install_link_tools(tools);
+    let app = tools.join("app");
+    fs::create_dir(&app).unwrap();
+    let source = app.join("app.contract");
+    fs::write(
+        &source,
+        r#"component App:
+  action copy:
+    copyText("Diary")
+  view:
+    button "Copy" press=copy
+"#,
+    )
+    .unwrap();
+    let mut manifest = serde_json::json!({
+        "app":{"name":"Diary","id":"org.example.diary","version":"2.3.4","buildNumber":"17"},
+        "grants":["clipboard.write"]
+    });
+    for (id, build) in [("org.example.diary", "17"), ("org.example.2048-ios", "23")] {
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        for target in ["device", "simulator"] {
+            let output = link_command(tools, &app, "linker")
+                .args(["build", target, "--app"])
+                .arg(&source)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let product = &report["result"];
+            let bundle = Path::new(product["bundle"].as_str().unwrap());
+            let xml = fs::read_to_string(bundle.join("Info.plist")).unwrap();
+            for (key, value) in [
+                ("CFBundleIdentifier", id),
+                ("CFBundleShortVersionString", "2.3.4"),
+                ("CFBundleVersion", build),
+            ] {
+                assert!(
+                    xml.contains(&format!("<key>{key}</key><string>{value}</string>")),
+                    "{xml}"
+                );
+            }
+            assert_eq!(product["identifier"], id);
+            let out = bundle.parent().unwrap();
+            let receipt: serde_json::Value =
+                serde_json::from_slice(&fs::read(out.join("product.json")).unwrap()).unwrap();
+            assert_eq!(receipt["signed"], target == "simulator");
+            if target == "device" {
+                let inputs = &receipt["signing_inputs"];
+                assert_eq!(inputs["nested_code"], serde_json::json!([]));
+                assert_eq!(
+                    inputs["entitlements"]["application-identifier"],
+                    format!("$(AppIdentifierPrefix){id}")
+                );
+                assert!(inputs["entitlements"]
+                    .get("keychain-access-groups")
+                    .is_none());
+                assert!(out.join("entitlements.plist").is_file());
+            }
+        }
+        manifest["host"]["ios"] =
+            serde_json::json!({"bundleId":"org.example.2048-ios","buildNumber":"23"});
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn direct_links_publish_only_the_declared_app_icon() {
     let temp = tempfile::tempdir().unwrap();
     let tools = temp.path();
-    install_icon_link_tools(tools);
+    install_link_tools(tools);
     let app = tools.join("food");
     fs::create_dir(&app).unwrap();
     fs::copy(
@@ -142,23 +280,13 @@ fn direct_links_publish_only_the_declared_app_icon() {
         fs::write(app.join("app.json"), json.to_string()).unwrap();
     };
     let link = |target: &str, owner: &str| {
-        Command::new(env!("CARGO_BIN_EXE_exact-apple-tool"))
-            .current_dir(&app)
+        link_command(tools, &app, owner)
             .args(["build", target, "core", "--app"])
             .arg(if target == "device" {
                 Path::new("app.contract")
             } else {
                 &source
             })
-            .env(
-                "PATH",
-                std::env::join_paths([tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
-            )
-            .env("EXACT_APPLE_TOOLS", tools)
-            .env("EXACT_HOURLY_PRODUCTS", tools)
-            .env("EXACT_DEVICE_ICON_OWNER", owner)
-            .env_remove("EXACT_DEVICE_DSYM")
-            .env_remove("EXACT_HOURLY_SHARED_PRODUCTS")
             .output()
             .unwrap()
     };
@@ -175,6 +303,8 @@ fn direct_links_publish_only_the_declared_app_icon() {
             plist.contains("<key>CFBundleIconName</key><string>AppIcon</string>"),
             "{plist}"
         );
+        assert!(plist.contains("<key>CFBundleIdentifier</key><string>io.example.food</string>"));
+        assert!(plist.contains("<key>CFBundleShortVersionString</key><string>1.0.0</string>"));
         let catalog = fs::read_to_string(bundle.join("Assets.car")).unwrap();
         assert_eq!(catalog.trim(), format!("{sdk} 17.0"));
         assert!(bundle.join("StandaloneIcon.png").is_file());

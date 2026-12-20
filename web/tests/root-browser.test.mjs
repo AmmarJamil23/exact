@@ -120,6 +120,15 @@ test('document head follows runner depth, order, navigation and removal in Chrom
       const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
       try{await call('Page.enable');await run({call,evaluate});}finally{await browser.cdp.send('Target.closeTarget',{targetId});}
     }
+    const readHead = p => p.evaluate(`({
+      title: document.title,
+      description: document.head.querySelector('meta[name="description"]')?.content ?? null,
+      image: document.head.querySelector('meta[property="og:image"]')?.content ?? null,
+      canonical: document.head.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? null,
+      robots: document.head.querySelector('meta[name="robots"]')?.content ?? null
+    })`);
+    const expectedHead = ({title,description,image,canonical,robots}) =>
+      ({title:title ?? 'Hello',description,image,canonical,robots});
     async function compare(change=s=>s){
       mutate=change;
       await page(async p=>{
@@ -131,8 +140,7 @@ test('document head follows runner depth, order, navigation and removal in Chrom
           await fixtureReady(p,'head movement',`location.pathname===${JSON.stringify(f.url)}`);
           await p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
           expect(await p.evaluate('self.headDocument'),'same document').toBe('retained');
-          const actual=await p.evaluate(`({title:document.title,description:document.head.querySelector('meta[name="description"]')?.content??null})`);
-          expect(actual).toEqual({title:f.title??'Hello',description:f.description});
+          expect(await readHead(p),f.url).toEqual(expectedHead(f));
         }
       });
     }
@@ -141,24 +149,27 @@ test('document head follows runner depth, order, navigation and removal in Chrom
     for(const [name,from,to]of [
       ['head depth','d>=best[k][0]','d<=best[k][0]'],
       ['head removal','else m?.remove();','else void 0;'],
-      ['head update','best.title?.[1]??headDefault','headDefault'],
+      ['head value update','m.setAttribute(c,best[k][1]);','if(!m.hasAttribute(c))m.setAttribute(c,best[k][1]);'],
+      ['head update','best.title?.[1]??',''],
     ]){
       const seed=s=>s.replace(from,to);expect(seed(data.pages['/']),name+' applies exactly once').not.toBe(data.pages['/']);
       await expect(compare(seed),name+' is refused').rejects.toThrow();console.info('head seed refused: '+name);
     }
     mutate=s=>s;
-    for(const [url,expected]of [['/','Home & room'],['/detail','Deep <title>'],['/empty','Hello'],['/missing','Missing']])await page(async p=>{
-      await p.call('Emulation.setScriptExecutionDisabled',{value:true});await p.call('Page.navigate',{url:new URL(url,server.url).href});
-      await fixtureReady(p,'cold head',`document.title===${JSON.stringify(expected)}`);
-      expect(await p.evaluate('document.title')).toBe(expected);
+    for(const url of Object.keys(data.pages))await page(async p=>{
+      await p.call('Emulation.setScriptExecutionDisabled',{value:true});
+      await p.call('Page.navigate',{url:new URL(url,server.url).href});
+      await fixtureReady(p,'cold head',`location.pathname===${JSON.stringify(url)}&&document.readyState==='complete'`);
+      expect(await readHead(p),url).toEqual(expectedHead(data.frames.find(f=>f.url===url)));
     });
     embedding=true;
     await page(async p=>{
       await p.call('Page.navigate',{url:server.url.href});
       await fixtureReady(p,'embedded head',"!!document.querySelector('[data-route-navigate]')?._navigateRun");
       await p.evaluate("document.querySelector('[data-testid=change]').click()");
-      expect(await p.evaluate('document.title')).toBe('Host');
-      expect(await p.evaluate('document.head.querySelector(\'meta[name="description"]\').content')).toBe('Host description');
+      expect(await readHead(p)).toEqual({
+        title:'Host',description:'Host description',image:null,canonical:null,robots:null
+      });
     });
     console.info('head: 6 runner checkpoints, 4 cold documents; embedded mounts own no head');
   }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}

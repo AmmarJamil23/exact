@@ -2,45 +2,45 @@
 
 # Standard packages
 
-Exact includes 13 standard packages, named `@exact/<name>`, for device
-and platform features such as the clipboard, the camera and sign-in. They
-come with the Exact toolchain, so there is nothing to install. List a
-package in `app.json`, add the grants it asks for and import its
-operations in Contract.
-
-Some features need no package. See [built-in features](BUILTINS.md).
-For a feature that no package covers, [build an app-owned
-module](AUTHORING.md).
+Exact includes 13 standard packages, named `@exact/<name>`. Their
+declarations ship with the toolchain. Check which operations your hosts can run
+before adding a package to `app.json`.
 
 ## Where packages run
 
-Standard packages run on the web. On iOS, Android, macOS and Linux,
-`exact check` refuses calls to standard packages except `writeText`
-from `@exact/clipboard` called as a statement. For other device features
-on those targets, [build an app-owned module](AUTHORING.md).
+On **iOS, Android, macOS and Linux**, Contract can call
+`writeText(text=value)` from `@exact/clipboard` as a statement. In a
+standalone iOS app without collections, Canvas drawers or `worlds`, it
+can also call `startAudioRecording` and `stopAudioRecording` from
+[`@exact/media`](#exactmedia). Standalone iOS and macOS apps can also call
+[`scheduleLocal`](#exactnotifications) without collections.
+For other device features, check the [built-ins](BUILTINS.md) or supply
+an [app-owned module](AUTHORING.md) for each target.
 
 When `exact check ios` reports `modules.send`, it names each operation
 the host cannot run, even if you imported it under an alias. Adding a
 grant cannot supply a missing implementation. The JSON finding groups
 the related command, send and completion errors under `consequences`.
 
-Some packages also name targets that they do not support. `exact check`
-refuses a call on those targets with `contract-module-target-unsupported`.
+On the **web**, use the operations in the last column. “Refused” means
+that no Contract call from that package passes the web target check.
+An explicit platform exclusion gives `contract-module-target-unsupported`.
+Check each package's entry for browser requirements.
 
-| Package | Use it for | On the web |
+| Package | Declared purpose | On the web |
 |---|---|---|
 | [`@exact/auth-session`](#exactauth-session) | Sign in through the system browser | `openAuthSession` |
 | [`@exact/background`](#exactbackground) | Recurring and one-shot background sync | Refused |
-| [`@exact/clipboard`](#exactclipboard) | Read and write the clipboard | All operations |
-| [`@exact/device`](#exactdevice) | Device and network details | All operations |
+| [`@exact/clipboard`](#exactclipboard) | Read and write the clipboard | `readText`, `writeText`, `writeHtml` |
+| [`@exact/device`](#exactdevice) | Device and network details | `getInfo`, `getNetwork` |
 | [`@exact/keyboard`](#exactkeyboard) | Hide the software keyboard | `dismiss` |
 | [`@exact/local-auth`](#exactlocal-auth) | Biometric or passcode check | Refused |
 | [`@exact/local-server`](#exactlocal-server) | Listen on a local port | Refused |
-| [`@exact/media`](#exactmedia) | Record audio and take photos | All operations |
-| [`@exact/notifications`](#exactnotifications) | Local reminders | `scheduleLocal` |
+| [`@exact/media`](#exactmedia) | Record audio and take photos | `startAudioRecording`, `stopAudioRecording`, `takePhoto` |
+| [`@exact/notifications`](#exactnotifications) | Local reminders and iOS push registration | `scheduleLocal`, `subscribePush`, `unsubscribePush` |
 | [`@exact/oauth`](#exactoauth) | OAuth 2.0 and OpenID Connect | Refused |
 | [`@exact/photos`](#exactphotos) | Pick photos and videos | `pickMedia` |
-| [`@exact/sign-in`](#exactsign-in) | Sign in with Apple or Google | Sign-in requires the provider's browser SDK |
+| [`@exact/sign-in`](#exactsign-in) | Sign in with Apple or Google | `signInWithApple` and `signInWithGoogle` with the provider's SDK, plus `getAppleCredentialState` |
 | [`@exact/webview`](#exactwebview) | Web view storage partitions | Refused |
 
 Contract imports a package's operations and result shapes. It cannot
@@ -63,23 +63,17 @@ operations you call require under `grants`.
 }
 ```
 
-Some packages need more settings. Put a package's settings under
-`config`, keyed by the package name. Put each Apple usage description
-under `apple.permissions`. Put each Android permission under the
-top-level `permissions`, with the reason the app needs it.
+Put a package's settings under `config`, keyed by the package name.
+For example, a web app that signs in with Google needs its client ID.
 
 ```json
 {
   "app": { "id": "com.example.notes", "name": "Notes" },
-  "packages": ["@exact/sign-in", "@exact/media"],
-  "grants": ["signin.google", "media.camera"],
+  "packages": ["@exact/sign-in"],
+  "grants": ["signin.google"],
   "config": {
     "@exact/sign-in": { "google.serverClientId": "1234-abcd.apps.googleusercontent.com" }
-  },
-  "apple": {
-    "permissions": { "NSCameraUsageDescription": "Take a photo for a note." }
-  },
-  "permissions": { "android.permission.CAMERA": "Take a photo for a note." }
+  }
 }
 ```
 
@@ -106,8 +100,9 @@ or permissions.
 
 ## Call an operation
 
-Import the operations and result shapes you use with `use`. Send an
-operation that returns a value to a mutation. The mutation's `then`
+This example reads device information on the web. Import the operations
+and result shapes you need with `use`. Send an operation that returns a
+value to a mutation. The mutation's `then`
 action runs after a successful reply. Call an operation that returns
 nothing as a statement. Pass options by name.
 
@@ -136,13 +131,13 @@ A refused or failed call leaves the mutation failed. Read its code with
 
 ## Packages
 
-Each table lists every grant an operation needs, including the grants of
-the part of the package it belongs to.
+The tables list all declared operations, including those a host refuses.
+Each row includes the grants of the part of the package it belongs to.
 
 ### `@exact/auth-session`
 
-Opens a sign-in page in the system browser and returns the callback URL
-after it checks the `state` value. On the web, the page opens in a popup.
+Web only. Opens a sign-in page in a popup and returns the callback URL
+after checking the `state` value.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -155,8 +150,10 @@ fails with `GrantDenied`.
 
 ### `@exact/background`
 
-Registers recurring or one-shot background sync work declared under
-`background_tasks` in `app.json`.
+All five targets refuse these Contract calls. Separately, a standalone
+iOS build can register [background tasks](../contract/reference/APP-JSON.md#system-integration)
+from `background_tasks` in `app.json`. Registration does not make
+`registerSync` or `requestSync` callable.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -169,25 +166,16 @@ Registers recurring or one-shot background sync work declared under
 `BackgroundAvailability` is
 `{ supported: bool, lifetime: "system-relaunch" | "while-running" | "none", minRecurringIntervalMs?: number, reason?: string }`.
 `TransferReceipt` is `{ transferId: string, bytesTransferred: number }`.
-`minIntervalMs` is between 15000 and 31536000000 (365 days), and
-`minDelayMs` is between 0 and 31536000000; fixed task constraints live in
-`background_tasks` in `app.json` (Android WorkManager enforces `any`,
-`connected`, and `unmetered`; iOS `processing` maps both `connected` and
-`unmetered` to `requiresNetworkConnectivity`, and iOS `refresh` exposes no OS
-network flag). On Android, `permissions` needs
-`android.permission.ACCESS_NETWORK_STATE` and
-`android.permission.RECEIVE_BOOT_COMPLETED` for sync; `enqueueTransfer` is
-refused on Android and the web with `contract-module-target-unsupported`,
-and on iOS, macOS and Linux with `manifest-grant-scope-owed` because
-`app.json` cannot yet scope a grant to an origin. On the web, Contract
-calls are refused with `contract-module-target-unsupported` and the web
-adapter reports `{ supported: false, lifetime: "none" }`.
+Android and the web exclude `enqueueTransfer` with
+`contract-module-target-unsupported`. On iOS, macOS and Linux the check
+reports `manifest-grant-scope-owed` because the manifest cannot scope a
+standard package grant to an origin.
 
 ### `@exact/clipboard`
 
-Reads and writes the system clipboard. `writeHtml` sanitizes the HTML,
-writes it and returns the sanitized HTML. `writePng` sanitizes a PNG or
-APNG image before it writes it.
+All five targets accept `writeText` as a statement. Only the web also
+supports `readText` and `writeHtml`. The latter sanitizes the HTML,
+writes it and returns the sanitized HTML.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -198,12 +186,12 @@ APNG image before it writes it.
 
 `ClipboardText` is `{ text: string? }`, with no text when the clipboard
 is empty. Call `readText` from an action that a person starts, such as a
-button press. An image can be up to 64 MiB. On iOS, Android, macOS and
-Linux, an app can call `writeText` only.
+button press. All five targets refuse the `writePng` import with
+`contract-module-bytes` because Contract cannot pass its `bytes` argument.
 
 ### `@exact/device`
 
-Reads details about the device and its network connection.
+Web only. Reads details about the device and its network connection.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -213,24 +201,19 @@ Reads details about the device and its network connection.
 `DeviceInfo` is `{ os: string, arch: string, logicalCpus: number }`. On
 the web, `os` is `"web"`. `NetworkState` is `{ connection: string,
 isInternetReachable: bool?, saveData: bool }`, where `connection` is
-`"unknown"`, `"none"`, `"wifi"`, `"cellular"` or `"ethernet"`. On Android,
-`permissions` needs `android.permission.ACCESS_NETWORK_STATE`.
+`"unknown"`, `"none"`, `"wifi"`, `"cellular"` or `"ethernet"`.
 
 ### `@exact/keyboard`
 
-Hides the software keyboard.
+Web only. Removes focus from a text field in the app.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
 | `dismiss` | none | none | none |
 
-On the web, `dismiss` removes focus from a text field in the app. Not on
-macOS or Linux.
-
 ### `@exact/local-auth`
 
-Asks the person to confirm their identity with a biometric check or the
-device passcode.
+All five targets refuse the biometric and device passcode operations.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -238,14 +221,11 @@ device passcode.
 | `authenticate` | `reason: string` | `bool` | `local-auth` |
 
 `LocalAuthCapabilities` is `{ biometry: string, canProtectSecrets: bool }`,
-where `biometry` is `"none"`, `"weak-class2"` or `"strong-class3"`. Apple
-targets need `NSFaceIDUsageDescription` under `apple.permissions`, and
-Android needs `android.permission.USE_BIOMETRIC` under `permissions`.
-Not on the web or Linux.
+where `biometry` is `"none"`, `"weak-class2"` or `"strong-class3"`.
 
 ### `@exact/local-server`
 
-Opens a listener on a loopback address or a Unix domain socket.
+All five targets refuse the listener operations.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -254,14 +234,14 @@ Opens a listener on a loopback address or a Unix domain socket.
 | `closeListener` | `listenerId: number` | `bool` | `net.listen.loopback` |
 
 `ListenerInfo` is `{ listenerId: number, address: string }`. `host` is
-`127.0.0.1`, `::1` or `localhost`, and port `0` picks a free port. On
-Android, `permissions` needs `android.permission.INTERNET` for loopback
-listeners, and `bindUnixSocket` is refused with
-`contract-module-target-unsupported`. Not on the web.
+`127.0.0.1`, `::1` or `localhost`, and port `0` picks a free port.
 
 ### `@exact/media`
 
-Records audio from the microphone and takes photos with the camera.
+Records audio from the microphone and takes photos with the camera. The
+web runs all three operations. A standalone iOS app without collections,
+Canvas drawers or `worlds` runs `startAudioRecording` and
+`stopAudioRecording`.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -270,47 +250,90 @@ Records audio from the microphone and takes photos with the camera.
 | `takePhoto` | none | `string` | `media.camera` |
 
 `RecordingOutput` is `{ durationMs: number, fragmentedMp4: bool, path: string? }`.
-On the web, match `result.path` and pass the string in `some(path)` to a
+On iOS and the web, match `result.path` and pass the string in `some(path)` to a
 `local/` provider. Each finished clip has its own `app:/tmp/` file.
 Cancelling before the microphone opens yields no file.
 
 Declare `requires fs.read` in the provider's `module.contract` and add
-`"fs.read app:/tmp"` to the app's `grants`. In `implementation({storage})`,
-`await storage.fs.readFile(path)` returns a fresh `ArrayBuffer` on each
-attempt. To discard the clip, declare `requires fs.write`, grant
-`"fs.write app:/tmp"` and call `await storage.fs.rm(path)`. The session
-drops any remaining clips when it ends. A path cannot reopen a clip after
-a reload.
+`"fs.read app:/tmp"` to the app's `grants`. To discard a clip, declare `requires fs.write` and
+grant `"fs.write app:/tmp"`. Each read returns a fresh copy. The session
+deletes any remaining clips when it ends.
 
-On the web, `takePhoto` returns a `blob:` URL for the photo. For the
-microphone, add `NSMicrophoneUsageDescription` under `apple.permissions`
-and `android.permission.RECORD_AUDIO` under `permissions`. For the camera,
-add `NSCameraUsageDescription` and `android.permission.CAMERA`. Not on
-Linux.
+- On iOS, add `apple.permissions.NSMicrophoneUsageDescription` to
+  `app.json` and start recording from a foreground user action. In the
+  Swift provider, use `try await self.context.readFile(path, for: call)`
+  for the bytes and `try await self.context.removeFile(path, for: call)`
+  to discard them. Pass the operation's `CallContext` as `call`.
+- On the web, use `await storage.fs.readFile(path)` and
+  `await storage.fs.rm(path)` in `implementation({storage})`.
+
+`takePhoto` returns a `blob:` URL for the photo. It fails with
+`CameraUnavailable` when the browser refuses camera access or finds no
+camera.
 
 ### `@exact/notifications`
 
-Schedules local notifications.
+The web and standalone iOS and macOS apps support `scheduleLocal`.
+Standalone iOS apps can also register for Apple Push Notification service (APNs).
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
-| `scheduleLocal` | `id: string`, `title: string` | none | `notifications.deliver` |
+| `scheduleLocal` | `id: string`, `title: string`, optional `body: string` and `requestPermission: bool` | none | `notifications.deliver` |
 | `subscribePush` | none | `PushSubscription` | `notifications.push` |
 | `unsubscribePush` | none | none | `notifications.push` |
 
 `PushSubscription` is `{ token: string, apnsEnvironment: string? }`.
-On the web, `scheduleLocal` requires notification permission for the site.
-The package does not request it. On Android, add
-`android.permission.POST_NOTIFICATIONS` to `permissions` for `scheduleLocal`.
 
-Web and Android target checks and builds refuse `subscribePush` and
-`unsubscribePush` with `contract-module-target-unsupported`. Windows, macOS
-and Linux have no notification provider and refuse all three operations.
+Add `@exact/notifications` to `packages` and `notifications.deliver` to
+`grants` in `app.json`. To ask for permission and show a notification,
+call the operation directly from a button press.
+
+```contract
+use scheduleLocal from "@exact/notifications"
+component App:
+  action remind:
+    scheduleLocal(id="review", title="Read", body="Chapter 3", requestPermission=true)
+  view:
+    button "Notify" press=remind
+```
+
+The body can use up to 4096 UTF-8 bytes. Omit `requestPermission` to post
+without asking. The person can change a prior denial in system or site
+settings. On the web, use a [secure context](https://developer.mozilla.org/en-US/docs/Web/API/Notification/requestPermission_static)
+with support for page notifications. Apple uses the app's
+[notification authorization](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter/requestauthorization%28options%3Acompletionhandler%3A%29).
+The notification belongs to the current session. Closing it removes
+the notifications it posted.
+
+For remote notifications on iOS, enable push on the app identifier,
+use a matching provisioning profile and add `notifications.push` to
+`grants`. Request registration from a button press.
+
+```contract
+use PushSubscription, subscribePush, unsubscribePush from "@exact/notifications"
+component Alerts:
+  mutation registered as shape PushSubscription
+  action enable:
+    send registered = subscribePush()
+  action disable:
+    unsubscribePush()
+  view:
+    column:
+      button "Enable alerts" press=enable
+      button "Stop alerts" press=disable
+```
+
+Send the returned hex token and `apnsEnvironment` to your service
+over HTTPS. The development build uses `sandbox` and a distribution
+build uses `production`. Refresh registration on subsequent launches.
+Unregistering applies to the app on this device. Remove the token
+from your server when the user opts out. The OS delivers visible alerts.
+Silent background wakes and notification actions are outside this API.
+See [Registering your app with APNs](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns).
 
 ### `@exact/oauth`
 
-Signs in with OAuth 2.0 or OpenID Connect, using PKCE, and refreshes the
-access token.
+All five targets refuse the OAuth sign-in and refresh operations.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -325,7 +348,10 @@ to an origin. For an app that signs in to its own backend, see the
 
 ### `@exact/photos`
 
-Lets the person pick photos and videos, and reads the photo library.
+On the web, use `pickMedia` to let the user choose photos and videos.
+The browser picker returns only the selected files. `exact check web`
+refuses `queryLibrary` even with the `photos.library` grant. The four
+native targets refuse both calls.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -334,10 +360,8 @@ Lets the person pick photos and videos, and reads the photo library.
 
 `PhotoAsset` is `{ id: string, kind: string }`, where `kind` is `"image"`
 or `"video"`. `pickMedia` opens the system picker and needs no grant. Call
-it from an action that a person starts. For `queryLibrary`, add
-`NSPhotoLibraryUsageDescription` under `apple.permissions`. Android refuses
-`queryLibrary` with `contract-module-target-unsupported`. On the web,
-`queryLibrary` passes `exact check` but fails at runtime. Not on Linux.
+it from an action that a person starts. Closing the picker without choosing
+a file fails the call with `Cancelled`.
 
 On iOS, if the images are in Files, use
 `input type="file" accept="image/*" multiple change=picked aria-label="Choose images"`.
@@ -346,8 +370,8 @@ The document picker passes the selected files to
 
 ### `@exact/sign-in`
 
-Shows the Sign in with Apple or Sign in with Google sheet and returns an
-identity token for the app's server.
+Web only. The sign-in operations return an identity token for the app's
+server.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -364,17 +388,14 @@ needs `google.serverClientId` in the same object.
 On the web, load Sign in with Apple JS (`AppleID.auth`) or Google Identity
 Services (`google.accounts.id`) before calling the corresponding operation.
 The page includes the client ID for each provider the app uses. A sign-in
-call fails with `Unavailable` if its SDK is missing.
+call fails with `Unavailable` if its SDK is missing, and with `Cancelled`
+when the person closes the provider's prompt.
 `getAppleCredentialState` reports `"authorized"` for a user who signed in
 with Apple in this session and `"not-found"` for an unknown user.
 
-Android refuses `signInWithApple` and `getAppleCredentialState` with
-`contract-module-target-unsupported`. Not on Linux.
-
 ### `@exact/webview`
 
-Lists and deletes the persistent storage partitions of the app's web
-views.
+All five targets refuse the storage partition operations.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -382,7 +403,7 @@ views.
 | `deletePartition` | `partitionId: string` | none | `webview.partition.admin`, `webview.partition.attach` |
 
 `PartitionSummary` is `{ partitionId: string }`. The package's `WebView`
-view cannot be imported from Contract. Not on the web or Linux.
+view cannot be imported from Contract.
 
 ## Features without a standard package
 

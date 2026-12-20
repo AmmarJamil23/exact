@@ -8,7 +8,7 @@ builds = "Build the exact CLI publisher before running the cross-browser differe
 exclusive = ["build-directory", "browser", "bun-install"]
 
 gate = false
-# defects-web-chrome runs this unit each hour.
+# The Chromium and Firefox defect runners each run this comparison hourly.
 daily = true
 platform = "linux"
 
@@ -27,4 +27,4 @@ paths = [
 
 requires = ["command -v bun"]
 
-reason = "Compare identical release and development static-web publications and real user input across Chromium and a distinct peer engine (Firefox on Linux, WebKit on macOS), and refuse platform-specific Chromium, peer, and geometry divergences."
+reason = "Compare focus, input and layout across engines in release and development. The Firefox runner checks Firefox against Chromium. Other runs pair Chromium with Firefox on Linux or WebKit on macOS."

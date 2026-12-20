@@ -1,7 +1,4 @@
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::rc::Rc;
 use exact_plan::{MutationMode, SlotsId};
@@ -107,6 +104,23 @@ pub(crate) struct Mutation<const F: usize> {
 }
 
 impl<const F: usize> Mutation<F> {
+    fn compact_idle(&mut self) {
+        if self.active.is_empty() && self.active.capacity() > 8 {
+            self.active = Vec::new();
+        }
+        if self.waiting.is_empty() && self.waiting.capacity() > 8 {
+            self.waiting = VecDeque::new();
+        }
+        if let Some(q) = self
+            .completions
+            .0
+            .first_mut()
+            .filter(|q| q.is_empty() && q.capacity() > 8)
+        {
+            *q = VecDeque::new();
+        }
+    }
+
     fn front(&self) -> Option<&Completion> {
         self.completions.0.first()?.front()
     }
@@ -251,11 +265,13 @@ impl<
         if let Some(queue) = row.completions.0.first_mut() {
             queue.pop_front();
             let more = !queue.is_empty();
+            row.compact_idle();
             self.set_follow(index, more, now);
         }
     }
 
     pub(crate) fn install_row(&mut self, index: usize, mut row: Mutation<F>, now: f64) {
+        row.compact_idle();
         let desired = if row.follow {
             Some(match row.front() {
                 Some(c) => Due::Completion(index, c.action),
@@ -304,13 +320,12 @@ impl<
             };
             let row = &plan.mutations[index];
             let mut candidate = result.staged(index, &self.mutations);
-            let seq = candidate
+            let pos = candidate
                 .active
                 .iter()
-                .find(|(live, _)| *live == cap)
-                .map(|a| a.1)
+                .position(|(live, _)| *live == cap)
                 .ok_or(CoreFault::InvalidPlan)?;
-            candidate.active.retain(|(live, _)| *live != cap);
+            let (_, seq) = candidate.active.remove(pos);
             if candidate.conclude(plan, index, seq, value.as_ref().err().cloned()) {
                 result.value = value
                     .as_ref()
@@ -418,9 +433,9 @@ impl<
             // acknowledges only that failure, even through a helper action.
             if let Some(c) = row.front().filter(|c| !row.follow && c.error.is_some()) {
                 let slot = plan.mutations[index].slot;
-                let clear = |(id, value): &(SlotsId, Value)| *id == slot && *value == Value::NONE;
-                if writes.iter().any(clear) {
-                    writes.retain(|write| !clear(write));
+                let before = writes.len();
+                writes.retain(|(id, value)| !(*id == slot && *value == Value::NONE));
+                if writes.len() != before {
                     if c.seq == row.concluded {
                         row.failure = None;
                     }

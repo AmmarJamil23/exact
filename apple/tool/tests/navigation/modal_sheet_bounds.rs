@@ -435,6 +435,11 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "frames[0].maxX == frames[1].minX",
         "frames[0].maxX <= frames[1].minX",
     )?;
+    let sidebar_seed = collapse_seed(
+        "sidebar-seed",
+        "sidebar = primary\n      primary.willMove(toParent: nil)",
+        "primary.willMove(toParent: nil)\n      sidebar = primary",
+    )?;
     let teardown_seed = collapse_seed(
         "teardown-seed",
         "clear()\n      releaseSidebar()",
@@ -471,6 +476,11 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "compact-seed",
         "setViewController(detail, for: .compact)",
         "setViewController(UINavigationController(), for: .compact)",
+    )?;
+    let search_seed = collapse_seed(
+        "search-seed",
+        "frames.isEmpty || (adjacent",
+        "false || (adjacent",
     )?;
     let back_seed = collapse_seed(
         "back-seed",
@@ -547,7 +557,7 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
 
     // W1 seed: forcing unanimated pop MUST fail main and modal pop animation checks.
     let pop_seed_src = nav_src.replace(
-        "nav.popViewController(animated: !UIAccessibility.isReduceMotionEnabled)",
+        "nav.popViewController(animated: animated)",
         "nav.popViewController(animated: false)",
     );
     assert_ne!(pop_seed_src, nav_src);
@@ -690,7 +700,9 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
     };
     let bars_view_seed = bar_seed(
         "bars-view-seed",
-        &["isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true"],
+        &[
+            "isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true",
+        ],
     )?;
     let bars_repeat_seed = bar_seed(
         "bars-repeat-seed",
@@ -698,6 +710,10 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             "$0.repeatCount >= .greatestFiniteMagnitude",
             "$0.repeatDuration >= .greatestFiniteMagnitude",
         ],
+    )?;
+    let bars_motion_seed = bar_seed(
+        "bars-motion-seed",
+        &["!keys.isEmpty || nav.transitionCoordinator != nil"],
     )?;
     let bars_push_seed = bar_seed(
         "bars-push-seed",
@@ -765,6 +781,13 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
                     && gap.iter().any(|f| f == "empty detail crossed hinge"),
                 "split across a physical gap escaped the inspector check: {gap:?}"
             );
+            let sidebar = run_probe(&mut device, &sidebar_seed, &["--only=collapse"])?;
+            assert!(
+                sidebar
+                    .iter()
+                    .any(|f| f == "sidebar lost its parent during nested layout"),
+                "{sidebar:?}"
+            );
             let teardown = run_probe(&mut device, &teardown_seed, &["--only=collapse"])?;
             assert!(
                 teardown
@@ -813,6 +836,13 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             assert!(
                 compact.iter().any(|f| f == "lost compact detail"),
                 "unrelated compact stack escaped the handoff check: {compact:?}"
+            );
+            let search = run_probe(&mut device, &search_seed, &["--only=collapse"])?;
+            assert!(
+                search
+                    .iter()
+                    .any(|f| f == "fold replaced the active search split"),
+                "search split loss escaped the fold check: {search:?}"
             );
             let back = run_probe(&mut device, &back_seed, &["--only=collapse"])?;
             assert!(
@@ -940,6 +970,7 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             (&bars_view_seed, spinner),
             (&bars_repeat_seed, spinner),
             (&bars_push_seed, "push held the next scene for the bar"),
+            (&bars_motion_seed, "a moving bar released the next scene"),
         ] {
             let failures = run_probe(&mut device, seed_app, &["--only=bar_refresh"])?;
             assert!(

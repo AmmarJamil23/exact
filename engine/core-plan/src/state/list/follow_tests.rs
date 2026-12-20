@@ -305,14 +305,35 @@ fn pausing_preserves_the_issued_sequence_and_late_answers_cannot_retire_a_newer_
         offset,
         cancelled: false,
     };
-    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)));
+    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)).0);
     assert_eq!(s.list_request(id), Some(second));
     assert!(!s.placements_moved(false));
-    assert!(s.acknowledge_list(id, answer(second.sequence, 120.)));
-    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)));
+    assert!(s.acknowledge_list(id, answer(second.sequence, 120.)).0);
+    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)).0);
     assert_eq!(s.list_request(id), None);
     assert!(s.placements_moved(false));
     assert!(s.publish_list(id, PLACEMENT_PIXEL, false));
+    assert!(!s.placements_moved(false));
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas, target_family = "wasm")))]
+#[test]
+fn a_visible_reveal_withdraws_the_end_on_the_next_projection() {
+    let source = CHAT.replace("view height=20", "view height=20 testId=`row-${i}`");
+    let (mut s, id) = chat(&source);
+    assert!(!s.publish_list(id, PLACEMENT_PIXEL, false));
+    s.report_list(id, 60., 60., true, PLACEMENT_PIXEL);
+    s.report_list(id, 60., 60., false, PLACEMENT_PIXEL);
+    s.action(ActionsId(0), &[]).unwrap();
+    settle(&mut s, id, 80.);
+    assert!(s.publish_list(id, PLACEMENT_PIXEL, false));
+    assert!(s.list_request(id).is_some());
+
+    let target = s.target("row-6").unwrap();
+    s.reveal_list_ancestors(target);
+    assert!(s.placements_moved(false));
+    assert!(s.publish_list(id, PLACEMENT_PIXEL, false));
+    assert_eq!(s.list_request(id), None);
     assert!(!s.placements_moved(false));
 }
 

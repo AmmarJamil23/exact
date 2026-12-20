@@ -141,6 +141,20 @@ extension SceneDelegate {
     let resettled = await waitUntil(500) { !host.barsMoving() }
     check(resettled, "removing child fade under standing parent must settle again")
 
+    let oldFrame = PreviousBarFrame()
+    bar.layer.addSublayer(oldFrame)
+    check(host.barsMoving(), "the visible bar still has the previous frame")
+    check(
+      !host.barsMoving(ignoringPushes: true), "an unanimated bar position held the resized page")
+    let motion = CABasicAnimation(keyPath: "position.x")
+    motion.fromValue = 90
+    motion.toValue = 0
+    motion.duration = 1
+    oldFrame.add(motion, forKey: "move")
+    check(host.barsMoving(ignoringPushes: true), "a moving bar released the next scene")
+    oldFrame.removeAllAnimations()
+    oldFrame.removeFromSuperlayer()
+
     spinnerMax.layer.removeAnimation(forKey: "spinnerMax")
     spinnerInf.layer.removeAnimation(forKey: "spinnerInf")
     spinnerDur.layer.removeAnimation(forKey: "spinnerDur")
@@ -228,6 +242,15 @@ extension SceneDelegate {
         sheet.selectedDetentIdentifier == .large,
         "descending override opens at .large")
     }
+  }
+}
+
+// After a display change UIKit can retain the previous presentation without an animation.
+private final class PreviousBarFrame: CALayer {
+  override func presentation() -> Self? {
+    let copy = Self.init()
+    copy.position.x = 90
+    return copy
   }
 }
 

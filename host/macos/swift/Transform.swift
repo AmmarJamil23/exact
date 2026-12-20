@@ -1,5 +1,7 @@
 extension Revision {
-  var macTransformNodes: some Sequence<UInt32> { transforms.lazy.map { $0.node } }
+  var macTransformNodes: some Sequence<(UInt32, Bool)> {
+    transforms.lazy.map { ($0.node, $0.transitions & 64 != 0) }
+  }
 }
 
 extension ExactSceneTransform {

@@ -1065,7 +1065,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
         "W1 seed 7e activeTransitionView anchor missed"
     );
     let cross_fs_seed_src = cross_fs_s1.replacen(
-        "    if transitionView == nil && requested && snapshot?.header.whole == 0\n      && modals.waiting(desired.map(\\.group), above: modalPresenter())\n    {\n      modals.pendingAnimated = true\n    }\n",
+        "    if transitionView == nil && requested && snapshot?.header.whole == 0 && waiting() {\n      modals.pendingAnimated = true\n    }\n",
         "",
         1,
     );

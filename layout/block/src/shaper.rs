@@ -206,11 +206,30 @@ pub(crate) struct BatchShaper {
     pub vertical_orientation: Option<TextOrientation>,
     pub undefined_metrics: bool,
     pub releases: Option<FragmentArena>,
+    em0: Option<(FontId, f32)>,
     em: HashMap<FontId, f32>,
+    metrics0: Option<(FontId, FontMetrics)>,
     metrics: HashMap<FontId, FontMetrics>,
     revision: u64,
 }
 impl BatchShaper {
+    #[inline]
+    fn em_get(&self, font: FontId) -> Option<f32> {
+        match self.em0 {
+            Some((f, size)) if f == font => Some(size),
+            _ => self.em.get(&font).copied(),
+        }
+    }
+    #[inline]
+    fn em_set(&mut self, font: FontId, size: f32) {
+        match self.em0 {
+            None => self.em0 = Some((font, size)),
+            Some((f, _)) if f == font => self.em0 = Some((font, size)),
+            _ => {
+                self.em.insert(font, size);
+            }
+        }
+    }
     pub fn configure(
         &mut self,
         styles: &[TextStyle],
@@ -223,7 +242,7 @@ impl BatchShaper {
         }
         let end = (at + 32).min(styles.len());
         for s in &styles[at..end] {
-            self.em.insert(s.font.font, s.font.size);
+            self.em_set(s.font.font, s.font.size);
             self.revision = self.revision.rotate_left(7)
                 ^ u64::from(s.font.size.to_bits())
                 ^ u64::from(s.font.weight);
@@ -232,13 +251,15 @@ impl BatchShaper {
     }
     fn deterministic(&self, font: FontId) -> DeterministicShaper {
         DeterministicShaper {
-            em: self.em.get(&font).copied().unwrap_or(16.),
+            em: self.em_get(font).unwrap_or(16.),
         }
     }
     fn answer(&mut self, input: ShapeInput, result: ShapeResult) {
         if let Ok(run) = &result {
-            let size = self.em.get(&input.font).copied().unwrap_or(16.);
-            self.em.entry(run.font).or_insert(size);
+            if self.em_get(run.font).is_none() {
+                let size = self.em_get(input.font).unwrap_or(16.);
+                self.em_set(run.font, size);
+            }
         }
         *self.ready.get_mut(&input).expect("requested run") = Some(result);
     }
@@ -419,6 +440,11 @@ impl Shaper for BatchShaper {
         self.deterministic(r.font).shape(r)
     }
     fn metrics(&mut self, font: FontId) -> FontMetrics {
+        if let Some((f, metrics)) = self.metrics0 {
+            if f == font {
+                return metrics;
+            }
+        }
         if let Some(&metrics) = self.metrics.get(&font) {
             return metrics;
         }
@@ -447,7 +473,11 @@ impl Shaper for BatchShaper {
             metrics.ascent = over as f32;
             metrics.descent = under as f32;
         }
-        self.metrics.insert(font, metrics);
+        if self.metrics0.is_none() {
+            self.metrics0 = Some((font, metrics));
+        } else {
+            self.metrics.insert(font, metrics);
+        }
         metrics
     }
     fn fallback(

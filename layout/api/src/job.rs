@@ -567,6 +567,7 @@ pub(crate) struct JobState {
     pub(crate) shaping: Option<Box<dyn ShapeStore>>,
     pub(crate) shaper: Option<Box<dyn Shaper>>,
     pub(crate) inline_cache: InlineCacheSlot,
+    pub(crate) caches_peak: usize,
 }
 
 impl<T: LayoutTree> LayoutJob<T> {
@@ -1088,9 +1089,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             let removed = edits.removed_nodes();
             let from = removed.len().saturating_sub(WRITES_A_CALL);
             for node in removed.drain(from..) {
-                self.state.caches.remove(&node);
-                self.state.leaf_memos.remove(&node);
-                self.state.arena.clear_natural(&node);
+                self.state.discard_node_caches(node);
             }
             left |= from != 0;
         }
@@ -1391,13 +1390,25 @@ impl JobState {
         work.record_observations = false;
         work.warm_same_space = false;
         work.used_cold = false;
-        work.dirty_prev.clear();
+        fn trim<T>(v: &mut Vec<T>, max: usize) {
+            v.clear();
+            if v.capacity() > max {
+                *v = Vec::new();
+            }
+        }
+        trim(&mut work.dirty_prev, 64);
+        trim(&mut work.stack, 32);
         work.cold_declined.reclaim(&self.arena);
-        work.cold_obs.clear();
+        trim(&mut work.cold_obs.records, 64);
+        trim(&mut work.cold_obs.bookmarks, 32);
+        work.cold_obs.last_serial = 0;
         work.next_run = 0;
         work.requested = 0;
         work.received = 0;
         self.spare_work = Some(work);
+        if !self.txn.active {
+            self.trim_post_burst();
+        }
     }
     pub(crate) fn retire(&self, mut work: Box<Work>) {
         work.release = None;

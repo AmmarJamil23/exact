@@ -126,15 +126,24 @@ pub fn build_target_origin_archive_with_options(
     let dir_str = directory
         .to_str()
         .ok_or("the origin output path is not UTF-8")?;
-    let mut args = rust_archive_in(&plan.target, dir_str, "exact-apple-origin");
-    args.extend(strings(selected.collection.features()));
-    if timer {
-        args.extend(strings(&["--features", "timer"]));
+    let account = plan.piece == "account-origin";
+    let (package, library) = if account {
+        ("exact-apple-account-origin", "exact_apple_account_origin")
+    } else {
+        ("exact-apple-origin", ARCHIVE)
+    };
+    let mut args = rust_archive_in(&plan.target, dir_str, package);
+    if !account {
+        args.extend(strings(selected.collection.features()));
+        if timer {
+            args.extend(strings(&["--features", "timer"]));
+        }
     }
     if plan.debug_info {
         args.push("--config".into());
         args.push("profile.release.debug=\"line-tables-only\"".into());
     }
+    flags.extend_from_slice(macos_release_flags(&plan.target, plan.development));
     push_rustflags(&mut args, &flags);
     args.push("--message-format=json-render-diagnostics".into());
     let mut cargo = catalogue::device_cargo(&root(), Path::new(dir_str), &mut args)?;
@@ -143,8 +152,11 @@ pub fn build_target_origin_archive_with_options(
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
     }
     let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
-    let archive_path = core_product::artifact_archive(&messages, ARCHIVE)
+    let archive_path = core_product::artifact_archive(&messages, library)
         .ok_or_else(|| "Cargo reported no origin archive")?;
+    if account {
+        return Ok((archive_path, String::new(), String::new()));
+    }
     let ((reg_h, reg_swift), _) = crate::selection::swift_origin_registry(envelope)?;
     let reg_swift = reg_swift
         .replace("import UIKit\n", "import AppKit\n")
@@ -164,10 +176,21 @@ pub(super) fn product_archive(
     piece: &str,
     (probe, origin, timer): (bool, &origin::Origin, bool),
     updates: bool,
+    development: bool,
 ) -> Result<PathBuf> {
     let selected = origin.archive.with_updates(updates);
     match origin.account {
-        Some(_) => super::account_origin::archive(target, selected.paged_code),
+        Some(_) => delivery::build_archive(
+            target,
+            "account-origin",
+            Some(delivery::AccountArchive {
+                catalogue,
+                paged: selected.paged_code,
+                images: origin.account_images,
+                sources: origin.account_sources,
+            }),
+            development,
+        ),
         None => archive(out, target, catalogue, piece, (probe, selected, timer)),
     }
 }
@@ -240,16 +263,8 @@ pub(super) fn archive_directory(
     }
 }
 
-pub(super) fn link(
-    args: &mut Vec<String>,
-    (bundle, identifier, simulator): (&Path, &str, bool),
-    origin: &origin::Origin,
-) -> Result<()> {
+pub(super) fn link(args: &mut Vec<String>, bundle: &Path, origin: &origin::Origin) -> Result<()> {
     let start = match origin.account {
-        Some(_) if simulator => {
-            super::account_origin::entitle(args, bundle, identifier)?;
-            super::account_origin::START
-        }
         Some(_) => super::account_origin::START,
         None => START,
     };

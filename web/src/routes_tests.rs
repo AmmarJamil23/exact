@@ -16,30 +16,25 @@ fn seeded_scroller_mount_template_rejects_an_absent_or_duplicate_part() {
 #[test]
 fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
     let source = include_str!("../tests/workloads/routes.contract");
-    let scroll = "      scroll height=80\n        text \"Title\"\n";
+    let clipped = r#"      box overflow="hidden"
+      box overflow-x="clip" overflow-y="visible"
+"#;
     for (extra, single) in [
-        (scroll.to_owned(), true),
-        (scroll.repeat(2), false),
-        (
-            "      for n in range(8) key=n\n        scroll height=80\n          text `${n}`\n"
-                .into(),
-            false,
-        ),
-        (
-            "      if count == 0\n        scroll height=80\n          text \"Child\"\n".into(),
-            false,
-        ),
+        ("scroll height=80", true),
+        ("scroll height=80\n      scroll height=80", false),
+        ("for n in range(8) key=n\n        scroll height=80", false),
+        ("if count == 0\n        scroll height=80", false),
     ] {
-        let page = crate::expr_tests::build(&format!("{source}{extra}")).unwrap();
-        assert!(
-            !page.contains("old.focusVisit===fields.focusVisit"),
-            "{extra}"
-        );
+        let app = format!("{source}{clipped}      {extra}\n");
+        let page = crate::expr_tests::build(&app).unwrap();
+        let check =
+            |step: &str, expected| assert_eq!(page.contains(step), expected, "{extra}: {step}");
+        check("old.focusVisit===fields.focusVisit", false);
+        check("r.querySelectorAll(routeScrollQuery)", !single);
         if single {
-            assert!(!page.contains("node.scrollLeft=0;node.scrollTop=0;"));
+            check("node.scrollLeft=0;node.scrollTop=0;", false);
         }
-        // A recorded visible owner receives its saved pair without first
-        // scrolling to the origin. Missing records still reset the sole owner.
+        // Restore the saved pair directly. Reset only an owner without a record.
         for step in [
             "recentPush?.visit===id",
             "routeScrollRestore(true,true);",
@@ -49,13 +44,8 @@ fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
             "if(routeShown(node)){if(owner===node)owner=null;place(node,x,y);",
             "if(owner)place(owner,0,0);",
         ] {
-            assert_eq!(page.contains(step), single, "{extra}: {step}");
+            check(step, single);
         }
-        assert_eq!(
-            page.contains("r.querySelectorAll(routeScrollQuery)"),
-            !single,
-            "{extra}"
-        );
     }
 }
 
@@ -65,6 +55,9 @@ fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
     for anchor in [
         "/*action*/",
         "/*owner*/",
+        "/*native-link*/",
+        "/*raw-hash*/",
+        "/*stack-hash*/",
         "/*listener*/",
         "/*startup*/",
         "/*fragment*/\n",
@@ -101,7 +94,7 @@ fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
     let kinds = scroll_kinds(&plan);
     let source =
         scroll_session(&plan, &kinds, retained, true, false, false, (false, false)).unwrap();
-    let emitted = session(&plan, false, false, false, (false, false)).unwrap();
+    let emitted = session(&plan, Default::default()).unwrap();
     assert!(emitted.contains("function routeHeading(node)"));
     for &(anchor, _) in PLAIN_HEADING {
         assert_route_hook_seeds(&source, anchor, PLAIN_HEADING);
@@ -116,31 +109,30 @@ fn route_source_stays_within_its_ceiling() {
 #[test]
 fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
     use std::io::Write;
-    let links = contract::compile(include_str!(
-        "../../apps/web-fixture/routes/links/app.contract"
-    ))
-    .unwrap();
+    let source = include_str!("../../apps/web-fixture/routes/links/app.contract");
+    let links = contract::compile(source).unwrap();
     let navigate = contract::compile(include_str!(
         "../../apps/web-fixture/routes/navigate/app.contract"
     ))
     .unwrap();
     let (links, navigate) = (Plan::new(&links), Plan::new(&navigate));
-    let view = crate::resource::children(&links, None, None, &mut Census::default()).unwrap();
-    let ink = view
-        .split_once("((v)=>{if(v==='inherit')")
-        .map(|(_, tail)| {
-            [
-                "((v)=>{if(v==='inherit')",
-                tail.split_once("})(").unwrap().0,
-                "})",
-            ]
-            .concat()
-        })
-        .unwrap_or_default();
+    // A path() is never empty. Exercise the default tint with a removable destination.
+    let dynamic = contract::compile(&source.replace(
+        r#"href="/about""#,
+        r#"href=(choice == "a" ? "/about" : "")"#,
+    ))
+    .unwrap();
+    let view = crate::resource::children(&Plan::new(&dynamic), None, None, &mut Census::default())
+        .unwrap();
+    let start = view
+        .find("((v)=>{if(v==='inherit')")
+        .expect("live default link tint");
+    let ink = &view[start..];
+    let end = ink.find("})(").unwrap() + 2;
     let links_script = navigation_helpers(&links, false, false, false, false, false).unwrap();
     let navigate_script = navigation_helpers(&navigate, false, false, false, false, false).unwrap();
     let helpers = [
-        ("routed_link_ink", ink),
+        ("routed_link_ink", ink[..end].to_owned()),
         ("routed_link_input", links_script),
         ("navigate_input", navigate_script),
         (
@@ -283,7 +275,7 @@ component App
     .unwrap();
     let plan = Plan::new(&plan);
     assert!(!plan.nodes.iter().any(|node| entry_frame(&plan, &node)));
-    let script = session(&plan, false, false, false, (false, false)).unwrap();
+    let script = session(&plan, Default::default()).unwrap();
     assert!(
         script.contains("function routeHeading(node)"),
         "plain heading walk"
@@ -301,9 +293,16 @@ fn visit_params_follow_the_published_continuation() {
     let mut plan = Plan::new(&compiled);
     assert!(crate::regions::eligible(&plan) && crate::regions::can_defer(&plan));
     fn emits_params(plan: &Plan<'_>, deferred: bool, continuation: bool) -> bool {
-        session(plan, deferred, continuation, false, (false, false))
-            .unwrap()
-            .contains("const mint=(row,url,params")
+        session(
+            plan,
+            Session {
+                deferred_local: deferred,
+                has_continuation: continuation,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .contains("const mint=(row,url,params")
     }
     assert!(!emits_params(&plan, false, false), "full entry");
     assert!(emits_params(&plan, true, true), "published continuation");
@@ -332,14 +331,12 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
     ))
     .unwrap();
     let mut plan = Plan::new(&compiled);
-    let guard = "op==='open'||!stack.length";
-    assert!(!session(&plan, false, false, false, (false, false))
-        .unwrap()
-        .contains(guard));
-    plan.facts.development = true;
-    assert!(session(&plan, false, false, false, (false, false))
-        .unwrap()
-        .contains(guard));
+    for development in [false, true, false] {
+        plan.facts.development = development;
+        let source = session(&plan, Default::default()).unwrap();
+        assert_eq!(source.contains("op==='open'||!stack.length"), development);
+        assert_eq!(source.contains("op==='reset'"), development);
+    }
 }
 
 #[test]
@@ -494,4 +491,9 @@ fn route_ancestor_and_modal_arrival_guards_are_present_in_templates() {
         routes_rs.contains("document.querySelector?.('dialog:modal')&&!r.closest?.('dialog:modal')"),
         "embedded routeArrive must check host top-layer dialog:modal before focusing background pane"
     );
+}
+
+#[test]
+fn seeded_workspace_tables_agree_on_canonical_paths() {
+    codec::tests::check_workspace_tables(false);
 }

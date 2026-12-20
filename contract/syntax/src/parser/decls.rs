@@ -13,13 +13,13 @@ impl Parser<'_> {
         let span = self.expect_word("mutation")?;
         let name = self.named_ident(span)?;
         let shape = if self.at_ident("as") {
-            self.next();
+            self.bump();
             if self.at_ident("remote") {
-                self.next();
+                self.bump();
                 let pspan = self.peek().span;
                 match self.peek_kind() {
                     TokenKind::Ident(w) if w == "X3RS" => {
-                        self.next();
+                        self.bump();
                         TypeExpr::Named("string".into(), pspan)
                     }
                     TokenKind::Ident(w) => {
@@ -54,11 +54,11 @@ impl Parser<'_> {
             MutationMode::Newest
         };
         if mode != MutationMode::Newest {
-            self.next();
+            self.bump();
         }
         let mut refreshes = Vec::new();
         if self.clause_ahead("refreshes", &mut continued) {
-            self.next();
+            self.bump();
             loop {
                 refreshes.push(self.ident()?);
                 if !self.eat_punct(",") {
@@ -76,7 +76,7 @@ impl Parser<'_> {
             );
         }
         let then = if self.clause_ahead("then", &mut continued) {
-            let then_span = self.next().span;
+            let then_span = self.bump();
             Some(self.named_ident(then_span).map(|name| (name, then_span))?)
         } else {
             None
@@ -102,7 +102,7 @@ impl Parser<'_> {
             );
         }
         let failed = if self.clause_ahead("on", &mut continued) {
-            let at = self.next().span;
+            let at = self.bump();
             self.expect_word("failed")?;
             self.expect_punct("(")?;
             let (param, binder) = self.ident()?;
@@ -135,7 +135,7 @@ impl Parser<'_> {
             );
         }
         if continued && matches!(self.peek_kind(), TokenKind::Dedent) {
-            self.next();
+            self.bump();
         }
         Ok(MutationDecl {
             name,
@@ -158,12 +158,12 @@ impl Parser<'_> {
         // @ref LLP 1017.000 P4c — one request for each
         // element of a list, keyed as a `for` row is.
         let each = if self.at_ident("for") {
-            let at = self.next().span;
+            let at = self.bump();
             let item = self.named_ident(at)?;
             self.expect_word("in")?;
             let list = self.expr()?;
             let key = if self.at_ident("key") {
-                self.next();
+                self.bump();
                 self.expect_punct("=")?;
                 Some(self.expr()?)
             } else {
@@ -186,7 +186,7 @@ impl Parser<'_> {
         };
         // @ref LLP 1027.005 D1/D6 — context remains ordinary source arguments.
         let identity = if self.at_ident("with") {
-            self.next();
+            self.bump();
             let identity = args.len();
             loop {
                 args.push(self.expr()?);
@@ -228,19 +228,19 @@ impl Parser<'_> {
                     "a resource over a list takes no `when`: its list already leaves out what it should not ask",
                 );
             }
-            self.next();
+            self.bump();
             Some(self.expr()?)
         } else {
             None
         };
         let shape = if clause(self, "as") {
-            self.next();
+            self.bump();
             if self.at_ident("remote") {
-                self.next();
+                self.bump();
                 let pspan = self.peek().span;
                 match self.peek_kind() {
                     TokenKind::Ident(w) if w == "X3RS" => {
-                        self.next();
+                        self.bump();
                         TypeExpr::Named("string".into(), pspan)
                     }
                     TokenKind::Ident(w) => {
@@ -278,7 +278,7 @@ impl Parser<'_> {
                     "a resource over a list takes no `else`: each element shows its shape's zero until its answer",
                 );
             }
-            self.next();
+            self.bump();
             let at = self.peek().span;
             if !matches!(self.peek_kind(), TokenKind::Ident(_)) {
                 // `else []`, `else ""`: a value, where a call goes.
@@ -301,7 +301,7 @@ impl Parser<'_> {
         // @ref LLP 1156.005 D4 — an answer the device's store never keeps.
         let transient = clause(self, "transient");
         if transient {
-            self.next();
+            self.bump();
         }
         let mut gate = gate;
         let mut keep = clause(self, "keep");
@@ -315,7 +315,7 @@ impl Parser<'_> {
                     "a resource over a list takes no `when`: its list already leaves out what it should not ask",
                 );
             }
-            self.next();
+            self.bump();
             gate = Some(self.expr()?);
             if !keep && clause(self, "keep") {
                 self.resource_keep(pages.is_some())?;
@@ -333,7 +333,7 @@ impl Parser<'_> {
                     "expected the end of the resource declaration. Place each clause once in declaration order",
                 );
             }
-            self.next();
+            self.bump();
         }
         Ok(ResourceDecl {
             name,
@@ -358,7 +358,7 @@ impl Parser<'_> {
                 "remove `keep` from a paginated resource. Pages live only in the current session",
             );
         }
-        self.next();
+        self.bump();
         Ok(())
     }
 
@@ -370,7 +370,7 @@ impl Parser<'_> {
     }
 
     fn resource_pages(&mut self, continued: &mut bool) -> R<ResourcePages> {
-        let span = self.next().span;
+        let span = self.bump();
         let cursor = self.named_ident(span)?;
         self.expect_punct(":")?;
         let cursor_ty = self.type_expr()?;
@@ -380,7 +380,7 @@ impl Parser<'_> {
                 "supply `next page => …` or `next (page, prev) => …` after the cursor type",
             );
         }
-        self.next();
+        self.bump();
         let params = self.arrow_params()?;
         let (page, prev) = match params.as_slice() {
             [(page, _)] => (page.clone(), None),
@@ -395,11 +395,11 @@ impl Parser<'_> {
         if !self.clause_ahead("limit", continued) {
             return self.err("syntax-resource-pages-limit", limit);
         }
-        self.next();
+        self.bump();
         let Some(max_pages) = self.positive_literal() else {
             return self.err("syntax-resource-pages-limit", limit);
         };
-        self.next();
+        self.bump();
         if matches!(self.peek_kind(), TokenKind::Punct(_)) {
             return self.err("syntax-resource-pages-limit", limit);
         }
@@ -429,9 +429,9 @@ impl Parser<'_> {
         {
             return Ok(condition);
         }
-        self.next();
-        self.next();
-        self.next();
+        self.bump();
+        self.bump();
+        self.bump();
         let depth = self.last;
         let yes = self.expr()?;
         let depth = depth.max(self.last);
@@ -447,7 +447,7 @@ impl Parser<'_> {
         if !matches!(self.peek_kind(), TokenKind::Dedent) {
             return self.err("syntax-expected", "dedent `limit` to align with `next`");
         }
-        self.next();
+        self.bump();
         Ok(next)
     }
 
@@ -466,11 +466,11 @@ impl Parser<'_> {
             && is_word(ahead(2));
         let goes_on = *continued && matches!(ahead(0), TokenKind::Newline) && is_word(ahead(1));
         if opens {
-            self.next();
-            self.next();
+            self.bump();
+            self.bump();
             *continued = true;
         } else if goes_on {
-            self.next();
+            self.bump();
         }
         opens || goes_on
     }
@@ -514,7 +514,7 @@ impl Parser<'_> {
                     );
                 }
                 kind = TaskKind::Frame;
-                let at = p.next().span;
+                let at = p.bump();
                 Expr::Number(0.0, at)
             } else {
                 p.parse_duration_expr()?
@@ -577,7 +577,7 @@ impl Parser<'_> {
         // `action` is a keyword everywhere else; as a prop type it names an
         // action reference (LLP 1004 D3: children are views over their props).
         if self.at_ident("action") {
-            let span = self.next().span;
+            let span = self.bump();
             let ty = self.parse_action_type(span)?;
             if type_nesting(&ty) > MAX_TYPE_NESTING {
                 return Err(too_deep(span));
@@ -628,7 +628,7 @@ impl Parser<'_> {
             }
             // @ref LLP 1116.015 D2 — a list type is `T[]`.
             "list" if self.at_punct("<") => {
-                let open = self.next().span;
+                let open = self.bump();
                 let inner = self.type_expr()?;
                 let close = self.expect_punct(">")?;
                 self.edits.push(crate::migrate::Edit::new(span, span, ""));
@@ -646,7 +646,7 @@ impl Parser<'_> {
         };
         let mut depth = type_nesting(&ty);
         while self.at_punct("[") {
-            let open = self.next().span;
+            let open = self.bump();
             depth += 1;
             if depth > MAX_TYPE_NESTING {
                 return Err(too_deep(open));
@@ -664,7 +664,7 @@ impl Parser<'_> {
                 }
                 };
                 let maximum = maximum.ok_or_else(refusal)?;
-                self.next();
+                self.bump();
                 if !self.eat_punct("]") {
                     return Err(refusal());
                 }
@@ -696,7 +696,7 @@ fn too_deep(span: Span) -> SyntaxError {
 /// type. Iterative, so it takes no frame for each level.
 fn type_nesting(ty: &TypeExpr) -> usize {
     let mut deepest = 0;
-    let mut open = vec![(ty, 0)];
+    let mut open = crate::stack::Stack::<_, 4>::new((ty, 0));
     while let Some((ty, depth)) = open.pop() {
         deepest = deepest.max(depth);
         match ty {
@@ -704,7 +704,9 @@ fn type_nesting(ty: &TypeExpr) -> usize {
             | TypeExpr::List(inner, _)
             | TypeExpr::BoundedList(inner, _, _) => open.push((inner, depth + 1)),
             TypeExpr::Action(Some(params), _) => {
-                open.extend(params.iter().map(|p| (p, depth + 1)));
+                for param in params {
+                    open.push((param, depth + 1));
+                }
             }
             _ => {}
         }

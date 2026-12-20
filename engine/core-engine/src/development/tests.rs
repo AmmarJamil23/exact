@@ -96,7 +96,7 @@ fn compiled_engine_reads_screen_state_scene_and_exclusions() {
 }
 
 #[test]
-fn authored_tests_record_committed_clipboard_text_in_order() {
+fn hostless_engines_record_clipboard_writes_and_url_requests() {
     let dir = tempfile::tempdir().unwrap();
     let app = compile(
         &dir,
@@ -104,26 +104,81 @@ fn authored_tests_record_committed_clipboard_text_in_order() {
   state label = "First"
   action copy:
     copyText(label)
+    openURL("https://example.org/clip")
     copyText("Second")
   view:
-    button "Copy" press=copy testId="copy"
+    column:
+      video src="https://example.org/clip.mp4" controls=true width=240 height=120
+      button "Copy" press=copy testId="copy"
 "#,
     );
-    assert!(CoreEngine::compiled(&app, 1).is_err());
+    let ordinary = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
+        .with_clipboard_writer(true)
+        .admit_on(
+            exact_core_plan::AdmissionHost::Portable,
+            app.plan(),
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(!ordinary.missing.contains_key("command.copyText"));
+    for key in ["command.openURL", "value.prop.controls"] {
+        assert!(ordinary.missing.contains_key(key), "{key}");
+    }
+    let refusal = CoreEngine::compiled(&app, 1).err().unwrap();
+    assert!(refusal.contains("clipboard.write"), "{refusal}");
     std::fs::write(
         dir.path().join("app.json"),
-        r#"{"grants":["clipboard.write"]}"#,
+        r#"{"app":{"id":"org.example.clip","name":"Clip"},"grants":["clipboard.write"]}"#,
     )
     .unwrap();
-    let mut engine = CoreEngine::compiled_for_test(&app, 1, false).unwrap();
-    engine.open("/").unwrap();
-    let node = find(&mut engine, "copy");
-    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-    assert_eq!(engine.run(), Verdict::Accepted);
-    let mut writes = Vec::new();
-    engine.take_clipboard_writes(|text| writes.push(text.to_owned()));
-    assert_eq!(writes, ["First", "Second"]);
-    engine.take_clipboard_writes(|_| panic!("delivered twice"));
+    let app = Compiled::new(&dir.path().join("app.contract")).unwrap();
+    for mut engine in [
+        CoreEngine::compiled(&app, 1).unwrap(),
+        CoreEngine::compiled_for_test(&app, 2, false).unwrap(),
+        CoreEngine::compiled_with_accounts(&app, 3).unwrap(),
+    ] {
+        engine.open("/").unwrap();
+        let node = find(&mut engine, "copy");
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let mut writes = Vec::new();
+        engine.take_clipboard_writes(|text| writes.push(text.to_owned()));
+        assert_eq!(writes, ["First", "Second"]);
+        engine.take_clipboard_writes(|_| panic!("delivered twice"));
+        let url = "https://example.org/clip";
+        if cfg!(any(exact_host_appkit, target_os = "ios")) || exact_core_plan::ANDROID_URL_BRIDGE {
+            assert_eq!(
+                engine.take_host_commands(),
+                [HostCommand::OpenUrl(url.into())]
+            );
+        } else {
+            assert_eq!(
+                engine.drain_session_commands(),
+                [("openURL".into(), vec![exact_plan::Value::str(url)])]
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(not(any(exact_host_appkit, target_os = "ios")))]
+fn preview_cannot_answer_a_url_request_or_present_a_share_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = compile(
+        &dir,
+        r#"component App:
+  action go:
+    openURL("https://example.org", "status")
+    share(text="Clip")
+  view:
+    button id="status" press=go:
+      text "Open"
+"#,
+    );
+    let refusal = CoreEngine::compiled(&app, 1).err().unwrap();
+    for key in ["command.openURL.reply", "command.share"] {
+        assert!(refusal.contains(key), "{refusal}");
+    }
 }
 
 #[test]

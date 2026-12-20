@@ -664,6 +664,22 @@ internal class CanvasAccessibility(
         }
     }
 
+    fun focusSheetStart() {
+        if (!isTouchExplorationActive() || !isRestoreSurfaceReady() || focusedTarget() != 0L) return
+        refresh()
+        fun first(parent: Int): SceneNode? {
+            for (id in childIds[parent].orEmpty()) {
+                val node = scene.nodes[id] ?: continue
+                if (node.isPressable || node.label.isNotEmpty() || node.kind == KIND_TEXT && node.text.isNotBlank()) {
+                    return node
+                }
+                first(id)?.let { return it }
+            }
+            return null
+        }
+        first(HOST_VIEW_ID)?.let { restoreFocusTarget(packTarget(it.id, it.generation)) }
+    }
+
     fun focusedTarget(): Long {
         val id = axFocusedId
         if (id != HOST_VIEW_ID) {
@@ -923,25 +939,22 @@ internal class CanvasAccessibility(
     private fun classNameOf(node: SceneNode): String = Companion.classNameOf(node)
 
     override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo? {
-        if (!isSurfaceExposed()) {
-            if (virtualViewId != HOST_VIEW_ID) return null
-            @Suppress("DEPRECATION")
-            val info = AccessibilityNodeInfo.obtain(view)
-            view.onInitializeAccessibilityNodeInfo(info)
-            info.packageName = view.context.packageName
-            info.className = "android.widget.FrameLayout"
-            return info
-        }
+        val exposed = isSurfaceExposed()
         if (virtualViewId == HOST_VIEW_ID) {
-            rebuildVisibleIndex()
+            if (exposed) rebuildVisibleIndex()
             @Suppress("DEPRECATION")
             val info = AccessibilityNodeInfo.obtain(view)
             view.onInitializeAccessibilityNodeInfo(info)
+            // The canvas takes keyboard focus. TalkBack needs to reach its text children separately.
+            info.isFocusable = false
             info.packageName = view.context.packageName
             info.className = "android.widget.FrameLayout"
-            for (cid in childIds[HOST_VIEW_ID].orEmpty()) info.addChild(view, cid)
+            if (exposed) {
+                for (cid in childIds[HOST_VIEW_ID].orEmpty()) info.addChild(view, cid)
+            }
             return info
         }
+        if (!exposed) return null
         if (virtualViewId <= SCOPED_LIVE_ID_BASE) {
             refresh()
             val origId = SCOPED_LIVE_ID_BASE - virtualViewId

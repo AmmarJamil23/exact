@@ -70,7 +70,12 @@ fn automatic_card_inset_keeps_the_encoded_sheet() {
         footer:
           text "Per person"
 "#;
+    let explicit = source.replace("list listStyle", r#"list cardInset="automatic" listStyle"#);
     let mut plan = contract::compile(source).unwrap();
+    assert_eq!(
+        contract::compile(&explicit).unwrap().encode(),
+        plan.encode()
+    );
     // A change to any platform's schema updates this field in every plan.
     plan.kernel_schema_digest = 0;
     assert_eq!(

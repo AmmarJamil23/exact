@@ -644,6 +644,16 @@ impl Decoded {
     }
 }
 
+pub(super) fn fill(snapshot: &gtk4::Snapshot, rect: crate::Rect, rgba: u32) {
+    if rgba & 255 != 0 {
+        let [r, g, b, a] = rgba.to_be_bytes().map(|v| f32::from(v) / 255.);
+        snapshot.append_color(
+            &gdk::RGBA::new(r, g, b, a),
+            &graphene::Rect::new(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32),
+        );
+    }
+}
+
 // GTK owns these resources in one window. Weak image references keep
 // pattern keys unique without keeping the decoded pixels live.
 #[derive(Default)]

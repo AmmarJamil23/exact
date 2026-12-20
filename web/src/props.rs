@@ -206,6 +206,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::Markup => Elsewhere("constant reader pieces lower into ordinary child elements"),
         P::SemanticTag => Element,
         P::NavigationKey => Route,
+        P::NavigationSelectedDetent | P::NavigationDetentRequest | P::NavigationGrabber => Inert("the browser has no native sheet detents or grabber"),
         P::NavigationBack => Inert("browser history owns Back; the native bar hint emits no element"),
         P::FocusGuide => Inert("browser focus and activation own the web path; the native focus guide emits no element"),
         P::FontShorthand => Elsewhere("the compiler expands font shorthand into its style rows"),
@@ -272,7 +273,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::MenuKeys => Behaviour("menuKeys needs a menu keyboard controller; use authored dialog buttons"),
         P::MenuOrder => Inert("the browser keeps authored menu rows in document order"),
         P::MenuPlacement => Inert("desktop menu placement retains the ordinary button on the web"),
-        P::RetainFocus => Attribute("data-exact-retain-focus", Printer::Presence, Target::HtmlButton),
+        P::RetainFocus => Attribute("data-exact-retain-focus", Printer::Presence, Target::Any),
         P::HeightDragFor => Inert("the validated target site supplies the drag attachment"),
         P::TransformDragFor => Attribute("data-transformdragfor", Printer::Reference, Target::Any),
         P::ReorderFor => Attribute("data-reorderfor", Printer::String, Target::Any),
@@ -285,12 +286,13 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::ScrollVerticalIndicatorInsets | P::ScrollHorizontalIndicatorInsets =>
             Inert("the browser owns native scroll and indicator adjustment"),
         P::KeyboardDismissMode => Inert("the browser controls software keyboard dismissal during scroll"),
+        P::Refreshing => Attribute("data-exact-refreshing", Printer::Boolean, Target::Any),
         P::ShowsScrollIndicator | P::Selectable | P::Focusable | P::ScrollLocked | P::NativeViewModuleName |
         P::NativeViewProps | P::ScrollTop | P::ScrollFollowEnd | P::SwipeIndicator |
         P::ScrollLeft | P::EmojiPicker | P::NavigationSource | P::ListItemKey |
         P::EstimatedItemWidth | P::InitialItemCount |
         P::NavigationSplit | P::ScrollRestoration | P::ScrollStart | P::Action | P::ScrollDocument |
-        P::Refreshing | P::BitmapWidth | P::BitmapHeight | P::Fe | P::In | P::In2 | P::Result |
+        P::BitmapWidth | P::BitmapHeight | P::Fe | P::In | P::In2 | P::Result |
         P::StdDeviation | P::FeDx | P::FeDy | P::Operator | P::K1 | P::K2 | P::K3 | P::K4 |
         P::Mode | P::Values | P::EdgeMode | P::FeRadius | P::TableValues |
         P::Slope | P::Intercept | P::Amplitude | P::Exponent | P::BaseFrequency |
@@ -302,7 +304,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::LimitingConeAngle | P::GlassGroup | P::SymbolEffectValue | P::SharedElement |
         P::MediaTitle | P::MediaArtist | P::MediaAlbum | P::MediaArtwork | P::SeekbackwardOffset |
         P::SeekforwardOffset | P::ColorSpace | P::ColorType | P::StatusBarStyle | P::StatusBarAnimation |
-        P::ListRows | P::NavigationGrabber | P::Wakelock | P::MidiInputs | P::NavigationInitialDetent |
+        P::ListRows | P::Wakelock | P::MidiInputs | P::NavigationInitialDetent |
         P::Start | P::End | P::TextReservation |
         P::Decorations | P::DecorationStyles | P::Partition | P::AppleAllowsBackForwardNavigationGestures | P::AppleAllowsMagnification | P::AppleInactiveSchedulingPolicy | P::Atoms |
         P::AtomStyles | P::AtomFaces | P::Orientationlock |
@@ -921,9 +923,8 @@ pub(crate) fn binding(
         .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == id as u16)
 }
 pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
-    binding(plan, site, id)
-        .and_then(|b| lower(plan, b.expr, &Scope::default()).ok())
-        .and_then(|v| serde_json::from_str(&v).ok())
+    let code = binding(plan, site, id)?.expr;
+    serde_json::from_str(&lower(plan, code, &Scope::default()).ok()?).ok()
 }
 
 /// Maps internal `link window=` target sentinels lowered onto `PropId::Target`

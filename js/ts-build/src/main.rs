@@ -1,4 +1,6 @@
-use exact_js_ts_build::{build_with_default_tools, compile_to_ibc, BuildMode, BuildRequest};
+use exact_js_ts_build::{
+    build_with_default_tools, build_with_hoisted_packages, compile_to_ibc, BuildMode, BuildRequest,
+};
 use serde::Deserialize;
 use std::io;
 use std::path::PathBuf;
@@ -35,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         BuildMode::Release
     };
-    let result = build_with_default_tools(&BuildRequest {
+    let req = BuildRequest {
         app_dir: &request.app_dir,
         entry_file: "app.ts",
         contract_dts: &request.contract_dts,
@@ -43,8 +45,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dep_root: request.dep_root.as_deref(),
         grants: Default::default(),
         mode,
-    })
-    .and_then(|built| {
+    };
+    // Without --dep-root, resolve packages the way native builds do: each from the
+    // nearest node_modules among the app's ancestors, so workspace hoisting works.
+    let built = if req.dep_root.is_some() {
+        build_with_default_tools(&req)
+    } else {
+        build_with_hoisted_packages(&req)
+    };
+    let result = built.and_then(|built| {
         let ibc = compile_to_ibc(&built)?;
         Ok([
             built.bundle_mjs.to_string(),

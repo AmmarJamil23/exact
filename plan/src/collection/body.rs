@@ -11,7 +11,7 @@ use crate::{
     table_id, FieldsId, PlanError, RegionKind, SlotsId, TypeKind, FORMAT_DIGEST, FORMAT_VERSION,
     HEADER_COMPILER_IDENTITY, HEADER_EXT_FEATURES, MAX_TABLE_ROWS,
 };
-use alloc::collections::BTreeMap as HashMap;
+use alloc::collections::BTreeMap;
 
 /// Inspect only the Format-7 sparse rows needed to resolve declaration references
 /// and locate `REGIONS` for guard rewriting (`LLP 1248` D4). The ordinary decoder
@@ -280,12 +280,15 @@ impl<'a> Body<'a> {
             self.row(SLOTS, id.0)
                 .is_some_and(|row| word(row, SLOTS_OWNER) == u32::MAX)
         };
-        let mut statuses = HashMap::new();
-        for id in [decl.pending, decl.current, decl.failure] {
-            if !root_slot(id) || statuses.insert(id, None).is_some() {
+        let status_ids = [decl.pending, decl.current, decl.failure];
+        for (i, id) in status_ids.into_iter().enumerate() {
+            if !root_slot(id) || status_ids[..i].contains(&id) {
                 return Err(bad(Refusal::StatusSlot));
             }
         }
+        // A slot stays in the first free position or, once full, in the overflow map.
+        let mut inline = [None; 8];
+        let mut overflow = BTreeMap::new();
         for site in &decl.sites {
             let action = self
                 .row(ACTIONS, site.action.0)
@@ -302,11 +305,19 @@ impl<'a> Body<'a> {
             match (site.result, site.pending) {
                 (None, None) => {}
                 (Some(result), Some(pending)) if result != pending => {
-                    let pair = Some((result, pending, site.operation));
+                    let pair = (result, pending, site.operation);
                     for id in [result, pending] {
-                        if !root_slot(id)
-                            || statuses.insert(id, pair).is_some_and(|old| old != pair)
+                        if !root_slot(id) || status_ids.contains(&id) {
+                            return Err(bad(Refusal::ResultSlot));
+                        }
+                        let previous = match inline
+                            .iter_mut()
+                            .find(|slot| slot.is_none_or(|(key, _)| key == id))
                         {
+                            Some(slot) => slot.replace((id, pair)).map(|(_, old)| old),
+                            None => overflow.insert(id, pair),
+                        };
+                        if previous.is_some_and(|old| old != pair) {
                             return Err(bad(Refusal::ResultSlot));
                         }
                     }
@@ -314,7 +325,7 @@ impl<'a> Body<'a> {
                 _ => return Err(bad(Refusal::ResultSlot)),
             }
         }
-        if statuses.len() > 3 {
+        if inline[0].is_some() {
             let slot_rows = [(MUTATIONS, MUTATIONS_SLOT), (WRITES, WRITES_SLOT)]
                 .into_iter()
                 .flat_map(|(table, field)| {
@@ -322,11 +333,15 @@ impl<'a> Body<'a> {
                         .chunks_exact(ROW_WIDTHS[table])
                         .map(move |row| word(row, field))
                 });
+            let is_result_slot = |id: u32| {
+                let slot = SlotsId(id);
+                inline.iter().flatten().any(|(k, _)| *k == slot) || overflow.contains_key(&slot)
+            };
             if self
                 .header_slots
                 .into_iter()
                 .chain(slot_rows)
-                .any(|id| statuses.get(&SlotsId(id)).is_some_and(Option::is_some))
+                .any(is_result_slot)
             {
                 return Err(bad(Refusal::ResultSlot));
             }

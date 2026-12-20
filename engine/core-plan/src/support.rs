@@ -1,8 +1,5 @@
 //! A positive row means this format-6 construct has a lowering at boot.
 //! Value, shape and ownership restrictions are checked per occurrence.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use exact_core::{layout_seam::LayoutKind, style_ir::StylePropId as P};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,6 +86,7 @@ const HOST_TOOL: bool = !cfg!(any(
     all(exact_host_appkit, exact_core_product)
 ));
 pub(crate) const URL_ROWS: bool = HOST_TOOL || crate::ANDROID_URL_BRIDGE;
+pub(crate) const WHEEL_ROWS: bool = cfg!(any(not(exact_core_product), exact_native));
 pub(crate) const WAKE_ROWS: bool = HOST_TOOL || cfg!(exact_wakelock);
 pub(crate) const ORIENTATION_ROWS: bool = HOST_TOOL || cfg!(exact_orientationlock);
 
@@ -107,11 +105,12 @@ pub(crate) fn screen(host: crate::AdmissionHost, key: &str, mask: u32) -> Option
     (mask & bit != 0).then_some(Column(prop as u16, K::Str))
 }
 
-/// A screen request carries its validated word.
+/// Host-specific columns have a storage kind even when another host refuses the key.
 pub(crate) fn held_kind(prop: u16) -> Option<K> {
     carried(prop).or_else(|| {
         ((WAKE_ROWS && prop == crate::vocab::PropId::Wakelock as u16)
-            || (ORIENTATION_ROWS && prop == crate::vocab::PropId::Orientationlock as u16))
+            || (ORIENTATION_ROWS && prop == crate::vocab::PropId::Orientationlock as u16)
+            || (WHEEL_ROWS && prop == crate::vocab::PropId::NavigationHistory as u16))
             .then_some(K::Str)
     })
 }
@@ -130,6 +129,11 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
     let canvas = host == crate::AdmissionHost::AndroidCanvas;
     let apple_canvas = apple || canvas;
     match key {
+        #[cfg(any(not(exact_core_product), exact_native))]
+        "prop.navigationHistory" if appkit => Some(Column(
+            crate::vocab::PropId::NavigationHistory as u16,
+            K::Str,
+        )),
         "style.transition" if !apple => Some(Metadata),
         #[cfg(any(not(exact_core_product), exact_geometry_observers))]
         "handlers.event.resize" | "handlers.event.intersect" if !appkit => None,
@@ -138,7 +142,7 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         #[cfg(any(not(exact_core_product), exact_vectors))]
         "style.transform" if !canvas => None,
         "style.background_image" | "style.field_sizing" if !apple_canvas => None,
-        "style.layout_transition" | "style.rotate" | "style.rotate_axis" if !apple_canvas => None,
+        "style.layout_transition" if !apple_canvas => None,
         "style.scroll_snap_stop" if !uikit => None,
         "style.press_haptic" if host != crate::AdmissionHost::UIKit => Some(Metadata),
         #[cfg(any(not(exact_core_product), exact_button_metrics))]
@@ -166,7 +170,10 @@ pub(crate) fn node(id: u8) -> Option<Lower> {
 pub(crate) fn lookup(key: &str) -> Option<Lower> {
     if let Some(name) = key.strip_prefix("stdlib.") {
         return exact_plan::Stdlib::from_name(name)
-            .filter(|f| exact_core_eval::calls::supports(*f))
+            // Only the AppKit selection presenter supplies measured ranges.
+            .filter(|f| {
+                *f != exact_plan::Stdlib::RangeFrame && exact_core_eval::calls::supports(*f)
+            })
             .map(|_| Literal);
     }
     if key == "slots.init"

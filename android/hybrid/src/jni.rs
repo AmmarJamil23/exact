@@ -15,6 +15,8 @@ mod dynamic_colours;
 mod gestures;
 #[cfg(exact_layout_motion)]
 mod layout;
+#[cfg(exact_page)]
+mod page;
 #[cfg(all(exact_native, exact_android_placement))]
 mod placement;
 mod raw;
@@ -304,16 +306,12 @@ impl JniMeasure {
             return None;
         }
         let cls = get_object_class(env, measurer);
-        let method = if cfg!(feature = "inline-text") {
-            get_method_id(
-                env,
-                cls,
-                b"measureRuns\0",
-                b"(Ljava/lang/String;FIIZFZFI[F[B)V\0",
-            )
+        let (name, signature): (&[u8], &[u8]) = if cfg!(feature = "inline-text") {
+            (b"measureRuns\0", b"(Ljava/lang/String;FIIZFFZFI[F[B)V\0")
         } else {
-            get_method_id(env, cls, b"measure\0", b"(Ljava/lang/String;FIIZFZFI[F)V\0")
+            (b"measure\0", b"(Ljava/lang/String;FIIZFFZFI[F)V\0")
         };
+        let method = get_method_id(env, cls, name, signature);
         delete_local_ref(env, cls);
         if method.is_null() {
             return None;
@@ -402,6 +400,9 @@ impl AndroidMeasure for JniMeasure {
                     },
                     JValue {
                         f: style.line_height.unwrap_or(0.0),
+                    },
+                    JValue {
+                        f: style.letter_spacing,
                     },
                     JValue {
                         z: u8::from(style.font_variant_numeric & 1 != 0),

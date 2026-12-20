@@ -1,8 +1,5 @@
 //! A stateful mount builds the graph and installs its first settled transaction.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bool>(
@@ -154,28 +151,26 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     let p = &*plan;
     let now_ms = session.now_ms;
     let core = &mut session.core;
+    let mut journal = Vec::new();
     let (routes, router) = if p.router.is_some() {
         let link = links.routes.ok_or("link the declared router")?;
         let launch = launch_rooted.unwrap_or(link.launch);
-        let (routes, initial) = launch(p, location)?;
+        let (table, initial) = (link.operations.mount)(launch, p, location)?;
+        let routes = table.as_ref().borrow();
         #[cfg(not(exact_core_product))]
         let initial = admitted
             .reload_router
             .as_deref()
-            .map_or(initial, |r| (link.operations.reload_value)(&routes, r));
+            .map_or(initial, |r| (link.operations.reload_value)(routes, r));
         // The launch router is installed by the check every later router passes.
-        if !link.admits(p, &routes, &initial) {
+        if !link.admits(p, routes, &initial) {
             return Err("the route link refuses the launch router".into());
         }
-        (Some((routes, link)), Some(initial))
+        journal.extend(routes.launch_refusal().map(String::from));
+        (Some((table, link)), Some(initial))
     } else {
         (None, None)
     };
-    let (routes, check) = routes.unzip();
-    let mut journal: Vec<String> = routes
-        .iter()
-        .filter_map(|r| r.launch_refusal().map(String::from))
-        .collect();
     let lower = links.body.lower;
     let evaluator = links.run.ok_or("link the evaluator for a stateful plan")?;
     let failure_readers = if DATA && used.contains_key("opcode.FailureResource") {
@@ -217,7 +212,6 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         settled_ms: now_ms,
         now_ms,
         routes,
-        router: check,
         split_geometry: (p.router.is_some()).then_some(split_geom),
         run: Some(evaluator),
         theme: links.theme,
@@ -264,8 +258,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         },
         ..State::default()
     };
-    if let (true, Some(facts), Some(data)) = (DATA, host_facts, state.data.as_mut()) {
-        data.replace_host_facts(facts);
+    // A slot initializer can read the locale before its row exists. The launch
+    // sample is available here even when the plan has no host resources.
+    let mut changes = BTreeMap::new();
+    let (locale, _) = state.stage_host_facts::<DATA>(p, host_facts);
+    if let Some((slot, table)) = locale {
+        changes.insert(slot.0 as usize, Value::str(table));
     }
     if CARRY {
         if let Some(seed) = carry.as_deref_mut() {
@@ -287,9 +285,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             let _ = data.enable_accounts();
         }
     }
-    let changes = BTreeMap::new();
-    let guard_res = match state.router {
-        Some(link) => (link.operations.lower)(p, &mut state, lower)?,
+    let guard_res = match state.routing() {
+        Some((_, link)) => (link.operations.lower)(p, &mut state, lower)?,
         None => BTreeSet::new(),
     };
     for (i, row) in p.slots.iter().enumerate() {
@@ -315,6 +312,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             router.clone().ok_or("missing route table")?
         } else if let Some(value) = restored_setting(p, &state, i) {
             value
+        } else if let Some(value) = changes.get(&i) {
+            value.clone()
         } else {
             evaluator(&lower(&p.code_at(row.init))?, p, &mut scope)
                 .map_err(|e| format!("slot {i}: {e:?}"))?
@@ -533,7 +532,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
         }
         // Phase 2: enforce route guards (Allow / Hold / Redirect) before router-dependent work.
-        let link = state.router.ok_or("link the guarded router")?;
+        let (_, link) = state.routing().ok_or("link the guarded router")?;
         let writes =
             (link.operations.guards)(p, &state, &changes, &state.settled_guard_resources, true)
                 .ok_or("route guard redirect refused at boot")?;
@@ -577,11 +576,14 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     }
     let mut links = links;
     let headers = crate::baked::sheet_headers::<SELECT>(session.styles.as_deref());
+    let refused_style = crate::field::RefusedStyle::default();
+    let paint = session.styles.as_ref().and_then(|s| s.paint());
     let publish_row = crate::field::repeated::<SELECT>(
         p,
         links.selected_columns::<SELECT>(),
         session.styles.as_deref(),
         links.regions.and_then(|r| r.descriptions),
+        &refused_style,
     );
     let mut region = if let Some((parent, cut)) = marker {
         let link = links.regions.ok_or("link the declared region")?;
@@ -775,18 +777,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
             for (field, value, patched_body, reads, forms, binding) in bindings.drain(..) {
                 let target = if let Some(forms) = forms {
-                    let view = index as u32 + 1;
-                    forms.publish(
-                        p,
-                        session.styles.as_ref().and_then(|s| s.paint()),
-                        turn,
-                        site,
-                        field,
-                        value.as_ref().ok_or(CoreFault::TypeMismatch)?,
-                        &mut journal,
-                        view,
-                    )?;
-                    Destination::Style(Box::new(StyleTarget(site, field, forms, view, binding)))
+                    let style = StyleTarget(site, field, forms, index as u32 + 1, binding);
+                    style.publish(p, paint, turn, value.as_ref(), &mut journal, &refused_style)?;
+                    Destination::Style(Box::new(style))
                 } else {
                     let value = match links.theme {
                         Some(t) => value.map(|v| (t.themed)(p, field, v)),
@@ -938,6 +931,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     let (work, live_times) = core
         .turn(|turn| turn.with_baked_styles(baked, publish))
         .map_err(|verdict| {
+            if let Some(exact_plan::BindingsId(binding)) = refused_style.get() {
+                return crate::style_refusal(p, binding);
+            }
             boot_trap.map_or_else(|| crate::boot_refused(verdict), |trap| trap.message(p))
         })?;
     if let Some(live_times) = live_times {

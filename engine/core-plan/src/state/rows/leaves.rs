@@ -1,9 +1,6 @@
 //! Update the fields of stationary leaf rows without replacing their frames.
 //! Only the ordinary publisher touches the style cascade (LLP 1190 C9.2).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 pub(super) struct Refresh {
     bindings: Vec<(usize, Field)>,
@@ -58,7 +55,7 @@ impl Rows {
                 if !ready {
                     return Ok(None);
                 }
-                if reads != kept.reads {
+                if reads != *kept.reads {
                     updates.changed_reads.push((index, reads));
                 } else if reads.len() <= 1 {
                     // Removing the single shared input keeps the root allocation.
@@ -126,7 +123,7 @@ impl Rows {
         let dirty_indices = if all {
             Vec::new()
         } else {
-            let mut indices: Vec<usize> = dirty.iter().map(|&id| self.at[id]).collect();
+            let mut indices: Vec<usize> = dirty.iter().map(|&id| self.position(id)).collect();
             indices.sort_unstable();
             indices
         };
@@ -266,7 +263,7 @@ impl Rows {
                     .is_some_and(|old| crate::held(old, current.unwrap()))
             });
 
-            if reads != kept.reads {
+            if reads != *kept.reads {
                 changed_reads.push((row.index, reads));
                 empty = BTreeSet::new();
             } else if reads.len() <= 11 {
@@ -352,8 +349,8 @@ impl Rows {
 
 fn with_reads(kept: &Kept, reads: BTreeSet<usize>, bytes: usize) -> Kept {
     Kept {
-        reads,
-        identity: kept.identity.clone(),
+        reads: alloc::rc::Rc::new(reads),
+        identity: alloc::rc::Rc::clone(&kept.identity),
         key: kept.key.clone(),
         item: kept.item.clone(),
         first_else: kept.first_else,
@@ -412,23 +409,13 @@ fn constant_list(p: &Plan, subject: exact_plan::Code) -> bool {
 }
 
 fn observes_geometry(p: &Plan) -> bool {
-    let mut found = false;
-    p.each_code(&mut |code| {
-        let bytes = p.code_at(code);
-        let mut r = exact_plan::bytes::Reader::new(&bytes);
-        while !r.is_empty() && !found {
-            let Ok((op, arg)) = exact_core_eval::instruction(&mut r) else {
-                found = true;
-                break;
-            };
-            found = op == Opcode::Call
-                && matches!(
-                    Stdlib::from_wire(arg[0] as u8),
-                    Some(Stdlib::Frame | Stdlib::Measure | Stdlib::RangeFrame)
-                );
-        }
-    });
-    found
+    crate::code::any_instruction(p, |ins| {
+        ins.op == Opcode::Call
+            && matches!(
+                Stdlib::from_wire(ins.args[0] as u8),
+                Some(Stdlib::Frame | Stdlib::Measure | Stdlib::RangeFrame)
+            )
+    })
 }
 
 fn eligible(p: &Plan) -> Option<()> {

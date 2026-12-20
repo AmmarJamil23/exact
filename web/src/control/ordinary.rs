@@ -1,6 +1,15 @@
 //! Native adoption on pages with interfering control bindings.
 use super::{compact_parts, owned, pick, Hooks, RowHooks};
 
+// Firefox can restore fields during parsing without an input event. Capture
+// edits before the first field and release the listener at activation.
+pub(super) const RELOAD_EDITS: &str = "<script>{const s=document.currentScript,r=s.parentNode;\
+    if(performance.getEntriesByType('navigation')[0]?.type==='reload'){\
+      const edits=new WeakSet(),mark=e=>edits.add(e.target);\
+      r.addEventListener('input',mark,true);\
+      r._draftEdits=()=>{r.removeEventListener('input',mark,true);delete r._draftEdits;return edits};\
+    }s.replaceWith('')}</script>";
+
 impl Hooks {
     pub(crate) fn ordinary_inputs_only(&self) -> bool {
         self.ordinary && self.text_reader_only() && self.all_read()
@@ -206,6 +215,12 @@ impl Hooks {
                 "else if(n._change){n._edit=(n._edit||0)+1;p.edit=n._edit;controlOffer(n,p);}",
             );
             let bound_val = pick(self.unbound_text, "value!==undefined&&");
+            let reload = pick(self.persisted_text, "const edited=r._draftEdits?.();");
+            let untouched = if self.persisted_text {
+                "edited&&n.hasAttribute('data-exact-persist')?!edited.has(n):cur===cold"
+            } else {
+                "cur===cold"
+            };
             let discrete = pick(
                 self.checked || self.range || self.calendar || self.select,
                 "if(n._control!==2){controlPublish(n,value,shape);continue;}",
@@ -224,12 +239,13 @@ impl Hooks {
             format!(
                 "let controlEarly=[];\
                  function controlActivate(){{\
+                   {reload}\
                    const items=controlEarly;controlEarly=null;if(!items?.length)return;\
                    const active=document.activeElement,reads=items.map(([n,v,s])=>[n,v,s,controlRead(n)]),deliveries=[];let last;\
                    for(const [n,value,shape,p]of reads){{\
                      {discrete}\
                      n.model=value;const cur=p.value,cold=n.defaultValue;\
-                     if(cur===cold){{if({bound_val}cur!==value)controlRepair(n,true);continue;}}\
+                     if({untouched}){{if({bound_val}cur!==value)controlRepair(n,true);continue;}}\
                      {editable_guard}\
                      {unread}\
                      if(n===active){{n._hold=true;n.addEventListener('keyup',e=>{{if(!e.isComposing)controlRelease(n);}});n.addEventListener('blur',()=>controlRelease(n));if(cur!==value){{{focused}{hold_offer}}}continue;}}\
@@ -379,7 +395,7 @@ impl Hooks {
             let editor = pick(self.text, "if(n._control===2)controlEditor(n);else ");
             let gesture = pick(self.range_cancel, "if(n.type==='range'&&n._change){n.onpointerdown=controlNextEdit;n.onpointercancel=()=>controlCancel(n)}");
             let escape = pick(self.select_change, "if(n.localName==='select'&&n._change)n.onkeydown=e=>{if(e.key==='Escape'&&n._offer)controlCancel(n)};");
-            let change = pick(self.change, "n._change=events?.find(e=>e.event[0]==='change')?.press||(row.event?.[0]==='change'?row.press:null);if(n._change){n.onchange=e=>controlRun(n,e,n._change);if(n._control===1)n.onblur=()=>{if(n._offer)controlOffer(n,null)};}");
+            let change = self.change_reader();
             let input = pick(self.input, "n._input=events?.find(e=>e.event[0]==='input')?.press||(!row.event&&!events||row.event?.[0]==='input'?row.press:null);");
             hooks.listeners.push_str(&format!("function controlListen(n,row){{const events=row.events;{input}{change}n._reader=n._input||n._change;if(n._reader&&!n.oninput){{{editor}n.oninput=e=>controlRun(n,e,n._input);{gesture}{escape}}}{editable}}}"));
         } else if self.editable {

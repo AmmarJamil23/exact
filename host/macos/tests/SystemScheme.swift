@@ -12,6 +12,7 @@ struct ExactWindowRect {
 struct ExactWindowFrames {
   let session, content, display: ExactWindowRect
   let content_safe: ExactSafeAreaInsets
+  let page_zoom: Double
 }
 
 @MainActor func reportWindowInsets(

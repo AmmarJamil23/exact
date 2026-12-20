@@ -67,6 +67,13 @@ pub(super) struct Hit {
     pub trailing: bool,
 }
 
+impl Hit {
+    // At a wrap, land on the side of the grapheme we just crossed.
+    fn step(at: usize, trailing: bool) -> Self {
+        Self { at, trailing }
+    }
+}
+
 pub(super) struct Paragraph {
     number: usize,
     start: usize,
@@ -246,9 +253,8 @@ impl<'a> Builder<'a> {
             std::iter::once(number)
                 .chain(suffix)
                 .filter_map(move |index| {
-                    let p = view
-                        .paragraphs
-                        .get(index.checked_sub(view.paragraphs[0].number)?)?;
+                    let offset = index.checked_sub(view.paragraphs[0].number)?;
+                    let p = view.paragraphs.get(offset)?;
                     Some((p, view.revision == revision && index == number))
                 })
         });
@@ -282,7 +288,7 @@ impl<'a> Builder<'a> {
         let text = if deferred {
             Text::Deferred(line.into())
         } else {
-            Text::Local(line.chunks().flat_map(str::encode_utf16).collect())
+            Text::Local(super::utf16(line, |unit| unit))
         };
         // An edit above a paragraph can change its styles without
         // changing the text. Check both before keeping an offscreen row,
@@ -327,9 +333,9 @@ impl<'a> Builder<'a> {
                         format: self.format.clone(),
                         effects,
                     };
-                    prepare
-                        .ok_or(E_UNEXPECTED)?
-                        .paragraph(request, factory, self.queued_span)?
+                    let worker = prepare.ok_or(E_UNEXPECTED)?;
+                    let queued = self.queued_span.map(|span| (span, &self.source));
+                    worker.paragraph(request, factory, queued)?
                 }
                 Text::Local(units) => prepare::layout(
                     factory,
@@ -402,7 +408,7 @@ impl Layout {
         #[cfg(feature = "markdown")]
         let markdown = doc.markdown();
         drop(doc);
-        let active_end = store.active_end(&selection);
+        let (_, active_end) = store.anchor_and_caret(&selection);
         // Reflow can retire every layout while the reader is several
         // screens away from the caret. Keys still need the caret's rows.
         let requested = store.reveal.get();
@@ -734,10 +740,7 @@ impl Layout {
         if inward(&doc, at, start, true).is_none() || !store.direction_known(&doc, at, false) {
             return Err(TS_E_NOLAYOUT.into());
         }
-        Ok(Hit {
-            at,
-            trailing: !start,
-        })
+        Ok(Hit::step(at, !start))
     }
 
     // At a direction boundary two logical offsets can share one x.
@@ -795,10 +798,7 @@ impl Layout {
         if *anchor == at && from != at {
             *anchor = doc.adjacent(next, !forward).map_err(super::position)?;
         }
-        Ok(Hit {
-            at: next,
-            trailing: forward,
-        })
+        Ok(Hit::step(next, forward))
     }
 
     pub fn vertical(
@@ -830,14 +830,8 @@ impl Layout {
                 self.across_break(store, row, true)?
             }
             Err(e) => return Err(e),
-            Ok(next) if next_y < next.y => Hit {
-                at: next.start,
-                trailing: false,
-            },
-            Ok(next) if next_y >= next.y + next.height => Hit {
-                at: next.end(),
-                trailing: false,
-            },
+            Ok(next) if next_y < next.y => Hit::step(next.start, false),
+            Ok(next) if next_y >= next.y + next.height => Hit::step(next.end(), false),
             Ok(next) => next.hit(target, next_y, GXFPF_NEAREST | GXFPF_ROUND_NEAREST)?,
         };
         store.column.set(Some(target));
@@ -1169,7 +1163,7 @@ fn inward(doc: &crate::Document, at: usize, forward: bool, crossing: bool) -> Op
 impl Store {
     fn early_arrow(&self, at: usize, right: bool) -> Option<Hit> {
         let doc = self.document.borrow();
-        // Moving into the letter on this side of the caret cannot
+        // Moving into the grapheme on this side of the caret cannot
         // cross a wrap. The opposite key may enter another row or run.
         let forward = !self.trailing.get();
         let next = doc.adjacent(at, forward).ok()?;
@@ -1177,23 +1171,19 @@ impl Store {
         let index = text.utf16_cu_to_char(at);
         if (1..=64).contains(&at.abs_diff(next)) {
             let other = text.utf16_cu_to_char(next);
-            let letter = text.slice(index.min(other)..index.max(other));
-            if super::edge::letter_rtl(letter.chars()) == Some(right != forward)
+            let cluster = text.slice(index.min(other)..index.max(other));
+            if super::edge::step_rtl(cluster.chars()) == Some(right != forward)
                 && doc.adjacent(next, !forward).ok() == Some(at)
                 && self.direction_known(&doc, at, true)
             {
-                return Some(Hit {
-                    at: next,
-                    trailing: forward,
-                });
+                return Some(Hit::step(next, forward));
             }
         }
         if self.multiline {
             let at = inward(&doc, at, right, false)?;
-            return self.direction_known(&doc, at, false).then_some(Hit {
-                at,
-                trailing: right,
-            });
+            return self
+                .direction_known(&doc, at, false)
+                .then_some(Hit::step(at, right));
         }
         let neighbor = |forward| {
             let next = doc.adjacent(at, forward).ok()?;
@@ -1212,19 +1202,15 @@ impl Store {
             return None;
         }
         let forward = right != rtl;
-        Some(Hit {
-            at: if forward { after } else { before },
-            trailing: forward,
-        })
+        Some(Hit::step(if forward { after } else { before }, forward))
     }
 
-    // UAX #9 I1 and I2 preserve a strong letter's direction inside
-    // an embedding or isolate. Only an override can reverse the letter.
-    fn direction_known(&self, doc: &crate::Document, at: usize, strong: bool) -> bool {
+    // A letter or digit keeps its direction inside embeddings and isolates.
+    fn direction_known(&self, doc: &crate::Document, at: usize, fixed: bool) -> bool {
         let line = doc.text.char_to_line(doc.text.utf16_cu_to_char(at));
         if let Some((revision, number, restricted)) = self.direction_check.get() {
             if revision == doc.revision() && number == line {
-                return strong || !restricted;
+                return fixed || !restricted;
             }
         }
         let mut restricted = false;
@@ -1237,7 +1223,7 @@ impl Store {
         }
         self.direction_check
             .set(Some((doc.revision(), line, restricted)));
-        strong || !restricted
+        fixed || !restricted
     }
 
     pub(super) fn arrow(
@@ -1249,10 +1235,7 @@ impl Store {
     ) -> Result<Hit> {
         let layout = self.key_layout();
         if let Some(range) = collapse {
-            let boundary = Hit {
-                at: if right { range.end } else { range.start },
-                trailing: false,
-            };
+            let boundary = Hit::step(if right { range.end } else { range.start }, false);
             if self.preparing() && !self.is_composing() {
                 let doc = self.document.borrow();
                 let text = &doc.text;
@@ -1273,10 +1256,7 @@ impl Store {
                             || super::edge::base_letter(last))
                         && self.direction_known(&doc, at, false)
                     {
-                        return Ok(Hit {
-                            trailing: right,
-                            ..boundary
-                        });
+                        return Ok(Hit::step(boundary.at, right));
                     }
                 }
             }
@@ -1294,10 +1274,7 @@ impl Store {
                                 .line_steps(p.number, range.start, true, 1)?
                                 .is_some_and(|(stop, _)| stop < range.end));
                     let end = right == forward;
-                    return Ok(Hit {
-                        at: if end { range.end } else { range.start },
-                        trailing: end,
-                    });
+                    return Ok(Hit::step(if end { range.end } else { range.start }, end));
                 }
             } else if self.moved.get() || self.preparing() {
                 return Err(TS_E_NOLAYOUT.into());
@@ -1315,15 +1292,9 @@ impl Store {
         if self.moved.get() || self.preparing() {
             return Err(TS_E_NOLAYOUT.into());
         }
-        let at = self
-            .document
-            .borrow()
-            .adjacent(at, right)
-            .map_err(super::position)?;
-        Ok(Hit {
-            at,
-            trailing: false,
-        })
+        let doc = self.document.borrow();
+        let at = doc.adjacent(at, right).map_err(super::position)?;
+        Ok(Hit::step(at, false))
     }
 
     /// A navigation hint only. Paint still checks the size, font and target.
@@ -1341,16 +1312,8 @@ impl Store {
         let view = self.painted_layout()?;
         let selection = self.selection();
         (selection == view.selection
-            && self.active_end(&selection) == view.active_end
+            && self.anchor_and_caret(&selection).1 == view.active_end
             && self.trailing.get() == view.trailing)
             .then_some((selection, view.active_end))
-    }
-
-    pub(super) fn active_end(&self, selection: &Range<usize>) -> usize {
-        if self.style.get().ase == TS_AE_START {
-            selection.start
-        } else {
-            selection.end
-        }
     }
 }
