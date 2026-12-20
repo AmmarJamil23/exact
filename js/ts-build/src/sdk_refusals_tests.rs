@@ -1,8 +1,8 @@
 //! LLP 1209.001 D3. Use the same frozen installation as the SDK replay matrix.
 //! SDK_MATRIX points to the directory containing package.json and node_modules.
-use crate::admit::decode_line_origins;
+use crate::admit::decode_line_origins_compact;
 use crate::{build_with_output, BuildMode, BuildRequest, Tools};
-use exact_js_admit::admit_source;
+use exact_js_admit::Bundle;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -153,17 +153,23 @@ fn node_errors(message: &str) -> String {
 
 fn census(name: &str, raw: &str, map: &str, inputs: &[&str]) -> String {
     let lines: Vec<_> = raw.split_inclusive('\n').collect();
-    let (origins, locs) = decode_line_origins(map, &lines, inputs).unwrap();
+    let decoded = decode_line_origins_compact(map, &lines, inputs).unwrap();
+    let bundle = Bundle::new(raw);
     let mut groups = BTreeMap::new();
-    let mut base = 0;
-    for group in origins.chunk_by(|a, b| a == b) {
-        let seg = lines[base..base + group.len()].concat();
-        let report = admit_source(&seg, group[0], Default::default());
+    let (mut line, mut byte) = (0, 0);
+    for group in decoded.origins.chunk_by(|a, b| a == b) {
+        let (base, start) = (line, byte);
+        line += group.len();
+        byte += lines[base..line].iter().map(|s| s.len()).sum::<usize>();
+        let Err(report) = bundle.admit_segment(start..byte, group[0], Default::default()) else {
+            continue;
+        };
         for f in report.findings {
             let line = base + f.line;
-            let col = seg[..f.byte_start].rsplit('\n').next().unwrap().len() + 1;
-            let (file, src) = match &locs[line - 1] {
-                Some(loc) => (loc.file.to_str().unwrap(), loc.line.to_string()),
+            let before = &raw[start..start + f.byte_start];
+            let col = before.rsplit('\n').next().unwrap().len() + 1;
+            let (file, src) = match decoded.locs[line - 1] {
+                Some((i, n, _)) => (decoded.sources[i as usize].0.as_ref(), n.to_string()),
                 None => ("generated", "-".into()),
             };
             let key = (f.symbol, file);
@@ -172,7 +178,6 @@ fn census(name: &str, raw: &str, map: &str, inputs: &[&str]) -> String {
                 .or_insert_with(Vec::new)
                 .push(format!("{src}@{line}:{col}"));
         }
-        base += group.len();
     }
     let mut rows = String::new();
     for ((symbol, file), sites) in groups {
@@ -196,7 +201,6 @@ fn fallback(symbol: &str, path: &str) -> &'static str {
         ("Function", "zod/v4/core/util.js") => "yes, allowsEval catches the probe",
         ("Function", "zod/v4/core/doc.js") => "yes, allowsEval gates fast parsing",
         ("Function", "zod/v4/core/compile.js") => "default compile falls back, strict rethrows",
-        ("crypto", "@noble/hashes/esm/crypto.js") => "n/a, local binding shadows crypto",
         ("globalThis.crypto", _) => "no, presence check only",
         ("process", "@noble/hashes/esm/sha2.js" | "zod/v4/core/json-schema-generator.js")
         | ("with", "zod/v4/classic/schemas.js") => "n/a, method name",
@@ -214,12 +218,15 @@ fn fallback(symbol: &str, path: &str) -> &'static str {
 
 #[test]
 fn seeded_census_keeps_later_segments_and_repeated_sites() {
-    let raw = "all[name];\nfunction f(x, k) { return x[k] + x[k] + x.constructor + window; }\n";
-    let map = r#"{"version":3,"sources":["node_modules/dep.js"],"mappings":";AAAA"}"#;
+    let raw = "all[name];\n\
+               function f(x, k) { return x[k] + x[k] + x.constructor + window; }\n\
+               const crypto = {};\ncrypto.constructor;\n";
+    let map = r#"{"version":3,"sources":["node_modules/dep.js"],"mappings":";AAAA;AACA"}"#;
     let rows = census("seed", raw, map, &["node_modules/dep.js"]);
     assert_eq!(
         rows,
-        "seed\t.constructor\tno\t1\tdep.js\t1@2:42\n\
+        "seed\t.constructor\tno\t1\tgenerated\t-@4:7\n\
+         seed\t.constructor\tno\t1\tdep.js\t1@2:42\n\
          seed\t[<dynamic>]\tno, __export reads all[name]\t1\tgenerated\t-@1:4\n\
          seed\t[<dynamic>]\tno\t2\tdep.js\t1@2:28 1@2:35\n"
     );

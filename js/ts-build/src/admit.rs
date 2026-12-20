@@ -231,19 +231,6 @@ fn decode_line_origins_compact<'a>(
     })
 }
 
-#[cfg(test)]
-fn decode_line_origins(
-    map: &str,
-    lines: &[&str],
-    inputs: &[&str],
-) -> Result<(Vec<ModuleOrigin>, Vec<Option<crate::Location>>), BuildError> {
-    let decoded = decode_line_origins_compact(map, lines, inputs)?;
-    let locs = (0..decoded.locs.len())
-        .map(|i| decoded.location(i))
-        .collect();
-    Ok((decoded.origins, locs))
-}
-
 pub fn admit_bundle_with_origins(
     raw: &str,
     map: &str,
