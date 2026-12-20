@@ -1,13 +1,13 @@
 // Deploy source capture, path filtering, bridging links and materialization
 // (LLP 1030.000 D3, LLP 1091 D10, LLP 1156.006.000 D18).
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { refuse } from './deploy-signing.mjs';
 import {
-  assertCapturedPackageDependencies, canonicalPath, capturedPackageCheck, discoverPackageRoots,
+  assertCapturedPackageDependencies, canonicalPath, capturedPackageCheck, capturedPath, discoverPackageRoots,
   inside, installedContractPackage, isUnrelocatableLocalPath, lockArchiveRefs, lockPackageResolutions,
   lstatOrNull, normalizeRelPath, packageLocalSpecs, readBunInstallConfig, realpathOrNull,
   selectedLockPackages, unixPath, unrelocatableContractDependency, validateInstallRootDependencies,
@@ -270,14 +270,14 @@ function contractSources(appDir, exactRoot, env = process.env, compiler = contra
 }
 
 export function assertCapturedContractSources(graph, sourceRoot) {
-  const root = realpathSync.native(sourceRoot);
+  const root = capturedPath(sourceRoot);
   // A consulted path that does not exist is a place resolution looked and
   // found nothing (a nearer install candidate): nothing there to capture.
   const paths = [...graph.sources.filter((source) => source.origin !== 'builtin').map((source) => source.path),
     ...graph.consulted.filter((path) => typeof path !== 'string' || existsSync(path))];
   for (const path of paths) {
     if (typeof path !== 'string' || !isAbsolute(path)) refuse(`${path}: a Contract source is not an absolute filesystem path`);
-    const file = realpathSync.native(path);
+    const file = capturedPath(path);
     // Windows relative() folds case even in a case-sensitive directory.
     if (!inside(root, file) || resolve(root, relative(root, file)) !== file)
       refuse(`${path}: a Contract source outside the captured snapshot`);

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import { assertCapturedPackageDependencies, contractCompiler, defaultDeployCache, disposeSnapshot, materializeSnapshot, snapshotOf, sourcePaths } from './deploy.mjs';
+import { assertCapturedContractSources, assertCapturedPackageDependencies, contractCompiler, defaultDeployCache, disposeSnapshot, materializeSnapshot, snapshotOf, sourcePaths } from './deploy.mjs';
 import { pinned } from './test-workspace.mjs';
 
 const parent = realpathSync.native(tmpdir());
@@ -1089,3 +1089,22 @@ test('snapshotOf gives two checkouts at the same commits the same id despite dif
     disposeSnapshot(snapB);
   }
 }, 60000);
+
+test.skipIf(sep !== '/')('deploy keeps a literal backslash distinct from a directory separator', () => {
+  const { root, compiler, git, write, commit } = bridgingHarness('literal-');
+  for (const name of ['a/b', 'a\\b']) {
+    const dir = join(root, name);
+    write(join(dir, 'app.contract'), 'app Test\n');
+    write(join(dir, 'app.contract.d.ts'), name);
+    git(dir, 'init', '-q');
+    commit(dir);
+  }
+  const dir = join(root, 'a\\b'), app = { name: 'test', dir, workspace: dir, manifest: {} };
+  const snapshot = snapshotOf(app, { compiler }, dir);
+  try {
+    const captured = materializeSnapshot(snapshot, join(root, 'run'), app);
+    const path = join(captured.app.dir, 'app.contract');
+    assertCapturedContractSources({ sources: [{ path }], consulted: [] }, captured.app.dir);
+    expect(readFileSync(join(captured.app.dir, 'app.contract.d.ts'), 'utf8')).toBe('a\\b');
+  } finally { disposeSnapshot(snapshot); }
+});

@@ -2,6 +2,7 @@
 // (LLP 1030.000 D3, LLP 1091 D10).
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
+import { physicalPath } from './paths.mjs';
 import { refuse } from './deploy-signing.mjs';
 
 const MAX_OVERRIDE_DEPTH = 8;
@@ -18,7 +19,7 @@ export const unixPath = (path) => path.split(sep).join('/');
 
 export function canonicalPath(path) {
   const absolute = resolve(path);
-  try { return realpathSync.native(absolute); } catch {
+  try { return capturedPath(absolute); } catch {
     const parent = dirname(absolute);
     return parent === absolute ? absolute : resolve(canonicalPath(parent), basename(absolute));
   }
@@ -32,8 +33,12 @@ export function lstatOrNull(path) {
   }
 }
 
+// Bun can resolve a POSIX directory named a\b to a different checkout at a/b.
+const physical = path => sep === '/' && path.includes('\\') ? physicalPath(path) : realpathSync.native(path);
+export const capturedPath = path => physical(path) ?? refuse(`${path}: cannot resolve captured source`);
+
 export function realpathOrNull(path) {
-  try { return realpathSync.native(path); }
+  try { return physical(path); }
   catch (error) {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'ELOOP') return null;
     throw error;
@@ -651,7 +656,7 @@ export function validateInstallRootDependencies(root, rootPkg, lock, members) {
 }
 
 export function capturedPackageCheck(root, sourceRoot) {
-  const captured = realpathSync.native(sourceRoot), visited = new Set(), checkedCache = new Map();
+  const captured = capturedPath(sourceRoot), visited = new Set(), checkedCache = new Map();
   const checked = (path) => {
     if (checkedCache.has(path)) return checkedCache.get(path);
     if (!inside(captured, path)) refuse(`${path}: a local package dependency outside the captured snapshot`);
