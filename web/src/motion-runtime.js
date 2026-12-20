@@ -248,6 +248,9 @@ export async function engine({
     else if (prop === 'height') el.style.height = `${val[0]}px`;
   };
 
+  // The first listener sends the whole hit chain. Ancestors hear the same DOM event.
+  const delivered = new WeakSet();
+  const batch = status => ({ status, events: status & 2 ? readGpEvents() : [] });
   const gestureProgram = {
     registerDsl(node, dsl) {
       return w.m_gp_register_dsl?.(node, put(dsl ?? '')) ?? 0;
@@ -267,29 +270,25 @@ export async function engine({
     /*photo{*/registerPhotoDrag(node) { return w.m_gp_register_photo_drag(node); },
     cancelPointer(id) { w.m_gp_cancel_pointer(id); },/*}else{*//*}photo*/
     remove(programId) {
-      const status = w.m_gp_remove?.(programId) ?? 0;
-      return { status, events: status & 2 ? readGpEvents() : [] };
+      return batch(w.m_gp_remove?.(programId) ?? 0);
     },
     touchAction(node) {
       return touchActionCss(w.m_gp_touch_action?.(node) ?? 0x3f);
     },
     pointer(pointerId, phase, x, y, timeS, hitChain = [], edgeLeading = Infinity, edgeTrailing = Infinity) {
-      if (!w.m_gp_pointer) return { status: 0, events: [] };
+      if (!w.m_gp_pointer) return batch(0);
       const hitLen = phase === 0 ? putF64(hitChain) : 0;
-      const status = w.m_gp_pointer(pointerId, phase, x, y, timeS, edgeLeading, edgeTrailing, hitLen);
-      return { status, events: status & 2 ? readGpEvents() : [] };
+      return batch(w.m_gp_pointer(pointerId, phase, x, y, timeS, edgeLeading, edgeTrailing, hitLen));
     },
     advance(timeS) {
-      const status = w.m_gp_advance?.(timeS) ?? 0;
-      return { status, events: status & 2 ? readGpEvents() : [] };
+      return batch(w.m_gp_advance?.(timeS) ?? 0);
     },
     nextDeadline() {
       const d = w.m_gp_next_deadline?.() ?? -1;
       return d < 0 ? null : d;
     },
     cancelNode(node) {
-      const status = w.m_gp_cancel_node?.(node) ?? 0;
-      return { status, events: status & 2 ? readGpEvents() : [] };
+      return batch(w.m_gp_cancel_node?.(node) ?? 0);
     },
     attachProgram(el, programId, { onEvent, onPresent, onHaptic, onCommit, ancestorScrollAxes, cancelNodeOnDetach, handleBinding } = {}) {
       const id = handleBinding?.node ?? viewId(el);
@@ -368,9 +367,10 @@ export async function engine({
       const onPointer = (e) => {
         if (e.type === 'lostpointercapture' && e.target && e.target !== el) return;
         const phase = PHASE[e.type];
-        if (phase == null) return;
+        if (phase == null || delivered.has(e)) return;
         const point = handleBinding ? handleBinding.sample(e, phase) : e;
         if (!point) return;
+        delivered.add(e);
         if (phase === 0) { try { el.setPointerCapture?.(e.pointerId); } catch {} }
         const timeS = (typeof e.timeStamp === 'number' && Number.isFinite(e.timeStamp) && e.timeStamp >= 0 ? e.timeStamp : now()) / 1000;
         const [lead, trail] = phase === 0 ? edgeDistances(e) : [Infinity, Infinity];

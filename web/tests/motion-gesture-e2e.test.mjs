@@ -15,7 +15,10 @@ function makeFakeElement(id) {
     listeners: new Map(),
     addEventListener(t, fn) { this.listeners.set(t, fn); },
     removeEventListener(t, fn) { if (this.listeners.get(t) === fn) this.listeners.delete(t); },
-    dispatch(e) { this.listeners.get(e.type)?.(e); },
+    dispatch(e) {
+      this.listeners.get(e.type)?.(e);
+      this.parentElement?.dispatch(e);
+    },
   };
 }
 
@@ -98,36 +101,24 @@ describe('Real exact-web-motion WASM + web/src/motion-runtime.js E2E (LLP 1215.0
       mo.flush();
       mo.swipe(card);
       expect(card.style.touchAction).toBe('pan-y pinch-zoom');
+      function swipe(pointerId, start, down, first, last) {
+        nowMs = start;
+        for (const [type, clientX] of [['pointerdown', down], ['pointermove', first],
+          ['pointermove', last], ['pointerup', last]]) {
+          card.dispatch({ type, pointerId, clientX, clientY: 50, timeStamp: nowMs });
+          nowMs += 15;
+        }
+      }
       // Starting inside the 20px leading edge yields to system back.
-      nowMs = 100;
-      card.dispatch({ type: 'pointerdown', pointerId: 2, clientX: 10, clientY: 50, timeStamp: 100 });
-      nowMs = 115;
-      card.dispatch({ type: 'pointermove', pointerId: 2, clientX: 25, clientY: 50, timeStamp: 115 });
-      nowMs = 130;
-      card.dispatch({ type: 'pointermove', pointerId: 2, clientX: 140, clientY: 50, timeStamp: 130 });
-      nowMs = 145;
-      card.dispatch({ type: 'pointerup', pointerId: 2, clientX: 140, clientY: 50, timeStamp: 145 });
+      swipe(2, 100, 10, 25, 140);
       expect(swipeFired).toBe(0);
-      // Starting past 20px recognizes & fires swipe.
-      nowMs = 200;
-      card.dispatch({ type: 'pointerdown', pointerId: 3, clientX: 40, clientY: 50, timeStamp: 200 });
-      nowMs = 215;
-      card.dispatch({ type: 'pointermove', pointerId: 3, clientX: 55, clientY: 50, timeStamp: 215 });
-      nowMs = 230;
-      card.dispatch({ type: 'pointermove', pointerId: 3, clientX: 170, clientY: 50, timeStamp: 230 });
-      nowMs = 245;
-      card.dispatch({ type: 'pointerup', pointerId: 3, clientX: 170, clientY: 50, timeStamp: 245 });
+
+      // The sheet also hears the card's events. A second down would cancel the swipe.
+      card.parentElement = sheet;
+      swipe(3, 200, 40, 55, 170);
       expect(swipeFired).toBe(1);
-      // Disabled element refuses commit dispatch (P13 guard).
       card.closest = (sel) => (sel === '[disabled]' ? card : null);
-      nowMs = 300;
-      card.dispatch({ type: 'pointerdown', pointerId: 4, clientX: 40, clientY: 50, timeStamp: 300 });
-      nowMs = 315;
-      card.dispatch({ type: 'pointermove', pointerId: 4, clientX: 55, clientY: 50, timeStamp: 315 });
-      nowMs = 330;
-      card.dispatch({ type: 'pointermove', pointerId: 4, clientX: 170, clientY: 50, timeStamp: 330 });
-      nowMs = 345;
-      card.dispatch({ type: 'pointerup', pointerId: 4, clientX: 170, clientY: 50, timeStamp: 345 });
+      swipe(4, 300, 40, 55, 170);
       expect(swipeFired).toBe(1);
       card.closest = undefined;
 
