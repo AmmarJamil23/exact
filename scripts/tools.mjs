@@ -19,7 +19,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { accessSync, chmodSync, constants, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -656,10 +656,9 @@ async function installSet(origin, cache, id, bytes, manifest) {
       // A simultaneous fetch may have published the same complete set.
       if (!['ENOTEMPTY', 'EEXIST', 'EPERM'].includes(error.code) ||
           !readFileSync(resolve(entry, 'manifest.json')).equals(bytes)) throw error;
-      // Restore any cached product that disappeared between runs.
-      for (const { file } of Object.values(manifest.products)) {
-        try { linkSync(resolve(temp, file), resolve(entry, file)); }
-        catch (linkError) { if (linkError.code !== 'EEXIST') throw linkError; }
+      // A restored cache may have lost a file or its execute bit.
+      for (const [name, product] of Object.entries(manifest.products)) {
+        if (!productFile({ dir: entry }, name, product)) renameSync(resolve(temp, name), resolve(entry, name));
       }
     }
   } finally { rmSync(temp, { recursive: true, force: true }); }

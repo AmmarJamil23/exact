@@ -113,7 +113,6 @@ test('publish exposes a verified manifest and complete blobs before updating eit
 test('fetch authenticates the whole set before the cache can run it and falls back from HEAD to matching recent inputs', async () => {
   const m = machine([], { rust: false }), { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const triple = hostTriple(), base = `.exact/tools/${triple}`, dir = resolve(m.env.HOME, 'origin');
-  const cache = resolve(m.env.HOME, '.cache/exact/tools', triple);
   mkdirSync(dir);
   const origin = new DirectoryOrigin(dir), requests = [];
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
@@ -139,7 +138,7 @@ test('fetch authenticates the whole set before the cache can run it and falls ba
     assert.equal(requests.some(path => path.includes('/blobs/')), false);
     writeFileSync(origin.path(blobPath(sha(wasm))), Buffer.alloc(wasm.length));
     await assert.rejects(fetchSet(), /motion.wasm differs/);
-    assert.deepEqual(readdirSync(cache), []);
+    assert.deepEqual(readdirSync(m.cache), []);
     assert.equal(requests.includes(`${base}/recent.json`), false);
     writeFileSync(origin.path(blobPath(sha(wasm))), wasm);
     const stale = await publish(head, { ...products, contract: { ...product, inputs: [[ours[0][0], '0'.repeat(64)]] } });
@@ -148,15 +147,16 @@ test('fetch authenticates the whole set before the cache can run it and falls ba
     await origin.put(`${base}/recent.json`, Buffer.from(JSON.stringify([stale, good])));
     requests.length = 0;
     assert.deepEqual(await Promise.all([fetchSet(), fetchSet()]), [true, true]);
-    assert.deepEqual(readdirSync(cache), [good]);
+    assert.deepEqual(readdirSync(m.cache), [good]);
     const distinct = [...new Set(requests)];
     assert.deepEqual(distinct.slice(0, 4), [`${base}/commits/${head}.json`, `${base}/manifests/${stale}.json`, `${base}/recent.json`, `${base}/manifests/${good}.json`]);
     assert.deepEqual(readFileSync(fromSets('contract', env).path), tool);
     assert.deepEqual(readFileSync(fromSets('motion.wasm', env).path), wasm);
-    rmSync(resolve(cache, good, 'contract'));
-    assert.equal(await fetchSet(), true);
-    server.stop(true);
-    assert.deepEqual(readFileSync(fromSets('contract', env).path), tool);
+    for (const damage of process.platform === 'win32' ? [rmSync] : [rmSync, path => chmodSync(path, 0o644)]) {
+      damage(resolve(m.cache, good, 'contract'));
+      assert.equal(await fetchSet(), true);
+      assert.deepEqual(readFileSync(fromSets('contract', env, false).path), tool);
+    }
   } finally { server.stop(true); m.done(); }
 }, 60000);
 
