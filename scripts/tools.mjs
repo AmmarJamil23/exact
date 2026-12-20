@@ -326,12 +326,20 @@ function recordMetadata(root, env) {
   return { metadata: { record: JSON.parse(text), inputs }, dirs };
 }
 
+const inputsValid = inputs => Array.isArray(inputs) && inputs.length > 0 && inputs.every(pair => Array.isArray(pair) && pair.length === 2) &&
+  inputs.every(([file, hash]) => typeof file === 'string' && typeof hash === 'string' && !file.includes(':') &&
+    !file.split(/[\\/]/).some(part => !part || part === '.' || part === '..') && /^[0-9a-f]{64}$/.test(hash));
+
 /** The Cargo metadata the set the web compiler is taken from recorded for `WEB_CRATES` (null when its inputs differ
  * here), in this checkout's paths: what the web build reads in place of asking Cargo (D5). */
 export function setMetadata(set, root = ROOT) {
-  const recorded = set?.manifest.metadata;
-  if (!recorded || recorded.inputs.some(([file, bytes]) => digest(resolve(root, file)) !== bytes)) return null;
-  const metadata = JSON.parse(JSON.stringify(recorded.record).split('<root>').join(JSON.stringify(root).slice(1, -1)));
+  const { inputs, record } = set?.manifest.metadata ?? {};
+  const rows = list => Array.isArray(list) && list.every(item => typeof item?.id === 'string');
+  if (!inputsValid(inputs) || !rows(record?.packages) || !rows(record.resolve?.nodes) ||
+      !record.packages.every(pkg => pkg.source || typeof pkg.manifest_path === 'string') ||
+      !WEB_CRATES.every(name => record.packages.some(pkg => pkg.name === name)) ||
+      inputs.some(([file, bytes]) => digest(resolve(root, file)) !== bytes)) return null;
+  const metadata = JSON.parse(JSON.stringify(record).split('<root>').join(JSON.stringify(root).slice(1, -1)));
   return { ...metadata, workspace_root: root, target_directory: resolve(root, 'target') };
 }
 
@@ -645,8 +653,6 @@ function recentList(list) {
 
 function checkToolFiles(manifest) {
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(manifest.commit)) throw new Error('invalid Git commit in signed tool manifest');
-  const inputsValid = inputs => Array.isArray(inputs) && inputs.length > 0 && inputs.every(([file, hash]) =>
-    typeof file === 'string' && !file.includes(':') && !file.split(/[\\/]/).some(part => !part || part === '.' || part === '..') && /^[0-9a-f]{64}$/.test(hash));
   for (const [name, product] of Object.entries(manifest.products)) {
     if (!TOOL_FILES.includes(name) || product.file !== name || !Number.isSafeInteger(product.size) || product.size < 1 ||
         !/^[0-9a-f]{64}$/.test(product.sha256) || !inputsValid(product.inputs)) throw new Error(`invalid product in signed tool manifest: ${name}`);

@@ -43,6 +43,8 @@ function machine(sets, { rust, crates = ['contract'] }) {
 
 const ours = ['rust-toolchain.toml', 'contract/syntax/src'].map(file => [file, digest(resolve(ROOT, file))]);
 
+const record = { packages: WEB_CRATES.map(name => ({ id: name, name, manifest_path: '<root>/Cargo.toml' })), resolve: { nodes: [] } };
+
 function debugCompiler(target, name, source = resolve(target, 'compiler source.rs'), contents = '') {
   const debug = resolve(target, 'debug', name + EXE);
   mkdirSync(dirname(debug), { recursive: true });
@@ -163,7 +165,7 @@ test('fetch authenticates the whole set before the cache can run it and falls ba
     const name = 'exact-web-js', web = { ...product, file: name, crate: name, closure: lockClosure(ROOT, name) };
     writeFileSync(resolve(dir, name), tool);
     const publishWeb = inputs => publishToolSet(origin, { dir, manifest: { version: 1, triple, source: 'built', commit: head,
-      products: { [name]: web }, metadata: { inputs, record: {} } } }, privateKey);
+      products: { [name]: web }, metadata: { inputs, record } } }, privateKey);
     const matching = await publishWeb(ours);
     const outdated = await publishWeb([['Cargo.lock', '0'.repeat(64)]]);
     await fetchToolSet(mirror, name, [publicKey], env, { requireMetadata: true });
@@ -687,9 +689,14 @@ test.skipIf(process.platform === 'win32')('the gallery selects compilers against
 });
 
 test('web metadata uses the literal checkout path even when it contains replacement patterns', () => {
-  const root = resolve(tmpdir(), "SDK $$ $& $'");
-  const metadata = { inputs: [], record: { packages: [{ manifest_path: '<root>/Cargo.toml' }] } };
-  assert.equal(setMetadata({ manifest: { metadata } }, root).packages[0].manifest_path, `${root}/Cargo.toml`);
+  const root = mkdtempSync(resolve(tmpdir(), "SDK $$ $& $'"));
+  try {
+    const [file] = ours[0];
+    copyFileSync(resolve(ROOT, file), resolve(root, file));
+    const metadata = { inputs: [ours[0]], record };
+    const path = setMetadata({ manifest: { metadata } }, root).packages[0].manifest_path;
+    assert.equal(path, record.packages[0].manifest_path.replace('<root>', () => root));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('when a cached compiler disappears, the next matching set supplies it', () => {
@@ -714,7 +721,7 @@ test('web setup accepts a complete matching tool set for a Contract app and keep
       writeFileSync(m.bin(file), '', { mode: 0o755 });
       manifest.products[file] = { ...manifest.products.contract, file };
     }
-    manifest.metadata = { record: { packages: [], resolve: { nodes: [] } }, inputs: ours };
+    manifest.metadata = { record, inputs: ours };
     writeFileSync(receipt, JSON.stringify(manifest));
     const app = resolve(m.env.HOME, 'starter'), script = resolve(app, 'web/build.rs');
     mkdirSync(resolve(app, 'web'), { recursive: true });
@@ -741,6 +748,12 @@ test('web setup accepts a complete matching tool set for a Contract app and keep
     rmSync(m.bin('motion.wasm'));
     needsRust();
     writeFileSync(m.bin('motion.wasm'), '');
+    for (const inputs of [[], [null], [[...ours[0], 1]], [[ours[0][0], { toString: 'x' }]]])
+      assert.equal(setMetadata({ manifest: { metadata: { record, inputs } } }), null);
+    for (const entry of [null, { ...record, packages: record.packages.slice(1) },
+      { ...record, packages: WEB_CRATES.map(name => ({ id: name, name })) },
+      { ...record, packages: [...record.packages, null] }, { ...record, resolve: { nodes: [null] } }])
+      assert.equal(setMetadata({ manifest: { metadata: { record: entry, inputs: ours } } }), null);
     manifest.metadata.inputs = [[ours[0][0], '0'.repeat(64)]];
     writeFileSync(receipt, JSON.stringify(manifest));
     needsRust();
