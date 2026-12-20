@@ -4,6 +4,25 @@
 use super::*;
 
 #[test]
+fn frame_help_distinguishes_the_reader_from_the_navigation_root() {
+    let mut names = vec!["navigate", "FrameNavigation", "partition", "newwindow"];
+    let text = stdout(&vocab(&names));
+    names.push("--json");
+    let docs: Value = serde_json::from_str(&stdout(&vocab(&names))).unwrap();
+    let nav = &docs[0]["attribute"];
+    assert!(nav["note"].as_str().unwrap().contains("navigation root"));
+    let frame = nav["iframe"].as_str().unwrap();
+    for term in ["destination", "preventDefault()", "load="] {
+        assert!(frame.contains(term), "{frame}");
+    }
+    assert_eq!(text.matches(frame).count(), 2);
+    for entry in docs.as_array().unwrap() {
+        let help = entry.to_string();
+        assert!(help.contains("AppKit") && help.contains("UIKit"), "{help}");
+    }
+}
+
+#[test]
 fn search_tab_help_distinguishes_placement_from_focus() {
     let text = stdout(&vocab(&["search"]));
     let help = text.split_whitespace().collect::<Vec<_>>().join(" ");
