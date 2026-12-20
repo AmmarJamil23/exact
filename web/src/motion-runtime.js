@@ -243,9 +243,8 @@ export async function engine({
     if (!el?.style) return;
     if (held && (!held[prop] || held[prop].painted !== el.style[prop])) held[prop] = { start: el.style[prop] };
     if (prop === 'translate') el.style.translate = `${val[0]}px ${val[1]}px`;
-    else if (prop === 'scale') el.style.scale = `${val[0]}`;
+    else if (prop === 'scale' || prop === 'opacity') el.style[prop] = String(val[0]);
     else if (prop === 'rotate') el.style.rotate = `${val[0]}deg`;
-    else if (prop === 'opacity') el.style.opacity = `${val[0]}`;
     else if (prop === 'height') el.style.height = `${val[0]}px`;
     if (held) held[prop].painted = el.style[prop];
   };
