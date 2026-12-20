@@ -575,46 +575,15 @@ pub(super) fn subst_stmts<T: SubstitutionValue>(
                 curried,
                 binding,
                 span,
-            } => {
-                let (params, rest) = body.split_at(args.len().min(body.len()));
-                let mut inner: Vec<Stmt> = params
-                    .iter()
-                    .map(|st| match st {
-                        Stmt::Let { name, expr, span } => Stmt::Let {
-                            name: name.clone(),
-                            expr: subst_expr(expr, s),
-                            span: *span,
-                        },
-                        other => other.clone(),
-                    })
-                    .collect();
-                let tail = match s.callee {
-                    Some((map, _)) => {
-                        let mut deep = Subst {
-                            map,
-                            free: OnceCell::new(),
-                            binders: Vec::new(),
-                            ..*s
-                        };
-                        subst_stmts(rest, &mut deep, names)
-                    }
-                    None => copy_lifted(rest),
-                };
-                if inner.is_empty() {
-                    inner = tail;
-                } else {
-                    inner.extend(tail);
-                }
-                Stmt::Call {
-                    action: names.get(action).unwrap_or(action).clone(),
-                    args: s.expressions(args),
-                    body: inner,
-                    authored: *authored,
-                    curried: *curried,
-                    binding: *binding,
-                    span: *span,
-                }
-            }
+            } => Stmt::Call {
+                action: names.get(action).unwrap_or(action).clone(),
+                args: s.expressions(args),
+                body: subst_body(body, args.len(), s, names),
+                authored: *authored,
+                curried: *curried,
+                binding: *binding,
+                span: *span,
+            },
             Stmt::If {
                 cond,
                 then,
@@ -637,6 +606,45 @@ pub(super) fn subst_stmts<T: SubstitutionValue>(
     }
     s.binders.truncate(depth);
     out
+}
+
+// Keep call parameters off the stack while descending through a branch.
+fn subst_body<T: SubstitutionValue>(
+    body: &[Stmt],
+    arity: usize,
+    s: &mut Subst<'_, T>,
+    names: &BTreeMap<String, String>,
+) -> Vec<Stmt> {
+    let (params, rest) = body.split_at(arity.min(body.len()));
+    let mut inner: Vec<Stmt> = params
+        .iter()
+        .map(|st| match st {
+            Stmt::Let { name, expr, span } => Stmt::Let {
+                name: name.clone(),
+                expr: subst_expr(expr, s),
+                span: *span,
+            },
+            other => other.clone(),
+        })
+        .collect();
+    let tail = match s.callee {
+        Some((map, _)) => {
+            let mut deep = Subst {
+                map,
+                free: OnceCell::new(),
+                binders: Vec::new(),
+                ..*s
+            };
+            subst_stmts(rest, &mut deep, names)
+        }
+        None => copy_lifted(rest),
+    };
+    if inner.is_empty() {
+        tail
+    } else {
+        inner.extend(tail);
+        inner
+    }
 }
 
 // Keep iterator frames out of nested match arms.
