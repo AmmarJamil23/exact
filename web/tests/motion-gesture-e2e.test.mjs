@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { engine } from '../src/motion-runtime.js';
+import { engine, mountMotion } from '../src/motion-runtime.js';
 import { publishGestures } from './support/browser.mjs';
 
 let wasmBytes;
@@ -15,7 +15,10 @@ function makeFakeElement(id) {
     listeners: new Map(),
     addEventListener(t, fn) { this.listeners.set(t, fn); },
     removeEventListener(t, fn) { if (this.listeners.get(t) === fn) this.listeners.delete(t); },
-    dispatch(e) { this.listeners.get(e.type)?.(e); },
+    dispatch(e) {
+      this.listeners.get(e.type)?.(e);
+      this.parentElement?.dispatch(e);
+    },
   };
 }
 
@@ -24,6 +27,8 @@ describe('Real exact-web-motion WASM + web/src/motion-runtime.js E2E (LLP 1215.0
     const animateOps = [];
     const sheet = makeFakeElement('sheet-7');
     const card = makeFakeElement('card-8');
+    const scope = makeFakeElement('window');
+    card.ownerDocument = { defaultView: scope };
     const views = new Map([[7, sheet], [8, card]]);
     const idMap = new Map([[sheet, 7], [card, 8]]);
 
@@ -98,36 +103,26 @@ describe('Real exact-web-motion WASM + web/src/motion-runtime.js E2E (LLP 1215.0
       mo.flush();
       mo.swipe(card);
       expect(card.style.touchAction).toBe('pan-y pinch-zoom');
+      function swipe(pointerId, start, down, first, last) {
+        nowMs = start;
+        for (const [type, clientX] of [['pointerdown', down], ['pointermove', first],
+          ['pointermove', last], ['pointerup', last]]) {
+          const source = type === 'pointerdown' ? card : scope;
+          source.dispatch({ type, pointerId, clientX, clientY: 50, timeStamp: nowMs });
+          nowMs += 15;
+        }
+      }
       // Starting inside the 20px leading edge yields to system back.
-      nowMs = 100;
-      card.dispatch({ type: 'pointerdown', pointerId: 2, clientX: 10, clientY: 50, timeStamp: 100 });
-      nowMs = 115;
-      card.dispatch({ type: 'pointermove', pointerId: 2, clientX: 25, clientY: 50, timeStamp: 115 });
-      nowMs = 130;
-      card.dispatch({ type: 'pointermove', pointerId: 2, clientX: 140, clientY: 50, timeStamp: 130 });
-      nowMs = 145;
-      card.dispatch({ type: 'pointerup', pointerId: 2, clientX: 140, clientY: 50, timeStamp: 145 });
+      swipe(2, 100, 10, 25, 140);
       expect(swipeFired).toBe(0);
-      // Starting past 20px recognizes & fires swipe.
-      nowMs = 200;
-      card.dispatch({ type: 'pointerdown', pointerId: 3, clientX: 40, clientY: 50, timeStamp: 200 });
-      nowMs = 215;
-      card.dispatch({ type: 'pointermove', pointerId: 3, clientX: 55, clientY: 50, timeStamp: 215 });
-      nowMs = 230;
-      card.dispatch({ type: 'pointermove', pointerId: 3, clientX: 170, clientY: 50, timeStamp: 230 });
-      nowMs = 245;
-      card.dispatch({ type: 'pointerup', pointerId: 3, clientX: 170, clientY: 50, timeStamp: 245 });
+
+      // The down bubbles to the sheet. Only the card tracks the swipe outside its bounds.
+      card.parentElement = sheet;
+      swipe(3, 200, 40, 55, 170);
       expect(swipeFired).toBe(1);
-      // Disabled element refuses commit dispatch (P13 guard).
+      expect(scope.listeners.size).toBe(0);
       card.closest = (sel) => (sel === '[disabled]' ? card : null);
-      nowMs = 300;
-      card.dispatch({ type: 'pointerdown', pointerId: 4, clientX: 40, clientY: 50, timeStamp: 300 });
-      nowMs = 315;
-      card.dispatch({ type: 'pointermove', pointerId: 4, clientX: 55, clientY: 50, timeStamp: 315 });
-      nowMs = 330;
-      card.dispatch({ type: 'pointermove', pointerId: 4, clientX: 170, clientY: 50, timeStamp: 330 });
-      nowMs = 345;
-      card.dispatch({ type: 'pointerup', pointerId: 4, clientX: 170, clientY: 50, timeStamp: 345 });
+      swipe(4, 300, 40, 55, 170);
       expect(swipeFired).toBe(1);
       card.closest = undefined;
 
@@ -225,4 +220,45 @@ test('spring velocity requires two CSS numbers', async () => {
 test('the spring function is case insensitive when measuring a percentage', async () => {
   const [lower, upper] = await translationFrames([['10%', '0px'], ['10%', '0px', null, '-EXACT-SPRING']]);
   expect(upper.duration).toBe(lower.duration);
+});
+
+test.each(['photo-transform()', 'photo-transform(cx=320, cy=240)'])('%s keeps the pinch centred after a release replaces the style', async dsl => {
+  const el = makeFakeElement(1);
+  el.getAttribute = key => key === 'data-exact-gesture' ? dsl : null;
+  const releases = [];
+  el.getBoundingClientRect = () => ({left: 80, top: 40, width: 480, height: 400});
+  el.$trelease = x => {
+    releases.push(x);
+    el.style.touchAction = '';
+    el.style.translate = '0px 0px';
+  };
+  const clock = { agent: true, now: 0 };
+  const wasmUrl = URL.createObjectURL(new Blob([wasmBytes]));
+  let host;
+  try {
+    host = await mountMotion({querySelectorAll: () => [el]}, {clock, wasmUrl});
+    for (const [distance, end] of [[96, 'pointerup'], [48, 'pointercancel'], [24, 'pointerup']]) {
+      for (const [type, x] of [['pointerdown', 150], ['pointermove', 144],
+        ['pointermove', 144 - distance], [end, 144 - distance]]) {
+        clock.now += 200;
+        el.dispatch({type, pointerId: 1, clientX: x, clientY: 0, timeStamp: clock.now});
+      }
+      await Promise.resolve();
+      expect(el.style.translate).toBe('0px 0px');
+      expect(el.style.touchAction).toBe('none');
+    }
+    expect(releases).toEqual([-96, -24]);
+    for (const [type, radius] of [['pointerdown', 40], ['pointermove', 52], ['pointermove', 88]]) {
+      clock.now += 200;
+      for (const sign of [-1, 1]) {
+        el.dispatch({type, pointerId: sign + 2, clientX: 320 + sign * radius, clientY: 240, timeStamp: clock.now});
+      }
+    }
+    expect(Number(el.style.scale)).toBeCloseTo(2.2);
+    for (const value of el.style.translate.split(' ')) expect(parseFloat(value)).toBeCloseTo(0);
+  } finally {
+    host?.close();
+    URL.revokeObjectURL(wasmUrl);
+  }
+  expect(el.style.touchAction).toBe('auto');
 });
