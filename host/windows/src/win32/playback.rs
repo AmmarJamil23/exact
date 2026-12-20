@@ -4,8 +4,9 @@
 mod audio;
 
 use crate::{AudioEvent, AudioFiles, AudioTrack};
-pub(super) use audio::media_key;
 use audio::State;
+pub(crate) use audio::Status;
+pub(super) use audio::{button, media_key};
 use std::{
     sync::{mpsc, Arc, Mutex},
     thread,
@@ -28,6 +29,7 @@ impl Playback {
         scope: &'scope thread::Scope<'scope, '_>,
         files: AudioFiles,
         wake: impl Fn() + Send + Sync + 'static,
+        publish: impl Fn(Option<bool>) + Send + 'scope,
     ) -> Self {
         let (signal, incoming) = mpsc::sync_channel(1);
         let state = Arc::new(Mutex::new(State::default()));
@@ -44,7 +46,10 @@ impl Playback {
                 if current.as_ref().is_some_and(|p: &Player| p.load != load) {
                     current = None;
                 }
-                let Some(track) = track else { continue };
+                let Some(track) = track else {
+                    publish(None);
+                    continue;
+                };
                 let mailbox = shared.clone();
                 let notify = wake.clone();
                 let finish = Arc::new(move |event| {
@@ -52,18 +57,16 @@ impl Playback {
                         notify();
                     }
                 });
+                let latest =
+                    |state: &State| state.load == load && state.track.as_ref() == Some(&track);
                 let result = match &current {
                     Some(active) if track.paused => active.player.Pause(),
                     Some(active) => active.player.Play(),
-                    None if track.paused => continue,
+                    None if track.paused => Ok(()),
                     None => runtime.clone().and_then(|_| {
                         let file = files.get(&track.source).ok_or_else(Error::empty)?;
                         let active = Player::open(load, file, finish.clone())?;
-                        let still_playing = {
-                            let state = shared.lock().unwrap();
-                            state.load == load && state.track.as_ref() == Some(&track)
-                        };
-                        if still_playing {
+                        if latest(&shared.lock().unwrap()) {
                             active.player.Play()?;
                             current = Some(active);
                         }
@@ -73,6 +76,12 @@ impl Playback {
                 if result.is_err() {
                     current = None;
                     finish(AudioEvent::Error);
+                }
+                let mut state = shared.lock().unwrap();
+                if latest(&state) {
+                    let status = state.session(current.is_some());
+                    drop(state);
+                    publish(status);
                 }
             }
             drop(current);

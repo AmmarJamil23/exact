@@ -568,17 +568,21 @@ object AndroidHybridRegressionTest {
             text = "A line\nwith several words"
         }
         scene.nodes[1] = label
-        fun style(flags: Int, lines: Int = 0) {
+        fun style(flags: Int, lines: Int = 0, spacing: Float = 0f) {
             label.singleLineState = 2
             val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
             buf.putLong(1L).putInt(1).put(0.toByte())
             buf.putInt(1).putInt(1).putInt(0).putInt(0)
             buf.putInt(1).putInt(1).put(MASK_TEXT_STYLE.toByte())
             buf.putInt(0).putFloat(16f).putShort(400.toShort()).putFloat(24f)
-            buf.put(0.toByte()).put(flags.toByte()).putFloat(1f).put(0.toByte()).putShort(0.toShort())
+            val alignment = if (spacing != 0f) 0x81 else 1
+            buf.put(alignment.toByte()).put(flags.toByte()).putFloat(1f).put(0.toByte()).putShort(0.toShort())
             if (lines > 1) buf.putInt(lines)
+            if (spacing != 0f) buf.putFloat(spacing)
             repeat(4) { buf.putInt(0) }
             scene.applyDelta(buf.bytes())
+            requireHybridEquals(1, label.textAlign, "keep centre alignment")
+            requireHybridEquals(spacing, label.letterSpacing, "apply and clear spacing")
             requireHybridEquals(if (label.singleLine) 1 else lines, label.maxLines, "line limit")
             requireHybridEquals(0, label.singleLineState, "discard the previous wrap decision")
         }
@@ -588,6 +592,9 @@ object AndroidHybridRegressionTest {
         style(0x4f)
         check(label.singleLine && !label.ellipsize)
         style(0x8f, 2)
+        style(0x8f, 3)
+        style(0x8f, 3, 6f)
+        style(0x8f, 3, -0.5f)
         style(0x8f, 3)
         check(!label.singleLine && label.ellipsize)
         requireHybridEquals(label.text, label.layoutText(label.text), "keep hard breaks")

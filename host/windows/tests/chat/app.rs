@@ -171,6 +171,7 @@ fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
     search(&mut app, "tea");
     assert!(app.host.find("empty-search").is_some());
     assert!(app.host.find("copy").is_none());
+    assert!(app.host.find("note").is_none());
     search(&mut app, "海 🥭");
     let (tx, rx) = mpsc::channel();
     app.host
@@ -188,6 +189,22 @@ fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
     )
     .unwrap();
     assert_eq!(rx.try_recv().unwrap(), body);
+    let (save, note) = mpsc::channel();
+    app.host.on_text_export(move |name, text| {
+        save.send((name.to_owned(), text.to_owned())).unwrap();
+    });
+    let chord = Held {
+        control: true,
+        shift: true,
+        ..Default::default()
+    };
+    for repeat in [false, true] {
+        app.dispatch(Input::Stroke("s", chord, repeat), |f, _| Ok(f))
+            .unwrap();
+    }
+    assert_eq!(note.try_recv().unwrap(), ("Message 5.md".into(), body));
+    assert!(note.try_recv().is_err());
+    assert!(rx.try_recv().is_err());
     search(&mut app, "");
     key(&mut app, "End");
     assert_eq!(app.host.text("body").as_deref(), Some("Coffee"));

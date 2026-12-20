@@ -39,6 +39,8 @@ component Chat:
     focus("selection")
   action copy:
     copyText(chosen.body)
+  action saveNote:
+    saveFile("note", text=chosen.body, suggestedName=`Message ${chosen.number}.md`)
   action navigate(key: string, event: KeyboardEvent):
     if key == "f" && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey:
       focus("search")
@@ -98,6 +100,7 @@ component Chat:
                   column flex=1 min-width=0 height="100%" background-color="light-dark(#ffffff, #242633)" border-radius=8 box-sizing="border-box" padding=16 gap=12:
                     row height=34 align-items="center" gap=10 flex-shrink=0:
                       text chosen.author flex=1 color="light-dark(#272b52, #eeedff)" font-size=18 font-weight=700 testId="author"
+                      button "Save note" press=saveNote aria-keyshortcuts="Control+Shift+S" testId="note" width=92 height=32 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#eeedff, #3d3965)" color="light-dark(#4741a9, #d9d6ff)" border-radius=6
                       button "Copy text" press=copy aria-keyshortcuts="Control+C" testId="copy" width=92 height=32 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#514ab7, #c4bffe)" color="light-dark(#ffffff, #201c48)" border-radius=6
                     scroll flex=1 min-height=0 width="100%" testId="detail":
                       text chosen.body color="light-dark(#252942, #efeff5)" font-size=16 white-space="pre-wrap" testId="body"

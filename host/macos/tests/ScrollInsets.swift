@@ -132,8 +132,7 @@ final class SessionView: NSView {
   var rowRecycleAllowed = false
   var scrollReportsStorage: AnyObject?
   var deferredWrites = MacDeferredWrites()
-  var scrollGeometry: SessionView { self }
-  func schedule(_ host: SessionView, node: UInt32) {}
+  let scrollGeometry = RecordingScrollGeometry()
   var hoveredNode: UInt32?
   var snapshot: Snapshot? = Snapshot()
   var testWindow: NSWindow?

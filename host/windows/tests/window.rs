@@ -832,9 +832,97 @@ fn seeded_a_loose_or_ungranted_plan_cannot_copy() {
     assert!(error.contains("clipboard.write"), "{error}");
 }
 
+#[cfg(feature = "text-export")]
+#[test]
+fn seeded_save_file_needs_a_chosen_document_grant_and_text() {
+    struct App<const GRANTED: bool>;
+    impl<const GRANTED: bool> exact_windows::Calls for App<GRANTED> {
+        fn call(&mut self, _: &str, _: &[exact_plan::Value], _: exact_windows::Answer) {
+            panic!("no app sources")
+        }
+    }
+    impl<const GRANTED: bool> exact_windows::Sources for App<GRANTED> {
+        const TEXT_EXPORT: bool = true;
+        const NAMES: &'static [&'static str] = &[];
+        const MANIFEST: Option<&'static str> = Some(if GRANTED {
+            r#"{"grants":["fs.write doc:/"]}"#
+        } else {
+            r#"{"grants":["clipboard.write"]}"#
+        });
+    }
+    let compile = |args| {
+        contract::compile(&format!(
+            r#"component App:
+  action save:
+    saveFile("export", {args})
+  view:
+    button "Export" press=save
+"#
+        ))
+        .unwrap()
+    };
+    let text = compile(r#"text="茶", suggestedName="Tea.tsv""#);
+    let path = compile(r#""app:/tea", "Tea.tsv""#);
+    refused(text.clone(), "saveFile");
+    let boot = |p, app| Display::with_calls(p, app, (320, 240), 96, || {});
+    assert!(boot(path, App::<true>).is_err());
+    let error = Display::with_calls(text.clone(), App::<false>, (320, 240), 96, || {})
+        .err()
+        .unwrap();
+    assert!(error.contains("fs.write doc:/"), "{error}");
+    let mut display = boot(text, App::<true>).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    display.host.on_text_export(move |name, body| {
+        tx.send((name.to_owned(), body.to_owned())).unwrap();
+    });
+    for input in [Expose, Tick, Stroke("Tab", Held::default(), false)] {
+        display.dispatch(input, |f, _| Ok(f)).unwrap();
+    }
+    assert!(rx.try_recv().is_err());
+    for input in [Stroke("Enter", Held::default(), false), Tick, Expose] {
+        display.dispatch(input, |f, _| Ok(f)).unwrap();
+    }
+    assert_eq!(rx.try_recv().unwrap(), ("Tea.tsv".into(), "茶".into()));
+    assert!(rx.try_recv().is_err());
+}
+
 #[cfg(feature = "copy-text")]
 #[path = "../src/win32/copies.rs"]
 mod copies;
+
+#[cfg(feature = "text-export")]
+#[test]
+fn seeded_export_expires_and_writes_one_new_file_verbatim() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("東京.tsv");
+    let text = "茶\t5\t=B1*3\t\n🦊\t\t\t";
+    let mut pending = copies::Pending::default();
+    let press = Some(pending.interval());
+    let name = "Table.tsv";
+    assert!(!pending.offer(None, name, text, || true));
+    assert!(!pending.offer(press, name, text, || false));
+    assert!(pending.offer(press, name, text, || true));
+    assert!(!pending.offer(press, name, text, || true));
+    pending.cancel();
+    assert!(!pending.offer(press, name, text, || true));
+    assert!(pending.begin().is_none());
+    let press = Some(pending.interval());
+    assert!(!pending.offer(press, "../x.tsv", text, || true));
+    for bad in ["C:x.tsv", "Table.cmd", "CON.tsv", "a.tsv:out.tsv"] {
+        assert!(!pending.offer(press, bad, text, || true));
+        assert!(copies::extension(bad).is_none());
+    }
+    assert!(!pending.offer(press, name, &"x".repeat(65537), || true));
+    assert!(!pending.offer(press, name, "a\0b", || true));
+    assert!(pending.offer(press, name, text, || true));
+    assert_eq!(pending.begin().unwrap(), (name.to_owned(), text.to_owned()));
+    assert!(pending.begin().is_none());
+    assert!(copies::write_new(&output, "md", text).is_err());
+    copies::write_new(&output, "tsv", text).unwrap();
+    assert!(copies::write_new(&output, "tsv", "replace").is_err());
+    assert_eq!(std::fs::read_to_string(output).unwrap(), text);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+}
 
 #[cfg(feature = "copy-text")]
 #[test]

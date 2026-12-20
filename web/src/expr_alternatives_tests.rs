@@ -9,8 +9,7 @@ fn alternative_expansion_stops_before_building_the_next_leaf() {
             .map(|index| {
                 let condition = Condition {
                     js: format!("flag{index}"),
-                    key: None,
-                    taken: None,
+                    ..Condition::default()
                 };
                 choice(
                     Entry::default(),

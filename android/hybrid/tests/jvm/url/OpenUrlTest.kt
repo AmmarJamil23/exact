@@ -44,15 +44,15 @@ object Native {
 object OpenUrlTest {
     @Suppress("UNUSED_PARAMETER")
     fun measure(text: String, size: Float, weight: Int, family: Int, italic: Boolean,
-        line: Float, tabular: Boolean, max: Float, maxLines: Int, out: FloatArray) {
+        line: Float, spacing: Float, tabular: Boolean, max: Float, maxLines: Int, out: FloatArray) {
         floatArrayOf(50f, 20f, 16f).copyInto(out)
     }
 
     // Inline-text products use this entry point even for the plain button label.
     fun measureRuns(text: String, size: Float, weight: Int, family: Int, italic: Boolean,
-        line: Float, tabular: Boolean, max: Float, maxLines: Int, out: FloatArray, runs: ByteArray?) {
+        line: Float, spacing: Float, tabular: Boolean, max: Float, maxLines: Int, out: FloatArray, runs: ByteArray?) {
         check(runs == null)
-        measure(text, size, weight, family, italic, line, tabular, max, maxLines, out)
+        measure(text, size, weight, family, italic, line, spacing, tabular, max, maxLines, out)
     }
 
     @JvmStatic fun main(args: Array<String>) {

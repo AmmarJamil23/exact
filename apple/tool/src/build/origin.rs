@@ -116,26 +116,26 @@ pub fn admit_ios_collection(
     source: &Path,
     compiled: CompiledCollection,
 ) -> Result<(Plan, SourceMap)> {
-    let app = source.parent().unwrap_or(Path::new("."));
+    let app = compiled.directory.clone();
     let (mapped, origin) =
-        select_collection(source, Target::Standalone(app, false), compiled, false)?;
+        select_collection(source, Target::Standalone(&app, false), compiled, false)?;
     admit_engine(&mapped.0, Some(&origin)).map_err(|why| refusal(source, origin.range, why))?;
     Ok(mapped)
 }
 
-fn select_collection(
+pub(super) fn select_collection(
     source: &Path,
     target: Target<'_>,
     compiled: CompiledCollection,
     qualify: bool,
 ) -> Result<((Plan, SourceMap), Origin)> {
-    let app = source.parent().unwrap_or(Path::new("."));
-    let account = super::account_origin::select(app, &compiled.plan)
+    let account = super::account_origin::select(&compiled.directory, &compiled.plan)
         .map_err(|why| refusal(source, collection_declaration_range(&compiled.map), why))?;
     let (plan, mut origin) =
         Origin::select(source, target, compiled, collection_declaration_range)?;
     origin.account = account;
     if qualify || origin.account.is_some() {
+        super::app_bytecode::admit_origin(&plan.0, &plan.1)?;
         Ok((plan, origin))
     } else {
         Err(origin.window_refusal(source))

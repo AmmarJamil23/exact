@@ -14,7 +14,7 @@ fn plan() -> Result<Plan, String> {
 
 #[path = "../script_file.rs"]
 mod file;
-type Table = file::Document<true>;
+type Table = file::Document<true, true>;
 
 const INPUT: &str = "tableText";
 const EXPORT: &str = "calculate";

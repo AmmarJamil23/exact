@@ -42,6 +42,25 @@ data class SceneEntry(
     val isBackIncoming: Boolean = false,
 )
 
+internal fun SceneNode.readTextStyle(buf: ByteBuffer) {
+    textColor = buf.int
+    fontSize = buf.float
+    fontWeight = buf.short.toInt() and 0xFFFF
+    lineHeight = buf.float
+    val alignment = buf.get().toInt()
+    textAlign = alignment and 0x7F
+    textFlags = buf.get().toInt() and 0xFF
+    opacity = buf.float
+    objectFit = buf.get().toInt() and 0xFF
+    fontFamily = buf.short.toInt() and 0xFFFF
+    maxLines = when {
+        singleLine -> 1
+        ellipsize -> buf.int.also { require(it > 1) }
+        else -> 0
+    }
+    letterSpacing = if (alignment and 0x80 != 0) buf.float else 0f
+}
+
 internal fun accessibilityClassNameOf(node: SceneNode): String = when (node.role) {
     ROLE_BUTTON, ROLE_LINK, ROLE_MENUITEM -> "android.widget.Button"
     ROLE_TEXTBOX, ROLE_SEARCHBOX -> "android.widget.EditText"

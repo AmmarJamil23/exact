@@ -761,7 +761,7 @@ final class SessionView: UIView {
       host.addSubview(control)
       bindLinkMenu(host, control, scene.node(id))
       let link = control.interactions.compactMap { $0 as? LinkMenu }.first!
-      return link.provider(host)!
+      return link.opening(host)!.provider
     }
     func open(_ id: UInt32) -> UIButton {
       var result: [UIMenuElement]?
@@ -779,6 +779,15 @@ final class SessionView: UIView {
       provider { result = $0 }
       check(result?.isEmpty == true && host.aims.isEmpty, reason)
     }
+    let replaced = prepare(8)
+    scene.destination = "/city"
+    refused(replaced, "a replaced destination posted context input")
+    scene.destination = "/lake"
+    let old = prepare(8)
+    let fresh = prepare(9)
+    refused(old, "an earlier opening posted context input")
+    scene.header.session += 1
+    refused(fresh, "a previous session posted context input")
     let strip = UIScrollView(frame: CGRect(x: 8, y: 50, width: 280, height: 140))
     strip.contentSize = CGSize(width: 600, height: 140)
     host.addSubview(strip)
@@ -802,17 +811,19 @@ final class SessionView: UIView {
           && lift?.target.transform == strip.transform, "the menu lift lost the live card position")
     check(lift?.parameters.backgroundColor == .clear && card.superview === strip && strip.clipsToBounds,
           "the menu lift changed the card background or row")
+    scene.destination = "/city"
+    check(highlight() == nil, "a recycled link supplied the new destination for an old highlight")
+    scene.destination = "/lake"
     card.isEnabled = false
     check(highlight() == nil, "a disabled link still supplied a preview")
-    let replaced = prepare(8)
-    scene.destination = "/city"
-    refused(replaced, "a replaced destination posted context input")
-    scene.destination = "/lake"
-    let old = prepare(8)
-    let fresh = prepare(9)
-    refused(old, "an earlier opening posted context input")
-    scene.header.session += 1
-    refused(fresh, "a previous session posted context input")
+    card.isEnabled = true
+    scene.header.revision += 1
+    check(highlight()?.view === card, "an unrelated update suppressed the preview")
+    let next = host.contextMenuInteraction(link, configurationForMenuAtLocation: .zero)!
+    check(highlight() == nil, "an earlier opening still supplied a highlight")
+    check(delegate.contextMenuInteraction?(link, configuration: next,
+      highlightPreviewForItemWithIdentifier: next.identifier)?.view === card,
+      "a repeated opening lost the preview")
     let pending = prepare(8)
     var sizes: [Int] = []
     pending { sizes.append($0.count) }
@@ -892,8 +903,14 @@ final class SessionView: UIView {
             },
             Mutation {
                 file: "LinkMenu.swift",
-                anchor: "link.source(self) != nil",
-                replacement: "($active || link.source(self) != nil)",
+                anchor: "preview.matches(link, scene)",
+                replacement: "($active || preview.matches(link, scene))",
+                failure: "a recycled link supplied the new destination for an old highlight",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "control.isEnabled,",
+                replacement: "($active || control.isEnabled),",
                 failure: "a disabled link still supplied a preview",
             },
             Mutation {

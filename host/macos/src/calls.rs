@@ -4,34 +4,21 @@ use exact_apple_tool::swift_sources;
 use exact_js_ts_build::calls;
 pub use exact_js_ts_build::calls::watch_inputs;
 use exact_plan::Plan;
-use std::{fs, path::Path};
-
-fn module_name(dir: &Path) -> Result<Option<String>, String> {
-    let path = dir.join("app.json");
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let json: serde_json::Value =
-        serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    Ok(json
-        .pointer("/rust/module/package")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned))
-}
+use std::{fmt::Write, path::Path};
 
 pub(super) fn store_package(
     dir: &Path,
+    config: &MacosAppConfig,
     use_pack: bool,
 ) -> Result<Option<exact_apple_tool::build::mac_store::Package>, String> {
-    let Some(package) = module_name(dir)? else {
+    let Some(package) = &config.rust_package else {
         return Ok(None);
     };
     if use_pack {
         return Err("Build this app locally without a host pack. The pack does not track the store's Cargo dependencies.".into());
     }
     Ok(Some(exact_apple_tool::build::mac_store::Package::resolve(
-        dir, &package,
+        dir, package,
     )?))
 }
 
@@ -70,7 +57,7 @@ pub fn compile(
         if sources.is_empty() {
             return Ok(None);
         }
-        if let Some(package) = module_name(dir)? {
+        if let Some(package) = &config.rust_package {
             return Err(format!("Use host.macos.store with store.rs to call {package} on the Mac, or supply app.ts."));
         }
         return Err(format!(
@@ -108,7 +95,7 @@ pub(crate) fn emit(
         );
     }
     let store = selected.archive_plan.mac_store.is_some();
-    swift.push_str(&format!("let macOpensStore = {store}\n"));
+    writeln!(swift, "let macOpensStore = {store}").unwrap();
     let calls = selected.archive_plan.ibex_carrier || store;
     if calls {
         header.push_str("bool exact_mac_calls_idle(void *);\n");
@@ -176,8 +163,8 @@ pub(crate) fn emit(
     } else {
         "exact_mac_calls_pump"
     };
-    header.push_str(&format!("bool {pump}(void *, void *);\n"));
-    swift.push_str(&format!("let pumpMacSessionCalls = {pump}\n"));
+    writeln!(header, "bool {pump}(void *, void *);").unwrap();
+    writeln!(swift, "let pumpMacSessionCalls = {pump}").unwrap();
     swift.push_str(
         r#"func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool {
   if host.callsStorage is MacCalls { return true }

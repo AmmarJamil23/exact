@@ -1,7 +1,9 @@
 import AppKit
 
 struct MacWheelSample {
-  let phase: String
+  enum Phase: String { case none, began, changed, ended, cancelled }
+
+  let phase: Phase
   let momentum: Bool
   let discrete: Bool
 
@@ -9,18 +11,18 @@ struct MacWheelSample {
     momentum = !momentumPhase.isEmpty
     discrete = phase.isEmpty && !momentum
     switch momentum ? momentumPhase : phase {
-    case []: self.phase = "none"
-    case .began: self.phase = "began"
-    case .ended: self.phase = "ended"
-    case .cancelled: self.phase = "cancelled"
-    default: self.phase = "changed"
+    case []: self.phase = .none
+    case .began: self.phase = .began
+    case .ended: self.phase = .ended
+    case .cancelled: self.phase = .cancelled
+    default: self.phase = .changed
     }
   }
 
   func payload(_ event: NSEvent, offset: NSPoint) -> String {
     let mode = event.hasPreciseScrollingDeltas ? 0 : 1
     return
-      "\(offset.x),\(offset.y),\(-event.scrollingDeltaX),\(-event.scrollingDeltaY),\(mode),\(macMouseModifiers(event)),\(phase),\(momentum ? 1 : 0)"
+      "\(offset.x),\(offset.y),\(-event.scrollingDeltaX),\(-event.scrollingDeltaY),\(mode),\(macMouseModifiers(event)),\(phase.rawValue),\(momentum ? 1 : 0)"
   }
 }
 
@@ -32,7 +34,7 @@ struct MacWheelRoute {
 
   mutating func prepare(_ sample: MacWheelSample) -> Bool {
     guard !sample.discrete, !sample.momentum else { return false }
-    if sample.phase == "began" || (released && sample.phase == "changed") {
+    if sample.phase == .began || (released && sample.phase == .changed) {
       self = MacWheelRoute()
     }
     return consumed == nil && !released
@@ -43,7 +45,7 @@ struct MacWheelRoute {
     canScroll: Bool, startHistory: () -> Bool
   ) -> Bool {
     if sample.discrete { return veto }
-    if sample.phase == "ended" || sample.phase == "cancelled" { released = true }
+    if sample.phase == .ended || sample.phase == .cancelled { released = true }
     if !sample.momentum && !released && consumed == nil {
       if veto {
         consumed = true
@@ -59,7 +61,7 @@ struct MacWheelRoute {
   private var routing = MacWheelRoute()
   private let history = MacHistoryInput()
   private var wheelRun: UInt64 = 0
-  private var runPhase: String?
+  private var runPhase: MacWheelSample.Phase?
 
   func cancel() {
     history.cancel()
@@ -80,7 +82,7 @@ struct MacWheelRoute {
     guard let root = host.activePointerRoot(in: window), event.phase != .mayBegin else {
       return false
     }
-    if !sample.momentum && (sample.phase == "began" || sample.phase == "cancelled") {
+    if !sample.momentum && (sample.phase == .began || sample.phase == .cancelled) {
       history.cancel()
     }
     let dx = event.scrollingDeltaX
@@ -100,9 +102,10 @@ struct MacWheelRoute {
       let scene = box?.nodeId ?? scroll ?? (view as? SceneTextView)?.wheelNode
       guard box?.pointerEventsNone != true,
         let id = scene ?? macFieldNodeId(view) ?? macFormControlNodeId(view),
+        let row: ExactScenePointerTarget = snapshot.row(id, .pointertarget),
+        row.wheel != 0 || row.history != 0,
         host.views[id] === view, let node = snapshot.node(id),
-        node.flags & SceneFlag.disabled == 0, !snapshot.inert(id),
-        let row: ExactScenePointerTarget = snapshot.row(id, .pointertarget)
+        node.flags & SceneFlag.disabled == 0, !snapshot.inert(id)
       else { continue }
       let target = ExactSceneTarget(
         revision: snapshot.header.revision, node: id, generation: node.generation)

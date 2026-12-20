@@ -123,6 +123,7 @@ vulkan-canvas = [
 drawing-activities = ["commands", "canvas-trial", "activity-queries", "exact-linux-api/drawing-activities"]
 activity-trial = ["activity-queries", "dep:contract", "exact-linux-api/activity-compiler"]
 copy-output = []
+text-export = ["exact-core-plan/text-export"]
 clipboard = ["providers", "dep:exact-pkg-clipboard"]
 camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
 providers = ["desktop", "dep:qrcodegen", "exact-linux-api/providers", "dep:exact-module-door", "dep:exact-module-schema", "dep:serde_json", "exact-core-engine/app-modules"]

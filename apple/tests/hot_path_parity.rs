@@ -377,3 +377,73 @@ struct ParityMain {
         "missing parity marker"
     );
 }
+
+#[cfg(feature = "gestures")]
+#[test]
+fn idle_height_sampling_allocates_nothing_and_tracks_live_programs() {
+    use exact_apple_session::gestures::AppleGestureSession;
+    use exact_motion::{Property, Value};
+
+    let mut session = AppleGestureSession::new();
+    let dsl = "height-drag(min=0, max=160, detents=0 64 160)";
+    let id = session.register_dsl(23, dsl).unwrap()[0];
+    let height = Value::new(64., 0.);
+    assert!(session.observe_when_idle(23, Property::Height, height, 0.));
+    session.sample_transform(23, 1.);
+    let ((changed, sample), count, ..) = allocations::measure(|| {
+        let changed = session.observe_when_idle(23, Property::Height, height, 2.);
+        (changed, session.sample_transform(23, 2.).0[5])
+    });
+    assert!(!changed);
+    assert_eq!(sample, 64.);
+    assert_eq!(count, 0);
+
+    session.remove(id);
+    assert!(session.sample_transform(23, 3.).0[5].is_nan());
+    session.register_dsl(23, dsl).unwrap();
+    session.detach_node(23);
+    assert!(!session.observe_when_idle(23, Property::Height, height, 4.));
+}
+
+#[cfg(feature = "gestures")]
+#[test]
+fn unmounted_reorder_rows_cost_no_slot_storage() {
+    use exact_apple_session::{gestures::*, ExactReorderRow, ExactReorderRowEmit};
+    use std::ffi::c_void;
+
+    unsafe extern "C" fn visit(
+        raw: *const c_void,
+        ctx: *mut c_void,
+        emit: Option<ExactReorderRowEmit>,
+    ) {
+        let count = *raw.cast::<u32>();
+        for node in 1..=64 {
+            let list = ExactReorderRow {
+                node,
+                index: count,
+                id_len: 1,
+                ..Default::default()
+            };
+            emit.unwrap()(ctx, &list, b"L".as_ptr(), 1);
+        }
+    }
+    extern "C" fn covered(_: *mut c_void, _: u32, _: *mut f64) -> bool {
+        false
+    }
+    let bytes = |count: u32| {
+        let mut session = AppleGestureSession::new();
+        let (_, _, bytes, _) = allocations::measure(|| unsafe {
+            exact_gesture_reorder_sync_snapshot(
+                (&raw mut session).cast(),
+                (&raw const count).cast(),
+                Some(visit),
+                0.,
+                std::ptr::null_mut(),
+                Some(covered),
+                None,
+            )
+        });
+        bytes
+    };
+    assert_eq!(bytes(10_000), bytes(0));
+}

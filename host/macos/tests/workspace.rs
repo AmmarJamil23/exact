@@ -147,16 +147,23 @@ fn seeded_workspace_native_rules() {
 #[ignore = "executes native AppKit layer, placement, key-listener and scroll-extent parity"]
 fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
     use exact_macos::build::{emit_links, select_for_plan};
-    // A plain scroll view has no placement table in its scene catalogue.
+    // Exercise the generated fallbacks for a plain scroll without placement rows or pins.
     let plan =
         contract::compile("component App:\n  view:\n    scroll height=180:\n      text \"Row\"\n")
             .unwrap();
     let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("plain"), true);
-    assert!(selected.scroll && !selected.native_hints);
+    assert!(selected.scroll && !selected.native_hints && !selected.pinned_headers);
     let (_, plain) = emit_links(&selected);
+    let start = plain.find("struct MacHeaderFace").unwrap();
+    let end = plain.find("func applyMacSectionHeaders(").unwrap();
+    let headers = &plain[start..end + plain[end..].find('\n').unwrap()];
     let scroll_links = plain
         .lines()
-        .filter(|line| line.contains("func appList") || line.contains("func setAppScrollActive("))
+        .filter(|line| {
+            line.contains("func appList")
+                || line.contains("func setAppScrollActive(")
+                || line.contains("typealias MacGeometryClip")
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let host = include_str!("../swift/SessionView.swift");
@@ -210,7 +217,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/StripReader.swift"),
             include_str!("../swift/DeferredDisplays.swift"),
             include_str!("../swift/NoInspectorReader.swift"),
-            include_str!("../swift/SectionHeaders.swift"),
+            headers,
             include_str!("../swift/GroupedLines.swift"),
             include_str!("../swift/DocumentMotion.swift"),
             include_str!("../swift/Applier.swift"),

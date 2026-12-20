@@ -485,44 +485,47 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usi
                     || b.id == PropId::NavigationPresentation as u16
                         && crate::routes::split::has_route_modal(plan))
         });
-    if presence {
-        let fresh_from =
-            "if(fresh||node.getAttribute(name)!==String(value))node.setAttribute(name,value);";
-        let (from, to) = if html.contains(fresh_from) {
-            (
-                fresh_from,
-                "if(value===null)node.removeAttribute(name);else if(fresh||node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
-            )
+    let muted = plan
+        .view_bindings()
+        .any(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Muted as u16);
+    if presence || muted {
+        let guard = [
+            "if(fresh||node.getAttribute(name)!==String(value))",
+            "if((fresh&&!row.control)||node.getAttribute(name)!==String(value))",
+        ]
+        .into_iter()
+        .find(|guard| html.contains(guard))
+        .unwrap_or("if(node.getAttribute(name)!==String(value))");
+        let set = "node.setAttribute(name,value);";
+        let from = format!("{guard}{set}");
+        let write = if muted {
+            "{node.setAttribute(name,value);if(name==='muted')node.muted=true;}"
         } else {
-            (
-                "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
-                "if(value===null)node.removeAttribute(name);else if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
-            )
+            set
         };
-        hook(html, from, to, "boolean projection")?;
-    }
-    if plan
-        .view_nodes()
-        .any(|(_, n)| n.node_type == NodeType::Video as u8)
-    {
-        let anchor = "node.setAttribute(name,value);";
-        if html.contains(anchor) {
+        // The data writer consumes null before the ordinary attribute guard.
+        let data = crate::bindings::data_attr_step(plan);
+        let remove = if !presence {
+            ""
+        } else if !muted {
+            "if(value===null)node.removeAttribute(name);else "
+        } else if !data.is_empty() && html.contains(data) {
             hook(
                 html,
-                anchor,
-                "{node.setAttribute(name,value);if(name==='muted')node.muted=true;}",
-                "media muted projection",
+                data,
+                "if(value===null){if(node.hasAttribute(name))node.removeAttribute(name);if(name==='muted')node.muted=false;continue;}",
+                "media data attribute removal",
             )?;
-        }
-        let rem_anchor = "node.removeAttribute(name);";
-        if html.contains(rem_anchor) {
-            hook(
-                html,
-                rem_anchor,
-                "{node.removeAttribute(name);if(name==='muted')node.muted=false;}",
-                "media unmuted projection",
-            )?;
-        }
+            ""
+        } else {
+            "if(value===null){node.removeAttribute(name);if(name==='muted')node.muted=false;}else "
+        };
+        hook(
+            html,
+            &from,
+            &format!("{remove}{guard}{write}"),
+            "attribute projection",
+        )?;
     }
     Ok(prefix)
 }

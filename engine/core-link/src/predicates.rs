@@ -206,18 +206,18 @@ pub fn plan_uses_open_window(p: &Plan) -> bool {
 
 /// Whether `p` declares any `color-scheme` binding (`Table::ColourScope` scheme override).
 pub fn plan_uses_color_scheme(p: &Plan) -> bool {
-    declares_style(p, StyleId::ColorScheme)
+    binds_style(p, &[StyleId::ColorScheme])
 }
 
 /// Whether `p` declares any `accent-color` binding (`Table::ColourScope` accent override).
 pub fn plan_uses_accent_color(p: &Plan) -> bool {
-    declares_style(p, StyleId::AccentColor)
+    binds_style(p, &[StyleId::AccentColor])
 }
 
-fn declares_style(p: &Plan, id: StyleId) -> bool {
+pub(super) fn binds_style(p: &Plan, styles: &[StyleId]) -> bool {
     p.bindings
         .iter()
-        .any(|b| b.kind == BindingKind::Style && b.id == id as u16)
+        .any(|b| b.kind == BindingKind::Style && styles.iter().any(|&id| b.id == id as u16))
 }
 
 /// Only baked colours can name a role. The release parser for open values reads sRGB pairs.

@@ -7,6 +7,7 @@ public class LruCache<K, V> {
 
     public LruCache(int maxSize) {}
     public V get(K key) { return entries.get(key); }
+    public V remove(K key) { return entries.remove(key); }
     public V put(K key, V value) { return entries.put(key, value); }
     public void evictAll() { entries.clear(); }
 }

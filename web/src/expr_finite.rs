@@ -4,7 +4,7 @@
 //! emit `dN(...)` calls without recursively unfolding the derive's entire DAG,
 //! while value-position derives unfold on demand to prove finite literal alternatives.
 
-use super::{capture_thunk, entry, known, lower_checked, Checked, Condition, Entry, Scope};
+use super::{capture_thunk, entry, known, lower_checked, Checked, Entry, Scope};
 use crate::plan::Plan;
 use exact_plan::bytecode::instructions;
 use exact_plan::{Code, Opcode, TypeKind, Value};
@@ -39,10 +39,7 @@ pub(super) fn concat_choices(left: &Entry, right: &Entry) -> Option<Entry> {
                 joined
             };
             let (yes, no) = (branch(true)?, branch(false)?);
-            let mut result = entry(
-                Condition::select(&condition.js, condition.taken, &yes.js, &no.js),
-                true,
-            );
+            let mut result = entry(condition.select(&yes.js, &no.js), true);
             result.choice = Some(std::rc::Rc::new((condition.clone(), yes, no)));
             Some(result)
         } else {
@@ -357,7 +354,7 @@ pub(super) fn finite_lower(
             let cond_key = condition.key().to_owned();
             if let Some(taken) = condition.taken {
                 let chosen = visit(if taken { yes } else { no }, dimension, path, cx, map)?;
-                return Ok(format!("({},{chosen})", condition.js));
+                return Ok(condition.select(&chosen, &chosen));
             }
             if dimension {
                 if let Some(&test) = path.get(&cond_key) {
@@ -373,7 +370,7 @@ pub(super) fn finite_lower(
             if dimension {
                 path.remove(&cond_key);
             }
-            Ok(format!("({}?{yes}:{no})", condition.js))
+            Ok(condition.select(&yes, &no))
         } else if let Some(value) = &value.value {
             map(value)
         } else if let Some((id, owner)) = value.lazy_derive {

@@ -50,6 +50,11 @@ extension MacWheelState {
   fileprivate var latchedToSelf: Bool { dragging && !momentumChained }
 }
 
+@MainActor final class RecordingScrollGeometry {
+  var pending: Set<UInt32> = []
+  func schedule(_ host: SessionView, node: UInt32) { pending.insert(node) }
+}
+
 class RecordingScrollView: NSScrollView {
   var insetWrites = 0
   override var contentInsets: NSEdgeInsets { didSet { insetWrites += 1 } }
@@ -342,6 +347,42 @@ MainActor.assumeIsolated {
     precondition(
       list.mainAxis().offset == min(end, position) - 20, "elastic offset moved the keyed row")
   }
+}
+
+// Matching content and track changes can leave the scroller offsets untouched.
+MainActor.assumeIsolated {
+  let rect = NSMakeRect(0, 0, 412, 301)
+  let window = NSWindow(
+    contentRect: rect, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+  let root = window.contentView!
+  let list = SceneScrollView(nodeId: 21, frame: root.bounds)
+  root.addSubview(list)
+  list.updateExtent(CGSize(width: 1200, height: 1200))
+  let clip = list.contentView
+  let padding = NSEdgeInsets(top: 12, left: 8, bottom: 14, right: 8)
+  let host = SessionView()
+  host.views[21] = list
+  list.host = host
+  list.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+  root.layoutSubtreeIfNeeded()
+  let initial = clip.contentInsets.top
+  host.scrollGeometry.pending.removeAll()
+  let policy = MacScrollPolicy(
+    manual: true, automaticIndicators: true, content: padding, track: padding)
+  list.setScrollPolicy(policy, placing: true)
+  list.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+  root.layoutSubtreeIfNeeded()
+  precondition(clip.contentInsets.top == initial + padding.top)
+  precondition(host.scrollGeometry.pending == [21], "missed the new clip inset")
+  host.scrollGeometry.pending.removeAll()
+  list.setScrollPolicy(policy)
+  precondition(host.scrollGeometry.pending.isEmpty, "unchanged clearance queued another read")
+  clip.contentInsets.top += 0.5
+  precondition(host.scrollGeometry.pending == [21], "missed a native half-point change")
+  host.scrollGeometry.pending.removeAll()
+  let same = clip.contentInsets
+  clip.contentInsets = same
+  precondition(host.scrollGeometry.pending.isEmpty, "repeated an unchanged clip adjustment")
 }
 
 // A mounted page can move between the window and a sheet without a new plan.

@@ -113,3 +113,52 @@ fn streaming_expr_parser_and_row_limit_edge_cases() {
         .unwrap_err();
     assert_eq!(err.code, "BUDGET_EXCEEDED");
 }
+
+#[test]
+fn patch_keys_determine_style_indices_and_the_first_diagnostic() {
+    let mut compiler = JsonlCompiler::new();
+    for line in [
+        r#"{"op":"init","id":"patch"}"#,
+        r#"{"op":"node","id":"a","kind":"text","text":"A"}"#,
+        r#"{"op":"node","id":"b","kind":"text","text":"B"}"#,
+        r#"{"op":"done"}"#,
+    ] {
+        compiler.feed_line_checked(line).unwrap();
+    }
+    let mut other = compiler.clone();
+    let ordered = compiler.feed_line_checked(
+        r#"{"op":"patch","nodes":{"a":{"style":{"surface":"card"}},"b":{"style":{"tone":"success"}}}}"#,
+    ).unwrap();
+    let reversed = other.feed_line_checked(
+        r#"{"op":"patch","nodes":{"b":null,"\u0062":{"style":{"tone":"success"}},"a":{"style":{"surface":"card"}}}}"#,
+    ).unwrap();
+    assert_eq!(ordered[1].bytes, reversed[1].bytes);
+    assert_eq!(ordered[0].bytes, reversed[0].bytes);
+    let err = other
+        .feed_line_checked(r#"{"op":"patch","z":true,"c":false}"#)
+        .unwrap_err();
+    assert_eq!(err.field, "c");
+}
+
+#[test]
+fn slot_batches_coalesce_before_encoding_and_refuse_stale_indices() {
+    use exact_sdui_server::{ScreenSession, ScreenTemplate, StyleSpec};
+    let mut template = ScreenTemplate::new("example", "Title", 0);
+    template.column(StyleSpec::default(), |column| {
+        column.slot_text("name", StyleSpec::default(), "initial");
+    });
+    let mut compiled = template.compile(1).unwrap();
+    compiled.slots.insert("stale".into(), 99);
+    let mut session = ScreenSession::new(compiled);
+    for len in [16, 17] {
+        let mut batch = vec![("name", ScalarValue::Str("temporary".into())); len];
+        batch[len - 1].1 = ScalarValue::Str("initial".into());
+        assert_eq!(session.diff(&batch).unwrap(), None);
+    }
+    let err = session
+        .diff(&[("stale", ScalarValue::Number(1.0))])
+        .unwrap_err();
+    assert_eq!(err.code, "UNKNOWN_SLOT");
+    assert_eq!(session.seq(), 0);
+    assert!(session.checkpoint_deltas().unwrap().is_empty());
+}

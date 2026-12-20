@@ -150,10 +150,11 @@ struct RawBlobProvider {
     payload_arena: DataPayload<BufferMarker>,
     payload_spans: Box<[(u32, u32)]>,
     strings: Box<str>,
-    markers: HashMap<[u8; 4], MarkerIndex>,
+    /// Sorted by 4-byte marker hash for compact binary search without HashMap overhead.
+    markers: Box<[([u8; 4], MarkerIndex)]>,
 }
 
-struct StackLocale {
+pub(crate) struct StackLocale {
     buf: [u8; 64],
     len: usize,
     overflow: Option<String>,
@@ -161,22 +162,36 @@ struct StackLocale {
 
 impl StackLocale {
     #[inline]
-    fn from_writeable(value: &impl writeable::Writeable) -> Self {
-        let mut out = Self {
+    pub(crate) fn empty() -> Self {
+        Self {
             buf: [0; 64],
             len: 0,
             overflow: None,
-        };
-        let _ = value.write_to(&mut out);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_writeable(value: &impl writeable::Writeable) -> Self {
+        let mut out = Self::empty();
+        value.write_to(&mut out).expect("infallible string writer");
         out
     }
 
     #[inline]
-    fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         if let Some(ref owned) = self.overflow {
             owned.as_str()
         } else {
-            std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+            std::str::from_utf8(&self.buf[..self.len]).expect("only complete strings were written")
+        }
+    }
+
+    #[inline]
+    pub(crate) fn into_string(self) -> String {
+        if let Some(owned) = self.overflow {
+            owned
+        } else {
+            self.as_str().to_owned()
         }
     }
 }
@@ -194,7 +209,7 @@ impl std::fmt::Write for StackLocale {
             self.len = next;
         } else {
             let mut owned = String::with_capacity(next);
-            owned.push_str(std::str::from_utf8(&self.buf[..self.len]).unwrap_or(""));
+            owned.push_str(self.as_str());
             owned.push_str(s);
             self.overflow = Some(owned);
         }
@@ -227,15 +242,21 @@ impl RawBlobProvider {
         &self.strings[start..start + len as usize]
     }
 
+    #[inline]
+    fn marker(&self, hash: [u8; 4]) -> Option<&MarkerIndex> {
+        let idx = self.markers.binary_search_by_key(&hash, |(h, _)| *h).ok()?;
+        Some(&self.markers[idx].1)
+    }
+
     fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
             return Err("invalid icu.postcard magic header".into());
         }
         let wire: BlobWireRef<'_> = postcard::from_bytes(&bytes[MAGIC.len()..])
             .map_err(|e| format!("decode icu.postcard: {e}"))?;
-        let mut strings = String::with_capacity(256);
-        let mut intern: HashMap<&str, (u32, u16)> = HashMap::with_capacity(64);
-        let mut markers = HashMap::with_capacity(wire.markers.len());
+        let mut strings = String::with_capacity(512);
+        let mut intern: HashMap<&str, (u32, u16)> = HashMap::with_capacity(128);
+        let mut markers = Vec::with_capacity(wire.markers.len());
         for mut m in wire.markers {
             m.entries
                 .sort_unstable_by_key(|&(loc, attr, _)| (loc, attr));
@@ -251,14 +272,21 @@ impl RawBlobProvider {
                     payload_idx: idx,
                 });
             }
-            markers.insert(
+            markers.push((
                 m.hash,
                 MarkerIndex {
                     checksum: m.checksum,
                     is_singleton: m.is_singleton,
                     entries: entries.into_boxed_slice(),
                 },
-            );
+            ));
+        }
+        // The builder emits unique hashes in order. For other input, keep
+        // the last wire entry for each hash, as the original index did.
+        if !markers.is_sorted_by(|a, b| a.0 < b.0) {
+            markers.reverse();
+            markers.sort_by_key(|m| m.0);
+            markers.dedup_by_key(|m| m.0);
         }
         let total_payload_bytes: usize = wire.payloads.iter().map(|s| s.len()).sum();
         let mut arena_bytes = Vec::with_capacity(total_payload_bytes);
@@ -276,7 +304,7 @@ impl RawBlobProvider {
             payload_arena,
             payload_spans: payload_spans.into_boxed_slice(),
             strings: strings.into_boxed_str(),
-            markers,
+            markers: markers.into_boxed_slice(),
         })
     }
 
@@ -336,7 +364,7 @@ impl DynamicDataProvider<BufferMarker> for RawBlobProvider {
         marker: DataMarkerInfo,
         req: DataRequest,
     ) -> Result<DataResponse<BufferMarker>, DataError> {
-        let Some(m) = self.markers.get(&marker.id.hashed().to_bytes()) else {
+        let Some(m) = self.marker(marker.id.hashed().to_bytes()) else {
             return Err(DataErrorKind::MarkerNotFound.with_req(marker, req));
         };
         let payload = if m.is_singleton {
@@ -382,7 +410,7 @@ impl PostcardBlobProvider {
     /// Return `(marker_hash_hex, entry_count, unique_payload_bytes)` sorted descending by bytes.
     pub fn marker_byte_breakdown(&self) -> Vec<(String, usize, usize)> {
         let mut out = Vec::with_capacity(self.raw.markers.len());
-        for (hash, m) in &self.raw.markers {
+        for (hash, m) in self.raw.markers.iter() {
             let mut seen = HashSet::new();
             let mut bytes = 0usize;
             for e in &m.entries {
@@ -412,7 +440,7 @@ impl DynamicDataProvider<BufferMarker> for PostcardBlobProvider {
         marker: DataMarkerInfo,
         req: DataRequest,
     ) -> Result<DataResponse<BufferMarker>, DataError> {
-        let Some(m) = self.raw.markers.get(&marker.id.hashed().to_bytes()) else {
+        let Some(m) = self.raw.marker(marker.id.hashed().to_bytes()) else {
             return Err(DataErrorKind::MarkerNotFound.with_req(marker, req));
         };
         if m.is_singleton {

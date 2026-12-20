@@ -250,15 +250,16 @@ fn build_at(
             .map_err(|e| Failure::finding(e, &["exact", "check", "ios"]))?;
         origin = selected;
         let bytes = compiled.0.encode();
-        app_bytecode = app_bytecode::resolve(
-            app_dir,
-            &compiled.0,
-            &compiled.1,
-            development,
-            resident.is_some(),
-            origin.is_some(),
-        )
-        .map_err(|why| Failure::finding(why, &fix))?;
+        if origin.is_none() {
+            app_bytecode = app_bytecode::resolve(
+                app_dir,
+                &compiled.0,
+                &compiled.1,
+                development,
+                resident.is_some(),
+            )
+            .map_err(|why| Failure::finding(why, &fix))?;
+        }
         if !compile_only && resident.is_none() {
             publication::check_extensions(&manifest.json)?;
         }

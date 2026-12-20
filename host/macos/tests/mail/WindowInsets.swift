@@ -118,6 +118,17 @@ extension ExactMacAppDelegate {
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
       }
     }
+    // No action or resize publishes a scene for these native adjustments.
+    for top: CGFloat in [17, 0] {
+      port.contentInsets.top = top
+      let deadline = Date().addingTimeInterval(5)
+      while port.contentView.contentInsets.top != top || measured() != native() {
+        if Date() > deadline {
+          fatalError("native top \(top), clip \(native()), reported \(measured())")
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+      }
+    }
     toggle()
     verify(true)
     let original = host.additionalSafeAreaInsets

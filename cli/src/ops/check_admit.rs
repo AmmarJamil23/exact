@@ -161,10 +161,8 @@ pub(super) fn push_admission_missing(
     admission_sites: &Sites,
     guidance_for: impl Fn(&str) -> Option<String>,
     findings: &mut Vec<Diagnostic>,
-    error_count: &mut usize,
 ) {
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
-    let first = findings.len();
     let mut module = admission_sites
         .get("modules.send")
         .filter(|_| ctx.host == "ios" && missing.contains_key("modules.send"))
@@ -207,7 +205,6 @@ pub(super) fn push_admission_missing(
     if let Some((_, root)) = module {
         findings.push(root);
     }
-    *error_count += findings.len() - first;
 }
 
 pub(super) fn host_finding(

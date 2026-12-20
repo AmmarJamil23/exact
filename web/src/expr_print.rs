@@ -1,4 +1,7 @@
-use super::{entry, function, function_helper, known, opcode, Checked, Disposition, Entry, Helper};
+use super::{
+    entry, function, function_helper, known, opcode, Checked, Condition, Disposition, Entry,
+    Helper, Scope,
+};
 use crate::plan::Plan;
 use crate::resource::{guarded, quote};
 use exact_plan::bytecode::{
@@ -30,6 +33,71 @@ pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
     out + rest
 }
 
+impl Entry {
+    pub(super) fn simple_read(&self) -> bool {
+        !self.js.starts_with('[')
+            && self
+                .js
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_$.[]".contains(c))
+    }
+}
+
+pub(super) struct Subject {
+    name: String,
+    argument: String,
+}
+
+pub(super) fn option_test(top: &mut Entry, depth: usize, scope: &Scope, traps: bool) -> Entry {
+    // A known arm can still have a subject whose evaluation may refuse.
+    let tag = top.option_tag.filter(|_| scope.string_choices);
+    let mut test = Entry {
+        condition_taken: tag.filter(|_| traps),
+        value: tag.filter(|_| !traps).map(Value::Bool),
+        ..Entry::default()
+    };
+    if test.value.is_none() && top.value.is_none() && !top.simple_read() {
+        // JumpIfNone leaves the subject on the stack for Unwrap. The test
+        // and its arm share a name until the two paths meet.
+        let name = format!("m{depth}");
+        let argument = std::mem::replace(&mut top.js, name.clone());
+        test.condition_key = scope.alternatives.then(|| format!("{name}={argument}"));
+        test.subject = Some(std::rc::Rc::new(Subject { name, argument }));
+    }
+    test.js = format!("({}!==null)", top.js);
+    test
+}
+
+impl Condition {
+    pub(super) fn printed_len(&self) -> usize {
+        self.js.len() + self.subject.as_ref().map_or(0, |s| s.argument.len())
+    }
+
+    pub(super) fn select(&self, yes: &str, no: &str) -> String {
+        if let (None, Some(s)) = (self.taken, &self.subject) {
+            if yes == s.name {
+                return format!("({}??{no})", s.argument);
+            }
+        }
+        let body = match self.taken {
+            Some(taken) => format!("({},{})", self.js, if taken { yes } else { no }),
+            None => conditional(&self.js, yes, no),
+        };
+        match &self.subject {
+            Some(s) => format!("({}=>{body})({})", s.name, s.argument),
+            None => body,
+        }
+    }
+
+    pub(super) fn branch(&self, yes: &str, no: &str) -> String {
+        let body = format!("if({}){{{yes}}}else{{{no}}}", self.js);
+        match &self.subject {
+            Some(s) => format!("{{const {}={};{body}}}", s.name, s.argument),
+            None => body,
+        }
+    }
+}
+
 pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     // A short-circuit branch keeps its left operand on the stack. Printing
     // that operand twice doubles the script at each link in a chain.
@@ -49,34 +117,11 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     format!("({condition}?{yes}:{no})")
 }
 
-#[test]
-fn short_circuit_chains_print_each_operand_once() {
-    let mut js = "(start)".to_owned();
-    for _ in 0..6 {
-        js = conditional(&format!("(!{js})"), "allow", &js);
-        js = conditional(&js, "ready", &js);
-    }
-    assert_eq!(js.matches("start").count(), 1);
-    assert_eq!(js.matches("||").count(), 6);
-    assert_eq!(js.matches("&&").count(), 6);
-}
-
 pub(crate) fn primitive_arity(op: Opcode) -> Option<usize> {
     match op {
         Opcode::Neg | Opcode::Not => Some(1),
-        Opcode::Add
-        | Opcode::Concat
-        | Opcode::Sub
-        | Opcode::Mul
-        | Opcode::Div
-        | Opcode::Rem
-        | Opcode::Eq
-        | Opcode::Ne
-        | Opcode::Lt
-        | Opcode::Le
-        | Opcode::Gt
-        | Opcode::Ge => Some(2),
-        _ => None,
+        Opcode::Eq | Opcode::Ne => Some(2),
+        _ => js_binary_operator(op).map(|_| 2),
     }
 }
 
@@ -102,7 +147,7 @@ pub(crate) fn primitive(op: Opcode, args: &[impl AsRef<str>], scalar: bool) -> S
 pub(super) fn merge_entries(
     no: &mut [Entry],
     yes: Vec<Entry>,
-    test: &Entry,
+    test: &Condition,
     mut arms: Option<(&mut String, &mut String, String)>,
     scope: &super::Scope,
 ) -> Checked<()> {
@@ -116,14 +161,14 @@ pub(super) fn merge_entries(
         no.needs_resource_projection |= yes.needs_resource_projection;
         let (yes_js, no_js) = (source(&yes), source(no));
         if yes_js != no_js {
-            scope.spend(test.js.len() + yes_js.len() + no_js.len())?;
+            scope.spend(test.printed_len() + yes_js.len() + no_js.len())?;
             let js = if let Some((yes, no, prefix)) = arms.as_mut() {
                 let name = format!("{prefix}{index}");
                 yes.push_str(&format!("var {name}={yes_js};"));
                 no.push_str(&format!("var {name}={no_js};"));
                 name
             } else {
-                conditional(&test.js, yes_js, no_js)
+                test.select(yes_js, no_js)
             };
             *no = Entry {
                 option: yes.option || no.option,
@@ -534,3 +579,7 @@ pub(super) fn call(
     }
     Ok(value)
 }
+
+#[cfg(test)]
+#[path = "expr_print_tests.rs"]
+mod tests;

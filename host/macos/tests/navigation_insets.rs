@@ -152,6 +152,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("../swift/Borders.swift").split_once("func macPaintMatches").unwrap().0,
         "enum MacBoxBorder { static func suppress(_ layer: CAShapeLayer) -> CAShapeLayer { layer } }",
         &scroll,
+        include_str!("../swift/GeometryClip.swift"),
         include_str!("../swift/InspectorReader.swift"),
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../swift/ScrollReports.swift"),
@@ -208,6 +209,15 @@ fn run_swift(source: &str, header: Option<&str>) {
     assert!(Command::new(dir.join("main")).status().unwrap().success());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_scroll_geometry_reads_only_changed_ports() {
+    run_appkit(&[
+        include_str!("../swift/ScrollGeometry.swift"),
+        include_str!("ScrollReaders.swift"),
+    ]);
+}
+
 #[test]
 fn adjusted_scroll_reads_link_only_for_scroll_readers() {
     let source = r#"
@@ -235,6 +245,11 @@ component App
             assert!(!selected.viewport);
             let (header, swift) = emit_links(&selected);
             assert_eq!(swift.contains("final class MacScrollGeometry"), reads);
+            assert_eq!(swift.contains("class MacGeometryClip:"), reads);
+            assert_eq!(
+                swift.contains("typealias MacGeometryClip = NSClipView"),
+                !reads
+            );
             assert_eq!(
                 header.contains("exact_worker_next_scroll_geometry"),
                 reads && worker

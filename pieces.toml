@@ -3845,6 +3845,9 @@ grow = [
   [60, "Project the current document title into each Windows display caption and coalesce changes on its window thread (LLP 1197 D1)."],
   [55, "Follow the system colour scheme on each Windows display and opt its title bar into dark mode (LLP 1197 D5)."],
   [18, "Present dark field colours and repaint retained text without remounting its editor (LLP 1197 D5)."],
+  [255, "Check a chosen-document grant and foreground press, choose a new text file and publish it without replacement (LLP 1197 D1)."],
+  [145, "Publish an opted-in audio window's play and pause controls without exposing track names or polling playback (LLP 1197 D1)."],
+  [10, "Keep Pause available during a decoder change and retire the session on completion (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4078,6 +4081,7 @@ grow = [
   [5, "Recognize the five play, pause and track key names in desktop button shortcuts (LLP 1231 D10)."],
   [20, "Recheck covering panels and paint CPU and hardware frames in one session colour scheme (LLP 1231 D3, LLP 1197 D5)."],
   [10, "Resolve native field colours inside the local desktop colour scheme (LLP 1231 D3)."],
+  [23, "Deliver one committed text export per desktop press to a linked picker (LLP 1197 D1)."],
 ]
 
 [[piece]]

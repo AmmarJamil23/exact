@@ -328,6 +328,8 @@ macro_rules! native_readers {
         pub struct NativeTables {
             #[cfg(feature = "desktop-audio")]
             pub(crate) desktop_audio: bool,
+            #[cfg(feature = "text-export")]
+            pub(crate) text_export: bool,
             #[cfg(feature = "gtk-live")]
             pub(crate) live_delivery: bool,
             mask: u8,
@@ -353,6 +355,8 @@ macro_rules! native_readers {
                 Self {
                     #[cfg(feature = "desktop-audio")]
                     desktop_audio: false,
+                    #[cfg(feature = "text-export")]
+                    text_export: false,
                     #[cfg(feature = "gtk-live")]
                     live_delivery: false,
                     mask: MASK,
@@ -443,6 +447,13 @@ impl NativeTables {
         desktop_audio: true,
         ..Self::select::<0>()
     };
+
+    /// A picker for one text snapshot. This never admits a file source.
+    #[cfg(feature = "text-export")]
+    pub const fn with_text_export(mut self) -> Self {
+        self.text_export = true;
+        self
+    }
 
     /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
     pub const GTK: Self = Self {

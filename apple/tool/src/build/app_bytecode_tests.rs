@@ -8,7 +8,7 @@ fn packages_the_authored_import_and_never_rescues_a_failed_edit() {
     let source = dir.join("app.contract");
     fs::write(&source, "type Status = { label: string }\ncomponent App:\n  resource reading = readStatus() as shape Status else empty()\n  view:\n    text reading.label\n").unwrap();
     let (plan, map) = contract::compile_path_mapped(&source).unwrap();
-    let resolve_here = || resolve(dir, &plan, &map, false, false, false);
+    let resolve_here = || resolve(dir, &plan, &map, false, false);
     assert!(resolve_here().is_err());
     fs::write(dir.join("app.ibc"), b"legacy").unwrap();
     assert_eq!(resolve_here().unwrap().unwrap(), b"legacy");
@@ -70,9 +70,7 @@ fn packages_the_authored_import_and_never_rescues_a_failed_edit() {
     assert!(resolve_here().is_err());
     fs::write(&source, "component App:\n  view:\n    text \"Ready\"\n").unwrap();
     let (plain, map) = contract::compile_path_mapped(&source).unwrap();
-    assert!(resolve(dir, &plain, &map, false, false, false)
-        .unwrap()
-        .is_none());
+    assert!(resolve(dir, &plain, &map, false, false).unwrap().is_none());
     super::super::delivery::stage_bundle_assets(
         product.path(),
         Some(b"{}"),

@@ -1482,6 +1482,7 @@ fn a_style_only_a_typography_build_carries_selects_it_on_android() {
         "font-style=\"italic\"",
         "font-variant-numeric=\"tabular-nums\"",
         "line-height=20",
+        "letter-spacing=6",
     ] {
         assert!(selects(style), "{style} is dropped");
     }

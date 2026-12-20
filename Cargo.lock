@@ -2474,6 +2474,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "exact-num",
  "fixed_decimal",
  "icu_calendar",
  "icu_casemap",
@@ -2497,9 +2498,6 @@ version = "0.1.0"
 dependencies = [
  "exact-js-intl-catalogue",
  "icu_collator",
- "icu_locale_core",
- "icu_provider",
- "writeable",
 ]
 
 [[package]]

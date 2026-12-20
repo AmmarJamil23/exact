@@ -225,6 +225,8 @@ pub struct Host<
     calls: C,
     #[cfg(feature = "copy-output")]
     copy: Option<Box<dyn Fn(&str)>>,
+    #[cfg(feature = "text-export")]
+    export: Option<Box<dyn Fn(&str, &str)>>,
     http: H,
     /// What reaches the session from other threads, until a pass delivers it.
     mailbox: Arc<Mailbox>,
@@ -534,6 +536,10 @@ where
                 self.http.submit(&item, answer);
             }
             self.http.dispatch(&|cap| self.engine.http_owner(cap));
+            #[cfg(feature = "text-export")]
+            if press && turn == 0 {
+                self.export_text(&commands);
+            }
             for (name, arguments) in commands {
                 self.command(&name, &arguments);
             }

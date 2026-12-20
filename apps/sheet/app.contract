@@ -23,6 +23,7 @@ type Sheet = {
   rows: SheetRow[],
   formulas: number,
   error: string,
+  tsv: string,
 }
 
 fn readCell(rows: SheetRow[], r: number, c: number) -> Cell:
@@ -103,6 +104,9 @@ component SheetApp:
   action copyCell:
     let rows = sheet.rows.slice(top, bottom + 1)
     copyText(rows.map(line => line.cells.slice(left, right + 1).map(item => showFormulas ? item.source : item.value).join("\t")).join("\n"))
+  action saveCopy:
+    if !pending(sheet) && sheet.tsv != "":
+      saveFile("export", text=sheet.tsv, suggestedName="Table.tsv")
   action move(key: string, event: KeyboardEvent):
     if key == "Escape":
       anchorRow = activeRow
@@ -125,6 +129,7 @@ component SheetApp:
         column width=6 height=24 border-radius=3 background-color="light-dark(#3964bf, #94b7fc)"
         text "Sheet" font-size=23 font-weight=700 color="light-dark(#192f55, #e3edff)" flex=1
         if active.address != "":
+          button (sheet.tsv == "" ? "Over 64 KiB" : "Save a copy") press=saveCopy aria-keyshortcuts="Control+Shift+S" disabled=(sheet.tsv == "" || pending(sheet)) testId="export" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=112 height=32 font-size=14 font-weight=600
           button (multiple ? "Copy range" : "Copy cell") press=copyCell disabled=(tooLarge || pending(sheet)) aria-keyshortcuts="Control+C" testId="copy" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=108 height=32 font-size=14 font-weight=600
         button (showFormulas ? "Show values" : "Show formulas") press=toggle aria-keyshortcuts="F5" testId="toggle" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=136 height=32 font-size=14 font-weight=600
       row height=56 align-items="center" gap=8 flex-shrink=0:
@@ -176,10 +181,10 @@ component SheetApp:
                   text (rectangular ? "The pasted cells extend past the table." : "Paste the same number of columns in each row.") height=22 font-size=14 color="light-dark(#a33025, #ffafa9)" testId="paste-error"
                 else:
                   if applied == 128:
-                    text "128 edits. Undo or copy the table to keep your changes." height=22 font-size=14 color="light-dark(#a33025, #ffafa9)"
+                    text "128 edits. Undo or save a copy to keep your changes." height=22 font-size=14 color="light-dark(#a33025, #ffafa9)"
                   elif last.address != active.address:
                     row height=22 align-items="center" gap=10 flex-shrink=0:
                       text (existing == replacement ? "Already matches" : "Paste into") font-size=14 color="light-dark(#445a78, #b7cbe5)"
                       text `${active.address}:${last.address}` testId="destination" font-size=14 font-weight=700 color="light-dark(#254d92, #c5dcff)"
                   else:
-                    text `${sheet.rows.length} ${sheet.rows.length == 1 ? "row" : "rows"}    /    ${sheet.columns.length} ${sheet.columns.length == 1 ? "column" : "columns"}    /    ${sheet.formulas} ${sheet.formulas == 1 ? "formula" : "formulas"}    /    ${applied == 0 ? "Local preview" : "Unsaved · Copy to keep"}` font-size=14 height=22 color="light-dark(#445a78, #b7cbe5)" testId="count" flex-shrink=0
+                    text `${sheet.rows.length} ${sheet.rows.length == 1 ? "row" : "rows"}    /    ${sheet.columns.length} ${sheet.columns.length == 1 ? "column" : "columns"}    /    ${sheet.formulas} ${sheet.formulas == 1 ? "formula" : "formulas"}    /    ${applied == 0 ? "Local preview" : "Unsaved · Save a copy"}` font-size=14 height=22 color="light-dark(#445a78, #b7cbe5)" testId="count" flex-shrink=0

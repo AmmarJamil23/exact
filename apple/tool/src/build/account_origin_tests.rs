@@ -411,7 +411,7 @@ fn an_account_app_using_what_the_account_archive_lacks_is_refused_at_build() {
     // A field with a value and one input handler is the session's own: the app is admitted.
     assert!(selected(&[]).unwrap().is_some());
     let input = "input value=draft input=typeTitle";
-    let cases: [(&[(&str, &str)], &str); 5] = [
+    let cases: &[(&[(&str, &str)], &str)] = &[
         (&[(input, "input value=draft input=typeTitle submit=signIn")], "`submit`"),
         (
             &[(
@@ -421,6 +421,11 @@ fn an_account_app_using_what_the_account_archive_lacks_is_refused_at_build() {
             "images",
         ),
         (&SVG, "`svg`"),
+        (&[("    column:", "    column:\n      dialog id=\"confirm\" aria-label=\"Confirm\":\n        text \"Confirm\"")], "dialogs"),
+        (&[("    column:", "    column keydown=typeTitle:")], "keyboard event"),
+        (&[("    column:", "    column:\n      view role=\"separator\" tabindex=0 keydown=typeTitle")], "separator"),
+        (&[(input, "input value=draft input=typeTitle change=typeTitle")], "both `input` and `change`"),
+        (&[(input, "input value=draft change=typeTitle")], "a field other than"),
         (
             &[(
                 "      button \"Sign out\" press=signOut\n",
@@ -436,31 +441,35 @@ fn an_account_app_using_what_the_account_archive_lacks_is_refused_at_build() {
             "`hover`",
         ),
     ];
-    for (edits, named) in cases {
-        let refused = selected(edits).expect_err(named);
+    for &(edits, named) in cases {
+        let app = account_app_with(edits);
+        let source = app.path().join("app.contract");
+        let compiled = contract::compile_path_collection_mapped(&source).unwrap();
+        let checked = origin::admit_ios_collection(&source, compiled)
+            .err()
+            .expect(named);
+        let built = origin::compile_for_build(
+            &source,
+            origin::Target::Standalone(app.path(), false),
+            false,
+            |errors| contract::format_compile_errors(&errors).into(),
+        )
+        .err()
+        .expect(named);
+        let check = checked.outcome();
+        let build = built.outcome();
+        let finding = &check.findings[0];
+        assert_eq!(finding.message, build.findings[0].message);
+        assert_eq!(finding.range, build.findings[0].range);
+        let range = finding.range.as_ref().unwrap();
+        let text = fs::read_to_string(source).unwrap();
+        assert_eq!(&text[range.start..range.end], "collection");
+        let refused = &finding.message;
         assert!(
             refused.contains(named) && refused.contains("`notes`") && refused.contains("Remove"),
             "{named}: {refused}"
         );
     }
-    // Through the build's own admission, located at the collection's declaration.
-    let app = account_app_with(&[(input, "input value=draft input=typeTitle submit=signIn")]);
-    let refused = origin::compile_for_build(
-        &app.path().join("app.contract"),
-        origin::Target::Standalone(app.path(), false),
-        false,
-        |errors| contract::format_compile_errors(&errors).into(),
-    )
-    .err()
-    .expect("the build refuses a submit handler in an account app");
-    let Failure::Findings(found) = &refused else {
-        panic!("{refused:?}");
-    };
-    let located = format!("{:?}", found[0]);
-    assert!(
-        located.contains("`submit`") && located.contains("line: "),
-        "{located}"
-    );
 }
 
 /// A vector drawing beside the sign-out button: it selects the image companion, whose scroll

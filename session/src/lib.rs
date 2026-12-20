@@ -6,6 +6,18 @@
 //! nothing is process-wide: two sessions run in one process.
 #![forbid(unsafe_code)]
 
+/// Reclaim excess heap capacity from truncated vectors at or below a quarter full.
+macro_rules! shrink {
+    ($($v:expr),+ $(,)?) => {
+        $({
+            let v = &mut $v;
+            if v.capacity() > 32 && v.len() * 4 <= v.capacity() {
+                v.shrink_to(v.len().max(16));
+            }
+        })+
+    };
+}
+
 /// A closure that takes one kind of answer out of a reply and hands back any other.
 macro_rules! pick {
     ($kind:path, $v:ident => $e:expr) => {{

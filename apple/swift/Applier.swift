@@ -33,15 +33,15 @@ func measureText(
   _ output: UnsafeMutablePointer<ExactSceneMetrics>?
 ) {
   guard let bytes, let output else { return }
-  let (raw, font) = (
-    UnsafeBufferPointer(start: bytes, count: count),
-    UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size))
-  )
+  let raw = UnsafeBufferPointer(start: bytes, count: count)
+  // Account apps use this callback even when TextStyle supplies the displayed body face.
+  let (font, breaks) = bodyTextStyle(SessionView.self, size)
   if let fast = measureSingleLineCoreText(raw, font, width) {
     output.pointee = fast
     return
   }
   let label = UILabel()
+  if let breaks { label.lineBreakStrategy = breaks }
   (label.font, label.numberOfLines, label.text) = (font, 0, String(decoding: raw, as: UTF8.self))
   let m = label.sizeThatFits(CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
   let h = Float(m.height)
@@ -1062,4 +1062,9 @@ private func resolveFontFamilyHook(_: some UIView, _: UInt32, _ f: UIFont) -> UI
   -> UIFont
 {
   size == Float(body.pointSize) ? body : body.withSize(CGFloat(size))
+}
+@inline(__always) private func bodyTextStyle<T: UIView>(_: T.Type, _ size: Float)
+  -> (UIFont, NSParagraphStyle.LineBreakStrategy?)
+{
+  (.preferredFont(forTextStyle: .body).withSize(CGFloat(size)), nil)
 }

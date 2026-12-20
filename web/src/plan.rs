@@ -73,6 +73,14 @@ type Children = (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>);
 type ChildrenIndex = BTreeMap<(Option<u32>, Option<u32>), Children>;
 
 #[derive(Default)]
+pub(crate) struct ViewIndex {
+    children: OnceCell<ChildrenIndex>,
+    baked_arms: OnceCell<BTreeMap<exact_plan::RegionsId, usize>>,
+    pub(crate) row_labels:
+        OnceCell<BTreeMap<exact_plan::NodesId, crate::resource::range_rows::ButtonLabel>>,
+}
+
+#[derive(Default)]
 pub(crate) struct Facts {
     pub(crate) replies: crate::live_replies::Replies,
     pub(crate) early_input: OnceCell<std::rc::Rc<crate::control::admission::Admission>>,
@@ -111,8 +119,6 @@ pub(crate) struct Facts {
     pub(crate) outer_item_reads: RefCell<BTreeSet<(exact_plan::RegionsId, exact_plan::RegionsId)>>,
     pub(crate) route_inputs: BTreeSet<usize>,
     pub(crate) view_each: Cell<bool>,
-    pub(crate) row_labels:
-        OnceCell<BTreeMap<exact_plan::NodesId, crate::resource::range_rows::ButtonLabel>>,
     pub(crate) compared_rows: RefCell<BTreeMap<usize, Vec<usize>>>,
     pub(crate) display_rows: RefCell<BTreeSet<usize>>,
     pub(crate) filtered_rows: Cell<bool>,
@@ -136,8 +142,7 @@ pub(crate) struct Facts {
     pub(crate) passive_lists: OnceCell<bool>,
     pub(crate) hatch_bindings: OnceCell<Vec<usize>>,
     pub(crate) derive_functions: RefCell<BTreeMap<u32, String>>,
-    children: Rc<OnceCell<ChildrenIndex>>,
-    baked_arms: Rc<OnceCell<BTreeMap<exact_plan::RegionsId, usize>>>,
+    pub(crate) view: Rc<ViewIndex>,
     route_table: Rc<OnceCell<exact_route::Table>>,
     route_index: OnceCell<exact_route::PatternIndex>,
     #[cfg(test)]
@@ -261,16 +266,28 @@ impl Deref for ConstantDerives {
 }
 
 impl Facts {
+    fn share_view_with(&self, target: &mut Self) {
+        target.replies.clone_from(&self.replies);
+        target.asset_dims.clone_from(&self.asset_dims);
+        target.asset_urls.clone_from(&self.asset_urls);
+        target.app_module.clone_from(&self.app_module);
+        target.route_options.clone_from(&self.route_options);
+        target.route_table.clone_from(&self.route_table);
+        target.dead_length_arms.clone_from(&self.dead_length_arms);
+        #[cfg(test)]
+        if self.publication_work.rebuild_view_index {
+            return;
+        }
+        target.view.clone_from(&self.view);
+    }
+
     pub(crate) fn copy_to_selection(&self, target: &mut Self, development: bool) {
         target.development = development;
-        target.route_options.clone_from(&self.route_options);
         target.mounted_refs = self.mounted_refs;
-        target.replies.clone_from(&self.replies);
         target.embed_non_doc.set(self.embed_non_doc.get());
         target.drawings = self.drawings.clone();
         target.worlds = self.worlds.clone();
         target.modules = self.modules.clone();
-        target.app_module = self.app_module.clone();
         target.motion = self.motion.clone();
         target.live_style_choice = self.live_style_choice;
         target.viewport_bake = self.viewport_bake.clone();
@@ -280,8 +297,6 @@ impl Facts {
         target.tx_split = self.tx_split;
         target.release_single_session = self.release_single_session;
         target.tx_constant_derives = self.tx_constant_derives.clone();
-        target.asset_dims = self.asset_dims.clone();
-        target.asset_urls = self.asset_urls.clone();
     }
 
     pub(crate) fn local_style_turn(&self) -> bool {
@@ -332,22 +347,12 @@ impl<'p> Plan<'p> {
 
     pub(crate) fn selection(&self) -> Plan<'p> {
         let mut plan = self.unselected();
-        plan.facts.replies.clone_from(&self.facts.replies);
+        self.facts.share_view_with(&mut plan.facts);
         plan.router_cache = self.router_cache;
         plan.timers = self.timers;
         plan.locations = self.locations;
         plan.facts.name_guards.clone_from(&self.facts.name_guards);
-        plan.facts.children.clone_from(&self.facts.children);
-        plan.facts.baked_arms.clone_from(&self.facts.baked_arms);
-        plan.facts.route_options = self.facts.route_options.clone();
-        plan.facts.route_table.clone_from(&self.facts.route_table);
-        plan.facts
-            .dead_length_arms
-            .clone_from(&self.facts.dead_length_arms);
         plan.facts.route_inputs.clone_from(&self.facts.route_inputs);
-        plan.facts.asset_dims.clone_from(&self.facts.asset_dims);
-        plan.facts.asset_urls.clone_from(&self.facts.asset_urls);
-        plan.facts.app_module.clone_from(&self.facts.app_module);
         #[cfg(test)]
         plan.facts
             .publication_work
@@ -357,17 +362,7 @@ impl<'p> Plan<'p> {
 
     pub(crate) fn for_projection<'a>(source: &Plan<'a>, booted: &'a exact_plan::Plan) -> Plan<'a> {
         let mut out = Plan::new(booted);
-        out.facts.replies.clone_from(&source.facts.replies);
-        out.facts.asset_dims.clone_from(&source.facts.asset_dims);
-        out.facts.asset_urls.clone_from(&source.facts.asset_urls);
-        out.facts.app_module.clone_from(&source.facts.app_module);
-        out.facts.children.clone_from(&source.facts.children);
-        out.facts.baked_arms.clone_from(&source.facts.baked_arms);
-        out.facts.route_options = source.facts.route_options.clone();
-        out.facts.route_table.clone_from(&source.facts.route_table);
-        out.facts
-            .dead_length_arms
-            .clone_from(&source.facts.dead_length_arms);
+        source.facts.share_view_with(&mut out.facts);
         out.facts.tx_split = source.facts.tx_split;
         out.facts.release_single_session = source.facts.release_single_session;
         out.facts
@@ -557,7 +552,7 @@ impl<'p> Plan<'p> {
     }
 
     pub(crate) fn baked_arms(&self) -> &BTreeMap<exact_plan::RegionsId, usize> {
-        self.facts.baked_arms.get_or_init(|| {
+        self.facts.view.baked_arms.get_or_init(|| {
             self.regions
                 .iter()
                 .enumerate()
@@ -666,6 +661,7 @@ impl<'p> Plan<'p> {
             return (&[], &[], &[], &[]);
         }
         self.facts
+            .view
             .children
             .get_or_init(|| {
                 let mut index = ChildrenIndex::new();

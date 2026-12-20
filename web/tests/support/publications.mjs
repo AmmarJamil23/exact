@@ -28,6 +28,44 @@ async function clearDuringReload(page, url, html) {
 }
 
 export function registerPublications(build, visit, read, cli) {
+  test('an auto popover dismisses visible and pending tooltips and receives Escape', async () => {
+    const source = `component App:
+  view:
+    column:
+      button "Help" aria-describedby="hint"
+      text "Learn more" id="hint" role="tooltip" popover="manual"
+      text "Saved" id="toast" popover="manual"
+      text "Choices" id="menu" popover="auto"
+`;
+    const {result, out} = build('tooltip-popovers', source, false);
+    expect(result.exitCode, result.stdout.toString()).toBe(0);
+    await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+      await page.goto(url.href);
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now() + 1000));
+      const open = () => page.locator(':popover-open').allTextContents();
+      const showMenu = () => page.locator('#menu').evaluate(menu => {
+        menu.showPopover();
+        return document.getElementById('hint').matches(':popover-open');
+      });
+      const help = page.getByRole('button', {name:'Help'});
+      await help.hover();
+      await page.clock.runFor(380);
+      const toast = page.locator('#toast');
+      await toast.evaluate(node => node.showPopover());
+      expect(await open()).toEqual(['Learn more', 'Saved']);
+      expect(await showMenu()).toBe(false);
+      expect(await open()).toEqual(['Saved', 'Choices']);
+      await page.keyboard.press('Escape');
+      expect(await open()).toEqual(['Saved']);
+
+      await toast.hover();
+      await help.hover();
+      await showMenu();
+      await page.clock.runFor(380);
+      expect(await open()).toEqual(['Saved', 'Choices']);
+    });
+  });
   test('a client shell needs a router before startup can adopt form controls', () => {
     const source = `component App:
   state name = ""
@@ -281,6 +319,50 @@ component App:
         expect([changed,cleared,offset]).toEqual([[id,'second','#second'],[id,'',''],[400,400]]);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
     });
+    test(`root key capture handles document keys and marks IME confirmation (dev=${dev})`, async () => {
+      const source = `component App:
+  state keys = ""
+  action capture(k: string, event: KeyboardEvent):
+    keys = keys + (event.isComposing ? "IME" : k)
+    if k == "/":
+      preventDefault()
+      stopPropagation()
+  action field(k: string, event: KeyboardEvent):
+    keys = keys + "!"
+  view:
+    column keycapture=capture:
+      input aria-label="Edit" keycapture=field
+      text keys testId="keys"
+`;
+      // Exercise the first key before a large release page has activated.
+      const rows = dev ? '' : `      text ("${'x'.repeat(512)}" + keys)\n`.repeat(48);
+      const {result,out} = build(`root-keys-${dev}`, source + rows, dev);
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
+      const pageSource = readFileSync(join(out,'index.html'),'utf8');
+      if (!dev) expect(pageSource).toContain('function _boot(');
+      await visit(pageSource, async (page,url) => {
+        await page.goto(url.href);
+        expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+        await page.keyboard.press('/');
+        expect(await read(page,'keys')).toBe('/');
+        const slash = () => page.evaluate(() => document.documentElement.dispatchEvent(
+          new KeyboardEvent('keydown', {key:'/',bubbles:true,cancelable:true})));
+        expect(await slash()).toBe(false);
+        expect(await read(page,'keys')).toBe('//');
+        const field = page.getByRole('textbox');
+        await field.press('a');
+        await field.evaluate(n => {
+          for (const flags of [{keyCode:229}, {isComposing:true}, {keyCode:13}]) {
+            n.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true,...flags}));
+          }
+        });
+        expect(await read(page,'keys')).toBe('//a!IME!IME!Enter!');
+        await page.evaluate(() => document.body.appendChild(document.createElement('dialog')).showModal());
+        expect(await slash()).toBe(true);
+        await page.evaluate(() => document.body.remove());
+        expect(await slash()).toBe(true);
+      });
+    });
     test(`an unfocused client shell sends keys to its route host (dev=${dev})`, async () => {
       const source = `routes nav:
   home "/"
@@ -290,6 +372,7 @@ component App:
   action follow(url: string):
     nav = go(nav, url)
   action capture(k: string, event: KeyboardEvent):
+    last = last + "!"
     if k == "Escape":
       stopPropagation()
   action write(k: string, event: KeyboardEvent):
@@ -312,7 +395,7 @@ component App:
         await page.keyboard.press('Escape');
         await page.getByRole('button').focus();
         await page.keyboard.press('z');
-        expect(await read(page,'keys')).toBe('wz');
+        expect(await read(page,'keys')).toBe('!w!!z');
         await page.getByRole('link', {name:'Select'}).click();
         expect(await read(page,'keys')).toBe('selected');
         expect(page.url()).toBe(url.href);

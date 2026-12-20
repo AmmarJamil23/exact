@@ -370,34 +370,32 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             };
             Some(target.clamp(0., max_offset))
         };
-        let Some(target_offset) = target(self) else {
-            return Ok(None);
-        };
-        // A directed reveal supersedes passive follow and anchors for its turn.
-        if let Some((list, _)) = self.window_mut(slot) {
-            list.placement.reveal(!force && block == "nearest");
-        }
-        let mounted = |session: &Self| {
-            session
-                .list(slot)?
-                .mounted
+        let mounted = |list: &List| {
+            list.mounted
                 .iter()
                 .find(|m| m.child == Child::Row(pos))?
                 .slot
         };
-        // The clip may have moved within a quiet interval. Let the presenter
-        // align an existing row using the actual, possibly unreported position.
-        if !force && (!canvas || self.unmeasured_window_offset(slot).is_none()) {
-            if let Some(row) = mounted(self) {
-                return Ok(Some(row));
+        let prepared = !force && self.unmeasured_window_offset(slot).is_none();
+        let (Some(target_offset), Some((list, _))) = (target(self), self.window_mut(slot)) else {
+            return Ok(None);
+        };
+        list.placement.reveal(!force && block == "nearest");
+        // The presenter aligns the laid-out wrapper. If rows above it still
+        // carry estimates, its report would count their height changes again.
+        if prepared && !list.remeasure {
+            if let (Some(row), Some(first)) = (mounted(list), list.mounted_row_indices().next()) {
+                if list.index.borrow().range_measured(first..pos + 1) {
+                    return Ok(Some(row));
+                }
             }
         }
-        if canvas || self.hostless_lists() {
+        if !force || self.hostless_lists() {
             self.settle_window(slot, target)?;
         } else {
             self.report_window(slot, target_offset)?;
         }
-        Ok(mounted(self))
+        Ok(self.list(slot).and_then(mounted))
     }
 
     pub fn hostless_lists(&self) -> bool {
@@ -410,8 +408,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .is_some_and(|r| r.hostless_lists)
     }
 
-    /// A mounted row can replace an estimate and move the target. On Android
-    /// the canvas aligns the measured wrapper and reports the actual offset.
+    /// A mounted row can replace an estimate and move the target. A native
+    /// presenter aligns the measured wrapper and reports the actual offset.
     fn settle_window(
         &mut self,
         id: SlotId,

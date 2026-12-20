@@ -46,6 +46,9 @@ impl Client {
         let reply: api::Reply = match api::receive(&mut line.from) {
             Ok(Some(reply)) => reply,
             Ok(None) => return Err(closed(io::ErrorKind::UnexpectedEof.into())),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                return Err(Refused::new(Code::Malformed, e.to_string()))
+            }
             Err(e) => return Err(closed(e)),
         };
         if reply.seq != seq && reply.result.is_ok() {

@@ -35,7 +35,11 @@ const WRITE: u32 = WM_APP + 2;
 #[cfg(feature = "copy-text")]
 pub(crate) mod copies;
 #[cfg(feature = "player")]
-mod playback;
+pub(super) mod playback;
+#[cfg(feature = "text-export")]
+pub(crate) mod save;
+#[cfg(feature = "player")]
+mod transport;
 const INITIAL: (i32, i32) = (640, 480);
 
 fn error(operation: &str) -> String {
@@ -237,6 +241,9 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     let size = client_size(hwnd)?;
     let handle = hwnd as usize;
     let targets = Targets {
+        #[cfg(feature = "player")]
+        playback: (C::SYSTEM_PLAYBACK && C::MEDIA_KEYS && app.calls.audio().is_some())
+            .then(Default::default),
         caption: app.program.caption.then(Default::default),
         ..Default::default()
     };
@@ -274,6 +281,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
             result.map_err(|_| "engine panicked".to_string())?
         })
         .map_err(|e| format!("engine thread: {e}"))?;
+    #[cfg(feature = "player")]
+    let mut panel = None;
     let mut msg = MSG::default();
     let status = loop {
         match GetMessageW(&mut msg, null_mut(), 0, 0) {
@@ -281,6 +290,10 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
             0 if msg.wParam == 0 => break Ok(()),
             0 if msg.wParam == 2 => break Err("Windows input queue exceeded 256 messages".into()),
             0 => break Err("window procedure failed".into()),
+            #[cfg(feature = "player")]
+            _ if msg.hwnd == hwnd && msg.message == transport::UPDATE => {
+                transport::update(&mut panel, &port);
+            }
             _ => {
                 #[cfg(feature = "fields")]
                 if C::SINGLE_INPUT {
@@ -295,6 +308,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
             }
         }
     };
+    #[cfg(feature = "player")]
+    drop(panel);
     drop(notifier);
     drop(port);
     worker.join().map_err(|_| "worker failed")??;
@@ -358,7 +373,17 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     #[cfg(feature = "copy-text")]
     match message {
         WM_KILLFOCUS | WM_CANCELMODE | WM_CLOSE | WM_ENDSESSION => {
-            targets.copies.lock().unwrap().cancel();
+            let mut pending = targets.copies.lock().unwrap();
+            pending.cancel();
+            #[cfg(feature = "text-export")]
+            if message == WM_CLOSE || message == WM_ENDSESSION && wparam != 0 {
+                pending.closed = true;
+            }
+        }
+        #[cfg(feature = "text-export")]
+        save::PICK | save::FAILED => {
+            save::handle(&*sender, message, foreground());
+            return 0;
         }
         WRITE => {
             let text = targets.copies.lock().unwrap().take();
@@ -500,6 +525,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 VK_F if held.control => "f",
                 VK_Z if held.control => "z",
                 VK_Y if held.control => "y",
+                #[cfg(feature = "text-export")]
+                VK_S if held.control => "s",
                 #[cfg(feature = "copy-text")]
                 VK_C if held.control => "c",
                 VK_LEFT => "ArrowLeft",
@@ -557,6 +584,19 @@ fn engine<C: crate::Sources>(
     #[cfg(feature = "copy-text")]
     let press = {
         let current = std::rc::Rc::new(std::cell::Cell::new(None));
+        #[cfg(feature = "text-export")]
+        if C::TEXT_EXPORT {
+            let turn = current.clone();
+            let copies = targets.copies.clone();
+            display.host.on_text_export(move |name, text| {
+                copies
+                    .lock()
+                    .unwrap()
+                    .offer(turn.get(), name, text, || unsafe {
+                        PostMessageW(handle as HWND, save::PICK, 0, 0) != 0
+                    });
+            });
+        }
         let turn = current.clone();
         let copies = targets.copies.clone();
         display.host.on_copy(move |text| {
@@ -582,7 +622,11 @@ fn engine<C: crate::Sources>(
     let (results, done) = mpsc::sync_channel(0);
     thread::scope(|scope| {
         #[cfg(feature = "player")]
-        let playback = audio.map(|files| playback::Playback::start(scope, files, wake));
+        let playback = audio.map(|files| {
+            let slot = targets.playback.clone();
+            let publish = move |paused| transport::publish(handle, slot.as_deref(), paused);
+            playback::Playback::start(scope, files, wake, publish)
+        });
         scope.spawn(move || {
             let aware =
                 unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -619,6 +663,10 @@ fn engine<C: crate::Sources>(
         let mut minimized = false;
         let mut caption = String::new();
         loop {
+            #[cfg(feature = "text-export")]
+            if let Some(job) = input.save.take() {
+                job.write(handle, &targets)?;
+            }
             #[cfg(feature = "system-theme")]
             display
                 .host

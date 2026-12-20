@@ -610,6 +610,31 @@ fn door_enforces_path_url_scopes_activation_foreground_sync_main_and_ranges() {
 }
 
 #[test]
+fn lossless_retry_borrows_the_same_payloads_across_a_wrapped_batch() {
+    let mut stream = LosslessStream::new(8);
+    let mut payloads = Vec::new();
+    for i in 0..12 {
+        if i == 8 {
+            assert_eq!(stream.drain_batch(4, |_| Ok(())).unwrap(), 4);
+        }
+        let item = i.to_string();
+        payloads.push(item.as_ptr());
+        stream.push(item).unwrap();
+    }
+    for outcome in [Err(StreamRefusal::DoorSuspended), Ok(())] {
+        let expected = if outcome.is_ok() { 8 } else { 0 };
+        let drained = stream.drain_batch(8, |batch| {
+            assert!(batch
+                .iter()
+                .map(|s| s.as_ptr())
+                .eq(payloads[4..].iter().copied()));
+            outcome.clone()
+        });
+        assert_eq!(drained.unwrap(), expected);
+    }
+}
+
+#[test]
 fn three_stream_contracts_honor_idle_zero_ticks_e11_e12_and_gap_retention() {
     // 1. LatestValue headless: zero idle ticks, one-shot pending deadline.
     let mut lv = LatestValueStream::<i32>::new(HostClockMode::HeadlessSessionClock, 16);

@@ -38,6 +38,13 @@ extension FrameObserver {
           return true
         }
       #endif
+      lazy var nav = h.navigation.values.first {
+        $0.viewIfLoaded?.window === window && !$0.view.isHidden
+      }
+      lazy var port = nav?.topViewController?.contentScrollView(for: .top)
+      lazy var scroll =
+        port
+        ?? h.views.values.lazy.compactMap { $0 as? UIScrollView }.first
       if walk.count > walkNext {
         let permit = document("\(name).\(walkNext).advance")
         guard FileManager.default.fileExists(atPath: permit.path) else { return true }
@@ -46,6 +53,9 @@ extension FrameObserver {
         walkNext += 1
         walkStart = CACurrentMediaTime()
         try drive(step, controller, h, window)
+        if let offset = step["scroll"].flatMap(Double.init) {
+          scroll?.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+        }
         if let label = step["check-safe-top"] {
           let checkpoint = walkNext - 1
           var positions: [[CGFloat]] = []
@@ -304,18 +314,14 @@ extension FrameObserver {
           }
         }
       #endif
-      if let nav = h.navigation.values.first(where: {
-        $0.view.window === window && !$0.view.isHidden
-      }),
-        let parent = nav.view.superview, let top = nav.topViewController?.view
-      {
+      if let nav, let parent = nav.view.superview, let top = nav.topViewController?.view {
         if #available(iOS 27.0, *), let item = nav.topViewController?.navigationItem {
           let bar = item.navigationBarMinimization
           reading["barPolicy"] = [
             bar.minimizationBehavior.rawValue, bar.safeAreaAdjustment.rawValue,
           ]
         }
-        if let port = nav.topViewController?.contentScrollView(for: .top) {
+        if let port {
           let adjusted = port.adjustedContentInset
           let track = port.verticalScrollIndicatorInsets
           reading["contentScroll"] = [
@@ -343,9 +349,7 @@ extension FrameObserver {
           "ownedByPresentedController": nav.parent != nil && nav.parent === sheets.first,
         ]
       }
-      if let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first {
-        reading["scroll"] = rect(scroll.convert(scroll.bounds, to: window))
-      }
+      reading["scroll"] = scroll.map { rect($0.convert($0.bounds, to: window)) }
       if let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: {
         $0.window === window
       }) {
@@ -867,11 +871,6 @@ extension FrameObserver {
     }
     if let style = step["appearance"] {
       window.overrideUserInterfaceStyle = style == "dark" ? .dark : .light
-    }
-    if let offset = step["scroll"].flatMap(Double.init),
-      let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first
-    {
-      scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
     }
     #if REPORTS
       if let batch = step["scroll-batch"] {

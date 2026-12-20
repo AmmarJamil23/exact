@@ -5,6 +5,7 @@ use crate::fragment::CompactIntrinsicKey;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 
+pub(super) const MAX_QUESTIONS: usize = 6;
 const NO_FRAGMENT: FragmentId = FragmentId(u32::MAX);
 
 /// One question a parent solver asked a child during the parent's most recent run,
@@ -551,7 +552,7 @@ impl<T: LayoutTree> LayoutJob<T> {
                     }
                     _ => false,
                 });
-                if already.is_none() && obs.questions.len() >= 6 {
+                if already.is_none() && obs.questions.len() >= MAX_QUESTIONS {
                     obs.ineligible = true;
                     obs.lost |= stands;
                     return;

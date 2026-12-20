@@ -1664,8 +1664,8 @@
         "image-duplicate-request"
       ],
       "infrastructure": false,
-      "find": "    if let flight = flights[url] {\n      flight.detached = false\n      flight.lastCacheDemand = (pixels, fit, scale)\n      flight.demands[ticket] = demand\n",
-      "replace": "    if let flight = flights[url] {\n      #if DEVELOPMENT\n        if seed == \"image-duplicate-request\" {\n          requests += 1\n          requestCounts[url.absoluteString, default: 0] += 1\n          session.dataTask(with: url).resume()\n        }\n      #endif\n      flight.detached = false\n      flight.lastCacheDemand = (pixels, fit, scale)\n      flight.demands[ticket] = demand\n"
+      "find": "    if let flight = flights[url] {\n      flight.demands[ticket] = demand\n",
+      "replace": "    if let flight = flights[url] {\n      #if DEVELOPMENT\n        if seed == \"image-duplicate-request\" {\n          requests += 1\n          requestCounts[url.absoluteString, default: 0] += 1\n          session.dataTask(with: url).resume()\n        }\n      #endif\n      flight.demands[ticket] = demand\n"
     },
     {
       "file": "ImageLoader.swift",
@@ -1691,8 +1691,8 @@
         "image-status-refused"
       ],
       "infrastructure": false,
-      "find": "        if !tickets.isEmpty {\n          let accepted = result\n          #if DEVELOPMENT\n            if case .success(let image) = accepted {\n",
-      "replace": "        if !tickets.isEmpty {\n          #if DEVELOPMENT\n            let accepted =\n              self.seed == \"image-status-refused\" && statusError != nil\n              ? Result<LoadedImage, Error>.failure(statusError!) : result\n            if case .success(let image) = accepted {\n"
+      "find": "        if cacheOnly || !tickets.isEmpty {\n          let accepted = result\n          #if DEVELOPMENT\n            if case .success(let image) = accepted {\n",
+      "replace": "        if cacheOnly || !tickets.isEmpty {\n          #if DEVELOPMENT\n            let accepted =\n              self.seed == \"image-status-refused\" && statusError != nil\n              ? Result<LoadedImage, Error>.failure(statusError!) : result\n            if case .success(let image) = accepted {\n"
     },
     {
       "file": "ImageLoader.swift",
@@ -1705,8 +1705,8 @@
       "file": "ImageLoader.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "            if statusError == nil, (self.delivered?.count ?? 0) < 1024 {\n              self.rememberDelivery(url)\n            }\n",
-      "replace": "            if statusError == nil, (self.delivered?.count ?? 0) < 1024 {\n              #if DEVELOPMENT\n                if self.seed != \"image-forgets-delivery\" {\n                  self.rememberDelivery(url)\n                }\n              #else\n                self.rememberDelivery(url)\n              #endif\n            }\n"
+      "find": "              if statusError == nil, (self.delivered?.count ?? 0) < 1024 {\n                self.rememberDelivery(url)\n              }\n",
+      "replace": "              if statusError == nil, (self.delivered?.count ?? 0) < 1024 {\n                #if DEVELOPMENT\n                  if self.seed != \"image-forgets-delivery\" {\n                    self.rememberDelivery(url)\n                  }\n                #else\n                  self.rememberDelivery(url)\n                #endif\n              }\n"
     },
     {
       "file": "ImageLoader.swift",

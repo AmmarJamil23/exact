@@ -133,30 +133,33 @@ pub(super) fn template_selection(
 }
 
 pub(crate) fn route_name_guard(plan: &Plan, code: Code) -> Option<bool> {
-    // Route-name comparisons, booleans and their branches are invariant until
-    // the cold session retires. Short-circuit and/or save an operand in a local.
-    // Transitive derive reads must prove the same property.
-    let ops = active::walk(plan, vec![code]);
-    ops.iter()
-        .all(|i| match i.op {
-            Opcode::LoadSlot => plan.router.is_some_and(|r| r.0 == i.args[0] as u32),
-            Opcode::Field => i.args[0] == 1,
-            Opcode::Call => i.args[0] == Stdlib::Top as u64,
+    // A literal prop comparison is also fixed for the cold session, but
+    // only a router read (possibly through a derive) ties a guard to a route.
+    // Short-circuit and/or save an operand in a local.
+    let router = u64::from(plan.router?.0);
+    let mut reads_router = false;
+    let mut short_circuit = false;
+    for i in active::walk(plan, vec![code]) {
+        match i.op {
+            Opcode::LoadSlot if i.args[0] == router => reads_router = true,
+            Opcode::BindLocal => short_circuit = true,
+            Opcode::Field if i.args[0] == 1 => {}
+            Opcode::Call if i.args[0] == Stdlib::Top as u64 => {}
             Opcode::Str
             | Opcode::Bool
             | Opcode::LoadDerive
             | Opcode::Eq
             | Opcode::Ne
             | Opcode::Not
-            | Opcode::BindLocal
             | Opcode::LoadLocal
             | Opcode::DropLocal
             | Opcode::Jump
             | Opcode::JumpIfFalse
-            | Opcode::Return => true,
-            _ => false,
-        })
-        .then(|| ops.iter().any(|i| i.op == Opcode::BindLocal))
+            | Opcode::Return => {}
+            _ => return None,
+        }
+    }
+    reads_router.then_some(short_circuit)
 }
 
 pub(crate) fn selection(plan: &Plan, runner: &DevStyleSnapshot) -> BTreeMap<u32, usize> {

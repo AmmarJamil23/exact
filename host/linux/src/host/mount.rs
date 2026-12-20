@@ -87,6 +87,8 @@ where
             http,
             #[cfg(feature = "copy-output")]
             copy: None,
+            #[cfg(feature = "text-export")]
+            export: None,
             mailbox: Arc::default(),
             asked: HashMap::new(),
             calls_asked: 0,

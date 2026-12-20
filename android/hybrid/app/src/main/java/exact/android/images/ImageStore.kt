@@ -57,8 +57,13 @@ class ImageStore(
     private val maxRamBytes = (Runtime.getRuntime().maxMemory() / 8L)
         .coerceIn(12L * 1024L * 1024L, 32L * 1024L * 1024L)
         .toInt()
+    // The canvas draws from the LRU. A no-store entry belongs only to its live scene.
+    private val noStoreKeys = HashSet<ImageCacheKey>()
     private val cache = object : LruCache<ImageCacheKey, Bitmap>(maxRamBytes) {
         override fun sizeOf(key: ImageCacheKey, value: Bitmap): Int = value.allocationByteCount
+        override fun entryRemoved(evicted: Boolean, key: ImageCacheKey, oldValue: Bitmap, newValue: Bitmap?) {
+            if (evicted) noStoreKeys.remove(key)
+        }
     }
     private val diskCache = ImageDiskCache(context.cacheDir)
     private val appImages = AppImages<ImageCacheKey, Bitmap>(
@@ -189,11 +194,12 @@ class ImageStore(
         if (notifyScheduled.compareAndSet(false, true)) onBatchReady()
     }
 
-    fun onTrimMemory(level: Int) {
+    fun onTrimMemory(level: Int) = synchronized(cache) {
         when {
             level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
                 level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> cache.evictAll()
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> cache.trimToSize(maxRamBytes / 2)
+            else -> Unit
         }
     }
 
@@ -208,6 +214,13 @@ class ImageStore(
             if (!liveUrls.contains(url)) {
                 it.remove()
                 flight.cancel()?.cancel()
+            }
+        }
+        synchronized(cache) {
+            noStoreKeys.removeAll { key ->
+                if (key.url in liveUrls) return@removeAll false
+                cache.remove(key)
+                true
             }
         }
         // A file missing on the previous mount may be present for this one.
@@ -388,7 +401,7 @@ class ImageStore(
                     if (!enqueueDecode(priority) {
                             try {
                                 if (!flight.cancelled && !shutdown.get()) {
-                                    decodeAndDeliverAll(flight, revalidating.bytes, null, null, null)
+                                    decodeAndDeliverAll(flight, revalidating.bytes, null, reply.headers, null)
                                 }
                             } finally {
                                 flight.cancel()
@@ -511,10 +524,11 @@ class ImageStore(
         flight: Flight,
         bytes: ByteArray?,
         assetPath: String?,
-        storeHeaders: List<Pair<String, String>>?,
+        headers: List<Pair<String, String>>?,
         storeUrl: String?,
     ) {
         val processed = HashSet<ImageCacheKey>(4)
+        val noStore = headers != null && ImageDiskCache.noStore(headers)
         var anyDecoded = false
         while (true) {
             val key = flight.nextUnprocessedOrComplete(processed) ?: break
@@ -528,7 +542,12 @@ class ImageStore(
             val bmp = decodeBitmap(bytes, assetPath, key.bucketW, key.bucketH, key.fit)
             if (bmp != null) {
                 bmp.prepareToDraw()
-                cache.put(key, bmp)
+                synchronized(cache) {
+                    // A scene commit can retire this request while ImageDecoder runs.
+                    if (flight.cancelled || shutdown.get()) return
+                    if (noStore) noStoreKeys.add(key) else noStoreKeys.remove(key)
+                    cache.put(key, bmp)
+                }
                 if (IMAGE_EVENTS) flight.decoded(key)
                 anyDecoded = true
             }
@@ -536,11 +555,11 @@ class ImageStore(
         if (flight.cancelled || shutdown.get()) return
         if (anyDecoded) {
             failedHttp.remove(flight.url)
-            if (deliveredInSession.size < 1024) {
+            if (!noStore && deliveredInSession.size < 1024) {
                 deliveredInSession.add(flight.url)
             }
-            if (bytes != null && storeHeaders != null && storeUrl != null) {
-                diskCache.storeAsync(storeUrl, storeHeaders, bytes)
+            if (!noStore && bytes != null && headers != null && storeUrl != null) {
+                diskCache.storeAsync(storeUrl, headers, bytes)
             }
         } else if (processed.isNotEmpty() && assetPath != null && failedAssets.size < 1024) {
             failedAssets.add(flight.url)
@@ -665,7 +684,7 @@ class ImageStore(
             }
         }
         diskCache.shutdown()
-        cache.evictAll()
+        synchronized(cache) { cache.evictAll() }
         failedAssets.clear()
         failedHttp.clear()
         deliveredInSession.clear()

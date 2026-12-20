@@ -10,6 +10,8 @@ mod field_turn;
 mod paint_capture;
 #[path = "navigation/painted_repairs.rs"]
 mod painted_repairs;
+#[path = "navigation/session_client.rs"]
+mod session_client;
 #[path = "navigation/viewport_work.rs"]
 mod viewport_work;
 use exact_apple_tool::{

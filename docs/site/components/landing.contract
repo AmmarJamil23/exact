@@ -16,6 +16,9 @@ component Landing:
           text "expo/exact"
         row align-items="center" gap=8:
           link "v3.0.1" href="/docs" color="inherit" testId="placeholder-docs-link"
+          link id="landing-stars" href="https://github.com/expo/exact/stargazers" aria-label="GitHub stars for expo/exact" color="inherit" data-markdown-ignore="true":
+            image "/assets/landing/star.svg" aria-hidden=true width=14 height=14
+            text "Star" id="landing-star-count"
           button id="landing-theme" role="switch" aria-label="Dark mode" aria-checked=false:
             view id="landing-thumb":
               image "symbol:icon.sun" aria-hidden=true width=11 height=11
@@ -26,13 +29,15 @@ component Landing:
           text " Ultra high speed native apps with complete control over every detail. Agent native. Build exactly what you want."
         row id="landing-actions" align-items="center" gap=4 flex-wrap="wrap":
           link href="/docs" color="light-dark(#ffffff, #17181a)" testId="placeholder-start-link":
-            text "Get started"
-            image "/assets/landing/chevron-down.svg" aria-hidden=true width=16 height=16
+            text "Docs"
           for prompt in page.blocks key=prompt.id:
             view testId="agent-prompt":
-              button testId="agent-prompt-copy" title="Copy trial prompt" data-markdown-ignore="true":
-                text "Copy trial prompt"
-                image "/assets/landing/copy.svg" aria-hidden=true width=16 height=16
+              view testId="landing-copy-control":
+                button testId="agent-prompt-copy" data-markdown-ignore="true":
+                  text "Try it"
+                  image "/assets/landing/copy.svg" testId="landing-copy-icon" aria-hidden=true width=16 height=16
+                  image "/assets/landing/check.svg" testId="landing-check-icon" aria-hidden=true width=16 height=16 loading="eager"
+                text "" testId="landing-copy-feedback" role="status" aria-live="polite" aria-atomic=true data-markdown-ignore="true"
               text prompt.text testId="agent-prompt-text" display="none"
           row id="landing-platforms" align-items="center" gap=12 role="group" aria-label="Build for":
             image "/assets/landing/apple.svg" alt="iOS" tabindex=0 aria-controls="platform-ios-hint" width=16 height=16
@@ -48,7 +53,7 @@ component Landing:
       view id="landing-showcase":
         view id="landing-icon-stage" data-markdown-ignore="true":
           image "/assets/landing/icon-grid.svg" id="landing-grid" aria-hidden=true
-          view id="landing-art" tabindex=0 role="img" aria-label="Sphere. Drag or use arrow keys to rotate. Press Space or Enter to change style."
+          view id="landing-art" tabindex=0 role="img" aria-label="Pearlescent sphere. Move your pointer or use arrow keys to tilt."
         footer id="landing-footer":
           text:
             text "See a bug? "

@@ -17,5 +17,6 @@ ExactNativeBand probe_band(size_t);
 int probe_insets_calls(void);
 ExactViewportSample probe_last_sample(void);
 void probe_scroll_fields(uint8_t);
+void probe_scroll_mount(uint32_t);
 ExactScrollMeasurement probe_scroll(void);
 int probe_scroll_calls(void);

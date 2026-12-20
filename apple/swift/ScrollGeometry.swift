@@ -69,20 +69,19 @@ class GeometryScroll: GeometryScrollBase {
   }
 
   private func requestSample(checking previous: ExactScrollMeasurement? = nil) {
-    guard !pendingSample, let host = readerHost else { return }
+    guard !pendingSample, readerHost != nil else { return }
     if let previous {
       var current = ExactScrollMeasurement()
       guides(&current)
       if sameGuides(previous, current) { return }
     }
-    guard let node = UInt32(exactly: tag), let generation = host.snapshot?.node(node)?.generation
-    else { return }
+    // Coalesce the wakeup only. The same view can serve a new reader by delivery.
     pendingSample = true
-    DispatchQueue.main.async { [weak self, weak host] in
+    DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       self.pendingSample = false
-      guard let host, self.readerHost === host,
-        host.views[node] === self, host.snapshot?.node(node)?.generation == generation
+      guard let host = self.readerHost, let node = UInt32(exactly: self.tag),
+        host.views[node] === self, let generation = host.snapshot?.node(node)?.generation
       else { return }
       if self.report(host, ExactContentOwnerId(node: node, generation: generation)) {
         host.take()
