@@ -182,7 +182,7 @@ export function registerLandingArtTests({ visit, withPage }) {
     };
     const expectPearl = frame => {
       expectSphere(frame);
-      expect(frame.highlight).toBeGreaterThan(190);
+      expect(Math.max(frame.highlight, frame.outerHighlight)).toBeGreaterThan(190);
       expect(frame.highlight - frame.shadow).toBeGreaterThan(35);
       expect(frame.vivid).toBeLessThan(frame.interior * 0.2);
     };

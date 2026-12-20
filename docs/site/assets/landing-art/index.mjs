@@ -1,4 +1,4 @@
-import { ACESFilmicToneMapping, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
+import { PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
 import { pearl } from './pearl.mjs';
 import { gridTrace, gridRevealDuration } from './grid-trace.mjs';
 
@@ -112,6 +112,7 @@ class LandingArt {
     if (this.destroyed || this.failed || !this.visible || this.document.hidden || !this.width || !this.height) return;
     if (!this.renderer) this.initialize();
     if (!this.renderer) { this.grid?.update(this.elapsed, true); return; }
+    if (!this.pearl.ready) return;
     this.render();
     if (!this.warmed) {
       this.warmed = true;
@@ -126,11 +127,13 @@ class LandingArt {
     try {
       this.renderer = new WebGLRenderer({ canvas: this.canvas, context, alpha: true, antialias: true });
       this.renderer.setClearColor(0, 0);
-      this.renderer.toneMapping = ACESFilmicToneMapping;
       this.scene = new Scene();
       this.camera = new PerspectiveCamera(40, 522 / 524.411, 1, 2000);
       this.camera.position.z = 760;
-      this.pearl = pearl(this.renderer);
+      this.pearl = pearl(this.renderer, () => this.update(), () => {
+        this.failed = true;
+        this.release();
+      });
       this.warmed = false;
       // Center the sphere between the grid's inner straight guides.
       this.pearl.group.position.set(0.574, -0.574, 0);
@@ -160,10 +163,10 @@ class LandingArt {
     const reveal = still ? duration : Math.max(0, this.elapsed - gridRevealDuration);
     const theme = this.document.documentElement.dataset.theme;
     const lightMode = !(theme ? theme === 'dark' : this.colorScheme.matches);
-    this.pearl.update(reveal, lightMode);
     const follow = still ? 1 : 0.18;
     this.rotation.x += (this.target.x - this.rotation.x) * follow;
     this.rotation.y += (this.target.y - this.rotation.y) * follow;
+    this.pearl.update(reveal, lightMode, this.rotation);
     group.rotation.set(this.rotation.x, this.rotation.y, 0);
     group.rotateOnWorldAxis(this.idleAxis, still ? 0 : this.idleAngle);
     this.renderer.render(this.scene, this.camera);
