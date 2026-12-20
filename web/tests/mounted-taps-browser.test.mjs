@@ -99,9 +99,13 @@ test('preview publication checks origin and sandbox before emitting a page', () 
       ['src="https://other.example/" sandbox=""', list, null, other],
       ['src=url sandbox=""', {origin}, null, origin],
       ['src="http://preview.example/" sandbox=""', undefined, 'absolute HTTPS'],
+      ['src="data:text/html,hi" sandbox="" frame-sizing="content-height"', undefined, 'absolute HTTPS'],
+      ['src="https://preview.example/" sandbox="" frame-sizing="fit"', undefined, 'frame-sizing'],
+      ['src="https://preview.example/" sandbox="" frame-sizing=url', undefined, 'frame-sizing'],
+      ['"Wrong owner" frame-sizing="content-height"', undefined, 'frame-sizing', null, 'text'],
       ['src="https://preview.example/" sandbox="allow-scripts" title="Proof"', undefined, null],
     ];
-    for (const [index, [attrs, policy, refusal, expectedOrigin]] of cases.entries()) {
+    for (const [index, [attrs, policy, refusal, expectedOrigin, tag = 'iframe']] of cases.entries()) {
       const site = resolve(app, 'out-' + index);
       writeFileSync(resolve(app, 'app.json'), JSON.stringify({...manifest,
         ...(policy && {web_previews:policy})}));
@@ -111,7 +115,7 @@ test('preview publication checks origin and sandbox before emitting a page', () 
   action ready(payload: string):
     value = payload
   view:
-    iframe ${attrs}
+    ${tag} ${attrs}
 `);
       const result = Bun.spawnSync([cli,'--static-web','build',app,'--out',site,'--json'], {cwd:root});
       const record = JSON.parse(result.stdout.toString());
@@ -142,10 +146,10 @@ test('preview publication checks origin and sandbox before emitting a page', () 
   }
 });
 
-test('two sandboxed previews deliver readiness only from their current documents', async () => {
+test('sandboxed previews size and deliver readiness only from their current documents', async () => {
   const app = mkdtempSync(resolve(tmpdir(), 'exact-previews-'));
   let site = resolve(app, 'out');
-  let browser, editor, preview, secondPreview, unlisted;
+  let browser, firefox, editor, preview, secondPreview, unlisted;
   try {
     editor = Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
       const path = new URL(request.url).pathname;
@@ -153,19 +157,25 @@ test('two sandboxed previews deliver readiness only from their current documents
     }});
     const servePreview = () => Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
       const path = new URL(request.url).pathname;
+      if (['/initial', '/selected', '/message', '/bare'].includes(path)) {
+        const allow = path === '/selected' ? 'https://other.example' : editor.url.origin;
+        const permission = path === '/bare' ? '' : `content="allow-origins=${allow}"`;
+        return new Response(`<!doctype html><meta name="responsive-embedded-sizing" ${permission}>
+          <body style="margin:0;height:480px"><script>document.body.style.height='50px'</script>`,
+          {headers:{'content-type':'text/html'}});
+      }
       return new Response(`<!doctype html><script>
         addEventListener('message', e => {
           if (e.origin !== ${JSON.stringify(editor.url.origin)} || e.source !== parent ||
               e.data !== 'exact-preview-connect' || !e.ports[0]) return;
           const port = e.ports[0];
           port.postMessage(${JSON.stringify(path)});
+          document.querySelector('button').onclick = () => port.postMessage('reply');
           addEventListener('pagehide', () => port.postMessage('retired'));
         });
-      </script>`, {headers:{'content-type':'text/html'}});
+      </script><button>Reply</button>`, {headers:{'content-type':'text/html'}});
     }});
-    preview = servePreview();
-    secondPreview = servePreview();
-    unlisted = servePreview();
+    [preview, secondPreview, unlisted] = Array.from({length:3}, servePreview);
     const origin = preview.url.origin;
     const secondOrigin = secondPreview.url.origin;
     const manifest = {name:'Editor', app:{id:'dev.exact.previews',name:'Editor'}, web_previews:{origins:[origin,secondOrigin]}};
@@ -184,6 +194,7 @@ test('two sandboxed previews deliver readiness only from their current documents
     second = value
   action next:
     url = "${secondOrigin}/next"
+    secondUrl = "${secondOrigin}/./two"
   action leave:
     url = "${unlisted.url.origin}/wrong"
   view:
@@ -217,14 +228,22 @@ test('two sandboxed previews deliver readiness only from their current documents
       expect(await frames.first().getAttribute('title')).toBe('First');
       expect(await frames.first().getAttribute('sandbox')).toBe('allow-scripts allow-same-origin allow-forms');
       expect(await page.getByTestId('loads').textContent()).toBe('1');
+      const nextMessage = await page.locator('exact-preview').last().evaluate(host => new Promise(resolve => {
+        host.addEventListener('message', event => resolve(event.data), {once:true});
+        host.replaceWith(host);
+      }));
+      expect(nextMessage).toBe('/two');
       await page.getByRole('button',{name:'Next'}).click();
       await state('first','[/one][/next]');
       expect(await page.getByTestId('loads').textContent()).toBe('2');
       expect(await page.getByTestId('second').textContent()).toBe('/two');
+      expect(await page.locator('exact-preview').last().getAttribute('src')).toBe(secondOrigin + '/./two');
+      await page.frameLocator('iframe[title="Second"]').getByRole('button').click();
+      await state('second','reply');
       await page.getByRole('button',{name:'Leave'}).click();
       await page.locator('exact-preview').first().locator('iframe').waitFor({state:'detached'});
       expect(await page.getByTestId('first').textContent()).toBe('[/one][/next]');
-      expect(await page.getByTestId('second').textContent()).toBe('/two');
+      expect(await page.getByTestId('second').textContent()).toBe('reply');
 
       await page.goto('about:blank');
       site = resolve(app, 'scalar');
@@ -234,8 +253,20 @@ test('two sandboxed previews deliver readiness only from their current documents
     url = "${secondOrigin}/selected"
   view:
     column:
-      iframe src=url sandbox=""
       button "Switch project" press=next
+      column display="grid" height=350:
+        iframe src=url sandbox="" frame-sizing="content-height" max-height=240
+      iframe src=url title="Block" sandbox="" display=(url == "${origin}/initial" ? "block" : "none") max-height=180 frame-sizing="content-height"
+      iframe src="${origin}/message" sandbox="" frame-sizing="content-height"
+      iframe src="${origin}/message" sandbox="" frame-sizing="auto"
+      iframe src="${origin}/bare" sandbox="" frame-sizing="content-height"
+      column height=200:
+        iframe src="${origin}/message" sandbox="" height="40%"
+      iframe src=url title="Column" sandbox="" display="flex" flex-direction="column" height=190 frame-sizing="content-height"
+      column height=200:
+        iframe src=url title="Bounded" sandbox="" display="grid" grid-template-rows="300px" height="40%" frame-sizing="content-height"
+        iframe src=url title="Capped" sandbox="" display="flex" flex-wrap="wrap" max-height="40%" frame-sizing="content-height"
+${Array(8).fill('      iframe src=url title="Hidden" sandbox="" frame-sizing="content-height" width="100%" max-height=240 display="none"').join('\n')}
 `);
       publish();
       const at = url => frame => frame.parentFrame() === page.mainFrame() && frame.url() === url;
@@ -243,17 +274,59 @@ test('two sandboxed previews deliver readiness only from their current documents
         page.waitForEvent('framenavigated', at(origin + '/initial')),
         page.goto(editor.url.href),
       ]);
+      const height = (selector, expected) => page.waitForFunction(([selector, expected]) => {
+        const host = document.querySelector(selector);
+        return (host?.shadowRoot?.querySelector('iframe') ?? host)?.clientHeight === expected;
+      }, [selector, expected], {timeout:5000});
+      await height('exact-preview', 240);
+      await height('exact-preview[title="Block"]', 180);
+      // A browser without responsive sizing must still keep the frame inside its box.
+      firefox = await suiteBrowser('firefox');
+      const reader = await firefox.newPage();
+      await reader.goto(editor.url.href);
+      expect(await reader.locator('iframe[title="Bounded"]').evaluate(f => f.clientHeight)).toBe(80);
+      await height('exact-preview[title="Bounded"]', 80);
+      await height('exact-preview[title="Capped"]', 80);
+      await height('exact-preview[title="Column"]', 190);
+      await height('iframe', 480);
+      expect(await page.locator('exact-preview[title="Hidden"]').evaluateAll(
+        hosts => hosts.map(host => host.clientHeight))).toEqual(Array(8).fill(0));
+      expect(await page.evaluate(() => Array.from(document.querySelectorAll('iframe'),
+        f => [f.clientHeight, f.getAttribute('sandbox')]))).toEqual([[480, ''], [150, ''], [150, ''], [80, '']]);
       await Promise.all([
         page.waitForEvent('framenavigated', at(secondOrigin + '/selected')),
         page.getByRole('button',{name:'Switch project'}).click(),
       ]);
+      await height('exact-preview', 150);
+      await height('exact-preview[title="Block"]', 0);
+      await height('exact-preview[title="Column"]', 190);
+
+      site = resolve(app, 'reader');
+      writeFileSync(resolve(app,'app.contract'), `routes nav:
+  home "/" render=client
+  mail "/mail" render=client
+component App:
+  state url = "${origin}/message"
+  action visit(path: string):
+    nav = push(nav, path)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=visit:
+      button "Read" press=visit("/mail")
+      if top(nav).name == "mail":
+        iframe src="${origin}/message" sandbox="" frame-sizing="content-height"
+        iframe src=url sandbox="" display="block" max-height=235 frame-sizing="content-height"
+`);
+      publish();
+      await page.goto(editor.url.href);
+      expect(await page.locator('iframe').count()).toBe(0);
+      await page.getByRole('button',{name:'Read'}).click();
+      await height('iframe', 480);
+      await height('exact-preview', 235);
     } finally { await page.close(); }
   } finally {
     await browser?.close();
-    unlisted?.stop(true);
-    secondPreview?.stop(true);
-    preview?.stop(true);
-    editor?.stop(true);
+    await firefox?.close();
+    for (const server of [unlisted, secondPreview, preview, editor]) server?.stop(true);
     rmSync(app, {recursive:true, force:true});
   }
 }, 60000);

@@ -21,9 +21,7 @@ pub(crate) fn unconditional(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     node.arm.is_none() && !crate::list_window::contains_node(plan, node)
 }
 
-/// Whether a control's row, as the emitter lowered it, gives `controlListen` a reader. A lowered
-/// `input` on a text field keeps its press as the field's reader; on any other control the row
-/// carries `click` and installs none.
+/// A lowered text input retains its reader on the press handler.
 pub(super) fn listened(lowered: &Plan, node: &exact_plan::NodesRow) -> bool {
     node.handlers.iter().any(|id| {
         matches!(lowered.handler(id).event, Change | Input)

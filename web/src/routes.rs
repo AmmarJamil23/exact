@@ -623,39 +623,23 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
     }
     Ok(())
 }
-/// The plan a routed release writes its rows from, and the handlers it lowered. Input is
-/// installed by the DOM node; the event wrapper supplies its scalar.
+/// The short event wrapper reads text. Keep the native reader for controls
+/// that supply a checked state, number, or selection (LLP 1172.011.000).
 pub(crate) fn lowered_inputs(plan: &Plan, development: bool) -> BTreeSet<usize> {
-    let mut route_inputs = BTreeSet::new();
-    if !development && expanded(plan) && plan.mutations.is_empty() {
-        let cold_handlers = plan.facts.cold_region.as_ref().map(|_| {
-            plan.nodes
-                .iter()
-                .filter(|node| crate::regions::included(plan, node.parent, node.arm))
-                .flat_map(|node| node.handlers.iter().map(|id| id.0 as usize))
-                .collect::<BTreeSet<_>>()
-        });
-        let ordinary = crate::control::admission::outside(plan);
-        let mut excluded = std::collections::HashSet::new();
-        for n in plan.nodes.iter() {
-            if n.handlers.len > 1
-                || !ordinary && n.node_type == exact_kernel_style::NodeType::Control as u8
-            {
-                for h in n.handlers.iter() {
-                    excluded.insert(h.0 as usize);
-                }
-            }
-        }
-        for (i, h) in plan.handlers.iter().enumerate() {
-            if h.event == exact_plan::EventKind::Input
-                && cold_handlers.as_ref().is_none_or(|ids| ids.contains(&i))
-                && !excluded.contains(&i)
-            {
-                route_inputs.insert(i);
-            }
-        }
+    if development || !expanded(plan) || !plan.mutations.is_empty() {
+        return BTreeSet::new();
     }
-    route_inputs
+    plan.nodes
+        .iter()
+        .filter(|node| {
+            node.handlers.len == 1
+                && node.node_type != exact_kernel_style::NodeType::Control as u8
+                && (plan.facts.cold_region.is_none()
+                    || crate::regions::included(plan, node.parent, node.arm))
+        })
+        .flat_map(|node| node.handlers.iter().map(|id| id.0 as usize))
+        .filter(|&i| plan.handlers[i].event == exact_plan::EventKind::Input)
+        .collect()
 }
 const ROUTE_ANCESTOR: &str = include_str!("route-ancestor.js");
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Result<(), String> {
