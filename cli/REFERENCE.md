@@ -1375,23 +1375,25 @@ Its result, when it passes:
 ```text
 exact check: Check Contract files and host admission or emit editor grammars.
 
-Usage: exact check [host] [path] [--stdin-as <string>] [--stdin] [--overlays-stdin] [--grammar-textmate] [--grammar-treesitter]
+Usage: exact check [host] [path] [--sdk <string>] [--profile <string>] [--host-pack <string>] [--stdin-as <string>] [--release] [--unsigned] [--stdin] [--overlays-stdin] [--grammar-textmate] [--grammar-treesitter]
 
-Checks a Contract entry (default `app.contract`) and its imports. Reports parse,
-type, analysis, assertion and lowering diagnostics with `exact fix` edits.
-Check each host configured in app.json for app.contract. Name one host to
-check only it. With no host, --strict also checks preview admission.
-For one editor buffer, use `--stdin` with optional `--stdin-as <path>`.
+Checks the entry and imports. Omit the host to check configured hosts and
+add --strict for preview. Use --stdin with --stdin-as for editor buffers.
 
 Hosts: web, ios, macos, android, linux; optional (with none, checks Contract and configured hosts).
 Target: <path>, optional. Contract file to check (default app.contract).
 Arguments:
-  --stdin-as <string>  optional. Virtual path for resolving relative `use` imports with `--stdin`.
+  --sdk <string>  optional. iOS SDK for dataActor.
+  --profile <string>  optional. Distribution profile for dataActor.
+  --host-pack <string>  optional. Host pack for dataActor.
+  --stdin-as <string>  optional. Virtual path for relative imports.
 Flags:
-  --stdin               Read the root Contract file from stdin.
-  --overlays-stdin      For web, read unsaved Contract buffers as JSON from stdin.
-  --grammar-textmate    Emit the P15 table-generated TextMate grammar JSON.
-  --grammar-treesitter  Emit the P15 table-generated Tree-sitter grammar.js.
+  --release             Check dataActor release eligibility.
+  --unsigned            Check an unsigned device build.
+  --stdin               Read Contract from stdin.
+  --overlays-stdin      Read web editor buffers as JSON from stdin.
+  --grammar-textmate    Emit TextMate grammar JSON.
+  --grammar-treesitter  Emit Tree-sitter grammar.js.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
@@ -4806,7 +4808,7 @@ Arguments:
   --store-input <string>  optional. Prepared Play module or App Store archive directory.
   --expect <string>  optional. Independently approved input.json SHA-256.
   --profile <string>  optional. app-store, play, enterprise, app-drop or direct.
-  --sdk <string>  optional. iOS device (default) or simulator.
+  --sdk <string>  optional. iOS device or simulator (default for dataActor).
   --out <string>  optional. Output directory.
   --host-pack <string>  optional. Trusted iOS pack or macOS MacHostPack directory.
   --bundle-id <string>  optional. Override CFBundleIdentifier.

@@ -70,6 +70,11 @@ pub(super) fn compile_for_build_in(
         PortCompiled::Ordinary(plan, map) => (plan, map),
         PortCompiled::Collection(app) => (app.plan.plan(), &app.map),
     };
+    if let Some((manifest, _)) = map.admitted_manifest() {
+        manifest
+            .admit_data_actor(!matches!(target, Target::Resident), true)
+            .map_err(|why| Failure::finding(why, &["exact", "check", "ios"]))?;
+    }
     contract::check_plan_target(plan, "ios", Some(map), source).map_err(compiler_error)?;
     match compiled {
         PortCompiled::Ordinary(plan, map) => {

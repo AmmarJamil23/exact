@@ -132,7 +132,7 @@ pub fn build_app_core_from(options: Options, app: &str, source: &Path) -> Result
 
 /// Link an app selected by source path, preserving the identity declared in app.json.
 pub fn build_path(options: Options, app: &str, source: &Path, core: bool) -> Result<Product> {
-    options.link_standalone(app, source, BuildAction::LinkPath { core })
+    options.link_standalone(app, source, BuildAction::LinkPath { core, out: None })
 }
 
 /// Require an explicit identity for a standalone Simulator app.
@@ -184,7 +184,7 @@ impl Selected {
     pub(super) fn of(action: &BuildAction<'_>) -> Self {
         let (own, observed) = match action {
             BuildAction::ModuleHost(_) => (Some(Own::DynamicCore), false),
-            BuildAction::LinkPath { core: true } | BuildAction::LinkSimulatorApp => {
+            BuildAction::LinkPath { core: true, .. } | BuildAction::LinkSimulatorApp => {
                 (Some(Own::Core), false)
             }
             BuildAction::LinkOwn(own) => (Some(*own), false),
@@ -260,6 +260,7 @@ impl Selected {
         }
         let screen = self.config.wakelock || self.config.orientationlock;
         if !self.config.audio
+            && self.config.data_actor.is_none()
             && !local
             && !hatches
             && !self.config.clipboard_writer
@@ -747,7 +748,11 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             !plan.app_modules && plan.app_module_views,
             "app-module-views",
         ),
-        (plan.ibex_carrier, "ibex-carrier"),
+        (plan.data_actor.is_some(), "data-actor"),
+        (
+            plan.ibex_carrier && plan.data_actor.is_none(),
+            "ibex-carrier",
+        ),
         (plan.clipboard_writer, "clipboard-writer"),
     ])
     .map(|name| {
@@ -759,6 +764,14 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         }
     })
     .collect::<Vec<_>>();
+    if let Some(name) = &plan.data_actor {
+        args.extend([
+            "--config".into(),
+            format!("env.EXACT_DATA_ACTOR.value={name:?}"),
+            "--config".into(),
+            "env.EXACT_DATA_ACTOR.force=true".into(),
+        ]);
+    }
     if plan.worker_haptics {
         features.push("worker-haptics".to_owned());
     }
@@ -773,6 +786,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     // AppKit module packs need these callbacks even without a per-plan links file.
     flags.extend(cfgs([
         (plan.worlds, "exact_apple_world"),
+        (plan.data_actor.is_some(), "exact_data_actor"),
         (plan.tier2, TIER2_TEXT),
         (plan.switch_control, "exact_switch_control"),
         (plan.grouped_rows, "exact_grouped_rows"),
@@ -937,6 +951,7 @@ pub struct CoreArchivePlan {
     pub host_requires_std: bool,
     /// Enable `ibex-carrier` when `app.ibc` ships beside `app.contract` (LLP 1208, P9).
     pub ibex_carrier: bool,
+    pub data_actor: Option<String>,
     pub app_modules: bool,
     pub app_module_views: bool,
     pub worker_haptics: bool,
@@ -1037,7 +1052,7 @@ fn host_cfgs(
         (mac && plan.mac_replacements, "exact_mac_replacements"),
         (mac && plan.mac_reader, "exact_mac_reader"),
         (mac && inputs && plan.app_modules, "exact_mac_modules"),
-        (mac && calls, "exact_mac_calls"),
+        (mac && calls && plan.data_actor.is_none(), "exact_mac_calls"),
     ])
 }
 

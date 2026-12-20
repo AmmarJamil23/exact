@@ -15,6 +15,7 @@ use analysis::{
     is_provably_numeric_bracket, is_safe_math_member, static_member_after, ConstStrEval,
 };
 use lex::{import_meta_at, is_member_op, tokenize, Tok, TokKind};
+pub use locals::check_actor_globals;
 use std::{borrow::Cow, cell::OnceCell, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

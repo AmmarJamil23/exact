@@ -11,12 +11,14 @@ app-modules = ["dep:exact-js-value","app-module-views"]
 clipboard-writer = ["dep:exact-pkg-clipboard"]
 captured-archive = []
 canvas-draw = ["exact-core-engine/canvas-draw", "dep:exact-engine-carrier", "dep:exact-canvas", "dep:exact-text"]
+data-actor = ["ibex-carrier", "app-modules", "dep:sha2"]
 ibex-carrier = ["dep:exact-js-ibex", "dep:exact-js-api"]
 gestures = ["dep:exact-motion"]
 tier2-text = ["dep:exact-text-coretext", "dep:exact-text", "dep:exact-layout"]
 tier2-stress-lab = ["tier2-text", "dep:exact-text-typeset"]
 
 [dependencies]
+sha2 = { version = "0.10", optional = true }
 exact-js-value = { path = "../js/value", optional = true }
 exact-pkg-clipboard = { path = "../modules/packages/clipboard", optional = true }
 exact-canvas = { path = "../canvas", optional = true }

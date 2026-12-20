@@ -687,10 +687,7 @@ fn nested(
             if plan.facts.cold_region.is_some() && h.event == EventKind::Navigate {
                 continue;
             }
-            if crate::routes::input(plan)
-                && tag == "a"
-                && crate::snapshot::navigation(plan, node_site, true)
-            {
+            if tag == "a" && crate::snapshot::navigation(plan, node_site, true) {
                 let key = format!("handler {}", id.0);
                 if !census.drops(&key) {
                     census.record(key, "markup");

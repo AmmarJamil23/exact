@@ -82,19 +82,33 @@ pub(crate) fn link_owner(authored: bool) -> &'static str {
 }
 
 pub(crate) fn has_navigate_handler(plan: &Plan) -> bool {
-    plan.handlers
-        .iter()
-        .any(|h| h.event == exact_plan::EventKind::Navigate)
+    *plan.facts.view.has_navigate_handler.get_or_init(|| {
+        plan.handlers.iter().any(|h| {
+            #[cfg(test)]
+            crate::census::record_visit(&plan.facts.publication_work.route_handler_visits);
+            h.event == exact_plan::EventKind::Navigate
+        })
+    })
 }
 
 fn has_href(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel_style::PropId::Href as u16
+    *plan.facts.view.has_href.get_or_init(|| {
+        plan.bindings.iter().any(|b| {
+            #[cfg(test)]
+            crate::census::record_visit(&plan.facts.publication_work.route_binding_visits);
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_kernel_style::PropId::Href as u16
+        })
     })
 }
 
 pub(crate) fn input(plan: &Plan) -> bool {
-    plan.router.is_some() && (has_navigate_handler(plan) || has_href(plan))
+    plan.router.is_some()
+        && *plan
+            .facts
+            .view
+            .route_input
+            .get_or_init(|| has_navigate_handler(plan) || has_href(plan))
 }
 #[path = "route_locations.rs"]
 mod locations;
@@ -197,12 +211,17 @@ fn navigation_helpers(
     );
     let stack_hash = plan.facts.route_options.stack_hash;
     let hash = |include| if include { "+url.hash" } else { "" };
+    let mut external = external_guard(plan, "a");
+    // A sign-out link can dispatch navigate after click() returns.
+    if plan.fetch_named("exactSignOut").is_some() {
+        external.push_str("if(a?.exactSignOut)return;");
+    }
     let mut js = checked_route_hooks(
         include_str!("route-links.js").into(),
         &[
             ("/*startup*/", if startup { "adoption||" } else { "" }),
             ("/*native-link*/", NATIVE_LINK),
-            ("/*external*/", &external_guard(plan, "a")),
+            ("/*external*/", &external),
             ("/*raw-hash*/", hash(fragments || stack_hash)),
             ("/*stack-hash*/", hash(stack_hash)),
             (

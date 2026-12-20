@@ -45,7 +45,7 @@ component App:
 }
 
 #[test]
-fn release_buttons_scan_for_multiple_handlers_once_per_plan() {
+fn release_buttons_scan_for_handlers_and_route_input_once_per_plan() {
     for count in [4, 32] {
         let mut source = String::from(
             r#"routes nav:
@@ -68,15 +68,24 @@ component App:
         let (_temp, mut request) = crate::regressions_tests::fixture(&source);
         request.development = false;
         let mut census = Census::default();
-        let site = crate::prepare_recorded(&request, &mut census).unwrap();
+        let entry = request.app.join("app.contract").canonicalize().unwrap();
+        let compiled = crate::compile_publication(&entry, &mut census).unwrap();
+        let site = crate::prepare_checked(&request, &mut census, Some(&compiled)).unwrap();
         let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
         assert_eq!(
             html.matches("press:e=>{e.stopPropagation();turn(").count(),
             count
         );
-        let visits = census.publication_work.handler_node_visits.get();
-        let nodes = 2 * count + 2;
-        assert_eq!(visits, nodes, "{count} buttons");
+        let work = &census.publication_work;
+        assert_eq!(
+            (
+                work.handler_node_visits.get(),
+                work.route_handler_visits.get(),
+                work.route_binding_visits.get(),
+            ),
+            (2 * count + 2, count, compiled.0.bindings.len()),
+            "{count} buttons"
+        );
     }
 }
 

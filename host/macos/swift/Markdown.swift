@@ -9,14 +9,21 @@ private struct MacMarkdownStyle: Sendable {
   let paragraphs: [[Int]]
   let spans: [(NSRange, Int, String)]
   let hidden: [[Int]]
+  let rules: [NSRange]
 
   init?(_ source: String, _ selection: NSRange?) {
     guard let result = runMarkdown(source, selection),
       let paragraphs = result["p"] as? [[Int]], let spans = result["s"] as? [[Any]],
-      let hidden = result["h"] as? [[Int]]
+      let hidden = result["h"] as? [[Int]], let replaced = result["r"] as? [[Any]]
     else { return nil }
     self.paragraphs = paragraphs
     self.hidden = hidden
+    self.rules = replaced.compactMap { row in
+      guard row.count == 4, row[2] as? Int == 3,
+        let start = row[0] as? Int, let end = row[1] as? Int, start < end
+      else { return nil }
+      return NSRange(start..<end)
+    }
     self.spans = spans.compactMap { row in
       guard row.count == 4, let start = row[0] as? Int, let end = row[1] as? Int,
         let flags = row[2] as? Int, let href = row[3] as? String
@@ -124,6 +131,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
         }.value
         guard area.formatting === self, !area.hasMarkedText(), let style = result else { return }
         if version != self.generation || !source.utf8.elementsEqual(area.string.utf8) { continue }
+        if self.presented?.1.rules != style.rules { area.needsDisplay = true }
         self.presented = (source, style)
         self.paint(style)
         return
@@ -172,6 +180,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     let whole = NSRange(location: 0, length: storage.length)
     storage.removeAttribute(.link, range: whole)
     storage.removeAttribute(.strikethroughStyle, range: whole)
+    storage.removeAttribute(.markdownRule, range: whole)
     storage.addAttributes(base, range: whole)
     for p in style.paragraphs where p.count == 6 && p[1] > p[0] {
       let range = NSRange(location: p[0], length: p[1] - p[0])
@@ -211,6 +220,9 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     for pair in style.hidden where pair.count == 2 {
       storage.addAttributes(
         Self.hiddenAttributes, range: NSRange(location: pair[0], length: pair[1] - pair[0]))
+    }
+    for range in style.rules {
+      storage.addAttributes([.foregroundColor: NSColor.clear, .markdownRule: true], range: range)
     }
     storage.endEditing()
     if copy == nil { area.typingAttributes = base }

@@ -1,11 +1,5 @@
-// A web app signed in through a cookie session (LLP 1172.009 E5, E11, E15),
-// driven in Chromium, Firefox and WebKit against a backend for the page that sets an
-// `HttpOnly` session cookie. No script on the page reads a token: the cookie is absent from
-// `document.cookie` and page storage stays empty. Each signed-in account gets its own
-// directory in the origin private file system, keyed by the configured issuer, opened only
-// after the session confirms the login and fenced the moment it changes, in this tab or
-// another, before the session is asked again. Each behaviour has a seed, a mutation of the
-// published page or of the backend, that the same case refuses.
+// Cookie sessions and account partitions (LLP 1172.009 E5, E11, E15).
+import {signOutCases} from './auth-cookie/sign-out.mjs';
 import {staticSite} from './auth-cookie/static.mjs';
 import {login, session, withLogin} from './auth-cookie/login.mjs';
 import assert from 'node:assert/strict';
@@ -71,7 +65,8 @@ const backend = {
     this.next = 'alice';
     this.otherNext = 'dana';
     this.flow = 'json';
-    this.hold = this.signOutHold = this.signInBody = this.write = null;
+    this.signOut = {};
+    this.hold = this.signOutHold = this.signInBody = this.signOutBody = this.write = null;
     this.asked = [];
     this.accepted = [];
     this.seeds.clear();
@@ -84,9 +79,19 @@ const backend = {
 // The pages the server answers, by path: the publisher's bytes, or a seed's edit of them.
 let pages = {};
 
-const json = (body, headers = {}) => new Response(JSON.stringify(body), {
-  headers: {'content-type': 'application/json', 'cache-control': 'no-store', ...headers},
-});
+// A cookie can take effect at the headers while the JSON body is still in flight.
+function json(value, headers = {}, hold) {
+  const body = JSON.stringify(value);
+  return new Response(hold ? new ReadableStream({
+    async start(stream) {
+      const encoder = new TextEncoder();
+      stream.enqueue(encoder.encode('{'));
+      await hold.promise;
+      stream.enqueue(encoder.encode(body.slice(1)));
+      stream.close();
+    },
+  }) : body, {headers: {'content-type': 'application/json', 'cache-control': 'no-store', ...headers}});
+}
 const OUTCOME = {ok: true, code: '', message: '', retryable: false};
 
 // The session cookie of the configuration whose endpoints `path` names.
@@ -140,6 +145,8 @@ async function serve(request) {
     const token = signIn(url.searchParams.get('subject'));
     return new Response(null, {status: 302, headers: {location: url.searchParams.has('hold') ? '/returning' : '/', 'set-cookie': cookie(token)}});
   }
+  if (path === '/logout') return current ? Response.redirect(url.origin)
+    : new Response(request.headers.get('referer') ?? 'No referrer');
   if (path === '/authorize') return new Response('Continue');
   if (path === '/auth/session') return session(current);
   if (path.startsWith('/auth/') || path.startsWith('/api/')) {
@@ -159,24 +166,13 @@ async function handle(request, url, realm, path, subject) {
     if (realm !== 'exact_session') return json(OUTCOME, {'set-cookie': cookie(signIn(backend.otherNext), false, realm)});
     if (backend.flow === 'redirect') return json({...OUTCOME, location: `/auth/provider?subject=${backend.next}`});
     if (backend.flow === 'to') return json({...OUTCOME, location: backend.location});
-    const headers = {'set-cookie': cookie(signIn(backend.next))};
-    if (!backend.signInBody) return json(OUTCOME, headers);
-    const body = backend.signInBody;
-    return new Response(new ReadableStream({
-      async start(stream) {
-        const encoder = new TextEncoder();
-        stream.enqueue(encoder.encode('{'));
-        await body.promise;
-        stream.enqueue(encoder.encode(JSON.stringify(OUTCOME).slice(1)));
-        stream.close();
-      },
-    }), {headers: {...headers, 'content-type': 'application/json'}});
+    return json(OUTCOME, {'set-cookie': cookie(signIn(backend.next))}, backend.signInBody);
   }
   if (path === '/auth/sign-out' && request.method === 'POST') {
     if (!sameSite(request, 'exactSignOut')) return new Response(null, {status: 403});
     if (backend.signOutHold) await backend.signOutHold.promise;
     backend.sessions.delete(tokenOf(request, realm));
-    return json(OUTCOME, {'set-cookie': cookie('', true, realm)});
+    return json({...OUTCOME, ...backend.signOut}, {'set-cookie': cookie('', true, realm)}, backend.signOutBody);
   }
   if (path === '/api/save' && request.method === 'POST') {
     backend.write?.started.release();
@@ -357,6 +353,7 @@ async function signInAs(tab, subject) {
 async function withBrowser(engine, edit, seeds, wait, body, development = false) {
   patience = wait;
   backend.reset();
+  backend.development = development;
   for (const seed of seeds) backend.seeds.add(seed);
   const documents = routedCases.has(body)
     ? Object.entries(development ? published.routesDev : published.routes)
@@ -710,10 +707,8 @@ const variants = async (context, violations) => {
   return [tab, reader, leaver, issuer];
 };
 
-// Only a sign-in that succeeded continues at another page, and only on the page's origin or
-// the configured issuer's, at an HTTPS or loopback HTTP URL: an ordinary send's answer naming
-// a page on this origin, a sign-in's naming an unconfigured origin, or a `blob:` URL inside
-// the issuer's origin, navigates nowhere.
+// Sign-in can continue on the account or issuer origin over HTTPS or loopback HTTP.
+// An ordinary send cannot navigate, even to the account origin.
 const continuing = async (context, violations) => {
   const elsewhere = [];
   await context.route('https://evil.example/**', route => {
@@ -1163,7 +1158,7 @@ async function confined(context, violations) {
   await until(tab, 'first', 'profile');
   await tab.goBack();
   await until(tab, 'home', 'route');
-  await tab.goForward();
+  await Promise.all([tab.waitForResponse('**/api/me', {timeout: patience}), tab.goForward()]);
   await until(tab, 'first', 'profile');
   assert.equal(sessions().length, 2, 'extra session reads');
   assert(sessions().every(c => !c.claimed));
@@ -1295,7 +1290,9 @@ async function lockless(context, violations) {
   assert.deepEqual(backend.asked.filter(call => api(call) || call.path.startsWith('/auth/')), []);
 }
 
-const generationCases = {redirectDuringCheck, lateCheck, staleSession, repeatLogin, staleSignOut,
+const logout = signOutCases({backend, openTab, install, until, text, pressed, held, account,
+  hold, waiting, release, issuer: ISSUER, channel: CHANNEL});
+const generationCases = {...logout.routed, redirectDuringCheck, lateCheck, staleSession, repeatLogin, staleSignOut,
   signedOut, conflict, cachedAnswer, missingAnswer, missingSession, plainRedirect, plainSignOut, confined,
   arriving, restored, lockless, fencedWrite};
 
@@ -1319,6 +1316,7 @@ routedCases.delete(plainRedirect);
 routedCases.delete(plainSignOut);
 const cases = {
   ...generationCases,
+  ...logout.plain,
   'blocks writes and fresh tabs throughout a routed login change': changing,
   'shares one cookie session across routes and retires private replies': routed,
   'keeps the session in an HttpOnly cookie and each account in its own partition': scenario(false),
@@ -1426,6 +1424,7 @@ for (const engine of Object.keys(engines)) {
   // the step that checks that behaviour: the case, the seed's page edit, the backend seeds it
   // adds, and what the refusal names.
   const seeds = {
+    ...logout.seeds(edit),
     'routed reads before confirmation': [routed, edit('accountHold=true,accountPart', 'accountHold=false,accountPart'),
       [], /read before confirmation/],
     'routed history preserves a private answer': [routed, edit('else accountFenceTurn();', ''),
@@ -1472,7 +1471,7 @@ for (const engine of Object.keys(engines)) {
       "for(const i of raw.state==='signed-out'?accountRows.slice(0,1):accountRows){"), [], /alice/],
     'sign-out unannounced': [variants, edit("accountChannel.postMessage({tab:accountTab,subject:'',sure:false});",
       ''), [], /Timeout/],
-    'heard during a sign-out': [leaving, edit('||accountLeaving()||accountPaused', '||accountPaused'),
+    'heard during a sign-out': [leaving, edit('const post=accountLeaving();', 'const post=null;'),
       [], /\/api\/|\/auth\/session|sign-out dropped/],
     'sends during a sign-out': [leaving, edit("if(accountHold)throw Error('login changed');", "if(accountHold&&request.method!=='POST')throw Error('login changed');"), [], /\/api\/ping/],
     'obsolete session answer': [delayed, edit('if(request.ask!==accountAsked)return;', ''), [], /account-/],
@@ -1483,8 +1482,8 @@ for (const engine of Object.keys(engines)) {
     'unchecked account answer': [switching, edit('    accountValid(raw);', ''), [], /Timeout|bob/],
     'continuation from any send': [continuing, edit('if(request.change){\n    if(entry.source===accountSignIn&&!answer.failure',
       'if(true){\n    if(!answer.failure'), [], /continued an ordinary send/],
-    'continuation to any origin': [continuing, edit('(next.origin===accountOrigin||next.origin===issuer.origin)', '(true)'), [], /evil/],
-    'continuation at any scheme': [continuing, edit("const web=next.protocol==='https:'||", 'const web=true||'), [], /blob/],
+    'continuation to any origin': [continuing, edit('(next.origin===accountOrigin||!logout&&next.origin===new URL(accountIssuer).origin)', '(true)'), [], /evil/],
+    'continuation at any scheme': [continuing, edit("const web=next&&(", 'const web=true||('), [], /blob/],
     // (h) A partition that cannot open, reported as a sign-out.
     'storage failure as sign-out': [unavailable, edit("}catch(error){throw Error('account storage is unavailable: '",
       "}catch(error){return null;throw Error('account storage is unavailable: '"), [], /signed out/],

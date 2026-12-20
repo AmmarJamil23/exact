@@ -113,6 +113,9 @@ pub use origin_product::{
     origin_session_links,
 };
 mod app_bytecode;
+
+pub mod actor;
+
 mod products;
 pub(crate) use products::build_preparing;
 use products::{app_product, app_product_at};
@@ -194,6 +197,7 @@ enum BuildAction<'a> {
     LinkOwn(core_product::Own),
     LinkPath {
         core: bool,
+        out: Option<&'a Path>,
     },
     LinkSimulatorApp,
     ModuleHost(&'a Path),
@@ -287,7 +291,7 @@ fn build_at(
         let target = match action {
             _ if resident.is_some() => origin::Target::Resident,
             BuildAction::ModuleHost(_)
-            | BuildAction::LinkPath { core: true }
+            | BuildAction::LinkPath { core: true, .. }
             | BuildAction::LinkSimulatorApp
             | BuildAction::LinkOwn(core_product::Own::Core | core_product::Own::DynamicCore)
             | BuildAction::LinkObserved(core_product::Own::Core) => origin::Target::Core,
@@ -304,6 +308,17 @@ fn build_at(
         haptics = haptics::Patterns::for_plan(app_dir, &manifest.json, &compiled.0)
             .map_err(|e| Failure::finding(e, &["exact", "check", "ios"]))?;
         origin = selected;
+        manifest
+            .admit_data_actor(
+                resident.is_none()
+                    && !own.is_shared_host()
+                    && selected_canvas.is_none()
+                    && app_worlds.is_empty()
+                    && !crate::selection::app_drawers_requested(&compiled.0, app_dir, compile_only),
+                development,
+            )
+            .map_err(|why| Failure::finding(why, &fix))?;
+        own.config.data_actor = manifest.data_actor().map(str::to_owned);
         let bytes = compiled.0.encode();
         if origin.as_ref().is_none_or(|o| o.account_sources) {
             app_bytecode = app_bytecode::resolve(
@@ -420,6 +435,10 @@ fn build_at(
     let out = resident
         .map(|(_, out, _)| out.to_path_buf())
         .or_else(|| matrix.as_ref().map(|root| root.join(&name)))
+        .or_else(|| match action {
+            BuildAction::LinkPath { out, .. } => out.map(Path::to_owned),
+            _ => None,
+        })
         .unwrap_or_else(|| product_directory(&name));
     #[cfg(test)]
     let out = match &action {

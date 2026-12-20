@@ -180,6 +180,9 @@ type ChildrenIndex = BTreeMap<(Option<u32>, Option<u32>), Children>;
 pub(crate) struct ViewIndex {
     pub(crate) selection_table: OnceLock<Result<Box<exact_style::SelectionTable>, String>>,
     pub(crate) url_prelude: [OnceLock<String>; 2],
+    pub(crate) has_navigate_handler: OnceLock<bool>,
+    pub(crate) has_href: OnceLock<bool>,
+    pub(crate) route_input: OnceLock<bool>,
     pub(crate) route_hash: OnceLock<String>,
     pub(crate) unowned_scope: OnceLock<String>,
     pub(crate) native_route: OnceLock<crate::native_route::Invariants>,

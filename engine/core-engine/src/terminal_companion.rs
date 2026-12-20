@@ -315,6 +315,17 @@ fn carried_str(row: &TextNode, prop: PropId) -> Option<String> {
     carried::owned_text(&row.properties, prop)
 }
 
+fn menu_action(row: &TextNode) -> Option<(Option<String>, bool)> {
+    let set = row.properties.carried()?;
+    let text = |key| carried::column_text(set.as_ref(), key);
+    let target = text(PropId::Popovertarget).and_then(|s| s.try_string().ok());
+    if target.is_none() {
+        text(PropId::Popover)?;
+    }
+    let hide = text(PropId::Popovertargetaction).is_some_and(|s| s.with_str(|a| a == "hide"));
+    Some((target, hide))
+}
+
 fn negative_tab_index(row: &TextNode) -> bool {
     row.properties.carried().is_some_and(|set| {
         matches!(set.get(PropId::TabIndex as u16),
@@ -463,34 +474,24 @@ where
         &mut self,
         previous: Option<&TerminalCompanion>,
     ) -> Result<Option<(Revision, TerminalCompanion)>, String> {
-        #[cfg(not(exact_native))]
-        let was_ready = self
-            .session
-            .as_ref()
-            .is_some_and(|s| self.view.status.ready(s.core()));
-        if let Some(rev) = self.take_revision()? {
-            let companion = self.extract_terminal_companion::<SPARSE>(rev.header.revision);
-            return Ok(Some((rev, companion)));
+        // The first publication selects the presenter for this scene. Both
+        // companion hosts resolve menu targets and track open modals themselves.
+        #[cfg(exact_native)]
+        if self.view.last.is_none() {
+            self.view.sites.dialogs = false;
         }
-        #[cfg(not(exact_native))]
-        if was_ready
-            && previous.is_some_and(|prev| self.has_terminal_metadata_change::<SPARSE>(prev))
-        {
-            let roots = self
-                .view
-                .last
-                .as_ref()
-                .map(|proj| proj.tables.roots.clone())
-                .unwrap_or_default();
-            let rev = self.view.scene.empty_delta(&roots)?;
-            let session = self.session.as_mut().expect("a booted session");
-            session
-                .taken(&mut self.view.status, Some(rev.header.revision))
-                .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
-            let companion = self.extract_terminal_companion::<SPARSE>(rev.header.revision);
-            return Ok(Some((rev, companion)));
-        }
-        Ok(None)
+        let mut walked = false;
+        let rev = match self.take_revision_observing_edits(|_| walked = true)? {
+            Some(rev) => rev,
+            None if walked
+                && previous.is_some_and(|p| self.has_terminal_metadata_change::<SPARSE>(p)) =>
+            {
+                self.metadata_revision()?
+            }
+            None => return Ok(None),
+        };
+        let companion = self.extract_terminal_companion::<SPARSE>(rev.header.revision);
+        Ok(Some((rev, companion)))
     }
 
     #[cfg(feature = "desktop-audio")]
@@ -545,7 +546,6 @@ where
         }
     }
 
-    #[cfg(not(exact_native))]
     fn has_terminal_metadata_change<const SPARSE: bool>(
         &self,
         previous: &TerminalCompanion,
@@ -579,8 +579,8 @@ where
             if negative_tab_index(row) != prev.negative_tab_index
                 || carried_bool(row, PropId::RetainFocus) != prev.retain_focus
                 || carried_str(row, PropId::Dataset) != prev.dataset
-                || carried_str(row, PropId::Popovertarget).as_deref()
-                    != prev.popover.as_ref().and_then(|p| p.target.as_deref())
+                || menu_action(row).as_ref().map(|(t, h)| (t, *h))
+                    != prev.popover.as_deref().map(|p| (&p.target, p.hide))
                 || string(row, StringProperty::Id) != prev.id
             {
                 return true;
@@ -1159,13 +1159,11 @@ where
                 if site.declaration != exact_core_plan::lists::VIEW {
                     let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
                     if carried {
-                        let target = carried_str(row, PropId::Popovertarget);
-                        if target.is_some() || carried_str(row, PropId::Popover).is_some() {
+                        if let Some((target, hide)) = menu_action(row) {
                             meta.popover = Some(Box::new(terminal_menus::Popover {
                                 site: site.declaration,
                                 target,
-                                hide: carried_str(row, PropId::Popovertargetaction).as_deref()
-                                    == Some("hide"),
+                                hide,
                                 right: declaration.bindings.iter().any(|id| {
                                     let b = self.plan.binding(id);
                                     b.kind == exact_plan::BindingKind::Style

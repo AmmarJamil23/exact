@@ -185,7 +185,6 @@ fn process(
 ) -> Result<Live, String> {
     let app = begun.app.clone().expect("app session");
     let mode = begun.compile_mode;
-    let clock = case.as_ref().and_then(|test| test.clock.as_ref());
     let (plan, map) = match plan {
         AppPlan::Ordinary(plan, map) => (plan, map),
         AppPlan::Collection(mut prepared) => {
@@ -194,6 +193,7 @@ fn process(
             return start(begun, &app, prepared, carriers);
         }
     };
+    map.admit_hostless_calls()?;
     let compiled = Compiled::mapped(plan, &map, app.clone())?;
     let session = identity(&app);
     let mut engine = match build.host {
@@ -203,7 +203,7 @@ fn process(
     if build.offline_images {
         engine.test_offline_images();
     }
-    if let Some((time, zone)) = clock {
+    if let Some((time, zone)) = case.as_ref().and_then(|test| test.clock.as_ref()) {
         engine.update_host_facts(|facts| {
             facts.epoch_at_zero = time.epoch_at_zero;
             facts.utc_offset = time.utc_offset;
@@ -279,6 +279,7 @@ impl<'a> SuitePlan<'a> {
 
     pub fn module_worker(&self, app: &Path) -> Result<Option<carried::ModuleWorker>, String> {
         let (plan, map) = self.compiled().ok_or("missing suite plan")?;
+        map.admit_hostless_calls()?;
         self.build.worker(app, plan, map)
     }
 
@@ -290,10 +291,9 @@ impl<'a> SuitePlan<'a> {
                 Source::Single
             },
             build: SuiteBuild {
-                host: None,
-                offline_images: false,
                 bundle: build,
                 cache: shared.then(Default::default),
+                ..Default::default()
             },
         }
     }
