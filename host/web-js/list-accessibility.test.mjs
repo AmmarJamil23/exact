@@ -792,6 +792,8 @@ component App
   action onKey(k: string)
     if k == "p"
       choices = ["C", "A"]
+    if k == "q"
+      choices = ["A", "C"]
     if k == "Delete" or k == "Escape" or k == "End" or k == "Backspace" or k == "Home"
       preventDefault()
       lastKey = k
@@ -811,6 +813,10 @@ component App
       row role="radiogroup" aria-label="Choices"
         for c in choices key=c
           button c id=c role="radio" aria-checked=(c == "A") press=drop(c) key=onKey
+      row id="nested"
+        for c in choices key=c
+          row
+            button c testId=c key=onKey
       text \`Presses: \${presses}\` testId="count"
 `;
   await renderedPages(source, async (_, _html, dist) => {
@@ -820,28 +826,34 @@ component App
     const browser = await suiteBrowser(engine);
     try {
       const page = await browser.newPage();
+      const active = () => page.evaluate(() => document.activeElement.id);
       for (const [key, target] of [['Delete', 'third'], ['Escape', ''], ['End', 'after'], ['Backspace', 'first'], ['Home', '']]) {
         await page.goto(server.url.href);
         // The input module installs repaintPress and the arrow handlers after first paint.
         await page.waitForFunction(() => globalThis.exact?.ready === true && typeof exact.repaintPress === 'function');
         await page.locator('#first').focus();
         await page.keyboard.press('ArrowRight');
-        expect(await page.evaluate(() => document.activeElement.id)).toBe('second');
+        expect(await active()).toBe('second');
         await page.keyboard.press(key);
         expect(await page.locator('#second').count()).toBe(0);
-        expect(await page.evaluate(() => document.activeElement.id)).toBe(target);
+        expect(await active()).toBe(target);
         expect(await page.getByTestId('count').textContent()).toBe('Presses: 0');
         if (key === 'Delete') {
           await page.keyboard.press('Tab');
-          expect(await page.evaluate(() => document.activeElement.id)).toBe('after');
+          expect(await active()).toBe('after');
         }
       }
       await page.locator('#B').focus();
       await page.keyboard.press('Enter');
-      expect(await page.evaluate(() => document.activeElement.id)).toBe('C');
+      expect(await active()).toBe('C');
       await page.keyboard.press('p');
       expect(await page.locator('[role=radio]').allTextContents()).toEqual(['C', 'A']);
-      expect(await page.evaluate(() => document.activeElement.id)).toBe('C');
+      expect(await active()).toBe('C');
+      const nested = page.getByTestId('A');
+      await nested.focus();
+      await page.keyboard.press('q');
+      expect(await page.locator('#nested button').allTextContents()).toEqual(['A', 'C']);
+      expect(await nested.evaluate(n => n === document.activeElement)).toBe(true);
       expect(await page.getByTestId('count').textContent()).toBe('Presses: 1');
     } finally { await browser.close(); server.stop(true); }
   });
