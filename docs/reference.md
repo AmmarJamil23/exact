@@ -7948,12 +7948,12 @@ until app data code explicitly acknowledges it (LLP 1133.024 D1, D3, D4):
   and delivers the next queued share in strict FIFO order. Retries of an identifier retired earlier
   in the same session answer `200`; transient I/O errors leave the inbox entry intact and reject
   with `OperationError` (`status: 502`) for retry.
-- The build refuses `"claim": "acknowledged"` beside `share_target.handle`, refuses the reserved
-  parameter name `_exact_share` in `share_target.params`, strips `claim` on the web (where
-  `acknowledgeShare` rejects with `NotSupportedError`, `status: 501`), and refuses
-  `"claim": "acknowledged"` when the share target registers on Android.
-The extension’s checkmark means the share reached the inbox; the app’s submission may still be
-pending.
+- The build reserves `_exact_share` and refuses `"claim": "acknowledged"` on Android. For iOS
+  alone, set `"hosts": ["ios"]`. The web drops `claim` and rejects `acknowledgeShare` with
+  `NotSupportedError` (501).
+
+The extension’s checkmark confirms an inbox write. It cannot run a `handle` or submit the
+share. Submit from the `action` route in the app.
 
 `share_target.apple` holds Apple's words:
 

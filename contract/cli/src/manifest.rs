@@ -432,11 +432,14 @@ impl Manifest {
     }
 
     /// `share_target` when it registers on `platform` (LLP 1133.024 D1); always
-    /// validates `share_target.hosts` when present.
+    /// rejects unsupported handlers and validates the host list.
     pub fn share_target_on(&self, platform: &str) -> Result<Option<&serde_json::Value>, String> {
         let Some(target) = self.json.get("share_target").filter(|t| !t.is_null()) else {
             return Ok(None);
         };
+        if target.get("handle").is_some() || target.pointer("/apple/handle").is_some() {
+            return Err("share_target: the extension cannot run `handle`. Submit the share from the `action` route in the app.".into());
+        }
         let allowed = &["ios", "macos", "android", "web"];
         let Some(hosts) = target.get("hosts") else {
             return Ok(allowed.contains(&platform).then_some(target));
@@ -1186,11 +1189,7 @@ mod share_target_tests {
     use super::Manifest;
     use serde_json::json;
 
-    fn manifest(hosts: Option<serde_json::Value>) -> Manifest {
-        let mut target = json!({"action": "/share", "params": {"text": "text"}});
-        if let Some(hosts) = hosts {
-            target["hosts"] = hosts;
-        }
+    fn manifest(target: serde_json::Value) -> Manifest {
         Manifest {
             json: json!({"share_target": target}),
             id: "test.app".into(),
@@ -1200,18 +1199,30 @@ mod share_target_tests {
     }
 
     #[test]
+    fn a_share_handler_cannot_be_silently_ignored() {
+        let mapped = manifest(json!({"params": {"text": "handle"}}));
+        assert!(mapped.share_target_on("ios").unwrap().is_some());
+        for target in [
+            json!({"handle": "submitShared"}),
+            json!({"apple": {"handle": "submitShared"}}),
+        ] {
+            let err = manifest(target).share_target_on("ios").unwrap_err();
+            assert!(err.contains("handle") && err.contains("action"), "{err}");
+        }
+    }
+
+    #[test]
     fn share_target_on_validates_and_filters_supported_unique_host_lists() {
-        let implicit = manifest(None);
-        let all = manifest(Some(json!(["ios", "macos", "android", "web"])));
-        for host in ["ios", "macos", "android", "web"] {
-            assert!(implicit.share_target_on(host).unwrap().is_some(), "{host}");
-            assert!(all.share_target_on(host).unwrap().is_some(), "{host}");
+        let hosts = ["ios", "macos", "android", "web"];
+        for app in [manifest(json!({})), manifest(json!({"hosts": hosts}))] {
+            for host in hosts {
+                assert!(app.share_target_on(host).unwrap().is_some(), "{host}");
+            }
+            for host in ["tvos", "watchos", "linux", "windows"] {
+                assert!(app.share_target_on(host).unwrap().is_none(), "{host}");
+            }
         }
-        for host in ["tvos", "watchos", "linux", "windows"] {
-            assert!(implicit.share_target_on(host).unwrap().is_none(), "{host}");
-            assert!(all.share_target_on(host).unwrap().is_none(), "{host}");
-        }
-        let ios_only = manifest(Some(json!(["ios"])));
+        let ios_only = manifest(json!({"hosts": ["ios"]}));
         assert!(ios_only.share_target_on("ios").unwrap().is_some());
         assert!(ios_only.share_target_on("macos").unwrap().is_none());
         for (bad, needle) in [
@@ -1223,7 +1234,7 @@ mod share_target_tests {
             (json!(["ios", "ios"]), "lists `ios` twice"),
             (json!([1]), "is not a platform"),
         ] {
-            let err = manifest(Some(bad.clone()))
+            let err = manifest(json!({"hosts": bad}))
                 .share_target_on("ios")
                 .unwrap_err();
             assert!(

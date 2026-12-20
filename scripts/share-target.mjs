@@ -36,7 +36,7 @@ export function shareTargetOn(target, host) {
 }
 
 /** What the bake refuses in a manifest's `share_target`: an `accept` entry no host maps, files without
- * `POST` and multipart, a parameter name used twice or reserved, `claim: "acknowledged"` beside `handle`,
+ * `POST` and multipart, a parameter name used twice or reserved,
  * and `postTitle` beside the confirmation. The compiler checks `action` against the app's routes
  * (`contract/cli/src/picker.rs`). */
 export function shareTargetProblems(manifest) {
@@ -53,8 +53,6 @@ export function shareTargetProblems(manifest) {
   for (const name of new Set(names.filter((n, i) => names.indexOf(n) !== i))) problems.push(`share_target.params: the parameter ${name} is named twice`);
   if (names.includes(RESERVED_SHARE_ID_PARAM))
     problems.push(`share_target.params: ${RESERVED_SHARE_ID_PARAM} is reserved for exact2's launch-bound share identifier (LLP 1133.024 D1, D3)`);
-  if (target.claim === 'acknowledged' && target.handle)
-    problems.push('share_target.claim: "acknowledged" cannot be combined with share_target.handle; a headless handler runs without opening the app (LLP 1133.024 D1)');
   if (applePresentation(target) === 'confirmation' && target.apple.postTitle !== undefined)
     problems.push('share_target.apple.postTitle: "presentation": "confirmation" shows no compose sheet, so there is no post button to name');
   return problems;

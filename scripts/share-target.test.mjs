@@ -234,24 +234,13 @@ test('share_target.claim: acknowledged validation, reserved _exact_share, web no
     assert.deepEqual(validate({ ...fieldnotes, claim }, member, 'share_target', schema), []);
   assert.ok(validate({ ...fieldnotes, claim: 'manual' }, member, 'share_target', schema).length);
 
-  // `claim: "acknowledged"` conflicts with headless `handle`.
   assert.deepEqual(shareTargetProblems({ share_target: { ...fieldnotes, claim: 'acknowledged' } }), []);
-  assert.match(
-    shareTargetProblems({ share_target: { ...fieldnotes, claim: 'acknowledged', handle: 'saveShare' } }).join('\n'),
-    /claim.*handle/i,
-  );
+  for (const target of [{ handle: 'saveShare' }, { apple: { handle: 'saveShare' } }, { claim: 'acknowledged', handle: 'saveShare' }])
+    assert.match(validate({ ...fieldnotes, ...target }, member, 'share_target', schema).join('\n'), /handle: not a known key/);
   // `_exact_share` is reserved in `params` (text fields or files members).
-  for (const badParams of [
-    { text: '_exact_share' },
-    { title: '_exact_share' },
-    { url: '_exact_share' },
-    { files: [{ name: '_exact_share', accept: ['text/plain'] }] },
-  ]) {
-    assert.match(
-      shareTargetProblems({ share_target: { action: '/share', method: 'POST', enctype: 'multipart/form-data', params: badParams } }).join('\n'),
-      /_exact_share.*reserved/i,
-    );
-  }
+  const files = [{ name: '_exact_share', accept: ['text/plain'] }];
+  for (const params of [{ text: '_exact_share' }, { title: '_exact_share' }, { url: '_exact_share' }, { files }])
+    assert.match(shareTargetProblems({ share_target: { ...fieldnotes, params } }).join('\n'), /_exact_share.*reserved/i);
   // Web strips `claim` and records a build note.
   const notes = [];
   const web = webShareTarget({ action: '/share', claim: 'acknowledged', params: { text: 'text' } }, notes);
