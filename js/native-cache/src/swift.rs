@@ -6,6 +6,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The row owns the compiler cache across build products. Local builds keep it with the work.
+pub fn swift_module_cache(out: &Path) -> PathBuf {
+    std::env::var_os("EXACT_HOURLY_SWIFT_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            // Clang records the spelling of the cache path in each module.
+            // Resolve shared links before two slots can name the same module.
+            let path = out.join("swift-cache");
+            if path.is_symlink() {
+                path.canonicalize().unwrap_or(path)
+            } else {
+                path
+            }
+        })
+}
+
 /// Hold the product directory lock until publication. A stable output path
 /// keeps Swift's dependency graph valid across builds.
 pub fn stage(out: &Path) -> Result<tempfile::TempDir, String> {
