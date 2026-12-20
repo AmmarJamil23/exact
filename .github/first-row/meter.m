@@ -49,7 +49,9 @@ static void track(id app, SEL action, UIEvent *event) {
 static void count(id item, NSMutableDictionary *counts, BOOL layer) {
   NSString *kind = NSStringFromClass([item class]);
   counts[kind] = @([counts[kind] unsignedIntegerValue] + 1);
-  NSArray *children = layer ? [(CALayer *)item sublayers] : [(UIView *)item subviews];
+  NSArray *children;
+  if (layer) children = [(CALayer *)item sublayers];
+  else children = [(UIView *)item subviews];
   for (id child in children)
     count(child, counts, layer);
 }
