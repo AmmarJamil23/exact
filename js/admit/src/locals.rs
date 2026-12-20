@@ -11,15 +11,14 @@ use oxc_parser::Parser;
 use oxc_semantic::{NodeId, ReferenceId, Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType};
 use std::collections::{HashMap, HashSet};
-use AstKind::{TSArrayType, TSIndexedAccessType, TSTypeAnnotation};
 
 #[derive(Default)]
 pub(crate) struct Locals {
     pub uses_intl: bool,
     pub native_intl: Option<super::Finding>,
     pub names: HashSet<(usize, usize)>,
-    // Each computed member ends at its own closing bracket.
-    pub numeric_members: HashSet<usize>,
+    // Type brackets and numeric lookups end at their own closing brackets.
+    pub proven_brackets: HashSet<usize>,
     pub annotations: HashMap<usize, usize>,
 }
 
@@ -74,16 +73,15 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     if parsed.program.source_type.is_typescript() {
         // A type-only declaration cannot establish a runtime binding.
         for node in built.semantic.nodes().iter() {
-            if matches!(
-                node.kind(),
-                TSTypeAnnotation(_) | TSArrayType(_) | TSIndexedAccessType(_)
-            ) {
-                // The outer type comes first when nested arrays share a start.
-                let span = node.span();
-                locals
-                    .annotations
-                    .entry(span.start as usize)
-                    .or_insert(span.end as usize);
+            let end = node.span().end as usize;
+            match node.kind() {
+                AstKind::TSTypeAnnotation(a) => {
+                    locals.annotations.insert(a.span.start as usize, end);
+                }
+                AstKind::TSArrayType(_) | AstKind::TSIndexedAccessType(_) => {
+                    locals.proven_brackets.insert(end);
+                }
+                _ => {}
             }
         }
         return locals;
@@ -95,7 +93,7 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
         let span = match node.kind() {
             AstKind::ComputedMemberExpression(member) => {
                 if numeric(&member.expression, &numbers, 0) {
-                    locals.numeric_members.insert(member.span.end as usize);
+                    locals.proven_brackets.insert(member.span.end as usize);
                 }
                 continue;
             }

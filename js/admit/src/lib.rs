@@ -171,11 +171,7 @@ fn inspect(
     };
 
     if src.len() == bundle.src.len()
-        && tokens.iter().any(|t| match &t.kind {
-            TokKind::Other(':' | '<') => true,
-            TokKind::Ident(id) => matches!(id.as_ref(), "as" | "satisfies" | "type"),
-            _ => false,
-        })
+        && tokens.iter().any(|t| t.kind == TokKind::Other(':'))
         && (bundle.locals.get().is_some() || !locals::parses_as_js(src))
     {
         let annotations = &bundle.locals().annotations;
@@ -394,7 +390,7 @@ fn inspect(
                             last_rbrace_was_expr,
                         ) || is_computed_prop_key)
                             && !is_provably_numeric_bracket(&tokens, i, close)
-                            && !locals().numeric_members.contains(&tokens[close].end)
+                            && !locals().proven_brackets.contains(&tokens[close].end)
                         {
                             report.findings.push(Finding {
                                 symbol: "[<dynamic>]".into(),

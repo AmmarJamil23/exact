@@ -534,7 +534,9 @@ fn seeded_residual_dynamic_regex_terminator_escape_probe_and_constructor_bypasse
         "(".repeat(20_000),
         ")".repeat(20_000)
     );
-    assert!(!admit_source(&deep, ModuleOrigin::NodeModules, Default::default()).passed());
+    for input in [&deep, &format!("const type = 1 < 2; {deep}")] {
+        assert!(!admit_source(input, ModuleOrigin::NodeModules, Default::default()).passed());
+    }
 }
 
 #[test]
