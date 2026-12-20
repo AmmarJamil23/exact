@@ -3286,7 +3286,10 @@ dismissal against the picker window itself.
     with a terminator and CRLF on export, LF in multiline fields and no
     hard breaks in single-line fields on paste. Bound each transfer to
     16 MiB including the terminator in this trial. Count the extra units
-    for lone line breaks in the selection. Write the shared text chunks
+    for lone line breaks in the selection. Treat a CR and LF across
+    two chunks as one line break. Select the [Unicode writer](../host/windows/src/clipboard.rs)
+    with `clipboard-write` and the form's paste support with
+    `clipboard-paste`. The form owns selection and cut. Write the chunks
     directly to the [Windows allocation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata)
     before clearing the clipboard. Apply a cut only after a successful copy.
     On paste, look for the terminator within the limit. The [allocation size](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-globalsize)

@@ -13,6 +13,8 @@ use std::sync::{
 };
 use std::{collections::HashMap, time::Duration};
 
+#[cfg(all(windows, feature = "clipboard-write"))]
+pub mod clipboard;
 #[cfg(windows)]
 mod win32;
 #[cfg(all(windows, feature = "quads"))]

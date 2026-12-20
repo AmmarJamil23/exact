@@ -490,7 +490,15 @@ extension ExactMacAppDelegate {
     editor.keyDown(with: enter)
     precondition(editor.string == marked + "\n", "empty item did not end the list")
     until { host.snapshot?.text(id) == editor.string }
-    editor.setSelectedRange(NSRange(location: saved.utf16.count, length: sample.utf16.count + 1))
+    let heading = "# [Bay](tide)"
+    editor.insertText(heading + " **today**", replacementRange: editor.selectedRange())
+    editor.setSelectedRange((editor.string as NSString).range(of: ") *", options: .backwards))
+    editor.keyDown(with: enter)
+    let prefix = marked + "\n" + heading + "\n"
+    precondition(editor.string == prefix + "**today**", "Return split the link or bold marker")
+    precondition(editor.selectedRange() == NSRange(location: prefix.utf16.count, length: 0))
+    until { host.snapshot?.text(id) == editor.string }
+    editor.setSelectedRange(NSRange(saved.utf16.count..<editor.string.utf16.count))
     editor.deleteBackward(nil)
     until { host.snapshot?.text(id) == saved }
     editor.setSelectedRange(NSRange(location: 0, length: 5))

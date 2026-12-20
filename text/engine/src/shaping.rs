@@ -30,32 +30,35 @@ pub enum Joining {
     WholeRun,
 }
 pub fn runs_glyph_equal(a: &ShapedRun, b: &ShapedRun) -> bool {
+    let key = |g: &Glyph| {
+        (
+            g.id,
+            g.cluster,
+            g.advance.to_bits(),
+            g.x_offset.to_bits(),
+            g.y_offset.to_bits(),
+        )
+    };
     a.font == b.font
         && a.glyphs.len() == b.glyphs.len()
-        && a.glyphs.iter().zip(&b.glyphs).all(|(a, b)| {
-            a.id == b.id
-                && a.cluster == b.cluster
-                && a.advance.to_bits() == b.advance.to_bits()
-                && a.x_offset.to_bits() == b.x_offset.to_bits()
-                && a.y_offset.to_bits() == b.y_offset.to_bits()
-        })
+        && a.glyphs
+            .iter()
+            .zip(&b.glyphs)
+            .all(|(x, y)| key(x) == key(y))
 }
 pub fn joining_run(run: &Run) -> bool {
-    use exact_text_tables::Script::*;
+    use exact_text_tables::Script as S;
     matches!(
         run.script,
-        Arabic
-            | Syriac
-            | Mongolian
-            | Nko
-            | Mandaic
-            | PhagsPa
-            | Manichaean
-            | PsalterPahlavi
-            | Adlam
-            | HanifiRohingya
-            | Sogdian
-            | OldUyghur
+        S::Arabic | S::Syriac | S::Mongolian | S::Nko | S::Mandaic | S::PhagsPa
+    ) || matches!(
+        run.script,
+        S::Manichaean
+            | S::PsalterPahlavi
+            | S::Adlam
+            | S::HanifiRohingya
+            | S::Sogdian
+            | S::OldUyghur
     )
 }
 /// A format character that has no glyph of its own on a line.
@@ -263,7 +266,7 @@ pub(crate) struct IsolatedShape {
     buffer: Option<ShapeBuffer>,
     substituted: bool,
     reply: Option<ShapedRun>,
-    projected: Vec<Glyph>,
+    write: usize,
 }
 
 impl IsolatedShape {
@@ -288,7 +291,7 @@ impl IsolatedShape {
             buffer: None,
             substituted: false,
             reply: None,
-            projected: Vec::new(),
+            write: 0,
         }
     }
 
@@ -410,29 +413,33 @@ impl IsolatedShape {
                     return Poll::Ready(Ok(self.reply.take().unwrap()));
                 } else {
                     self.cursor = 0;
+                    self.write = 0;
                     self.stage = ShapeStage::Project;
                 }
             }
             ShapeStage::Project => {
-                let reply = self.reply.as_ref().unwrap();
+                let reply = self.reply.as_mut().unwrap();
                 if let Some(glyph) = reply.glyphs.get(self.cursor) {
+                    let (idx, byte) = (self.cursor, glyph.cluster);
                     self.cursor += 1;
-                    let byte = glyph.cluster;
-                    let source = self.buffer.as_ref().map_or(Some(byte), |buffer| {
-                        buffer.sources[byte as usize].map(|byte| byte.get() - 1)
+                    let src = self.buffer.as_ref().map_or(Some(byte), |b| {
+                        b.sources[byte as usize].map(|n| n.get() - 1)
                     });
-                    if let Some(source) =
-                        source.filter(|&source| self.selected.contains(&(source as usize)))
-                    {
-                        let mut glyph = glyph.clone();
-                        glyph.cluster = source;
-                        self.projected.push(glyph);
+                    if let Some(source) = src.filter(|&s| self.selected.contains(&(s as usize))) {
+                        if self.write != idx {
+                            reply.glyphs[self.write] = reply.glyphs[idx].clone();
+                        }
+                        reply.glyphs[self.write].cluster = source;
+                        self.write += 1;
                     }
                 } else {
                     let mut reply = self.reply.take().unwrap();
-                    reply.glyphs = core::mem::take(&mut self.projected).into_boxed_slice();
-                    reply.unsafe_to_break = None;
-                    reply.unsafe_to_concat = None;
+                    if self.write < reply.glyphs.len() {
+                        let mut v = reply.glyphs.into_vec();
+                        v.truncate(self.write);
+                        reply.glyphs = v.into_boxed_slice();
+                    }
+                    (reply.unsafe_to_break, reply.unsafe_to_concat) = (None, None);
                     return Poll::Ready(Ok(reply));
                 }
             }
@@ -477,35 +484,25 @@ impl SafeBits {
         if n == 0 {
             return Self::AllUnsafe;
         }
-        let mut all_safe = n == cluster_count;
-        let mut any_safe = false;
-        for i in 0..n {
-            let safe = !b[i] && !c[i];
-            all_safe &= safe;
-            any_safe |= safe;
-        }
-        if !any_safe {
-            return Self::AllUnsafe;
-        }
-        if all_safe {
-            return Self::AllSafe;
-        }
         if n <= 64 {
-            let mut word = 0u64;
-            for i in 0..n {
-                if !b[i] && !c[i] {
-                    word |= 1u64 << i;
-                }
+            let w = (0..n).fold(0u64, |w, i| w | (u64::from(!b[i] && !c[i]) << i));
+            return match w {
+                0 => Self::AllUnsafe,
+                w if n == cluster_count && w == (u64::MAX >> (64 - n)) => Self::AllSafe,
+                w => Self::Inline(w),
+            };
+        }
+        let (mut words, mut count) = (vec![0u64; n.div_ceil(64)], 0usize);
+        for i in 0..n {
+            if !b[i] && !c[i] {
+                words[i >> 6] |= 1u64 << (i & 63);
+                count += 1;
             }
-            Self::Inline(word)
-        } else {
-            let mut words = vec![0u64; n.div_ceil(64)];
-            for i in 0..n {
-                if !b[i] && !c[i] {
-                    words[i >> 6] |= 1u64 << (i & 63);
-                }
-            }
-            Self::Heap(words.into_boxed_slice())
+        }
+        match count {
+            0 => Self::AllUnsafe,
+            c if c == cluster_count => Self::AllSafe,
+            _ => Self::Heap(words.into_boxed_slice()),
         }
     }
 
@@ -579,19 +576,17 @@ impl CachedRun {
             v.push(run.bytes.end as u32);
             Some(v.into_boxed_slice())
         };
-        let cluster_count = match &clusters {
-            None => n,
-            Some(c) => c.len().saturating_sub(1),
-        };
-        let safe = SafeBits::from_run(
+        let cluster_count = clusters.as_ref().map_or(n, |c| c.len().saturating_sub(1));
+        let (utb, utc) = (
             shaped.unsafe_to_break.as_deref(),
             shaped.unsafe_to_concat.as_deref(),
-            cluster_count,
         );
+        let safe = SafeBits::from_run(utb, utc, cluster_count);
+        let (glyphs, font) = (shaped.glyphs, shaped.font);
         Self {
             run,
-            glyphs: shaped.glyphs,
-            font: shaped.font,
+            glyphs,
+            font,
             safe,
             clusters,
         }
@@ -601,20 +596,18 @@ impl CachedRun {
     }
     pub fn cluster_start(&self, byte: usize) -> usize {
         let key = byte as u32;
-        match &self.clusters {
-            None => {
-                if byte >= self.run.bytes.end {
-                    return self.run.bytes.end;
-                }
-                let pos = self.glyphs.partition_point(|g| g.cluster <= key);
-                pos.checked_sub(1)
-                    .map_or(self.run.bytes.start, |i| self.glyphs[i].cluster as usize)
-            }
-            Some(clusters) => clusters
-                .partition_point(|&c| c <= key)
+        if let Some(c) = &self.clusters {
+            let i = c.partition_point(|&x| x <= key);
+            return i
                 .checked_sub(1)
-                .map_or(self.run.bytes.start, |i| clusters[i] as usize),
+                .map_or(self.run.bytes.start, |i| c[i] as usize);
         }
+        if byte >= self.run.bytes.end {
+            return self.run.bytes.end;
+        }
+        let i = self.glyphs.partition_point(|g| g.cluster <= key);
+        i.checked_sub(1)
+            .map_or(self.run.bytes.start, |i| self.glyphs[i].cluster as usize)
     }
     pub fn safe_at(&self, byte: usize) -> bool {
         if byte == self.run.bytes.start || byte == self.run.bytes.end {
@@ -629,12 +622,15 @@ impl CachedRun {
     }
     fn glyph_range(&self, range: Range<usize>) -> Range<usize> {
         let gs = &self.glyphs;
+        if range == self.run.bytes {
+            return 0..gs.len();
+        }
         if self.run.level.0 & 1 == 0 {
-            gs.partition_point(|g| (g.cluster as usize) < range.start)
-                ..gs.partition_point(|g| (g.cluster as usize) < range.end)
+            let start = gs.partition_point(|g| (g.cluster as usize) < range.start);
+            start..start + gs[start..].partition_point(|g| (g.cluster as usize) < range.end)
         } else {
-            gs.partition_point(|g| g.cluster as usize >= range.end)
-                ..gs.partition_point(|g| g.cluster as usize >= range.start)
+            let start = gs.partition_point(|g| g.cluster as usize >= range.end);
+            start..start + gs[start..].partition_point(|g| g.cluster as usize >= range.start)
         }
     }
     pub fn on_line(
@@ -647,11 +643,9 @@ impl CachedRun {
         edges: Edges,
     ) -> Result<ShapedRun, ShapeFailure> {
         match self.line_source(style, range, joining, edges, shaper.capabilities()) {
-            LineSource::Cached(indices) => Ok(ShapedRun {
-                font: self.font,
-                glyphs: self.glyphs[indices].into(),
-                unsafe_to_break: None,
-                unsafe_to_concat: None,
+            LineSource::Cached(r) => Ok(ShapedRun {
+                glyphs: self.glyphs[r].into(),
+                ..empty_run(self.font)
             }),
             LineSource::Shape(shape) => shape.finish(shaper, text),
         }
@@ -666,10 +660,10 @@ impl CachedRun {
         caps: ShaperCapabilities,
     ) -> LineSource {
         let whole = joining == Joining::WholeRun && (edges.join_start || edges.join_end);
-        let left_safe = range.start == self.run.bytes.start
-            || caps.unsafe_to_break && caps.unsafe_to_concat && self.safe_at(range.start);
-        let right_safe = range.end == self.run.bytes.end
-            || caps.unsafe_to_break && caps.unsafe_to_concat && self.safe_at(range.end);
+        let (start, end) = (self.run.bytes.start, self.run.bytes.end);
+        let ok = |b: usize| caps.unsafe_to_break && caps.unsafe_to_concat && self.safe_at(b);
+        let left_safe = range.start == start || ok(range.start);
+        let right_safe = range.end == end || ok(range.end);
         if !edges.hyphen
             && (left_safe || whole && edges.join_start)
             && (right_safe || whole && edges.join_end)
@@ -689,15 +683,16 @@ impl CachedRun {
             } else {
                 range.end
             };
+            let edges = Edges {
+                hyphen: edges.hyphen,
+                ..Default::default()
+            };
             return LineSource::Shape(IsolatedShape::new(
                 &self.run,
                 style,
                 start..end,
                 range,
-                Edges {
-                    hyphen: edges.hyphen,
-                    ..Default::default()
-                },
+                edges,
             ));
         }
         LineSource::Shape(IsolatedShape::new(
