@@ -23,12 +23,8 @@ cp -R "$driver/inputs/." .
 cp "$driver/inputs.sha256" "$out/"
 shasum -a256 -c "$driver/inputs.sha256"
 
-sim=$(xcrun simctl create "First visit $GITHUB_RUN_ID" com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro \
-  com.apple.CoreSimulator.SimRuntime.iOS-27-2)
+sim=${EXACT_SIM:?}
 [[ $sim =~ ^[[:xdigit:]-]{36}$ ]]
-cleanup() { xcrun simctl shutdown "$sim" || true; xcrun simctl delete "$sim"; }
-trap cleanup EXIT
-export EXACT_SIM="$sim"
 
 cd "$RUNNER_TEMP"
 saved="$RUNNER_TEMP/signed"

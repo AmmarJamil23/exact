@@ -1,7 +1,7 @@
 name: Trace the pause at the first reply
 on:
   push:
-    branches: [checks/within-the-pause-056e3a]
+    branches: [checks/ticket-on-clean-phone-056e3a]
     paths: [.github/workflows/review-first-row.yml, '.github/first-row/**']
 
 permissions:
@@ -17,6 +17,8 @@ jobs:
         shell: bash
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      COLD: f7e517039fdcca3dd191d35fd12da85ccfa25192
+      RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
       VISIT: 55e84cb0d548c1a11ee752fddc324bafe5da3bd1
       INSPECT: 3bff7e61d4f08c6ecd03d15c0d57b4642a2affbf
     steps:
@@ -30,13 +32,15 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           d="$RUNNER_TEMP/driver"
           cp -R .github/first-row "$d"
-          for pin in "$VISIT" "$INSPECT"; do
+          for pin in "$VISIT" "$INSPECT" "$COLD" "$RECEIPTS"; do
             git fetch -q origin "$pin"
             test "$(git rev-parse FETCH_HEAD)" = "$pin"
           done
           git show "$VISIT:.github/first-row/visit.mjs" >"$d/prior-visits.mjs"
           git show "$VISIT:.github/first-row/bundle.py" >"$d/installed.py"
           git show "$VISIT:.github/first-row/no-hello.py" >"$d/no-hello.py"
+          git show "$COLD:.github/cold-visit/visit.py" >"$d/cold.py"
+          git show "$RECEIPTS:.github/date-face/capture.py" >"$d/receipts.py"
           git show "$INSPECT:.github/notebook-save/process.c" >"$d/inspect.c"
           xcrun --sdk macosx clang -Wall -Werror "$d/inspect.c" -o "$d/inspect"
           git log -1 --format='%H %T %s' >"$RUNNER_TEMP/results/driver.txt"
@@ -68,7 +72,7 @@ jobs:
           path: ${{ runner.temp }}/signed
       - name: Load a board and buy a ticket
         id: visit
-        run: bash "$RUNNER_TEMP/driver/check.sh"
+        run: python3 -uB "$RUNNER_TEMP/driver/start.py"
       - name: Keep the request, touch and screen times
         if: ${{ !cancelled() && (steps.visit.outcome == 'success' || steps.visit.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
