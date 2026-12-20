@@ -1226,6 +1226,7 @@ fn page_button_opens_the_menu_beside_it() {
             "      text picked",
             "      column id=\"picker\" popover=\"auto\" role=\"menu\":\n        text \"x\"",
         ),
+        ("      row:", "      for i in [1, 2] key=i:"),
         ("        column id=", "      row:\n        column id="),
     ] {
         let (dir, plan) = compile_ios_plan(&source.replace(from, to));
