@@ -1,13 +1,7 @@
 //! Local Exact Updates publication (LLP 1265.006 D4).
 use super::*;
 
-pub(super) fn ios_links(bytes: &[u8]) -> Result<exact_delivery::BlobDigest, String> {
-    use sha2::{Digest, Sha256};
-    let plan = exact_plan::Plan::decode(bytes).map_err(|e| format!("Invalid hello.plan: {e}"))?;
-    let mut links = exact_core_link::emit_uikit(&plan, true, false, true, true)?;
-    exact_core_link::enable_plan_updates(&mut links);
-    Ok(Sha256::digest(links.as_bytes()).into())
-}
+pub(super) use exact_apple_tool::build::delivery::ios_links;
 
 fn refused(message: impl Into<String>) -> Outcome {
     Outcome::refused(vec![Diagnostic::new(

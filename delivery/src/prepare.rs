@@ -210,6 +210,8 @@ fn package(dir: &Directory, manifest: &BundleManifest, name: &str) -> Result<Vec
     Ok(bytes)
 }
 
+pub const UIKIT_LINKS: &str = "exact.uikit.v1.";
+
 // The view and origin products use different assets. Never switch between
 // them by omitting the view plan from just one side of the comparison.
 fn check_ios(
@@ -219,9 +221,10 @@ fn check_ios(
     links: IosLinks,
 ) -> Result<()> {
     const VIEW: &str = "hello.plan";
-    if app.target == "ios-arm64" && (old.assets.contains_key(VIEW) || new.assets.contains_key(VIEW))
-    {
-        let read = |dir, manifest| links(&package(dir, manifest, VIEW)?).map_err(Error::Envelope);
+    let view = old.assets.contains_key(VIEW) || new.assets.contains_key(VIEW);
+    let caps = &app.linked_capabilities;
+    if app.target == "ios-arm64" && (view || caps.iter().any(|s| s.starts_with(UIKIT_LINKS))) {
+        let read = |dir, m| links(app, &package(dir, m, VIEW)?).map_err(Error::Envelope);
         if read(source, old)? != read(src, new)? {
             return Err(Error::Envelope(
                 "The iOS static links changed. Keep the recovery plan's expressions and styles or ship a new binary.".into(),
@@ -232,7 +235,7 @@ fn check_ios(
 }
 
 /// Hash the release links in the publisher so the app needs no compiler.
-pub type IosLinks = fn(&[u8]) -> std::result::Result<crate::BlobDigest, String>;
+pub type IosLinks = fn(&DeliveryBootstrap, &[u8]) -> std::result::Result<crate::BlobDigest, String>;
 
 /// With no destination, the candidate is an unsigned bundle manifest. Staging
 /// accepts a signed head and the digest of the earlier comparison.

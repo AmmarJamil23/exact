@@ -539,3 +539,34 @@ fn ios_delivery_check_requires_signed_delivery_and_takes_no_origin() {
         1
     );
 }
+
+#[test]
+fn signed_plans_that_agree_can_both_be_unlinked_in_the_installed_view() {
+    let installed = contract::compile(VIEW).unwrap();
+    let mut links = exact_core_link::emit_uikit(&installed, false, false, false, false).unwrap();
+    exact_core_link::enable_plan_updates(&mut links);
+    let pin = format!(
+        "exact.uikit.v1.0000.{}",
+        encode_hex(blob(links.as_bytes()).sha256)
+    );
+    for (condition, expected) in [
+        ("count == 1", Verdict::Pass),
+        ("count > 0 && count < 3", Verdict::Findings),
+    ] {
+        let source = VIEW.replace("count == 1", condition);
+        let compile = |text: &str| contract::compile(text).unwrap().encode();
+        let old = compile(&source);
+        let new = compile(&source.replace("Today", "Here"));
+        let mut pair = Pair::at(now(), "ios-arm64", 1, 2, (&old, &new), STATE);
+        let bootstrap = &mut pair.files[0].1;
+        let mut app: exact_delivery::DeliveryBootstrap = serde_json::from_slice(bootstrap).unwrap();
+        app.linked_capabilities.insert(pin.clone());
+        *bootstrap = serde_json::to_vec(&app).unwrap();
+        let out = super::run(CHECK, &pair.inputs()).0;
+        assert_eq!(out.verdict, expected, "{out:?}");
+        if expected == Verdict::Findings {
+            assert_eq!(out.findings[0].id, "push.update-refused");
+            assert!(out.findings[0].message.contains("installed"));
+        }
+    }
+}
