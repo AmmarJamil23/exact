@@ -54,11 +54,16 @@ fn markdown_atom_help_matches_host_admission() {
     assert_eq!(entries[1]["attribute"]["only"], help);
     assert_eq!(text.matches(help).count(), 2, "{text}");
 
+    assert!(help.contains("No host accepts `atomFaces`"), "{help}");
+    assert!(help.contains("`[1](rank:key)` shows the link label `1`"));
+    assert!(help.contains("iOS, macOS and Android accept `atoms` without pills"));
+
     let source = r#"atom mention prefix="@"
+atom rank link="rank:"
 component App:
   state faces: AtomFace[] = []
   view:
-    text "@a" markup="markdown" atoms="mention""#;
+    text "Food [1](rank:key) @a" markup="markdown" atoms="rank mention""#;
     let atoms = contract::compile(source).unwrap();
     let faces = contract::compile(&format!("{source} atomFaces=faces")).unwrap();
     for (name, host, column) in [
@@ -68,18 +73,9 @@ component App:
     ] {
         let links = exact_core_link::dynamic_images(column);
         let missing = |plan| links.admit_on(host, plan, |_, _| {}).unwrap().missing;
-        assert_eq!(
-            help.contains("No host accepts `atomFaces`"),
-            missing(&faces).contains_key("prop.atomFaces"),
-            "{name}: {help}"
-        );
-        assert_eq!(
-            help.contains("iOS, macOS and Android accept `atoms`"),
-            missing(&atoms).is_empty(),
-            "{name}: {help}"
-        );
+        assert!(missing(&faces).contains_key("prop.atomFaces"), "{name}");
+        assert!(missing(&atoms).is_empty(), "{name}");
     }
-    assert!(help.contains("without pills"), "{help}");
 }
 
 #[test]

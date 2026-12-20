@@ -941,7 +941,8 @@ fn only_on(name: &str) -> Option<&'static str> {
     if name == "atoms" || name == "atomFaces" {
         return Some(
             "a `text` or `textarea` with `markup=\"markdown\"`. No host accepts `atomFaces`. \
-             iOS, macOS and Android accept `atoms` but show the source without pills. \
+             iOS, macOS and Android accept `atoms` without pills. In `text` on iOS and macOS, \
+             `[1](rank:key)` shows the link label `1`. \
              The Windows preview accepts `atoms` only on display text. Linux and the web refuse `atoms`.",
         );
     }
