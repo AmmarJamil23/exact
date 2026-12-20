@@ -105,16 +105,13 @@ impl Lowerer<'_> {
                 span,
             } = stmt
             {
-                let scope = &scope;
-                let branches = LocalMatch::start(
-                    self,
-                    asm,
-                    subject,
-                    outcome.as_deref(),
-                    *span,
-                    LocalScope { scope, locals },
-                )?;
-                self.match_arms(action, asm, branches, arms, scope, locals)?;
+                let env = LocalScope {
+                    scope: &scope,
+                    locals,
+                };
+                let branches =
+                    LocalMatch::start(self, asm, subject, outcome.as_deref(), *span, env)?;
+                stmts = self.match_arms(action, asm, branches, (arms, rest), &mut scope, locals)?;
             } else {
                 self.stmt(action, asm, (stmt, stmts), &mut scope, locals, parameter)?;
             }
@@ -127,15 +124,15 @@ impl Lowerer<'_> {
     }
 
     // An if chain needs none of the binding state of a match arm.
-    fn match_arms(
+    fn match_arms<'a>(
         &mut self,
         action: ActionsId,
         asm: &mut Asm,
         branches: LocalMatch<'_>,
-        arms: &[StmtMatchArm],
-        scope: &Scope,
+        (arms, rest): (&'a [StmtMatchArm], &'a [Stmt]),
+        scope: &mut Scope,
         locals: &mut u16,
-    ) -> Result<(), Box<LowerError>> {
+    ) -> Result<&'a [Stmt], Box<LowerError>> {
         for (idx, arm) in arms.iter().enumerate() {
             let last = idx + 1 == arms.len();
             let start = *locals;
@@ -147,11 +144,17 @@ impl Lowerer<'_> {
                 last,
                 LocalScope { scope, locals },
             )?;
+            // A single arm has no jumps to patch. At the end of the block
+            // its bindings and subject can drop with the enclosing locals.
+            if arms.len() == 1 && rest.is_empty() {
+                *scope = inner;
+                return Ok(&arm.body);
+            }
             self.block(action, asm, &arm.body, &inner, locals, 0)?;
             branches.close(asm, locals, start, last, next);
         }
         branches.finish(asm, locals);
-        Ok(())
+        Ok(rest)
     }
 
     fn record_host_call(&mut self, action: ActionsId, asm: &Asm, span: Span) {
