@@ -425,7 +425,7 @@ function keepFixture() {
   };
   const artifact = resolve(m.env.HOME, product);
   const run = ({ duringBuild, inputs = ['sources'], env = {}, beforeDigest } = {}) => keep(hostTriple(), {
-    root, env: { ...m.env, ...env }, readMetadata: () => ({ dirs: ['sources'], metadata: { inputs: [] } }),
+    root, env: { ...m.env, ...env }, readMetadata: () => ({ dirs: ['sources'], metadata: { inputs: ['Cargo.lock'] } }),
     build() {
       copyFileSync(process.platform === 'win32' ? process.execPath : '/usr/bin/true', artifact);
       duringBuild?.();
@@ -484,7 +484,12 @@ test('keep verifies committed tool inputs before and after building', async () =
       symlinkSync('ignored-link', resolve(root, 'apps/unrelated/ignored-link'));
       assert.equal((await run()).dir, withIgnored.dir);
     }
-    assert.deepEqual(readdirSync(m.cache).sort(), [basename(prior.dir), basename(withIgnored.dir)].sort());
+    // An unrelated package changes the web build's Cargo metadata but leaves the compiler inputs unchanged.
+    writeFileSync(resolve(root, 'Cargo.lock'), '\n[[package]]\nname = "other"\nversion = "0.1.0"\n', { flag: 'a' });
+    commit('add an unrelated package');
+    const next = await run();
+    assert.deepEqual(next.manifest.products, withIgnored.manifest.products);
+    assert.deepEqual(readdirSync(m.cache).sort(), [prior, withIgnored, next].map(set => basename(set.dir)).sort());
   } finally { m.done(); }
 });
 

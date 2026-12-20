@@ -458,7 +458,8 @@ export async function keep(triple = hostTriple(), { root = ROOT, env = process.e
   const recipe = triple === hostTriple() ? HELPER_RECIPE : CROSS_RECIPE;
   committedInputs(root, [...WORKSPACE_INPUTS, ...recipe, ...LEAF_RECIPE, ...dirs]);
   const { products, files } = await build(triple);
-  const inputs = [...new Set([...Object.values(products).flatMap(product => product.inputs), ...metadata.inputs])];
+  const records = [...Object.values(products), metadata];
+  const inputs = [...new Set(records.flatMap(record => record.inputs))];
   const workspace = sha(JSON.stringify(workspaceManifest(root)));
   for (const product of Object.values(products)) {
     product.closure = lockClosure(root, product.crate);
@@ -466,9 +467,7 @@ export async function keep(triple = hostTriple(), { root = ROOT, env = process.e
     product.target = triple;
   }
   const hashes = new Map(inputs.map(file => [file, digest(resolve(root, file))]));
-  const hashed = files => files.map(file => [file, hashes.get(file)]);
-  for (const product of Object.values(products)) product.inputs = hashed(product.inputs);
-  metadata.inputs = hashed(metadata.inputs);
+  for (const record of records) record.inputs = record.inputs.map(file => [file, hashes.get(file)]);
   committedInputs(root, [...WORKSPACE_INPUTS, ...inputs]);
   // After the status: a commit made before it leaves the status clean, so only HEAD shows it.
   if (gitAt(root, 'rev-parse', 'HEAD') !== commit) throw new Error('HEAD changed while building the tool set. No set was kept.');
@@ -479,7 +478,7 @@ export async function keep(triple = hostTriple(), { root = ROOT, env = process.e
   });
   if (dirty) throw new Error(`tools keep keeps committed sources only: ${dirty} was dirty before the build`);
   const manifest = { version: 1, triple, commit, source: 'built', verifiedBuild: true, built: Date.now(), products, metadata };
-  const id = sha(JSON.stringify(Object.entries(products).map(([name, product]) => [name, product.inputs, product.closure, product.workspace]))).slice(0, 24);
+  const id = sha(JSON.stringify([products, metadata.inputs])).slice(0, 24);
   const dir = cacheDir(env, triple), entry = resolve(dir, id), making = `${entry}.${process.pid}`;
   rmSync(making, { recursive: true, force: true });
   mkdirSync(making, { recursive: true });
