@@ -13,12 +13,16 @@ export function rowKey(value, rows, seen) {
 /** The indices of `list`'s kept rows (`old`, their former places) on a
  * longest run in increasing former order: the rows that need not move. */
 export function inOrder(list) {
-  // Keep the row containing focus attached. A form control can mask parentElement by name.
-  let focus;
-  for (let n = globalThis.document?.activeElement; n; n = Reflect.get(Node.prototype, 'parentElement', n)) {
-    const row = n.$row;
-    if (row?.old !== undefined && list[row.at] === row) { focus = row; break; }
-  }
+  // A row can span siblings between two comments. Keep the whole row containing focus attached.
+  // Form controls can shadow both DOM properties by name.
+  const active = globalThis.document?.activeElement;
+  const focus = active && active !== document.body && list.find(({ old, start, end }) => {
+    if (old === undefined) return false;
+    for (let n = start; n; n = Reflect.get(Node.prototype, 'nextSibling', n)) {
+      if (Node.prototype.contains.call(n, active)) return true;
+      if (n === end) break;
+    }
+  });
   const tails = [], prev = new Array(list.length);
   for (let i = 0; i < list.length; i++) {
     const o = list[i].old;

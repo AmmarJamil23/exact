@@ -817,6 +817,10 @@ component App
         for c in choices key=c
           row
             button c testId=c key=onKey
+      row id="multi" role="tablist" aria-label="Sections"
+        for c in choices key=c
+          text c
+          button c role="tab" id=\`multi-\${c}\` key=onKey
       text \`Presses: \${presses}\` testId="count"
 `;
   await renderedPages(source, async (_, _html, dist) => {
@@ -854,6 +858,10 @@ component App
       await page.keyboard.press('q');
       expect(await page.locator('#nested button').allTextContents()).toEqual(['A', 'C']);
       expect(await nested.evaluate(n => n === document.activeElement)).toBe(true);
+      await page.locator('#multi-C').focus();
+      await page.keyboard.press('p');
+      expect(await page.locator('#multi button').allTextContents()).toEqual(['C', 'A']);
+      expect(await active()).toBe('multi-C');
       expect(await page.getByTestId('count').textContent()).toBe('Presses: 1');
     } finally { await browser.close(); server.stop(true); }
   });
