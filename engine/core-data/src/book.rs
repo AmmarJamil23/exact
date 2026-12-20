@@ -678,12 +678,7 @@ impl<
             }
             Target::Mutation { index, .. } => {
                 if let Some(cause) = refused {
-                    let active = &mut self.mutations[index].active;
-                    let seq = active
-                        .iter()
-                        .find(|(live, _)| *live == cap)
-                        .map_or(0, |a| a.1);
-                    active.retain(|(live, _)| *live != cap);
+                    let seq = self.mutations[index].take_sequence(cap).unwrap_or(0);
                     self.pending_failures.push((target, seq, cause));
                 }
             }
@@ -701,14 +696,16 @@ impl<
         if !SENDS {
             return Ok(None);
         }
-        let assigned: BTreeSet<_> = (!self.mutation_by_slot.is_empty())
-            .then(|| {
+        let mut assigned = Vec::new();
+        if !self.mutation_by_slot.is_empty() {
+            assigned.extend(
                 writes
                     .iter()
-                    .filter_map(|(id, _)| self.mutation_by_slot.get(id).copied())
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .filter_map(|(id, _)| self.mutation_by_slot.get(id).copied()),
+            );
+            assigned.sort_unstable();
+            assigned.dedup();
+        }
         if assigned.is_empty()
             && head.is_none()
             && sends.is_empty()
@@ -724,7 +721,7 @@ impl<
         Ok(Some(MutationEffects {
             flags: changes.flags().collect(),
             value: changes.value.take(),
-            refresh: changes.refresh.clone(),
+            refresh: core::mem::take(&mut changes.refresh),
             prepared: Box::new(changes),
         }))
     }

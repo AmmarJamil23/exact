@@ -662,7 +662,7 @@ struct Data<
     polls: Option<Box<polls::Samples>>,
     local_slots: usize,
     failure_readers: Vec<usize>,
-    mutation_by_slot: BTreeMap<exact_plan::SlotsId, usize>,
+    mutation_by_slot: FastMap<exact_plan::SlotsId, usize>,
     next: u64,
     member_rows: usize,
     derive_cells: core::cell::OnceCell<BTreeMap<usize, (usize, usize)>>,
@@ -682,7 +682,7 @@ struct Data<
     refresh_writers: Vec<usize>,
     #[cfg(all(test, debug_assertions))]
     refresh_reads: core::cell::Cell<usize>,
-    fetch_by_source: BTreeMap<u32, usize>,
+    fetch_by_source: FastMap<u32, usize>,
     fetch_link: Option<FetchLink>,
     #[cfg(not(exact_core_no_std))]
     account: Option<Box<AccountState>>,
@@ -1034,7 +1034,7 @@ fn lower<
         return Err("link paginated resources".into());
     }
     let mut page_count = 0;
-    let fetch_by_source: BTreeMap<u32, usize> = plan
+    let fetch_by_source: FastMap<u32, usize> = plan
         .fetches
         .iter()
         .enumerate()
@@ -1244,6 +1244,7 @@ fn lower<
                 .transpose()?,
         });
     }
+    let sends = if SENDS { &plan.mutations[..] } else { &[] };
     Ok(Box::new(Data::<SENDS, CALLS, MEMBERS, PAGINATED, F> {
         viewport: samples,
         terminal_surface: term_samples,
@@ -1252,28 +1253,16 @@ fn lower<
         resources,
         local_slots: plan.slots.len(),
         failure_readers,
-        mutation_by_slot: SENDS
-            .then(|| {
-                plan.mutations
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| (m.slot, i))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        mutation_by_slot: sends.iter().enumerate().map(|(i, m)| (m.slot, i)).collect(),
         next: 1,
-        mutations: vec![
-            mutations::Mutation::default();
-            if SENDS { plan.mutations.len() } else { 0 }
-        ],
+        mutations: vec![mutations::Mutation::default(); sends.len()],
         due: if SENDS
             && (F != 0 && !plan.mutation_failures.is_empty()
-                || plan
-                    .mutations
+                || sends
                     .iter()
                     .any(|r| r.mode == exact_plan::MutationMode::Queue || r.then.is_some()))
         {
-            mutations::Deadlines::new(plan.mutations.len())
+            mutations::Deadlines::new(sends.len())
         } else {
             Default::default()
         },

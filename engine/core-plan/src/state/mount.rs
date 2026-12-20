@@ -205,6 +205,23 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         .fold((0, 0), |(n, _), (i, _)| (n + 1, i + 1));
     core.reserve_cells(roots + settled + resource_slots + mutations * 2)
         .map_err(|e| format!("{e:?}"))?;
+    let (geometry, data) = if DATA && crate::uses_data(p, used) {
+        let link = links.data.ok_or("link the declared sources")?;
+        let samples = geometry::Samples::new(p, link.geometry)?;
+        let book = (link.lower)(
+            p,
+            lower,
+            links.fetches,
+            failure_readers,
+            &dependent_joins,
+            link.viewport.map(|v| (v, viewport_sample)),
+            link.terminal_surface,
+            link.host_facts,
+        )?;
+        (samples, Some(book))
+    } else {
+        (None, None)
+    };
     let mut state = State {
         #[cfg(not(exact_core_no_std))]
         settings: admitted.settings.clone(),
@@ -222,24 +239,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         bodies: Bodies::new(lower),
         order_members: !dependent_joins.is_empty(),
         schedule: DATA && SELECT & crate::SCHEDULED != 0 && links.data.is_some_and(|d| d.schedule),
-        geometry: geometry::Samples::new(p, links.data.and_then(|d| d.geometry))?,
-        data: if !DATA || !crate::uses_data(p, used) {
-            None
-        } else {
-            Some((links.data.ok_or("link the declared sources")?.lower)(
-                p,
-                lower,
-                links.fetches,
-                failure_readers,
-                &dependent_joins,
-                links
-                    .data
-                    .and_then(|d| d.viewport)
-                    .map(|p| (p, viewport_sample)),
-                links.data.and_then(|d| d.terminal_surface),
-                links.data.and_then(|d| d.host_facts),
-            )?)
-        },
+        geometry,
+        data,
         live_times: links
             .selected_columns::<SELECT>()
             .filter(|_| used.contains_key("prop.datetime") || used.contains_key("prop.start"))
@@ -249,13 +250,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     host_facts.as_ref(),
                 ))
             }),
-        kept_seed: if DATA {
-            kept_seed
-                .filter(|k| !k.entries.is_empty())
-                .map(|k| Box::new(k.clone()))
-        } else {
-            None
-        },
+        kept_seed: kept_seed
+            .filter(|k| DATA && !k.entries.is_empty())
+            .map(|k| Box::new(k.clone())),
         ..State::default()
     };
     // A slot initializer can read the locale before its row exists. The launch
