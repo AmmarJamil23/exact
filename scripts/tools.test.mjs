@@ -661,10 +661,12 @@ test('when a cached compiler disappears, the next matching set supplies it', () 
 });
 
 test('web setup accepts a complete matching tool set for a Contract app and keeps the source requirements for a Rust app', () => {
-  const m = machine([{ source: 'built', inputs: ours, commit: 'a'.repeat(40) }], { rust: false });
+  // Both web compilers match. Only the older set has Cargo metadata for this checkout.
+  const m = machine(['a', 'b'].map(c => ({ source: 'built', inputs: ours, commit: c.repeat(40) })),
+    { rust: false, crates: ['contract', 'exact-web-js'] });
   try {
     const receipt = m.bin('manifest.json'), manifest = JSON.parse(readFileSync(receipt, 'utf8'));
-    for (const file of ['exact-web-js', 'exact-filesystem', 'markdown.wasm', 'motion.wasm', 'markup-editor.wasm', 'textflow.wasm']) {
+    for (const file of ['exact-filesystem', 'markdown.wasm', 'motion.wasm', 'markup-editor.wasm', 'textflow.wasm']) {
       writeFileSync(m.bin(file), '', { mode: 0o755 });
       manifest.products[file] = { ...manifest.products.contract, file };
     }

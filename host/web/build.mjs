@@ -47,7 +47,7 @@ import { webAudioSession, webCspFile, webHead } from '../../scripts/web-head.mjs
 import { buildRust, rustFiles, rustCards, rustPackage } from '../../scripts/rust.mjs';
 import { webAppManifest, webDist, copyShaders, bakeOutput, bakeWatchEnv, buildBake, contractLast, readBake, verifyBakeFiles, developmentBuildEnv, resolveApp, webToolchainEnv } from '../../scripts/app.mjs';
 import { buildEditor, buildFlow, compilerSet } from '../web-js/module.mjs';
-import { RustMissing, WEB_CRATES, fromSets, rustMissing, setMetadata } from '../../scripts/tools.mjs';
+import { RustMissing, WEB_CRATES, rustMissing, setMetadata, webToolSet } from '../../scripts/tools.mjs';
 import { closeFilesystemReader, offlineMiss } from '../../scripts/filesystem.mjs';
 import { guardFlags, reportBuilt } from '../../scripts/help.mjs';
 import { BINARYEN_DOWNLOAD, optimizeWasm, placeholderImports, splitStages, stripWasm, Unsplittable, unsplitReason } from './stages.mjs';
@@ -175,9 +175,9 @@ export function webSourceRoots(app, js, render = 'rust') {
   };
   // A machine without Rust also needs the set's Cargo metadata when a local compiler takes precedence (LLP 1174 D5).
   const missing = js && rustMissing();
-  let set;
-  if (js) set = missing ? fromSets('exact-web-js')?.set : compilerSet();
-  const recorded = setMetadata(set);
+  const prebuilt = missing && webToolSet();
+  const set = missing ? prebuilt.set : js ? compilerSet() : null;
+  const recorded = missing ? prebuilt.recorded : setMetadata(set);
   if (missing && !recorded) throw new RustMissing('exact-web-js', process.env, set && 'the matching web compiler has no Cargo metadata for this checkout');
   closure(recorded ?? webMetadata(SDK_ROOT), WEB_CRATES);
   const names = [];
