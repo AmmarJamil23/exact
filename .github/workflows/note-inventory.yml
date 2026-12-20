@@ -1,0 +1,58 @@
+name: Compare Notes inventories
+on:
+  push:
+    branches: [review/field-readers-check]
+    paths: ['.github/note-inventory/**', '.github/workflows/note-inventory.yml']
+permissions: {}
+jobs:
+  compare:
+    if: github.repository == 'expo/exact'
+    name: Read both ${{ matrix.ledger }} inventories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      max-parallel: 2
+      fail-fast: false
+      matrix:
+        ledger: [plain, web, native, fields, images]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - name: Check out the source pins
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git switch -q --detach "$GITHUB_SHA"
+          cp .github/note-inventory/check.py "$RUNNER_TEMP/check.py"
+          mkdir "$RUNNER_TEMP/ledger-counts"
+          git log -1 --format='%H %T %s' >"$RUNNER_TEMP/ledger-counts/lab.txt"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --component clippy --component rustfmt --target wasm32-unknown-unknown
+          { uname -a && df -h . && rustc -Vv && bun --version; } >"$RUNNER_TEMP/ledger-counts/machine.txt"
+      - name: Regenerate, read back and seed an error in each inventory
+        env:
+          LEDGER: ${{ matrix.ledger }}
+        run: python3 "$RUNNER_TEMP/check.py" "$LEDGER"
+      - name: Keep both inventories
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: ${{ runner.temp }}/ledger-counts
+          name: notes-inventory-${{ matrix.ledger }}
+          retention-days: 5
+          if-no-files-found: error
