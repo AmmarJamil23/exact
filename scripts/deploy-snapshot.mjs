@@ -101,7 +101,7 @@ export function sourcePaths(repo, app, exactRoot, commit) {
       const slash = path.lastIndexOf('/');
       return slash < 0 ? path : `${escapeGitGlob(path.slice(0, slash))}${path.slice(slash)}`;
     }));
-  const stagePatterns = [...new Set(dirGlobPatterns(distParents.map((dir) => [dir, `dist.${STAGE}*`])))];
+  const stagePatterns = [...new Set(dirGlobPatterns(distParents.map((dir) => [dir, `dist.${STAGE}?*`])))];
   // A fixed set of patterns keeps accumulated crash reports off Git's command line.
   const crashPatterns = dirGlobPatterns(['hs_err_pid*.log', 'hs_err_pid*.mdmp', 'replay_pid*.log'].map((name) => [android, name]));
   const excludeRoots = (paths) => paths.flatMap(path => [`:(exclude,top,literal)${path}`, `:(exclude,top,glob)${escapeGitGlob(path)}/**`]);
@@ -660,8 +660,9 @@ function captureRepository(source, sources, captureRoot, stagedRoot, common, pat
       ...untrackedPathspec], 'could not inventory ignored source inputs').split('\0').filter(allowed);
     addCapturedPaths(source.repo, env, ignored, true, 'could not capture ignored source inputs');
     const rawTree = gitText(source.repo, ['write-tree'], 'could not freeze the captured source tree', { env }).trim();
+    // Compare everything captured. Output globs can also match tracked files in the snapshot.
     const status = gitText(source.repo,
-      ['diff-tree', '-r', '--no-commit-id', '--name-status', '-z', '--no-renames', source.commit, rawTree, '--', ...pathspec],
+      ['diff-tree', '-r', '--no-commit-id', '--name-status', '-z', '--no-renames', source.commit, rawTree],
       'could not inventory captured changes', { env }).split('\0').filter(Boolean);
     if (status.length % 2 !== 0) refuse(`${source.repo}: malformed captured change inventory`);
     const changes = [];
