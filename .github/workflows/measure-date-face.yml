@@ -1,0 +1,43 @@
+# Lab check only. No change to the DatePicker product.
+name: Measure the date title
+on:
+  push:
+    branches: [review/date-face-check]
+    paths: ['.github/date-face/**', '.github/workflows/measure-date-face.yml']
+permissions: {}
+jobs:
+  measure:
+    name: Compare first fits on iOS ${{ matrix.os }}
+    if: github.repository == 'expo/exact'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - {runner: macos-26, os: '26.5'}
+          - {runner: xcode-27, os: '27.2'}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.os }}.app/Contents/Developer
+    steps:
+      - name: Get the measurements and their pinned source
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git sparse-checkout set --cone .github/date-face
+          git checkout -q --detach "$GITHUB_SHA"
+      - name: Compare each mounted title with the system button
+        run: python3 .github/date-face/capture.py "${{ matrix.os }}" "$RUNNER_TEMP"
+      - name: Keep fits, hardware details and any failure
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: date-faces-${{ matrix.os }}
+          path: ${{ runner.temp }}/date-results
+          retention-days: 5
+          if-no-files-found: error
