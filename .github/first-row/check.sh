@@ -2,11 +2,19 @@
 set -euo pipefail
 cd "$GITHUB_WORKSPACE"
 out="$RUNNER_TEMP/results"
-pin=cc4f76b902e21420f36b3a85f1b221b8c2171ef1
-tree=001f84185d47875a150a1956b2fc2335ce86bc78
+base=6c5aa5ea7ce7436deecdc363df92dac5e390a3f2
 git fetch -q origin tag exact2-final
-test "$(git rev-parse 'exact2-final^{commit}')" = 6c5aa5ea7ce7436deecdc363df92dac5e390a3f2
-test "$(git rev-parse "$pin^")" = 6c5aa5ea7ce7436deecdc363df92dac5e390a3f2
+test "$(git rev-parse 'exact2-final^{commit}')" = "$base"
+case "$ARM" in
+  stock)
+    pin=$base
+    tree=25d121d55df3fdd4d08cc7f19e3c199d80156479 ;;
+  lookup)
+    pin=cc4f76b902e21420f36b3a85f1b221b8c2171ef1
+    tree=001f84185d47875a150a1956b2fc2335ce86bc78
+    test "$(git rev-parse "$pin^")" = "$base" ;;
+  *) exit 2 ;;
+esac
 git checkout --quiet --detach "$pin"
 test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
 test -z "$(git status --porcelain)"
@@ -47,3 +55,4 @@ bun exact.mjs ios --release --no-install --json >"$out/build.json" 2>"$out/build
   { tail -c 2500 "$out/build.log"; exit 1; }
 python3 "$driver/bundle.py" retain "$out" "$id" "$sim"
 test -z "$(git -C "$EXACT" status --porcelain)"
+python3 "$driver/symbols.py"
