@@ -168,10 +168,8 @@ impl MacosAppConfig {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|e| format!("parse app.json: {e}"))?;
         let mut config = Self::defaults_for(fallback_slug);
-        config.rust_package = value
-            .pointer("/rust/module/package")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned);
+        let package = &value["rust"]["module"]["package"];
+        config.rust_package = package.as_str().map(str::to_owned);
         let field = |key: &str| value["app"].get(key).or_else(|| value.get(key));
         for (key, target) in [
             ("name", &mut config.name),
