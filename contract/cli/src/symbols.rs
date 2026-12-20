@@ -927,8 +927,7 @@ impl<'a> Resolver<'a> {
                 self.owner = None;
             }
             for t in &c.tasks {
-                self.expr(&t.timer.0);
-                for e in t.gate.iter().chain(&t.key) {
+                for e in t.inputs() {
                     self.expr(e);
                 }
                 self.name(&t.timer.1, self.file.names.name(t.timer.2));

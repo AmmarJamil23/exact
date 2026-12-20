@@ -9,7 +9,7 @@
 //! the package doesn't provide is a deferred limit.
 
 use crate::LowerError;
-use contract_syntax::{Component, Expr, File, Node, Span, Stmt};
+use contract_syntax::{Component, Expr, File, Node, Span, Stmt, Task};
 
 /// The host sources a library may not read (D6).
 const HOST: [&str; 3] = ["exactDelivery", "exactSurface", "exactCanvasPerformance"];
@@ -128,15 +128,8 @@ fn visit(scan: &Scan, c: &Component, held: &[String], params: &[(String, usize)]
             cx.expr(e, held);
         }
     }
-    for t in &c.tasks {
-        for e in t
-            .gate
-            .iter()
-            .chain(&t.key)
-            .chain(std::iter::once(&t.timer.0))
-        {
-            cx.expr(e, held);
-        }
+    for e in c.tasks.iter().flat_map(Task::inputs) {
+        cx.expr(e, held);
     }
     for a in &c.actions {
         let mut own = held.to_vec();

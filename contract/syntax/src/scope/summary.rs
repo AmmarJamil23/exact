@@ -197,11 +197,8 @@ fn collect_component(
         }
         collect_property(prop, bound, called);
     }
-    for t in &c.tasks {
-        collect_expr(&t.timer.0, bound, called);
-        for e in t.gate.iter().chain(t.key.iter()) {
-            collect_expr(e, bound, called);
-        }
+    for e in c.tasks.iter().flat_map(Task::inputs) {
+        collect_expr(e, bound, called);
     }
     for q in &c.sequences {
         for e in q

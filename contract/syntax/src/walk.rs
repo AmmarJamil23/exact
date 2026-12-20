@@ -1,10 +1,8 @@
-//! The one traversal of a view and of an expression: what is directly under a
-//! [`Node`] or an [`Expr`], with the names bound over it. A pass that only
-//! descends uses these instead of matching every kind, so a new kind is
-//! one edit here. A pass that rebuilds a tree, or that treats a kind
-//! differently, keeps its own match.
+//! These walks yield a [`Task`]'s inputs and a [`Node`] or [`Expr`]'s children
+//! with their bound names. Passes that only descend share one match for each
+//! kind. Passes that rebuild trees or treat kinds differently keep their own.
 
-use crate::ast::{Attr, EnumMatchArm, Expr, Node, TemplatePart, ViewMatchArm};
+use crate::ast::{Attr, EnumMatchArm, Expr, Node, Task, TemplatePart, ViewMatchArm};
 use crate::stack::Stack;
 
 /// The names a node or an expression binds over one list or operand under
@@ -48,6 +46,15 @@ impl<'a> Binds<'a> {
     /// Whether nothing is bound.
     pub fn is_empty(self) -> bool {
         self.names.is_empty() && self.index.is_none()
+    }
+}
+
+impl Task {
+    /// The delay, gate and restart key read values. Schedule options are literals.
+    pub fn inputs(&self) -> impl Iterator<Item = &Expr> {
+        std::iter::once(&self.timer.0)
+            .chain(&self.gate)
+            .chain(&self.key)
     }
 }
 
