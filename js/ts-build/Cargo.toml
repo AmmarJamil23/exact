@@ -9,12 +9,14 @@ description = "Native TypeScript type-checking, bundling, and origin-aware admis
 [dependencies]
 exact-module-schema = { path = "../../modules/schema" }
 exact-js-admit = { path = "../admit" }
+exact-js-api = { path = "../api" }
 exact-js-ibex-compile = { path = "../ibex-compile" }
 exact-js-prelude = { path = "../prelude" }
 oxc_allocator.workspace = true
 oxc_ast.workspace = true
 oxc_ast_visit.workspace = true
 oxc_parser.workspace = true
+oxc_semantic.workspace = true
 oxc_span.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,6 +24,7 @@ sha2 = "0.10"
 tempfile = "3"
 
 [dev-dependencies]
+exact-js-ibex = { path = "../ibex" }
 contract = { path = "../../contract/cli" }
 exact-plan = { path = "../../plan" }
 

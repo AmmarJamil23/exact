@@ -2554,6 +2554,8 @@ version = "0.1.0"
 dependencies = [
  "contract",
  "exact-js-admit",
+ "exact-js-api",
+ "exact-js-ibex",
  "exact-js-ibex-compile",
  "exact-js-prelude",
  "exact-module-schema",
@@ -2562,6 +2564,7 @@ dependencies = [
  "oxc_ast",
  "oxc_ast_visit",
  "oxc_parser",
+ "oxc_semantic",
  "oxc_span",
  "serde",
  "serde_json",

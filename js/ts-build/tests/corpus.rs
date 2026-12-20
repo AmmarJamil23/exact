@@ -1079,3 +1079,131 @@ export function countLetters(text: string) { return text.length + word.length + 
         },
     );
 }
+
+#[test]
+fn seeded_native_guard_removes_only_dead_dependency_reads() {
+    use exact_js_ts_build::compile_to_ibc;
+    let Some(tools) = resolve_tools_or_skip("native_guard") else {
+        return;
+    };
+    let app = tempfile::tempdir().unwrap();
+    let package = app.path().join("node_modules/client");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(app.path().join("app.ts"), "export { read } from 'client';").unwrap();
+    std::fs::write(
+        package.join("index.d.ts"),
+        "export function read(): string;",
+    )
+    .unwrap();
+    let req = BuildRequest {
+        app_dir: app.path(),
+        entry_file: "app.ts",
+        contract_dts: "export interface TypeScriptSources { read(): string }",
+        expected_sources: &["read".into()],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    let write = |expr: &str| {
+        let source = format!("const agent = {expr};\nexport function read() {{ return agent; }}");
+        std::fs::write(package.join("index.js"), source).unwrap();
+    };
+    write(r#"typeof navigator !== "undefined" ? navigator.userAgent : """#);
+    let guarded = build(&tools, &req).unwrap();
+    let web = exact_js_ts_build::bundle_app_sources(
+        req.app_dir,
+        "",
+        &Default::default(),
+        &Default::default(),
+        req.contract_dts,
+        req.expected_sources,
+        false,
+        false,
+        None,
+        |_| {},
+    )
+    .unwrap();
+    assert!(std::str::from_utf8(&web["index.mjs"])
+        .unwrap()
+        .contains("navigator.userAgent"));
+    write("\"\"");
+    let clean = build(&tools, &req).unwrap();
+    assert_eq!(guarded.bundle_mjs, clean.bundle_mjs);
+    assert_eq!(
+        compile_to_ibc(&guarded).unwrap(),
+        compile_to_ibc(&clean).unwrap()
+    );
+
+    let req = BuildRequest {
+        mode: BuildMode::Development {
+            skip_typecheck: true,
+        },
+        ..req
+    };
+    for expr in [
+        "navigator.userAgent",
+        "typeof navigator === 'undefined' ? navigator.userAgent : ''",
+        "typeof navigator === 'undefined' ? document.title : navigator.x",
+        "typeof navigator === 'object' ? navigator.userAgent : ''",
+        "navigator === undefined ? '' : navigator.userAgent",
+        "typeof globalThis.navigator !== 'undefined' ? navigator.userAgent : ''",
+        "typeof window.navigator !== 'undefined' ? navigator.userAgent : ''",
+        "'navigator' in globalThis ? navigator.userAgent : ''",
+        "typeof Math === 'undefined' ? '' : navigator.userAgent",
+        "typeof Headers !== 'undefined' && navigator.x",
+        "typeof navigator != 'undefined' || navigator.x",
+        "typeof navigator == 'undefined' && navigator.x",
+    ] {
+        write(expr);
+        let error = build(&tools, &req).unwrap_err();
+        assert_eq!(error.code(), "contract-ts-admission", "{expr}: {error}");
+        let location = error.location.unwrap();
+        assert_eq!(location.file, Path::new("node_modules/client/index.js"));
+        assert_eq!(location.line, 1);
+    }
+    compare_native_guards(&tools, &req);
+}
+
+fn compare_native_guards(tools: &Tools, req: &BuildRequest<'_>) {
+    use exact_js_api::{execution_mode::STATELESS_ABSENT, JsEngine};
+    use exact_js_ibex_compile::compile_module;
+    let mut engine = exact_js_ibex::IbexEngine::new(Default::default()).unwrap();
+    let mut compare = |body: &str| {
+        let src = format!("export function read() {{ {body} }}");
+        exact_js_admit::check_standalone(&src, Default::default()).unwrap();
+        std::fs::write(req.app_dir.join("app.ts"), &src).unwrap();
+        let built = build(tools, req).unwrap();
+        let folded = &*built.bundle_mjs;
+        assert!(!folded.contains("typeof"), "{folded}");
+        let mut run = |text| {
+            let code = compile_module("app.js", text).unwrap();
+            engine
+                .call_stateless(&code, "read", &[], None)
+                .unwrap()
+                .value_bytes
+        };
+        assert_eq!(run(&src), run(folded), "{src}");
+    };
+    let probes = exact_js_prelude::FORBIDDEN_GLOBALS
+        .iter()
+        .chain(STATELESS_ABSENT)
+        .map(|name| format!("typeof {name} == 'undefined' ? 1 : 0"))
+        .collect::<Vec<_>>()
+        .join(",");
+    compare(&format!("return [{probes}].join();"));
+    let (probe, value) = ("typeof navigator", "'undefined'");
+    for op in ["==", "===", "!=", "!=="] {
+        for (lhs, rhs) in [(probe, value), (value, probe)] {
+            compare(&format!("return {lhs} {op} {rhs} ? 7 : 8;"));
+        }
+    }
+    for body in [
+        "if (typeof window != 'undefined') { var n = 9; } else { n = 4; } return n;",
+        "return typeof document !== 'undefined' && 7;",
+        "return typeof self === 'undefined' || 7;",
+        "return typeof navigator == 'undefined' ? (typeof window != 'undefined' ? 3 : 4) : 5;",
+        "return (typeof navigator == 'undefined' && 8) + ('undefined' != typeof self || 1);",
+    ] {
+        compare(body);
+    }
+}

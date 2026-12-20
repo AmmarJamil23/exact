@@ -96,6 +96,12 @@ const fn rule(
 }
 
 macro_rules! globals {
+    ($($name:literal => $policy:ident,)+ absent { $($absent:literal => $access:ident,)+ }) => {
+        /// No binding in a native stateless call. A forbidden API can still
+        /// have a binding, as with the disabled Function constructor.
+        pub const STATELESS_ABSENT: &[&str] = &[$($absent),+];
+        globals!($($name => $policy,)+ $($absent => $access,)+);
+    };
     ($($name:literal => $policy:ident,)+) => {
         /// Authoritative E14 globals matrix (`LLP 1209.001` D1).
         pub const EXECUTION_MODE_GLOBALS: &[GlobalRule] = &[$(rule($name, $policy)),+];
@@ -125,27 +131,29 @@ globals! {
     "performance" => MARKED,
     "crypto" => MARKED,
     "Buffer" => OPT_IN,
-    "fetch" => NETWORK,
     "Headers" => ACTOR,
-    "Request" => ACTOR,
-    "Response" => ACTOR,
-    "ReadableStream" => ACTOR,
-    "Blob" => ACTOR,
-    "File" => ACTOR,
-    "FormData" => ACTOR,
-    "WebSocket" => NETWORK,
-    "EventSource" => NETWORK,
-    "setTimeout" => ACTOR,
-    "clearTimeout" => ACTOR,
-    "setInterval" => ACTOR,
-    "clearInterval" => ACTOR,
-    "process" => NEVER,
     "eval" => NEVER,
     "Function" => NEVER,
-    "XMLHttpRequest" => NEVER,
-    "indexedDB" => NEVER,
-    "caches" => NEVER,
-    "importScripts" => NEVER,
+    absent {
+        "fetch" => NETWORK,
+        "Request" => ACTOR,
+        "Response" => ACTOR,
+        "ReadableStream" => ACTOR,
+        "Blob" => ACTOR,
+        "File" => ACTOR,
+        "FormData" => ACTOR,
+        "WebSocket" => NETWORK,
+        "EventSource" => NETWORK,
+        "setTimeout" => ACTOR,
+        "clearTimeout" => ACTOR,
+        "setInterval" => ACTOR,
+        "clearInterval" => ACTOR,
+        "process" => NEVER,
+        "XMLHttpRequest" => NEVER,
+        "indexedDB" => NEVER,
+        "caches" => NEVER,
+        "importScripts" => NEVER,
+    }
 }
 
 /// Ambient browser Worker globals that MUST be scrubbed before executing app JS

@@ -6,6 +6,7 @@ pub mod calls;
 mod check;
 mod collected;
 mod define;
+mod guards;
 mod local;
 mod snapshot;
 mod web;
@@ -338,6 +339,7 @@ fn build_snapshot(
             )
         })
         .transpose()?;
+    guards::fold(&snapshot.work.guard_inputs)?;
     bundle(tools, &snapshot, req, public_env, grants, checker, output)
 }
 

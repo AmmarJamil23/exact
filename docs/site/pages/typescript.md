@@ -287,6 +287,14 @@ The web and ibex give `app.ts` different sets of globals. This table lists what 
 
 The web refuses each "No" when it builds the app, with `web.static-required`. The native build refuses `Math.random()`, `setTimeout`, and `Date` and `crypto` without their grants, with `contract-ts-admission`, and `window`, `document`, `navigator` and `self` as forbidden globals. ibex has no `fetch` or `Intl`: the build accepts them, and a call that uses one fails.
 
+A native bundle can use a package that checks for a browser global before reading it. For example, this expression gives the empty string on native hosts.
+
+```ts
+const agent = typeof navigator !== "undefined" ? navigator.userAgent : "";
+```
+
+The bundler can remove the browser branch only when it can prove the name is absent. A local variable or import named `navigator` keeps its own meaning. The same check works in `if`, `&&` and `||`. A bare `navigator.userAgent` or a read on the live branch still fails at the top level. Web builds keep their own rules.
+
 `app.ts` declares grants in one export, one grant on each line:
 
 ```ts

@@ -26,6 +26,7 @@ pub(super) struct CheckerWork {
     pub(super) allow_ts_extensions: bool,
     pub(super) env_reads: BTreeSet<String>,
     pub(super) storage: bool,
+    pub(super) guard_inputs: Vec<(PathBuf, SourceType)>,
     pub(super) mounts: SourceMounts,
     bytes: u64,
     expands_types: bool,
@@ -399,6 +400,9 @@ impl Stager<'_> {
             self.arena.reset();
             let (cleaned, refs) = scan_module(&self.arena, text, source_type)?;
             fs::write(&dest, &cleaned)?;
+            if refs.has_guard {
+                self.work.guard_inputs.push((dest, source_type));
+            }
             self.work.account(cleaned.len());
             self.work.expands_types |= refs.expands_types;
             Ok(Some(refs))
@@ -1004,6 +1008,7 @@ fn collect_types_versions_targets(types_versions: &Value, subpath: Option<&str>)
 
 #[derive(Default)]
 struct ModuleRefs {
+    has_guard: bool,
     expands_types: bool,
     env_reads: BTreeSet<String>,
     storage: bool,
@@ -1022,6 +1027,11 @@ fn literal_string(literal: &StringLiteral<'_>) -> String {
 }
 
 impl<'a> Visit<'a> for ModuleRefs {
+    fn visit_binary_expression(&mut self, it: &oxc_ast::ast::BinaryExpression<'a>) {
+        self.has_guard = self.has_guard || crate::guards::candidate(it).is_some();
+        walk::walk_binary_expression(self, it);
+    }
+
     fn visit_ts_type(&mut self, it: &TSType<'a>) {
         // A few lines can expand to a large type graph. Leave scheduling
         // and collection to the checker for these forms, even in dependencies.
