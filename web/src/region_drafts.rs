@@ -92,8 +92,8 @@ pub(super) fn split_drafts(
         }
         selected_plan
             .facts
-            .authored_tab_keys
-            .clone_from(&plan.facts.authored_tab_keys);
+            .tab_keys
+            .clone_from(&plan.facts.tab_keys);
         let mut local = Census::default();
         #[cfg(test)]
         {
@@ -224,8 +224,8 @@ pub(super) fn split_drafts(
         selected_plan.facts.route_arms = Some(selections[&name].clone());
         selected_plan
             .facts
-            .authored_tab_keys
-            .clone_from(&plan.facts.authored_tab_keys);
+            .tab_keys
+            .clone_from(&plan.facts.tab_keys);
         let dynamic_url = document.pattern_shell;
         let selected_timers;
         let timers = match &document.draft {

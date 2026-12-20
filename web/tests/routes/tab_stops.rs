@@ -118,7 +118,7 @@ const REMOVABLE: &str = r#"component App:
     row role="tablist":
       if visible:
         button "First" role="tab" press=remove testId="first"
-      button "Last" role="tab" testId="last"
+      button "Last" role="tab" press=remove testId="last"
 "#;
 
 const PLAIN: &str = r#"component App

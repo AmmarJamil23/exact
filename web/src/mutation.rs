@@ -844,9 +844,10 @@ pub(crate) fn script(
     });
     // A viewport list places rows through its own cursor, which the stable
     // placement of a focused row does not know.
-    let stable = conditional && !crate::viewport_list::enabled(plan);
-    let mut row_hooks = controls.rows(&remove_tree, stable);
-    let range_retire = if crate::viewport_list::enabled(plan) && !row_hooks.retire.is_empty() {
+    let mut row_hooks = controls.rows(&remove_tree, conditional && !viewport_lists);
+    row_hooks.stable_focus |=
+        !viewport_lists && plan.facts.tab_keys.script == Some(crate::tab_keys::Script::Roving);
+    let range_retire = if viewport_lists && !row_hooks.retire.is_empty() {
         std::mem::replace(&mut row_hooks.retire, "viewportRetire(node);".into())
     } else {
         String::new()

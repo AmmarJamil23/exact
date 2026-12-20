@@ -855,7 +855,7 @@ fn prepare_inner(
     }
     let mut statuses = BTreeMap::new();
     let all_tabs = tab_keys::select(&plan);
-    plan.facts.authored_tab_keys.clone_from(&all_tabs.authored);
+    plan.facts.tab_keys.clone_from(&all_tabs);
     let mut tabs_by_document = BTreeMap::new();
     let mut document_files = std::collections::BTreeSet::new();
     let client_shell = plan.facts.route_options.client_shell;
@@ -1045,7 +1045,7 @@ fn prepare_inner(
                 } else {
                     &all_tabs
                 };
-                census.authored_tab_keys.clone_from(&tabs.authored);
+                census.tab_keys.clone_from(tabs);
                 // Sibling templates share the first installed listener.
                 let script = if tx_split {
                     tabs.script.and(all_tabs.script)

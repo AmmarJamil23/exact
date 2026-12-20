@@ -126,7 +126,7 @@ impl Default for RowHooks {
 impl RowHooks {
     pub(crate) fn placement(&self) -> &'static str {
         if self.stable_focus {
-            "if(node===cursor||!fresh&&node.contains(focus===undefined?focus=document.activeElement:focus))cursor=node.nextElementSibling;else parent.insertBefore(node,cursor);"
+            "if(node===cursor||!fresh&&node.contains(focus===undefined?focus=node.getRootNode().activeElement:focus))cursor=node.nextElementSibling;else parent.insertBefore(node,cursor);"
         } else {
             ROW_PLACEMENT
         }

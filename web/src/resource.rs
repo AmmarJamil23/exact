@@ -321,7 +321,7 @@ fn nested(
                 crate::bindings::keep(plan, scope, &format!("'p{id}'"), inputs, &body, census);
             format!(",pins:{value}")
         };
-        if plan.facts.authored_tab_keys.contains(&(id as u32)) {
+        if plan.facts.tab_keys.authored.contains(&(id as u32)) {
             attrs.push("'data-exact-key':''".into());
         }
         if scope.instances && plan.router.is_some() && crate::routes::entry_frame(plan, &node) {

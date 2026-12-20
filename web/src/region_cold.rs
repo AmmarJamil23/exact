@@ -391,10 +391,7 @@ pub(super) fn dynamic(
     let mut cold_plan = plan.select_timers(timers);
     crate::control::admission::hand(plan, &cold_plan);
     cold_plan.facts.route_arms = plan.facts.route_arms.clone();
-    cold_plan
-        .facts
-        .authored_tab_keys
-        .clone_from(&plan.facts.authored_tab_keys);
+    cold_plan.facts.tab_keys.clone_from(&plan.facts.tab_keys);
     cold_plan.facts.cold_region = Some(crate::plan::ColdRegion {
         prelude: String::new(),
         has_url: dynamic_url || census.literal_regions,

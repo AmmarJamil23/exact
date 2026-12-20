@@ -641,11 +641,12 @@ export function tabStopTests({test,tab,afterAll}) {
     for(const [name,run] of Object.entries(recovery)){
       test(`tab lists recovery ${name}/${mode}`,()=>serve('local-recovery',mode,run),300000);
     }
-    for(const shadow of [true,false]){
-      test(`tab lists recovery fragment shadow=${shadow}/${mode}`,()=>serve('local-static',mode,async p=>{
+    for(const shadow of [true,false])for(const start of ['first','last']){
+      test(`tab lists recovery fragment from ${start} shadow=${shadow}/${mode}`,()=>serve('local-static',mode,async p=>{
         await mountFragment(p,readFileSync(join(output,'local-fragment-recovery',mode,'index.html'),'utf8'),shadow);
-        await p.evaluate("embeddedTabs.querySelector('[data-testid=first]').focus()");
+        await p.evaluate(`embeddedTabs.querySelector('[data-testid=${start}]').focus()`);
         await key(p,'Enter');
+        assert.equal(await p.evaluate("embeddedTabs.querySelector('[data-testid=first]')"),null);
         assert.equal(await p.evaluate('embeddedTabs.getRootNode().activeElement?.dataset.testid'),'last');
         await walk(p,'before','one','two','inner-0');
       }),300000);
