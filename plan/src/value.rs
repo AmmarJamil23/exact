@@ -498,21 +498,36 @@ impl Value {
 
     /// Decode exactly one value from `bytes`. Trailing bytes are a refusal.
     pub fn from_bytes(bytes: &[u8]) -> Result<Value, PlanError> {
-        Self::decode_one(bytes, Self::unbounded)
+        Self::decode_one(bytes, 0, Self::unbounded)
     }
 
     /// Decode within the remaining node and UTF-8 byte budgets. Exhaustion
     /// returns `Ok(None)` so a caller can distinguish it from malformed input.
     pub fn from_bytes_bounded(
         bytes: &[u8],
-        (mut nodes, mut text): (u64, usize),
+        (nodes, text): (u64, usize),
+    ) -> Result<Option<Value>, PlanError> {
+        match nodes.checked_sub(1) {
+            Some(children) => Self::from_bytes_in_slot(bytes, 0, &mut (children, text)),
+            None => Ok(None),
+        }
+    }
+
+    /// Read into a slot at `depth` whose parent has paid for the root node.
+    /// Charge its children and every UTF-8 byte to the remaining budget.
+    /// Discard the budget if the read fails.
+    #[inline]
+    pub fn from_bytes_in_slot(
+        bytes: &[u8],
+        depth: u32,
+        (nodes, text): &mut (u64, usize),
     ) -> Result<Option<Value>, PlanError> {
         let charge = |count, len| -> Result<(), Option<PlanError>> {
-            nodes = nodes.checked_sub(count).ok_or(None)?;
-            text = text.checked_sub(len).ok_or(None)?;
+            *nodes = nodes.checked_sub(count).ok_or(None)?;
+            *text = text.checked_sub(len).ok_or(None)?;
             Ok(())
         };
-        match Self::decode_one(bytes, charge) {
+        match Self::decode_one(bytes, depth, charge) {
             Ok(value) => Ok(Some(value)),
             Err(reason) => reason.map_or(Ok(None), Err),
         }
@@ -524,13 +539,13 @@ impl Value {
 
     fn decode_one<E: From<PlanError>>(
         bytes: &[u8],
+        depth: u32,
         mut charge: impl FnMut(u64, usize) -> Result<(), E>,
     ) -> Result<Value, E> {
         let mut r = Reader::new(bytes);
         // Each container reserves its immediate children before allocation.
         // A present option uses the node already reserved for its payload.
-        charge(1, 0)?;
-        let v = Self::decode_depth(&mut r, 0, &mut Pool::default(), &mut charge)?;
+        let v = Self::decode_depth(&mut r, depth, &mut Pool::default(), &mut charge)?;
         if !r.is_empty() {
             return Err(PlanError::TrailingBytes(r.remaining()).into());
         }
@@ -545,7 +560,7 @@ impl Value {
         pool: &mut Pool,
         charge: &mut impl FnMut(u64, usize) -> Result<(), E>,
     ) -> Result<Value, E> {
-        if depth > 64 {
+        if depth > crate::bytecode::MAX_VALUE_DEPTH {
             return Err(PlanError::ValueTooDeep.into());
         }
         let value = match r.u8()? {

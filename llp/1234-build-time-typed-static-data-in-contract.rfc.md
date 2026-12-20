@@ -3,7 +3,7 @@
 **Type:** RFC
 **Status:** Implemented (owner waiver in `rules/DEFERRED.md`, 2026-12-09)
 **Systems:** `contract/syntax/`, `contract/types/`, `contract/analyze/`, `contract/lower/`, `contract/cli/`, `web/`, `plan/`
-**Governs:** `contract/syntax/src/ast/vnext.rs`, `contract/syntax/src/grammar_table.rs`, `contract/syntax/src/parser/vnext_decls.rs`, `contract/syntax/src/scope.rs`, `contract/types/src/static_data.rs`, `contract/cli/src/sources.rs`, `contract/cli/src/sources/static_data.rs`, `contract/lower/src/static_data.rs`, `contract/lower/src/expr.rs`, `contract/cli/src/vocab/card.md`
+**Governs:** `contract/syntax/src/ast/vnext.rs`, `contract/syntax/src/grammar_table.rs`, `contract/syntax/src/parser/vnext_decls.rs`, `contract/syntax/src/scope.rs`, `contract/types/src/static_data.rs`, `contract/types/src/static_data/`, `contract/cli/src/sources.rs`, `contract/cli/src/sources/static_data.rs`, `contract/lower/src/static_data.rs`, `contract/lower/src/expr.rs`, `contract/cli/src/vocab/card.md`
 **Related:** LLP 0000, LLP 1172 (P1, P9, P11, P12, P13, P15, P17, P18, P19), LLP 1172.011, LLP 1172.013 (E1, E2, E15), LLP 1177.010, LLP 1177.023, LLP 1206, LLP 1207, LLP 1209.008, LLP 1209.009, LLP 1217.000, LLP 1218.000, LLP 1223, LLP 1223.000, LLP 1223.001, LLP 1223.002, LLP 1230, LLP 1235
 **Scope:** Pre-RC1 Contract language and compiler-lane addition of build-time typed static JSON and UTF-8 text/Markdown data bindings (`data <name>: <Type> from "<relative-path>"`) validated against Contract `shape`/`enum`/refinement types at compile time and lowered with zero new Plan opcodes (`+0` opcodes, `0 B` on `apps/hello`, `P9`, `P11`, `P18`). Recorded owner waiver in `rules/DEFERRED.md` (2026-12-09). Implementer: `contract` compiler lane; in-tree verification: `contract/cli/tests/it/static_data_pages.rs` and `web/tests/static_data_pages.rs` (paired with `LLP 1235` static prerendering).
 
@@ -12,6 +12,7 @@
 | Id | Statement | Check | Status |
 |---|---|---|---|
 | `1234/typed-static-data-validation` | Top-level `data <name>: <Type> from "<path>"` binds JSON (`.json`) and UTF-8 text/Markdown (`.md`, `.txt`) files inside the file's authorized root, validating JSON strictly against Contract shapes (refusing unknown keys and duplicate keys), enums, options, bounded lists, and `where` refinements at compile time with exact JSON-pointer error paths (D1, D2, P13, P18). | `cargo test --locked -p contract --test it -- static_data_pages::seeded_static_data_validation` | holds |
+| `1234/expanded-value` | Each static value fits the VM’s node, text and depth limits after expanding references and filling inactive enum fields (D2, P18). | `cargo test --locked -p contract-types --lib static_data::bounds_tests` | holds |
 | `1234/module-scope-and-inputs` | Static `data` bindings participate in `contract/cli` module scoping (`use { ... } from "./data.contract"`), `SourceGraph` input tracking (`inputs_sha256` and watchers), `contract fmt` lossless round-tripping, and path-boundary containment (rejecting escapes, symlinks outside root, and unsupported extensions) (D3, P13, P19). | `cargo test --locked -p contract --test it -- static_data_pages::seeded_static_data_` | holds |
 | `1234/single-materialized-lowering` | Referenced static `data` lowers into zero new Plan opcodes via a shared root constant derive for derives/resources/actions/views/child-state and direct inline `Value` emission for early root `state` initializers (never promoting authored root slots to `slot.late`), bypassing `MAX_FN_STEPS`, emitting `0 B` for unreferenced or absent `data`, holding `apps/hello` at `442 B`, and executing identically across Rust, Web, and Lean (D4, P1, P9, P11). | `cargo test --locked -p contract --test it -- static_data_pages::seeded_static_data_root_state` | holds |
 
@@ -79,7 +80,7 @@ JSON files are decoded at compile time against the resolved Contract type `<Type
 - **Deterministic bounds (`P18`):** Enforce compile-time limits matching VM runtime bounds before AST/bytecode construction:
   - Raw file size `<= 16 MiB` (`DATA_MAX_FILE_BYTES`, checked via `Read::take(LIMIT + 1)` before buffering).
   - Nesting depth `<= 64` (`MAX_VALUE_DEPTH`).
-  - Expanded value node count `<= MAX_VALUE_NODES` (`1 << 24`) and string bytes `<= MAX_STRING`.
+  - Each expanded value fits `MAX_VALUE_NODES` (`1 << 24`) and `MAX_STRING` UTF-8 bytes. The root and each list item or record field cost one node. A present option uses the node of its payload and adds one level of depth. Count the text at every use, even if the strings share storage.
   - List length `<= u32::MAX` (and any `T[N]` bound).
 
 ### D3. Namespace, usage in expressions, module scoping, and `SourceGraph` (`P12`, `P19`)
