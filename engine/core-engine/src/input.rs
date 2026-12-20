@@ -240,7 +240,8 @@ where
             if finish.is_some() {
                 return true;
             }
-            let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
+            let chrome = kind == E::Activate
+                || kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
                 || matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
                     && node.kind == Kind::Field as u32;
             let refused = &self.receiver.refused;
