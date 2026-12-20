@@ -799,6 +799,17 @@ mod entry {
         let input = SOURCE.lines().find(|s| s.contains("input value")).unwrap();
         for invalid in [
             SOURCE.replace("input value", "textarea value"),
+            SOURCE.replace("query = value", "query = value.toLowerCase()"),
+            SOURCE.replace("query = value", "query = value\n    query = \"other\""),
+            SOURCE
+                .replace("  action update", "  state row = 0\n  action update")
+                .replace("query = value", "query = value\n    row = value.length"),
+            SOURCE
+                .replace(
+                    "  action update",
+                    "  state row = 1 persist\n  action update",
+                )
+                .replace("query = value", "query = value\n    row = 0"),
             SOURCE.replace("maxlength=80", "maxlength=4097"),
             SOURCE.replace("maxlength=80", ""),
             SOURCE.replace("input=update", "readonly=true"),

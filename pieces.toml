@@ -3834,6 +3834,7 @@ grow = [
   [1937, "Share the form's field control, text services and accessibility provider through the optional fields feature (LLP 1197 D2)."],
   [461, "Validate and deliver ordered edits to one permanent input beside changing list rows using the form's field rules (LLP 1197 D2)."],
   [260, "Keep a native input mounted alongside virtual lists and route keyboard focus through the displayed controls (LLP 1197 D2)."],
+  [42, "Let a packaged input reset transient selection with the same edit while preserving the sole writer of the draft (LLP 1197 D2)."],
 ]
 
 [[piece]]

@@ -33,10 +33,121 @@
 //! @ref LLP 1115.000 D17
 
 pub use crate::generated::MetricValue;
-use crate::generated::{StyleCodec, StyleId};
+use crate::generated::{Metric, MetricKind, StyleCodec, StyleId, METRICS};
 use crate::style::{roles, StyleValue};
-pub use exact_schema::metrics::{length_in, named, number_in, value, Column};
+pub use exact_schema::metrics::{length_in, number_in, value, Column};
 use std::sync::atomic::{AtomicU8, Ordering};
+
+struct StyleMetricIndex {
+    indices: [u16; METRICS.len()],
+    count: usize,
+    first_byte_mask: u128,
+    has_non_ascii: bool,
+    len_mask: u64,
+    has_long: bool,
+}
+
+const fn cmp_name(a: &[u8], b: &[u8]) -> i8 {
+    if a.len() < b.len() {
+        return -1;
+    }
+    if a.len() > b.len() {
+        return 1;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] < b[i] {
+            return -1;
+        }
+        if a[i] > b[i] {
+            return 1;
+        }
+        i += 1;
+    }
+    0
+}
+
+const STYLE_INDEX: StyleMetricIndex = {
+    let mut indices = [0u16; METRICS.len()];
+    let mut count = 0usize;
+    let mut first_byte_mask = 0u128;
+    let mut has_non_ascii = false;
+    let mut len_mask = 0u64;
+    let mut has_long = false;
+    let mut i = 0usize;
+    while i < METRICS.len() {
+        if matches!(METRICS[i].kind, MetricKind::Style) {
+            let name = METRICS[i].name.as_bytes();
+            if !name.is_empty() {
+                if name[0] < 128 {
+                    first_byte_mask |= 1u128 << name[0];
+                } else {
+                    has_non_ascii = true;
+                }
+            }
+            if name.len() < 64 {
+                len_mask |= 1u64 << name.len();
+            } else {
+                has_long = true;
+            }
+            let mut pos = count;
+            while pos > 0 && cmp_name(METRICS[indices[pos - 1] as usize].name.as_bytes(), name) > 0
+            {
+                indices[pos] = indices[pos - 1];
+                pos -= 1;
+            }
+            indices[pos] = i as u16;
+            count += 1;
+        }
+        i += 1;
+    }
+    StyleMetricIndex {
+        indices,
+        count,
+        first_byte_mask,
+        has_non_ascii,
+        len_mask,
+        has_long,
+    }
+};
+
+fn find_style_metric(name: &str) -> Option<&'static Metric> {
+    let bytes = name.as_bytes();
+    let len = bytes.len();
+    if len == 0 {
+        return None;
+    }
+    if len < 64 {
+        if (STYLE_INDEX.len_mask & (1u64 << len)) == 0 {
+            return None;
+        }
+    } else if !STYLE_INDEX.has_long {
+        return None;
+    }
+    let first = bytes[0];
+    if first < 128 {
+        if (STYLE_INDEX.first_byte_mask & (1u128 << first)) == 0 {
+            return None;
+        }
+    } else if !STYLE_INDEX.has_non_ascii {
+        return None;
+    }
+    let slice = &STYLE_INDEX.indices[..STYLE_INDEX.count];
+    let idx = slice
+        .binary_search_by(|&i| {
+            let candidate = METRICS[i as usize].name.as_bytes();
+            candidate.len().cmp(&len).then_with(|| candidate.cmp(bytes))
+        })
+        .ok()?;
+    Some(&METRICS[slice[idx] as usize])
+}
+
+/// The metric `text` names, written `-exact-<name>` exactly: a compiler
+/// wrote it, so it has no other spelling. Only a `style` row has a name a
+/// sheet can write.
+pub fn named(text: &str) -> Option<&'static Metric> {
+    find_style_metric(text.strip_prefix("-exact-")?)
+}
 
 /// Default section label padding on a card with a fixed outer inset.
 /// Keep the row metric symbolic until the product selects its column.
@@ -68,15 +179,16 @@ impl SheetMetric {
 
 /// Only the compiler's grouped row inset can carry a fixed card margin.
 pub fn sheet(text: &str) -> Option<SheetMetric> {
-    let (name, inset) = match text.strip_prefix("-exact-grouped-row-inset+") {
+    let rest = text.strip_prefix("-exact-")?;
+    let (name, inset) = match rest.strip_prefix("grouped-row-inset+") {
         Some(s) => (
-            "-exact-grouped-row-inset",
+            "grouped-row-inset",
             exact_num::css_f64(s).filter(|n| *n >= 0.)?,
         ),
-        None => (text, 0.),
+        None => (rest, 0.),
     };
     Some(SheetMetric {
-        row: named(name)?,
+        row: find_style_metric(name)?,
         inset,
     })
 }

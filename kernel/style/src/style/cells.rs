@@ -59,18 +59,19 @@ impl Dimension {
     /// ([`space`]); a percentage or a `calc()` with one is as it is.
     #[doc(hidden)]
     pub fn spaced(&self, env: &Env, cell: f32) -> Dimension {
-        match (env.cell_spaces, self.resolve(env)) {
+        if !env.cell_spaces {
+            return self.clone();
+        }
+        match self.resolve(env) {
             // (A calc() whose percentage is 0 is points on every basis.)
-            (true, Dimension::Points(v)) => Dimension::Points(space(v, cell)),
-            (true, Dimension::Calc(0.0, v)) => Dimension::Points(space(v, cell)),
+            Dimension::Points(v) => Dimension::Points(space(v, cell)),
+            Dimension::Calc(0.0, v) => Dimension::Points(space(v, cell)),
             // A tree whose percentages count for nothing (`0%`), the same on
             // any basis, is points too.
-            (true, Dimension::Compare(c)) => {
-                match (c.value(env, Some(0.0)), c.value(env, Some(1e4))) {
-                    (Some(a), Some(b)) if a == b => Dimension::Points(space(a, cell)),
-                    _ => self.clone(),
-                }
-            }
+            Dimension::Compare(c) => match (c.value(env, Some(0.0)), c.value(env, Some(1e4))) {
+                (Some(a), Some(b)) if a == b => Dimension::Points(space(a, cell)),
+                _ => self.clone(),
+            },
             _ => self.clone(),
         }
     }
@@ -78,18 +79,25 @@ impl Dimension {
 
 /// `<number>ch` or `<number>lh` in pixels, or `None` when the text is neither.
 pub fn parse(text: &str) -> Option<f32> {
-    let t = text.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
-    let suffix = t.get(t.len().saturating_sub(2)..)?;
-    let scale = if suffix.eq_ignore_ascii_case("ch") {
-        COLUMN
-    } else if suffix.eq_ignore_ascii_case("lh") {
-        ROW
-    } else {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut end = bytes.len();
+    while start < end && matches!(bytes[start], b'\t' | b'\n' | 0x0c | b'\r' | b' ') {
+        start += 1;
+    }
+    while end > start && matches!(bytes[end - 1], b'\t' | b'\n' | 0x0c | b'\r' | b' ') {
+        end -= 1;
+    }
+    if end - start < 3 || (bytes[end - 1] | 0x20) != b'h' {
         return None;
+    }
+    let scale = match bytes[end - 2] | 0x20 {
+        b'c' => COLUMN,
+        b'l' => ROW,
+        _ => return None,
     };
-    let number = &t[..t.len() - 2];
-    let n = super::parse_pixel_length(&format!("{number}px"))?;
-    (!number.is_empty() && n.is_finite()).then_some(n * scale)
+    let n = super::parse_css_f32(&text[start..end - 2])?;
+    n.is_finite().then_some(n * scale)
 }
 
 /// The row's value in pixels when `value` is in cells, refused where the row

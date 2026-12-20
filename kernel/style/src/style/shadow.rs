@@ -68,9 +68,12 @@ impl BoxShadows {
         if css.eq_ignore_ascii_case("none") {
             return Ok(Self(Vec::new()));
         }
+        if !css.as_bytes().contains(&b',') {
+            return Ok(Self(vec![one_shadow(css)?]));
+        }
         let mut items = [""; MAX_SHADOWS];
         let mut count = 0usize;
-        for piece in shadow_parts(css, ',').map(str::trim) {
+        for piece in shadow_parts(css, b',').map(str::trim) {
             if count == MAX_SHADOWS {
                 return Err("at most 8 shadows in one box-shadow");
             }
@@ -103,7 +106,12 @@ impl BoxShadows {
         if self.0.is_empty() {
             return "none".into();
         }
-        let mut out = String::with_capacity(self.0.len() * 36);
+        let cap: usize = self
+            .0
+            .iter()
+            .map(|s| 30 + usize::from(s.inset) * 6 + color_estimate(s.color))
+            .sum();
+        let mut out = String::with_capacity(cap);
         for (i, s) in self.0.iter().enumerate() {
             if i > 0 {
                 out.push_str(", ");
@@ -125,11 +133,19 @@ impl BoxShadows {
     }
 }
 
+fn color_estimate(color: ColorValue) -> usize {
+    match color {
+        ColorValue::Fixed(_) => 9,
+        ColorValue::LightDark(..) => 34,
+        _ => 28,
+    }
+}
+
 fn one_shadow(text: &str) -> Result<BoxShadow, &'static str> {
     let mut lengths = [0.0f32; 4];
     let mut nlen = 0usize;
     let (mut color, mut inset, mut closed) = (None, false, false);
-    for token in shadow_parts(text, ' ').filter(|word| !word.is_empty()) {
+    for token in shadow_tokens(text) {
         if token.eq_ignore_ascii_case("inset") {
             if inset {
                 return Err("`inset` once per shadow");
@@ -181,16 +197,88 @@ fn one_shadow(text: &str) -> Result<BoxShadow, &'static str> {
 }
 
 /// A stray closing parenthesis in a shadow leaves subsequent separators at the top level.
-fn shadow_parts(text: &str, sep: char) -> impl Iterator<Item = &str> {
-    let mut depth = 0usize;
-    text.split(move |c: char| {
-        match c {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            _ => return depth == 0 && (c == sep || (sep == ' ' && c.is_ascii_whitespace())),
+struct ShadowParts<'a> {
+    text: &'a str,
+    pos: usize,
+    sep: u8,
+    done: bool,
+}
+
+impl<'a> Iterator for ShadowParts<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        if self.done {
+            return None;
         }
-        false
-    })
+        let bytes = self.text.as_bytes();
+        let start = self.pos;
+        let mut depth = 0usize;
+        let mut i = start;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                b if depth == 0 && b == self.sep => {
+                    self.pos = i + 1;
+                    return Some(&self.text[start..i]);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        self.done = true;
+        Some(&self.text[start..])
+    }
+}
+
+struct ShadowTokens<'a> {
+    text: &'a str,
+    pos: usize,
+}
+
+impl<'a> Iterator for ShadowTokens<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        let bytes = self.text.as_bytes();
+        while self.pos < bytes.len() && bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+        if self.pos >= bytes.len() {
+            return None;
+        }
+        let start = self.pos;
+        let mut depth = 0usize;
+        let mut i = start;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                b if depth == 0 && b.is_ascii_whitespace() => {
+                    self.pos = i + 1;
+                    return Some(&self.text[start..i]);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        self.pos = bytes.len();
+        Some(&self.text[start..])
+    }
+}
+
+fn shadow_parts(text: &str, sep: u8) -> ShadowParts<'_> {
+    ShadowParts {
+        text,
+        pos: 0,
+        sep,
+        done: false,
+    }
+}
+
+fn shadow_tokens(text: &str) -> ShadowTokens<'_> {
+    ShadowTokens { text, pos: 0 }
 }
 
 /// CSS `text-shadow`: `none`, or one shadow under the node's glyphs and
@@ -226,13 +314,13 @@ impl TextShadow {
         if css.eq_ignore_ascii_case("none") {
             return Ok(Self(None));
         }
-        if css.contains(',') && shadow_parts(css, ',').nth(1).is_some() {
+        if css.as_bytes().contains(&b',') && shadow_parts(css, b',').nth(1).is_some() {
             return Err("one shadow: CSS's comma-separated list is not implemented");
         }
         let mut lengths = [0.0f32; 4];
         let mut nlen = 0usize;
         let (mut color, mut closed) = (None, false);
-        for token in shadow_parts(css, ' ').filter(|word| !word.is_empty()) {
+        for token in shadow_tokens(css) {
             if let Some(n) = parse_pixel_length(token) {
                 if closed {
                     return Err("the lengths are written together: <offset-x> <offset-y> [<blur>], the colour before or after them");
@@ -293,7 +381,7 @@ impl TextShadow {
         let Some(s) = &self.0 else {
             return "none".into();
         };
-        let mut out = String::with_capacity(32);
+        let mut out = String::with_capacity(24 + s.color.map_or(12, color_estimate));
         let _ = write!(
             out,
             "{}px {}px {}px ",

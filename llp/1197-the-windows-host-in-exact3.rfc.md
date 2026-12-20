@@ -130,7 +130,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Load one explicitly selected local conversation of at most 1 MiB.
   [Parse](../apps/chat/app.ts) up to 4,096 text messages in TypeScript.
   Reject unsupported content before displaying the thread. Keep
-  selection and reply filtering in Contract. Grant only clipboard
+  selection, full-message search and reply filtering in Contract.
+  Key the results pane by query so the first match stays visible
+  on a new search and after clearing the field. Retain the original
+  message number and body for each match. Grant only clipboard
   writing. Opening history cannot issue a network request.
   [Filter at the end of the list](../host/windows/tests/chat/app.rs)
   and verify the first reply is fully visible and the next can be copied.
@@ -255,6 +258,11 @@ outside scroll areas and conditional or repeated rows. Give it a
 constant initial string and a maximum of 1 to 4,096 UTF-16 units.
 Use the [form rules](../host/windows/src/field/admit.rs) for properties
 and the assignment. Only its input action may write the slot.
+In a packaged display the assignment can precede literal writes to
+other transient state. Accept only number, string and boolean literals.
+Reject a transformed input, another write to the field, a computed
+value or a persisted target. A search can then reset its cursor
+in the same action without replacing the editor.
 
 Take the field and frame number from `Display::input_face` after
 presentation. Capture splices with that window's `Targets::edit`.
