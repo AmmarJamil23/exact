@@ -620,6 +620,7 @@ fn quad(x: string) -> string = x + x + x + x
               text v
 `;
       await reorder(`hidden-grip-${property}`,source,async page => {
+        expect(await page.locator('#items [role=button][tabindex="0"]').count()).toBe(2);
         const grip = page.getByRole('button',{name:'Move Alpha'});
         await grip.hover();
         const beta = await page.getByRole('button',{name:'Move Beta'}).boundingBox();

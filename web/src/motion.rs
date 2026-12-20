@@ -19,20 +19,25 @@ pub(crate) struct Motion {
 
 impl Motion {
     pub(crate) fn detect(plan: &exact_plan::Plan) -> Self {
-        let handles = |event| plan.handlers.iter().any(|h| h.event == event);
-        let has_event = plan.handlers.iter().any(|h| is_motion_event(h.event));
-        let has_prop = plan.bindings.iter().any(|b| {
+        use EventKind::*;
+        let mut motion = Self::default();
+        for handler in plan.handlers.iter() {
+            match handler.event {
+                Pan | Panrelease => motion.enabled = true,
+                Reorderdrop => motion.reorder = true,
+                Transformgeometry => motion.photo_geometry = true,
+                Detentrelease | Swiperight | Swipeleft | Transformrelease | Dblclick
+                | Longpress => motion.wasm = true,
+                _ => {}
+            }
+        }
+        motion.wasm |= motion.reorder || motion.photo_geometry || plan.bindings.iter().any(|b| {
             b.kind == BindingKind::Prop
                 && (matches!(b.id, x if x == PropId::ReorderFor as u16 || x == PropId::ReorderGroup as u16)
                     || crate::events::dataset_mentions(plan, &b, "exact-gesture"))
         });
-        let wasm = has_event || has_prop;
-        Self {
-            enabled: wasm || handles(EventKind::Pan) || handles(EventKind::Panrelease),
-            wasm,
-            reorder: handles(EventKind::Reorderdrop),
-            photo_geometry: handles(EventKind::Transformgeometry),
-        }
+        motion.enabled |= motion.wasm;
+        motion
     }
 
     pub(crate) fn init(
@@ -59,10 +64,7 @@ impl Motion {
         let mixed = motion.reorder
             && plan.nodes.iter().any(|node| {
                 node.node_type == exact_kernel_style::NodeType::List as u8
-                    && !node
-                        .handlers
-                        .iter()
-                        .any(|h| plan.handler(h).event == EventKind::Reorderdrop)
+                    && !crate::events::handles(plan, &node, EventKind::Reorderdrop)
             });
         let module = crate::routes::select_template(&module, "mixed", mixed);
         let sections = motion.reorder && exact_core_plan::lists::uses_section_reorder(plan);
@@ -82,20 +84,6 @@ impl Motion {
     pub(crate) fn enabled(&self) -> bool {
         self.enabled
     }
-}
-
-pub(crate) fn is_motion_event(kind: EventKind) -> bool {
-    matches!(
-        kind,
-        EventKind::Detentrelease
-            | EventKind::Swiperight
-            | EventKind::Swipeleft
-            | EventKind::Transformrelease
-            | EventKind::Transformgeometry
-            | EventKind::Dblclick
-            | EventKind::Longpress
-            | EventKind::Reorderdrop
-    )
 }
 
 pub(crate) const WASM_FIX: &str = "Pin a release that includes the web-motion part, or set EXACT_WEB_MOTION_WASM to a compatible prebuilt exact_web_motion.wasm. In a checkout, install the wasm32-unknown-unknown Rust target and rebuild.";
