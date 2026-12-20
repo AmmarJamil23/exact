@@ -8,8 +8,7 @@ Object.assign(Store, {
     return import('./storage-environment.js').then(m => m.exclusiveSecret(this, secretPrefix(), k, work));
   },
   persist() {
-    const p = secretPrefix(),
-      jobs = [];
+    const p = secretPrefix(), jobs = [];
     for (const [k, v] of this.writes.splice(0)) this.pending.set(k, { v, warned: false });
     for (const [k, entry] of this.pending) {
       const live = () => this.pending.get(k) === entry,
@@ -26,7 +25,7 @@ Object.assign(Store, {
             const before = localStorage.getItem(p + k);
             if (Object.hasOwn(entry, 'before') && entry.before !== before) {
               this.pending.delete(k);
-              return;
+              return this.peer(k, before);
             }
             entry.before = before;
             entry.v == null || entry.v.startsWith(MEM) ? localStorage.removeItem(p + k) : localStorage.setItem(p + k, entry.v);
@@ -39,9 +38,7 @@ Object.assign(Store, {
         entry.retry ??= import('./storage-environment.js')
           .then(m => m.retrySecretWrite(p + k, live, write))
           .catch(failed)
-          .finally(() => {
-            delete entry.retry;
-          });
+          .finally(() => { delete entry.retry; });
         jobs.push(entry.retry);
       } else write();
     }

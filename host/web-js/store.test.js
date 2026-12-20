@@ -5,9 +5,9 @@ import { chromium } from '../../scripts/agent-launch.mjs';
 import { runtimeSource } from '../web/tests/stand-ins.mjs';
 const chromeTest = need('chrome', chromium().unavailable);
 
-// The build copies navigation.js and prompt-glue.js in from host/web and writes names.js.
-const nav = await import("../web/navigation.js");
-mock.module("./navigation.js", () => nav);
+// The build copies the host modules from host/web and writes names.js.
+mock.module("./navigation.js", () => import("../web/navigation.js"));
+mock.module("./storage-environment.js", () => import("../web/storage-environment.js"));
 mock.module("./prompt-glue.js", () => ({}));
 mock.module("./alert-message.js", () => ({}));
 mock.module("./menu-rows.js", () => ({}));
@@ -83,7 +83,6 @@ test("a shared-store lock reads another realm's committed value before writing",
 
 
 test("failed secret writes cannot overwrite a later realm's rotation", async () => {
-  const { exclusiveSecret } = await import('../web/storage-environment.js');
   const saved = ['navigator', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
   const disk = new Map([['exact.secret.token', 'old']]); let fail = true;
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: k => disk.get(k) ?? null,
@@ -92,14 +91,17 @@ test("failed secret writes cannot overwrite a later realm's rotation", async () 
   Store.map = new Map([['token', 'old']]); Store.writes = []; Store.pending.clear();
   try {
     Store.writes.push(['token', 'ordinary-stale']); Store.persist();
-    disk.set('exact.secret.token', 'another-realm'); fail = false; await Store.persist();
+    disk.set('exact.secret.token', 'another-realm');
+    Store.peer('token', 'another-realm');
+    fail = false; await Store.persist();
     expect(disk.get('exact.secret.token')).toBe('another-realm');
-    await expect(exclusiveSecret(Store, 'exact.secret.', 'token', async () => { fail = true; Store.writes.push(['token', 'rotated-A']); })).rejects.toThrow('persisted');
+    expect(Store.get('token')).toBe('another-realm');
+    await expect(Store.exclusive('token', async () => { fail = true; Store.writes.push(['token', 'rotated-A']); })).rejects.toThrow('persisted');
     expect(Store.pending.size).toBe(0);
     disk.set('exact.secret.token', 'rotated-B'); disk.delete('exact.exclusive.exact.secret.token'); fail = false; Store.persist();
     expect(disk.get('exact.secret.token')).toBe('rotated-B');
     Store.writes.push(['token', 'queued-before-lease']);
-    expect(await exclusiveSecret(Store, 'exact.secret.', 'token', async () => Store.get('token'))).toBe('rotated-B');
+    expect(await Store.exclusive('token', async () => Store.get('token'))).toBe('rotated-B');
     expect(disk.get('exact.secret.token')).toBe('rotated-B');
   } finally {
     Store.writes = []; Store.pending.clear();
