@@ -677,16 +677,23 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
     for i in 1..8 {
         source.push_str(&format!("      if top(nav).name == \"page{i}\":\n"));
         for row in 0..20 {
-            source.push_str(&format!("        text \"Screen {i} row {row}\"\n"));
+            source.push_str(&format!(
+                "        text \"Screen {i} row {row}\" color=\"#fa110{i}\" opacity=(count == 0 ? 1 : 0.5)\n"
+            ));
         }
     }
     let (_temp, build) = crate::regressions_tests::fixture(&source);
     let (cold, modules) = cold_home(build.app.to_str().unwrap(), Default::default());
     assert!(!cold.contains("Screen "), "home fetches another screen");
+    assert!(
+        !cold.contains("#fa110"),
+        "home fetches another screen's color"
+    );
     assert!(cold.contains("routeRows"));
     for i in 1..8 {
         let module = &modules[&format!("page{i}")];
         assert!(module.contains(&format!("Screen {i} row 0")));
+        assert!(module.contains(&format!("#fa110{i}")));
         assert_eq!(module.matches("Screen ").count(), 20);
         assert!(!module.contains("routeRows"), "page {i} repeats the router");
     }

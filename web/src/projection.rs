@@ -879,12 +879,9 @@ fn emit_checked(
     let (excluded, hoist) = if census.development {
         (std::collections::BTreeSet::new(), Hoist::None)
     } else {
-        crate::css_sheet::class_split(plan, site.0 as usize, tag, &census.pointer)
+        crate::css_sheet::class_split(plan, site.0 as usize, tag, census)
     };
-    // A static route has no activation that could remount a row in a different document.
-    let share = (census.native && census.css_sheet.enabled)
-        || crate::css_sheet::can_share_class(plan, site, census);
-    let split_prefix = share && hoist == Hoist::Prefix;
+    let split_prefix = hoist == Hoist::Prefix;
     let label = live
         .then(|| crate::resource::range_rows::plain_label(plan, site, tag))
         .flatten();
@@ -1276,7 +1273,7 @@ fn emit_checked(
             .push_str(&styles::html_css(&dyn_css, styles::HtmlCss::Attribute));
         page.html.push('"');
     } else if !css.is_empty() {
-        if share && hoist == Hoist::Site {
+        if hoist == Hoist::Site {
             page.html.push_str(&census.css_sheet.html_attr(&css));
         } else {
             let css = styles::html_css(&css, styles::HtmlCss::Attribute);
