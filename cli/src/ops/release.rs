@@ -1169,8 +1169,7 @@ fn push_help(title: &str) -> Fix {
     Fix::command(title, Applicability::None, ["exact", "help", "push"])
 }
 
-/// Validate a profile and optional recovery pair. Only an explicit preflight
-/// may pass while this CLI lacks a signed OTA publisher (LLP 1209.002 D2).
+/// Only an explicit check may pass without a signed publisher (LLP 1209.002 D2).
 fn policy(request: &Request) -> Outcome {
     let raw = request.string("profile").unwrap_or("app-store");
     let profile = match DistributionProfile::parse(raw) {
@@ -1193,7 +1192,6 @@ fn policy(request: &Request) -> Outcome {
                 return Err("Use --profile app-store for iOS .plan pairs.".into());
             }
             let plan = exact_plan::Plan::decode(&bytes).map_err(|e| fail(e.to_string()))?;
-            // Compare static release links under one UIKit configuration.
             let mut links =
                 exact_core_link::emit_uikit(&plan, true, false, true, true).map_err(fail)?;
             exact_core_link::enable_plan_updates(&mut links);
