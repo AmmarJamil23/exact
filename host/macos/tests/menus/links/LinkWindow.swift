@@ -69,7 +69,8 @@ extension ExactMacAppDelegate {
       else { fatalError("wrong window identity for \(name)") }
     }
     let minimum = NSSize(width: 820, height: 540)
-    func checkMinimum(_ win: ExactWindow) {
+    let settingsMinimum = NSSize(width: 540, height: 520)
+    func checkMinimum(_ win: ExactWindow, _ minimum: NSSize) {
       win.setFrame(NSRect(origin: win.frame.origin, size: win.minSize), display: false)
       let content = win.contentView!.bounds.size
       guard content == minimum else {
@@ -77,17 +78,20 @@ extension ExactMacAppDelegate {
       }
     }
     checkName(window, "main")
-    precondition(host.bounds.size == NSSize(width: 900, height: 640))
-    checkMinimum(window)
+    precondition(host.bounds.size == NSSize(width: 1140, height: 720))
+    checkMinimum(window, minimum)
     let initialPin = dockPin()
     click("preferences")
     let second = preferences(2)
     checkName(second, "settings")
-    checkMinimum(second)
+    precondition(second.contentView?.bounds.size == NSSize(width: 540, height: 560))
+    checkMinimum(second, settingsMinimum)
+    second.setContentSize(NSSize(width: 600, height: 580))
     guard second.title == "General" else { fatalError("Settings title is \(second.title)") }
     click("privacy")
     guard preferences(2) === second, second.title == "Privacy"
     else { fatalError("Expected Privacy in Settings, saw \(second.title)") }
+    precondition(second.contentView?.bounds.size == NSSize(width: 600, height: 580))
     second.setFrameOrigin(NSPoint(x: 80, y: 90))
     let savedFrame = second.frame
     precondition(!second.styleMask.contains(.miniaturizable))
@@ -122,7 +126,7 @@ extension ExactMacAppDelegate {
     precondition(host.performKeyEquivalent(with: key))
     let fromKey = preferences(3)
     precondition(fromKey.title == "Privacy" && fromKey.frame == savedFrame)
-    checkMinimum(fromKey)
+    checkMinimum(fromKey, settingsMinimum)
     // A programmatic frame change can leave a saved window shorter than its minimum.
     fromKey.setFrame(NSRect(x: 80, y: 90, width: 860, height: 400), display: false)
     fromKey.close()
@@ -131,7 +135,7 @@ extension ExactMacAppDelegate {
     }
     precondition(NSApp.sendAction(item.action!, to: item.target, from: item))
     let fromMenu = preferences(4)
-    precondition(fromMenu.contentView?.bounds.size == NSSize(width: 860, height: 540))
+    precondition(fromMenu.contentView?.bounds.size == NSSize(width: 860, height: 520))
     click("preferences")
     precondition(preferences(4) === fromMenu)
     click("fresh")
@@ -141,15 +145,15 @@ extension ExactMacAppDelegate {
     click("compose")
     guard registry.liveCount == 4, let compose = registry.findWindow(sessionId: 6, targetId: nil)
     else { fatalError("expected a distinct named window at the same URL") }
-    checkName(compose, "compose")
+    checkName(compose, "\u{301}compose")
     precondition(compose.contentView?.bounds.size == minimum)
     precondition(compose.styleMask.contains(.miniaturizable))
     click("compose")
     precondition(registry.liveCount == 4)
     precondition(registry.findWindow(sessionId: 6, targetId: nil) === compose)
-    checkMinimum(compose)
+    checkMinimum(compose, minimum)
     compose.styleMask = [.borderless, .resizable]
-    checkMinimum(compose)
+    checkMinimum(compose, minimum)
     let settingsBefore = app.items.first { $0.keyEquivalent == "," }!
     let center = NotificationCenter.default
     center.post(name: NSApplication.willResignActiveNotification, object: NSApp)

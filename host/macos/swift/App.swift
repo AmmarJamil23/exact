@@ -27,19 +27,25 @@ let macLaunchAppearance: NSAppearance? = {
 
 extension ExactWindow {
   static let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
-  private static let options =
+  static let options =
     Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any] ?? [:]
-  static let openingRect = NSRect(
-    x: 0, y: 0, width: options["width"] as? Double ?? 900,
-    height: options["height"] as? Double ?? 640)
-  private static let minimumContentSize = NSSize(
-    width: options["minWidth"] as? Double ?? 320, height: options["minHeight"] as? Double ?? 240)
+  static let openingRect = openingBounds(options)
 
-  convenience init(title: String, contentRect: NSRect, style: StyleMask, named: Bool) {
+  static func openingBounds(_ size: [String: Any]) -> NSRect {
+    NSRect(
+      x: 0, y: 0, width: size["width"] as? Double ?? 900, height: size["height"] as? Double ?? 640)
+  }
+
+  convenience init(
+    title: String, contentRect: NSRect, style: StyleMask, bounds: [String: Any]?
+  ) {
     self.init(contentRect: contentRect, styleMask: style, backing: .buffered, defer: Self.headless)
     self.title = title
     backgroundColor = .windowBackgroundColor
-    if named { contentMinSize = Self.minimumContentSize }
+    if let bounds {
+      contentMinSize = NSSize(
+        width: bounds["minWidth"] as? Double ?? 320, height: bounds["minHeight"] as? Double ?? 240)
+    }
     if let macLaunchAppearance { appearance = macLaunchAppearance }
     // Automatic restoration can stall scrolling on the window server.
     // ARC owns the window and the session builds its key-view loop on demand.
@@ -129,7 +135,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     }
     let win = ExactWindow(
       title: title, contentRect: ExactWindow.openingRect,
-      style: [.titled, .closable, .miniaturizable, .resizable], named: true)
+      style: [.titled, .closable, .miniaturizable, .resizable], bounds: ExactWindow.options)
     let view = earlyView ?? makeView()
     view.autoresizingMask = [.width, .height]
     if let explicitAppearance = win.appearance {
