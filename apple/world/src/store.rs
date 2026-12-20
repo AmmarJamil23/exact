@@ -87,14 +87,6 @@ impl SaveStore {
         self.write_whole(&self.save, bytes)
     }
 
-    fn aside_path(&self, slot: u32) -> PathBuf {
-        if slot == 1 {
-            self.save.with_extension("aside")
-        } else {
-            self.save.with_extension(format!("aside.{slot}"))
-        }
-    }
-
     /// Keeps each distinct refused envelope beside the save without
     /// overwriting any earlier set-aside file. If preserving fails, further
     /// replacements of `world.save` are inhibited so the refused save is not
@@ -105,8 +97,13 @@ impl SaveStore {
     }
 
     fn preserve(&self, bytes: &[u8]) -> Result<(), Refusal> {
-        for slot in 1..=u32::MAX {
-            let path = self.aside_path(slot);
+        let first = self.save.with_extension("aside");
+        let later = (2..=u32::MAX).map(|n| self.save.with_extension(format!("aside.{n}")));
+        for path in std::iter::once(first).chain(later) {
+            // A link to the live save would follow its next replacement.
+            if path.is_symlink() {
+                continue;
+            }
             match fs::read(&path) {
                 Ok(existing) if existing == bytes => return Ok(()),
                 Ok(_) => continue,
@@ -181,15 +178,15 @@ mod tests {
         store.set_aside(b"refused-b").unwrap();
         assert_eq!(fs::read(dir.join("world.aside")).unwrap(), b"refused-a");
         assert_eq!(fs::read(dir.join("world.aside.2")).unwrap(), b"refused-b");
-        let mut names: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        assert_eq!(
-            names,
-            ["world.aside", "world.aside.2", "world.lock", "world.save"]
-        );
+        assert!(dir.join("world.lock").is_file());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("world.save", dir.join("world.aside.3")).unwrap();
+            store.set_aside(b"two").unwrap();
+            store.keep(b"three").unwrap();
+            assert_eq!(fs::read(dir.join("world.aside.4")).unwrap(), b"two");
+        }
         drop(store);
         fs::remove_dir_all(&dir).unwrap();
     }
