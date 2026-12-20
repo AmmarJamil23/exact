@@ -24,23 +24,21 @@ final class NativeButtonsIOSTests: XCTestCase {
 
     func testContentAfterAnAnimatedResizeMatchesAFreshButton() throws {
         let ids = [2, 3]
-        let p = presenter(native(2, y: 120, w: 660) + native(3, y: 180, w: 660) + [["op": "roots", "ids": ids]], faces: [
+        let p = try presenter(native(2, y: 120, w: 660) + native(3, y: 180, w: 660) + [["op": "roots", "ids": ids]], faces: [
             2: face("Continue with account", symbol: "star.fill", style: "glass", ios: "glass"),
-            3: face("Compare", style: "plain", ios: "plain")])
+            3: face("Compare", style: "plain", ios: "plain")], scene: liveScene())
         defer { window.isHidden = true }
-        window.layoutIfNeeded()
-        UIView.animate(withDuration: 0.25) {
-            p.apply(wireBatch(ids.map { ["op": "frame", "id": $0, "x": 0.0, "y": Double($0) * 60, "w": 318.0, "h": 34.0] }))
-            self.window.layoutIfNeeded()
-        }
+        resize(p, ids.map { ["op": "frame", "id": $0, "x": 0.0, "y": Double($0) * 60, "w": 318.0, "h": 34.0] })
         for id in ids {
             let b = try button(p, UInt32(id))
+            let title = try rect(b.titleLabel, in: b)
+            let icon = id == 2 ? try rect(b.imageView, in: b) : nil
             let fresh = UIButton(configuration: try XCTUnwrap(b.configuration))
             window.addSubview(fresh)
             fresh.frame = fresh.frame(forAlignmentRect: CGRect(x: 0, y: 240, width: 318, height: 34))
             XCTAssertEqual(b.bounds, fresh.bounds)
-            XCTAssertEqual(try titleRect(b), try titleRect(fresh), b.drawn)
-            if id == 2 { XCTAssertEqual(try rect(b.imageView, in: b), try rect(fresh.imageView, in: fresh)) }
+            XCTAssertEqual(title, try titleRect(fresh), b.drawn)
+            if let icon { XCTAssertEqual(icon, try rect(fresh.imageView, in: fresh)) }
         }
     }
 
@@ -226,17 +224,41 @@ final class NativeButtonsIOSTests: XCTestCase {
     }
 
     private func presenter(_ ops: [[String: Any]], faces: [UInt32: ButtonFace] = [:],
-                           options: SelectMenu = SelectMenu(options: [.init(value: "a", label: "A", disabled: false)], chosen: 0)) -> Presenter {
+                           options: SelectMenu = SelectMenu(options: [.init(value: "a", label: "A", disabled: false)], chosen: 0),
+                           scene: UIWindowScene? = nil) -> Presenter {
         let p = Presenter()
         p.buttonFace = { faces[$0] ?? ButtonFace() }
         p.selectOptions = { _ in options }
-        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
-        p.viewport.frame = window.bounds
-        window.addSubview(p.viewport)
-        window.makeKeyAndVisible()
+        mount(p, in: scene)
         p.apply(wireBatch(ops))
         return p
     }
+
+    private func liveScene() throws -> UIWindowScene {
+        try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    }
+
+    private func mount(_ p: Presenter, in scene: UIWindowScene?) {
+        window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+        p.viewport.frame = window.bounds
+        window.addSubview(p.viewport)
+        window.makeKeyAndVisible()
+    }
+
+    private func resize(_ p: Presenter, _ frames: [[String: Any]]) {
+        window.layoutIfNeeded()
+        CATransaction.flush()
+        let settled = expectation(description: "The resize has ended")
+        UIView.animate(withDuration: 0.25, animations: {
+            p.apply(wireBatch(frames))
+            self.window.layoutIfNeeded()
+        }) { finished in
+            XCTAssertTrue(finished)
+            settled.fulfill()
+        }
+        wait(for: [settled], timeout: 10)
+    }
+
     func testReferencedAccessibleNameWinsAndFollowsItsText() throws {
         let p = presenter(box(1) + native(2, ["accessibilityLabelledBy": "name", "accessibilityLabel": "Fallback"])
                           + box(3, ["id": "name", "text": "Delete permanent copy"])
@@ -520,11 +542,7 @@ final class NativeButtonsIOSTests: XCTestCase {
                           + [["op": "frame", "id": 1, "x": 0.0, "y": 200.0, "w": 100.0, "h": 40.0],
                              ["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1, 3]]],
                           faces: [2: face("Half"), 3: face("Own")])
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        window = UIWindow(windowScene: scene)
-        p.viewport.frame = window.bounds
-        window.addSubview(p.viewport)
-        window.makeKeyAndVisible()
+        mount(p, in: try liveScene())
         var pressed: [UInt32] = []
         p.onPress = { pressed.append($0) }
         let node = try XCTUnwrap(p.views[2]), touch = try TouchRunner(self)
@@ -582,15 +600,12 @@ final class NativeButtonsIOSTests: XCTestCase {
                 ["op": "frame", "id": base + 6, "x": 0.0, "y": 0.0, "w": 160.0, "h": 44.0],
             ]
         }
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let scene = try liveScene()
         let touch = try TouchRunner(self)
         defer { touch.connection.cancel() }
         for targetKind in ["row", "nativeButton"] {
             let p = Presenter()
-            window = UIWindow(windowScene: scene)
-            p.viewport.frame = window.bounds
-            window.addSubview(p.viewport)
-            window.makeKeyAndVisible()
+            mount(p, in: scene)
             defer { p.menus.reset() }
             p.apply(wireBatch([collections([(10, 10)]),
                 ["op": "create", "id": 1, "kind": "list", "handlers": ["pointerdown", "pointerup"], "style": ["overflow_y": "scroll"]]]
@@ -1004,8 +1019,8 @@ final class NativeButtonsIOSTests: XCTestCase {
                                               ["op": "frame", "id": 3, "x": 0.0, "y": 0.0, "w": 320.0, "h": 52.0],
                                               ["op": "roots", "ids": [3]]]
 
-    private func selectFixture(_ menu: SelectMenu) throws -> (Presenter, NodeView, UIButton) {
-        let p = presenter(selectOps, options: menu)
+    private func selectFixture(_ menu: SelectMenu, scene: UIWindowScene? = nil) throws -> (Presenter, NodeView, UIButton) {
+        let p = presenter(selectOps, options: menu, scene: scene)
         return try (p, XCTUnwrap(p.views[3]), XCTUnwrap(p.controls.controls[3] as? UIButton))
     }
 
@@ -1026,7 +1041,6 @@ final class NativeButtonsIOSTests: XCTestCase {
     }
 
     private func popupIndicatorRect(_ button: UIButton) throws -> CGRect {
-        button.layoutIfNeeded()
         func images(_ v: UIView) -> [UIImageView] { (v as? UIImageView).map { [$0] } ?? v.subviews.flatMap(images) }
         return try rect(images(button).first, in: button)
     }
@@ -1043,25 +1057,9 @@ final class NativeButtonsIOSTests: XCTestCase {
         return try rect(button.titleLabel, in: button)
     }
 
-    func testResizedSelectKeepsItsTitleAndIndicatorAtTheirNativeEdges() throws {
-        let (p, node, select) = try selectFixture(selectMenu())
-        window.layoutIfNeeded()
-        UIView.animate(withDuration: 0.25) {
-            p.apply(wireBatch([["op": "frame", "id": 3, "x": 0.0, "y": 0.0, "w": 148.0, "h": 52.0]]))
-            self.window.layoutIfNeeded()
-        }
-        let reference = popupReference(selectMenu(), alignment: .fill)
-        reference.frame = node.contentBox()
-        XCTAssertEqual(try titleRect(select), try titleRect(reference))
-        XCTAssertEqual(try popupIndicatorRect(select), try popupIndicatorRect(reference))
-        XCTAssertEqual(select.frame, node.contentBox(), "the whole authored content box opens the menu")
-        XCTAssertEqual(select.contentHorizontalAlignment, .fill)
-        XCTAssertEqual(select.titleLabel?.textAlignment, .left)
-        reference.removeFromSuperview()
-    }
-
     func testSelectAlignmentMovesItsNativeTitleWithoutRebuildingTheMenu() throws {
-        let menu = selectMenu(), (p, node, select) = try selectFixture(menu)
+        let menu = selectMenu(), (p, node, select) = try selectFixture(menu, scene: liveScene())
+        defer { window.isHidden = true }
         p.apply(wireBatch([["op": "style", "id": 3, "style": ["field_sizing": "fixed", "written": ["field_sizing"]]]]))
         let natural = p.controls.naturalSize(select, node)
         var widestMenu = menu
@@ -1069,12 +1067,16 @@ final class NativeButtonsIOSTests: XCTestCase {
         let widest = popupReference(widestMenu, alignment: .center)
         XCTAssertEqual(natural.width, ceil(widest.intrinsicContentSize.width), "the slot measures the widest native option")
         widest.removeFromSuperview()
-        p.apply(wireBatch([["op": "frame", "id": 3, "x": 0.0, "y": 0.0,
-                            "w": Double(natural.width), "h": 52.0]]))
+        resize(p, [["op": "frame", "id": 3, "x": 0.0, "y": 0.0,
+                   "w": Double(natural.width), "h": 52.0]])
         let originalMenu = try XCTUnwrap(select.menu)
+        XCTAssertEqual(try rect(select.titleLabel, in: select).minX, 0, accuracy: 0.5)
+        let indicator = try popupIndicatorRect(select)
         let reference = popupReference(menu, alignment: .fill)
         reference.frame = CGRect(origin: .zero, size: select.bounds.size)
+        reference.layoutIfNeeded()
         defer { reference.removeFromSuperview() }
+        XCTAssertEqual(indicator, try popupIndicatorRect(reference))
         var titleRects: [String: CGRect] = [:]
         for alignment in [nil, "right", "left", "center", nil] as [String?] {
             var style: [String: Any] = ["field_sizing": "fixed", "written": ["field_sizing"]]
