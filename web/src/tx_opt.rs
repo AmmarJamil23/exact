@@ -301,7 +301,7 @@ pub(crate) fn apply_write(plan: &Plan, development: bool) -> &'static str {
 }
 
 // One mutation can receive both JSON and app replies. Only appMutationReply
-// passes null, which selects an ordinary property read for a defaulted field.
+// passes null for ordinary property reads on every field (LLP 1198.001 D2).
 pub(crate) fn mutation_decoder(
     plan: &Plan,
     row: &exact_plan::MutationsRow,
