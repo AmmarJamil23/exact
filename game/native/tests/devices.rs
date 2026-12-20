@@ -168,6 +168,7 @@ fn seeded_a_game_stating_none_given_empty_bindings_is_refused() {
 
 #[test]
 fn live_pad_disconnect_focus_and_shutdown() -> Check {
+    use exact_game_core::Player;
     use exact_game_native::Wake;
     use exact_game_session::{GamepadAxis, GamepadButton, Held, Pad};
     use std::sync::{mpsc, Arc};
@@ -181,23 +182,18 @@ fn live_pad_disconnect_focus_and_shutdown() -> Check {
     };
     let stick = Pad::Axis(GamepadAxis::LeftX, 0.8);
     let press = Pad::Button(GamepadButton::South, true);
+    let axis = Held::PadAxis(1, GamepadAxis::LeftX, 0.8);
+    let button = Held::PadButton(1, GamepadButton::South);
     pad(&mut world, stick)?;
-    assert!(world
-        .held()
-        .iter()
-        .any(|h| matches!(h, Held::PadAxis(1, ..))));
+    assert!(world.held().contains(&axis));
     pad(&mut world, Pad::Left)?;
     assert!(matches!(world.held(), [Held::Bindings(_)]));
+    let bindings = world.held()[0].clone();
+    world.apply(Event::Suspend(true))?;
+    world.apply(Event::Suspend(false))?;
     pad(&mut world, press)?;
     pad(&mut world, press)?;
-    assert!(matches!(
-        world.held(),
-        [
-            Held::Bindings(_),
-            Held::Pad(1, _),
-            Held::PadButton(1, GamepadButton::South)
-        ]
-    ));
+    assert_eq!(world.held(), [bindings, Held::Pad(1, Player(0)), button]);
     world.apply(Event::Focus(false))?;
     pad(&mut world, stick)?;
     world.apply(Event::Focus(true))?;

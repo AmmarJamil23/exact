@@ -690,7 +690,7 @@ impl World {
             Event::PointerLock(on) => DeviceEvent::PointerLock(on),
             Event::Focus(focused) => {
                 self.on.unfocused = !focused;
-                DeviceEvent::Focus(focused)
+                DeviceEvent::Focus(focused && !self.on.suspended)
             }
             Event::LivePad(index, pad) => {
                 if !(self.on.unfocused || self.on.suspended)
@@ -745,8 +745,8 @@ impl World {
                 }
                 self.session.stop();
                 self.session.wake();
-                if on && self.script.is_none() {
-                    self.apply(Event::Focus(false))?;
+                if self.script.is_none() {
+                    self.admit(Event::Focus(!self.on.unfocused))?;
                 }
             }
             event => {
