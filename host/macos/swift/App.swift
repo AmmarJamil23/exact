@@ -160,6 +160,10 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
+  @MainActor var sessionWindowCount: Int {
+    registeredMacWindowCount(self) ?? (window == nil ? 0 : 1)
+  }
+
   func releasePrimaryWindow(_ closed: NSWindow) {
     guard window === closed else { return }
     sessionView = nil
@@ -236,11 +240,12 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
-@MainActor func showMacWindow(_ window: ExactWindow) {
+@MainActor func showMacWindow(_ window: ExactWindow, activate: Bool = true) {
   clearMacReopen(window)
   guard !ExactWindow.headless else { return }
   if window.isMiniaturized { window.deminiaturize(nil) }
   window.makeKeyAndOrderFront(nil)
+  guard activate else { return }
   if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
 }
 
