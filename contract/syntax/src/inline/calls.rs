@@ -966,22 +966,30 @@ pub fn shown(name: &str) -> &str {
 
 #[test]
 fn expand_a_full_chain_on_a_small_stack() {
-    let mut src = String::from("component App\n  state n = 0\n");
-    for i in 1..LIMIT {
-        src += &format!("  action a{i}\n    a{}()\n", i + 1);
+    for guard in [
+        "",
+        "if true\n      ",
+        "match \"go\"\n      case _\n        ",
+    ] {
+        let count = if guard.is_empty() { LIMIT } else { LIMIT / 2 };
+        let mut src = String::from("component App\n  state n = 0\n");
+        for i in 1..count {
+            src += &format!("  action a{i}\n    {guard}a{}()\n", i + 1);
+        }
+        src += &format!("  action a{count}\n    {guard}n = 1\n  view\n    text n.toString()\n");
+        let file = crate::parse(&src).unwrap();
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let actions = &file.components[0].actions;
+                let records = super::record_constructors(&file);
+                let mut cx = Cx::checked(actions, true, &file, &records).unwrap();
+                let (_, body) = cx.expand().next().unwrap();
+                assert_eq!(size(&body), LIMIT);
+                assert_eq!(size(&super::subst::copy_lifted(&body)), LIMIT);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
-    src += &format!("  action a{LIMIT}\n    n = 1\n  view\n    text n.toString()\n");
-    let file = crate::parse(&src).unwrap();
-    std::thread::Builder::new()
-        .stack_size(2 << 20)
-        .spawn(move || {
-            let actions = &file.components[0].actions;
-            let records = super::record_constructors(&file);
-            let mut cx = Cx::checked(actions, true, &file, &records).unwrap();
-            let (_, body) = cx.expand().next().unwrap();
-            assert_eq!(size(&body), LIMIT);
-        })
-        .unwrap()
-        .join()
-        .unwrap();
 }

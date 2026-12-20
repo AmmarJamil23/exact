@@ -615,11 +615,60 @@ pub(super) fn subst_stmts<T: SubstitutionValue>(
                     span: *span,
                 }
             }
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+                span,
+            } => Stmt::If {
+                cond: subst_expr(cond, s),
+                then: subst_stmts(then, s, names),
+                otherwise: subst_stmts(otherwise, s, names),
+                span: *span,
+            },
+            Stmt::MatchArms {
+                subject,
+                outcome,
+                arms,
+                span,
+            } => subst_arms(subject, outcome.as_deref(), arms, *span, s, names),
             _ => subst_local(st, &stmts[i + 1..], s, names),
         });
     }
     s.binders.truncate(depth);
     out
+}
+
+// Keep iterator frames out of nested match arms.
+fn subst_arms<T: SubstitutionValue>(
+    subject: &Expr,
+    outcome: Option<&OutcomeSubject>,
+    arms: &[StmtMatchArm],
+    span: crate::Span,
+    s: &mut Subst<'_, T>,
+    names: &BTreeMap<String, String>,
+) -> Stmt {
+    let mut lifted = Vec::with_capacity(arms.len());
+    for arm in arms {
+        let depth = s.binders.len();
+        let pattern = subst_pattern(&arm.pattern, s, &|n| {
+            arm.body.iter().any(|st| stmt_occurs(st, n))
+                || arm.pattern.bindings().iter().any(|q| q == n)
+        });
+        let body = subst_stmts(&arm.body, s, names);
+        s.binders.truncate(depth);
+        lifted.push(StmtMatchArm {
+            pattern,
+            body,
+            span: arm.span,
+        });
+    }
+    Stmt::MatchArms {
+        subject: subst_expr(subject, s),
+        outcome: outcome.map(|o| subst_outcome_subject(o, s)),
+        arms: lifted,
+        span,
+    }
 }
 
 // Keep the temporary expressions for other statements off the recursive call path.
@@ -657,17 +706,6 @@ fn subst_local<T: SubstitutionValue>(
         Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {
             st.rename_resource(|target| s.resource_target(target))
         }
-        Stmt::If {
-            cond,
-            then,
-            otherwise,
-            span,
-        } => Stmt::If {
-            cond: subst_expr(cond, s),
-            then: subst_stmts(then, s, names),
-            otherwise: subst_stmts(otherwise, s, names),
-            span: *span,
-        },
         Stmt::Match {
             subject,
             some,
@@ -688,34 +726,9 @@ fn subst_local<T: SubstitutionValue>(
                 span: *span,
             }
         }
-        Stmt::MatchArms {
-            subject,
-            outcome,
-            arms,
-            span,
-        } => Stmt::MatchArms {
-            subject: subst_expr(subject, s),
-            outcome: outcome.as_ref().map(|o| subst_outcome_subject(o, s)),
-            arms: arms
-                .iter()
-                .map(|arm| {
-                    let depth = s.binders.len();
-                    let pattern = subst_pattern(&arm.pattern, s, &|n| {
-                        arm.body.iter().any(|st| stmt_occurs(st, n))
-                            || arm.pattern.bindings().iter().any(|q| q == n)
-                    });
-                    let body = subst_stmts(&arm.body, s, names);
-                    s.binders.truncate(depth);
-                    StmtMatchArm {
-                        pattern,
-                        body,
-                        span: arm.span,
-                    }
-                })
-                .collect(),
-            span: *span,
-        },
-        Stmt::Call { .. } => unreachable!("calls have their own scope in subst_stmts"),
+        Stmt::If { .. } | Stmt::MatchArms { .. } | Stmt::Call { .. } => {
+            unreachable!("handled by subst_stmts")
+        }
     }
 }
 
