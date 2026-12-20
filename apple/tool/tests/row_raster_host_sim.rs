@@ -688,18 +688,27 @@ struct RowRasterHostSimTests {
     RowRasterHost.setScrollerActive(view, scrollId: 9, active: false)
     let raster = RowRasterHost.ensure(on: view)
     check(!raster.shelf.isScrolling, "recycling needs no end callback")
-    retired.simulatedDrag = false
-    let now = CACurrentMediaTime()
-    raster.recordScroll(retired, at: now - 0.02)
-    retired.contentOffset.y = 30
-    raster.recordScroll(retired, at: now)
-    check(raster.shelf.isScrolling, "a programmatic move protects the shelf")
-    RowRasterHost.setScrollerActive(view, scrollId: 9, active: true)
-    RowRasterHost.setScrollerActive(view, scrollId: 9, active: false)
-    check(raster.shelf.isScrolling, "ending a drag must not trim another moving list")
-    view.resetRecycledScroll(2, retired)
-    check(!raster.shelf.isScrolling, "a programmatic move can retire without an end callback")
-    scroll.simulatedDrag = false
+    for driver in [retired, scroll] {
+      driver.simulatedDrag = false
+      let now = CACurrentMediaTime()
+      driver.contentOffset.y = 30
+      raster.recordScroll(driver, at: now - 0.02)
+      driver.contentOffset.y = 0
+      raster.recordScroll(driver, at: now)
+      check(raster.shelf.isScrolling, "a programmatic move protects the shelf")
+      RowRasterHost.setScrollerActive(view, scrollId: 9, active: true)
+      RowRasterHost.setScrollerActive(view, scrollId: 9, active: false)
+      check(raster.shelf.isScrolling, "ending a drag must not trim another moving list")
+      if driver === scroll {
+        view.reorderEnqueueScroll(scroll)
+        check(raster.shelf.isScrolling, "initial position is not a stop")
+        view.reorderEnqueueScroll(scroll, autoScroll: true)
+        view.reorderEnqueueScroll(scroll, autoScroll: false)
+      } else {
+        view.resetRecycledScroll(2, driver)
+      }
+      check(!raster.shelf.isScrolling, "reorder stop and recycling both release the shelf")
+    }
     view.scrollViewDidEndDecelerating(scroll)
     view.flushReports()
     check(test_scroll_ends() == before + 4, "the replacement cannot inherit a completion")

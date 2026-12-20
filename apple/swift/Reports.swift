@@ -218,8 +218,13 @@ extension SessionView: UIScrollViewDelegate {
       flushReports(finishedOnly: true)
     }
   }
-  func enqueueReorderAutoScroll(_ scroll: UIScrollView, interactive: Bool) {
-    enqueueScroll(scroll, allowQuiet: interactive, interactive: interactive, ending: !interactive)
+  func reorderEnqueueScroll(_ scroll: UIScrollView, autoScroll: Bool? = nil) {
+    let id = UInt32(clamping: scroll.tag)
+    if autoScroll == false, views[id] === scroll, !scroll.isDragging, !scroll.isDecelerating {
+      retireRowRasterScroller(self, id)
+    }
+    let active = autoScroll == true
+    enqueueScroll(scroll, allowQuiet: active, interactive: active, ending: !active)
   }
   private func scheduleProgrammaticSettle(_ id: UInt32, _ scroll: UIScrollView) {
     // Resetting a timer on every tick at 120 Hz costs about 2.7% of the main thread.
