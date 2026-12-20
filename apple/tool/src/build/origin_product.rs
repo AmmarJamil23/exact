@@ -8,9 +8,13 @@ const PACKAGE: &str = "exact-apple-origin";
 const ARCHIVE: &str = "exact_apple_origin";
 pub(super) const START: &str = "_exact_apple_origin_start";
 
-/// Both the registry reader and the nested account reader use this archive's code storage.
-pub(super) fn select_code(cargo: &mut std::process::Command, paged: bool) {
-    cargo.env("EXACT_ORIGIN_CODE", if paged { "paged" } else { "flat" });
+/// Both the registry reader and the nested account reader use this selection.
+pub(super) fn select_readers(cargo: &mut std::process::Command, selected: OriginArchive) {
+    let mut mode = String::from(if selected.paged_code { "paged" } else { "flat" });
+    if selected.field_defaults {
+        mode.push_str(exact_plan::code_links::DEFAULT_FIELDS_SUFFIX);
+    }
+    cargo.env("EXACT_ORIGIN_CODE", mode);
 }
 
 /// Link the Notebook origin product for SDK qualification and size recording.
@@ -154,7 +158,7 @@ fn target_command(
     push_rustflags(&mut args, &flags);
     args.push("--message-format=json-render-diagnostics".into());
     let mut cargo = catalogue::device_cargo(&root(), Path::new(dir_str), &mut args)?;
-    select_code(&mut cargo, selected.paged_code);
+    select_readers(&mut cargo, selected);
     if let Some(deploy) = &plan.deployment_target {
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
     }
@@ -179,7 +183,7 @@ pub(super) fn product_archive(
             "account-origin",
             Some(delivery::AccountArchive {
                 catalogue,
-                paged: selected.paged_code,
+                readers: selected,
                 images: origin.account_images,
                 sources: origin.account_sources,
             }),

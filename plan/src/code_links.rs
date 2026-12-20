@@ -1,6 +1,9 @@
 //! The product link header is also the plan crate's build input. It selects
 //! the representation before the registry that includes the links compiles.
 
+/// Select the field default reader in a flat or paged origin archive.
+pub const DEFAULT_FIELDS_SUFFIX: &str = "+defaults";
+
 /// Start a generated registry with its owned bytecode policy.
 pub const fn header(paged: bool) -> &'static str {
     if paged {

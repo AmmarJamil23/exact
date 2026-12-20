@@ -177,32 +177,39 @@ fn only_a_named_add_site_may_bind_its_made_key_at_the_marker() {
 fn seeded_collection_body_refuses_component_and_frame_tables() {
     use exact_plan::{table_id, ActionsRange, DerivesRange, PlanError, SlotsRange};
 
-    let (mut b, decl) = collection(Operation::Add, true, [Opcode::None, Opcode::BindLocal]);
-    let control = CollectionPlan::encode(b.plan(), std::slice::from_ref(&decl)).unwrap();
-    CollectionPlan::decode(&control, Admission::Open).unwrap();
-    let (block, body) = split(&control);
-    assert_eq!(guarded_body(b.plan(), decl.region), body);
+    for defaults in [false, true] {
+        let (mut b, decl) = collection(Operation::Add, true, [Opcode::None, Opcode::BindLocal]);
+        if defaults {
+            let text = b.primitive(TypeKind::String);
+            b.record_with_defaults("Folder", &[("name", text, Some(&Value::str("Inbox")))]);
+        }
+        let control = CollectionPlan::encode(b.plan(), std::slice::from_ref(&decl)).unwrap();
+        let opened = CollectionPlan::decode(&control, Admission::Open).unwrap();
+        assert_eq!(opened.plan(), b.plan());
+        let (block, body) = split(&control);
+        assert_eq!(guarded_body(b.plan(), decl.region), body);
 
-    let unit = b.constant(&Value::Unit);
-    let (_, arms) = b.region(RegionKind::Each, None, None, 0, unit, unit, 1);
-    let def = b.component_def("Card", arms[0], DerivesRange { start: 0, len: 0 });
-    b.component_def_frame(
-        def,
-        SlotsRange { start: 0, len: 0 },
-        ActionsRange { start: 0, len: 0 },
-    );
-    let plan = b.finish().unwrap();
-    let refused = Error::Format(PlanError::UnadmittedTable {
-        id: table_id::COMPONENT_DEFS,
-        table: "component_defs",
-    });
-    assert_eq!(
-        CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap_err(),
-        refused,
-    );
-    let bytes = envelope(block, &guarded_body(&plan, decl.region));
-    assert_eq!(
-        CollectionPlan::decode(&bytes, Admission::Open),
-        Err(refused)
-    );
+        let unit = b.constant(&Value::Unit);
+        let (_, arms) = b.region(RegionKind::Each, None, None, 0, unit, unit, 1);
+        let def = b.component_def("Card", arms[0], DerivesRange { start: 0, len: 0 });
+        b.component_def_frame(
+            def,
+            SlotsRange { start: 0, len: 0 },
+            ActionsRange { start: 0, len: 0 },
+        );
+        let plan = b.finish().unwrap();
+        let refused = Error::Format(PlanError::UnadmittedTable {
+            id: table_id::COMPONENT_DEFS,
+            table: "component_defs",
+        });
+        assert_eq!(
+            CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap_err(),
+            refused,
+        );
+        let bytes = envelope(block, &guarded_body(&plan, decl.region));
+        assert_eq!(
+            CollectionPlan::decode(&bytes, Admission::Open),
+            Err(refused)
+        );
+    }
 }
