@@ -10,7 +10,8 @@
 use contract_lower::{style_names::STYLE_NAMES, tags::AttrTarget};
 use cssparser::{Parser, ParserInput, Token};
 use exact_kernel_style::style::env::{Edge, InlineInset, Region, KEYBOARD_BOTTOM, LOCAL_PREFIX};
-use exact_kernel_style::{Dimension, RowValue, StyleId, StyleMask, StyleProps};
+use exact_kernel_style::style::roles;
+use exact_kernel_style::{ColorValue, Dimension, RowValue, StyleId, StyleMask, StyleProps};
 use std::borrow::Cow;
 
 pub(crate) enum HtmlCss {
@@ -592,14 +593,13 @@ pub(crate) fn paired_shadow(style: &StyleProps) -> bool {
 }
 
 pub(crate) fn paired_value(value: RowValue<'_>) -> bool {
-    use exact_kernel_style::{
-        svg::{Paint, PaintFallback},
-        ColorValue::{LightDark, Wide},
-    };
-    let paired = |color| match color {
-        LightDark(..) => true,
-        Wide(id) => exact_kernel_style::style::wide::wide(id).is_some_and(|v| v.dark.is_some()),
-        _ => false,
+    use exact_kernel_style::svg::{Paint, PaintFallback};
+    let paired = |color: ColorValue| match color {
+        ColorValue::Role(id) => roles::role_of(id).is_some_and(|r| {
+            !roles::is_css_system(r) && !roles::web_accent(r) && color.fallback().is_scheme_aware()
+        }),
+        ColorValue::Platform(_) => false,
+        _ => color.is_scheme_aware(),
     };
     match value {
         RowValue::ColorValue(color) => paired(color),
@@ -974,9 +974,7 @@ pub(crate) fn value(
                 }
                 if !matches!(
                     shadow.color,
-                    exact_kernel_style::ColorValue::Fixed(_)
-                        | exact_kernel_style::ColorValue::LightDark(..)
-                        | exact_kernel_style::ColorValue::Wide(_)
+                    ColorValue::Fixed(_) | ColorValue::LightDark(..) | ColorValue::Wide(_)
                 ) {
                     return Err("box-shadow: use a plain or light-dark colour".into());
                 }
