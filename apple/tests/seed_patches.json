@@ -2180,6 +2180,15 @@
         "css-snap"
       ],
       "infrastructure": false,
+      "find": "    if let view, view.snapDragOrigin != nil {\n",
+      "replace": "    if let view, view.snapDragOrigin != nil, !seeded(\"css-snap\") {\n"
+    },
+    {
+      "file": "Snap.swift",
+      "seeds": [
+        "css-snap"
+      ],
+      "infrastructure": false,
       "find": "      guard !scroll.isPagingEnabled else { return }\n",
       "replace": "      guard !scroll.isPagingEnabled || seeded(\"css-snap\") else { return }\n"
     },

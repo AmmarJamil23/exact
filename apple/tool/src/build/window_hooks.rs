@@ -750,7 +750,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         );
     }
     flag(out, policy.keep_height, "keepsViewportHeight");
-    out.when(hooks.snap, include_str!("../../../swift/SnapAreas.swift"));
+    out.when(hooks.snap, include_str!("../../../scene/SnapAreas.swift"));
     let needs_credit = (hooks.gestures && policy.reorder_credit)
         || ((hooks.snap || hooks.field) && policy.scroll_credit)
         || (policy.element_scroll && (policy.inset_padding || policy.scroll_credit));
