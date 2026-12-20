@@ -180,6 +180,33 @@ pub(crate) fn fresh_entry(
         .map_err(|error| format!("/start_url {error}"))
 }
 
+pub(crate) fn background_modes(manifest: &contract::Manifest) -> Result<(), String> {
+    let Some(raw) = manifest.json["host"]["ios"].get("backgroundModes") else {
+        return Ok(());
+    };
+    let modes = raw
+        .as_array()
+        .ok_or("Use an array for host.ios.backgroundModes.")?;
+    let scheduled = exact_apple_stamp::plist::PlistOptions::minimal(&manifest.id, &manifest.name)
+        .with_background_tasks(manifest)
+        .map_err(|error| error.message)?;
+    for mode in modes {
+        // Provider admission explains how to avoid a fatal location configuration.
+        if mode == "location" || scheduled.background_modes.iter().any(|m| mode == m) {
+            continue;
+        }
+        let hint = match mode.as_str() {
+            Some("fetch" | "processing") => "Declare the corresponding task in background_tasks.",
+            Some("audio" | "voip" | "calls") => "For an active call, require media.microphone and media.microphone.background on one iOS provider and approve both in app.json grants.",
+            _ => "The builder derives background modes from background_tasks and selected provider grants.",
+        };
+        return Err(format!(
+            "Remove {mode} from host.ios.backgroundModes. {hint}"
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn audio(
     plan: &Plan,
     manifest: &serde_json::Value,
@@ -285,7 +312,13 @@ pub fn check_ios_plan(
         check(exact_apple_stamp::classify::unlinked_wakelock(plan));
         check(exact_apple_stamp::classify::unlinked_orientationlock(plan));
     }
-    if let Err(message) = audio(plan, &manifest.json, standalone) {
+    if let Err(message) = background_modes(&manifest) {
+        refusals.push(app_error(
+            Some("host.ios.backgroundModes".into()),
+            message,
+            None,
+        ));
+    } else if let Err(message) = audio(plan, &manifest.json, standalone) {
         refusals.push(app_error(
             Some("node.Audio".into()),
             message.into(),
@@ -405,7 +438,7 @@ pub fn check_ios_plan(
             Err(errors) => refusals.extend(errors.into_iter().map(IosAdmissionRefusal::from)),
         }
     } else if let Err(message) =
-        exact_module_schema::local::check_ios_location(&manifest.json, false)
+        exact_module_schema::local::check_ios_grants(&manifest.json, &BTreeSet::new())
     {
         refusals.push(app_error(None, message, None));
     }

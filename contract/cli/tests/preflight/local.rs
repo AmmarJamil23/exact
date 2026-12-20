@@ -530,3 +530,19 @@ fn android_permission_approval_names_are_unique_and_literal() {
         );
     }
 }
+
+#[test]
+fn seeded_call_audio_approval_is_specific_to_ios() {
+    let app = meters();
+    app.write("modules/one/module.contract", "module:\n  requires media.microphone\n  requires media.microphone.background\n  present join() -> unit\n");
+    app.write("app.contract", "use join from \"local/one\"\ncomponent App:\n  action talk:\n    join()\n  view:\n    button \"Join\" press=talk\n");
+    std::fs::create_dir(app.0.join("modules/one/apple")).unwrap();
+    app.write("modules/one/apple/Provider.swift", "");
+    app.manifest(&json!({"app":{"id":"example.talk","name":"Talk"},
+        "packages":["local/one"],"grants":["media.microphone"]}));
+    for target in ["web", "macos"] {
+        app.run(&["preflight", ".", "--json", "--target", target], 0);
+    }
+    let errors = app.run(&["preflight", ".", "--json", "--target", "ios"], 1);
+    assert_eq!(errors[0]["name"], "media.microphone.background");
+}

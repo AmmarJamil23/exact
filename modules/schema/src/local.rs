@@ -9,8 +9,8 @@ pub mod media;
 
 mod apple;
 pub use apple::{
-    apple_access, apple_provider, bind_ios_calls, check_ios_location, provider_interface,
-    AppleAccess, AppleAccessError, AppleProvider,
+    apple_access, apple_provider, bind_ios_calls, check_ios_grants, provider_interface,
+    AppleAccess, AppleAccessError, AppleProvider, CALL_AUDIO,
 };
 mod linux;
 pub use linux::{linux_access, LinuxAccess};
@@ -321,6 +321,11 @@ fn add_sources(
     schema: &mut ModuleSchema,
     consulted: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
+    if !targets.contains(&Target::Ios) {
+        schema.slices[0]
+            .grants
+            .retain(|g| !matches!(g, GrantSpec::Capability { name } if name == CALL_AUDIO));
+    }
     let provider = &mut schema.providers[0];
     for target in Target::ALL {
         let mut refusal = None;

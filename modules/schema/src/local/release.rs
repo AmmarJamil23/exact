@@ -237,7 +237,7 @@ pub(super) fn release_for(
     let mut uses_swift_sdk = false;
     let manifest = read_manifest(&app)?;
     let mut protocol_routes = routes(&manifest)?;
-    let mut recording = false;
+    let mut audio_owner = None;
     for id in packages {
         let (unit, files) = Workspace::read_inputs(&app, id, &[target])?;
         if target.is_apple() {
@@ -259,7 +259,11 @@ pub(super) fn release_for(
         }
         if target.is_apple() && !grants.is_empty() {
             let approvals = apple_access(&app, id, target, grants).map_err(|e| e.message)?;
-            recording |= approvals.background_modes.contains("location");
+            if approvals.background_modes.contains("audio") {
+                if let Some(first) = audio_owner.replace(*id) {
+                    return Err(format!("{first} and {id} both require {CALL_AUDIO}. Choose one provider to own AVAudioSession."));
+                }
+            }
             for scheme in &approvals.schemes {
                 protocol_routes.remove(scheme);
             }
@@ -272,9 +276,6 @@ pub(super) fn release_for(
         implementations.insert(pkg.clone(), crate::digest::sha256_hex(&projection));
         slices.push((pkg, "core".to_string()));
         schemas.push(unit.schema);
-    }
-    if target == Target::Ios {
-        check_ios_location(&manifest, recording)?;
     }
     let swift_pins = if uses_swift_sdk && app.join("modules/Package.resolved").exists() {
         swift_pins(&app)?
@@ -299,6 +300,9 @@ pub(super) fn release_for(
     };
     let mut result =
         solve_closure(&schemas.iter().collect::<Vec<_>>(), &plan).map_err(|e| e[0].to_string())?;
+    if target == Target::Ios {
+        check_ios_grants(&manifest, &result.grants)?;
+    }
     let surface = result
         .artifact_surfaces
         .pop()
@@ -325,7 +329,7 @@ pub fn release(
         .any(|pkg| provider_interface(pkg).starts_with("local/"))
     {
         if target == Target::Ios {
-            check_ios_location(&read_manifest(app)?, false)?;
+            check_ios_grants(&read_manifest(app)?, &BTreeSet::new())?;
         }
         return Ok(None);
     }
@@ -349,5 +353,17 @@ pub fn inspect(app: &Path, plan: &exact_plan::Plan, target: Target) -> Result<Re
         .as_str()
         .or_else(|| manifest["id"].as_str())
         .ok_or("local modules need an app.id for a release")?;
-    release_for(app, target, id, &packages)
+    let record = release_for(app, target, id, &packages)?;
+    if target == Target::Ios
+        && plan.modules.iter().any(|row| {
+            provider_interface(plan.str(row.package)) == media::PACKAGE_ID
+                && matches!(plan.str(row.declared), media::START | media::STOP)
+        })
+        && record.grants.contains(&GrantSpec::Capability {
+            name: CALL_AUDIO.into(),
+        })
+    {
+        return Err(format!("{} also configures AVAudioSession. Remove its recording operations or the provider requiring {CALL_AUDIO}.", media::PACKAGE_ID));
+    }
+    Ok(record)
 }

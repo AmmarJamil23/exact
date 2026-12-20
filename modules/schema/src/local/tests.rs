@@ -621,12 +621,16 @@ const RECORDING: &str = "geolocation.background-updates";
 const PURPOSE: &str = "NSLocationWhenInUseUsageDescription";
 const BOTH: &str = "geolocation\n  requires geolocation.background-updates";
 
-fn location_release(app: &App, requires: &str, doc: &Value) -> Result<Release, String> {
+fn provider(app: &App, requires: &str, doc: &Value) {
     app.file(
         "modules/scanner/module.contract",
         &format!("module:\n  requires {requires}\n  present start() -> bool\n"),
     );
     app.file("app.json", &doc.to_string());
+}
+
+fn provider_release(app: &App, requires: &str, doc: &Value) -> Result<Release, String> {
+    provider(app, requires, doc);
     release_for(&app.0, Target::Ios, "map", &["local/scanner"])
 }
 
@@ -645,12 +649,12 @@ fn seeded_ios_location_rejects_unpaired_or_unused_grants() {
         (RECORDING, "requires geolocation"),
         ("geolocation", RECORDING),
     ] {
-        let error = location_release(&app, requires, &doc).unwrap_err();
+        let error = provider_release(&app, requires, &doc).unwrap_err();
         assert!(error.contains(missing), "{error}");
     }
     for (only, missing) in [(RECORDING, "geolocation"), ("geolocation", RECORDING)] {
         doc["grants"] = serde_json::json!([only]);
-        assert!(location_release(&app, BOTH, &doc)
+        assert!(provider_release(&app, BOTH, &doc)
             .unwrap_err()
             .contains(&format!("Add {missing} ")));
     }
@@ -659,7 +663,7 @@ fn seeded_ios_location_rejects_unpaired_or_unused_grants() {
 #[test]
 fn seeded_ios_location_recording_is_ios_only() {
     let app = App::new();
-    location_release(&app, BOTH, &location_manifest()).unwrap();
+    provider_release(&app, BOTH, &location_manifest()).unwrap();
     for path in ["macos/Scanner.swift", "android/Scanner.kt", "web/index.js"] {
         app.file(&format!("modules/scanner/{path}"), "");
     }
@@ -691,7 +695,7 @@ fn seeded_ios_location_refusals_explain_both_safe_configurations() {
             } else {
                 other["apple"]["permissions"][field] = "Track visits.".into();
             }
-            let error = location_release(&app, requires, &other).unwrap_err();
+            let error = provider_release(&app, requires, &other).unwrap_err();
             for hint in [
                 field,
                 "When In Use",
@@ -705,7 +709,7 @@ fn seeded_ios_location_refusals_explain_both_safe_configurations() {
         }
         for blank in [Value::Null, "   ".into()] {
             doc["apple"]["permissions"][PURPOSE] = blank;
-            assert!(location_release(&app, requires, &doc)
+            assert!(provider_release(&app, requires, &doc)
                 .unwrap_err()
                 .contains(PURPOSE));
         }
@@ -713,7 +717,7 @@ fn seeded_ios_location_refusals_explain_both_safe_configurations() {
     for grant in ["geolocation-background", "geolocation.always"] {
         let mut doc = location_manifest();
         doc["grants"] = serde_json::json!([grant]);
-        assert!(location_release(&app, grant, &doc)
+        assert!(provider_release(&app, grant, &doc)
             .unwrap_err()
             .contains("When In Use"));
     }
@@ -729,22 +733,22 @@ fn seeded_ios_location_pins_recording_and_purpose_to_the_binary() {
             .delivery_capabilities()
             .is_subset(&binary.delivery_capabilities()));
     };
-    let linked = location_release(&app, BOTH, &doc).unwrap();
+    let linked = provider_release(&app, BOTH, &doc).unwrap();
     let mut missing = linked.clone();
     assert!(missing.grants.remove(&GrantSpec::Capability {
         name: RECORDING.into()
     }));
     reject(&missing, &linked);
     doc["apple"]["permissions"][PURPOSE] = "Another purpose.".into();
-    let changed = location_release(&app, BOTH, &doc).unwrap();
+    let changed = provider_release(&app, BOTH, &doc).unwrap();
     reject(&linked, &changed);
     doc["grants"] = serde_json::json!(["geolocation"]);
-    let foreground = location_release(&app, "geolocation", &doc).unwrap();
+    let foreground = provider_release(&app, "geolocation", &doc).unwrap();
     reject(&foreground, &changed);
     doc["apple"]["permissions"][PURPOSE] = "Center the map.".into();
     reject(
         &foreground,
-        &location_release(&app, "geolocation", &doc).unwrap(),
+        &provider_release(&app, "geolocation", &doc).unwrap(),
     );
 }
 
@@ -770,4 +774,93 @@ fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
     assert!(record("  ")
         .unwrap_err()
         .contains("NSPhotoLibraryUsageDescription"));
+}
+
+const MIC: &str = "media.microphone";
+const CALL: &str = "media.microphone.background";
+const PAIRED: &str = "media.microphone\n  requires media.microphone.background";
+const MIC_KEY: &str = "NSMicrophoneUsageDescription";
+
+fn call_manifest() -> Value {
+    serde_json::json!({
+        "packages":["local/scanner"], "grants":[MIC, CALL],
+        "apple":{"permissions":{(MIC_KEY):"Continue the call while locked."}}
+    })
+}
+
+#[test]
+fn seeded_call_audio_requires_both_approvals_and_a_purpose() {
+    let app = App::new();
+    for (only, missing) in [(CALL, MIC), (MIC, CALL)] {
+        let mut doc = call_manifest();
+        doc["grants"] = serde_json::json!([only]);
+        let error = provider_release(&app, PAIRED, &doc).unwrap_err();
+        assert!(error.contains(&format!("Add {missing} ")), "{error}");
+    }
+    for blank in [Value::Null, "   ".into()] {
+        let mut doc = call_manifest();
+        doc["apple"]["permissions"][MIC_KEY] = blank;
+        let error = provider_release(&app, PAIRED, &doc).unwrap_err();
+        assert!(error.contains(MIC_KEY), "{error}");
+    }
+    for (requires, missing) in [(CALL, "requires media.microphone "), (MIC, CALL)] {
+        let error = provider_release(&app, requires, &call_manifest()).unwrap_err();
+        assert!(error.contains(missing), "{error}");
+    }
+    for grant in ["calls", "voip"] {
+        let mut doc = call_manifest();
+        doc["grants"] = serde_json::json!([grant]);
+        assert!(provider_release(&app, grant, &doc)
+            .unwrap_err()
+            .contains(grant));
+    }
+}
+
+#[test]
+fn seeded_call_audio_is_absent_from_other_targets() {
+    let app = App::new();
+    let mut doc = call_manifest();
+    doc["grants"] = serde_json::json!([MIC]);
+    for path in ["macos/Scanner.swift", "android/Scanner.kt", "web/index.js"] {
+        app.file(&format!("modules/scanner/{path}"), "");
+    }
+    for target in [Target::Macos, Target::Android, Target::Web] {
+        let read = |requires| {
+            provider(&app, requires, &doc);
+            release_for(&app.0, target, "map", &["local/scanner"]).unwrap()
+        };
+        assert_eq!(read(MIC), read(PAIRED), "{target:?}");
+    }
+}
+
+#[test]
+fn seeded_call_audio_requires_a_new_binary_even_with_microphone_access() {
+    let app = App::new();
+    let mut doc = call_manifest();
+    let call = provider_release(&app, PAIRED, &doc).unwrap();
+    let reject = |old: &Release| {
+        assert!(old.check(&call).is_err());
+        assert!(!call
+            .delivery_capabilities()
+            .is_subset(&old.delivery_capabilities()));
+    };
+    let mut missing = call.clone();
+    let grant = GrantSpec::Capability { name: CALL.into() };
+    assert!(missing.grants.remove(&grant));
+    reject(&missing);
+    doc["grants"] = serde_json::json!([MIC]);
+    let foreground = provider_release(&app, MIC, &doc).unwrap();
+    reject(&foreground);
+    let mut old = call.clone();
+    // Receipt for the same Swift, grants and purpose, without the derived audio mode.
+    old.implementations.insert(
+        "local/scanner".into(),
+        "29d6e4ff88e0ca60aecd421599d24aef4ed41036acf7b133ee39ae6d96e4094a".into(),
+    );
+    reject(&old);
+    doc["grants"] = serde_json::json!([]);
+    app.file("app.json", &doc.to_string());
+    let empty = release_for(&app.0, Target::Ios, "map", &[]).unwrap();
+    reject(&empty);
+    call.check(&empty).unwrap();
 }

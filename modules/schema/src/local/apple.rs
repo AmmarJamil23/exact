@@ -49,6 +49,7 @@ impl From<String> for AppleAccessError {
     }
 }
 
+pub const CALL_AUDIO: &str = "media.microphone.background";
 const RECORDING: &str = "geolocation.background-updates";
 const PURPOSE: &str = "NSLocationWhenInUseUsageDescription";
 
@@ -58,19 +59,26 @@ pub(super) fn check_recording(grants: &[GrantSpec], target: Target) -> Result<()
             .iter()
             .any(|grant| matches!(grant, GrantSpec::Capability { name } if name == key))
     };
-    if !requires(RECORDING) {
+    if target != Target::Ios {
+        if requires(RECORDING) {
+            return Err(format!(
+                "{RECORDING} is iOS only. Select a foreground provider on {}.",
+                target.as_str()
+            ));
+        }
         return Ok(());
     }
-    if target != Target::Ios {
-        return Err(format!(
-            "{RECORDING} is iOS only. Select a foreground provider on {}.",
-            target.as_str()
-        ));
+    for name in ["calls", "voip"] {
+        if requires(name) {
+            return Err(format!("Remove requires {name} from module.contract. For an active call use media.microphone and {CALL_AUDIO}."));
+        }
     }
-    if !requires("geolocation") {
-        return Err(format!(
-            "Declare requires geolocation alongside requires {RECORDING} in module.contract."
-        ));
+    for (extra, base) in [(RECORDING, "geolocation"), (CALL_AUDIO, "media.microphone")] {
+        if requires(extra) && !requires(base) {
+            return Err(format!(
+                "Declare requires {base} alongside requires {extra} in module.contract."
+            ));
+        }
     }
     Ok(())
 }
@@ -104,14 +112,21 @@ fn location_keys(manifest: &Value) -> Result<(), String> {
 }
 
 /// App approvals cover the union of selected providers, including an empty selection.
-pub fn check_ios_location(manifest: &Value, recording: bool) -> Result<(), String> {
+pub fn check_ios_grants(manifest: &Value, selected: &BTreeSet<GrantSpec>) -> Result<(), String> {
     location_keys(manifest)?;
-    if !recording
-        && manifest["grants"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|v| v == RECORDING))
+    for grant in manifest["grants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
     {
-        return Err(format!("Remove {RECORDING} from app.json grants or select a provider that requires it alongside geolocation."));
+        if matches!(grant, RECORDING | CALL_AUDIO)
+            && !selected.contains(&GrantSpec::Capability { name: grant.into() })
+        {
+            return Err(format!(
+                "Remove {grant} from app.json grants or select a provider that requires it."
+            ));
+        }
     }
     Ok(())
 }
@@ -127,6 +142,7 @@ pub fn apple_access(
         return Ok(result);
     }
     let manifest = release::read_manifest(app)?;
+    check_recording(required, target)?;
     let permissions = &manifest["apple"]["permissions"];
     for grant in required {
         if let (Target::Ios, GrantSpec::Capability { name }) = (target, grant) {
@@ -137,6 +153,11 @@ pub fn apple_access(
                 result.names.push(name.clone());
                 continue;
             }
+        }
+        if target != Target::Ios
+            && matches!(grant, GrantSpec::Capability { name } if name == CALL_AUDIO)
+        {
+            continue;
         }
         let name = approved_capability(&manifest, id, grant)?;
         result.names.push(name.clone());
@@ -171,8 +192,17 @@ pub fn apple_access(
                 location_keys(&manifest)?;
                 PURPOSE
             }
+            CALL_AUDIO => {
+                let device = exact_plan_analysis::device::DEVICES
+                    .iter()
+                    .find(|d| d.name == "microphone-background")
+                    .expect("microphone-background device row");
+                result
+                    .background_modes
+                    .extend(device.ios_modes.iter().copied().map(String::from));
+                continue;
+            }
             RECORDING => {
-                check_recording(required, target)?;
                 result.background_modes.insert("location".into());
                 continue;
             }

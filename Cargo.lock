@@ -2970,6 +2970,7 @@ dependencies = [
  "contract-syntax",
  "exact-grants",
  "exact-plan",
+ "exact-plan-analysis",
  "serde",
  "serde_json",
  "sha2 0.10.9",

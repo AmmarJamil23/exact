@@ -666,6 +666,13 @@ impl ModuleRequirements {
                         match grant {
                             GrantSpec::Capability { name: access }
                                 if name.starts_with("local/")
+                                    && access == exact_module_schema::local::CALL_AUDIO
+                                    && !targets.contains(&"ios") =>
+                            {
+                                continue
+                            }
+                            GrantSpec::Capability { name: access }
+                                if name.starts_with("local/")
                                     && matches!(targets, ["web"] | ["ios"])
                                     && matches!(access.as_str(), "fs.read" | "fs.write") =>
                             {

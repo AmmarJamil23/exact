@@ -485,6 +485,47 @@ granted, the module's view calls `events.camera(mode, receive)` to stream
 frames or scan barcodes. A second presentation while one is pending returns
 a busy error.
 
+### Keep an active iOS call going through screen lock
+
+**Call audio through lock is unverified on a physical iPhone.** Use one
+local provider for a call the user starts in the foreground. Declare both
+requirements in its `module.contract`.
+
+```text
+module:
+  requires media.microphone
+  requires media.microphone.background
+  present join() -> unit
+```
+
+Approve both names in `app.json` and explain why the microphone stays on.
+
+```json
+{
+  "grants": ["media.microphone", "media.microphone.background"],
+  "apple": {
+    "permissions": {
+      "NSMicrophoneUsageDescription": "Talk on a call even while the screen is locked."
+    }
+  }
+}
+```
+
+When the app links the provider, the builder adds `audio` once to
+`UIBackgroundModes`. Leave it out of `host.ios.backgroundModes`. Remove
+the extra grant when the app stops linking the provider. Enabling this
+mode requires a new binary even if the installed app has microphone
+access. Other targets ignore the extra requirement.
+
+Request microphone access from the foreground call. The provider owns
+the shared `AVAudioSession`. Set its category, activate it, handle
+interruptions and release it on hangup or session teardown. The built-in
+`@exact/media` recorder also configures that session and cannot be linked
+alongside this grant. Built-in recording still stops in the background.
+
+This grant provides no incoming-call wake, system call controls or restart
+of capture from the background. The `voip` mode needs a separate proposal.
+
 ### Record a route on iOS
 
 For foreground location, declare `requires geolocation` in `module.contract`,
