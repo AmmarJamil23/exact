@@ -134,6 +134,12 @@ fn expanded_action_calls_fit_a_small_stack() {
     // Reserve room for the CLI. Run first to avoid reusing a larger worker stack.
     let option = "match some(n)\n      case none\n        n = 0\n      case some(x)\n        ";
     check_stack_pass(chain(340, option).0, "lower".into(), 1536);
+    let mut deep = String::new();
+    for level in 1..=32 {
+        deep.push_str("if true\n");
+        deep.push_str(&" ".repeat(4 + level * 2));
+    }
+    check_stack_pass(chain(31, &deep).0, "analyze".into(), 1536);
     let nested = "if true\n      if true\n        if true\n          ";
     check_stack_pass(chain(255, nested).0, "lower".into(), 1536);
     for guard in ["if n < 1\n      ", "match \"go\"\n      case _\n        "] {
@@ -406,6 +412,7 @@ fn check_stack_pass(source: String, pass: String, stack_kib: usize) {
             if pass == "analyze" {
                 small(&mut || {
                     contract_analyze::check_all(&checked).unwrap();
+                    assert!(contract_analyze::warnings(&checked).is_empty());
                 });
                 return;
             }

@@ -20,6 +20,7 @@
 //! its sends run together and each reply lands.
 
 use super::{AnalyzeError, Related};
+use contract_syntax::ast::vnext::StmtMatchArm;
 use contract_syntax::{BinOp, Component, Expr, MutationMode, Span, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -422,40 +423,7 @@ impl<'a> Both<'a> {
                     union(assigned, other_assigned);
                     guard.retain(|f| inner.contains(f) && outer.contains(f));
                 }
-                Stmt::MatchArms { arms, .. } => {
-                    let base_sent = sent.clone();
-                    let base_assigned = assigned.clone();
-                    let mut common_guard = guard.clone();
-                    for (idx, arm) in arms.iter().enumerate() {
-                        let mut arm_guard = guard.clone();
-                        let mut arm_sent = if idx == 0 {
-                            std::mem::take(sent)
-                        } else {
-                            base_sent.clone()
-                        };
-                        let mut arm_assigned = if idx == 0 {
-                            std::mem::take(assigned)
-                        } else {
-                            base_assigned.clone()
-                        };
-                        let bnd = self.binders.len();
-                        for b in arm.pattern.bindings().iter().filter(|b| b.as_str() != "_") {
-                            self.binders.push((b.as_str(), arm.span));
-                        }
-                        self.block(&arm.body, &mut arm_guard, &mut arm_sent, &mut arm_assigned);
-                        self.binders.truncate(bnd);
-                        if idx == 0 {
-                            *sent = arm_sent;
-                            *assigned = arm_assigned;
-                            common_guard = arm_guard;
-                        } else {
-                            union(sent, arm_sent);
-                            union(assigned, arm_assigned);
-                            common_guard.retain(|f| arm_guard.contains(f));
-                        }
-                    }
-                    *guard = common_guard;
-                }
+                Stmt::MatchArms { arms, .. } => self.match_arms(arms, guard, sent, assigned),
                 Stmt::Let { .. }
                 | Stmt::Command { .. }
                 | Stmt::Refresh { .. }
@@ -465,6 +433,38 @@ impl<'a> Both<'a> {
             }
         });
         self.frame = outer;
+    }
+
+    // Start each arm from the same incoming state. Keep the first
+    // result intact until a second alternative needs to join it.
+    fn match_arms(
+        &mut self,
+        arms: &'a [StmtMatchArm],
+        guard: &mut Guard,
+        sent: &mut Made<'a>,
+        assigned: &mut Made<'a>,
+    ) {
+        let mut merged: Option<(Guard, Made<'a>, Made<'a>)> = None;
+        for arm in arms {
+            let mut facts = guard.clone();
+            let (mut sends, mut writes) = (sent.clone(), assigned.clone());
+            let depth = self.binders.len();
+            for b in arm.pattern.bindings().iter().filter(|b| b.as_str() != "_") {
+                self.binders.push((b.as_str(), arm.span));
+            }
+            self.block(&arm.body, &mut facts, &mut sends, &mut writes);
+            self.binders.truncate(depth);
+            if let Some((common, seen, made)) = &mut merged {
+                common.retain(|f| facts.contains(f));
+                union(seen, sends);
+                union(made, writes);
+            } else {
+                merged = Some((facts, sends, writes));
+            }
+        }
+        if let Some(result) = merged {
+            (*guard, *sent, *assigned) = result;
+        }
     }
 
     // Record this write before invalidating guards that read its target.
