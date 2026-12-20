@@ -776,6 +776,7 @@ fn seeded_numeric_indices() {
         "function f(a, x) { let i = x; return parseInt(a[i++], 36) + a[i]; }",
         "function f(a, x) { let i = x; return [a[i++], a[i]].join(''); }",
         "function f(a, x) { let i = x; const head = a[i++]; return head + a[i]; }",
+        "function f(a, x) { let i = x, head; head = a[i++]; return head + a[i]; }",
         "function f(a, x) { let i = x; return a[i++] + a[i]; }",
         "function f(a, x) { let i; return i = x & 7, a[i]; }",
         "function f(a, x) { let i; i = x & 7; return a[i]; }",
