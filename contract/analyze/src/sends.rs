@@ -20,6 +20,7 @@
 //! its sends run together and each reply lands.
 
 use super::{AnalyzeError, Related};
+use contract_syntax::ast::vnext::StmtMatchArm;
 use contract_syntax::{BinOp, Component, Expr, MutationMode, Span, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -383,25 +384,27 @@ struct Both<'a> {
 }
 
 impl<'a> Both<'a> {
+    fn bind(&mut self, arm: &'a StmtMatchArm) -> usize {
+        let depth = self.binders.len();
+        for b in arm.pattern.bindings().iter().filter(|b| b.as_str() != "_") {
+            self.binders.push((b.as_str(), arm.span));
+        }
+        depth
+    }
+
     fn arms(
         &mut self,
-        arms: &'a [contract_syntax::ast::vnext::StmtMatchArm],
+        arms: &'a [StmtMatchArm],
         guard: &mut Guard,
         sent: &mut Made<'a>,
         assigned: &mut Made<'a>,
     ) {
-        if arms.is_empty() {
-            return;
-        }
         let inputs = (std::mem::take(sent), std::mem::take(assigned));
         let mut common_guard = guard.clone();
         for (idx, arm) in arms.iter().enumerate() {
             let mut arm_guard = guard.clone();
             let (mut arm_sent, mut arm_assigned) = inputs.clone();
-            let bnd = self.binders.len();
-            for b in arm.pattern.bindings().iter().filter(|b| b.as_str() != "_") {
-                self.binders.push((b.as_str(), arm.span));
-            }
+            let bnd = self.bind(arm);
             self.block(&arm.body, &mut arm_guard, &mut arm_sent, &mut arm_assigned);
             self.binders.truncate(bnd);
             if idx == 0 {
@@ -456,7 +459,15 @@ impl<'a> Both<'a> {
                     union(assigned, other_assigned);
                     guard.retain(|f| inner.contains(f) && outer.contains(f));
                 }
-                Stmt::MatchArms { arms, .. } => self.arms(arms, guard, sent, assigned),
+                Stmt::MatchArms { arms, .. } => match arms.as_slice() {
+                    [] => {}
+                    [arm] => {
+                        let depth = self.bind(arm);
+                        self.block(&arm.body, guard, sent, assigned);
+                        self.binders.truncate(depth);
+                    }
+                    _ => self.arms(arms, guard, sent, assigned),
+                },
                 Stmt::Let { .. }
                 | Stmt::Command { .. }
                 | Stmt::Refresh { .. }
@@ -570,7 +581,14 @@ pub(super) fn send_assigned(c: &Component) -> Vec<AnalyzeError> {
 
 #[test]
 fn check_sends_through_a_full_chain() {
-    for (depth, guards) in [(1021, 0), (510, 1), (340, 2), (255, 3), (30, 33)] {
+    for (depth, guards, matching) in [
+        (1021, 0, false),
+        (510, 1, false),
+        (340, 2, false),
+        (255, 3, false),
+        (30, 33, false),
+        (113, 8, true),
+    ] {
         let src = "component App\n  mutation saved as shape string\n  action save\n    send saved = update()\n    send saved = update()\n    saved = none\n  view\n    text \"ok\"\n";
         let mut file = contract_syntax::parse(src).unwrap();
         let root = &mut file.components[0];
@@ -587,11 +605,27 @@ fn check_sends_through_a_full_chain() {
             };
             action.body = vec![call];
             for _ in 0..guards {
-                action.body = vec![Stmt::If {
-                    cond: Expr::Bool(true, action.span),
-                    then: std::mem::take(&mut action.body),
-                    otherwise: vec![],
-                    span: action.span,
+                let span = action.span;
+                let body = std::mem::take(&mut action.body);
+                let value = Expr::Bool(true, span);
+                action.body = vec![if matching {
+                    Stmt::MatchArms {
+                        subject: value,
+                        outcome: None,
+                        arms: vec![StmtMatchArm {
+                            pattern: contract_syntax::MatchPattern::Wildcard,
+                            body,
+                            span,
+                        }],
+                        span,
+                    }
+                } else {
+                    Stmt::If {
+                        cond: value,
+                        then: body,
+                        otherwise: vec![],
+                        span,
+                    }
                 }];
             }
         }
