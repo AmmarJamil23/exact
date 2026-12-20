@@ -94,8 +94,8 @@ you plan to use.
 ## Keep files between launches
 
 Run `exact module install storage` and grant `storage.files` in `app.json`.
-In `app.ts`, give each pending edit a unique ID, such as a lowercase UUID.
-Reuse the ID only for retries of the same edit.
+Put this helper in `queue.ts` and import `enqueue` from `"./queue"` in `app.ts`.
+Give each edit a unique lowercase UUID. Reuse it only to retry that edit.
 
 ```ts
 import { writeFile } from "local/storage";
