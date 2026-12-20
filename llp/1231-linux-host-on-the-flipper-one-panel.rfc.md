@@ -178,13 +178,12 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - The app likewise gives the host what Back does when it has no step left. On the Flipper One the requests (the background, the keyboard) are HTTP's form over the socket in `FLIPCTL_SOCKET`, and live with the app, not the host (D7). An app started outside the interface has no socket: Back at its first screen ends it, and a field's keyboard is put away with nothing.
 - **D9. Pictures.** A session boots with the links that admit images. An image reaches the host as a box and the name of its source, and the app gives the picture for a source: pixels as scene colours, drawn over the box with each of the box's pixels taking the picture's nearest, so a picture the size of its box is drawn pixel for pixel. An app that draws (a graph, a spectrum, a camera's frame) wakes the loop when it has a new picture; the session asks for it as it settles, and a source that gives nothing keeps its last (`1231/pictures`).
 
-  Fit the picture inside the border in layout units. Clip each row to the
-  inherited clip and both rounded edges of the border. A wide border on
-  one side can leave an inset narrower than the opposite corner. Use the
-  same physical radii and widths as the border painter so the edges meet
-  even at 125% scale. Measure source coordinates from the full fitted
-  picture so cropping keeps the same samples. When the widths match,
-  each visible column maps directly to its source column.
+  Fit inside the border in layout units. Clip each row to the inherited
+  clip and both rounded border edges. Use the border painter’s physical
+  radii and widths so wide borders and fractional scales leave no gaps.
+  Map each destination pixel centre to the nearest source pixel in the
+  full fitted picture. Resolve ties up or left. Clipping preserves samples.
+  Equal dimensions map directly.
 
 - **D10. A keyboard to type on.**
   - Recognize the [media key names](https://www.w3.org/TR/uievents-key/#keys-multimedia) `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaTrackNext` and `MediaTrackPrevious` in button shortcuts. A platform can send them through the desktop keyboard path (LLP 1197 D1).

@@ -107,6 +107,24 @@ fn the_same_picture_fits_each_box_and_stays_inside_it() {
     assert_eq!(row(17), [white, black, black, white]);
     assert_eq!(row(18), [black, black, black, white]);
     assert_eq!(row(23), [0xff0000, grey, black, black]);
+
+    // Each pixel in the cover box samples the centre of a 3 × 3 block.
+    let mut pixels = vec![GREY; 36];
+    pixels[7] = BLACK;
+    drawn.borrow_mut().next = Some(Picture {
+        width: 6,
+        height: 6,
+        pixels,
+    });
+    assert_eq!(at(&mut host, 0, 4), black);
+    assert_eq!(at(&mut host, 1, 4), grey);
+
+    drawn.borrow_mut().next = Some(Picture {
+        width: u32::MAX,
+        height: 1,
+        pixels: vec![BLACK],
+    });
+    assert_eq!(at(&mut host, 0, 4), white, "invalid cover picture");
 }
 
 #[test]
@@ -176,23 +194,7 @@ fn picture_alpha_combines_with_each_box_and_its_parent() {
 }
 
 #[test]
-fn a_bad_picture_cannot_overflow_its_cover_box() {
-    let (mut host, drawn) = boot(
-        r#"component App
-  view
-    image "scope" width=4 height=4 object-fit="cover" aria-label="Cover"
-"#,
-    );
-    drawn.borrow_mut().next = Some(Picture {
-        width: u32::MAX,
-        height: 1,
-        pixels: vec![BLACK],
-    });
-    assert_eq!(at(&mut host, 0, 0), 0xff_ffff);
-}
-
-#[test]
-fn a_new_picture_replaces_the_last_and_none_keeps_it() {
+fn seeded_a_picture_one_pixel_different_is_seen() {
     let (mut host, drawn) = boot(PAGE);
     drawn.borrow_mut().next = Some(picture([BLACK; 8]));
     assert_eq!(at(&mut host, 0, 0), 0x00_0000);
@@ -200,6 +202,14 @@ fn a_new_picture_replaces_the_last_and_none_keeps_it() {
     host.settle().unwrap();
     assert!(!host.stale(), "nothing new was given: no frame is due");
     assert_eq!(at(&mut host, 0, 0), 0x00_0000, "the last picture stays");
+    let first = host.frame().unwrap().pixels.clone();
+    let mut next = [BLACK; 8];
+    next[7] = GREY;
+    drawn.borrow_mut().next = Some(picture(next));
+    host.settle().unwrap();
+    let second = &host.frame().unwrap().pixels;
+    let changed = first.iter().zip(second).filter(|(a, b)| a != b).count();
+    assert_eq!(changed, 4, "one picture pixel covers two rows and columns");
     drawn.borrow_mut().next = Some(picture([GREY; 8]));
     host.settle().unwrap();
     assert!(host.stale(), "a new picture is to be shown");
@@ -216,23 +226,6 @@ fn a_picture_goes_with_its_image() {
     let asked = drawn.borrow().asked.len();
     host.settle().unwrap();
     assert_eq!(drawn.borrow().asked.len(), asked, "no requests after hide");
-}
-
-/// The image was eight by four: a picture one pixel different must show, so a painter
-/// that drew the first picture again is refused.
-#[test]
-fn seeded_a_picture_one_pixel_different_is_seen() {
-    let (mut host, drawn) = boot(PAGE);
-    drawn.borrow_mut().next = Some(picture([BLACK; 8]));
-    host.settle().unwrap();
-    let first = host.frame().unwrap().pixels.clone();
-    let mut next = [BLACK; 8];
-    next[7] = GREY;
-    drawn.borrow_mut().next = Some(picture(next));
-    host.settle().unwrap();
-    let second = &host.frame().unwrap().pixels;
-    let changed = first.iter().zip(second).filter(|(a, b)| a != b).count();
-    assert_eq!(changed, 4, "one picture pixel covers two rows and columns");
 }
 
 #[test]

@@ -540,12 +540,19 @@ impl Frame {
         if w == 0 || h == 0 || w.checked_mul(h) != Some(src.pixels.len()) {
             return;
         }
-        let width = dest.w as usize;
+        // Map the destination centre to the nearer source pixel, rounding ties down.
+        let nearest = |i: usize, size: usize, span: i32| {
+            if size == span as usize {
+                return i;
+            }
+            let size = size as u64;
+            ((i as u64 * size + (size - 1) / 2) / span as u64) as usize
+        };
         self.rows(mask, clip.within(dest), |x, y, row| {
-            let src_y = (y - dest.y) as usize * h / dest.h as usize;
+            let src_y = nearest((y - dest.y) as usize, h, dest.h);
             let samples = &src.pixels[src_y * w..][..w];
             for (dx, pixel) in ((x - dest.x) as usize..).zip(row) {
-                let src_x = if w == width { dx } else { dx * w / width };
+                let src_x = nearest(dx, w, dest.w);
                 blend(pixel, faded(samples[src_x], alpha));
             }
         });
