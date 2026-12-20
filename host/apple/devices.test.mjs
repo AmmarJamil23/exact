@@ -169,6 +169,19 @@ async function keepingToolchain(body) {
   }
 }
 
+test('a phone drive keeps its target when a simulator shares its name or another device is named after its UDID', () => keepingToolchain(async () => {
+  const { phone } = await import('./devices.mjs');
+  const dir = mkdtempSync(resolve(tmpdir(), 'phone-pick-'));
+  try {
+    const device = (udid, name, reality = 'physical') => ({ hardwareProperties: { udid, reality }, deviceProperties: { name } });
+    const devices = [device('S', 'Lab', 'simulated'), device('B', 'A'), device('A', 'Lab')];
+    writeFileSync(resolve(dir, 'xcrun'), `#!/bin/sh\necho '${JSON.stringify({ result: { devices } })}' > "$5"\n`, { mode: 0o755 });
+    process.env.PATH = `${dir}:${process.env.PATH}`;
+    const target = phone('Lab');
+    expect([target.udid, phone('A').udid, phone('S').udid]).toEqual(['A', 'A', 'S']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}));
+
 // The phone's runner is built from the iPhoneOS platform of the Xcode a drive uses.
 const XCODE = '/Applications/Xcode.app/Contents/Developer';
 const phoneSdk = () => spawnSync('xcrun', ['--sdk', 'iphoneos', '--show-sdk-path'], { encoding: 'utf8', env: { ...process.env, DEVELOPER_DIR: developerDir() } }).status === 0;

@@ -1089,11 +1089,15 @@ export function phones() {
   return list;
 }
 
-/** The phone to use: `pick` (a udid or a name; EXACT_PHONE by default), else a reachable phone, else the one phone this Mac knows — the bundle is built and signed for it either way; installing needs it connected (`reachable`). Unpicked, a simulator devicectl lists is no phone. With `tv`, the same choice among physical Apple TVs. */
+// A drive pins its choice by UDID for the launch. A device name must never redirect that lookup.
+// Prefer a physical phone by name. A simulator needs an explicit pick and is never a TV target.
 export function phone(pick = process.env.EXACT_PHONE, { tv = false } = {}) {
-  const named = phones().filter((d) => !tv || (!d.simulated && /Apple TV/.test(d.model ?? ''))), all = pick ? named : named.filter((d) => !d.simulated);
-  const dev = pick ? all.find((d) => d.udid === pick || d.id === pick || d.name === pick) : all.find((d) => d.reachable) ?? (all.length === 1 ? all[0] : null);
-  if (!dev) throw new Error(pick ? `no phone ${pick} (xcrun devicectl list devices)` : `no phone is known to this Mac (${all.length ? all.map((d) => `${d.name}, not connected`).join('; ') : 'xcrun devicectl list devices shows none'}): plug one in, unlock it, and trust this Mac`);
+  const candidates = phones().filter(d => !tv || (!d.simulated && /Apple TV/.test(d.model)));
+  const physical = candidates.filter(d => !d.simulated);
+  const dev = pick
+    ? candidates.find(d => d.udid === pick || d.id === pick) ?? physical.find(d => d.name === pick) ?? candidates.find(d => d.name === pick)
+    : physical.find(d => d.reachable) ?? (physical.length === 1 ? physical[0] : null);
+  if (!dev) throw new Error(pick ? `no phone ${pick} (xcrun devicectl list devices)` : `no phone is known to this Mac (${physical.length ? physical.map((d) => `${d.name}, not connected`).join('; ') : 'xcrun devicectl list devices shows none'}): plug one in, unlock it, and trust this Mac`);
   return dev;
 }
 
