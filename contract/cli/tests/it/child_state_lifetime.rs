@@ -598,32 +598,36 @@ component Clock(idle: number):
     }
 }
 
+/// The clock uses names the page also defines. Only the child's gate is open.
 #[test]
 fn a_childs_task_reads_the_gate_key_delay_and_live_props_of_its_use() {
     let mut r = boot(
         r#"component App:
   state amount = 3
-  state ready = false
+  state running = false
+  state turn = 0
+  state period = 500
   action tick:
     amount = 9
   view:
     Clock(step=amount)
 component Clock(step: number):
-  state version = 1
+  state delay = 100
   state n = 0
-  derive ready = n == 0
-  derive generation = version
-  derive delay = version * 100
   action tick:
     n = n + step
   action restart:
-    version = version + 1
-  task refresh when ready key=generation:
-    after(delay, tick)
+    delay = delay + 100
+  derive running = n == 0
+  derive turn = delay / 100
+  derive period = delay
+  task refresh when running key=turn:
+    after(period, tick)
   view:
     text(n.toString(), testId="clock", press=restart, role="button")
 "#,
     );
+    assert_eq!(r.timer_due_ms(), Some(100.0));
     r.advance_timed(50.0);
     press(&mut r, "clock").unwrap();
     r.act("tick", vec![]).unwrap();

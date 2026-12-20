@@ -494,8 +494,24 @@ fn child_derive_dags_and_long_derive_chains_fit_a_small_stack() {
             n - 1
         )
     };
+    let timer = linear_child(128, false).replace(
+        "  view\n    text `${d127}`",
+        "  state n = 0
+  action tick
+    n = n + 1
+  task refresh when GATE
+    every(1000, tick)
+  view
+    text `${n}`",
+    );
+    let local = "(match some(true) { case some(d127) => d127, case none => false })";
     let started = std::time::Instant::now();
     assert_small_stack(vec![
+        (
+            timer.replace("GATE", "d127 > 0"),
+            Some("syntax-derive-depth"),
+        ),
+        (timer.replace("GATE", local), None),
         (conditional, Some("syntax-derive-size")),
         (linear_child(3_000, false), Some("syntax-derive-depth")),
         (linear_child(3_000, true), Some("syntax-derive-depth")),

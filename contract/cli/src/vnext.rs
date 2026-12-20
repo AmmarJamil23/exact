@@ -1229,10 +1229,7 @@ fn component_readers(c: &contract_syntax::Component, target: &str) -> Vec<String
     }
     for t in &c.tasks {
         if t.timer.1 == target
-            || collect_ident_refs(&t.timer.0).iter().any(|n| n == target)
-            || t.gate
-                .iter()
-                .chain(&t.key)
+            || t.inputs()
                 .any(|e| collect_ident_refs(e).iter().any(|n| n == target))
         {
             readers.push(format!("task:{}", t.name));

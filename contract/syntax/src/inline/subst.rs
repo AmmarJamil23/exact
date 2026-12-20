@@ -41,7 +41,7 @@ impl SubstitutionValue for Expr {
         }
     }
     fn free_names(&self, out: &mut BTreeSet<String>) {
-        free_names(self, &mut Vec::new(), out)
+        out.extend(self.free_reads().map(|(name, _)| name.to_owned()));
     }
 }
 
@@ -718,22 +718,6 @@ pub(super) fn subst_stmts(
         s.leave();
     }
     out
-}
-
-/// Add the names free in `e` (a call's head included: substitution
-/// replaces it too), skipping those `bound` holds.
-fn free_names(e: &Expr, bound: &mut Vec<String>, out: &mut BTreeSet<String>) {
-    if let Expr::Ident(n, _) | Expr::Call(n, _, _) = e {
-        if !bound.contains(n) {
-            out.insert(n.clone());
-        }
-    }
-    for (child, binds) in e.scoped_operands() {
-        let depth = bound.len();
-        bound.extend(binds.iter().map(String::from));
-        free_names(child, bound, out);
-        bound.truncate(depth);
-    }
 }
 
 /// Whether `name` is written anywhere in `e`, free or bound.

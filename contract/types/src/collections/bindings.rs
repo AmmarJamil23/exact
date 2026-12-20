@@ -128,11 +128,7 @@ impl Collections {
         }
         for task in &component.tasks {
             let options = task.options.iter().map(|(_, expr, _)| expr);
-            for expr in std::iter::once(&task.timer.0)
-                .chain(&task.gate)
-                .chain(&task.key)
-                .chain(options)
-            {
+            for expr in task.inputs().chain(options) {
                 expression(expr)?;
             }
         }

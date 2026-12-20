@@ -17,6 +17,10 @@ impl<T: Copy, const N: usize> Stack<T, N> {
         }
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.used + self.overflow.len()
+    }
+
     pub(crate) fn push(&mut self, item: T) {
         if self.used < N {
             self.inline[self.used] = item;

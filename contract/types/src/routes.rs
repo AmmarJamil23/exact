@@ -1354,8 +1354,7 @@ fn calls<'a>(file: &'a File, function: &str) -> Vec<&'a Expr> {
             statements(&action.body, &mut roots);
         }
         for task in &c.tasks {
-            roots.push(&task.timer.0);
-            roots.extend(task.gate.iter().chain(task.key.iter()));
+            roots.extend(task.inputs());
             roots.extend(task.options.iter().map(|o| &o.1));
         }
         for sequence in &c.sequences {
