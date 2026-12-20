@@ -968,7 +968,7 @@ test('replacing a watched file with an old directory invalidates freshness', asy
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
-test('watch digests pick up an output alias retarget on the next observation', async () => {
+test('Windows watches trace a shared parent once per launch and pick up source and output retargets', async () => {
   const {bakeSourceInputs, pendingSourceInputs} = await import('./cargo-dep-info.mjs');
   const dir = realpathSync(mkdtempSync(resolve(tmpdir(), 'source-output-alias-')));
   try {
@@ -981,7 +981,20 @@ test('watch digests pick up an output alias retarget on the next observation', a
       return source;
     });
     const linkOutput = target => symlinkSync(target, output, process.platform === 'win32' ? 'junction' : 'dir');
-    linkOutput(first);
+    // Identical bytes on both sides. Only the parent link changes.
+    for (const root of [first, second]) writeFileSync(resolve(root, 'other.ts'), 'source');
+    const siblings = ['entry.contract', 'other.ts'].map(name => resolve(output, name));
+    const hashes = new Map();
+    linkOutput(second);
+    const shared = bakeSourceInputs({dir:first, manifest:{}}, siblings, []);
+    {
+      using reads = spyOn(fs, 'readlinkSync');
+      expect(pendingSourceInputs(shared, hashes)).toEqual([]);
+      expect(reads.mock.calls.filter(([path]) => path === output)).toHaveLength(1);
+    }
+    rmSync(output); linkOutput(first);
+    expect(pendingSourceInputs(shared, hashes)).toEqual(siblings);
+
     const record = bakeSourceInputs(app, paths, [output]);
     expect(pendingSourceInputs(record)).toEqual([]);
     writeFileSync(paths[0], 'ignored output');
