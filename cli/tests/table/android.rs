@@ -255,7 +255,7 @@ fn immediate_changes_and_scale_timing_pass() {
 }
 
 #[test]
-fn android_and_preview_admit_open_url_without_a_reply() {
+fn mobile_and_preview_admit_open_url_without_a_reply() {
     let check = |host: &str, args: &str, manifest: &[u8]| {
         let source = format!(
             "component App:\n  action go:\n    openURL(\"https://example.org\")\n    openURL({args})\n  view:\n    button id=\"status\" press=go:\n      text \"Settings\"\n"
@@ -267,19 +267,20 @@ fn android_and_preview_admit_open_url_without_a_reply() {
         .0
     };
     let app = br#"{"app":{"id":"org.exact.settings","name":"Settings"}}"#;
-    for host in ["android", "--strict"] {
+    for host in ["android", "--strict", "ios"] {
         let open = check(host, "\"app-settings:\"", app);
         assert_eq!(open.verdict, super::Verdict::Pass, "{:?}", open.findings);
         let reply = check(host, "\"https://example.com\", \"status\"", app);
         let key = "command.openURL.reply";
         assert_eq!(finding_sites(&reply, key), [("app.contract", 4)]);
-        assert!(
-            finding(&reply, key)
-                .and_then(|d| d.expected.as_deref())
-                .is_some_and(|hint| hint.contains("Call openURL(url)")),
-            "{:?}",
-            reply.findings
-        );
+        assert_eq!(reply.findings.len(), 1, "{:?}", reply.findings);
+        let issue = &reply.findings[0];
+        if host == "ios" {
+            assert!(issue.message.contains("call openURL(url)"));
+        } else {
+            let hint = issue.expected.as_deref().unwrap();
+            assert!(hint.contains("Call openURL(url)"));
+        }
     }
     let world = check(
         "android",

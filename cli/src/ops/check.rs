@@ -461,7 +461,7 @@ pub(super) fn check_source(
             }
         }
         if let Some((mut missing, mut sites)) = gaps {
-            admit::prefer_style_refusals(&mut missing, &mut sites, &ios_refusals);
+            admit::prefer_ios_refusals(&mut missing, &mut sites, &ios_refusals);
             admit::push_admission_missing(
                 &ctx,
                 &missing,

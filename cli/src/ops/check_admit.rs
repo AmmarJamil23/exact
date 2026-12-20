@@ -80,12 +80,16 @@ fn binding_repair(key: &str) -> Option<&'static str> {
     })
 }
 
-/// Remove only the computed bindings for which UIKit gives a specific repair.
-pub(super) fn prefer_style_refusals(
+/// Prefer the UIKit repair for a URL reply or a particular computed style.
+pub(super) fn prefer_ios_refusals(
     missing: &mut BTreeMap<String, usize>,
     sites: &mut Sites,
     refusals: &[exact_apple_tool::IosAdmissionRefusal],
 ) {
+    const REPLY: &str = "command.openURL.reply";
+    if refusals.iter().any(|r| r.key.as_deref() == Some(REPLY)) {
+        missing.remove(REPLY);
+    }
     const KEY: &str = "style-binding.computed";
     let (Some(count), Some(ids)) = (missing.get_mut(KEY), sites.get_mut(KEY)) else {
         return;
