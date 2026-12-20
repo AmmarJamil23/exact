@@ -47,7 +47,7 @@ component Stack:
             text "No cold entry of home fetches it" testId="item-first-5"
             button press=back testId="back":
               text "Back"
-        if e.name == "item":
+        if "item" == e.name:
           column testId="item-second-view":
             text "Second stack item view" testId="item-second"
             text `Second stack view of ${e.params.id}` testId="item-second-id"

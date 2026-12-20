@@ -11,7 +11,7 @@
 //! A document loads its own routes before activation.
 use super::data_library::{read, splice, through};
 use crate::{census::Census, plan::Plan};
-use exact_plan::{Opcode as O, RegionKind, Stdlib, StrId};
+use exact_plan::{Opcode as O, RegionKind, Stdlib};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A route module's handle on the library.
@@ -43,14 +43,15 @@ fn direct<'p>(plan: &'p Plan, id: usize) -> Option<&'p str> {
     if let Some(name) = super::direct_name_guard(plan, row.subject) {
         return Some(name);
     }
-    let test = exact_plan::bytecode::instructions(plan.code(row.subject))
-        .map(|i| i.map(|i| (i.op, i.args[0])))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let [entry @ .., (O::Str, name), (O::Eq, _), (O::Return, _)] = test.as_slice() else {
-        return None;
+    let ops = exact_plan::bytecode::instructions(plan.code(row.subject))
+        .map(|op| op.ok().map(|i| (i.op, i.args[0])))
+        .collect::<Option<Vec<_>>>()?;
+    let (entry, index) = match ops.as_slice() {
+        [entry @ .., (O::Str, n), (O::Eq, _), (O::Return, _)]
+        | [(O::Str, n), entry @ .., (O::Eq, _), (O::Return, _)] => (entry, *n as usize),
+        _ => return None,
     };
-    let name = plan.str(StrId(*name as u32));
+    let name = plan.strings.get(index)?;
     #[cfg(test)]
     if plan.facts.publication_work.any_route_test {
         return Some(name);
@@ -97,11 +98,8 @@ impl RouteTargets {
             return;
         };
         if self.seen.is_empty() {
-            let names: BTreeSet<String> = plan
-                .routes
-                .iter()
-                .map(|r| plan.str(r.name).into())
-                .collect();
+            let routes = plan.routes.iter().map(|r| plan.str(r.name).to_owned());
+            let names = BTreeSet::from_iter(routes);
             for (id, row) in plan.regions.iter().enumerate() {
                 if row.kind != RegionKind::When {
                     continue;
