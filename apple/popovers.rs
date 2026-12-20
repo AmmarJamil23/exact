@@ -168,15 +168,22 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             && word(id, AccessibilityRole).as_deref() == Some("link")
             && handles(&n, EventKind::Contextmenu)
     };
+    // Conditional names can swap without colliding. Reserve a name only
+    // when the other menu uses it on every branch.
+    let valid_id = |id, reserved: Option<String>| {
+        prop(id, Id).is_some_and(|b| {
+            let mut invalid = false;
+            exact_core_plan::closed_string_words(plan, &b, |name| {
+                invalid |= name.is_empty() || Some(name) == reserved.as_deref()
+            });
+            !invalid
+        })
+    };
     let menu = |id| {
         plan.node(id).node_type == NodeType::View as u8
             && word(id, Popover).as_deref() == Some("auto")
             && word(id, AccessibilityRole).as_deref() == Some("menu")
-            && prop(id, Id).is_some_and(|b| {
-                let mut empty = false;
-                exact_core_plan::closed_string_words(plan, &b, |name| empty |= name.is_empty());
-                !empty
-            })
+            && valid_id(id, None)
     };
     let binding = |id, key| {
         let (code, owner) = plan.read_code_at(prop(id, key)?.expr);
@@ -388,6 +395,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 || plan.node(inner).parent != Some(root)
                 || !context_routes.insert(route)
                 || Some(id_code) == expr(inner, Id)
+                || !valid_id(inner, word(root, Id))
+                || !valid_id(root, word(inner, Id))
             {
                 continue;
             }

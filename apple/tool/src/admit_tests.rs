@@ -1008,6 +1008,18 @@ component App:
         admit_ios_plan(&plan, dir.path(), false).is_ok()
     };
     assert!(admits(source));
+    let names = |parent, child| {
+        admits(
+            &source
+                .replace("`card-${i}`", parent)
+                .replace("`inner-${e.id}`", child),
+        )
+    };
+    let fixed = r#""card""#;
+    let variable = r#"(saved == "" ? "card" : "more")"#;
+    assert!(!names(fixed, variable));
+    assert!(!names(variable, fixed));
+    assert!(names(variable, r#"(saved == "" ? "more" : "card")"#));
     // Removing the wrapper puts a menu in each row of the same visit.
     let repeated = source.replace("          column:\n", "");
     let pair = r#"["Lake", "City"]"#;
