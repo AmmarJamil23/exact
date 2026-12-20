@@ -402,15 +402,7 @@ fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<Ref
     use AstKind::{FormalParameter, VariableDeclaration, VariableDeclarator};
     let nodes = semantic.nodes();
     let scopes = semantic.scoping();
-    let guarded: HashSet<_> = nodes
-        .iter()
-        .filter_map(|n| checked_read(n.kind()))
-        .collect();
-    let mut numbers = HashSet::new();
-    let mut names = HashSet::new();
-    let mut uses = HashMap::new();
-    // Initializers need earlier candidates. A later write can copy a cursor back.
-    for symbol in scopes.symbol_ids() {
+    let binding = |symbol| {
         let decl = semantic.symbol_declaration(symbol);
         let (kind, init) = match (decl.kind(), nodes.parent_kind(decl.id())) {
             (VariableDeclarator(d), VariableDeclaration(v)) if !v.declare => (
@@ -419,14 +411,32 @@ fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<Ref
             ),
             // Strict module parameters have no alias through arguments.
             (FormalParameter(_), _) => (Let, None),
-            _ => continue,
+            _ => return None,
         };
         let scope = scopes.symbol_scope_id(symbol);
         if scopes.scope_flags(scope).is_ts_module_block()
             || !scopes.symbol_redeclarations(symbol).is_empty()
         {
-            continue;
+            return None;
         }
+        Some((decl, scope, kind, init))
+    };
+    // A closure can check a captured variable declared after the closure.
+    let guarded: HashSet<_> = nodes
+        .iter()
+        .filter_map(|n| {
+            let read = checked_read(n.kind())?;
+            let (_, scope, kind, _) = binding(scopes.get_reference(read).symbol_id()?)?;
+            (scope != scopes.root_scope_id() || kind == Const).then_some(read)
+        })
+        .collect();
+    let mut numbers = guarded.clone();
+    let mut names = HashSet::new();
+    let mut uses = HashMap::new();
+    for symbol in scopes.symbol_ids() {
+        let Some((decl, scope, kind, init)) = binding(symbol) else {
+            continue;
+        };
         let refs = scopes.get_resolved_reference_ids(symbol);
         let writes = || {
             scopes
@@ -442,7 +452,6 @@ fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<Ref
                 continue;
             }
         }
-        numbers.extend(refs.iter().filter(|&id| guarded.contains(id)));
         let mut record = |id| {
             uses.entry(id).or_insert_with(Vec::new).push(symbol);
             true
