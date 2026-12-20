@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -348,11 +348,6 @@
+@@ -352,11 +352,6 @@
          let _existing_pin;
          let prepared = if let Some(existing) = &existing {
              _existing_pin = pin(existing)?;

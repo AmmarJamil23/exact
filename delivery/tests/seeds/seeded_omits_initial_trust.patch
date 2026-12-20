@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -160,7 +160,7 @@
+@@ -164,7 +164,7 @@
                      match store.stored_trust()? {
                          Some(trust) if trust != store.bootstrap => return Ok((store, lock, boot)),
                          Some(_) => {}

@@ -1,6 +1,6 @@
 --- a/delivery/src/host.rs
 +++ b/delivery/src/host.rs
-@@ -402,7 +402,8 @@
+@@ -405,7 +405,8 @@
          self.live_attempt = None;
          self.first_pixel_ms = None;
          let active = next.active;

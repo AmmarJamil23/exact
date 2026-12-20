@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -572,7 +572,8 @@
+@@ -575,7 +575,8 @@
          };
          let directory = self.release_directory(id.manifest_sha256)?;
          let _candidate_pin = pin(&directory)?;

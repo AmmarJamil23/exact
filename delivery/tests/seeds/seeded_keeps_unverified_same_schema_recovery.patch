@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -1074,6 +1074,12 @@
+@@ -1084,6 +1084,12 @@
              ));
          }
          let active = boot.active.filter(|_| boot.stable);

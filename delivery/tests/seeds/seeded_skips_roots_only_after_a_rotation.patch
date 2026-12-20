@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -302,7 +302,8 @@
+@@ -306,7 +306,8 @@
              verify_root_chain(state, update.now, chain, &verifier, Default::default())
          };
          let mut roots = update.root_chain;

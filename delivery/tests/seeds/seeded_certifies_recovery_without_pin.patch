@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -1040,6 +1040,8 @@
+@@ -1050,6 +1050,8 @@
 
      pub(crate) fn verify_recovery(&self, release: Release) -> Result<record::Lock> {
 -        let (directory, pin) = self.pin_release(release)?;

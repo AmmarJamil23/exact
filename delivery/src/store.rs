@@ -40,7 +40,10 @@ pub struct Selection {
     activation: u64,
 }
 
+type PlanCheck = (&'static str, Box<dyn Fn(&[u8]) -> bool + Send + Sync>);
+
 pub struct Delivery {
+    pub(crate) plan_check: Option<PlanCheck>,
     pub(crate) root: PathBuf,
     owner: BlobDigest,
     binary: BlobDigest,
@@ -125,6 +128,7 @@ impl Delivery {
             root,
             owner,
             binary,
+            plan_check: None,
             envelope,
             embedded: embedded.schema,
             embedded_assets: embedded.assets,
@@ -526,7 +530,7 @@ impl Delivery {
         expected: Selection,
         now: impl FnOnce() -> Option<u64>,
     ) -> Result<()> {
-        self.activate_checked(id, schema_version, Some(expected), None, now)
+        self.activate_checked(id, schema_version, Some(expected), now)
     }
 
     /// Samples Unix time after verifying the candidate and its recovery.
@@ -536,15 +540,14 @@ impl Delivery {
         schema_version: u32,
         now: impl FnOnce() -> Option<u64>,
     ) -> Result<()> {
-        self.activate_checked(id, schema_version, None, None, now)
+        self.activate_checked(id, schema_version, None, now)
     }
 
-    pub(crate) fn activate_checked(
+    fn activate_checked(
         &mut self,
         id: ReleaseId,
         schema_version: u32,
         expected: Option<Selection>,
-        check: Option<&crate::host::PlanCheck>,
         now: impl FnOnce() -> Option<u64>,
     ) -> Result<()> {
         let count = self.quarantine_count()?;
@@ -588,8 +591,15 @@ impl Delivery {
             self.check_migration(&before, manifest.schema, schema_version)?
         };
         // Run the installed constructor outside the transaction, with the candidate pinned.
-        let refused = match check {
-            Some(check) if !repair => !check(&self.root, &manifest)?,
+        let refused = match self.plan_check.as_ref() {
+            Some(&(name, ref check)) if !repair => {
+                let assets = &manifest.assets;
+                let blob = *assets
+                    .get(name)
+                    .ok_or_else(|| Error::MissingAsset(name.into()))?;
+                let file = open_blob(&self.root, blob.sha256)?.ok_or(Error::MissingBlobs)?;
+                !check(&crate::assets::snapshot(file, blob)?)
+            }
             _ => false,
         };
         let (_lock, mut boot, _) = self.lock_boot(Some(schema_version))?;

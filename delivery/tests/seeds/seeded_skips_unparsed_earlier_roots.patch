@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -306,7 +306,7 @@
+@@ -310,7 +310,7 @@
              // An entry before the held root is parsed and never verified or adopted: the held
              // root is the anchor, and a publication can leave the entry out (LLP 1172.014 E3).
              let earlier = |(back, root): (usize, &&[u8])| {
