@@ -161,9 +161,12 @@ export function keyStore(name, indexedDB, say) {
   };
 }
 
-// WebKit can grant a lock before it delivers a peer's writes. Ask the storage process on both
-// sides of the handoff. If denied, the lock and task ordering still apply.
-async function sync() { try { await navigator.storage?.persisted?.(); } catch {} }
+// WebKit can grant the next lock before delivering a write. Wait for either storage query on both sides.
+async function sync() {
+  for (const query of ['persisted', 'estimate']) {
+    try { await navigator.storage?.[query](); return; } catch {}
+  }
+}
 // Give Firefox a task boundary to publish the write before releasing the lock.
 function publish() {
   return new Promise(resolve => {
@@ -213,7 +216,6 @@ export function exclusiveSecret(store, prefix, name, work) {
     }
   });
 }
-
 
 /** Automatic retries must share the lease; a value check alone races another tab. */
 export async function retrySecretWrite(key, current, write, locks = globalThis.navigator?.locks) {
