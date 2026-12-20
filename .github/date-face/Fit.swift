@@ -16,46 +16,57 @@ private func check(
 }
 
 @MainActor enum Capture {
-  enum Place: String, CaseIterable { case baseline, update, each, children, implicit, mounted }
+  enum Place: String, CaseIterable {
+    case baseline, update, contextual, compatible, combined, parent, explicitSymbol, mounted
+  }
   static var place = Place.baseline
   static weak var screen: UIView?
   static var sampled: Detached?
+  static var icon: ImageFit?
 
   static func stage(_ view: UIButton) -> () -> Void {
     sampled = nil
+    icon = nil
+    let parent = place == .parent ? UIView() : nil
+    if let parent {
+      parent.traitOverrides.preferredContentSizeCategory =
+        view.traitOverrides.preferredContentSizeCategory
+      parent.traitOverrides.legibilityWeight = view.traitOverrides.legibilityWeight
+      parent.traitOverrides.displayScale = view.traitOverrides.displayScale
+      parent.updateTraitsIfNeeded()
+      parent.addSubview(view)
+    }
     if place == .mounted {
       view.isHidden = true
       view.accessibilityElementsHidden = true
       screen!.addSubview(view)
     }
     view.updateTraitsIfNeeded()
-    return { view.removeFromSuperview() }
-  }
-
-  static func configured(_ button: UIButton) {
-    switch place {
-    case .each: button.updateTraitsIfNeeded()
-    case .children:
-      button.updateTraitsIfNeeded()
-      button.imageView?.updateTraitsIfNeeded()
-      button.titleLabel?.updateTraitsIfNeeded()
-    default: break
-    }
+    return { withExtendedLifetime(parent) { view.removeFromSuperview() } }
   }
 
   static func leading(_ value: CGFloat) -> CGFloat {
     place == .baseline ? value : max(0, value)
   }
 
-  static func imageStyle(_ requested: UIImage.SymbolConfiguration) -> UIImage.SymbolConfiguration? {
-    place == .implicit ? nil : requested
+  static func imageFit(_ button: UIButton, _ fit: CGSize) {
+    guard let view = button.imageView, let image = view.image else { return }
+    let frame = view.convert(view.bounds, to: button)
+    icon = ImageFit(
+      fit: [fit.width, fit.height], view: [frame.minX, frame.minY, frame.width, frame.height],
+      image: [image.size.width, image.size.height],
+      weight: view.traitCollection.legibilityWeight.rawValue)
   }
 
   static func record(_ button: UIButton, _ font: UIFont) {
     let actual = button.traitCollection
+    let ambient = UITraitCollection.current
     sampled = Detached(
       mounted: button.window != nil, actualCategory: actual.preferredContentSizeCategory.rawValue,
-      actualWeight: actual.legibilityWeight.rawValue, pointSize: font.pointSize, font: font.fontName)
+      actualWeight: actual.legibilityWeight.rawValue, pointSize: font.pointSize,
+      font: font.fontName,
+      ambientCategory: ambient.preferredContentSizeCategory.rawValue,
+      ambientWeight: ambient.legibilityWeight.rawValue)
   }
 
   static var fits = 0
@@ -117,10 +128,10 @@ private func check(
   return cold
 }
 
-extension Delegate {
+extension CalendarScene {
   private func setDate(_ iso: String) -> String? {
-    scene.generation += 1
-    scene.day = iso
+    snapshot.generation += 1
+    snapshot.day = iso
     picker.apply(host, 7)
     return picker.configuration?.title
   }
@@ -136,13 +147,16 @@ extension Delegate {
     owner.view.layoutIfNeeded()
     await Task.yield()
     let traits = picker.traitCollection
-    check(traits.preferredContentSizeCategory == category && traits.legibilityWeight == weight,
-      "Resolved \(traits.preferredContentSizeCategory.rawValue), weight \(traits.legibilityWeight.rawValue)")
+    check(
+      traits.preferredContentSizeCategory == category && traits.legibilityWeight == weight,
+      "Resolved \(traits.preferredContentSizeCategory.rawValue), weight \(traits.legibilityWeight.rawValue)"
+    )
     let icon = UIImage(systemName: "calendar")!
     phase("Reading the titles from the picker")
     let titles = corpus.map { setDate($0.iso) }
     var samples: [Int: String] = [:]
-    for (item, title) in zip(corpus, titles) where item.kind == "seed" && item.iso.hasSuffix("-19") {
+    for (item, title) in zip(corpus, titles) where item.kind == "seed" && item.iso.hasSuffix("-19")
+    {
       samples[Int(item.iso.dropFirst(5).prefix(2))!] = title
     }
     let month: [String?] = corpus.map { item in
@@ -163,12 +177,36 @@ extension Delegate {
       phase("Capturing \(caption.count) words for \(name)")
       let start = CACurrentMediaTime()
       Capture.fits = 0
-      let snapshot = ButtonSnapshot(
-        faces: [face: caption], traits: traits, symbols: ["calendar": icon])
+      var symbol = icon
+      var receipt: ButtonSnapshot?
+      @MainActor func capture() {
+        switch Capture.place {
+        case .contextual:
+          symbol = UIImage(systemName: "calendar")!
+        case .compatible, .combined:
+          symbol = UIImage(systemName: "calendar", compatibleWith: traits)!
+        case .explicitSymbol:
+          let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+          symbol = UIImage(
+            systemName: "calendar", withConfiguration: UIImage.SymbolConfiguration(font: body))!
+        default: break
+        }
+        receipt = ButtonSnapshot(
+          faces: [face: caption], traits: traits, symbols: ["calendar": symbol])
+      }
+      if Capture.place == .contextual || Capture.place == .combined {
+        traits.performAsCurrent { capture() }
+      } else {
+        capture()
+      }
       let ms = (CACurrentMediaTime() - start) * 1000
       let fits = Capture.fits
-      logs[name] = CaptureLog(sampled: Capture.sampled, words: caption.count, fits: fits, elapsedMs: ms, available: snapshot != nil)
-      let values = await predictions(snapshot, face, titles, keys, icon.size)
+      logs[name] = CaptureLog(
+        sampled: Capture.sampled, icon: Capture.icon,
+        originalSize: [icon.size.width, icon.size.height],
+        resolvedSize: [symbol.size.width, symbol.size.height],
+        words: caption.count, fits: fits, elapsedMs: ms, available: receipt != nil)
+      let values = await predictions(receipt, face, titles, keys, symbol.size)
       check(Capture.fits == fits && values.count == corpus.count * offers.count)
       return values
     }
@@ -206,18 +244,21 @@ extension Delegate {
         let fit = picker.sizeThatFits(offer)
         let original = describe(picker, CGSize(width: width, height: 36))
         let candidate = estimate.map { describe(picker, CGSize(width: $0[0], height: $0[1])) }
-        rows.append(Row(
-          kind: item.kind, iso: item.iso, title: title, accessible: picker.accessibilityValue, width: width, reference: reference,
-          pickerFit: box(fit), original: original,
-          referenceAtWidth: describe(control, CGSize(width: width, height: reference.size[1])),
-          proposedAtWidth: estimate.map { describe(picker, CGSize(width: width, height: $0[1])) },
-          proposed: candidate, prediction: estimate, month: sameMonth[rows.count],
-          january: one[rows.count]))
+        rows.append(
+          Row(
+            kind: item.kind, iso: item.iso, title: title, accessible: picker.accessibilityValue,
+            width: width, reference: reference,
+            pickerFit: box(fit), original: original,
+            referenceAtWidth: describe(control, CGSize(width: width, height: reference.size[1])),
+            proposedAtWidth: estimate.map { describe(picker, CGSize(width: width, height: $0[1])) },
+            proposed: candidate, prediction: estimate, month: sameMonth[rows.count],
+            january: one[rows.count]))
       }
     }
     return Run(
       category: category.rawValue, rtl: traits.layoutDirection == .rightToLeft,
-      scale: traits.displayScale, bold: bold, captures: logs, months: samples.keys.sorted(), rows: rows, alternatives: alternate)
+      scale: traits.displayScale, bold: bold, captures: logs, months: samples.keys.sorted(),
+      rows: rows, alternatives: alternate)
   }
 
   func measureDates() async -> Never {

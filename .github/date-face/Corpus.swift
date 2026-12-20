@@ -48,10 +48,16 @@ struct Row: Codable {
 struct Detached: Codable {
   let mounted: Bool, actualCategory: String, actualWeight: Int
   let pointSize: CGFloat, font: String
+  let ambientCategory: String, ambientWeight: Int
 }
 
+struct ImageFit: Codable {
+  let fit: [CGFloat], view: [CGFloat], image: [CGFloat], weight: Int
+}
 struct CaptureLog: Codable {
   let sampled: Detached?
+  let icon: ImageFit?
+  let originalSize: [CGFloat], resolvedSize: [CGFloat]
   let words: Int, fits: Int, elapsedMs: Double, available: Bool
 }
 

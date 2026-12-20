@@ -15,25 +15,71 @@ jobs:
       matrix:
         include:
           - {runner: macos-26, os: '26.5'}
+          - {runner: xcode-27, os: '27.2'}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.os }}.app/Contents/Developer
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
-      - name: Get the measurements and their pinned source
+      - name: Pin the lab, tool script and clean starting product
+        id: source
+        env:
+          SCRIPT: fede3291b48f15b6a781d8044517f54424e6746c
         run: |
           git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-          git fetch -q origin "$GITHUB_SHA"
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          git sparse-checkout set --cone .github/date-face
+          for pin in "$GITHUB_SHA" "$SCRIPT"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
           git checkout -q --detach "$GITHUB_SHA"
-      - name: Measure the gap between lines and fit the bold calendar symbol
-        run: python3 .github/date-face/capture.py "${{ matrix.os }}" "$RUNNER_TEMP"
+          cp -R .github/date-face "$RUNNER_TEMP/checks"
+          git show "$SCRIPT:.github/window-checks/ts-tools.sh" >"$RUNNER_TEMP/checks/ts-tools.sh"
+          git checkout -q --detach 5e712c4fd6ce2c32e5fa7b9981c59532a8ac39fb
+          test -z "$(git status --porcelain)"
+      - name: Record the host and prepare the pinned tools
+        run: |
+          sw_vers
+          uname -m
+          df -h .
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcrun simctl list runtimes
+          xcrun simctl list devicetypes iPhone
+          xcrun swiftc --version
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --target wasm32-unknown-unknown --target aarch64-apple-ios-sim --component rustfmt --component clippy
+          printf 'pub fn main() {}\n' | rustc +1.100.1 - --target wasm32-unknown-unknown \
+            -o "$RUNNER_TEMP/check.wasm"
+          rustc +1.100.1 -Vv
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare Exact’s TypeScript tools
+        run: bash "$RUNNER_TEMP/checks/ts-tools.sh"
+      - name: Run the real calendar test on both builds
+        id: calendar
+        run: python3 "$RUNNER_TEMP/checks/calendar_pair.py" "${{ matrix.os }}" "$RUNNER_TEMP"
+      - name: Keep the calendar comparison
+        if: ${{ !cancelled() && steps.calendar.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: calendar-scenes-${{ matrix.os }}
+          path: ${{ runner.temp }}/calendar-results
+          retention-days: 5
+          if-no-files-found: error
+      - name: Compare date and button fits to UIKit in a live window
+        id: fits
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        run: python3 "$RUNNER_TEMP/checks/capture.py" "${{ matrix.os }}" "$RUNNER_TEMP"
       - name: Keep fits, hardware details and any failure
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.fits.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: date-faces-${{ matrix.os }}

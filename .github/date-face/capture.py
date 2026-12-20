@@ -1,7 +1,7 @@
 import ctypes as ct, errno, hashlib, json, os, plistlib, re, subprocess as sp, sys, time
 from pathlib import Path
 
-PIN = "1df4615c07746ab2bfdbee7ed59280eb332a5fd4 f613cd49e220f5e59c7270596bfe62eac8a20e2d"
+PIN = "d113d83a01848c95ca0cba1e74fa17e02b16d51d c7382786e24b7f11a475b257f46d2b019b133668"
 FILES = ("scene/PickerValue.swift", "swift/PickerButton.swift", "swift/DatePicker.swift",
          "glass/ButtonConfiguration.swift", "glass/ButtonMetrics.swift", "tool/tests/CalendarProbe.swift")
 HERE = Path(__file__).resolve().parent
@@ -38,11 +38,9 @@ def prepare(src, bundle, out):
             swift = once(swift, "func fit() -> CGSize {", "func fit() -> CGSize {\n      Capture.fit()")
             swift = once(swift, "    var configuration =", "    let done = Capture.stage(button)\n    defer { done() }\n    var configuration =")
             swift = once(swift, "    let paragraph =", "    Capture.record(button, font)\n    let paragraph =")
-            swift = once(swift, "      button.configuration = configuration", "      button.configuration = configuration\n      Capture.configured(button)")
             swift = once(swift, "leading: CTFontGetLeading(font)", "leading: Capture.leading(CTFontGetLeading(font))")
-            swift = once(swift, "ForImage = symbolConfig", "ForImage = Capture.imageStyle(symbolConfig)")
+            swift = once(swift, "let alone = fit()", "let alone = fit()\n        Capture.imageFit(button, alone)")
         if name.endswith("CalendarProbe.swift"):
-            dest = src / "main.swift"
             swift = once(swift, "Task { await run() }", '''Task {
       if CommandLine.arguments.contains("--fits") { await measureDates() }
       await run()
@@ -61,7 +59,9 @@ def prepare(src, bundle, out):
         CFBundleDevelopmentRegion="en", CFBundleLocalizations=lang, CFBundleAllowMixedLocalizations=True,
         CFBundlePackageType="APPL", CFBundleVersion="1", CFBundleShortVersionString="1.0",
         CFBundleSupportedPlatforms=["iPhoneSimulator"], LSRequiresIPhoneOS=True,
-        MinimumOSVersion="17.0", UIDeviceFamily=[1,2], UILaunchScreen={}), fmt=plistlib.FMT_BINARY))
+        MinimumOSVersion="17.0", UIDeviceFamily=[1,2], UILaunchScreen={},
+        UIApplicationSceneManifest=dict(UISceneConfigurations=dict(
+            UIWindowSceneSessionRoleApplication=[dict(UISceneDelegateClassName="CalendarScene")]))), fmt=plistlib.FMT_BINARY))
     write(out / "source.json", dict(product=PIN, inputs=inputs, plist=sha(bundle / "Info.plist"),
                                     recipe=sha(Path(__file__)), requestedLocales=LOCALES))
 
@@ -93,8 +93,8 @@ def live(pid, executable):
         return False
     raise OSError(ct.get_errno(), "Could not check the app's exit")
 
-def end_of_launch(log, executable):
-    rows = re.findall(rb"(?m)^" + re.escape(ID.encode()) + rb": (\d+)\r?$", log.read_bytes())
+def end_of_launch(log, executable, bundle_id=ID):
+    rows = re.findall(rb"(?m)^" + re.escape(bundle_id.encode()) + rb": (\d+)\r?$", log.read_bytes())
     assert len(rows) == 1, f"No single app PID in {log.name}"
     pid, start = int(rows[0]), time.monotonic()
     waits = 0
@@ -108,7 +108,7 @@ def end_of_launch(log, executable):
 def fault_records(executable, begin):
     result = []
     directory = Path.home() / "Library/Logs/DiagnosticReports"
-    for path in directory.glob("DateFace*.ips"):
+    for path in directory.glob(executable.name + "*.ips"):
         if path.stat().st_mtime < begin:
             continue
         try:
@@ -139,7 +139,7 @@ def models_run(record, path, lang):
         run = json.loads((path/name).read_bytes())
         assert len(run["rows"]) == 700
         keys = {f"{place}-{model}" for model in ("known","month","january")
-                for place in ("baseline","each","children","implicit","mounted")}
+                for place in ("baseline","contextual","compatible","combined","parent","explicitSymbol","mounted")}
         assert keys == set(run["alternatives"])
         assert all(len(values)==700 for values in run["alternatives"].values())
         assert set(run["captures"]) == keys | {"known","month","january"}
@@ -228,7 +228,7 @@ def visits(sim, bundle, runtime, out):
         begin = time.time()
         try:
             try:
-                logged(log, *launch, "--fits", *locale(value), timeout=240)
+                logged(log, *launch, "--fits", *locale(value), timeout=350)
                 end_of_launch(log, executable)
             finally:
                 for name in files:
@@ -248,6 +248,10 @@ def visits(sim, bundle, runtime, out):
                 break
     if admitted(sim, out).get("matches") != 1:
         failures["shipped-buttons"] = "See the stock button run"
+    import buttons_live
+    windows = buttons_live.check(sim, out)
+    if windows:
+        failures["windows"] = windows
     write(out / "failed.json", failures)
     assert not failures, failures
 
@@ -271,13 +275,15 @@ def main():
     match, = [row for row in installed if row["identifier"] == rid and row["isAvailable"]]
     binary = bundle / "DateFace"
     sdk = ("xcrun", "--sdk", "iphonesimulator")
-    logged(out / "compile.log", *sdk, "swiftc", "-O", "-g", "-swift-version", "5",
+    logged(out / "compile.log", *sdk, "swiftc", "-parse-as-library", "-O", "-g", "-swift-version", "5",
            "-target", "arm64-apple-ios17.0-simulator", *sorted(src.glob("*.swift")),
            "-o", src/"DateFace", timeout=240)
     (src/"DateFace").rename(binary)
     sp.run(["codesign", "--force", "--sign", "-", bundle], check=True)
     sp.run(["codesign", "--verify", "--strict", bundle], check=True)
-    write(out / "host.json", dict(commit=read("git","log","-1","--format=%H %T"), product=PIN,
+    write(out / "host.json", dict(
+        commit=read("git", "log", "-1", "--format=%H %T", os.environ.get("GITHUB_SHA", "HEAD")),
+        checkout=read("git", "log", "-1", "--format=%H %T"), product=PIN,
         machine=read("uname","-m"), mac=read("sw_vers"), xcode=version, sdk=read(*sdk,"--show-sdk-version"),
         target=phone, runtime=match, binary=sha(binary)))
     cmd = ("xcrun","simctl")
