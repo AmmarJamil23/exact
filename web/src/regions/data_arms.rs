@@ -33,42 +33,74 @@ const NAMES: [&str; 9] = [
     "regionModule",
 ];
 
-// A false first operand must reach Return unchanged. Follow its path
-// through every &&, stopping at any other use such as (a && b) || c.
-fn first_term(code: &[u8], ops: &[(O, u64)]) -> Option<usize> {
-    let n = ops.iter().take_while(|i| i.0 != O::BindLocal).count();
-    let mut tail = &ops[n..];
-    let mut positions = instructions(code).flatten().enumerate();
-    while !tail.is_empty() {
-        let [(O::BindLocal, _), (O::LoadLocal, 0), (O::JumpIfFalse, target), ..] = tail else {
-            return None;
-        };
-        let (next, _) = positions.find(|(_, i)| i.pc == *target as usize)?;
-        tail = ops[next..].strip_prefix(&[(O::LoadLocal, 0), (O::DropLocal, 0)])?;
+// In a && b the false path returns a. Split only at this exact join,
+// leaving ||, negations and other uses of a comparison intact.
+fn conjuncts<'a>(code: &[u8], test: &'a [(O, u64)]) -> Vec<&'a [(O, u64)]> {
+    use O::{BindLocal, DropLocal, Jump, JumpIfFalse, LoadLocal};
+    if !test.ends_with(&[(LoadLocal, 0), (DropLocal, 0)]) {
+        return vec![test];
     }
-    Some(n)
+    let pcs: Vec<_> = instructions(code).flatten().map(|i| i.pc as u64).collect();
+    let cuts: BTreeMap<_, _> = test
+        .windows(4)
+        .enumerate()
+        .filter_map(|(at, w)| match w {
+            [(BindLocal, 0), (LoadLocal, 0), (JumpIfFalse, to), (DropLocal, 0)] => Some((*to, at)),
+            _ => None,
+        })
+        .collect();
+    let mut pending = vec![(0, test.len())];
+    let mut terms = Vec::new();
+    while let Some((lo, hi)) = pending.pop() {
+        let ops = &test[lo..hi];
+        if let [.., (Jump, end), (LoadLocal, 0), (DropLocal, 0)] = ops {
+            if let Some(&cut) = cuts
+                .get(&pcs[hi - 2])
+                .filter(|&&i| i > lo && i + 7 < hi && *end == pcs[hi])
+            {
+                pending.push((cut + 4, hi - 3));
+                pending.push((lo, cut));
+                continue;
+            }
+        }
+        terms.push(ops);
+    }
+    terms
 }
 
-/// The test, entry or name can have several aliases. Only follow root
-/// derives, whose dependencies the compiler has checked for cycles.
 pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
-    let router = u64::from(plan.router?.0);
-    let root = |id: u64| {
-        let d = &plan.derives[id as usize];
-        d.owner.is_none().then(|| plan.code(d.body))
-    };
-    let resolve = |mut code, guard: bool| loop {
-        let mut ops = super::ops(code)?;
-        if guard {
-            ops.truncate(first_term(code, &ops)?);
+    let mut pending = vec![plan.regions[region].subject];
+    let mut seen = BTreeSet::new();
+    while let Some(body) = pending.pop() {
+        let code = plan.code(body);
+        for term in conjuncts(code, &super::ops(code)?) {
+            if let [(O::LoadDerive, id)] = term {
+                let d = &plan.derives[*id as usize];
+                if d.owner.is_none() && seen.insert(*id) {
+                    pending.push(d.body);
+                }
+            } else if let Some(name) = selected(plan, region, term) {
+                return Some(name);
+            }
         }
+    }
+    None
+}
+
+fn selected<'p>(plan: &'p Plan, region: usize, term: &[(O, u64)]) -> Option<&'p str> {
+    let (mut entry, name) = super::name_comparison(term)?;
+    let router = u64::from(plan.router?.0);
+    let resolve = |mut id: u64| loop {
+        let d = &plan.derives[id as usize];
+        if d.owner.is_some() {
+            return None;
+        }
+        let ops = super::ops(plan.code(d.body))?;
         match ops[..] {
-            [(O::LoadDerive, id)] => code = root(id)?,
+            [(O::LoadDerive, next)] => id = next,
             _ => return Some(ops),
         }
     };
-    let test = resolve(plan.code(plan.regions[region].subject), true)?;
-    let (mut entry, name) = super::name_comparison(&test)?;
     let name = plan.strings.get(name)?;
     plan.routes.iter().find(|r| plan.str(r.name) == name)?;
     #[cfg(test)]
@@ -77,7 +109,7 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     }
     let projected;
     if let [(O::LoadDerive, d)] = entry {
-        projected = resolve(root(*d)?, false)?;
+        projected = resolve(*d)?;
         entry = &projected;
     }
     let read = |f: Stdlib| [(O::LoadSlot, router), (O::Call, f as u64)];
@@ -85,7 +117,7 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
         [(O::LoadSlot, slot), (O::Call, f), (O::Field, 1)] => {
             *slot == router && *f == Stdlib::Top as u64
         }
-        [(O::LoadDerive, d), (O::Field, 1)] => resolve(root(*d)?, false)? == read(Stdlib::Top),
+        [(O::LoadDerive, d), (O::Field, 1)] => resolve(*d)? == read(Stdlib::Top),
         [(O::LoadItem, depth), (O::Field, 1)] => {
             #[cfg(test)]
             if plan.facts.publication_work.item_frame_zero && *depth != 0 {
@@ -169,35 +201,28 @@ pub(super) fn split(
                 .collect()
         })
         .collect();
-    // A route's arms are the top-level functions its recorded conditionals call, each called
-    // nowhere else and selected for no other route.
-    let mut callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    let mut selected: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    let mut sites: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    // A function belongs to a route only if that route selects every call.
+    let mut sites = BTreeMap::<_, BTreeSet<_>>::new();
     for d in &a.dispatches {
-        let Some(route) = selectors.get(&(d.test.clone(), d.callee.clone())) else {
-            continue;
-        };
-        callees.entry(route).or_default().insert(&d.callee);
-        selected.entry(&d.callee).or_default().insert(route);
-        sites.entry(&d.callee).or_default().insert(d.at);
+        if let Some(route) = selectors.get(&(d.test.clone(), d.callee.clone())) {
+            sites
+                .entry((route.as_str(), d.callee.as_str()))
+                .or_default()
+                .insert(d.at);
+        }
     }
-    let roots: BTreeMap<&str, Vec<usize>> = callees
-        .iter()
-        .filter(|(route, _)| modules.contains_key::<str>(route))
-        .map(|(route, callees)| {
-            let arms = callees.iter().filter_map(|callee| {
-                let at = *declares.get(callee)?;
-                let only = a.bound[*callee]
-                    .iter()
-                    .all(|u| sites[callee].contains(&u.at));
-                (only && selected[callee].len() == 1 && a.statements[at].hoisted && at != turn)
-                    .then_some(at)
-            });
-            (*route, arms.collect())
-        })
-        .filter(|(_, arms): &(&str, Vec<usize>)| !arms.is_empty())
-        .collect();
+    let mut roots: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for ((route, callee), calls) in sites {
+        if let Some(&at) = declares.get(callee) {
+            if modules.contains_key(route)
+                && at != turn
+                && a.statements[at].hoisted
+                && a.bound[callee].iter().all(|u| calls.contains(&u.at))
+            {
+                roots.entry(route).or_default().push(at);
+            }
+        }
+    }
     let arms: BTreeSet<usize> = roots.values().flatten().copied().collect();
     let entries: Vec<usize> = (0..a.statements.len())
         .filter(|&i| a.statements[i].names.is_empty())

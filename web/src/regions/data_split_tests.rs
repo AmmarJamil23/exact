@@ -369,17 +369,18 @@ fn the_views_check_refuses_views_left_in_the_runtime() {
     assert!(reading.views.is_empty(), "{reading:?}");
 }
 
-/// An app that only reads data is admitted by the data rule.
 #[test]
-fn a_routed_app_that_only_reads_is_admitted() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../")
-        .join(READ)
-        .join("app.contract");
-    let checked = contract::compile_path_mapped_with_omissions(&path, false).unwrap();
-    let plan = crate::plan::Plan::new(&checked.0);
-    assert!(!plan.resources.is_empty() && plan.mutations.is_empty());
-    assert!(crate::regions::data_eligible(&plan));
+fn data_routes_admit_reads_with_or_without_mutations() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for (app, read_only) in [(READ, true), (NOTES, false)] {
+        let path = root.join(app).join("app.contract");
+        let checked = contract::compile_path_mapped_with_omissions(&path, false).unwrap();
+        let plan = crate::plan::Plan::new(&checked.0);
+        assert!(!plan.resources.is_empty());
+        assert_eq!(plan.mutations.is_empty(), read_only);
+        assert!(crate::regions::data_eligible(&plan));
+        assert!(!crate::regions::eligible(&plan), "{app}");
+    }
 }
 
 /// A publication's region envelope and every file it writes, by path.
@@ -402,60 +403,43 @@ fn published(app: &Path, work: PublicationWork) -> (serde_json::Value, BTreeMap<
     (result.result["regions"].clone(), files)
 }
 
+// A forced split changes the output. Disabling the split must preserve every byte.
+fn check_unsplit(app: &Path, seed: PublicationWork) -> usize {
+    let (regions, files) = published(app, Default::default());
+    assert!(regions.is_null(), "{app:?}: {regions}");
+    let refused = PublicationWork {
+        exclude_data_regions: true,
+        ..Default::default()
+    };
+    assert!(published(app, refused).1 == files, "{app:?}: bytes changed");
+    let (regions, split) = published(app, seed);
+    assert!(
+        regions["data"] == true && split != files,
+        "{app:?}: seed missed"
+    );
+    files.len()
+}
+
 #[test]
 fn a_read_the_route_does_not_address_keeps_every_byte() {
-    // The clock reads a resource of local state; the route-requests fixture renders a route
-    // per request. Neither has route-shaped data to share.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     for app in ["apps/web-fixture/clock", "web/tests/route-requests"] {
-        let app = root.join(app);
-        let (regions, whole) = published(&app, Default::default());
-        assert!(regions.is_null(), "{}: {regions}", app.display());
-        let refused = PublicationWork {
-            exclude_data_regions: true,
-            ..Default::default()
-        };
-        assert!(
-            published(&app, refused).1 == whole,
-            "{}: bytes changed",
-            app.display()
-        );
-        let seeded = PublicationWork {
+        let seed = PublicationWork {
             admit_local_reads: true,
             ..Default::default()
         };
-        assert!(
-            published(&app, seeded).0["data"] == true,
-            "{}: the seed that admits every read was not refused",
-            app.display()
-        );
+        check_unsplit(&root.join(app), seed);
     }
 }
 
-/// One authored route publishes no split, whatever documents its declared entries add: its
-/// bytes are those of a publication the data rule refuses. A seed that counts documents
-/// splits it and is refused. The stack view's `notfound` route is the compiler's (LLP
-/// 1116.009 D2), so it adds no authored route, whether the view's screen is in the root file or
-/// imported from another: a seed that counts it splits the stack view and is refused.
+// Neither query variants nor the compiler's notfound screen add an authored route.
 #[test]
 fn one_authored_route_keeps_every_byte() {
     let temp = tempfile::tempdir().unwrap();
-    for (name, files, seed) in [
-        (
-            "single",
-            &[("app.contract", SINGLE)][..],
-            "count_data_documents",
-        ),
-        (
-            "stack",
-            &[("app.contract", STACK)],
-            "count_written_notfound",
-        ),
-        (
-            "imported",
-            &[("app.contract", IMPORTING), ("ui.contract", IMPORTED)],
-            "count_written_notfound",
-        ),
+    for (name, source) in [
+        ("single", SINGLE),
+        ("stack", STACK),
+        ("imported", IMPORTING),
     ] {
         let app = temp.path().join(name);
         std::fs::create_dir(&app).unwrap();
@@ -464,31 +448,16 @@ fn one_authored_route_keeps_every_byte() {
             r#"{"name":"Single","app":{"id":"dev.exact.web.single","name":"Single"},"web_entries":["/?q=a","/?q=b"]}"#,
         )
         .unwrap();
-        for (file, contract) in files {
-            std::fs::write(app.join(file), contract).unwrap();
+        std::fs::write(app.join("app.contract"), source).unwrap();
+        if name == "imported" {
+            std::fs::write(app.join("ui.contract"), IMPORTED).unwrap();
         }
-        let bytes = |work| published(&app, work);
-        let (regions, published) = bytes(Default::default());
-        assert!(regions.is_null(), "{name}: {regions}");
-        assert!(published.len() >= 4, "{name}: {:?}", published.keys());
-        let refused = PublicationWork {
-            exclude_data_regions: true,
+        let seed = PublicationWork {
+            count_data_documents: name == "single",
+            count_written_notfound: name != "single",
             ..Default::default()
         };
-        assert!(
-            bytes(refused).1 == published,
-            "{name}: one route's bytes changed"
-        );
-        let seeded = PublicationWork {
-            count_data_documents: seed == "count_data_documents",
-            count_written_notfound: seed == "count_written_notfound",
-            ..Default::default()
-        };
-        let (regions, split) = bytes(seeded);
-        assert!(
-            regions["data"] == true && split != published,
-            "{name}: the seed {seed} was not refused"
-        );
+        assert!(check_unsplit(&app, seed) >= 4, "{name}");
     }
 }
 
@@ -641,12 +610,6 @@ fn cold_home(app: &str, work: PublicationWork) -> (String, BTreeMap<String, Stri
 
 #[test]
 fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
-    let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"id":"test.local.routes","name":"Routes"}}"#,
-    )
-    .unwrap();
     let mut source = String::from("routes nav:\n  home \"/\" render=client\n");
     for i in 1..8 {
         source.push_str(&format!("  page{i} \"/page{i}\" render=client\n"));
@@ -662,6 +625,8 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
     main navigationKey=top(nav).id.toString() navigate=visit:
       button count.toString() press=increment
       button "Next" press=visit("/page1")
+      if count == 0 && (top(nav).name == "page2" || count == 0):
+        text "Available anywhere"
       if (top(nav).name == "page2" && count > 0) || count == 0:
         text "Shared message"
       if top(nav).name == "home":
@@ -669,17 +634,24 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
 "#,
     );
     for i in 1..8 {
-        let condition = if i % 2 == 0 { " && count > 0" } else { "" };
-        source.push_str(&format!(
-            "      if top(nav).name == \"page{i}\"{condition}:\n"
-        ));
+        let route = format!(r#"top(nav).name == "page{i}""#);
+        let condition = match i {
+            2 => format!("{route} && count > 0"),
+            3 => format!("count > 0 && {route}"),
+            4 => format!("count > 0 && {route} && count < 10"),
+            5 => format!("count > 0 && (count < 10 && {route})"),
+            _ => route,
+        };
+        source.push_str(&format!("      if {condition}:\n"));
         for row in 0..20 {
             source.push_str(&format!("        text \"Screen {i} row {row}\"\n"));
         }
     }
-    std::fs::write(app.path().join("app.contract"), source).unwrap();
-    let (cold, modules) = cold_home(app.path().to_str().unwrap(), Default::default());
-    assert!(!modules["page2"].contains("Shared message"));
+    let (_temp, build) = crate::regressions_tests::fixture(&source);
+    let (cold, modules) = cold_home(build.app.to_str().unwrap(), Default::default());
+    for shared in ["Shared message", "Available anywhere"] {
+        assert!(cold.contains(shared) && !modules["page2"].contains(shared));
+    }
     assert!(!cold.contains("Screen "), "home fetches another screen");
     assert!(cold.contains("routeRows"));
     for i in 1..8 {
@@ -743,19 +715,6 @@ fn a_stack_route_behind_the_written_notfound_draws_from_its_module() {
         assert!(modules["item"].contains(marker), "item lacks {marker}");
         assert!(wrong.contains(marker), "frame zero still splits {marker}");
     }
-}
-
-#[test]
-fn notes_is_admitted_by_the_data_rule() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/app.contract");
-    let checked = contract::compile_path_mapped_with_omissions(&path, false).unwrap();
-    let plan = crate::plan::Plan::new(&checked.0);
-    assert!(!plan.resources.is_empty() && !plan.mutations.is_empty());
-    assert!(crate::regions::data_eligible(&plan));
-    assert!(
-        !crate::regions::eligible(&plan),
-        "the continuation split refuses notes"
-    );
 }
 
 /// The views the route modules hold: each module's `regionArm` statements, once per file.
