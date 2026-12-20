@@ -416,7 +416,7 @@ test('a Mac companion cannot share Cargo dependency files with the app archive',
   for (const bin of data.targets.slice(1)) expect(() => plan(bin.name)).toThrow(/host.macos.helper.*dependency file/);
 });
 
-test('a Mac companion can use a build tool that the app archive never reads', () => {
+test('a Mac companion and its app use the tools from their recorded profile', () => {
   const root = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-helper-')));
   const dir = resolve(root, 'app'), target = 'aarch64-apple-darwin', tool = resolve(root, 'tool.rs');
   const app = { dir, manifest: {}, workspace: root, target: resolve(dir, 'target'), crate: () => 'receipt-apple' };
@@ -424,18 +424,28 @@ test('a Mac companion can use a build tool that the app archive never reads', ()
   try {
     mkdirSync(dirname(bin), { recursive: true });
     writeFileSync(tool, ''); utimesSync(tool, new Date('2026-01-02'), new Date('2026-01-02'));
-    writeFileSync(bin + '.d', 'mcp: tool.rs\n');
+    const archive = resolve(dirname(bin), 'libreceipt_apple'), other = resolve(dirname(bin), '../release/libreceipt_apple.d');
+    mkdirSync(dirname(other));
+    writeFileSync(archive + '.d', 'host: tool.rs\n');
+    utimesSync(archive + '.d', 1, 1);
+    writeFileSync(other, 'host: \n');
+    writeFileSync(bin + '.d', 'mcp: \n');
     const host = {}, binary = { metadata: { host }, inputs: [], missing: [], directories: [] };
-    const save = () => writeFileSync(receipt, JSON.stringify({ target, started: '2026-01-01', build: { binary, products: [{ path: bin }] } }));
-    save();
-    expect(receiptChanges(receipt, app)).toEqual([]);
+    const products = [{ path: bin }, { path: archive + '.a' }];
+    const save = () => writeFileSync(receipt, JSON.stringify({ target, started: '2026-01-01', build: { binary, products } }));
     host.helper = 'mcp';
     save();
-    expect(receiptChanges(receipt, app, { retained: true })).toEqual([]);
     expect(receiptChanges(receipt, app)).toEqual([tool]);
+    writeFileSync(archive + '.d', 'host: \n');
+    writeFileSync(bin + '.d', 'mcp: tool.rs\n');
+    expect(receiptChanges(receipt, app)).toEqual([tool]);
+    expect(receiptChanges(receipt, app, { retained: true })).toEqual([]);
     rmSync(bin + '.d');
     expect(receiptChanges(receipt, app)).toEqual([bin + '.d']);
     expect(receiptChanges(receipt, app, { retained: true })).toEqual([]);
+    delete host.helper;
+    save();
+    expect(receiptChanges(receipt, app)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
