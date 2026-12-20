@@ -210,15 +210,16 @@ test('a kept upload lands a mapper rejection with the ask that started it', asyn
   expect(upload.landed[0].ask.call).toBe(upload.first.madeBy);
 });
 
-for (const exactUploadProgress of [true, false, undefined]) test(`a file stream keeps its part and headers with exactUploadProgress ${exactUploadProgress}`, async () => {
+for (const exactBodyFrom of [undefined, 'app:/tmp/1']) for (const exactUploadProgress of [true, false, undefined])
+test(`stream keeps ${exactBodyFrom ?? 'no body'} and headers with exactUploadProgress ${exactUploadProgress}`, async () => {
   const headers = new Headers({ 'x-part': '1' });
-  const upload = keptUpload(() => e => e.type, [1, 0], { exactBodyFrom: 'app:/tmp/1', headers, exactUploadProgress });
+  const upload = keptUpload(() => e => e.type, [1, 0], { exactBodyFrom, headers, exactUploadProgress });
   upload.init.exactBodyFrom = 'app:/tmp/2';
   headers.set('x-part', '2');
   await (exactUploadProgress ? upload.progress() : upload.opened);
   const { bodyFrom, headers: sent } = fixture.upload.request;
   await upload.finish();
-  expect([bodyFrom, sent]).toEqual(['app:/tmp/1', [['x-part', '1']]]);
+  expect([bodyFrom, sent]).toEqual([exactBodyFrom, [['x-part', '1']]]);
 });
 
 test('reassigning exactStream after an upload ask keeps the registered mapper', async () => {

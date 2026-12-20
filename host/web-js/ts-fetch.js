@@ -183,22 +183,22 @@ function armed(lease, input, options) {
 // the headers and a body that can change copied. `kept`: `keepaliveOf`'s answer, whose reads are not made again.
 const OPTIONS = ['method', 'headers', 'body', 'redirect', 'signal', 'mode', 'credentials', 'cache', 'referrer',
   'referrerPolicy', 'integrity', 'keepalive', 'priority', 'exactTimeout', 'exactIndependentHttp'];
-const UPLOAD = ['method', 'headers', 'body', 'signal', 'mode', 'credentials', 'cache', 'exactTimeout', 'exactIndependentHttp',
+const STREAM = ['method', 'headers', 'body', 'signal', 'mode', 'credentials', 'cache', 'exactTimeout', 'exactIndependentHttp',
   'exactStream', 'exactUploadProgress', 'exactBodyFrom', 'exactLongPoll', 'exactIdleTimeout', 'exactStreamOpen'];
 function snapshotHeaders(init, input, headers) {
   if (headers === undefined && input instanceof Request) headers = input.headers;
   if (headers !== undefined) init.headers = new Headers(headers);
 }
-function captured(options, kept, uploadInput) {
+function captured(options, kept, streamInput) {
   if (options == null) return options;
   const init = {};
-  for (const key of uploadInput !== undefined ? UPLOAD : OPTIONS) {
+  for (const key of streamInput !== undefined ? STREAM : OPTIONS) {
     if (kept !== undefined && (key === 'keepalive' || key === 'body' && kept)) continue;
     const value = options[key]; if (value !== undefined) init[key] = value;
   }
   if (kept != null) init.keepalive = !!kept;
   if (kept?.body !== undefined) init.body = kept.body;
-  snapshotHeaders(init, uploadInput, init.headers);
+  snapshotHeaders(init, streamInput, init.headers);
   const body = init.body;
   if (body instanceof ArrayBuffer) init.body = body.slice(0);
   else if (ArrayBuffer.isView(body)) init.body = new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
@@ -364,8 +364,8 @@ function stream(input, init, redirect, protocols) {
   const later = !!call?.ticket && !call.turn && !!call.flight && answers(call);
   if (!call?.turn && !later) return Promise.reject(new Error('fetch() with exactStream outside an answer: a stream starts in its answer\'s own turns (its source, its code after an `await` in an async function, its timer), before the answer gives its value or is let go'));
   if (call.stream) return Promise.reject(new Error('an answer streams one request'));
-  // A file can back a stream even without progress events. Keep its part when the caller reuses the options.
-  if (init.exactUploadProgress === true || init.exactBodyFrom !== undefined) {
+  // An HTTP stream with no body can pick up the next file if the caller reuses the options before it opens.
+  if (/^https?:/i.test(input instanceof Request ? input.url : input)) {
     try { init = captured(init, undefined, input); } catch (error) { return Promise.reject(error); }
   }
   call.stream = { input, init, mapper: init.exactStream, redirect, protocols, origin: fetchOrigin() };

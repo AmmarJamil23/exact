@@ -690,24 +690,21 @@ test('the JS target checks and takes the redirect mode once, as fetch is called'
     answering.call = { turn: true };
     const refused = await appFetch('https://x.test/events', { exactStream: e => e, redirect: 'sideways' }).catch(e => e);
     expect([refused instanceof TypeError, answering.call.stream]).toEqual([true, undefined]);
-    const options = { exactStream: e => e, redirect: 'manual' };
-    void appFetch('https://x.test/events', options);
-    options.redirect = 'follow';
-    expect(answering.call.stream.redirect).toBe('manual');
-    // The caller's options stay as given, inherited ones too, and an accessor is read once
-    answering.call = { turn: true };
-    let reads = 0;
+    // Both transports take inherited options and read the redirect once.
+    let reads, mode;
     const inherited = Object.create({ method: 'POST', headers: { authorization: 'Bearer t' } }, {
       exactStream: { value: e => e, enumerable: true },
-      redirect: { get: () => (reads++ ? 'follow' : 'manual'), enumerable: true },
+      redirect: { get() { reads++; return mode; }, enumerable: true },
     });
-    void appFetch('https://x.test/events', inherited);
-    expect([answering.call.stream.init === inherited, answering.call.stream.redirect, reads]).toEqual([true, 'manual', 1]);
-    answering.call = { turn: true }; reads = 0;
     const withProtocols = Object.create(inherited, { exactProtocols: { value: ['events.v1'] } });
-    void appFetch('wss://x.test/events', withProtocols);
-    expect([answering.call.stream.init.method, answering.call.stream.init.exactStream, answering.call.stream.redirect, reads])
-      .toEqual(['POST', inherited.exactStream, 'manual', 1]);
+    for (const [scheme, init] of [['https', inherited], ['wss', withProtocols]]) {
+      answering.call = { turn: true }; reads = 0; mode = 'manual';
+      void appFetch(`${scheme}://x.test/events`, init);
+      mode = 'follow';
+      const { init: sent, redirect } = answering.call.stream;
+      expect([sent.method, sent.exactStream, new Headers(sent.headers).get('authorization'), redirect, reads])
+        .toEqual(['POST', inherited.exactStream, 'Bearer t', 'manual', 1]);
+    }
     // An upload reads it once too, and sends the mode it read
     reads = 0;
     const once = { method: 'POST', exactBodyFrom: 'app:/data/p.jpg', get redirect() { if (reads++) throw new Error('read twice'); return 'manual'; } };
