@@ -351,7 +351,7 @@ pub(super) fn check_source(
                     ..exact_core_link::development(&plan, column, accounts)
                 }
             } else if is_origin {
-                exact_core_link::ios_account_links(&plan)
+                exact_core_link::ios_links(&plan, true)
             } else {
                 exact_core_link::dynamic_images(column)
                     .with_wakelock(matches!(host, "ios" | "macos" | "android"))
