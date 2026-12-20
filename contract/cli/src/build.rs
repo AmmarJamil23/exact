@@ -85,12 +85,32 @@ fn options(args: &[String]) -> Option<Options<'_>> {
     })
 }
 
-/// `--entry`: the named widget's plan, from `app.json` beside the input.
-fn build_entry(input: &str, kind: &str, output: &str, json: bool) -> ExitCode {
-    let dir = Path::new(input)
-        .parent()
+fn app_dir(path: &Path) -> &Path {
+    path.parent()
         .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+        .unwrap_or(Path::new("."))
+}
+
+/// Match the native bake's source signatures when a share handler is declared
+/// in the manifest rather than in the view.
+pub(super) fn declarations(path: &Path, plan: &exact_plan::Plan) -> Result<String, String> {
+    let dir = app_dir(path);
+    let mut sources = std::borrow::Cow::Borrowed(plan);
+    if path.ends_with("app.contract") {
+        if let Some(manifest) = contract::Manifest::find(dir)?
+            .filter(|m| m.json.pointer("/share_target/handle").is_some())
+        {
+            let entries = contract::snapshot::compile_entries(dir, &manifest)
+                .map_err(|mut errors| errors.swap_remove(0).to_string())?;
+            sources = contract::snapshot::source_plan(&entries, plan)?;
+        }
+    }
+    contract::typescript_exporting(&sources, contract::design_exports(path).as_deref(), &[])
+}
+
+/// `--entry`: compile a named plan from the manifest beside the input.
+fn build_entry(input: &str, kind: &str, output: &str, json: bool) -> ExitCode {
+    let dir = app_dir(Path::new(input));
     let manifest = match contract::Manifest::read(dir) {
         Ok(manifest) => manifest,
         Err(message) => {
@@ -441,8 +461,7 @@ fn build(options: &Options) -> ExitCode {
     // not saved (`--stdin`) writes none: they stay the saved sources'.
     let declaration = format!("{input}.d.ts");
     if !stdin && Path::new(&declaration).is_file() {
-        let exports = contract::design_exports(Path::new(&input));
-        let types = match contract::typescript_exporting(&plan, exports.as_deref(), &[]) {
+        let types = match declarations(Path::new(input), &plan) {
             Ok(types) => types,
             Err(message) => {
                 return report_output_error(error("contract-types", message, Some(input)))

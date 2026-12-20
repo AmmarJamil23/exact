@@ -485,6 +485,28 @@ fn a_share_handler_compiles_the_share_entry_and_its_refusals() {
     };
     let target = r#"{"action": "/share", "params": {"text": "text"}, "handle": "submitShared"}"#;
     let compiled = entries(target, "").unwrap();
+    let cli = |cmd: &str, filename: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_contract"))
+            .args([cmd, filename])
+            .current_dir(&*dir)
+            .output()
+            .unwrap()
+    };
+    let types = cli("types", "app.contract");
+    assert!(types.status.success(), "{types:?}");
+    let declarations = String::from_utf8(types.stdout).unwrap();
+    assert!(declarations.contains(r#""submitShared":"#));
+    let saved = dir.join("app.contract.d.ts");
+    std::fs::write(&saved, "stale").unwrap();
+    let build = cli("build", "app.contract");
+    assert!(build.status.success(), "{build:?}");
+    assert_eq!(std::fs::read_to_string(saved).unwrap(), declarations);
+    std::fs::write(dir.join("other.contract"), SOURCE).unwrap();
+    let other = cli("types", "other.contract");
+    assert!(other.status.success(), "{other:?}");
+    assert!(!String::from_utf8(other.stdout)
+        .unwrap()
+        .contains("submitShared"));
     assert_eq!(compiled.keys().collect::<Vec<_>>(), ["share"]);
     let plan = &compiled["share"].plan;
     assert_eq!(plan.snapshot_entry, exact_plan::SHARE_ENTRY);
