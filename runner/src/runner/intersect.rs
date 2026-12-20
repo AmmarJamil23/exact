@@ -36,13 +36,11 @@ struct Observed {
 impl Intersections {
     fn record(&mut self, entry: &Intersection) {
         if let Some(old) = self.observed.get_mut(entry.key) {
-            if old.root == entry.root && old.margin == entry.margin {
-                old.is_intersecting = entry.is_intersecting;
-                return;
+            if old.root != entry.root || old.margin != entry.margin {
+                old.order = next_order(&mut self.next_order);
+                old.root = entry.root;
+                old.margin.clone_from(&entry.margin);
             }
-            old.order = next_order(&mut self.next_order);
-            old.root = entry.root;
-            old.margin.clone_from(&entry.margin);
             old.is_intersecting = entry.is_intersecting;
             return;
         }
@@ -67,6 +65,16 @@ fn next_order(next: &mut u64) -> u64 {
 }
 
 impl<D: DataSource> Runner<D> {
+    /// A new observer always gets a first entry, even outside the viewport.
+    /// Check the last mount before sampling the whole table just to request a wake.
+    pub fn intersect_pending(&mut self) -> bool {
+        let newest = self.ids.intersect_views().last();
+        newest
+            .and_then(|&view| self.kernel.arena().key_of(view))
+            .is_some_and(|key| self.intersections.observed.get(key).is_none())
+            || !self.intersect_due().is_empty()
+    }
+
     /// Sample mounted handlers after layout or a reported scroll. Ratio-only
     /// changes are silent. A new authored root or margin starts an observation.
     pub fn intersect_due(&mut self) -> Vec<Intersection> {
@@ -74,38 +82,29 @@ impl<D: DataSource> Runner<D> {
         {
             self.intersections.last_sites_visited = 0;
         }
-        if self.kernel.is_detached() || self.ids.intersect_views().is_empty() {
-            #[cfg(debug_assertions)]
-            if !self.kernel.is_detached() {
-                let arena = self.kernel.arena();
-                debug_assert!(
-                    self.intersections
+        let arena = self.kernel.arena();
+        let intersections = &mut self.intersections;
+        let ids = &mut self.ids;
+        if self.kernel.is_detached() || ids.intersect_views().is_empty() {
+            debug_assert!(
+                self.kernel.is_detached()
+                    || intersections
                         .observed
                         .iter()
                         .all(|(key, _)| arena.resolve(key).is_none()),
-                    "live intersection observation without an indexed intersect view"
-                );
-            }
-            self.intersections.observed.clear();
+                "live intersection observation without an indexed intersect view"
+            );
+            intersections.observed.clear();
             return Vec::new();
         }
-        let Self {
-            kernel,
-            scrolled,
-            ids,
-            intersections,
-            #[cfg(debug_assertions)]
-            sites,
-            ..
-        } = self;
         #[cfg(debug_assertions)]
         for &view in ids.intersect_views() {
             debug_assert!(
-                ids.site(view).is_some_and(|node| sites.has_intersect(node)),
+                ids.site(view)
+                    .is_some_and(|node| self.sites.has_intersect(node)),
                 "intersect index holds non-intersect view {view}"
             );
         }
-        let arena = kernel.arena();
         intersections
             .observed
             .retain(|key| arena.resolve(key).is_some());
@@ -119,7 +118,7 @@ impl<D: DataSource> Runner<D> {
                 return false;
             };
             let (root, margin, is_intersecting, intersection_ratio) =
-                crate::geometry::intersection(kernel, scrolled, view);
+                crate::geometry::intersection(&self.kernel, &self.scrolled, view);
             // Native viewport publication refines the implicit root without repeating its initial entry
             let root = match root {
                 Some(crate::geometry::IntersectionRoot::Element(key)) => Some(key),

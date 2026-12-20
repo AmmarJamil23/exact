@@ -10,6 +10,13 @@ fn boot(source: &str) -> Runner<()> {
     r
 }
 
+fn deliver(r: &mut Runner<()>, entries: &[Intersection]) {
+    assert_eq!(r.intersect_pending(), !entries.is_empty());
+    for entry in entries {
+        assert!(r.intersect_delivered(entry));
+    }
+}
+
 fn lay_out(r: &mut Runner<()>) {
     let root = r.kernel().roots()[0];
     r.kernel_mut()
@@ -95,6 +102,11 @@ fn intersect_due_visits_only_intersect_handlers_regardless_of_tree_size() {
 "#;
     let mut r = boot(source);
     assert!(r.ids.remembered() > 500, "fixture has hundreds of sites");
+    // Each appearance report can ask for a wake before the first pump (#1375).
+    for _ in 0..40 {
+        assert!(r.intersect_pending());
+        assert_eq!(r.last_intersect_sites_visited(), 0);
+    }
     let due = r.intersect_due();
     assert_eq!(due.len(), 40);
     assert_eq!(
@@ -104,9 +116,8 @@ fn intersect_due_visits_only_intersect_handlers_regardless_of_tree_size() {
         r.ids.remembered()
     );
     assert_index_matches_oracle(&r);
-    for entry in &due {
-        assert!(r.intersect_delivered(entry));
-    }
+    deliver(&mut r, &due);
+    assert!(!r.intersect_pending());
     assert!(r.intersect_due().is_empty());
     assert_eq!(r.last_intersect_sites_visited(), 40);
 
@@ -122,7 +133,7 @@ fn intersect_due_visits_only_intersect_handlers_regardless_of_tree_size() {
     // once and visits zero sites afterwards.
     r.act("toggleIcons", vec![]).unwrap();
     lay_out(&mut r);
-    assert!(r.intersect_due().is_empty());
+    assert!(!r.intersect_pending());
     assert_eq!(r.last_intersect_sites_visited(), 40);
     assert!(r.ids.intersect_views().is_empty());
     assert!(r.intersect_due().is_empty());
@@ -135,9 +146,7 @@ fn intersect_due_visits_only_intersect_handlers_regardless_of_tree_size() {
     assert_eq!(remounted.len(), 40);
     assert_eq!(r.last_intersect_sites_visited(), 40);
     assert_index_matches_oracle(&r);
-    for entry in &remounted {
-        assert!(r.intersect_delivered(entry));
-    }
+    deliver(&mut r, &remounted);
 
     // Unmounting enough nodes to trigger Ids::retain during apply clears the
     // intersect index before intersect_due runs, so the next call visits zero sites.
@@ -188,6 +197,7 @@ fn intersect_due_visits_only_intersect_handlers_regardless_of_tree_size() {
         "/",
     )
     .unwrap();
+    assert!(!detached.intersect_pending());
     assert!(detached.intersect_due().is_empty());
     assert_eq!(detached.last_intersect_sites_visited(), 0);
 }
@@ -234,9 +244,7 @@ fn intersect_due_preserves_registration_order_across_root_changes_and_deliveries
     assert_eq!(views(&first), [(a, true), (b, false), (c, false)]);
     assert_eq!(views(&again), views(&first));
     assert_eq!(r.last_intersect_sites_visited(), 3);
-    for entry in &first {
-        assert!(r.intersect_delivered(entry));
-    }
+    deliver(&mut r, &first);
     assert!(r.intersect_due().is_empty());
 
     // Change A's root and scroll B into view at the same time (C stays out of view).
@@ -244,11 +252,10 @@ fn intersect_due_preserves_registration_order_across_root_changes_and_deliveries
     r.act("unrootA", vec![]).unwrap();
     lay_out(&mut r);
     r.scrolled(Some(scroller), 0.0, 110.0);
+    assert!(r.intersect_pending());
     let changed = r.intersect_due();
     assert_eq!(views(&changed), [(b, true), (a, false)]);
-    for entry in &changed {
-        assert!(r.intersect_delivered(entry));
-    }
+    deliver(&mut r, &changed);
 
     // Bring C into view, then scroll back to 0 so B, C, and re-observed A change together:
     // C keeps its original registration order ahead of re-observed A.
@@ -298,9 +305,7 @@ fn intersect_due_preserves_registration_order_across_root_changes_and_deliveries
     let v2 = view_by_id(&r, "row-2");
     let initial = r.intersect_due();
     assert_eq!(views(&initial), [(v0, false), (v1, false), (v2, false)]);
-    for entry in &initial {
-        assert!(r.intersect_delivered(entry));
-    }
+    deliver(&mut r, &initial);
     r.act("flip", vec![]).unwrap();
     lay_out(&mut r);
     r.scrolled(Some(scroller), 0.0, 100.0);
@@ -385,9 +390,7 @@ component Candidate
     let initial = r.intersect_due();
     assert_eq!(initial.len(), 2);
     assert_eq!(r.last_intersect_sites_visited(), 2);
-    for entry in &initial {
-        assert!(r.intersect_delivered(entry));
-    }
+    deliver(&mut r, &initial);
     assert!(r.act("change", vec![Value::Number(1.0)]).is_err());
     assert!(!r.is_poisoned());
     assert!(r.intersect_due().is_empty());
@@ -444,9 +447,7 @@ component Candidate
     assert_eq!(initial_due.len(), live_before);
     assert!(live_before > 0 && live_before * 5 < r.ids.remembered());
     assert_index_matches_oracle(&r);
-    for entry in &initial_due {
-        assert!(r.intersect_delivered(entry));
-    }
+    deliver(&mut r, &initial_due);
     assert!(r.intersect_due().is_empty());
     assert_eq!(r.last_intersect_sites_visited(), live_before);
 
@@ -454,9 +455,7 @@ component Candidate
     assert!(r.last_instance_work().rows_rebound > 0);
     let scrolled_due = r.intersect_due();
     assert_index_matches_oracle(&r);
-    for entry in &scrolled_due {
-        assert!(r.intersect_delivered(entry));
-    }
+    deliver(&mut r, &scrolled_due);
     let live_after = oracle_live_intersect_views(&r).len();
     assert!(r.intersect_due().is_empty());
     assert_eq!(r.last_intersect_sites_visited(), live_after);
@@ -488,9 +487,7 @@ fn intersect_due_compacts_sparse_observations_after_many_to_one_unmount() {
     let initial = r.intersect_due();
     assert_eq!(initial.len(), 4096);
     assert_eq!(r.last_intersect_sites_visited(), 4096);
-    for entry in &initial {
-        assert!(r.intersect_delivered(entry));
-    }
+    deliver(&mut r, &initial);
     assert_eq!(r.intersections.observed.len(), 4096);
     assert!(r.intersections.observed.capacity() >= 4096);
     assert!(r.ids.intersect_capacity() >= 4096);
@@ -547,9 +544,7 @@ fn intersect_due_compacts_sparse_observations_after_many_to_one_unmount() {
     lay_out(&mut r);
     let grown = r.intersect_due();
     assert_eq!(grown.len(), 399);
-    for entry in &grown {
-        assert!(r.intersect_delivered(entry));
-    }
+    deliver(&mut r, &grown);
     assert_eq!(r.intersections.observed.len(), 400);
     assert!(r.intersections.observed.capacity() >= 400);
     assert!(r.ids.intersect_capacity() >= 400);
