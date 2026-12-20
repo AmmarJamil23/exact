@@ -251,7 +251,6 @@ extension ControlHost {
             return CGSize(width: ceil(s.width), height: ceil(s.height))
         }
         #endif
-        if let button = control as? NativeButtonIOS { return button.naturalSize }
         guard let button = control as? UIButton, let config = button.configuration else { return control.intrinsicContentSize }
         if owner.style["field_sizing"]?.string == "content" {
             let size = button.intrinsicContentSize
