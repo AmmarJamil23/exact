@@ -15,6 +15,7 @@ pub struct Identity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mutant {
     None,
+    DropsPrepend,
     /// Moves by a run's whole total instead of its remainder.
     AppliesTotal,
     /// Writes while a gesture or its deceleration moves the viewport.
@@ -33,6 +34,7 @@ struct Applied {
     sequence: u32,
     run: u32,
     total: f64,
+    uniform: f64,
 }
 
 pub struct Uikit {
@@ -121,6 +123,7 @@ impl Uikit {
                 sequence: 0,
                 run: 0,
                 total: 0.,
+                uniform: 0.,
             },
         };
         if row.sequence <= state.sequence && self.mutant != Mutant::ReappliesSequence {
@@ -136,18 +139,33 @@ impl Uikit {
                 self.write(self.end());
                 false
             }
-            Payload::Delta { .. } if !self.anchor_mounted => true,
-            Payload::Delta { run, total } => {
+            Payload::Delta { uniform, .. }
+                if !self.anchor_mounted
+                    && (uniform == 0. || self.mutant == Mutant::DropsPrepend) =>
+            {
+                true
+            }
+            Payload::Delta {
+                run,
+                total,
+                uniform,
+            } => {
+                let total = if self.anchor_mounted { total } else { uniform };
                 // ScrollPlacement carries the total as f32. UIKit widens it for the answer.
                 let total = f64::from(total as f32);
                 let applied = if state.run == run && self.mutant != Mutant::AppliesTotal {
-                    state.total
+                    if self.anchor_mounted {
+                        state.total
+                    } else {
+                        state.uniform
+                    }
                 } else {
                     0.
                 };
                 self.write(self.y + total - applied);
                 state.run = run;
                 state.total = total;
+                state.uniform = f64::from(uniform as f32);
                 false
             }
         };

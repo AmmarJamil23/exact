@@ -381,7 +381,7 @@ final class MeasuredScroll: UIScrollView {
     n.generation = 1
     snap.nodes[id] = n
     snap.placements[id] = ExactSceneScrollPlacement(
-      node: id, sequence: 1, input_epoch: 0, kind: 0, run: 1, total: 0)
+      node: id, sequence: 1, input_epoch: 0, kind: 0, run: 1, total: 0, uniform: 0)
   }
   host.noteListPlacements(ids)
   host.applyListPlacements()
@@ -400,7 +400,7 @@ final class MeasuredScroll: UIScrollView {
   host.beginListGesture(scroll30)  // epoch becomes 1
   snap.nodes[20]?.generation = 2
   snap.placements[20] = ExactSceneScrollPlacement(
-    node: 20, sequence: 1, input_epoch: 0, kind: 1, run: 2, total: 35)
+    node: 20, sequence: 1, input_epoch: 0, kind: 1, run: 2, total: 35, uniform: 0)
   host.noteListPlacements([20])
   let scroll20 = host.views[20] as! UIScrollView
   scroll20.contentOffset.y = 100
@@ -410,7 +410,7 @@ final class MeasuredScroll: UIScrollView {
   // A drag supersedes an earlier end placement.
   scroll30.contentOffset.y = 123
   snap.placements[30] = ExactSceneScrollPlacement(
-    node: 30, sequence: 2, input_epoch: 0, kind: 0, run: 3, total: 0)
+    node: 30, sequence: 2, input_epoch: 0, kind: 0, run: 3, total: 0, uniform: 0)
   host.noteListPlacements([30])
   scroll30.insetReads = 0
   host.applyListPlacements()

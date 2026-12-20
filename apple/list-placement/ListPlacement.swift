@@ -5,7 +5,7 @@ import UIKit
 @MainActor private final class AppliedPlacement {
   let generation: UInt32
   var sequence: UInt32 = 0, run: UInt32 = 0, epoch: UInt32 = 0
-  var total: Double = 0
+  var total: Float = 0, uniform: Float = 0
   var gesture = false
   var deferred: (run: UInt32, offset: Double)?
   var pendingHeight: CGFloat?
@@ -33,8 +33,10 @@ import UIKit
     shifted.removeAll(keepingCapacity: true)
   }
 
-  func remainder(_ row: ExactSceneScrollPlacement) -> CGFloat {
-    CGFloat(Double(row.total) - (run == row.run ? total : 0))
+  func remainder(_ row: ExactSceneScrollPlacement, departed: Bool = false) -> CGFloat {
+    let shift = departed ? row.uniform : row.total
+    let applied = departed ? uniform : total
+    return CGFloat(shift) - (run == row.run ? CGFloat(applied) : 0)
   }
 
   func settle(_ scroll: UIScrollView) {
@@ -194,8 +196,8 @@ extension SessionView {
           abs(mainAxis(scroll).offset - $0.offset) > Double(scroll.bounds.height)
         } ?? false
       state.deferred = nil
-      let cancelled = stale || (row.kind == 1 && departed)
-      let target = scroll.contentOffset.y + state.remainder(row)
+      let cancelled = stale || (departed && row.uniform == 0)
+      let target = scroll.contentOffset.y + state.remainder(row, departed: departed)
       state.settle(scroll)
       if !cancelled {
         let inset = scroll.adjustedContentInset
@@ -204,7 +206,9 @@ extension SessionView {
         let y = row.kind == 0 ? end : min(max(target, start), end)
         if scroll.contentOffset.y != y { scroll.contentOffset.y = y }
         if row.kind == 1 {
-          (state.run, state.total) = (row.run, Double(row.total))
+          (state.run, state.total, state.uniform) = (
+            row.run, departed ? row.uniform : row.total, row.uniform
+          )
         }
       }
       state.sequence = row.sequence
@@ -233,7 +237,7 @@ extension SessionView {
     let offset = max(0, min(axis.maximum, axis.offset))
     if !exact_session_placed(
       session, h.session, h.generation, &target, sequence, epoch, sequence == 0 ? 0 : state.run,
-      sequence == 0 ? 0 : state.total, offset, cancelled)
+      sequence == 0 ? 0 : Double(state.total), offset, cancelled)
     {
       refuse(sessionError())
     }

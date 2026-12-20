@@ -105,7 +105,7 @@ pub struct Mirror {
     #[cfg(all(exact_native, exact_gradients))]
     pub gradients: Option<gradients::GradientTail>,
     #[cfg(all(exact_native, exact_android_placement))]
-    pub placements: HashMap<u32, [u32; 5]>,
+    pub placements: HashMap<u32, [u32; 6]>,
     #[cfg(all(exact_native, exact_dialogs))]
     pub dialogs: Option<exact_android::dialogs::DialogTail>,
     #[cfg(all(exact_native, exact_native_views))]
@@ -511,7 +511,7 @@ impl Mirror {
                 assert_eq!(self.nodes[&id].generation, r.u32());
                 let sequence = r.u32();
                 if sequence != 0 {
-                    let row = [sequence, r.u32(), r.u32(), r.u32(), r.u32()];
+                    let row = [sequence, r.u32(), r.u32(), r.u32(), r.u32(), r.u32()];
                     assert!(self.placements.insert(id, row).is_none());
                 }
             }

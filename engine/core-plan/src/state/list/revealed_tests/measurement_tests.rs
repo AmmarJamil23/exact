@@ -45,7 +45,11 @@ fn a_keyed_reveal_counts_prepended_heights_once() {
         if PLACES {
             assert_eq!(
                 s.list_request(id).unwrap().payload,
-                crate::PlacementPayload::Delta { run: 1, total: 10. }
+                crate::PlacementPayload::Delta {
+                    run: 1,
+                    total: 10.,
+                    uniform: 0.
+                }
             );
         }
     }

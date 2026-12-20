@@ -33,8 +33,8 @@ pub enum Payload {
     /// Place the viewport at the measured end of the scroll range.
     End,
     /// Move the viewport by `total` less what the host already applied for
-    /// `run`. `total` is the signed displacement since the run began.
-    Delta { run: u32, total: f64 },
+    /// `run`. Only the `uniform` part of that total survives a distant rest.
+    Delta { run: u32, total: f64, uniform: f64 },
 }
 
 /// The outstanding placement of one list.
@@ -68,6 +68,8 @@ pub struct Turn {
     /// How far the first visible surviving key moved in content coordinates,
     /// estimate corrections included. Zero when no key survived or none moved.
     pub displacement: f64,
+    /// Cumulative height of the proven prepend prefix in this run.
+    pub uniform: f64,
     /// The turn revealed a row through the directed command path.
     pub reveal: bool,
 }
@@ -127,7 +129,7 @@ impl Ack {
     /// only for an exact echo of the outstanding row, never for an earlier total.
     pub fn restore_scene_total(mut self, pending: Option<Request>) -> Self {
         let current = pending.filter(|row| row.sequence == self.sequence && !self.cancelled);
-        if let Some(Payload::Delta { run, total }) = current.map(|row| row.payload) {
+        if let Some(Payload::Delta { run, total, .. }) = current.map(|row| row.payload) {
             if self.run == run && self.applied == f64::from(total as f32) {
                 self.applied = total;
             }
@@ -144,7 +146,6 @@ const F_END_WANTED: u16 = 1 << 4;
 const F_RETIRED: u16 = 1 << 5;
 const F_HAS_GEOM: u16 = 1 << 6;
 const F_END_MEASURED: u16 = 1 << 7;
-const F_HAS_POS: u16 = 1 << 8;
 const F_HAS_RUN: u16 = 1 << 9;
 const F_PENDING_END: u16 = 1 << 10;
 const F_PENDING_DELTA: u16 = 1 << 11;
@@ -153,9 +154,9 @@ const F_PENDING_DELTA: u16 = 1 << 11;
 pub struct Planner {
     /// Points per physical pixel: the tolerance of the measured end.
     pixel: f64,
-    geom_count: usize,
-    /// `[extent, viewport, insets[0], insets[1]]`.
-    geom: [f64; 4],
+    /// Scene row count and viewport, followed by extent and both insets.
+    geom: (u32, f32, f64, [f64; 2]),
+    uniform: f64,
     /// `[offset, maximum]`.
     pos: [f64; 2],
     /// `[total, applied, from]` (`from` is `NaN` when no offset was observed).
@@ -180,9 +181,9 @@ impl Planner {
     pub fn new(policy: Policy, pixel: f64) -> Self {
         Self {
             pixel,
-            geom_count: 0,
-            geom: [0.; 4],
-            pos: [0.; 2],
+            geom: (0, 0., 0., [0.; 2]),
+            uniform: 0.,
+            pos: [f64::NAN; 2],
             run: [0.; 3],
             seq: (0, 0, 0),
             epochs: (0, 0),
@@ -212,6 +213,7 @@ impl Planner {
             F_PENDING_DELTA => Payload::Delta {
                 run: self.seq.2,
                 total: self.run[0],
+                uniform: self.uniform,
             },
             _ => return None,
         };
@@ -266,9 +268,9 @@ impl Planner {
             return None;
         }
         let g = turn.geometry;
-        let next = [g.extent, g.viewport, g.insets[0], g.insets[1]];
-        let moved = !self.has(F_HAS_GEOM) || self.geom_count != g.count || self.geom != next;
-        (self.geom_count, self.geom) = (g.count, next);
+        let next = (g.count as u32, g.viewport as f32, g.extent, g.insets);
+        let moved = !self.has(F_HAS_GEOM) || self.geom != next;
+        self.geom = next;
         self.flags |= F_HAS_GEOM;
         self.set(F_END_MEASURED, g.end_measured);
         if turn.reveal {
@@ -293,23 +295,17 @@ impl Planner {
             self.flags |= (moved as u16) * F_END_WANTED;
             return self.publish_end(false);
         }
-        if turn.displacement == 0. {
+        if turn.displacement == 0. && (!self.has(F_HAS_RUN) || self.uniform == turn.uniform) {
             return None;
         }
         if !self.has(F_HAS_RUN) {
             self.seq.2 = self.seq.2.wrapping_add(1).max(1);
-            let from = self
-                .has(F_HAS_POS)
-                .then_some(self.pos[0])
-                .unwrap_or(f64::NAN);
-            self.run = [0., 0., from];
+            self.run = [0., 0., self.pos[0]];
             self.flags |= F_HAS_RUN;
         }
         self.run[0] += turn.displacement;
-        Some(self.issue(Payload::Delta {
-            run: self.seq.2,
-            total: self.run[0],
-        }))
+        self.uniform = turn.uniform;
+        self.issue(F_PENDING_DELTA)
     }
 
     #[inline]
@@ -319,10 +315,9 @@ impl Planner {
         }
         // Within a physical pixel of the end, allowing for its rounding in points.
         let near = report.maximum - report.offset <= self.pixel + 1e-6;
-        let had_pos = self.has(F_HAS_POS);
+        let had_pos = self.pos[0].is_finite();
         let prev = self.pos;
         self.pos = [report.offset, report.maximum];
-        self.flags |= F_HAS_POS;
         self.epochs.0 = self.epochs.0.max(report.epoch);
         self.set(F_LIVE, report.live);
         self.set(F_TOUCHED, self.has(F_TOUCHED) && report.live);
@@ -333,13 +328,18 @@ impl Planner {
                 if near || !had_pos || (report.offset - prev[0]).abs() > 1e-6 {
                     self.set(F_PINNED, self.policy.follow_end && near);
                 }
-                let viewport = self.has(F_HAS_GEOM).then_some(self.geom[1]).unwrap_or(0.);
+                let viewport = f64::from(self.geom.1);
                 if !report.live
                     && self.has(F_HAS_RUN)
                     && (report.offset - self.run[2]).abs() > viewport
                 {
-                    // The deferred anchor left the window with the reader.
-                    self.flags &= !(F_HAS_RUN | F_PENDING_DELTA);
+                    // Only the prepended prefix also moved the destination.
+                    if self.uniform == 0. {
+                        self.flags &= !(F_HAS_RUN | F_PENDING_DELTA);
+                    } else if self.run[0] != self.uniform {
+                        self.run[0] = self.uniform;
+                        self.issue(F_PENDING_DELTA);
+                    }
                 }
             }
             Origin::Directed => self.set(F_PINNED, self.policy.follow_end && near),
@@ -378,20 +378,20 @@ impl Planner {
         let revealed = ack.supersedes_end(pending);
         if !ack.cancelled || revealed {
             // The answer observed where the reader now is.
-            let max = self
-                .has(F_HAS_POS)
-                .then_some(self.pos[1])
-                .unwrap_or(ack.offset);
-            self.pos = [ack.offset, max];
-            self.flags |= F_HAS_POS;
+            if !self.pos[0].is_finite() {
+                self.pos[1] = ack.offset;
+            }
+            self.pos[0] = ack.offset;
         }
         if self.has(F_HAS_RUN) && self.seq.2 == ack.run {
             self.run[1] = ack.applied;
         }
         let row = pending.filter(|row| row.sequence == ack.sequence)?;
         self.flags &= !(F_PENDING_END | F_PENDING_DELTA);
-        if let Payload::Delta { run, total } = row.payload {
-            if (ack.cancelled || (ack.run == run && ack.applied == total)) && self.seq.2 == run {
+        if let Payload::Delta { run, total, .. } = row.payload {
+            // The host can settle before Core receives the last scroll report.
+            let distant = self.uniform != 0. && ack.applied == f64::from(self.uniform as f32);
+            if ack.cancelled || (ack.run == run && (ack.applied == total || distant)) {
                 self.flags &= !F_HAS_RUN;
             }
         } else if revealed {
@@ -420,18 +420,13 @@ impl Planner {
             return None;
         }
         self.flags &= !(F_END_WANTED | F_HAS_RUN);
-        Some(self.issue(Payload::End))
+        self.issue(F_PENDING_END)
     }
 
-    fn issue(&mut self, payload: Payload) -> Request {
+    fn issue(&mut self, kind: u16) -> Option<Request> {
         self.seq.0 += 1;
         self.epochs.1 = self.epochs.0;
-        let kind = [F_PENDING_DELTA, F_PENDING_END][matches!(payload, Payload::End) as usize];
         self.flags = (self.flags & !(F_PENDING_END | F_PENDING_DELTA)) | kind;
-        Request {
-            sequence: self.seq.0,
-            input_epoch: self.epochs.0,
-            payload,
-        }
+        self.pending()
     }
 }

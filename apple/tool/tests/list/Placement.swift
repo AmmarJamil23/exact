@@ -52,6 +52,7 @@ struct ExactSceneScrollPlacement {
   let input_epoch: UInt32
   let run: UInt32
   var total: Float = 25
+  var uniform: Float = 0
 }
 struct Revision { let presented: [UInt32] = [7] }
 enum Table { case scrollplacement }
@@ -241,3 +242,34 @@ exercise()
 shrink(duringDrag: true)
 shrink(duringDrag: false)
 shrink(duringDrag: true, recycle: true)
+
+@MainActor func longDrag(_ pages: Int, measured: Float, restFirst: Bool) {
+  let view = SessionView()
+  let scroll = view.views[7] as! UIScrollView
+  scroll.contentSize.height = 8000
+  scroll.contentOffset.y = 1197
+  beginListGestureHook(view, scroll)
+  let shift = Float(1600 * pages)
+  func publish(_ sequence: UInt32, _ uniform: Float, _ local: Float) {
+    view.snapshot!.row = ExactSceneScrollPlacement(
+      sequence: sequence, kind: 1, input_epoch: 1, run: 1, total: uniform + local, uniform: uniform)
+    noteListPlacementsHook(view, Revision())
+    applyListPlacementsHook(view)
+  }
+  publish(1, 1600, 0)
+  scroll.contentOffset.y = 712
+  publish(2, shift, measured)
+  check(scroll.contentOffset.y == 712, "the prepend interrupted a drag")
+  resumeListPlacementsHook(view, scroll)
+  if restFirst { publish(3, shift, 0) }
+  DispatchQueue.main.drain()
+  let top = 212 + 9 * 80 + CGFloat(shift) - scroll.contentOffset.y
+  check(top == 220, "r49 settled at \(top) after \(pages) pages")
+  check(answers.last?.cancelled == false, "a uniform shift was cancelled")
+}
+for pages in [1, 2] {
+  for restFirst in [false, true] {
+    longDrag(pages, measured: 0, restFirst: restFirst)
+    longDrag(pages, measured: 20, restFirst: restFirst)
+  }
+}

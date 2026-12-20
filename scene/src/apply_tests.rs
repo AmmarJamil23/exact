@@ -300,7 +300,7 @@ pub(super) fn populate_all_sides_for_node(
             .insert(key, (KeyboardHints { node, ..KeyboardHints::default() }, String::new()));
         sides
             .scroll_placements
-            .insert(key, (ScrollPlacement::new(node, 1, 0, 1, 1, -35.), String::new()));
+            .insert(key, (ScrollPlacement::new(node, 1, 0, 1, 1, -35., 0.), String::new()));
         sides
             .fields
             .insert(key, (FieldHints { node, ..FieldHints::default() }, format!("ph-{node}")));

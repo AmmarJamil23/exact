@@ -875,9 +875,13 @@ pub(crate) fn placement_row<const SELECT: u32>(
     let Some(request) = core.list_request(id) else {
         return;
     };
-    let (kind, run, total) = match request.payload {
-        exact_core_plan::PlacementPayload::End => (0, 0, 0.),
-        exact_core_plan::PlacementPayload::Delta { run, total } => (1, run, total as f32),
+    let (kind, run, total, uniform) = match request.payload {
+        exact_core_plan::PlacementPayload::End => (0, 0, 0., 0.),
+        exact_core_plan::PlacementPayload::Delta {
+            run,
+            total,
+            uniform,
+        } => (1, run, total as f32, uniform as f32),
     };
     let row = exact_scene::ScrollPlacement::new(
         node,
@@ -886,6 +890,7 @@ pub(crate) fn placement_row<const SELECT: u32>(
         kind,
         run,
         total,
+        uniform,
     );
     crate::publication::side(sides, row);
 }

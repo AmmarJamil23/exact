@@ -22,7 +22,7 @@ object ListPlacementTest {
             sequence: Int = 0, run: Int = 0, total: Float = 0f, epoch: Int = 0,
             mounted: Boolean = true, renewed: Boolean = false, requestsOnly: Boolean = false,
             top: Float? = null, quietHi: Float = Float.POSITIVE_INFINITY,
-            revision: Long = scene.revision + 1, beforeCommit: () -> Unit = {},
+            uniform: Float = 0f, revision: Long = scene.revision + 1, beforeCommit: () -> Unit = {},
         ) {
             val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
             buf.putLong(revision).putInt(1).put((if (requestsOnly) 0 else 1).toByte())
@@ -45,7 +45,7 @@ object ListPlacementTest {
             if (mounted) {
                 buf.putInt(1).putInt(7).putInt(generation).putInt(sequence)
                 if (sequence != 0) {
-                    buf.putInt(epoch).putInt(if (run == 0) 0 else 1).putInt(run).putFloat(total)
+                    buf.putInt(epoch).putInt(if (run == 0) 0 else 1).putInt(run).putFloat(total).putFloat(uniform)
                 }
             } else {
                 buf.putInt(0)
@@ -62,6 +62,31 @@ object ListPlacementTest {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        for (pages in 1..2) for (restFirst in listOf(false, true)) {
+            for (local in listOf(0f, 20f)) with(Trace()) {
+                extent = 8000f
+                viewport = 380f
+                publish()
+                val drag = Any()
+                begin(drag)
+                node.scrollY = 1197f
+                scene.placements.move(scene, node, false)
+                publish(1, 1, 1600f, uniform = 1600f)
+                check(node.scrollY == 1197f)
+                node.scrollY = 712f
+                scene.placements.move(scene, node, false)
+                val shift = pages * 1600f
+                publish(2, 1, shift + local, uniform = shift) {
+                    if (restFirst) rest(drag)
+                    check(writes.isEmpty() && node.scrollY == 712f)
+                }
+                if (!restFirst) rest(drag)
+                val top = 212f + 720f + shift - node.scrollY
+                check(top == 220f) { "r49 settled at $top after $pages pages" }
+                check(writes == listOf(712f + shift) && answers().single().applied == shift)
+            }
+        }
+
         with(Trace()) {
             publish(1)
             reports.clear()

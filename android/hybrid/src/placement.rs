@@ -12,10 +12,7 @@ impl Session {
         buf.extend_from_slice(&0u32.to_le_bytes());
         let mut count = 0u32;
         for &id in self.prev_quiet.keys() {
-            if self.engine.list_rows(id).is_none() {
-                continue;
-            }
-            let Some(item) = self.snapshot.item(id) else {
+            let (Some(_), Some(item)) = (self.engine.list_rows(id), self.snapshot.item(id)) else {
                 continue;
             };
             count += 1;
@@ -27,6 +24,7 @@ impl Session {
                 buf.extend_from_slice(&row.kind.to_le_bytes());
                 buf.extend_from_slice(&row.run.to_le_bytes());
                 buf.extend_from_slice(&row.total.to_le_bytes());
+                buf.extend_from_slice(&row.uniform.to_le_bytes());
             } else {
                 buf.extend_from_slice(&0u32.to_le_bytes());
             }

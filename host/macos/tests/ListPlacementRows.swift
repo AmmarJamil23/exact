@@ -330,3 +330,44 @@ MainActor.assumeIsolated {
     )
   }
 }
+
+MainActor.assumeIsolated {
+  let window = NSWindow(
+    contentRect: NSMakeRect(0, 0, 402, 874), styleMask: [.titled], backing: .buffered, defer: false)
+  let host = SessionView(frame: window.contentView!.bounds)
+  window.contentView = host
+  let list = SceneScrollView(nodeId: 8, frame: NSMakeRect(0, 212, 402, 380))
+  host.addSubview(list)
+  list.host = host
+  host.views[8] = list
+  host.rowCount = 100
+  let extent = CGSize(width: 402, height: 8000)
+  list.updateExtent(extent)
+  let center = NotificationCenter.default
+  for pages in [1, 2] {
+    let shift = Double(pages * 1600)
+    for restFirst in [false, true] {
+      for measured in [0.0, 20.0] {
+        host.run += 1
+        list.contentView.scrollToPosition(CGPoint(x: 0, y: 1197))
+        center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+        host.publish(8, kind: 1, total: 1600, uniform: 1600)
+        list.updateExtent(extent)
+        precondition(list.mainAxis().offset == 1197)
+        list.contentView.scrollToPosition(CGPoint(x: 0, y: 712))
+        host.publish(8, kind: 1, total: shift + measured, uniform: shift)
+        list.updateExtent(extent)
+        if restFirst {
+          host.publish(8, kind: 1, total: shift, uniform: shift)
+          list.updateExtent(extent)
+        }
+        precondition(list.mainAxis().offset == 712)
+        center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+        let top = list.flippedDoc.convert(CGPoint(x: 0, y: 720 + shift), to: host).y
+        precondition(abs(top - 220) <= 1 / window.backingScaleFactor, "r49 settled at \(top)")
+        host.flushMacScrollReports()
+        precondition(host.placed.last?.applied == shift)
+      }
+    }
+  }
+}

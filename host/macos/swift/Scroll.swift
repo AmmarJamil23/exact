@@ -998,13 +998,16 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     // A reader who moved more than a viewport has left the anchor's window.
     let left = leavingEnd ?? (state.end == .left)
     let distance = state.deferred.map { abs(contentView.scrollPosition.y - $0.offset) } ?? 0
-    let cancelled = row.kind == 0 ? stale || left : distance > contentView.bounds.height
+    let departed = distance > contentView.bounds.height
+    let cancelled = row.kind == 0 ? stale || left : departed && row.uniform == 0
     state.deferred = nil
     state.end = .none
     var shift = 0.0
     if !cancelled && row.kind != 0 {
-      shift = Double(row.total) - (state.run == row.run ? state.total : 0)
-      (state.run, state.total) = (row.run, Double(row.total))
+      let total = departed ? row.uniform : row.total
+      let applied = departed ? state.uniform : state.total
+      shift = Double(total) - (state.run == row.run ? Double(applied) : 0)
+      (state.run, state.total, state.uniform) = (row.run, total, row.uniform)
     }
     state.sequence = row.sequence
     answerPlacement(state, sequence: row.sequence, cancelled: cancelled)
@@ -1033,7 +1036,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       MacPlacementAnswer(
         view: self, node: nodeId, generation: state.generation, sequence: sequence,
         epoch: state.epoch,
-        run: sequence == 0 ? 0 : state.run, applied: sequence == 0 ? 0 : state.total,
+        run: sequence == 0 ? 0 : state.run, applied: sequence == 0 ? 0 : Double(state.total),
         cancelled: cancelled))
     host?.armMacScrollFlush()
   }

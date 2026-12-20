@@ -75,6 +75,7 @@ impl Chat {
                 row.kind,
                 row.run,
                 row.total.to_bits(),
+                row.uniform.to_bits(),
             ] {
                 expected.extend_from_slice(&word.to_le_bytes());
             }
@@ -190,6 +191,7 @@ fn two_prepends_keep_the_latest_total_across_a_late_answer_and_a_stale_mount() {
     chat.press("prepend");
     let next = chat.row().unwrap();
     assert_eq!((first.kind, first.total, next.total), (1, 40., 80.));
+    assert_eq!((first.uniform, next.uniform), (40., 80.));
     assert_eq!(first.run, next.run);
     chat.answer(Some(first), 0, 440., false);
     let mut reused = chat.target("feed");

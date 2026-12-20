@@ -299,13 +299,17 @@ fn an_unknown_scroll_report_axis_is_refused() {
 #[test]
 fn a_placement_outside_its_kinds_or_with_an_infinite_total_is_refused() {
     let mut with_valid = row_a();
-    let delta = ScrollPlacement::new(4, 2, 1, 1, 3, -35.);
+    let delta = ScrollPlacement::new(4, 2, 1, 1, 3, -35., 0.);
     with_valid.sides.scroll_placements.insert(4, (delta, String::new()));
     let (_, ok) = change(&row_a(), &with_valid, |_| {});
     assert_eq!(ok, Ok(()));
     for (row, field) in [
-        (ScrollPlacement::new(4, 2, 1, 2, 0, 0.), "ScrollPlacement.kind outside 0..=1"),
-        (ScrollPlacement::new(4, 2, 1, 1, 3, f32::NAN), "ScrollPlacement.total must be finite"),
+        (ScrollPlacement::new(4, 2, 1, 2, 0, 0., 0.), "ScrollPlacement.kind outside 0..=1"),
+        (
+            ScrollPlacement::new(4, 2, 1, 1, 3, 0., f32::NAN),
+            "ScrollPlacement.uniform must be finite",
+        ),
+        (ScrollPlacement::new(4, 2, 1, 1, 3, f32::NAN, 0.), "ScrollPlacement.total must be finite"),
     ] {
         let (consumer, refused) = change(&row_a(), &row_x(), |c| c.scroll_placements.push(row));
         let err = refused.unwrap_err();

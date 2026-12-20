@@ -15,8 +15,11 @@ pub const PIXEL: f64 = 0.5;
 #[derive(Clone)]
 pub(super) struct Placement {
     pub(super) planner: Planner,
-    /// The request the last projection carried.
-    published: Option<Request>,
+    /// Sequence and number of prepended rows in the last projection.
+    published: u32,
+    published_prefix: u32,
+    /// None until the first projection or after an edit broke the run's proof.
+    pub(super) prepended: Option<usize>,
     /// A reveal ran since the planner's last turn.
     pub(super) revealed: bool,
     /// A reveal ran since the last host report.
@@ -46,7 +49,9 @@ impl Placement {
         };
         Self {
             planner: Planner::new(policy, PIXEL),
-            published: None,
+            published: 0,
+            published_prefix: 0,
+            prepended: None,
             revealed: false,
             directed: false,
             resume_at_clip: false,
@@ -210,6 +215,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             list.placement.planner.turn(Turn {
                 geometry,
                 displacement: core::mem::take(&mut list.displacement),
+                uniform: list
+                    .placement
+                    .prepended
+                    .filter(|&n| n > 0)
+                    .and_then(|n| index.prefix(n))
+                    .unwrap_or(0.),
                 reveal: core::mem::take(&mut list.placement.revealed),
             });
             if offer_end {
@@ -217,8 +228,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         }
         // An acknowledgement can clear the request even without a measured port.
-        let pending = list.placement.planner.pending();
-        core::mem::replace(&mut list.placement.published, pending) != pending
+        let p = &mut list.placement;
+        let sequence = p.planner.pending().map_or(0, |row| row.sequence);
+        if sequence == 0 {
+            p.prepended = Some(0);
+        }
+        p.published_prefix = p.prepended.unwrap_or(0) as u32;
+        core::mem::replace(&mut p.published, sequence) != sequence
     }
 
     /// Whether a request changed or AppKit needs one to resolve an element reveal.
@@ -228,7 +244,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         let moved = |id, list: &List| {
             let p = &list.placement;
-            p.planner.pending() != p.published
+            // A reorder outside the mounted band can revoke a proof without changing layout.
+            (p.prepended.is_none() && p.published_prefix > 0)
+                || p.planner.pending().map_or(0, |row| row.sequence) != p.published
                 || (p.revealed && self.core.scroll_port(id).is_some())
                 || (offer_end && p.planner.measured_end_wanted())
         };
@@ -311,6 +329,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             placement.echo = Some(ack.offset);
         }
         placement.planner.acknowledge(ack);
+        if before.is_some() && placement.planner.pending().is_none() {
+            // Another prepend can be waiting for publication behind this answer.
+            let issued = placement.published_prefix as usize;
+            placement.prepended = Some(placement.prepended.unwrap_or(0).saturating_sub(issued));
+        }
         (placement.planner.pending() != before, resume)
     }
 }

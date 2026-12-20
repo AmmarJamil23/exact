@@ -60,7 +60,7 @@ fn the_first_flight_carries_the_measured_window_and_its_end_request() {
     let list = &mirror.nodes[&feed];
     assert_eq!(list.content_height - list.frame[3], 7800.);
     assert!(mirror.by_test_id("item-199").is_some());
-    assert_eq!(mirror.placements[&feed], [1, 0, 0, 0, 0]);
+    assert_eq!(mirror.placements[&feed], [1, 0, 0, 0, 0, 0]);
 }
 
 #[test]

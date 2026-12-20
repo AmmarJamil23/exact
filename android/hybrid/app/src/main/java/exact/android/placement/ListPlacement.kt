@@ -41,7 +41,7 @@ internal data class ListReport(
 
 internal class ListPlacement {
     private data class Request(
-        val sequence: Int, val epoch: Int, val end: Boolean, val run: Int, val total: Float,
+        val sequence: Int, val epoch: Int, val end: Boolean, val run: Int, val total: Float, val uniform: Float,
     )
 
     private object RestOnCommit
@@ -55,6 +55,7 @@ internal class ListPlacement {
         var scrolled = false
         var run = 0
         var applied = 0f
+        var uniform = 0f
         var deferredFrom: Float? = null
         var request: Request? = null
         var maximum: Float? = null
@@ -94,13 +95,15 @@ internal class ListPlacement {
                 }
                 val sequence = buf.int
                 val request = if (sequence == 0) null else {
-                    check(buf.remaining() >= 16)
+                    check(buf.remaining() >= 20)
                     val epoch = buf.int
                     val kind = buf.int
                     val run = buf.int
                     val total = buf.float
-                    check(total.isFinite() && (kind == 0 && run == 0 && total == 0f || kind == 1 && run != 0))
-                    Request(sequence, epoch, kind == 0, run, total)
+                    val uniform = buf.float
+                    check(total.isFinite() && uniform.isFinite())
+                    check(kind == 0 && run == 0 && total == 0f && uniform == 0f || kind == 1 && run != 0)
+                    Request(sequence, epoch, kind == 0, run, total, uniform)
                 }
                 next[id] = generation to request
             }
@@ -231,7 +234,7 @@ internal class ListPlacement {
         }
         val departed = state.deferredFrom?.let { abs(node.scrollY - it) > node.height } == true
         state.deferredFrom = null
-        val cancelled = stale || departed
+        val cancelled = stale || departed && request?.uniform == 0f
         val maximum = node.maxScrollY
         val previous = state.maximum
         state.maximum = maximum
@@ -241,10 +244,15 @@ internal class ListPlacement {
                 cancelled || request == null -> old
                 request.end -> maximum
                 else -> {
-                    val done = if (state.run == request.run) state.applied else 0f
+                    val done = when {
+                        state.run != request.run -> 0f
+                        departed -> state.uniform
+                        else -> state.applied
+                    }
                     state.run = request.run
-                    state.applied = request.total
-                    (old.toDouble() + (request.total.toDouble() - done)).toFloat()
+                    state.uniform = request.uniform
+                    state.applied = if (departed) request.uniform else request.total
+                    (old.toDouble() + (state.applied.toDouble() - done)).toFloat()
                 }
             }.coerceIn(0f, maximum)
             if (old != target) node.scrollY = target

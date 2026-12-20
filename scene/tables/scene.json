@@ -4416,12 +4416,18 @@
           "total",
           "f32",
           "finite"
+        ],
+        [
+          "uniform",
+          "f32",
+          "finite"
         ]
       ],
       "rules": {
         "sequence": "Strictly increasing within the node's generation, which a reused node advances (LLP 1172.002.001 D2).",
         "kind": "0 places the viewport at the measured end; 1 moves it by total less what the host applied for run.",
-        "total": "The signed displacement in points since run began."
+        "total": "The signed displacement in points since run began.",
+        "uniform": "The part of total contributed by the prepended prefix that moved every surviving key."
       }
     },
     {

@@ -25,7 +25,7 @@ typealias ExactSceneNode = (
 struct ExactScenePaint { var background_light: UInt32 = 0, background_dark: UInt32 = 0 }
 struct ExactSceneScrollPlacement {
   var node, sequence, input_epoch, kind, run: UInt32
-  var total: Float
+  var total: Float, uniform: Float
 }
 func macViewIsDark(_ view: NSView) -> Bool { false }
 struct PixelGrid {
@@ -114,12 +114,14 @@ final class SessionView: NSView {
   var wire: [String] = []
   /// Publish a placement request for `node`, as core's scene table carries it. Without an
   /// epoch it follows every gesture the host began.
-  func publish(_ node: UInt32, kind: UInt32, total: Double = 0, epoch: UInt32 = .max) {
+  func publish(
+    _ node: UInt32, kind: UInt32, total: Double = 0, uniform: Double = 0, epoch: UInt32 = .max
+  ) {
     guard let snapshot else { return }
     sequence += 1
     let row = ExactSceneScrollPlacement(
       node: node, sequence: sequence, input_epoch: epoch, kind: kind, run: kind == 1 ? run : 0,
-      total: Float(total))
+      total: Float(total), uniform: Float(uniform))
     snapshot.placements[node] = (snapshot.generation, row)
   }
   var editorIdle = AppEditorIdle()

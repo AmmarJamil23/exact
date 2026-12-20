@@ -282,6 +282,19 @@ fn prepends_publish_their_cumulative_displacement_until_answered() {
 }
 
 #[test]
+fn an_answer_before_publication_keeps_the_next_prepend_separate() {
+    let mut lab = Lab::boot("");
+    lab.drag_to(400., 600.);
+    lab.press("prepend");
+    let first = lab.row().unwrap();
+    lab.run_press("prepend");
+    lab.answer(first, 80., 480.);
+    let next = lab.row().unwrap();
+    assert_ne!(next.run, first.run);
+    assert_eq!((next.total, next.uniform), (80., 80.));
+}
+
+#[test]
 fn an_answer_from_the_displayed_list_waits_for_the_frame_in_flight() {
     let mut lab = Lab::boot("");
     lab.drag_to(400., 600.);
@@ -548,20 +561,109 @@ fn a_measured_row_above_the_reader_publishes_its_growth() {
     assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 20.)));
 }
 
-/// A displacement deferred by a gesture lapses when the reader rests more than
-/// a viewport away from where it began.
 #[test]
-fn a_deferred_displacement_lapses_when_the_reader_leaves_its_window() {
+fn long_drag_keeps_the_prepend_in_either_rest_order() {
+    for pages in [1, 2] {
+        for rest_first in [false, true] {
+            let mut lab = Lab::long("scrollFollowEnd=true");
+            lab.drag_to(7800., 7800.);
+            lab.engine.set_scroll_interactive(true);
+            lab.scroll(7300., 7800.);
+            for _ in 0..pages {
+                lab.press("prepend");
+            }
+            let row = lab.row().unwrap();
+            let shift = f64::from(pages * 80);
+            assert_eq!(f64::from(row.total), shift);
+            let maximum = 7800. + shift;
+            lab.scroll(40., maximum);
+            lab.engine.set_scroll_interactive(false);
+            if rest_first {
+                lab.scroll(40., maximum);
+                assert_eq!(lab.row(), Some(row), "rest discarded the prepend");
+            }
+            lab.answer(row, shift, 40. + shift);
+            lab.scroll(40. + shift, maximum);
+            assert_eq!(lab.row(), None);
+        }
+    }
+}
+
+#[test]
+fn long_drag_discards_a_local_height_change() {
     let mut lab = Lab::long("scrollFollowEnd=true");
     lab.drag_to(7800., 7800.);
     lab.engine.set_scroll_interactive(true);
     lab.scroll(7300., 7800.);
-    lab.press("prepend");
-    assert_eq!(lab.row().map(|r| r.total), Some(80.));
-    lab.scroll(450., 7880.);
+    lab.press("add");
+    lab.scroll(7300., 7840.);
+    assert_eq!(lab.row().map(|r| r.total), Some(20.));
+    lab.scroll(450., 7860.);
     lab.engine.set_scroll_interactive(false);
-    lab.scroll(450., 7880.);
+    lab.scroll(450., 7860.);
     assert_eq!(lab.row(), None, "a departed anchor stayed published");
+}
+
+#[test]
+fn long_drag_keeps_only_the_prepended_height_after_measurement() {
+    for rest_first in [true, false] {
+        let list = source("", 200).replace("i == 180", "i == 183");
+        let mut lab = Lab::from_source(&list, Some(0.));
+        lab.drag_to(7800., 7800.);
+        lab.engine.set_scroll_interactive(true);
+        lab.scroll(7300., 7800.);
+        lab.press("prepend");
+        lab.press("add");
+        lab.scroll(7300., 7920.);
+        let row = lab.row().unwrap();
+        assert_eq!((row.total, row.uniform), (100., 80.));
+        lab.scroll(450., 7940.);
+        lab.engine.set_scroll_interactive(false);
+        if rest_first {
+            lab.scroll(450., 7940.);
+            let trimmed = lab.row().unwrap();
+            assert!(trimmed.sequence > row.sequence);
+            assert_eq!(trimmed.total, 80.);
+        }
+        lab.answer(lab.row().unwrap(), 80., 530.);
+        lab.scroll(530., 7940.);
+        assert_eq!(lab.row(), None);
+        lab.press("prepend");
+        let next = lab.row().unwrap();
+        assert_ne!(next.run, row.run);
+        assert_eq!((next.total, next.uniform), (80., 80.));
+    }
+}
+
+#[test]
+fn long_drag_loses_the_proof_even_when_an_edit_does_not_move_the_anchor() {
+    let swap = "[-39, -40].concat(rows.slice(2, 42))";
+    for (edit, again) in [("rows.slice(0, 41)", false), (swap, false), (swap, true)] {
+        let list = source("", 40)
+            .replace("state before = 0", "state rows = range(40)")
+            .replace("count = count + 1", &format!("rows = {edit}"))
+            .replace(
+                "before = before + 2",
+                "rows = [0 - rows.length, 1 - rows.length].concat(rows)",
+            )
+            .replace("range(before + count) key=i - before", "rows key=i");
+        let mut lab = Lab::from_source(&list, Some(0.));
+        lab.engine.set_scroll_interactive(true);
+        lab.scroll(900., 1400.);
+        lab.press("prepend");
+        let first = lab.row().unwrap();
+        assert_eq!(first.uniform, 80.);
+        lab.press("add");
+        let changed = lab.row().unwrap();
+        assert!(changed.sequence > first.sequence, "{edit} {changed:?}");
+        assert_eq!((changed.total, changed.uniform), (80., 0.));
+        if again {
+            lab.press("prepend");
+            assert_eq!(lab.row().unwrap().uniform, 0.);
+        }
+        lab.drag_to(100., 1600.);
+        assert_eq!(lab.row(), None);
+    }
 }
 
 /// One physical pixel of the end restores the pin at the host's scale: half a

@@ -71,6 +71,7 @@ impl Trace {
         self.core.turn(Turn {
             geometry: self.geometry,
             displacement,
+            uniform: 0.,
             reveal: false,
         })
     }
@@ -321,7 +322,11 @@ fn prepends(mutant: Mutant) -> Checked {
             let writes = trace.layout(Some(Request {
                 sequence: 1,
                 input_epoch: 1,
-                payload: Payload::Delta { run: 1, total: 20. },
+                payload: Payload::Delta {
+                    run: 1,
+                    total: 20.,
+                    uniform: 0.,
+                },
             }))?;
             ensure!(writes == 0, "a retried sequence wrote {writes} offsets");
             trace.edit(102, 4035., true, 15.);
@@ -584,6 +589,7 @@ fn reveal(mutant: Mutant) -> Checked {
     let row = trace.core.turn(Turn {
         geometry: trace.geometry,
         displacement: 0.,
+        uniform: 0.,
         reveal: true,
     });
     ensure!(
@@ -725,6 +731,53 @@ fn departed_anchor(mutant: Mutant) -> Checked {
     trace.quiet()
 }
 
+fn distant_prepend(mutant: Mutant) -> Checked {
+    for rest_first in [true, false] {
+        let mut trace = Trace::reading(mutant)?;
+        trace.host.begin_drag();
+        let report = trace.host.drag(-10.);
+        trace.user(report);
+        for (displacement, uniform) in [(80., 80.), (20., 80.), (80., 160.)] {
+            trace.geometry.extent += displacement;
+            trace.core.turn(Turn {
+                geometry: trace.geometry,
+                displacement,
+                uniform,
+                reveal: false,
+            });
+            ensure!(trace.frame()? == 0, "a live gesture saw an offset write");
+        }
+        let report = trace.host.drag(-800.);
+        trace.user(report);
+        trace.host.anchor_mounted = false;
+        let rest = trace.host.rest();
+        if rest_first {
+            trace.user(rest);
+            ensure!(
+                trace.core.observed(rest.offset) == rest.offset + 160.,
+                "wrong reading window"
+            );
+        }
+        ensure!(trace.frame()? == 1, "lost the prepended rows");
+        ensure!(
+            trace.host.y == 350.,
+            "the local height change followed the reader"
+        );
+        if !rest_first {
+            trace.user(trace.host.report(Origin::User));
+        }
+        ensure!(trace.core.unapplied() == 0., "the answer left a residual");
+        trace.quiet()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_dropping_the_prepend_with_a_departed_anchor_is_refused() {
+    distant_prepend(Mutant::None).unwrap();
+    assert!(distant_prepend(Mutant::DropsPrepend).is_err());
+}
+
 /// An answer older than one already recorded changes nothing.
 fn reordered_answers(mutant: Mutant) -> Checked {
     let mut trace = Trace::reading(mutant)?;
@@ -835,6 +888,7 @@ fn three_x(_: Mutant) -> Checked {
     core.turn(Turn {
         geometry,
         displacement: 0.,
+        uniform: 0.,
         reveal: false,
     });
     ensure!(!core.pinned(), "an overflowing page pinned the list");
@@ -1039,7 +1093,14 @@ fn a_fractional_scene_total_retires_its_run() {
     assert_eq!(trace.frame().unwrap(), 1);
     assert_eq!(trace.core.unapplied(), 0.);
     let next = trace.edit(102, 4060. + correction, true, 20.).unwrap();
-    assert_eq!(next.payload, Payload::Delta { run: 2, total: 20. });
+    assert_eq!(
+        next.payload,
+        Payload::Delta {
+            run: 2,
+            total: 20.,
+            uniform: 0.
+        }
+    );
 }
 
 #[test]
