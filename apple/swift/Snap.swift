@@ -39,7 +39,8 @@ class SnapScroll: SnapScrollBase {
 
     func yieldsToPager(_ delta: CGPoint) -> Bool {
       guard abs(delta.x) > abs(delta.y), maximumZoomScale == 1, !alwaysBounceHorizontal,
-        contentSize.width + adjustedContentInset.left + adjustedContentInset.right <= bounds.width + 0.5
+        contentSize.width + adjustedContentInset.left + adjustedContentInset.right <= bounds.width
+          + 0.5
       else { return false }
       var ancestor = superview
       while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
