@@ -408,16 +408,13 @@ fn equals(value: &Expr, text: &str, span: Span) -> Expr {
 }
 
 fn join_two(left: Expr, right: Expr, span: Span) -> Expr {
-    if let (Expr::Str(a, _), Expr::Str(b, _)) = (&left, &right) {
-        return Expr::Str(format!("{a}, {b}"), span);
-    }
     // Preserve spacing in the name itself. Only the test removes whitespace.
-    let blank = |value: &Expr| {
+    let blank = |value: Expr| {
         // Contract trim leaves U+0085 (NEXT LINE) in place.
         let stripped = Expr::Call(
             "replaceAll".into(),
             vec![
-                value.clone(),
+                value,
                 Expr::Str("\u{85}".into(), span),
                 Expr::Str(String::new(), span),
             ],
@@ -431,27 +428,28 @@ fn join_two(left: Expr, right: Expr, span: Span) -> Expr {
         body: Box::new(body),
         span,
     };
-    const LEFT: &str = "__a11y_l";
-    const RIGHT: &str = "__a11y_r";
-    let l = Expr::Ident(LEFT.into(), span);
-    let r = Expr::Ident(RIGHT.into(), span);
+    const LEFT: &str = "@a11y_l";
+    const RIGHT: &str = "@a11y_r";
+    let l = || Expr::Ident(LEFT.into(), span);
+    let r = || Expr::Ident(RIGHT.into(), span);
     let template = |parts| Expr::Template(parts, span);
     use TemplatePart::{Expr as Part, Text};
     match (&left, &right) {
+        (Expr::Str(a, _), Expr::Str(b, _)) => Expr::Str(format!("{a}, {b}"), span),
         (Expr::Str(a, _), _) => {
-            let joined = template(vec![Text(format!("{a}, ")), Part(r.clone())]);
-            let body = conditional(blank(&r), Some(left), Some(joined), span);
+            let joined = template(vec![Text(format!("{a}, ")), Part(r())]);
+            let body = conditional(blank(r()), Some(left), Some(joined), span);
             bind(RIGHT, right, body)
         }
         (_, Expr::Str(b, _)) => {
-            let joined = template(vec![Part(l.clone()), Text(format!(", {b}"))]);
-            let body = conditional(blank(&l), Some(right), Some(joined), span);
+            let joined = template(vec![Part(l()), Text(format!(", {b}"))]);
+            let body = conditional(blank(l()), Some(right), Some(joined), span);
             bind(LEFT, left, body)
         }
         _ => {
-            let joined = template(vec![Part(l.clone()), Text(", ".into()), Part(r.clone())]);
-            let with_left = conditional(blank(&r), Some(l.clone()), Some(joined), span);
-            let body = conditional(blank(&l), Some(r), Some(with_left), span);
+            let joined = template(vec![Part(l()), Text(", ".into()), Part(r())]);
+            let with_left = conditional(blank(r()), Some(l()), Some(joined), span);
+            let body = conditional(blank(l()), Some(r()), Some(with_left), span);
             bind(LEFT, left, bind(RIGHT, right, body))
         }
     }

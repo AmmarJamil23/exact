@@ -662,6 +662,7 @@ component P:
     let a11y_src = r#"
 component App:
   state badge = ""
+  state __a11y_l = "Regular"
   action setBadge:
     badge = "Sale"
   view:
@@ -671,7 +672,7 @@ component App:
         text(" ")
         text((badge == "" ? " " : ""))
         row(display=(badge == "" ? "flex" : "none")):
-          image("symbol:lock", alt="Regular")
+          image("symbol:lock", alt=__a11y_l)
         image("symbol:bag", testId="tag", alt="Discount", aria-hidden=(badge == ""))
         if badge != "":
           text(badge, testId="badge-txt")
