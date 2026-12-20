@@ -88,12 +88,13 @@ const recovery = {
     assert.equal(await active(p),'after');
     assert.equal(await p.evaluate(`${node('c')}.tabIndex`),0);
   },
-  async 'modal escapes an inert parent but skips its inert tab'(p) {
+  async 'modal escapes an inert parent but skips a tab inside an inert form'(p) {
     await p.evaluate(`{
       const dialog=document.body.appendChild(document.createElement('dialog'));
       dialog.append(${node('one')}.closest('[role=tablist]'));
       document.body.inert=true;
-      ${node('two')}.inert=true;
+      const two=${node('two')};
+      two.outerHTML='<form inert><input name=hasAttribute>'+two.outerHTML+'</form>';
       dialog.showModal();
     }`);
     await keyFrom(p,'one','ArrowRight','three');
@@ -318,8 +319,7 @@ const second = {
     for (const handler of ["addEventListener('keydown',e=>e.stopImmediatePropagation(),{capture:true,once:true})",
       `${node('one')}.addEventListener('keydown',e=>e.preventDefault(),{once:true})`]) {
       await p.evaluate(handler);
-      await focus(p,'one');
-      await key(p,'ArrowRight','one');
+      await keyFrom(p,'one','ArrowRight','one');
       await walk(p, 'before','one','two','inner-0');
     }
   },
@@ -330,8 +330,7 @@ const second = {
     await focus(p,'one');
     assert.equal(await canceled(p,'ArrowRight','one'),false);
     await p.evaluate(`${node('two')}.addEventListener('click',e=>{self.linkReached=true;e.preventDefault()})`);
-    await focus(p,'two');
-    await key(p,'Enter','two');
+    await keyFrom(p,'two','Enter','two');
     assert.equal(await p.evaluate('linkReached'),true);
   },
 

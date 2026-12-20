@@ -12,7 +12,7 @@ function members(p){
         (direct?n.parentNode:group(n))===p&&n.matches(selector));
 }
 const eligible=n=>!n.closest(':disabled,[aria-disabled=true],dialog:not([open])')&&
-    !n.closest('[inert],dialog:modal')?.hasAttribute('inert')&&
+    !n.closest('[inert],dialog:modal')?.inert&&
     n.checkVisibility({visibilityProperty:1})&&[...n.getClientRects()].some(r=>r.width*r.height);
 const state=new WeakMap();
 let focused=doc.activeElement;
