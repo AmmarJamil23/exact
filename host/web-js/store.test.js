@@ -80,23 +80,20 @@ test("a lease tells readers when it discovers a peer change or loses a secret", 
     expect(store.pending.size).toBe(0);
     expect(disk.has('test.token')).toBe(false);
     expect(seen).toEqual([['token', 'new'], ['token', undefined]]);
+    // WebKit may deliver the recovery flag late even when the persistence query fails.
+    const denied = async () => { throw Error('query denied'); };
+    const recover = async () => { await Promise.resolve(); disk.set('exact.exclusive.test.token', '1'); };
+    navigator.storage = { persisted: denied, estimate: recover };
     store.map.set('token', 'spent');
     disk.set('test.token', 'spent');
-    // WebKit may deliver the previous owner's recovery flag after the lock changes hands.
-    navigator.storage = { async persisted() {
-      await Promise.resolve();
-      disk.set('exact.exclusive.test.token', '1');
-      return false;
-    } };
     expect(await read()).toBeUndefined();
     expect(disk.size).toBe(0);
     disk.set('test.token', 'current');
     let published;
-    navigator.storage.persisted = async () => { await Promise.resolve(); published = disk.size; return false; };
+    navigator.storage.estimate = async () => { await Promise.resolve(); published = disk.size; };
     await expect(exclusiveSecret(store, 'test.', 'token', async arm => { arm(); throw new Error('interrupted'); })).rejects.toThrow('interrupted');
-    expect(published).toBe(0);
-    expect(disk.size).toBe(0);
-    navigator.storage.persisted = async () => { throw Error('query denied'); };
+    expect([published, disk.size]).toEqual([0, 0]);
+    navigator.storage.estimate = denied;
     expect(await read()).toBeUndefined();
     expect(seen.slice(2)).toEqual([['token', undefined], ['token', 'current'], ['token', undefined]]);
   } finally {
