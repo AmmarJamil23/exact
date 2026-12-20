@@ -19,6 +19,7 @@ pub(crate) struct Locals {
     pub names: HashSet<(usize, usize)>,
     // Each computed member ends at its own closing bracket.
     pub numeric_members: HashSet<usize>,
+    pub grouped_probes: HashSet<(usize, usize)>,
     pub annotations: HashMap<usize, usize>,
 }
 
@@ -70,22 +71,31 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     if matches!(scope, Scope::Module) {
         intl_usage(src, &built.semantic, &mut locals);
     }
-    if parsed.program.source_type.is_typescript() {
-        // A type-only declaration cannot establish a runtime binding.
-        for node in built.semantic.nodes().iter() {
-            if let AstKind::TSTypeAnnotation(annotation) = node.kind() {
-                locals
-                    .annotations
-                    .insert(annotation.span.start as usize, annotation.span.end as usize);
-            }
-        }
-        return locals;
-    }
     let scoping = built.semantic.scoping();
-    let numbers = numeric_references(&built.semantic);
+    let typed = parsed.program.source_type.is_typescript();
+    let numbers = (!typed)
+        .then(|| numeric_references(&built.semantic))
+        .unwrap_or_default();
     let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
     for node in built.semantic.nodes().iter() {
         let span = match node.kind() {
+            AstKind::UnaryExpression(op) if op.operator.is_typeof() => {
+                let span = op.argument.without_parentheses().span();
+                if span != op.argument.span() {
+                    locals
+                        .grouped_probes
+                        .insert((span.start as usize, span.end as usize));
+                }
+                continue;
+            }
+            AstKind::TSTypeAnnotation(a) => {
+                locals
+                    .annotations
+                    .insert(a.span.start as usize, a.span.end as usize);
+                continue;
+            }
+            // A type-only declaration cannot establish a runtime binding.
+            _ if typed => continue,
             AstKind::ComputedMemberExpression(member) => {
                 if numeric(&member.expression, &numbers, 0) {
                     locals.numeric_members.insert(member.span.end as usize);

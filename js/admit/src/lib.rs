@@ -14,8 +14,12 @@ use analysis::{
     is_forbidden_builtin_specifier, is_foreign_global, is_nondeterministic_global,
     is_provably_numeric_bracket, is_safe_math_member, static_member_after, ConstStrEval,
 };
-use lex::{import_meta_at, is_member_op, tokenize, Tok, TokKind};
+use lex::{import_meta_at, is_member_op, tokenize, TokKind};
 use std::{borrow::Cow, cell::OnceCell, ops::Range};
+
+fn restricted_member(name: &str) -> bool {
+    matches!(name, "constructor" | "eval" | "Function" | "require")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleOrigin {
@@ -327,8 +331,6 @@ fn inspect(
         let in_obj_literal = top_brace & BRACE_OBJ != 0;
         let in_class_body = top_brace & BRACE_CLASS != 0;
         let prev_is_member = i > 0 && is_member_op(&tokens[i - 1].kind);
-        let prev_is_typeof =
-            i > 0 && matches!(&tokens[i - 1].kind, TokKind::Ident(id) if id == "typeof");
         let in_prop_key_pos =
             i > 0 && matches!(tokens[i - 1].kind, TokKind::LBrace | TokKind::Other(','));
 
@@ -358,10 +360,7 @@ fn inspect(
                         continue;
                     }
                     ConstStrEval::Value(key) => {
-                        if matches!(
-                            key.as_ref(),
-                            "eval" | "Function" | "constructor" | "require"
-                        ) {
+                        if restricted_member(&key) {
                             report.findings.push(Finding {
                                 symbol: format!("[\"{key}\"]"),
                                 line: tok.line,
@@ -417,10 +416,7 @@ fn inspect(
         // (e.g. `const {"constructor": make} = Math.abs`) — ALWAYS build-refused!
         if let TokKind::Str(key) = &tok.kind {
             if in_prop_key_pos
-                && matches!(
-                    key.as_ref(),
-                    "constructor" | "eval" | "Function" | "require"
-                )
+                && restricted_member(key)
                 && matches!(
                     tokens.get(i + 1).map(|t| &t.kind),
                     Some(TokKind::Other(':'))
@@ -445,10 +441,7 @@ fn inspect(
         // — ALWAYS build-refused across all origins!
         if prev_is_member {
             if let TokKind::Ident(prop) = &tok.kind {
-                if matches!(
-                    prop.as_ref(),
-                    "constructor" | "eval" | "Function" | "require"
-                ) {
+                if restricted_member(prop) {
                     report.findings.push(Finding {
                         symbol: format!(".{prop}"),
                         line: tok.line,
@@ -703,33 +696,28 @@ fn inspect(
                 continue;
             }
 
-            // Guarded probe 2: ONLY non-evaluating `typeof <ident>` or `typeof <ident>.<prop>`
-            // (must NOT be followed by `.`, `?.`, `(`, `[`, or `` ` ``).
-            if prev_is_typeof {
-                let dot_member = if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Dot))
-                {
-                    match tokens.get(i + 2) {
-                        Some(Tok {
-                            kind: TokKind::Ident(m),
-                            end,
-                            ..
-                        }) => Some((m.as_ref(), i + 3, *end)),
-                        _ => None,
+            // Grouping must enclose the entire operand. A method called `typeof`
+            // and a call such as `typeof (crypto.randomUUID)()` both read a value.
+            let prefix = tokens[..i].iter().rfind(|t| t.kind != TokKind::LParen);
+            if matches!(prefix.map(|t| &t.kind), Some(TokKind::Ident(id)) if id == "typeof") {
+                let member = tokens
+                    .get(i + 1)
+                    .filter(|t| t.kind == TokKind::Dot)
+                    .and_then(|_| static_member_after(&tokens, i));
+                let (sym, after_idx, end) = match member {
+                    Some((m, next, end)) if !restricted_member(&m) => {
+                        (format!("typeof {name}.{m}"), next, end)
                     }
-                } else {
-                    None
+                    _ => (format!("typeof {name}"), i + 1, tok.end),
                 };
-                let (sym, after_idx, end) = match dot_member {
-                    Some((m, next_i, e)) if !matches!(m, "constructor" | "eval" | "Function") => {
-                        (format!("typeof {name}.{m}"), next_i, e)
-                    }
-                    Some(_) => (String::new(), 0, 0),
-                    None => (format!("typeof {name}"), i + 1, tok.end),
-                };
-                if !sym.is_empty()
-                    && tokens
-                        .get(after_idx)
-                        .is_none_or(|t| !is_continuation(&t.kind))
+                if tokens
+                    .get(after_idx)
+                    .is_none_or(|t| !is_continuation(&t.kind))
+                    && (tokens[i - 1].kind != TokKind::LParen
+                        || bundle
+                            .locals()
+                            .grouped_probes
+                            .contains(&(base + tok.start, base + end)))
                 {
                     report.guarded_probes.push(Finding {
                         symbol: sym,

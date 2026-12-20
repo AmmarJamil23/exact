@@ -73,6 +73,8 @@ fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
     let src = r#"
         export const hasWindow = typeof window !== "undefined";
         export const hasCrypto = "crypto" in globalThis;
+        export const hasProvider = typeof ((crypto)) === "object";
+        export const hasBytes = typeof (crypto.getRandomValues) === "function";
         export const hasFetch = typeof globalThis.fetch === "function";
         export const safeMath = Math.floor(10 / 2) + Math.max(1, 2) + .5;
         export const objKey = { window: 1, document: 2, with: 3 };
@@ -113,7 +115,7 @@ fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
     for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
         let rep = admit_source(src, origin, grants);
         assert!(rep.passed(), "expected pass for {origin:?}: {rep:?}");
-        assert_eq!(rep.guarded_probes.len(), 3);
+        assert_eq!(rep.guarded_probes.len(), 5);
         assert_eq!(rep.bridged_e14.len(), 3);
     }
 }
@@ -313,6 +315,12 @@ fn seeded_residual_dynamic_regex_terminator_escape_probe_and_constructor_bypasse
             "export const x = `${`a${import('node:fs')}`}`;",
         ),
         ("typeof call", "export const x = typeof Math.random();"),
+        ("grouped call", "typeof (crypto.randomUUID)();"),
+        ("grouped receiver", "typeof (crypto).randomUUID();"),
+        ("method named typeof", "sink.typeof(crypto);"),
+        ("comma in probe", "typeof (crypto, 0);"),
+        ("require probe", "typeof globalThis.require;"),
+        ("restricted probe", "typeof (globalThis.constructor);"),
         (
             "bare Function",
             "export function f(s) { return Function('return ' + s)(); }",
