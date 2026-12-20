@@ -114,6 +114,18 @@ The panel uses the title “Player” for every track. Next and Previous
 remain window commands. Playback still works without the panel.
 Video and seeking remain unsupported.
 
+## Retry a document request
+
+Chat and Sheet keep the file contents they read at launch. If a
+request fails after the window opens, choose **Try again**. Sheet
+keeps the edits and draft in that window. It hides **Copy** and
+**Save a copy** while the calculation has failed. You can also undo
+the last change. Reopen a file to read changes made on disk.
+
+In Contract, gate a derived request on `!pending(input) && !failed(input)`.
+This lets an empty file reach the script once the read succeeds.
+Use `refresh` on the failed resource to retry the same arguments.
+
 ## Read a conversation offline
 
 Build [Chat history](../../apps/chat/app.contract) with the same TypeScript
@@ -125,7 +137,7 @@ cargo build --release -p exact-windows --features chat --bin exact-chat
 ```
 
 Choose one local JSON file or pass its path at launch. The reader uses
-the text subset of the [chat request format](https://docs.ollama.com/api/chat).
+a subset of the [chat request format](https://docs.ollama.com/api/chat).
 For example, save this conversation as UTF-8.
 
 ```json
@@ -133,8 +145,15 @@ For example, save this conversation as UTF-8.
 ```
 
 Use system, user and assistant messages. The file can hold up to 4,096
-messages in 1 MiB, with up to 16,384 UTF-16 units per message. Images,
-tool calls and separate reasoning fields are unsupported.
+messages in 1 MiB, with up to 16,384 UTF-16 units per message.
+Tool calls and separate reasoning fields are unsupported.
+
+A message can include an [images array](https://docs.ollama.com/capabilities/vision)
+of up to eight base64 strings. Choose **View image** or press Right
+outside the search field. Use Left and Right to move between images.
+Escape returns to the text. Open still PNG, JPEG or WebP images up to
+4 megapixels. The reader never follows a path or URL from the file.
+Copy and Save note take only the message text.
 
 Press Ctrl+F and type part of a message. The search covers the
 whole conversation, including text beyond the previews. It ignores
@@ -227,7 +246,9 @@ still marks changes against it and discards them on close.
 Use the arrows, Home and End to move.
 Hold Shift while moving to select a rectangle. Press Ctrl+A or choose
 **All** to select the table. Escape returns to the active cell.
-F5 switches between values and formulas. Press Ctrl+C or choose
+F5 switches between values and formulas. Numbers line up on the
+right. Labels, errors and formula expressions start on the left.
+Press Ctrl+C or choose
 **Copy cell** or **Copy range** to copy the displayed text. Sheet
 preserves empty cells and separates columns with tabs. If the text
 exceeds 64 KiB, select a smaller range.
@@ -274,6 +295,23 @@ cargo build --release -p exact-windows --features files --bin exact-files
 ```
 
 Choose a local folder at launch or pass its path as the only argument.
+Use a Unicode path on a local drive. Files rejects network drives and
+reparse points, including junctions anywhere in the selected path.
+For a linked folder, choose the original folder instead.
+
+Drop one folder on the file list in an open window. Check the path,
+then choose **Yes** to open a second window. **No** cancels. The first
+window keeps its current folder and filter. Use the picker for paths
+longer than 512 UTF-16 units. The shell can show a drop cursor even
+for a file or several folders. Files checks the offer on release.
+
+To accept folder drops, link `folder-drop` and set
+`Sources::OPEN_FOLDER`. The callback runs on a worker after native
+confirmation. Validate the folder there. Keep the original session's
+grants unchanged. Files passes the opened directory as the new
+process's standard input handle. Its command line contains no path
+to the selected folder.
+
 Press Ctrl+F or click **Filter this page** and type part of a name. The
 filter applies to the current page of up to 128 items. Changing the
 search term shows the first match, even after End. The filter stays
@@ -304,6 +342,15 @@ Bind the key to one `image` with explicit dimensions and
 Each publication replaces any unclaimed snapshot. The painter holds
 the displayed picture until it unmounts. Ask for a fresh snapshot
 when reopening the preview.
+
+For embedded pictures, enable `embedded-pictures` and declare a native
+source in the [document binding](script_file.rs). Use
+`Script::with_native` to run the source on the window's TypeScript
+worker. Call `PicturePreview::embedded` with at most 1 MiB of base64.
+It returns the same record as `PicturePreview::record` for a byte
+slice. Declare `source: string`, `width: number` and `height: number`
+in that order. See [Chat](../../apps/chat/app.contract) for the
+resource gate and the loading and error states.
 
 Use Up and Down to select a row. Home and End jump to the first and
 last rows on the page. Enter opens the selected folder or clears a
@@ -389,11 +436,13 @@ Press Ctrl+F to find text in the active note. Select a short phrase
 first to put it in the Find box. F3 repeats the search and Shift+F3
 searches backward. Both wrap at the end of the note.
 
-If a save fails, automatic saving pauses. Copy the draft to a safe
-place. After resolving a file lock, press Ctrl+S to retry. A successful
-save resumes automatic saving. If another program changed the file,
-the editor refuses to overwrite it. Closing retries the save and asks
-before discarding unsaved text.
+If a save fails, automatic saving pauses. Choose **Yes** to save
+under a new name. Pick an unused Markdown path. After saving, the
+window shows the new name and automatic saving continues there.
+Choose **No** to keep editing the draft. Press Ctrl+S to retry
+after resolving a file lock. If another program changed the file,
+the editor refuses to overwrite it. Closing retries the save and
+asks before discarding unsaved text.
 An interruption can lose changes since the last save. The document
 preview works offline and independently of the Notes account.
 

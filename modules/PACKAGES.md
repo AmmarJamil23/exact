@@ -12,7 +12,8 @@ On **iOS, Android, macOS and Linux**, Contract can call
 `writeText(text=value)` from `@exact/clipboard` as a statement. In a
 standalone iOS app without collections, Canvas drawers or `worlds`, it
 can also call `startAudioRecording` and `stopAudioRecording` from
-[`@exact/media`](#exactmedia). Wider iOS and Android support is planned.
+[`@exact/media`](#exactmedia). Standalone iOS and macOS apps can also call
+[`scheduleLocal`](#exactnotifications) without collections.
 For other device features, check the [built-ins](BUILTINS.md) or supply
 an [app-owned module](AUTHORING.md) for each target.
 
@@ -270,20 +271,37 @@ deletes any remaining clips when it ends.
 
 ### `@exact/notifications`
 
-Only the web supports `scheduleLocal`. Push subscriptions are planned.
+The web and standalone iOS and macOS apps support `scheduleLocal`.
 None of the five targets can subscribe or unsubscribe from Contract.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
-| `scheduleLocal` | `id: string`, `title: string` | none | `notifications.deliver` |
+| `scheduleLocal` | `id: string`, `title: string`, optional `body: string` and `requestPermission: bool` | none | `notifications.deliver` |
 | `subscribePush` | none | `PushSubscription` | `notifications.push` |
 | `unsubscribePush` | none | none | `notifications.push` |
 
 `PushSubscription` is `{ token: string, apnsEnvironment: string? }`.
-On the web, `scheduleLocal` requires notification permission for the site.
-The package does not request it. The web and Android exclude the push
-operations. On iOS the declarations pass the package check but the host
-has no linked provider. macOS, Linux and Windows exclude the package.
+
+Add `@exact/notifications` to `packages` and `notifications.deliver` to
+`grants` in `app.json`. To ask for permission and show a notification,
+call the operation directly from a button press.
+
+```contract
+use scheduleLocal from "@exact/notifications"
+component App:
+  action remind:
+    scheduleLocal(id="review", title="Read", body="Chapter 3", requestPermission=true)
+  view:
+    button "Notify" press=remind
+```
+
+The body can use up to 4096 UTF-8 bytes. Omit `requestPermission` to post
+without asking. The person can change a prior denial in system or site
+settings. On the web, use a [secure context](https://developer.mozilla.org/en-US/docs/Web/API/Notification/requestPermission_static)
+with support for page notifications. Apple uses the app's
+[notification authorization](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter/requestauthorization%28options%3Acompletionhandler%3A%29).
+The notification belongs to the current session. Closing it removes
+the notifications it posted.
 
 ### `@exact/oauth`
 

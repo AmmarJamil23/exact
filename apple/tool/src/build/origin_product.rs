@@ -126,10 +126,18 @@ pub fn build_target_origin_archive_with_options(
     let dir_str = directory
         .to_str()
         .ok_or("the origin output path is not UTF-8")?;
-    let mut args = rust_archive_in(&plan.target, dir_str, "exact-apple-origin");
-    args.extend(strings(selected.collection.features()));
-    if timer {
-        args.extend(strings(&["--features", "timer"]));
+    let account = plan.piece == "account-origin";
+    let (package, library) = if account {
+        ("exact-apple-account-origin", "exact_apple_account_origin")
+    } else {
+        ("exact-apple-origin", ARCHIVE)
+    };
+    let mut args = rust_archive_in(&plan.target, dir_str, package);
+    if !account {
+        args.extend(strings(selected.collection.features()));
+        if timer {
+            args.extend(strings(&["--features", "timer"]));
+        }
     }
     if plan.debug_info {
         args.push("--config".into());
@@ -144,8 +152,11 @@ pub fn build_target_origin_archive_with_options(
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
     }
     let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
-    let archive_path = core_product::artifact_archive(&messages, ARCHIVE)
+    let archive_path = core_product::artifact_archive(&messages, library)
         .ok_or_else(|| "Cargo reported no origin archive")?;
+    if account {
+        return Ok((archive_path, String::new(), String::new()));
+    }
     let ((reg_h, reg_swift), _) = crate::selection::swift_origin_registry(envelope)?;
     let reg_swift = reg_swift
         .replace("import UIKit\n", "import AppKit\n")

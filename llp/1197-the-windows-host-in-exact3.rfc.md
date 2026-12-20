@@ -55,10 +55,23 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   bundled bytecode against the plan and its native source partition
   before opening the display. Run one interpreter off the engine and
   window threads. Deliver replies with the original request and window.
+  A package can bind the native partition on that same serial worker.
+  Decode the argument list there and return one value or failure per
+  call. Keep each binding and its captured state local to the window.
   [Check missing exports, invalid bytecode, the source partition and
   typed delivery](../host/windows/tests/window.rs).
+  In Chat and Sheet wait for the input request to succeed before
+  calling the script. On failure offer a manual retry against the
+  open snapshot. Preserve the draft and applied edits. Withhold
+  copy and export after failed recalculation so a previous result
+  cannot stand in for the current edits.
+  [Interrupt one request](../host/windows/tests/document/retry.rs)
+  and check recovery in both packaged plans.
 - **Folder access.** [Files](../apps/files/app.contract) uses an
-  embedded plan. Give a worker the directory handle selected at
+  embedded plan. [Open the selected directory](../fs/src/documents.rs)
+  from a local drive, one component per held parent. Reject reparse
+  points throughout the path, including a junction above the selected
+  directory. Give a worker the directory handle selected at
   launch and a read grant for one [document](../host/windows/files/main.rs).
   Keep paths and handles in the worker. Return display names, sizes,
   kinds and opaque navigation keys. Resolve only the root, current
@@ -83,6 +96,22 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   the packaged clipboard grant, copy only the selected display name.
   [Check navigation,
   virtualization, shortcuts and stale keys](../host/windows/tests/files/folder.rs).
+- **Open a dropped folder.** An embedding with `folder-drop` and
+  `Sources::OPEN_FOLDER` can receive a
+  [shell drop](https://learn.microsoft.com/en-us/windows/win32/shell/wm-dropfiles).
+  Treat a drop as an offer, even from a process on the same desktop.
+  [Copy](../host/windows/src/win32/incoming.rs) one absolute drive
+  path of up to 512 UTF-16 units. Reject malformed text, controls and
+  directional overrides. Release the shell data before asking for
+  confirmation. Default to No. Admit one offer per window through
+  launch. Leave the loose viewer closed to drops.
+
+  After confirmation, the Files worker opens a local folder through
+  the same directory walk as the picker. Pass that directory as the
+  standard input handle of a new instance. Use its name only for
+  display. Give the new instance its own document grant and entry
+  keys. The original session never sees the dropped path. This
+  gesture opens a window. It cannot copy, move or delete entries.
 - **Secondary press.** Deliver [WM_CONTEXTMENU](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-contextmenu)
   to the displayed control's `contextmenu` handler. Convert signed
   screen coordinates to client pixels. Leave the caption to Windows.
@@ -169,7 +198,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 - **Conversation history.** [Chat](../apps/chat/app.contract) and
   Sheet share a [verified document binding](../host/windows/script_file.rs).
   Load one explicitly selected local conversation of at most 1 MiB.
-  [Parse](../apps/chat/app.ts) up to 4,096 text messages in TypeScript.
+  [Parse](../apps/chat/app.ts) up to 4,096 messages in TypeScript.
+  Admit up to eight [embedded images](https://docs.ollama.com/capabilities/vision)
+  per message within the file limit. On explicit selection, decode
+  standard base64 on the document worker and publish one picture
+  through the same preview as Files. Never resolve a path or URL.
+  A failed decode leaves the text available. Retire the picture on
+  message navigation, filtering or dismissal. Check replacement,
+  failure and late replies against the displayed pixels.
   Reject unsupported content before displaying the thread. Keep
   selection, full-message search and reply filtering in Contract.
   Key the results pane by query so the first match stays visible
@@ -256,7 +292,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     skip labels and blanks and propagate formula errors. With no
     numbers return zero except for `AVERAGE`, which reports division
     by zero. In direct arithmetic an empty cell contributes zero and
-    a text cell gives a value error.
+    a text cell gives a value error. Align finite decimal entries
+    and numeric results to the right. Keep labels, errors and
+    formula sources on the left. Switching views changes neither
+    the source nor the exported text.
   - Keep a replacement draft in a native textarea. Start at one
     selected cell. Separate columns with tabs and rows with LF.
     Ignore one final LF. Show the destination of a rectangular paste
@@ -5232,8 +5271,13 @@ In a file-backed window, Ctrl+S queues a save behind pending input.
 Give the text service first refusal and ignore held-key repeats.
 On failure, pause automatic saves and keep the draft available for
 copying. Retry on Ctrl+S or close with the same conflict checks.
-Resume automatic saves after a successful retry. Discard requires
-an explicit choice.
+Resume automatic saves after a successful retry. On a failed save
+while editing, offer a new Markdown path. Keep the original lease
+while the worker acquires the new lease, publishes the draft without
+replacement and checks the saved text. Move the binding only on
+success. Keep the field and undo history mounted. Autosave subsequent
+edits to the new file. Cancellation and failure leave the original
+binding paused. Discard requires an explicit choice.
 
 [Check](../host/windows/form/tests/document.rs) Unicode edits, restart,
 a second writer, conflicting content and invalid input. [Hold the file

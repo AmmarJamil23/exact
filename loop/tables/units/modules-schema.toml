@@ -10,6 +10,7 @@ package = "exact-module-schema"
 paths = [
   "modules/packages/media/src/identity.rs",
   "modules/registry/declarations/media.json",
+  "modules/registry/declarations/notifications.json",
   "modules/schema",
 ]
 

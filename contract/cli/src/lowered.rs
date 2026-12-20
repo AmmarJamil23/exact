@@ -241,8 +241,8 @@ pub(crate) fn compile_publication_in(
             );
         }
         sources.allow_web_options = target == Some("web");
-        if target == Some("ios") && file.collections().is_empty() {
-            exact_module_schema::local::bind_ios_calls(&mut file);
+        if matches!(target, Some("ios" | "macos")) && file.collections().is_empty() {
+            exact_module_schema::local::bind_apple_calls(&mut file, target == Some("ios"));
         }
         // All shipping targets (`CoreEngine` on Apple/Android/Desktop and `exact-static-web`)
         // execute Format-6 `FRAMES_FORMAT_DIGEST` framed components natively (`LLP 1243.002` D2/D3).

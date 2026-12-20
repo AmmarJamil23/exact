@@ -24,7 +24,7 @@ pub fn launch(plan: FormPlan) -> Result<(), String> {
             let hwnd = HWND(raw);
             let mut paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
             if paths.is_empty() {
-                paths = choose(hwnd)?;
+                paths = choose(hwnd, false)?;
             }
             let Some(path) = distribute(paths, |path| {
                 std::process::Command::new(std::env::current_exe()?)
@@ -82,25 +82,40 @@ fn selection(buffer: &[u16]) -> Vec<PathBuf> {
     }
 }
 
-unsafe fn choose(hwnd: HWND) -> Result<Vec<PathBuf>, String> {
+pub unsafe fn save_as(hwnd: HWND) -> Result<Option<PathBuf>, String> {
+    Ok(choose(hwnd, true)?.pop())
+}
+
+unsafe fn choose(hwnd: HWND, save: bool) -> Result<Vec<PathBuf>, String> {
     let mut name = vec![0u16; 32768];
+    let (title, flags) = if save {
+        (
+            w!("Save note under a new name"),
+            OFN_DONTADDTORECENT | OFN_NODEREFERENCELINKS | OFN_NOTESTFILECREATE,
+        )
+    } else {
+        (
+            w!("Open up to eight notes or type a new name"),
+            OFN_ALLOWMULTISELECT | OFN_CREATEPROMPT,
+        )
+    };
     let mut request = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
-        lpstrTitle: w!("Open up to eight notes or type a new name"),
+        lpstrTitle: title,
         lpstrFilter: w!("Markdown (*.md)\0*.md\0"),
         lpstrDefExt: w!("md"),
         lpstrFile: PWSTR(name.as_mut_ptr()),
         nMaxFile: name.len() as u32,
-        Flags: OFN_EXPLORER
-            | OFN_ALLOWMULTISELECT
-            | OFN_CREATEPROMPT
-            | OFN_PATHMUSTEXIST
-            | OFN_NOCHANGEDIR
-            | OFN_HIDEREADONLY,
+        Flags: flags | OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
         ..Default::default()
     };
-    if GetOpenFileNameW(&mut request).as_bool() {
+    let accepted = if save {
+        GetSaveFileNameW(&mut request)
+    } else {
+        GetOpenFileNameW(&mut request)
+    };
+    if accepted.as_bool() {
         return Ok(selection(&name));
     }
     let code = CommDlgExtendedError().0;

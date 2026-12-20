@@ -184,3 +184,24 @@ fn seeded_binding_hooks_require_each_anchor_once() {
         }
     }
 }
+
+#[test]
+fn scalar_handlers_check_the_division_once_before_writing() {
+    let (_dir, mut request) = crate::regressions_tests::fixture(
+        r#"component App:
+  state denom = 1
+  derive ratio = 10 / denom
+  derive label = ratio == 5 ? "five" : "other"
+  action zero:
+    denom = 0
+  view:
+    column:
+      button "Zero" press=zero
+      text label
+"#,
+    );
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert_eq!(html.matches("10/v0").count(), 1, "{html}");
+}

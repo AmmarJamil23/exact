@@ -265,3 +265,11 @@ fn diagnostics_and_recipes_name_no_retired_exact_mjs_tooling() {
         "{notif}"
     );
 }
+
+#[test]
+fn viewport_lookup_points_to_segments_and_current_syntax() {
+    let answer = stdout(&vocab(&["exactViewport"]));
+    assert!(answer.contains("horizontalViewportSegments"));
+    assert!(answer.contains("safe-area-inset-"));
+    assert!(answer.contains("component Reply:"));
+}

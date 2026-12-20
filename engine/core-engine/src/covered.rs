@@ -236,12 +236,8 @@ where
             }
         }
         let core = session.style_reader();
-        let mut numbers = view.numbers.clone();
-        let tables = view
-            .sites
-            .project::<EDITS>(&core, &view.entries, &mut numbers)
-            .ok()?
-            .tables;
+        let (projection, _) = view.project::<EDITS>(&core).ok()?;
+        let tables = projection.tables;
         core.table_work()
             .count(|c| c.pending_projected += tables.items.len() as u64);
         let mut scene = Box::new(Producer::new(view.scene.session(), view.generation).ok()?);
@@ -504,9 +500,8 @@ where
     fn live_coverage(&self) -> Option<BTreeSet<SlotId>> {
         let session = self.session.as_ref()?;
         let core = &session.style_reader();
-        let mut numbers = self.view.numbers.clone();
-        let projection = (self.view.sites).project::<EDITS>(core, &self.view.entries, &mut numbers);
-        let tables = projection.ok()?.tables;
+        let (projection, numbers) = self.view.project::<EDITS>(core).ok()?;
+        let tables = projection.tables;
         core.table_work()
             .count(|c| c.pending_projected += tables.items.len() as u64);
         #[cfg(not(exact_native))]

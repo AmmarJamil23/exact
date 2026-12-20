@@ -5,7 +5,7 @@ mod updates;
 
 use crate::build::SelectedPlan;
 use exact_apple_tool::build::{
-    carrier_bindings, image_data_swift, link_wall_clock, LinkSelection, TIER2_TEXT_C_HEADER,
+    appkit, carrier_bindings, image_data_swift, link_wall_clock, LinkSelection, TIER2_TEXT_C_HEADER,
 };
 use exact_apple_tool::swift_sources;
 
@@ -161,54 +161,8 @@ extension SessionView {
     (header, swift)
 }
 
-const DIRECT_INPUTS: &str = r#"
-@inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
-func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {
-  var t = target
-  return exact_session_press(session, &t) && exact_session_run(session)
-}
-func postAppText(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ value: String, _ snapshot: Snapshot) -> Bool {
-  var t = target
-  return Array(value.utf8).withUnsafeBufferPointer {
-    exact_session_text(session, &t, $0.baseAddress, $0.count)
-  } && exact_session_run(session)
-}
-"#;
-
-const PLAIN_ACK: &str = r#"func acknowledgeAppRevision(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) -> Bool {
-  exact_session_acknowledge(session, &ack)
-}
-@inline(__always) func publishAppDialogStack(_ session: UnsafeMutableRawPointer, _ open: [UInt32]) -> Bool { true }
-"#;
-
-fn emit_dialog_ack(header: &mut String, swift: &mut String, prefix: &str) {
-    header.push_str(&format!(
-                "bool {prefix}acknowledge_dialogs(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t));\n\
-                 void {prefix}set_presented_dialogs(void *, const uint32_t *, size_t);\n"
-            ));
-    swift.push_str(&format!(
-                r#"func acknowledgeAppRevision(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) -> Bool {{
-  var commands: [MacDialogCommand] = []
-  let ok = withUnsafeMutablePointer(to: &commands) {{ buf in
-    {prefix}acknowledge_dialogs(session, &ack, buf) {{ ctx, node, action, generation, source, mount in
-      ctx!.assumingMemoryBound(to: [MacDialogCommand].self).pointee.append(MacDialogCommand(target: node, action: action, generation: generation, source: source, sourceGeneration: mount))
-    }}
-  }}
-  if ok && !commands.isEmpty {{
-    applyAppDialogCommands(host, commands)
-  }}
-  return ok
-}}
-func publishAppDialogStack(_ session: UnsafeMutableRawPointer, _ open: [UInt32]) -> Bool {{
-  open.withUnsafeBufferPointer {{ {prefix}set_presented_dialogs(session, $0.baseAddress, $0.count) }}
-  return true
-}}
-"#
-            ));
-}
-
 fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
-    let native = selected.native_hints;
+    let native = selected.native_hints && selected.account.is_none();
     let shown = native && selected.captured.is_some_and(|c| c.shown);
     swift_sources!(swift; shown || (selected.origin && native) => [r#"func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool {
   postAppNativeEventWithRequest(session, target, kind, 0, value, snapshot)
@@ -217,47 +171,17 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
 @inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
 "#);
     if selected.origin || selected.captured.is_none() {
-        swift.push_str(DIRECT_INPUTS);
+        swift.push_str(appkit::DIRECT_INPUTS);
     }
     if selected.origin {
-        exact_apple_tool::build::origin_session_links(header, swift, selected.clock);
-        if selected.test_identifiers {
-            exact_apple_tool::build::origin_identifiers(header, swift);
-        }
-        if selected.native_hints {
-            header.push_str(
-                "bool exact_origin_view_native(void *, const ExactSceneTarget *, uint32_t, uint64_t, const uint8_t *, size_t);\n\
-                 bool exact_origin_view_native_decision(void *, ExactSceneNativeDecision *);\n",
-            );
-            emit_dialog_ack(header, swift, "exact_origin_view_");
-            swift.push_str(
-                "let exact_session_native_decision = exact_origin_view_native_decision\n",
-            );
-            swift.push_str(
-                r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {
-  var t = target
-  return Array(value.utf8).withUnsafeBufferPointer {
-    exact_origin_view_native(session, &t, kind, request, $0.baseAddress, $0.count)
-  } && exact_session_run(session)
-}
-"#,
-            );
-        } else {
-            swift.push_str(PLAIN_ACK);
-        }
-        swift.push_str(
-            r#"@inline(__always) func queryAppScrollQuiet(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ lo: UnsafeMutablePointer<Double>, _ hi: UnsafeMutablePointer<Double>) -> Bool {
-  exact_origin_view_scroll_quiet(session, node, lo, hi)
-}
-let postAppScrolled = exact_session_scrolled
-@inline(__always) func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool) {}
-@inline(__always) func postAppFieldSubmit(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { false }
-@inline(__always) func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool { true }
-func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? { nil }
-"#,
+        return appkit::origin(
+            header,
+            swift,
+            selected.account.as_ref(),
+            selected.clock,
+            selected.test_identifiers,
+            native,
         );
-        return;
     }
     let (create, measure, callback) = if selected.styled_measure {
         (
@@ -304,9 +228,9 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
             );
             swift.push_str(include_str!("../swift/WorkerDialogs.swift"));
         } else if commands {
-            emit_dialog_ack(header, swift, prefix);
+            appkit::emit_dialog_ack(header, swift, prefix);
         } else {
-            swift.push_str(PLAIN_ACK);
+            swift.push_str(appkit::PLAIN_ACK);
         }
         captured.emit(
             header,
@@ -390,7 +314,7 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
             );
         }
     } else {
-        swift.push_str(PLAIN_ACK);
+        swift.push_str(appkit::PLAIN_ACK);
     }
 
     swift_sources!(swift; selected.scroll => ["let queryAppScrollQuiet = exact_session_scroll_quiet\n\
@@ -483,7 +407,11 @@ fn emit_transport_and_clock_links(
     }
     let worker = |call| if selected.worker_engine { call } else { "" };
     let attach = worker("WorkerSessionHost.attach(to: host, session: session)");
-    let detach = worker("WorkerSessionHost.detach(from: host)");
+    let detach = if selected.account.is_some() {
+        "closeAuthHost(host)"
+    } else {
+        worker("WorkerSessionHost.detach(from: host)")
+    };
     if selected.transport {
         swift.push_str(&format!(
             r#"func attachAppTransport(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
@@ -700,6 +628,9 @@ struct StubSnapPort { let axes: UInt32 = 0; let mandatory: UInt32 = 0 }
 
 fn emit_dialog_and_origin_links(selected: &SelectedPlan, swift: &mut String) {
     swift_sources!(swift; selected.dialogs || selected.origin => ["struct MacDialogCommand { let target, action, generation, source, sourceGeneration: UInt32 }\n"]);
+    if selected.account.is_some() {
+        return;
+    }
     swift_sources!(swift; selected.origin => [r#"@MainActor func startAppOriginSession(_ host: SessionView) {
   let startup = MacOriginStartup()
   host.originStartupStorage = startup

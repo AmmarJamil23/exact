@@ -1,7 +1,7 @@
 use super::*;
 use exact_windows_form::Form;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use windows_core::HSTRING;
@@ -71,9 +71,27 @@ impl Saves {
     }
 
     pub(super) fn write(&mut self, form: &mut Form, closing: bool) {
+        if self.name.is_some() {
+            self.report(form.save_document().err(), closing);
+        }
+    }
+
+    pub(super) fn recover(&mut self, form: &mut Form, path: &Path) {
+        if !self.failed {
+            return;
+        }
+        match form.save_document_as(path) {
+            Ok(()) => {
+                self.name = Some(path.file_name().unwrap().to_string_lossy().into_owned());
+                self.report(None, false);
+            }
+            Err(error) => self.report(Some(format!("{}: {error}", path.display())), false),
+        }
+    }
+
+    fn report(&mut self, error: Option<String>, closing: bool) {
         let Some(name) = &self.name else { return };
         self.deadline = None;
-        let error = form.save_document().err();
         self.failed = error.is_some();
         let title = if self.failed {
             format!("Unsaved · {name}")
@@ -96,7 +114,7 @@ impl Notice {
         };
         if self.closing {
             window.shutdown.set(Shutdown::Open);
-            let message = format!("{error}\n\nChoose No to keep editing. Copy your text or fix the problem and press Ctrl+S to retry.\n\nDiscard unsaved edits and close?");
+            let message = format!("{error}\n\nChoose No to keep editing. Press Ctrl+S to retry or choose a new name if saving fails again.\n\nDiscard unsaved edits and close?");
             if MessageBoxW(
                 Some(window.hwnd),
                 &HSTRING::from(message),
@@ -107,13 +125,27 @@ impl Notice {
                 PostQuitMessage(0);
             }
         } else if !window.closing() {
-            let message = format!("{error}\n\nAutomatic saving has stopped. Copy your text to another file or fix the problem and press Ctrl+S to retry.");
-            MessageBoxW(
+            let message = format!("{error}\n\nAutomatic saving has stopped. Choose No to keep editing and Ctrl+S to retry.\n\nSave under a new name and continue editing the new file?");
+            if MessageBoxW(
                 Some(window.hwnd),
                 &HSTRING::from(message),
                 w!("Could not save"),
-                MB_OK | MB_ICONWARNING,
-            );
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+            ) == IDYES
+            {
+                match crate::files::save_as(window.hwnd) {
+                    Ok(Some(path)) => window.post(Event::SaveAs(path))?,
+                    Ok(None) => (),
+                    Err(error) => {
+                        MessageBoxW(
+                            Some(window.hwnd),
+                            &HSTRING::from(error.as_str()),
+                            w!("Could not choose a file"),
+                            MB_OK | MB_ICONWARNING,
+                        );
+                    }
+                }
+            }
         }
         Ok(())
     }

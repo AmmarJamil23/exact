@@ -25,6 +25,7 @@ pub(super) struct Snapshot {
 pub(super) struct CheckerWork {
     pub(super) allow_ts_extensions: bool,
     pub(super) env_reads: BTreeSet<String>,
+    pub(super) storage: bool,
     pub(super) mounts: SourceMounts,
     bytes: u64,
     expands_types: bool,
@@ -412,6 +413,7 @@ impl Stager<'_> {
         while let Some((rel, refs)) = self.queue.pop_front() {
             if !rel.starts_with("node_modules") {
                 self.work.env_reads.extend(refs.env_reads);
+                self.work.storage |= refs.storage;
             }
             let dir = rel.parent().unwrap_or_else(|| Path::new(""));
             for path_ref in refs.reference_paths {
@@ -1004,6 +1006,7 @@ fn collect_types_versions_targets(types_versions: &Value, subpath: Option<&str>)
 struct ModuleRefs {
     expands_types: bool,
     env_reads: BTreeSet<String>,
+    storage: bool,
     specifiers: Vec<String>,
     runtime_locals: BTreeSet<String>,
     reference_paths: Vec<String>,
@@ -1039,6 +1042,9 @@ impl<'a> Visit<'a> for ModuleRefs {
                 self.env_reads.insert(it.property.name.to_string());
                 return;
             }
+        }
+        if it.property.name == "storage" && matches!(it.object, Expression::ImportMeta(_)) {
+            self.storage = true;
         }
         if it.property.name == "env" && matches!(it.object, Expression::ImportMeta(_)) {
             // A bare env object cannot be replaced by a public literal.

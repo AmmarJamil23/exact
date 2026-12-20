@@ -838,8 +838,8 @@ impl<D: Door> Carries for Collected<D> {
         self.dispatch(|engine| engine.test_preference(name, value))
     }
 
-    fn test_viewport(&mut self, size: Viewport, edges: SafeAreaInsets) -> Verdict {
-        self.dispatch(|engine| engine.resize_with_insets(size, edges))
+    fn test_viewport(&mut self, sample: ViewportSample) -> Verdict {
+        self.dispatch(|engine| engine.resize_with_sample(sample))
     }
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         self.engine.take_calls()

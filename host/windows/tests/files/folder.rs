@@ -1,6 +1,43 @@
 use super::*;
 use std::fs;
 
+#[path = "../../src/folder_drop.rs"]
+mod folder_drop;
+
+#[test]
+fn seeded_one_local_drop_per_window_until_the_handoff_finishes() {
+    let inbox = folder_drop::Inbox::default();
+    let offer = |count, name: &str| inbox.claim(count, &name.encode_utf16().collect::<Vec<_>>());
+    let path = r"C:\Trip photos\お茶";
+    assert!(offer(0, path).is_none());
+    assert!(offer(2, path).is_none());
+    assert!(offer(1, &format!(r"C:\{}", "x".repeat(510))).is_none());
+    for name in [
+        "",
+        "Trips",
+        "C:Trips",
+        r"\\server\Trips",
+        r"\\?\C:\Trips",
+        "C:\\x\nY",
+        "C:\\a\u{202e}b",
+    ] {
+        assert!(offer(1, name).is_none(), "{name:?}");
+    }
+    assert!(inbox.claim(1, &[67, 58, 92, 0xd800]).is_none());
+    let (name, hold) = offer(1, path).expect("accept one local path");
+    assert_eq!(name, path);
+    assert!(offer(1, path).is_none());
+    let other = folder_drop::Inbox::default();
+    assert!(other
+        .claim(1, &path.encode_utf16().collect::<Vec<_>>())
+        .is_some());
+    drop(hold);
+    assert!(offer(1, path).is_some());
+    assert!(<() as Sources>::OPEN_FOLDER.is_none());
+    #[cfg(windows)]
+    assert!(DirectoryCalls::OPEN_FOLDER.is_some());
+}
+
 fn sample(width: u32, height: u32) -> Vec<u8> {
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, width, height);
@@ -152,6 +189,27 @@ fn seeded_replaced_folder_cannot_redirect_a_grant() {
     assert!(folder.read(&first.entries[0].id, 0).is_err());
     let next = folder.read("", 0).unwrap();
     assert!(!next.entries[0].folder);
+}
+
+#[cfg(windows)]
+#[test]
+fn seeded_open_a_local_folder_without_following_a_junction() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Trip photos").join("日曜日");
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join("Tea.md"), "Tea").unwrap();
+    let status = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J", "Shortcut", "Trip photos"])
+        .current_dir(temp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut folder = Folder::open(&path).unwrap();
+    assert_eq!(folder.read("", 0).unwrap().entries[0].name, "Tea.md");
+    assert!(Folder::open(&path.join("Tea.md")).is_err());
+    let link = temp.path().join("Shortcut");
+    assert!(Folder::open(&link.join("日曜日")).is_err());
+    assert!(Folder::open(&link).is_err());
 }
 
 #[test]

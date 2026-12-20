@@ -1,31 +1,16 @@
 use super::*;
 
 fn transaction_template(source: &str, local: bool) -> Checked<String> {
-    test_transaction(source, local, true)
+    reference_transaction(source, local, true)
 }
 
 pub(crate) fn plan_transaction(plan: &Plan) -> String {
-    test_transaction(
+    reference_transaction(
         include_str!("mutation.js"),
         false,
         !crate::resource::sources::read_only(plan),
     )
     .unwrap()
-}
-
-fn test_transaction(source: &str, local: bool, writes: bool) -> Checked<String> {
-    transaction_with_requests(
-        &reply_recovery(&request_template(source, writes, true), true, false)?,
-        local,
-        false,
-        crate::routes::requests::Transport {
-            mutations: writes,
-            ..Default::default()
-        },
-        false,
-        false,
-        None,
-    )
 }
 
 pub(crate) fn full_transaction() -> String {

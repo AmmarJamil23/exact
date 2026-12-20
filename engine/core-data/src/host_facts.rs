@@ -44,6 +44,16 @@ pub fn validate_surface_record(plan: &Plan, name: &str, text: &str) -> bool {
 /// Wire order for the generated Swift check status and the Contract projection.
 pub const DELIVERY_CHECK_STATES: [&str; 5] = ["idle", "checking", "current", "selected", "failed"];
 
+/// Only the installed binary can supply these fields across bundle updates.
+pub fn reads_bundle_version(plan: &Plan) -> bool {
+    plan.resources.iter().any(|row| {
+        plan.str(row.source) == "exactDelivery"
+            && ["version", "buildNumber"]
+                .iter()
+                .any(|name| plan.field_index(row.ty, name).is_some())
+    })
+}
+
 /// Host-supplied delivery metadata observed by `exactDelivery()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryFacts {

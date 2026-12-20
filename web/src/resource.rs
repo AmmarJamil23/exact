@@ -3,7 +3,7 @@ pub(crate) use crate::expr::expr;
 use crate::expr::{lower, Scope};
 use crate::mode;
 use crate::projection::props;
-use crate::{active, census::Census, plan::Plan, projection::Page};
+use crate::{active, census::Census, plan::Plan, projection::Page, routes::plain_link};
 use exact_kernel_style::{NodeType, PropId, StyleId};
 use exact_plan::{ArmsId, BindingKind, Code, NodesId, RegionKind};
 type Checked<T> = Result<T, String>;
@@ -735,11 +735,10 @@ fn nested(
                     continue;
                 }
             };
-            const PLAIN: &str = "!e.button&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&e.target?.closest('a[href]:not([target],[download])')?.origin===location.origin";
             let link = tag == "a" && h.event == EventKind::Press;
             if tag == "a" && plan.router.is_some() {
                 if plan.facts.route_options.client_shell && link {
-                    body.insert_str(0, &format!("if({PLAIN})e.preventDefault();"));
+                    body.insert_str(0, &format!("if({})e.preventDefault();", plain_link()));
                 } else if census.development && !plan.facts.route_options.client_shell {
                     body.insert_str(0, "e.preventDefault();");
                 }
@@ -782,7 +781,7 @@ fn nested(
                 body = crate::expr::event_arguments(plan, census, &action_scope, &h, &site, body);
                 let mut turn = format!("turn(({mode_arg})=>{{{body}}})");
                 if census.data_regions && link {
-                    turn = format!("/*split-blur{{*/if(/*}}split-blur*/{turn}/*split-blur{{*/==='Deferred'&&{PLAIN})e.preventDefault();/*}}split-blur*/");
+                    turn = format!("/*split-blur{{*/if(/*}}split-blur*/{turn}/*split-blur{{*/==='Deferred'&&{})e.preventDefault();/*}}split-blur*/", plain_link());
                 }
                 if !(census.development || transactional(plan)) {
                     if scope.guarded_resource

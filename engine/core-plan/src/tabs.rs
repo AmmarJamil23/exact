@@ -19,6 +19,7 @@
 //! Every entry here is inline, generic or a constant, and reaches the kept rows through their
 //! entries ([`rows::FNS`]) and the region's forest through its public entries, so a product
 //! without the link holds none of its code and compiles the rest as without it.
+use crate::sites::{node_bindings, BindingKey};
 use crate::state::rows::{self, Failure, Patch, Program, Rows};
 use crate::vocab::PropId;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -129,26 +130,9 @@ pub(crate) fn forest(program: &dyn Any) -> Result<&Forest, Trap> {
 /// binds the back action too.
 #[inline]
 pub(crate) fn panel_sites(p: &Plan) -> Vec<u32> {
-    let bound = |n: NodesId, prop: PropId| {
-        (p.node(n).bindings.iter())
-            .map(|id| p.binding(id))
-            .filter(move |b| b.kind == BindingKind::Prop && b.id == prop as u16)
-    };
-    let enclosing = |n: NodesId| {
-        let node = p.node(n);
-        if node.parent.is_some() {
-            return node.parent;
-        }
-        let mut arm = node.arm;
-        while let Some(a) = arm {
-            let region = p.region(p.arm(a).region);
-            if region.parent.is_some() {
-                return region.parent;
-            }
-            arm = region.arm;
-        }
-        None
-    };
+    let bound =
+        |n: NodesId, prop: PropId| node_bindings(p, &p.node(n)).filter(move |b| b.is_prop(prop));
+    let enclosing = |n| crate::sites::enclosing(p, n);
     let panel = |n: NodesId| {
         let role = bound(n, PropId::AccessibilityRole).last();
         let role = role.and_then(|b| {
@@ -194,9 +178,8 @@ pub fn tab_panels(p: &Plan) -> usize {
 pub(crate) fn unwrapped_panels(p: &Plan) -> usize {
     let unwrapped = |n: u32| {
         let at = Some(NodesId(n));
-        let listed = (p.node(NodesId(n)).bindings.iter())
-            .map(|id| p.binding(id))
-            .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::Virtualized as u16)
+        let listed = node_bindings(p, &p.node(NodesId(n)))
+            .filter(|b| b.is_prop(PropId::Virtualized))
             .any(|b| crate::literal_value(p, &b) != Some(Value::Bool(false)));
         let nodes = p.nodes.iter().filter(|c| c.parent == at).count();
         let mut regions = p.regions.iter().filter(|r| r.parent == at);
@@ -438,7 +421,7 @@ fn lower<const ROWS: u32, const WINDOWS: bool>(
             continue;
         }
         let mut reads = Vec::new();
-        for b in n.bindings.iter().map(|id| p.binding(id)) {
+        for b in node_bindings(p, &n) {
             let read = READ.iter().position(|prop| *prop as u16 == b.id);
             if let (BindingKind::Prop, Some(read)) = (b.kind, read) {
                 reads.push((read, body(&p.code_at(b.expr))?));

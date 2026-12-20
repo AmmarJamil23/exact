@@ -712,3 +712,164 @@ fn route_heights_select_the_first_detent_and_a_dedicated_host() {
         assert_eq!(missing.iter().any(|key| key == "route_heights"), sized);
     }
 }
+
+#[test]
+fn seeded_macos_account_selects_one_archive_and_its_own_startup() {
+    use super::{compile_presented_app, emit_links, host_sources, root, MacosAppConfig};
+    let work = tempfile::tempdir().unwrap();
+    let mut account = None;
+    for name in ["notes/release", "hello", "notes", "notes/fixtures/local"] {
+        let dir = root().join("apps").join(name);
+        let app = compile_presented_app(&dir, None).unwrap();
+        let expected = name == "notes/release";
+        for release in [false, true] {
+            let mut config = MacosAppConfig::load(&dir).unwrap();
+            let mut selected = app.select(&mut config, release);
+            let local = name == "notes/fixtures/local";
+            assert_eq!(selected.origin, local || expected, "{name}");
+            assert_eq!(selected.archive_plan.piece == "origin", local, "{name}");
+            if selected.origin {
+                assert!(!selected.no_std && !selected.tier2 && !selected.custom_fonts);
+                assert!(!selected.archive_plan.ibex_carrier && !selected.archive_plan.tier2);
+            }
+            if expected {
+                assert_eq!(config.url_schemes, ["com.exact.notebookauth"]);
+                assert!(!selected.transport && !selected.worker_engine && !selected.multi_window);
+                account = selected.account.clone();
+                #[cfg(target_os = "macos")]
+                if release {
+                    typecheck_host(&config, selected.clone());
+                }
+            }
+            let matches = |s: &super::SelectedPlan| {
+                let (header, swift) = emit_links(s);
+                let paths = host_sources(s, work.path(), false);
+                let has = |file: &str| paths.iter().any(|p| p.ends_with(file));
+                [
+                    s.archive_plan.piece == "account-origin",
+                    has("AccountStartup.swift"),
+                    has("AccountOriginHost.swift"),
+                    has("AuthHost.swift"),
+                    header.contains("exact_account_origin_begin"),
+                    swift.contains("MacAccountStartup.begin"),
+                    swift.contains(super::ACCOUNT_SIGNING_REMEDY),
+                    swift.contains("let queryAppScrollQuiet = exact_account_view_scroll_quiet"),
+                    swift.contains("closeAuthHost(host)"),
+                    swift.contains("com.exact.notebookauth:/oauth"),
+                ]
+                .into_iter()
+                .all(|found| found == expected)
+                    && (!expected
+                        || (!has("OriginStartup.swift")
+                            && !swift.contains("exact_origin_view_")
+                            && !swift.contains("MacTransportHost")))
+            };
+            assert!(matches(&selected), "{name}, release={release}");
+            // Drop the hooks from the account build or leak them into another product.
+            selected.account = if expected { None } else { account.clone() };
+            assert!(!matches(&selected), "{name}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_macos_account_refuses_identity_only_signing_before_staging() {
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let options = super::MacosBuildOptions {
+        release: true,
+        signing_identity: Some("test".into()),
+        out_dir: Some(output.path().into()),
+        ..Default::default()
+    };
+    let dir = super::root().join("apps/notes/release");
+    let why = super::build_app(&dir, &options).unwrap_err();
+    assert!(
+        why.contains("Sign-in unavailable") && why.contains("provisioning profile"),
+        "{why}"
+    );
+    assert!(why.contains("--unsigned"), "{why}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_macos_account_requires_a_private_keychain_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.swift");
+    fs::write(
+        &main,
+        r#"
+import Foundation
+import Security
+
+// Give the ad hoc probe a valid private group. Only its code signature should refuse it.
+func SecTaskCopyValuesForEntitlements(
+  _ task: SecTask, _ names: CFArray, _ error: UnsafeMutablePointer<Unmanaged<CFError>?>?
+) -> CFDictionary? {
+  ["com.apple.application-identifier": app] as CFDictionary
+}
+let id = "com.exact.notes"
+let app = "PREFIX." + id
+let allows = MacAccountSigning.privateGroup
+precondition(!MacAccountSigning.allows(id))
+precondition(allows(id, app, nil))
+precondition(allows(id, app, [app]))
+precondition(!allows(id, nil, nil))
+precondition(!allows(id, "PREFIX.other." + id, nil))
+precondition(!allows(id, app, ["PREFIX.shared", app]))
+precondition(!allows(id, app, ["PREFIX.shared"]))
+precondition(!allows(id, app, app))
+"#,
+    )
+    .unwrap();
+    let probe = dir.path().join("probe");
+    let compiled = std::process::Command::new("xcrun")
+        .args(["swiftc", "../../apple/auth/swift/AccountSigning.swift"])
+        .arg(main)
+        .arg("-o")
+        .arg(&probe)
+        .status()
+        .unwrap();
+    assert!(compiled.success());
+    assert!(std::process::Command::new(probe)
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_macos_account_retires_the_view_before_another_login() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let plist = dir.path().join("Info.plist");
+    fs::write(
+        &plist,
+        "<plist><dict><key>CFBundleIdentifier</key><string>com.exact.notes</string></dict></plist>",
+    )
+    .unwrap();
+    let probe = dir.path().join("mount");
+    assert!(Command::new("xcrun")
+        .args([
+            "swiftc",
+            "../../apple/account-origin/swift/AccountStartup.swift",
+            "tests/AccountMount.swift",
+            "-Xlinker",
+            "-sectcreate",
+            "-Xlinker",
+            "__TEXT",
+            "-Xlinker",
+            "__info_plist",
+            "-Xlinker",
+        ])
+        .arg(plist)
+        .arg("-o")
+        .arg(&probe)
+        .status()
+        .unwrap()
+        .success());
+    let run = |mode: &str| Command::new(&probe).arg(mode).status().unwrap().code();
+    assert_eq!(run("unsigned"), Some(0));
+    assert_eq!(run("swap"), Some(0));
+    assert_eq!(run("keep-old-view"), Some(2));
+}

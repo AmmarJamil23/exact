@@ -422,7 +422,7 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     let lost = style_src.replacen("node = parent", "return 0", 1);
     assert_ne!(lost, style_src);
     let flattened = compile(tmp.path(), &lost, "style_flattened");
-    let unbounded = style_src.replacen("return z - scroll.topPaintRank", "return z", 1);
+    let unbounded = style_src.replacen(" - ((owner as? SceneScroll)?.topPaintRank ?? 0)", "", 1);
     assert_ne!(unbounded, style_src);
     let over_edge = compile(tmp.path(), &unbounded, "style_over_edge");
     let no_menu = style_src.replacen(

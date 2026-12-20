@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 use url::{form_urlencoded, Url};
 
@@ -106,15 +106,6 @@ fn slot_key<'b>(buf: &'b mut [u8; 32], refresh: bool, name: &str, slot: u8) -> &
     write!(cursor, "{prefix}{binding}.{slot}").expect("slot key fits in 32 bytes");
     let len = cursor.position() as usize;
     std::str::from_utf8(&buf[..len]).expect("ASCII")
-}
-
-#[cfg(test)]
-fn slot_keys(s: &str, slot: u8) -> [String; 2] {
-    let (mut a, mut r) = ([0u8; 32], [0u8; 32]);
-    [
-        slot_key(&mut a, false, s, slot).into(),
-        slot_key(&mut r, true, s, slot).into(),
-    ]
 }
 
 fn clear_slot(b: &impl CredentialLease, s: &str, slot: u8) -> Result<(), AuthError> {
@@ -621,6 +612,7 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
                 ("code", code),
                 ("code_verifier", verifier),
             ])
+            .extend_pairs(self.endpoints.resource())
             .finish();
         let started_at = self.unix_time();
         let TokenResponse(tokens, received) =
@@ -946,9 +938,7 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
         if let Some(clock) = self.test_clock {
             return Ok(clock());
         }
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| AuthError::InvalidTokenResponse)
+        refresh::unix_now()
     }
 
     fn check_expiry(&self, expires_at: Option<Deadline>) -> Result<(), AuthError> {
@@ -1053,11 +1043,6 @@ fn tagged_access(metadata: &str, access: &str) -> String {
     [std::str::from_utf8(&tag).expect("hex"), "\n", access].concat()
 }
 
-#[cfg(test)]
-fn access_tag(metadata: &str, access: &str) -> String {
-    tagged_access(metadata, access)[..64].to_owned()
-}
-
 fn access_tag_hex_for(login: &Login, access: &str) -> Result<[u8; 64], AuthError> {
     let mut h = Sha256::new();
     serde_json::to_writer(&mut h, login).map_err(|_| AuthError::CorruptSession)?;
@@ -1074,15 +1059,7 @@ fn callback_code(
     state_matches: impl FnOnce(&str, &str) -> bool,
 ) -> Result<String, AuthError> {
     let url = parse_callback(raw)
-        .filter(|u| {
-            (u.scheme(), u.host(), u.port(), u.path())
-                == (
-                    expected.scheme(),
-                    expected.host(),
-                    expected.port(),
-                    expected.path(),
-                )
-        })
+        .filter(|u| u[..url::Position::AfterPath] == expected[..url::Position::AfterPath])
         .ok_or(AuthError::InvalidCallback)?;
     let mut fields = BTreeMap::new();
     for (name, value) in url.query_pairs() {

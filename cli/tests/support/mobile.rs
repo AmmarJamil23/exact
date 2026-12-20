@@ -417,19 +417,127 @@ fn apple_collection_preflight_selects_the_standalone_product() {
         contract::compile_path_collection_mapped(&local_scratch.0.join("app.contract")).unwrap();
     assert_eq!(envelope.as_ref(), Some(&compiled.envelope));
 
-    let (refused, account_scratch) = super::run("exact check macos", &account);
-    assert_eq!(refused.verdict, Verdict::Findings, "{refused:?}");
-    let finding = refused
-        .findings
-        .iter()
-        .find(|f| f.message.contains("requires an account-capable directory"))
-        .unwrap();
-    assert!(finding.message.contains("macOS"), "{finding:?}");
-    let range = finding.range.as_ref().unwrap();
-    assert_eq!(range.file, "app.contract");
-    assert!(source[range.start..].starts_with(b"collection notes"));
-    let build = exact_macos::build::compile_app_or_origin(&account_scratch.0).unwrap_err();
-    assert_eq!(build, finding.message);
+    let (supported, scratch) = super::run("exact check macos", &account);
+    assert_eq!(supported.verdict, Verdict::Pass, "{supported:?}");
+    let (_, _, envelope) = exact_macos::build::compile_app_or_origin(&scratch.0).unwrap();
+    assert!(envelope.is_some());
+
+    // The parser rejects a served account before either host selects an archive.
+    let served = br#"type Note = { id: string }
+source rows() -> Note[]:
+  url "https://example.org/notes"
+collection notes: Note key id from rows():
+  order (id)
+  partition account keep-sealed
+component Notes:
+  view:
+    text "Notes"
+"#;
+    let (out, _) = super::run("exact check macos", &[("app.contract", served), account[1]]);
+    let error = &out.findings[0];
+    assert!(
+        error.message.contains("only an `origin` collection"),
+        "{error:?}"
+    );
+    let start = error.range.as_ref().unwrap().start;
+    assert!(served[start..].starts_with(b"partition account"));
+
+    let refuse = |files: super::Files<'_>, reason: &str| {
+        let (refused, scratch) = super::run("exact check macos", files);
+        assert_eq!(refused.verdict, Verdict::Findings, "{reason}: {refused:?}");
+        let finding = &refused.findings[0];
+        assert!(finding.message.contains(reason), "{reason}: {finding:?}");
+        let range = finding.range.as_ref().unwrap();
+        assert_eq!(range.file, "app.contract");
+        assert!(files[0].1[range.start..].starts_with(b"collection notes"));
+        let build = exact_macos::build::compile_app_or_origin(&scratch.0).unwrap_err();
+        assert_eq!(build, finding.message);
+    };
+    refuse(&bundled, "bundled `app.ibc`");
+    let window = "one window";
+    let inputs = "Remove delivery.json";
+    let native = "supports plain text";
+    for file in ["delivery.json", "app.ts"] {
+        refuse(&[account[0], account[1], (file, b"")], inputs);
+    }
+    use serde_json::json;
+    for (path, value, reason) in [
+        ("/host/macos/window/keepRunning", json!(true), window),
+        ("/host/macos/activationPolicy", json!("accessory"), window),
+        (
+            "/host/macos/workspace",
+            json!({
+                "panes":["a","b"], "dividers":["c"], "rows":"d",
+                "documentField":"e", "documentTitle":"f"
+            }),
+            window,
+        ),
+        (
+            "/launch_handler",
+            json!({"client_mode":"navigate-new"}),
+            window,
+        ),
+        ("/worlds", json!({"game":"game"}), inputs),
+        ("/host/macos/store", json!(true), inputs),
+    ] {
+        let mut config: serde_json::Value = serde_json::from_slice(manifest).unwrap();
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        config.pointer_mut(parent).unwrap()[key] = value;
+        refuse(
+            &[
+                account[0],
+                ("app.json", &serde_json::to_vec(&config).unwrap()),
+            ],
+            reason,
+        );
+    }
+    let viewport = r#"type Viewport = { prefersColorScheme: string }
+component Notes:
+  resource vp = exactViewport() as shape Viewport
+  derive scheme = vp.prefersColorScheme"#;
+    let change = |from: &str, to: &str, reason| {
+        let changed = notes.replace(from, to);
+        refuse(&[("app.contract", changed.as_bytes()), account[1]], reason);
+    };
+    change(
+        "input=typeDraft",
+        "input=typeDraft submit=add",
+        "a field's `submit` handler",
+    );
+    let column = "column gap=8:";
+    change(
+        column,
+        "column:\n      link href=\"/\" target=\"_blank\":\n        text \"Open\"",
+        window,
+    );
+    for (from, to) in [
+        (
+            column,
+            "column:\n      link href=\"/\":\n        text \"Open\"",
+        ),
+        (
+            "action signIn:",
+            "action signIn:\n    openURL(\"https://example.org/\")",
+        ),
+        ("font-weight=500", "font-family=\"Menlo\""),
+        ("whoAmI() when", "readProfile() when"),
+        (
+            column,
+            "main navigationKey=`${top(nav).id}` navigate=typeDraft:",
+        ),
+        (
+            column,
+            "column:\n      iframe \"data:text/html,Hello\" sandbox=\"\"",
+        ),
+        (
+            column,
+            "column:\n      video src=\"https://example.org/a.mp4\"",
+        ),
+        ("press=signIn", "press=signIn aria-keyshortcuts=\"Meta+S\""),
+        ("component Notes:", viewport),
+    ] {
+        change(from, to, native);
+    }
 }
 
 #[test]
@@ -448,10 +556,20 @@ fn seeded_account_typescript_call_selects_the_host_product() {
         ("app.ts", b"export function heading() { return 'Notes' }"),
     ];
     assert_eq!(super::run("exact check", files).0.verdict, Verdict::Pass);
-    let (mac, dir) = super::run("exact check macos", files);
-    let why = exact_macos::build::compile_app_or_origin(&dir.0).unwrap_err();
-    assert!(why.contains("requires an account-capable directory"));
-    assert_eq!(mac.findings[0].message, why);
+    let (mac, _) = super::run("exact check macos", files);
+    assert_eq!(mac.verdict, Verdict::Findings, "{:?}", mac.findings);
+    let why = &mac.findings[0].message;
+    assert!(why.contains("Remove delivery.json, app.ts"), "{why}");
+    if cfg!(target_os = "macos") {
+        let (build, dir) = super::run("exact build macos --unsigned", files);
+        assert_eq!(build.verdict, Verdict::Findings, "{build:?}");
+        assert_eq!(&build.findings[0].message, why);
+        assert_eq!(build.findings[0].range, mac.findings[0].range);
+        assert!(!dir.0.join(".exact/build/macos").exists());
+    }
+    let range = mac.findings[0].range.as_ref().unwrap();
+    assert_eq!(range.file, "app.contract");
+    assert!(source[range.start..].starts_with("collection notes"));
     if exact_js_ts_build::Tools::resolve().is_ok() {
         let (linux, _) = super::run("exact check linux", files);
         assert_eq!(linux.verdict, Verdict::Pass, "{:?}", linux.findings);

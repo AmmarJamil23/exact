@@ -15,6 +15,7 @@ import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.widget.EditText
 import exact.android.images.ImageStore
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 // Run in a separate process so the test reads the tree through Android's accessibility service.
@@ -68,7 +69,13 @@ class ProbeActivity : Activity() {
             onGestureCommit = { _, _, _, _, _ -> },
             onLocalScroll = {},
         )
-        setContentView(canvas)
+        val card = SheetCardLayout(
+            this, null, canDrag = { false }, canDismiss = { false },
+            isBlockedByPredictiveBack = { false }, resolveStopsPx = { intArrayOf() },
+            availableHeightPx = { 0 }, onApplyHeightPx = {}, onDragDismiss = {},
+        )
+        card.mountCanvas(canvas, restoring = false)
+        setContentView(card)
     }
 }
 
@@ -80,15 +87,19 @@ class CanvasProbe : Instrumentation() {
             var fields: Result<Unit>? = null
             runOnMainSync {
                 fields = runCatching {
+                    checkDefaultSheetDrag(targetContext)
                     checkFieldScrolling(targetContext)
                     checkFieldScrolling(targetContext, sheet = true)
                 }
             }
             checkNotNull(fields).getOrThrow()
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo.apply {
+                flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
+            }
             targetContext.startActivity(
                 Intent(targetContext, ProbeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-            val button = checkNotNull(label("Add").parent) { "Missing virtual button parent" }
+            val button = checkNotNull(label("Add", focusedParent = true).parent) { "Missing virtual button parent" }
             check(button.isClickable && button.text.toString() == "Add")
             val products = checkNotNull(button.parent)
             check(products.isScrollable && products.parent != null)
@@ -117,15 +128,15 @@ class CanvasProbe : Instrumentation() {
         finish(if (run.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
     }
 
-    private fun label(text: String): AccessibilityNodeInfo {
+    private fun label(text: String, focusedParent: Boolean = false): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + 5000
         do {
             uiAutomation.rootInActiveWindow?.let { root ->
-                find(root, text)?.let { return it }
+                find(root, text)?.let { if (!focusedParent || it.parent?.isAccessibilityFocused == true) return it }
             }
             SystemClock.sleep(50)
         } while (SystemClock.uptimeMillis() < deadline)
-        error("No visible label $text")
+        error("No visible label $text with focusedParent=$focusedParent")
     }
 
     private fun find(node: AccessibilityNodeInfo, text: String): AccessibilityNodeInfo? {
@@ -136,6 +147,51 @@ class CanvasProbe : Instrumentation() {
         }
         return null
     }
+}
+
+internal fun checkDefaultSheetDrag(context: Context) {
+    val density = context.resources.displayMetrics.density
+    fun px(dp: Int) = (dp * density).roundToInt()
+    val state = SheetDetentState().apply { sync("", GRABBER_AUTO) }
+    val available = px(800)
+    val stops = state.resolveStopsPx(106f, available, density)
+    var height = stops.single()
+    var requests = 0
+    val card = SheetCardLayout(
+        context, state, canDrag = { state.canDrag }, canDismiss = { state.canDismiss },
+        isBlockedByPredictiveBack = { false },
+        resolveStopsPx = { stops },
+        availableHeightPx = { available },
+        onApplyHeightPx = { height = it },
+        onDragDismiss = { requests++ },
+    )
+    card.syncGrabber(
+        state.grabberVisible, android.graphics.Color.BLACK, false,
+        state.handleInsetPx(106f, available, density),
+    )
+    fun exact(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+    card.measure(exact(px(390)), exact(height))
+    card.layout(0, 0, px(390), height)
+    check(!card.isImportantForAccessibility) { "The card exposes an unnamed action around the sheet" }
+    check(card.content.top == px(28) && card.content.height == ceil(106f * density).toInt())
+    val start = SystemClock.uptimeMillis()
+    fun send(action: Int, ms: Long, y: Int) {
+        val event = MotionEvent.obtain(start, start + ms, action, card.width / 2f, px(y).toFloat(), 0)
+        try {
+            check(card.dispatchTouchEvent(event))
+        } finally {
+            event.recycle()
+        }
+    }
+    send(MotionEvent.ACTION_DOWN, 0, 80)
+    send(MotionEvent.ACTION_UP, 10, 80)
+    check(requests == 0)
+    send(MotionEvent.ACTION_DOWN, 20, 10)
+    send(MotionEvent.ACTION_MOVE, 40, 50)
+    check(abs(height - (stops.single() - px(40))) <= 1 && requests == 0)
+    send(MotionEvent.ACTION_MOVE, 80, 100)
+    send(MotionEvent.ACTION_UP, 100, 100)
+    check(requests == 1)
 }
 
 internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {

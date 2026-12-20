@@ -38,11 +38,15 @@ pub(super) fn loader_from(
             },
         ),
     ];
-    for (slot, value) in std::iter::once(("/*region.data*/", data))
-        .chain(entry.filter(|_| redirects))
-        .chain(std::iter::once(("/*region.kernel*/", kernel)))
-        .chain(entry.filter(|_| !redirects))
-        .chain(redirects.then_some(redirect_slots).into_iter().flatten())
+    for (slot, value) in [
+        ("/*region.data*/", data),
+        ("/*region.native*/", crate::routes::NATIVE_LINK),
+    ]
+    .into_iter()
+    .chain(entry.filter(|_| redirects))
+    .chain(std::iter::once(("/*region.kernel*/", kernel)))
+    .chain(entry.filter(|_| !redirects))
+    .chain(redirects.then_some(redirect_slots).into_iter().flatten())
     {
         let (head, tail) = rest
             .split_once(slot)

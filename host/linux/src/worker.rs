@@ -49,6 +49,29 @@ impl Worker<false> {
         IbexAppCarrier::verify_partition(plan, &module, native)?;
         Self::open(plan.clone(), module, None)
     }
+
+    /// Run the declared native functions on the same serial worker as app.ts.
+    pub fn with_native(
+        plan: &Plan,
+        module: Vec<u8>,
+        native: Vec<String>,
+        mut call: impl FnMut(&str, &[Value]) -> Result<Value, String> + Send + 'static,
+    ) -> Result<Self, String> {
+        use exact_engine_api::{CallFailure, CallFailureKind, Reply};
+        IbexAppCarrier::verify_partition(plan, &module, &native)?;
+        let invoke = move |name: &str, args: &[u8]| {
+            let result = match Value::from_bytes(args) {
+                Ok(Value::List(items)) => call(name, items.as_ref()),
+                _ => Err("Expected a native argument list".into()),
+            };
+            Reply::Called(
+                result
+                    .map(|value| value.to_bytes())
+                    .map_err(|message| CallFailure::new(CallFailureKind::Unavailable, message)),
+            )
+        };
+        Self::open(plan.clone(), module, Some((native, Box::new(invoke))))
+    }
 }
 
 impl<const DURABLE: bool> Worker<DURABLE> {

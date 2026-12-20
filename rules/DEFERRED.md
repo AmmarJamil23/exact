@@ -233,6 +233,12 @@ Without one of the two, a reviewer refuses the change.
 - **Optional layout pan cancellation** (owner waiver, LLP 1215.003 D1). A sheet can restore its
   last settled position when a recognized layout drag is interrupted.
 
+- **Web dialog backdrop colors** (LLP 1207 D8, LLP 1172.011 E6). The panel
+  granted this waiver on 2026-12-19, pending owner ratification. A dialog
+  editor can use the panel’s typed colors in `::backdrop`, inline or in a
+  reusable style, so a scheme change preserves the open draft. Native
+  backdrop painting remains deferred.
+
 - **Web editor controls** (owner waiver, LLP 1172.011). The web host may draw authored keyboard
   outlines on native checkboxes, ranges and selects, position opt-in tooltips on resize and
   dispatch opt-in shortcuts for collapsed toolbars.

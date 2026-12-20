@@ -99,12 +99,12 @@ pub(super) fn collection(
     let auth = contract::Manifest::read(root)?
         .auth()?
         .ok_or("A Linux account partition needs an oauth2-pkce auth block in app.json")?;
-    if root.join("app.ibc").exists()
-        || contract::kept_secret_names(root)
-            .iter()
-            .any(|s| *s != auth.secret)
+    let kept = contract::kept_secret_names(root);
+    if auth.user_info_endpoint.is_some()
+        || root.join("app.ibc").exists()
+        || kept.iter().any(|s| *s != auth.secret)
     {
-        return Err("Use only the declared sign-in secret and omit bundled bytecode in a Linux account collection.".into());
+        return Err("Use only the declared sign-in secret and omit auth.userInfoEndpoint and bundled bytecode in a Linux account collection.".into());
     }
     let config = api::account::AuthConfig {
         issuer: auth.issuer,

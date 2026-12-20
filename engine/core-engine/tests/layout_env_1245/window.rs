@@ -178,7 +178,7 @@ component App
     assert_eq!(node_text(&mut engine, &scene, "answer"), "absent");
     let mut cursor = 0;
     let (first, fields) = engine.next_scroll_geometry(&mut cursor).unwrap();
-    assert_eq!(fields, 31);
+    assert_eq!(fields, 127);
     assert_eq!((first.node, first.generation), (port.node, port.generation));
     assert!(engine.next_scroll_geometry(&mut cursor).is_none());
     use exact_engine_api::{ScrollMeasurement, SegmentRect};
@@ -256,11 +256,11 @@ component App
         assert_eq!(node_text(&mut engine, &scene, "answer"), answer);
         assert_eq!(
             engine.next_acknowledged_scroll_geometry(&mut 0),
-            Some((port, 31, value))
+            Some((port, 127, value))
         );
         assert_eq!(
             engine.next_projected_scroll_geometry(&mut 0),
-            Some((port, 31, value))
+            Some((port, 127, value))
         );
         assert_eq!(node_text(&mut engine, &scene, "frame"), frame);
         assert_eq!(node_text(&mut engine, &scene, "extent"), extent);
@@ -322,6 +322,8 @@ component App
     sync_snapshot(&mut engine, &mut scene);
     assert_eq!(node_text(&mut engine, &scene, "answer"), "100,324.25");
     sample.frame.y = 70.;
+    sample.content.x = -2.5;
+    sample.content.y = 7.;
     sample.adjusted.top = 58.;
     let pass = engine.viewport_layout_pass();
     assert_eq!(
@@ -1217,7 +1219,6 @@ component App
 
 #[test]
 fn mounted_view_distinguishes_readable_region_guide_and_controller_margins() {
-    use exact_engine_api::LayoutRegions;
     let plan = compile(
         r#"
 type Insets = { top: number, right: number, bottom: number, left: number }
@@ -1252,7 +1253,8 @@ component App
     sync_snapshot(&mut engine, &mut scene);
     let id = mounted(&mut engine, &scene, "mounted");
     let mut cursor = 0;
-    assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 3)));
+    let fields = 0b11_0111;
+    assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, fields)));
     assert_eq!(engine.next_view_geometry(&mut cursor), None);
     let projected = node_text(&mut engine, &scene, "regions");
     assert_eq!(projected, "20 20 20");

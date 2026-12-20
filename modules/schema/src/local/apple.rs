@@ -1,25 +1,34 @@
 //! Project only the app approvals used by a selected Apple provider.
 use super::*;
 
+const NOTIFICATIONS: &str = "@exact/notifications";
+const SCHEDULE: &str = "scheduleLocal";
+
 /// A scoped name after `local/` is reserved for a linked Swift provider.
 /// It cannot collide with an app-owned slug. Keep the declaration identity
 /// for target checks and exclude the provider from app source discovery.
 pub fn provider_interface(id: &str) -> &str {
     match id.strip_prefix("local/") {
-        Some(media::PACKAGE_ID) => media::PACKAGE_ID,
+        Some(name @ (media::PACKAGE_ID | NOTIFICATIONS)) => name,
         _ => id,
     }
 }
 
-pub fn bind_ios_calls(file: &mut contract_syntax::File) {
+pub fn bind_apple_calls(file: &mut contract_syntax::File, ios: bool) {
     for m in &mut file.modules {
-        if m.package == media::PACKAGE_ID
-            && m.request
-                .strip_prefix("schema:")
-                .and_then(|s| s.split_once(':'))
-                .is_some_and(|(slice, _)| slice == media::AUDIO)
-            && matches!(m.declared.as_str(), media::START | media::STOP)
-        {
+        let Some((slice, _)) = m
+            .request
+            .strip_prefix("schema:")
+            .and_then(|s| s.split_once(':'))
+        else {
+            continue;
+        };
+        let linked = match (m.package.as_str(), slice, m.declared.as_str()) {
+            (media::PACKAGE_ID, media::AUDIO, media::START | media::STOP) => ios,
+            (NOTIFICATIONS, "local", SCHEDULE) => true,
+            _ => false,
+        };
+        if linked {
             m.package.insert_str(0, "local/");
         }
     }
@@ -245,20 +254,45 @@ pub struct AppleProvider {
 }
 
 /// Select sources and grants from the same slice. The tool supplies the
-/// media schema because provider packages themselves depend on this crate.
+/// schemas because provider packages themselves depend on this crate.
 pub fn apple_provider(
     app: &Path,
     target: Target,
     plan: &exact_plan::Plan,
     id: &str,
     root: &Path,
-    media_schema: fn() -> ModuleSchema,
+    (media_schema, notification_schema): (
+        impl FnOnce() -> ModuleSchema,
+        impl FnOnce() -> ModuleSchema,
+    ),
 ) -> Result<AppleProvider, AppleAccessError> {
     let recording = target == Target::Ios && provider_interface(id) == media::PACKAGE_ID;
     let (schema, folder, sources) = if recording {
-        let schema = recorder(plan, id, media_schema())?;
+        let schema = linked_slice(
+            plan,
+            id,
+            media_schema(),
+            media::AUDIO,
+            &[media::START, media::STOP],
+            include_bytes!("../../../registry/declarations/media.json"),
+        )?;
         let folder = root.join("modules/packages/media/swift");
         let sources = ["ExactMedia.swift", "RecordingProvider.swift"].map(|name| folder.join(name));
+        (schema, folder, sources.into())
+    } else if matches!(target, Target::Ios | Target::Macos)
+        && provider_interface(id) == NOTIFICATIONS
+    {
+        let schema = linked_slice(
+            plan,
+            id,
+            notification_schema(),
+            "local",
+            &[SCHEDULE],
+            include_bytes!("../../../registry/declarations/notifications.json"),
+        )?;
+        let folder = root.join("modules/packages/notifications/swift");
+        let sources = ["ExactNotifications.swift", "NotificationProvider.swift"]
+            .map(|name| folder.join(name));
         (schema, folder, sources.into())
     } else {
         let schema = load(app, id, target)?;
@@ -287,32 +321,31 @@ pub fn apple_provider(
     })
 }
 
-/// Only the linked audio operations share the Swift call carrier. Verify the
-/// declaration before generating the decoder for the recorded reply.
-fn recorder(
+/// Verify the declaration before generating a decoder. A stored plan can only
+/// link operations from the selected slice of the installed package.
+fn linked_slice(
     plan: &exact_plan::Plan,
     id: &str,
     mut schema: ModuleSchema,
+    slice: &str,
+    names: &[&str],
+    declaration: &[u8],
 ) -> Result<ModuleSchema, String> {
-    use media::{AUDIO, START, STOP};
     use sha2::{Digest, Sha256};
-    let declaration = include_bytes!("../../../registry/declarations/media.json");
-    let request = format!("schema:{AUDIO}:{:x}", Sha256::digest(declaration));
+    let request = format!("schema:{slice}:{:x}", Sha256::digest(declaration));
     for row in plan.modules.iter().filter(|m| plan.str(m.package) == id) {
         if !row.send
             || row.live
             || plan.str(row.request) != request
-            || !matches!(plan.str(row.declared), START | STOP)
+            || !names.contains(&plan.str(row.declared))
         {
-            return Err(
-                "Recompile the recording operations with the installed media schema".into(),
-            );
+            return Err(format!("Recompile {id} with the installed {slice} schema"));
         }
     }
-    schema.slices.retain(|s| s.name == AUDIO);
+    schema.slices.retain(|s| s.name == slice);
     schema
         .operations
-        .retain(|op| matches!(op.name.as_str(), START | STOP));
+        .retain(|op| op.slice == slice && names.contains(&op.name.as_str()));
     schema.streams.clear();
     schema.views.clear();
     Ok(schema)

@@ -243,6 +243,68 @@ fn app_source(plan: &exact_plan::Plan, name: &str) -> bool {
         && plan.module_named(name).is_none()
 }
 
+/// These fields describe the publication. An update sequence or staging
+/// state still needs an installed delivery host.
+pub(crate) fn delivery(
+    compiled: &mut exact_plan::Plan,
+    manifest: &contract::Manifest,
+    production: bool,
+) -> Result<(), Box<Diagnostic>> {
+    use exact_plan_analysis::delivery::{Delivery, SOURCE};
+    if !compiled
+        .resources
+        .iter()
+        .any(|r| compiled.str(r.source) == SOURCE)
+    {
+        return Ok(());
+    }
+    let metadata = Delivery {
+        version: manifest.version().unwrap_or("1.0.0").into(),
+        build_number: manifest.build_number("web").unwrap_or("1").into(),
+        production,
+        ..Default::default()
+    };
+    let mut selected = vec![false; compiled.resources.len()];
+    let mut builder = PlanBuilder::from_plan(compiled.clone());
+    for (index, row) in compiled.resources.iter().enumerate() {
+        if compiled.str(row.source) != SOURCE || !fixed_lifetime(row) || !row.args.is_empty() {
+            continue;
+        }
+        let fields = compiled
+            .type_(row.ty)
+            .fields
+            .iter()
+            .map(|field| {
+                let name = compiled.str(compiled.field(field).name);
+                match name {
+                    "version" | "buildNumber" | "production" => metadata.field(name),
+                    _ => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(fields) = fields else { continue };
+        let value = Value::record(fields);
+        if value.conforms(compiled, row.ty) {
+            let id = exact_plan::ResourcesId(index as u32);
+            builder.set_resource_initial(id, &value);
+            builder.set_resource_initial_args(id, &[]);
+            selected[index] = true;
+        }
+    }
+    if selected.contains(&true) {
+        *compiled = resource_steps(compiled)
+            .and_then(|reads| fold(builder, &reads, &selected))
+            .map_err(|reason| {
+                diagnostic::refusal(
+                    diagnostic::STATIC,
+                    format!("Cannot publish exactDelivery(): {reason}"),
+                    "Read version, buildNumber or production without refreshing the resource",
+                )
+            })?;
+    }
+    Ok(())
+}
+
 fn fixed_lifetime(row: &exact_plan::ResourcesRow) -> bool {
     !row.reader
         && !row.keep

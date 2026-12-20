@@ -574,7 +574,10 @@ fn emit_multi_window_and_host_command_links(
 ) {
     swift_sources!(swift; selected.window_commands => [include_str!("../swift/WindowCommands.swift")]
         else "@inline(__always) func applyMacWindowCommand(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) {}\n");
-    let retains_window = selected.keep_running || selected.status_items || selected.accessory;
+    let retains_window = selected.account.is_some()
+        || selected.keep_running
+        || selected.status_items
+        || selected.accessory;
     swift_sources!(swift; selected.accessory => ["let macAccessory = Bundle.main.object(forInfoDictionaryKey: \"LSUIElement\") as? Bool == true\n"]
         else "let macAccessory = false\n");
     swift_sources!(swift; retains_window => [include_str!("../swift/KeptWindow.swift")]

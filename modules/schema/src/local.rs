@@ -9,7 +9,7 @@ pub mod media;
 
 mod apple;
 pub use apple::{
-    apple_access, apple_provider, bind_ios_calls, check_ios_grants, provider_interface,
+    apple_access, apple_provider, bind_apple_calls, check_ios_grants, provider_interface,
     AppleAccess, AppleAccessError, AppleProvider, CALL_AUDIO,
 };
 mod linux;

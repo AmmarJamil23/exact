@@ -1528,6 +1528,7 @@ dependencies = [
  "exact-pkg-background",
  "exact-pkg-clipboard",
  "exact-pkg-media",
+ "exact-pkg-notifications",
  "exact-plan",
  "exact-scene",
  "exact-scene-images",
@@ -4072,6 +4073,7 @@ dependencies = [
 name = "exact-windows"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "contract",
  "exact-core-link",
  "exact-core-plan",

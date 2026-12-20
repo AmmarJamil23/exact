@@ -31,18 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Verifies Android WorkManager background task semantics (`LLP 1266.003`):
- * - `queryAvailability` reports `SYSTEM_RELAUNCH` with WorkManager's 900,000 ms floor.
- * - `registerSync` sets initial delay, enforces idempotency on repeat launches, restores prior
- *   durable state on failed enqueue, and waits through interrupts.
- * - `requestSync` preserves the earliest due time, supports `network: ANY`, keeps in-flight state
- *   strictly in memory on the app-owned coordinator (so process death clears it by construction),
- *   isolates successor demand per account, and keeps successor keys durable until enqueue succeeds.
- * - `cancelAccountSchedules` bumps durable `accountPartitionEpoch` before canceling tagged work.
- * - Scene `destroy()` releases ONLY that scene's call lease (throwing on later calls including
- *   `cancelAccountSchedules`) and NEVER cancels app-owned WorkManager schedules.
- */
+/** Android WorkManager ownership and recovery (LLP 1266.003). */
 @RunWith(RobolectricTestRunner::class)
 class ExactBackgroundOwnershipTest {
     private class Scheduler : ExactWorkScheduler {
@@ -138,9 +127,18 @@ class ExactBackgroundOwnershipTest {
         second.registerSync(request("telemetry", "acct-a"))
         assertEquals(1, scheduler.periodicEnqueueCount[workName])
 
-        // Failed replacement restores the prior account cleanly.
+        // An interrupted wait can also end in a failed replacement.
         scheduler.failNextEnqueue = true
-        assertThrows(IllegalStateException::class.java) { second.registerSync(request("telemetry", "acct-b")) }
+        scheduler.beforeFailing = { Thread.currentThread().interrupt() }
+        try {
+            val failure = assertThrows(IllegalStateException::class.java) {
+                second.registerSync(request("telemetry", "acct-b"))
+            }
+            assertEquals("enqueue failed", failure.message)
+            assertTrue("rollback swallowed the interrupt", Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
         assertEquals("a failed enqueue took ownership", "acct-a", owners.getString("account:$workName", null))
 
         // Scene teardown releases ONLY first's call lease and NEVER cancels app-owned work.
@@ -285,14 +283,12 @@ class ExactBackgroundOwnershipTest {
     fun anInterruptedEnqueueThatSucceedsKeepsStateAndRestoresInterruptFlag() {
         val operation = PendingOperation()
         val scheduler = object : ExactWorkScheduler by Scheduler() {
-            var enqueueing = false
             override fun enqueueUniquePeriodicWork(name: String, policy: ExistingPeriodicWorkPolicy, work: PeriodicWorkRequest) {
-                if (enqueueing) awaitResult(operation)
+                awaitResult(operation)
             }
         }
         val coord = ExactBackgroundCoordinator(app, scheduler)
         val session = ExactBackgroundSession(5L, 1L, coord)
-        scheduler.enqueueing = true
         val failure = AtomicReference<Throwable>()
         val stillInterrupted = AtomicBoolean(false)
         val worker = Thread {
@@ -309,7 +305,9 @@ class ExactBackgroundOwnershipTest {
         operation.done.complete(Operation.SUCCESS)
         worker.join(5_000)
 
+        assertFalse("registration did not finish", worker.isAlive)
         assertNull("interrupted enqueue reported failure", failure.get())
+        assertFalse("enqueue still pending", owners.getBoolean(coord.pendingConfirmKey("w"), false))
         assertTrue("interrupt status was swallowed", stillInterrupted.get())
         assertEquals("acct-w", owners.getString("account:${ExactBackgroundSession.uniquePeriodicWorkName("w")}", null))
     }

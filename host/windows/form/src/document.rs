@@ -39,7 +39,7 @@ fn read(path: &Path) -> io::Result<Option<String>> {
 }
 
 impl FileSession {
-    fn open(path: &Path) -> io::Result<Self> {
+    fn acquire(path: &Path) -> io::Result<Self> {
         let path = std::path::absolute(path)?;
         if !path
             .extension()
@@ -57,10 +57,9 @@ impl FileSession {
         lease
             .try_lock()
             .map_err(|_| io::Error::other("This note is open in another window."))?;
-        let original = read(&path)?;
         Ok(Self {
             path,
-            original,
+            original: None,
             _lease: lease,
             saved: 0,
         })
@@ -150,7 +149,9 @@ impl Form {
                 "Open a fixed document with one unrestricted textarea before drawing.".into(),
             );
         }
-        let file = FileSession::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let explain = |e: io::Error| format!("{}: {e}", path.display());
+        let mut file = FileSession::acquire(path).map_err(explain)?;
+        file.original = read(&file.path).map_err(explain)?;
         let body = file.original.as_deref().unwrap_or_default();
         self.host.enter(node, body.to_owned())?;
         if self.host.field_text(node) != body {
@@ -166,5 +167,22 @@ impl Form {
         let field = &self.fields[0];
         file.save(self.host.field_text(field.field.node), field.accepted)
             .map_err(|e| format!("{}: {e}", file.path.display()))
+    }
+
+    /// Move the open document to an unused name without remounting its field.
+    pub fn save_document_as(&mut self, path: &Path) -> Result<(), String> {
+        let current = self.document.as_mut().ok_or("Open a document first.")?;
+        if path.try_exists().map_err(|e| e.to_string())? {
+            return Err("Choose a new name. That file already exists.".into());
+        }
+        let mut next = FileSession::acquire(path).map_err(|e| e.to_string())?;
+        let field = &self.fields[0];
+        next.save(self.host.field_text(field.field.node), field.accepted)
+            .map_err(|e| e.to_string())?;
+        if read(&next.path).ok().flatten() != next.original {
+            return Err("Check the new file. The editor could not verify the saved text.".into());
+        }
+        *current = next;
+        Ok(())
     }
 }

@@ -143,7 +143,22 @@ fn product(
     let row_pairs = const { LINKS.selection() & exact_core_plan::WINDOWS != 0 };
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
     let shared = plan.plan().clone();
+    #[cfg(all(
+        target_vendor = "apple",
+        not(exact_core_no_std),
+        any(test, exact_core_dynamic, exact_bundle_version)
+    ))]
+    let reads_version = exact_core_plan::host_facts::reads_bundle_version(plan.plan());
     let mut engine = Interim::product(plan, id, host, links)?;
+    #[cfg(all(
+        target_vendor = "apple",
+        not(exact_core_no_std),
+        any(test, exact_core_dynamic, exact_bundle_version)
+    ))]
+    if reads_version {
+        let info = core_foundation::bundle::CFBundle::main_bundle().info_dictionary();
+        engine.update_host_facts(|facts| set_bundle_version(&mut facts.delivery, &info));
+    }
     prepare_apple(&mut engine);
     #[cfg(all(exact_grouped_rows, target_os = "ios"))]
     if let Some(points) = card_floor {
@@ -342,6 +357,29 @@ fn wall_clock(
 #[path = "clock_place.rs"]
 pub(super) mod clock_place;
 
+#[cfg(all(
+    target_vendor = "apple",
+    not(exact_core_no_std),
+    any(test, exact_core_dynamic, exact_bundle_version)
+))]
+fn set_bundle_version(
+    delivery: &mut exact_core_plan::host_facts::DeliveryFacts,
+    info: &core_foundation::dictionary::CFDictionary<
+        core_foundation::string::CFString,
+        core_foundation::base::CFType,
+    >,
+) {
+    use core_foundation::string::CFString;
+    let read = |key: &str| {
+        info.find(CFString::new(key))
+            .and_then(|value| value.downcast::<CFString>())
+            .map(|text| text.to_string())
+            .unwrap_or_default()
+    };
+    delivery.version = read("CFBundleShortVersionString");
+    delivery.build_number = read("CFBundleVersion");
+}
+
 fn prepare_apple(engine: &mut Interim) {
     #[cfg(any(exact_wall_clock, all(test, unix)))]
     engine.set_wall_clock(wall_clock);
@@ -368,3 +406,7 @@ pub unsafe extern "C" fn exact_session_refresh_wall_clock(raw: *mut core::ffi::c
     });
     session.record(result)
 }
+
+#[cfg(all(test, target_vendor = "apple", not(exact_core_no_std)))]
+#[path = "bundle_version_tests.rs"]
+mod bundle_version_tests;

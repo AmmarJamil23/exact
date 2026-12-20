@@ -14,10 +14,11 @@ fn plan() -> Result<Plan, String> {
 
 #[path = "../script_file.rs"]
 mod file;
-type Table = file::Document<true, true>;
+type Table = file::Document;
 
 const INPUT: &str = "tableText";
 const EXPORT: &str = "calculate";
+const SOURCES: &[&str] = &[EXPORT, INPUT];
 const MANIFEST: &str = include_str!("../../../apps/sheet/app.json");
 const MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sheet.ibc"));
 

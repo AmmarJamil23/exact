@@ -3,7 +3,7 @@
 #[path = "../script_file.rs"]
 mod file;
 use exact_plan::Plan;
-type History = file::Document<true, true>;
+type History = file::Document;
 
 #[cfg(test)]
 #[path = "../tests/chat/app.rs"]
@@ -11,6 +11,7 @@ mod tests;
 
 const INPUT: &str = "conversationText";
 const EXPORT: &str = "history";
+const SOURCES: &[&str] = &[EXPORT, INPUT, "embeddedPicture"];
 const MANIFEST: &str = include_str!("../../../apps/chat/app.json");
 const MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/chat.ibc"));
 

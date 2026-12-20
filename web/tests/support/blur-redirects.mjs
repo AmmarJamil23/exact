@@ -75,6 +75,28 @@ export function blurRedirectTests(page,once){
    expect(lost).toEqual(['/','/','kept',null,0,[[false],0,'/',true],['Uncaught InvalidStateError: stamp refused']]);
   });
  }
+ test('embedded links navigate only the current frame for same-tab targets',async()=>{
+  await page('blur-embed-change',async e=>{
+   const result=await e(`(()=>{
+    const app=mountEmbed(host,{shadow:true});
+    const link=host.shadowRoot.querySelector('a');
+    const follow=target=>{
+     link.target=target;
+     let handled;
+     document.addEventListener('click',event=>{
+      handled=event.defaultPrevented;
+      event.preventDefault();
+     },{once:true});
+     link.click();
+     return [handled,app.url];
+    };
+    const results=['_blank','other','_top','_SeLf'].map(follow);
+    app.destroy();
+    return results;
+   })()`);
+   expect(result).toEqual([[false,'/'],[false,'/'],[false,'/'],[true,'/detail']]);
+  },undefined,'typeof window.mountEmbed==="function"');
+ });
  for(const kind of ['change','blur']){
   const name='blur-embed-'+kind;
   test(name+' delivers only the mounted field on public navigation',async()=>{

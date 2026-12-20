@@ -286,12 +286,13 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::ScrollVerticalIndicatorInsets | P::ScrollHorizontalIndicatorInsets =>
             Inert("the browser owns native scroll and indicator adjustment"),
         P::KeyboardDismissMode => Inert("the browser controls software keyboard dismissal during scroll"),
+        P::Refreshing => Attribute("data-exact-refreshing", Printer::Boolean, Target::Any),
         P::ShowsScrollIndicator | P::Selectable | P::Focusable | P::ScrollLocked | P::NativeViewModuleName |
         P::NativeViewProps | P::ScrollTop | P::ScrollFollowEnd | P::SwipeIndicator |
         P::ScrollLeft | P::EmojiPicker | P::NavigationSource | P::ListItemKey |
         P::EstimatedItemWidth | P::InitialItemCount |
         P::NavigationSplit | P::ScrollRestoration | P::ScrollStart | P::Action | P::ScrollDocument |
-        P::Refreshing | P::BitmapWidth | P::BitmapHeight | P::Fe | P::In | P::In2 | P::Result |
+        P::BitmapWidth | P::BitmapHeight | P::Fe | P::In | P::In2 | P::Result |
         P::StdDeviation | P::FeDx | P::FeDy | P::Operator | P::K1 | P::K2 | P::K3 | P::K4 |
         P::Mode | P::Values | P::EdgeMode | P::FeRadius | P::TableValues |
         P::Slope | P::Intercept | P::Amplitude | P::Exponent | P::BaseFrequency |
@@ -922,9 +923,8 @@ pub(crate) fn binding(
         .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == id as u16)
 }
 pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
-    binding(plan, site, id)
-        .and_then(|b| lower(plan, b.expr, &Scope::default()).ok())
-        .and_then(|v| serde_json::from_str(&v).ok())
+    let code = binding(plan, site, id)?.expr;
+    serde_json::from_str(&lower(plan, code, &Scope::default()).ok()?).ok()
 }
 
 /// Maps internal `link window=` target sentinels lowered onto `PropId::Target`

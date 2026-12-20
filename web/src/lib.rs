@@ -414,6 +414,7 @@ fn prepare_inner(
     let authored = compiled;
     let mut compiled = compiled.clone();
     admission::auth::lower(&mut compiled, manifest);
+    app_data::delivery(&mut compiled, admitted, !options.development)?;
     admission::authored_data(manifest)?;
     admission::omit_native_hatch_props(&mut compiled);
     grouped::neutral(&mut compiled);
@@ -986,8 +987,7 @@ fn prepare_inner(
                 if census.data_regions {
                     census.route_targets.observe(&plan, &runner);
                 }
-                let route_draws = plan.facts.drawings.on_route(&plan, &runner)
-                    || plan.facts.worlds.on_route(&plan, &runner);
+                let route_draws = drawing::route_draws(&plan, &runner);
                 let proof = (!client_shell
                     && routed
                     && options.fragment.is_none()
@@ -1210,6 +1210,7 @@ fn prepare_inner(
             census.paint.is_some(),
         );
         plan.facts.replies.style(&mut layout_css);
+        active::events::refresh_style(&plan, &mut layout_css);
         for rule in census.control_paint.values() {
             layout_css.push_str(html_css(rule, HtmlCss::StyleElement).as_ref());
         }

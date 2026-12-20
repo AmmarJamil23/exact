@@ -218,13 +218,15 @@ on(r,'submit',e=>{if(!e.target)return;e.preventDefault();e.stopPropagation();q.p
 const nv=globalThis.navigation;\
 if(nv){\
 on(nv,'navigate',e=>{if(aw||!r.isConnected||!e.canIntercept||e.hashChange||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
-const a=e.sourceElement?.closest('a');if(a?.matches('[target],[download]'))return;\
+const a=e.sourceElement?.closest('a');if(a?.matches('/*native-link*/'))return;\
 const u=new URL(e.destination.url);if(u.origin!==location.origin)return;\
 e.intercept({focusReset:'manual',scroll:'manual',async handler(){try{const b=await wake();e.signal.throwIfAborted();await b.runLink(e,u,a);}catch{if(!e.signal.aborted)location.assign(e.destination.url);}}});});\
 on(nv,'currententrychange',e=>{if(!aw&&e.navigationType==='traverse')wake().then(b=>b.onEntryChange(e),()=>location.reload());});\
 }else on(self,'popstate',()=>{if(!aw)wake().then(b=>b.onEntryChange({navigationType:'traverse'}),()=>location.reload());});\
 })();";
-            let script = script.replace("/*click*/", crate::active::events::replay_click(mouse));
+            let script = script
+                .replace("/*native-link*/", crate::routes::NATIVE_LINK)
+                .replace("/*click*/", crate::active::events::replay_click(mouse));
             let body = crate::sanitize::escape_inline_script(&script);
             format!("<script>{body}</script>")
         })

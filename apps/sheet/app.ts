@@ -1,5 +1,5 @@
 type Cell = {
-  address: string, source: string, value: string, issue: boolean,
+  address: string, source: string, value: string, issue: boolean, numeric: boolean,
   sourceBytes: number, valueBytes: number,
 }
 type Row = { index: number, cells: Cell[] }
@@ -193,7 +193,9 @@ export function calculate(input: string, edits: readonly Edit[]): Sheet {
       const source = data.at(r)?.at(c) || ""
       let value = source
       let issue = false
-      if (source.trim().startsWith("=")) {
+      const text = source.trim()
+      const computed = text.startsWith("=")
+      if (computed) {
         formulas++
         try {
           const n = read(r, c, 0)
@@ -211,6 +213,7 @@ export function calculate(input: string, edits: readonly Edit[]): Sheet {
       const above = rows.at(r - 1)?.cells.at(c)
       cells.push({
         address, source, value, issue,
+        numeric: computed ? !issue : decimal.test(text) && Number.isFinite(Number(text)),
         sourceBytes: sources + (above?.sourceBytes || 0),
         valueBytes: values + (above?.valueBytes || 0),
       })

@@ -195,6 +195,11 @@ fn engine(
                         Event::Paint(size) => pending = Some(size),
                         #[cfg(feature = "documents")]
                         Event::Save => saves.write(&mut form, false),
+                        #[cfg(feature = "documents")]
+                        Event::SaveAs(path) => {
+                            saves.recover(&mut form, &path);
+                            break;
+                        }
                         Event::Close => {
                             #[cfg(feature = "documents")]
                             if !saves.close(&mut form) {

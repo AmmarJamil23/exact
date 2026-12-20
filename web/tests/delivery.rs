@@ -218,7 +218,7 @@ component App:
 }
 
 #[test]
-fn live_web_refuses_exact_delivery_at_its_declaration() {
+fn live_web_refuses_an_installed_sequence_at_its_declaration() {
     check_resource_after_viewport("exactDelivery", |findings| {
         assert_eq!(findings.len(), 1, "{findings:?}");
         let finding = &findings[0];
@@ -1094,4 +1094,49 @@ fn seeded_browser_delivery_mutations_are_refused() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn publication_supplies_version_and_build_beside_a_live_viewport() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"type Window = { width: number }
+type Delivery = { buildNumber: string, version: string, production: bool }
+component App:
+  resource viewport = exactViewport() as shape Window
+  resource installed = exactDelivery() as shape Delivery
+  view:
+    column:
+      text `${installed.version} (${installed.buildNumber})`
+      text (installed.production ? "Released" : "Testing")
+      text `Width ${viewport.width}`
+"#,
+    )
+    .unwrap();
+    for (development, version, build_number) in [(true, "3.1.7", "7329"), (false, "3.2.0", "7330")]
+    {
+        let manifest = serde_json::json!({"name":"Test","app":{"id":"exact.test","name":"Test","version":version,"buildNumber":build_number}});
+        fs::write(app.join("app.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let options = Build {
+            app: app.clone(),
+            out: temp.path().join(build_number),
+            development,
+            fragment: None,
+        };
+        let result = build(&options);
+        assert!(options.out.exists(), "{:?}", result.findings);
+        let html = fs::read_to_string(options.out.join("index.html")).unwrap();
+        assert!(
+            html.contains(&format!("{version} ({build_number})")),
+            "{html}"
+        );
+        assert!(html.contains(if development {
+            ">Testing<"
+        } else {
+            ">Released<"
+        }));
+    }
 }

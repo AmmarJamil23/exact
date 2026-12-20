@@ -107,7 +107,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Pancancel => Disposition::Lowered(Lowered { dom: "pancancel", inline: false, carried: Carried::None, attachment: Attachment::LayoutPan }),
         E::Pan => Disposition::Lowered(Lowered { dom: "pan", inline: false, carried: Carried::PanRelease, attachment: Attachment::LayoutPan }),
         E::Select => Disposition::Lowered(Lowered { dom: "select", inline: false, carried: Carried::Select, attachment: Attachment::Listener }),
-        E::Refresh => Disposition::Refused("refresh needs its own web delivery mechanism"),
+        E::Refresh => Disposition::Lowered(Lowered { dom: "refresh", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Input => Disposition::Lowered(Lowered { dom: "input", inline: true, carried: Carried::Text, attachment: Attachment::Listener }),
         E::Cancel => Disposition::Lowered(Lowered { dom: "cancel", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Panrelease => Disposition::Lowered(Lowered { dom: "panrelease", inline: false, carried: Carried::PanRelease, attachment: Attachment::LayoutPan }),
@@ -393,6 +393,11 @@ pub(crate) const ROOT_CAPTURE: &str = "if(row.event[1]==='Capture')n._keyCapture
 pub(crate) fn hover(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Hover)
 }
+pub(crate) fn refresh_style(plan: &Plan, css: &mut String) {
+    if plan.handlers.iter().any(|h| h.event == EventKind::Refresh) {
+        css.push_str("[data-exact-pull]{overscroll-behavior-y:contain}[data-exact-pull=ready],[data-exact-refreshing=true]{box-shadow:inset 0 3px currentColor}");
+    }
+}
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
     runtime_for_plan(plan, multiple(plan), input)
 }
@@ -663,6 +668,10 @@ fn runtime_for(
         // Deliver the last coalesced scroll offset before the end event.
         out.push_str("if(row.event[0]==='scrollend'){n.addEventListener('scrollend',e=>requestAnimationFrame(()=>run(e)));return;}");
     }
+    if kinds.contains(&EventKind::Refresh) {
+        removal.push_str(include_str!("refresh.js"));
+        out.push_str("if(row.event[0]==='refresh'){attachRefresh(n,run);return;}");
+    }
     if has(Attachment::Frame) {
         out.push_str("if(row.event[1]==='Frame'){");
         if hooks.window_scroll {
@@ -681,7 +690,8 @@ fn runtime_for(
         out.push_str("if(row.event[1]==='Intersection'){windowObserveIntersection(n,run);return;}");
     }
     if hover {
-        out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>{{if(e.pointerType!=='touch'||e.type==='pointerleave'&&hover.hot?.node===n)queueHover(n,deliver,e);}};n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
+        removal.push_str(include_str!("hover.js"));
+        out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>queueHover(n,deliver,e);n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
     }
     if hooks.layout_pan || kinds.contains(&EventKind::Heightrelease) {
         removal.push_str(include_str!("drag-velocity.js"));
@@ -722,9 +732,6 @@ fn runtime_for(
     } else {
         "n.addEventListener(row.event[0],e=>{run(e)},row.event[1]==='Capture');}"
     });
-    if hover {
-        removal.push_str(include_str!("hover.js"));
-    }
     removal + &out
 }
 pub(crate) fn focus_loss(kinds: &[EventKind]) -> bool {

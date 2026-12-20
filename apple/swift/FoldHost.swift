@@ -145,7 +145,7 @@ final class FoldHost {
       read(s ?? view, s == nil ? d : .zero, r(.vertical), r(.horizontal))
     }
     out.present = true
-    // A controller or an explicit geometry reader needs the entire report.
+    // Only the controller projection supplies safe-area corners.
     if families == 0 { out.edges.0 = adapt(UIView.LayoutRegion.safeArea, on: target ?? view) }
     if families == 0 || families & 1 != 0 { out.edges.1 = read(view, d, .margins()) }
     if families == 0 || families & 2 != 0 { out.edges.2 = adapt(UIView.LayoutRegion.margins) }

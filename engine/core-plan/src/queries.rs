@@ -1,4 +1,5 @@
 use crate::code::{any_instruction, Scan};
+use crate::sites::BindingKey;
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use exact_plan::{BindingKind, Code, EventKind, MutationMode, Opcode, Plan, Stdlib, StrId};
 use exact_schema::{PropId, StyleId};
@@ -87,8 +88,7 @@ pub fn list_seek_required(plan: &Plan) -> bool {
 pub fn back_guards_required(plan: &Plan) -> bool {
     plan.router.is_some()
         && plan.bindings.iter().any(|b| {
-            b.kind == BindingKind::Prop
-                && b.id == PropId::NavigationBack as u16
+            b.is_prop(PropId::NavigationBack)
                 && crate::native_tables::literal_string(plan, b.expr).is_none_or(|s| !s.is_empty())
         })
 }

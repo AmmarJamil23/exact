@@ -1,4 +1,5 @@
 use display::Picture;
+use exact_plan::Value;
 use std::sync::{Arc, Mutex};
 
 /// A worker hands the painter a single snapshot. The resource reply carries
@@ -7,6 +8,28 @@ use std::sync::{Arc, Mutex};
 pub struct PicturePreview(Arc<Mutex<Option<(String, Picture)>>>);
 
 impl PicturePreview {
+    /// The Contract record shared by file and embedded image resources.
+    pub fn record(&self, bytes: &[u8]) -> Result<Value, String> {
+        let (key, width, height) = self.publish(bytes)?;
+        Ok(Value::record(vec![
+            key.into(),
+            Value::Number(width as f64),
+            Value::Number(height as f64),
+        ]))
+    }
+
+    #[cfg(feature = "embedded-pictures")]
+    pub fn embedded(&self, encoded: &str) -> Result<Value, String> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        if encoded.len() > 1 << 20 {
+            return Err("Encoded image exceeds 1 MiB".into());
+        }
+        let bytes = STANDARD
+            .decode(encoded)
+            .map_err(|_| "Invalid base64 image")?;
+        self.record(&bytes)
+    }
+
     /// Decode authorized bytes on a serial worker. Return the opaque image
     /// source and the oriented dimensions before scaling.
     pub fn publish(&self, bytes: &[u8]) -> Result<(String, u32, u32), String> {

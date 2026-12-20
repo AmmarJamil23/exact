@@ -88,12 +88,8 @@ impl crate::Carries for AbortingSibling {
         self.inner.test_preference(name, value)
     }
 
-    fn test_viewport(
-        &mut self,
-        size: exact_engine_api::Viewport,
-        edges: exact_engine_api::SafeAreaInsets,
-    ) -> Verdict {
-        self.inner.test_viewport(size, edges)
+    fn test_viewport(&mut self, sample: exact_engine_api::ViewportSample) -> Verdict {
+        self.inner.test_viewport(sample)
     }
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         self.inner.take_calls()

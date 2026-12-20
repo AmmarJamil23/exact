@@ -153,6 +153,7 @@ fn check_and_build_locate_unplayed_transitions_and_patterned_borders() {
       view border-top-style=(on ? "dotted" : "solid") border-top-color="#ffffff"
       view border="1px solid #ffffff"
       view border-left="1px dashed #ffffff"
+      text "Turn" rotate=(on ? "180deg" : "0deg") transition="rotate 200ms ease"
 "##;
     let files = [("app.contract", source.as_bytes())];
     for command in [
@@ -186,6 +187,12 @@ fn check_and_build_locate_unplayed_transitions_and_patterned_borders() {
             "opacity",
         );
         check(
+            "host.android.transition.rotate",
+            &[16],
+            "transition",
+            "rotate",
+        );
+        check(
             "host.android.border-pattern",
             &[10, 13, 15],
             "border-style",
@@ -205,6 +212,7 @@ fn immediate_changes_and_scale_timing_pass() {
       view translate=(on ? "240px 0px" : "0px 0px") opacity=(on ? 0.1 : 1)
       view scale=1.25 transition="scale 150ms ease" -exact-layout-transition="200ms linear"
       view transition="opacity 1s, opacity 0s, translate 0s"
+      text "Turn" rotate=(on ? "180deg" : "0deg") transition="rotate 1s, rotate 0s"
       view transition="none" border-style=(on ? "solid" : "none") border-color="#ffffff"
 "##;
     let (out, _) = run("exact check android", &[("app.contract", source)]);

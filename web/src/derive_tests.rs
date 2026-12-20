@@ -283,3 +283,92 @@ verify([0,1,2,3],1,'1',0);
         assert!(error.contains(fault), "{fault}: {error}");
     }
 }
+
+#[test]
+fn only_direct_root_traps_validate_before_the_view() {
+    let source = r#"component App:
+  state denom = 1
+  derive ratio = 10 / denom
+  derive label = ratio == 5 ? "five" : "other"
+  derive caption = label == "five" ? "small" : "large"
+  derive inverse = 1 / (ratio - 5)
+  action halve:
+    denom = 2
+  view:
+    column:
+      button "Halve" press=halve
+      text caption
+"#;
+    let mut compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let (_, checks, _) = validation(&plan).unwrap();
+    assert_eq!(checks, "d0('');d3('');");
+    assert_eq!(route_validators(&plan), [0, 3]);
+    let script = format!(
+        r#"{}{RUNTIME}
+let s0=1;
+{checks}
+s0=2;
+try {{
+    {checks}
+    throw Error("accepted division by zero");
+}} catch (error) {{
+    if (!error.message.includes("inverse")) throw error;
+}}"#,
+        prelude(&plan)
+    );
+    assert!(execute(&script));
+
+    // If ratio runs at its use, label becomes the first settled reader.
+    compiled.derives[0].unsettled = true;
+    assert_eq!(route_validators(&Plan::new(&compiled)), [1, 3]);
+}
+
+#[test]
+fn range_validation_indexes_only_the_root_that_builds_the_range() {
+    let compiled = contract::compile(
+        r#"component App:
+  state count = 1
+  derive rows = range(count)
+  derive empty = rows.length == 0
+  action edit:
+    count = -1
+  view:
+    button (empty ? "Empty" : "Edit") press=edit
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let (lookup, checks, _) = validation(&plan).unwrap();
+    assert_eq!(checks, "validateRanges();");
+    assert!(lookup.contains(":d0"), "{lookup}");
+    assert!(!lookup.contains(":d1"), "{lookup}");
+}
+
+#[test]
+fn numeric_fields_and_list_items_still_check_their_own_finiteness() {
+    let compiled = contract::compile(
+        r#"type Quote = { price: number }
+component App:
+  state denom = 1
+  derive quote = Quote(price=10 / denom)
+  derive price = quote.price
+  derive prices = [10 / denom]
+  derive firstPrice = first(prices)
+  derive lastPrice = prices.at(-1)
+  derive count = prices.length
+  action zero:
+    denom = 0
+  view:
+    button "Zero" press=zero
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    assert!(validates(&plan, 1));
+    assert!(validates(&plan, 3));
+    assert!(validates(&plan, 4));
+    assert!(!validates(&plan, 5));
+}

@@ -281,8 +281,7 @@ where
 
     /// Current local observation for a mounted box under a reported route.
     pub fn local_safe_area(&self, target: ContentOwnerId) -> Option<SafeAreaInsets> {
-        let session = self.session.as_ref()?;
-        let slot = session.shown_target(&self.view.numbers, target.node, target.generation)?;
+        let (session, slot) = self.shown_node(target.node, target.generation)?;
         session.local_safe_area(slot).map(inset_points)
     }
 
@@ -297,16 +296,10 @@ where
         }) {
             return (Verdict::AppRefused, None);
         }
-        let (verdict, arrival) = self.resize_viewport_at::<false, true>(viewport, None, recorded);
-        let verdict = if verdict == Verdict::Idle {
-            Verdict::Accepted
-        } else {
-            verdict
-        };
-        (
-            verdict,
-            (verdict == Verdict::Accepted).then_some(arrival).flatten(),
-        )
+        match self.resize_viewport_at::<false, true>(viewport, None, recorded) {
+            (Verdict::Accepted | Verdict::Idle, arrival) => (Verdict::Accepted, arrival),
+            (refused, _) => (refused, None),
+        }
     }
 
     pub(super) fn resize_viewport<const WITH_INSETS: bool>(
@@ -320,14 +313,60 @@ where
 
     #[cfg(not(exact_core_no_std))]
     pub(super) fn resize_viewport_posted(&mut self, viewport: Viewport) -> Verdict {
-        let result = self
+        match self
             .resize_viewport_at::<false, false>(viewport, None, None)
-            .0;
-        if result == Verdict::Idle {
-            Verdict::Accepted
-        } else {
-            result
+            .0
+        {
+            Verdict::Idle => Verdict::Accepted,
+            verdict => verdict,
         }
+    }
+
+    fn resize_inputs(&mut self, viewport: Viewport) -> Option<(Constraints, BodyFont)> {
+        let (next, body) = sample(viewport)
+            .inspect_err(|&key| self.log.resize_refused = Some(key))
+            .ok()??;
+        #[cfg(exact_material_type)]
+        let body = self.window_font(body);
+        Some((next, body))
+    }
+
+    fn resize_error(&mut self, error: exact_core_plan::ActionError) -> Verdict {
+        let exact_core_plan::ActionError::Core(e) = error else {
+            return Verdict::AppRefused;
+        };
+        if let CoreVerdict::Refused(RefusalCause::Fault(CoreFault::LayoutRefused(key))) = e {
+            self.log.resize_refused = Some(key);
+        }
+        Verdict::CommitRefused
+    }
+
+    fn finish_resize(
+        &mut self,
+        viewport: Viewport,
+        next: Constraints,
+        body: BodyFont,
+        changed: bool,
+        split: bool,
+    ) {
+        if self.session.is_some() && (changed || split) {
+            if DATA && self.window.points.is_some() {
+                self.work_events();
+                #[cfg(not(exact_core_no_std))]
+                self.retire_clock_arm();
+            }
+            self.view.status.changed(split);
+        }
+        #[cfg(exact_engine_development)]
+        if let Some(dev) = &mut self.inspect.dev {
+            dev.viewport = viewport;
+        }
+        self.window.points = self
+            .window
+            .points
+            .map(|_| [viewport.width, viewport.height]);
+        self.window.viewport = next;
+        self.window.body = body;
     }
 
     fn resize_viewport_at<const WITH_INSETS: bool, const DRAIN: bool>(
@@ -342,16 +381,9 @@ where
             }
             self.log.resize_refused = None;
         }
-        let (next, body) = match sample(viewport) {
-            Ok(Some(sample)) => sample,
-            Ok(None) => return (Verdict::AppRefused, None),
-            Err(key) => {
-                self.log.resize_refused = Some(key);
-                return (Verdict::AppRefused, None);
-            }
+        let Some((next, body)) = self.resize_inputs(viewport) else {
+            return (Verdict::AppRefused, None);
         };
-        #[cfg(exact_material_type)]
-        let body = self.window_font(body);
         let points = [viewport.width, viewport.height];
         let viewport_changed = next != self.window.viewport
             || body != self.window.body
@@ -373,12 +405,6 @@ where
             self.drain();
         }
         let mut published = false;
-        #[cfg(exact_engine_development)]
-        let prev_dev_viewport = self.inspect.dev.as_ref().map(|d| d.viewport);
-        #[cfg(exact_engine_development)]
-        if let Some(dev) = &mut self.inspect.dev {
-            dev.viewport = viewport;
-        }
         #[cfg(not(exact_core_no_std))]
         let live_now = match recorded {
             Some(at) => Some(at.ms()),
@@ -396,10 +422,7 @@ where
         if let Some(session) = &mut self.session {
             #[cfg(not(exact_core_no_std))]
             if let Some(now) = live_now {
-                let by = (now - session.now()).max(0.);
-                if by > 0. {
-                    let _ = session.advance(by);
-                }
+                clock_arm::advance_to(session, now);
                 session.set_change_key(Some(now));
             }
             let epoch = session.reader().epoch();
@@ -421,43 +444,21 @@ where
             #[cfg(not(exact_core_no_std))]
             session.set_change_key(None);
             if let Err(error) = resized {
-                #[cfg(exact_engine_development)]
-                if let (Some(dev), Some(prev)) = (&mut self.inspect.dev, prev_dev_viewport) {
-                    dev.viewport = prev;
-                }
-                let exact_core_plan::ActionError::Core(e) = error else {
-                    return (Verdict::AppRefused, None);
-                };
-                if let CoreVerdict::Refused(RefusalCause::Fault(CoreFault::LayoutRefused(key))) = e
-                {
-                    self.log.resize_refused = Some(key);
-                }
-                return (Verdict::CommitRefused, None);
+                return (self.resize_error(error), None);
             }
             published = epoch != session.reader().epoch()
                 || (insets.is_some() && session.reads_safe_geometry());
             if width_changed {
-                routing::reproject::<DATA, ROUTES, SELECT>(
-                    &self.plan,
-                    session,
-                    self.window.split_geometry_at(next),
-                    &mut self.url,
-                    &mut self.view.entries,
-                    &self.view.covered,
-                );
-            }
-            if viewport_changed || published || width_changed {
-                if DATA && self.window.points.is_some() {
-                    self.work_events();
-                    #[cfg(not(exact_core_no_std))]
-                    self.retire_clock_arm();
-                }
-                self.view.status.changed(width_changed);
+                self.reproject(self.window.split_geometry_at(next));
             }
         }
-        self.window.points = self.window.points.map(|_| points);
-        self.window.viewport = next;
-        self.window.body = body;
+        self.finish_resize(
+            viewport,
+            next,
+            body,
+            viewport_changed || published,
+            width_changed,
+        );
         if let Some(values) = insets {
             self.window.insets = values;
         }
@@ -536,16 +537,9 @@ where
             return Verdict::AppRefused;
         }
         let viewport = sample_in.viewport();
-        let (next, body) = match sample(viewport) {
-            Ok(Some(pair)) => pair,
-            Ok(None) => return Verdict::AppRefused,
-            Err(key) => {
-                self.log.resize_refused = Some(key);
-                return Verdict::AppRefused;
-            }
+        let Some((next, body)) = self.resize_inputs(viewport) else {
+            return Verdict::AppRefused;
         };
-        #[cfg(exact_material_type)]
-        let body = self.window_font(body);
         let mut core_env = to_core_env(&sample_in);
         core_env.keyboard_gap = gap.min(sample_in.keyboard_height);
         let Some(next_insets) = core_env.safe_area_units() else {
@@ -649,21 +643,12 @@ where
             .styles
             .is_some_and(|style| style.insets.is_some());
         let mut published = false;
-        #[cfg(exact_engine_development)]
-        let prev_dev_viewport = self.inspect.dev.as_ref().map(|d| d.viewport);
-        #[cfg(exact_engine_development)]
-        if let Some(dev) = &mut self.inspect.dev {
-            dev.viewport = viewport;
-        }
         #[cfg(not(exact_core_no_std))]
         let live_now = self.read_live_now();
         if let Some(session) = &mut self.session {
             #[cfg(not(exact_core_no_std))]
             if let Some(now) = live_now {
-                let by = (now - session.now()).max(0.);
-                if by > 0. {
-                    let _ = session.advance(by);
-                }
+                clock_arm::advance_to(session, now);
                 session.set_change_key(Some(now));
             }
             let epoch = session.reader().epoch();
@@ -682,18 +667,7 @@ where
             #[cfg(not(exact_core_no_std))]
             session.set_change_key(None);
             if let Err(error) = resized {
-                #[cfg(exact_engine_development)]
-                if let (Some(dev), Some(prev)) = (&mut self.inspect.dev, prev_dev_viewport) {
-                    dev.viewport = prev;
-                }
-                let exact_core_plan::ActionError::Core(e) = error else {
-                    return Verdict::AppRefused;
-                };
-                if let CoreVerdict::Refused(RefusalCause::Fault(CoreFault::LayoutRefused(key))) = e
-                {
-                    self.log.resize_refused = Some(key);
-                }
-                return Verdict::CommitRefused;
+                return self.resize_error(error);
             }
             published = epoch != session.reader().epoch()
                 || keyboard_changed
@@ -702,27 +676,16 @@ where
                     || core_env.regions != prev_env.regions)
                     && session.reads_safe_geometry());
             if split_changed {
-                routing::reproject::<DATA, ROUTES, SELECT>(
-                    &self.plan,
-                    session,
-                    next_split_geom,
-                    &mut self.url,
-                    &mut self.view.entries,
-                    &self.view.covered,
-                );
-            }
-            if viewport_changed || published || split_changed {
-                if DATA && self.window.points.is_some() {
-                    self.work_events();
-                    #[cfg(not(exact_core_no_std))]
-                    self.retire_clock_arm();
-                }
-                self.view.status.changed(split_changed);
+                self.reproject(next_split_geom);
             }
         }
-        self.window.points = self.window.points.map(|_| points);
-        self.window.viewport = next;
-        self.window.body = body;
+        self.finish_resize(
+            viewport,
+            next,
+            body,
+            viewport_changed || published,
+            split_changed,
+        );
         self.window.insets = next_insets;
         let default_fold = exact_core::layout_seam::ViewportFold::continuous();
         if chain.is_some()

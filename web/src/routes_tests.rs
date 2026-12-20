@@ -55,6 +55,9 @@ fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
     for anchor in [
         "/*action*/",
         "/*owner*/",
+        "/*native-link*/",
+        "/*raw-hash*/",
+        "/*stack-hash*/",
         "/*listener*/",
         "/*startup*/",
         "/*fragment*/\n",

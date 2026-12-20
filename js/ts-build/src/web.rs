@@ -49,6 +49,7 @@ impl AppBundleCache {
 #[derive(PartialEq)]
 struct BundleKey {
     app: PathBuf,
+    app_id: String,
     tools: Tools,
     sources: BTreeMap<PathBuf, [u8; 32]>,
     settings: BTreeMap<String, Option<String>>,
@@ -82,6 +83,7 @@ fn staged_sources(root: &Path) -> std::io::Result<BTreeMap<PathBuf, [u8; 32]>> {
 /// Bundle the source methods the web host calls, with a separate chunk for lazy imports.
 pub fn bundle_app_sources(
     app: &Path,
+    app_id: &str,
     settings: &BTreeMap<String, Option<String>>,
     contract_reads: &BTreeMap<String, String>,
     contract_dts: &str,
@@ -98,6 +100,7 @@ pub fn bundle_app_sources(
         types.push_str(&format!("readonly {key}?: string;\n"));
     }
     types.push_str("} } }\n");
+    types.push_str(include_str!("web-storage.d.ts"));
     let req = BuildRequest {
         app_dir: app,
         entry_file: "app.ts",
@@ -126,6 +129,7 @@ pub fn bundle_app_sources(
     let pending = if let Some(cache) = cache {
         let key = BundleKey {
             app: app.to_owned(),
+            app_id: app_id.to_owned(),
             tools: tools.clone(),
             sources: staged_sources(snapshot.path())?,
             settings: settings.clone(),
@@ -181,7 +185,17 @@ pub fn bundle_app_sources(
         stage.join("__exact_entry.mjs"),
         format!("export {{ {exports} }} from './app.ts'"),
     )?;
-    let out = Command::new(tools.bundler())
+    let mut bundler = Command::new(tools.bundler());
+    if snapshot.work.storage {
+        if app_id.is_empty() {
+            return Err(bundle_error("Set app.id before using import.meta.storage"));
+        }
+        let database = serde_json::json!(format!("exact:app-files:{app_id}")).to_string();
+        let source = include_str!("web-storage.mjs").replace("__EXACT_DATABASE_NAME__", &database);
+        fs::write(stage.join("__exact_storage.mjs"), source)?;
+        bundler.arg("--inject:./__exact_storage.mjs");
+    }
+    let out = bundler
         .current_dir(&stage)
         .args([
             "./__exact_entry.mjs",

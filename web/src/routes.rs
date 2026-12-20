@@ -31,6 +31,20 @@ pub(crate) mod requests;
 #[path = "route_split.rs"]
 pub(crate) mod split;
 
+pub(crate) const NATIVE_LINK: &str = r#"[target]:not([target=""],[target=_self i]),[download]"#;
+
+pub(crate) fn plain_link() -> String {
+    format!("!e.button&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&e.target?.closest('a[href]:not({NATIVE_LINK})')?.origin===location.origin")
+}
+
+pub(crate) fn link_owner(authored: bool) -> &'static str {
+    if authored {
+        "const owner=a?.closest('[data-route-navigate]')??r.querySelector('[data-route-navigate]');"
+    } else {
+        "let owner;"
+    }
+}
+
 pub(crate) fn has_navigate_handler(plan: &Plan) -> bool {
     plan.handlers
         .iter()
@@ -161,32 +175,19 @@ fn navigation_helpers(
     } else {
         ""
     };
+    let stack_hash = plan.facts.route_options.stack_hash;
+    let hash = |include| if include { "+url.hash" } else { "" };
     let mut js = checked_route_hooks(
         include_str!("route-links.js").into(),
         &[
             ("/*startup*/", if startup { "adoption||" } else { "" }),
-            (
-                "/*hash1*/).url",
-                if plan.facts.route_options.stack_hash {
-                    "+url.hash).url+url.hash"
-                } else if fragments {
-                    "+url.hash).url"
-                } else {
-                    ").url"
-                },
-            ),
-            (
-                "/*hash2*/",
-                if fragments || plan.facts.route_options.stack_hash {
-                    "+url.hash"
-                } else {
-                    ""
-                },
-            ),
+            ("/*native-link*/", NATIVE_LINK),
+            ("/*raw-hash*/", hash(fragments || stack_hash)),
+            ("/*stack-hash*/", hash(stack_hash)),
             (
                 "/*fragment*/\n",
                 if fragments {
-                    "  if(anchor&&r.contains(anchor)&&event.cancelable&&windowRepeatFragment(event.destination.url)){event.preventDefault();return true;}\n"
+                    "  if(a&&r.contains(a)&&event.cancelable&&windowRepeatFragment(event.destination.url)){event.preventDefault();return true;}\n"
                 } else {
                     ""
                 },
@@ -209,14 +210,7 @@ fn navigation_helpers(
                     ""
                 },
             ),
-            (
-                "/*owner*/",
-                if authored {
-                    "let owner=anchor;while(owner&&!owner._navigateRun)owner=owner.parentElement;owner??=r.querySelector('[data-route-navigate]');"
-                } else {
-                    "const owner=null;"
-                },
-            ),
+            ("/*owner*/", link_owner(authored)),
         ],
     )?;
     if plan.facts.route_href.get() || (plan.facts.tx_split && has_href(plan)) {
@@ -237,7 +231,7 @@ fn navigation_helpers(
         && plan.route_guards.is_empty()
     {
         js.push_str(concat!(
-            "if(event.cancelable&&anchor&&owner&&r.contains(anchor)&&",
+            "if(event.cancelable&&a&&owner&&r.contains(a)&&",
             "nav.stack.slice(0,-1).some(e=>e[2]===destination)){",
             "event.preventDefault();queueMicrotask(()=>routeInput(destination,owner));return;}"
         ));

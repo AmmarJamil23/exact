@@ -13,12 +13,27 @@
       ],
       "name": "scheduleLocal",
       "options": {
+        "body": {
+          "optional": true,
+          "type": "option<string>",
+          "wire": {
+            "kind": "string",
+            "max_bytes": 4096
+          }
+        },
         "id": {
           "optional": false,
           "type": "string",
           "wire": {
             "kind": "string",
             "max_bytes": 128
+          }
+        },
+        "requestPermission": {
+          "optional": true,
+          "type": "option<bool>",
+          "wire": {
+            "kind": "bool"
           }
         },
         "title": {
@@ -118,6 +133,7 @@
       "linkUnit": "exact_pkg_notifications_push",
       "targetRefusals": {
         "android": "Android serves local notifications only; push delivery has no Android adapter.",
+        "macos": "macOS supports scheduleLocal only. Remote push is unavailable.",
         "web": "Remote push is not available on the web yet. `scheduleLocal` remains available for local reminders."
       }
     }
@@ -164,7 +180,6 @@
   },
   "targetRefusals": {
     "linux": "This host has no provider for local notifications or remote push.",
-    "macos": "This host has no provider for local notifications or remote push.",
     "tvos": "tvOS does not show interactive notification banners.",
     "windows": "This host has no provider for local notifications or remote push."
   },

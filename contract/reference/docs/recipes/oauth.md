@@ -10,14 +10,19 @@ For an app that signs in to its own service, use the
 [built-in account operations](../../../../docs/site/pages/sign-in.md)
 (LLP 1172.009 E5).
 
-- **iOS** uses OAuth with PKCE in the account collection build. The
+- **iOS and single-window macOS** use OAuth with PKCE in the account collection build. The
   host keeps the token in the Keychain and fills the declared
-  `Authorization` header when sending the request.
-- **Web** uses a same-origin cookie session through `auth.web`.
+  `Authorization` header when sending the request. For a standard bearer
+  response, set `auth.userInfoEndpoint` to the URL that returns `sub`.
+  Set `auth.resource` for an API audience and put public provider options
+  such as `prompt` in `auth.authorizationParameters`. See the
+  [manifest example](../../../../docs/site/pages/sign-in.md#what-the-token-endpoint-returns).
+  macOS distribution remains unverified.
+- **Web** uses a same-origin cookie session through `auth.web` on both single pages and routed sites.
   For a popup that returns a callback URL, the web also supports
   [`openAuthSession`](../../../../modules/PACKAGES.md#exactauth-session).
 - **Linux** requires an account collection. The only permitted profile
   request is `GET /api/me` at the issuer with the declared bearer token.
-- **Android and macOS** refuse account reads.
+- **Android** refuses account reads.
 
 For provider credentials on the web, see [Sign in with Apple and Google](sign-in.md).

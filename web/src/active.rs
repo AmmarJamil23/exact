@@ -339,6 +339,7 @@ impl Active {
             | PropId::ImageSource
             | PropId::Src
             | PropId::AccessibilityInvalid
+            | PropId::Refreshing
             | PropId::AccessibilityPressed),
         ) = (binding.kind == BindingKind::Prop)
             .then(|| PropId::from_wire(binding.id))
@@ -346,7 +347,7 @@ impl Active {
         else {
             return Err(
                 "active binding beyond text, input value, image or preview source, \
-                 aria-invalid, or aria-pressed"
+                 refreshing, aria-invalid, or aria-pressed"
                     .into(),
             );
         };
@@ -441,7 +442,7 @@ impl Active {
                 .derives
                 .iter()
                 .enumerate()
-                .filter(|(_, d)| d.owner.is_none() && !d.unsettled)
+                .filter(|(id, _)| crate::derive::may_need_root_guard(plan, *id))
                 .filter_map(|(id, d)| {
                     let body = parameters(plan, d.body, &[]).ok()?;
                     let numeric = numeric(plan, d.ty) && body.value.arithmetic();

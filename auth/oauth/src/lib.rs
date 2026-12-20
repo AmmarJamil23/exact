@@ -7,7 +7,7 @@ mod error;
 mod session;
 mod transport;
 
-pub use config::{callback_scheme, AuthConfig};
+pub use config::{callback_scheme, parse_endpoint, AuthConfig};
 pub use error::{AuthError, AuthOutcome};
 pub use session::committed_revision;
 pub use session::{AccountSnapshot, AccountState, AuthSessionController, PendingAuthRequest};

@@ -251,7 +251,7 @@ export function readManifest(dir, name, { path, bytes } = captureManifest(dir), 
   const problems = validate(exact, selected, '', manifestSchema).filter(p =>
     /^host\.(ios|android)\.id:/.test(p) || !/^host\.(ios|macos|android|linux|windows)[.:]/.test(p));
   if (authSchema) {
-    for (const key of ['issuer', 'authorizationEndpoint', 'tokenEndpoint']) {
+    for (const key of ['issuer', 'authorizationEndpoint', 'tokenEndpoint', 'userInfoEndpoint', 'resource']) {
       const endpoint = parsed.auth[key];
       if (typeof endpoint === 'string' && !URL.canParse(endpoint)) {
         problems.push(`auth.${key}: use an absolute HTTPS URL or a loopback HTTP URL`);

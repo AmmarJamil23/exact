@@ -249,6 +249,7 @@ r.exactDestroy=()=>{routeEmbedAc.abort();};"
     } else {
         "appendChild"
     };
+    let native = crate::routes::NATIVE_LINK;
     let mut out = format!(
         "// Exact3 embedded Web module (LLP 1212.002 D4)\n\
 let __exactInstSeq=0;\n\
@@ -336,7 +337,7 @@ export function mount(host,opts={{}}){{\n\
     if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;\n\
     const path=typeof e.composedPath==='function'?e.composedPath():[e.target];\n\
     const a=path.find(n=>n&&n.nodeType===1&&n.tagName==='A'&&n.hasAttribute('href'));\n\
-    if(!a||a.hasAttribute('target')||a.hasAttribute('download'))return;\n\
+    if(!a||a.matches('{native}'))return;\n\
     const href=a.getAttribute('href');\n\
     if(!href||!href.startsWith('/')||href.startsWith('//'))return;\n\
     const ev=new CustomEvent('exact-navigate',{{detail:{{url:href}},cancelable:true,bubbles:true,composed:true}});\n\

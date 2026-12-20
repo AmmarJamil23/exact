@@ -2,6 +2,15 @@
 
 # Browser interactions
 
+## Pull to refresh
+
+Set `refresh=reload` on the scroll container and bind `refreshing` to
+the state that tracks the request. At the top, pull down at least 64 CSS
+pixels with one finger and release. A line marks the threshold. Set
+`refreshing` to true when the request starts and clear it on success
+or failure to allow another pull. Keep a refresh button for keyboard
+and mouse users.
+
 ## Early input
 
 A person can type, tick or press before a page's script has run. On an admitted page Exact records those acts as early input and delivers them in order once the script runs: each action receives the values its controls showed when it was pressed, and each change reaches its reader once.

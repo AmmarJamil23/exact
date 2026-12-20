@@ -13,7 +13,7 @@ use super::check_admit::{self as admit, rel_display};
 mod overlays;
 
 const CANVAS_ROTATION: &str =
-    "Use a literal angle around the z axis on a view, text, image or button with no children.";
+    "On a view, text, image or button with no children, use a literal angle around the z axis or choose between literals, as in rotate=(open ? \"180deg\" : \"0deg\").";
 const ANDROID_DETENT: &str =
     "Remove `navigationDetent` from this element. Android applies it only to `dialog` sheets.";
 
@@ -232,11 +232,8 @@ pub(super) fn check_source(
                 };
                 if let Err(message) = admission {
                     let mut finding = Diagnostic::new(ids::CHECK_FINDING, message);
-                    if let Some(range) =
-                        exact_apple_tool::build::collection_declaration_range(&coll.map)
-                    {
-                        finding = finding.range(range);
-                    }
+                    finding.range =
+                        exact_apple_tool::build::collection_declaration_range(&coll.map);
                     target_findings.push(finding);
                     return None;
                 }

@@ -79,7 +79,7 @@ fn notification_targets_admit_only_bound_operations() {
         (
             "scheduleLocal",
             r#"  action notify:
-    scheduleLocal(id="note", title="Review note")"#,
+    scheduleLocal(id="note", title="Review note", body="Chapter 3", requestPermission=true)"#,
         ),
         (
             "PushSubscription, subscribePush",
@@ -118,7 +118,10 @@ component App:
             }
         }
     }
-    assert_eq!(admitted, [("web", "scheduleLocal")]);
+    assert_eq!(
+        admitted,
+        [("web", "scheduleLocal"), ("macos", "scheduleLocal")]
+    );
 }
 
 #[test]
@@ -144,4 +147,55 @@ fn the_scene_runner_needs_a_presenter_for_computed_outlines() {
         .err()
         .unwrap();
     assert!(error.contains("value.style.outline_style"), "{error}");
+}
+
+#[test]
+fn backdrop_requires_a_dialog_and_a_host_that_paints_it() {
+    let path = std::path::Path::new("app.contract");
+    let source = r#"style Editor:
+  ::backdrop:
+    background-color="light-dark(#00000066, #00000099)"
+component App:
+  view:
+    dialog class=Editor:
+      input aria-label="Draft"
+"#;
+    let (plan, map) = contract::compile_path_source_mapped(path, source).unwrap();
+    let mut session = contract::CompileSession::new();
+    session.set_contract_overlay(path, source);
+    for &host in contract::MODULE_TARGETS {
+        let built = contract::check_plan_target(&plan, host, Some(&map), path);
+        let checked = session.check_target(path, Some(host), &mut Default::default());
+        if host == "web" {
+            built.unwrap();
+            checked.unwrap();
+            continue;
+        }
+        let errors = built.unwrap_err();
+        assert_eq!(errors[0].span.line, 3, "{host}: {errors:?}");
+        assert!(errors[0].message.contains("::backdrop"), "{errors:?}");
+        let checked = checked
+            .err()
+            .expect("native check must refuse the same declaration");
+        assert_eq!(checked[0].span, errors[0].span);
+        assert_eq!(checked[0].message, errors[0].message);
+    }
+    for bad in [
+        source.replace("dialog", "view"),
+        source.replace("background-color", "opacity"),
+        source.replace("light-dark(#00000066, #00000099)", "missing.token"),
+    ] {
+        let error = contract::compile(&bad).unwrap_err();
+        assert_eq!(error.span.line, 3, "{error}");
+    }
+    let slider = r##"component App:
+  view:
+    input type="range" aria-label="Gain":
+      ::slider-track:
+        background-color="#00000066"
+"##;
+    contract::compile(slider).unwrap();
+    let error = contract::compile(&slider.replace("#00000066", "light-dark(#00000066, #00000099)"))
+        .unwrap_err();
+    assert_eq!(error.span.line, 5, "{error}");
 }

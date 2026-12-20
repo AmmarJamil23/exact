@@ -589,11 +589,7 @@ where
             }
         }
         // Number a staged copy: a refused publication leaves the host numbers.
-        let mut numbers = self.view.numbers.clone();
-        let projection =
-            self.view
-                .sites
-                .project::<EDITS>(core, &self.view.entries, &mut numbers)?;
+        let (projection, numbers) = self.view.project::<EDITS>(core)?;
         let (entries, _) = publication::extent(&projection.tables);
         let held = self.view.last.as_ref().map(|l| &l.tables);
         core.table_work().count(|c| {

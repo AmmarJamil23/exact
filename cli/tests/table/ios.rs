@@ -73,10 +73,7 @@ component Recorder:
         &[("app.json", manifest), ("app.contract", entry)],
     );
     assert_eq!(out.exit_code, 1);
-    assert_eq!(
-        finding_sites(&out, "modules.send"),
-        [("app.contract", 8), ("app.contract", 9)]
-    );
+    assert_eq!(finding_sites(&out, "modules.send"), [("app.contract", 8)]);
     let d = finding(&out, "modules.send").unwrap();
     assert_eq!(out.result["errors"], 1);
     let consequences: Vec<_> = d
@@ -84,22 +81,11 @@ component Recorder:
         .iter()
         .map(|c| c.actual.as_deref().unwrap())
         .collect();
-    assert_eq!(
-        consequences,
-        [
-            "command.scheduleLocal",
-            "completion.modules",
-            "send.modules"
-        ]
-    );
-    for detail in [
-        "no linked provider",
-        "`pickMedia` from `@exact/photos`",
-        "`scheduleLocal` from `@exact/notifications`",
-    ] {
+    assert_eq!(consequences, ["completion.modules", "send.modules"]);
+    for detail in ["no linked provider", "`pickMedia` from `@exact/photos`"] {
         assert!(d.message.contains(detail), "{d:?}");
     }
-    assert!(!d.message.contains("clipboard"));
+    assert!(!d.message.contains("clipboard") && !d.message.contains("scheduleLocal"));
     let repair = d.expected.as_deref().unwrap();
     assert!(repair.contains("exact module new") && repair.contains("modules/<slug>/ios/"));
     let exact_diag::Action::Command { argv } = &d.fixes[0].action else {
@@ -289,4 +275,24 @@ export const grants = "net.fetch https://api.example.test";"#;
     let plain = b"component App:\n  view:\n    text \"Ready\"\n";
     let (out, _) = run("exact check ios", &[("app.contract", plain), files[1]]);
     assert!(out.findings.is_empty(), "{:?}", out.findings);
+}
+
+#[test]
+fn notifications_are_linked_on_standalone_apple_hosts_and_web() {
+    let entry = br#"use scheduleLocal from "@exact/notifications"
+component App:
+  action remind:
+    scheduleLocal(id="review", title="Read", body="Chapter 3", requestPermission=true)
+  view:
+    button "Notify" press=remind
+"#;
+    let manifest = br#"{
+      "app": {"id": "dev.exact.sample", "name": "Sample"},
+      "packages": ["@exact/notifications"],
+      "grants": ["notifications.deliver"]
+    }"#;
+    for op in ["exact check ios", "exact check macos", "exact check web"] {
+        let (out, _) = run(op, &[("app.json", manifest), ("app.contract", entry)]);
+        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    }
 }

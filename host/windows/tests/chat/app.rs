@@ -2,7 +2,14 @@ use super::*;
 use exact_windows::{Display, Held, Input};
 use std::{sync::mpsc, time::Duration};
 
+#[path = "../document/retry.rs"]
+mod retry;
+
 fn open(input: &str) -> Display<History> {
+    launch(input).0
+}
+
+fn launch(input: &str) -> (Display<History>, mpsc::Receiver<()>) {
     let plan = plan().unwrap();
     let history = History::new(&plan, input.to_owned()).unwrap();
     let (tx, rx) = mpsc::channel();
@@ -11,6 +18,11 @@ fn open(input: &str) -> Display<History> {
     })
     .unwrap();
     window.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
+    settle(&mut window, &rx);
+    (window, rx)
+}
+
+fn settle(window: &mut Display<History>, rx: &mpsc::Receiver<()>) {
     while window.host.unanswered() != 0 {
         rx.recv_timeout(Duration::from_secs(10)).unwrap();
         window.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
@@ -19,7 +31,69 @@ fn open(input: &str) -> Display<History> {
         window.host.find("failed").is_none(),
         "history failed to load"
     );
-    window
+}
+
+#[test]
+fn seeded_attachments_stay_with_their_message_and_leave_text_intact() {
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4z8AARAAI/gH/xp559wAAAABJRU5ErkJggg==";
+    let conversation = serde_json::json!({"messages":[
+        {"role":"user","content":"Paint","images":[red,"bm90IGFuIGltYWdl",red]},
+        {"role":"assistant","content":"Red","images":[]}
+    ]});
+    let (mut app, rx) = launch(&conversation.to_string());
+    let key = |app: &mut Display<History>, name| {
+        app.dispatch(Input::Stroke(name, Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        settle(app, &rx);
+    };
+    let painted = |app: &Display<History>| {
+        app.host
+            .presented()
+            .unwrap()
+            .frame
+            .pixels
+            .contains(&0xffff0000)
+    };
+    assert_eq!(app.host.text("body").as_deref(), Some("Paint"));
+    assert!(app.host.find("view-image").is_some());
+    assert!(!painted(&app));
+    key(&mut app, "ArrowRight");
+    assert_eq!(app.host.text("dimensions").as_deref(), Some("2 × 1"));
+    assert!(painted(&app));
+    key(&mut app, "ArrowRight");
+    assert!(app.host.find("image-error").is_some());
+    assert!(!painted(&app));
+    key(&mut app, "ArrowLeft");
+    assert!(painted(&app));
+    assert_eq!(
+        app.host.text("image-index").as_deref(),
+        Some("Image 1 of 3")
+    );
+    key(&mut app, "Escape");
+    assert_eq!(app.host.text("body").as_deref(), Some("Paint"));
+    assert!(!painted(&app));
+    key(&mut app, "ArrowRight");
+    assert!(painted(&app));
+    key(&mut app, "ArrowDown");
+    assert_eq!(app.host.text("body").as_deref(), Some("Red"));
+    assert!(app.host.find("view-image").is_none());
+    assert!(!painted(&app));
+    key(&mut app, "Home");
+    app.dispatch(
+        Input::Stroke("ArrowRight", Held::default(), false),
+        |f, _| Ok(f),
+    )
+    .unwrap();
+    key(&mut app, "End");
+    assert_eq!(app.host.text("body").as_deref(), Some("Red"));
+    assert!(!painted(&app));
+}
+
+#[test]
+fn seeded_retry_restores_the_open_conversation() {
+    let input = r#"{"messages":[{"role":"user","content":"Tea"}]}"#;
+    let app = retry::run(input, 1, |_| {});
+    assert_eq!(app.host.text("body").as_deref(), Some("Tea"));
 }
 
 #[test]
@@ -123,12 +197,18 @@ fn visible(app: &Display<History>, index: usize) {
 
 #[test]
 fn seeded_refuse_incomplete_or_non_text_conversations() {
+    let too_many = serde_json::json!({"messages":[
+        {"role":"user","content":"Paint","images":vec!["AAAA";9]}
+    ]});
     for input in [
+        &too_many.to_string(),
         "invalid",
         "{}",
         r#"{"messages":[]}"#,
         r#"{"messages":[{"role":"user","content":"ok"},{"role":"agent","content":"unknown"}]}"#,
         r#"{"messages":[{"role":"user","content":"ok","images":["photo"]}]}"#,
+        r#"{"messages":[{"role":"user","content":"ok","images":["https://example.org/a.png"]}]}"#,
+        r#"{"messages":[{"role":"user","content":"ok","images":[null]}]}"#,
         r#"{"messages":[{"role":"assistant","content":[{"type":"image_url"}]}]}"#,
     ] {
         assert!(open(input).host.find("error").is_some(), "{input}");

@@ -752,12 +752,8 @@ impl exact_session::Carries for Stub {
         self.0.test_preference(name, value)
     }
 
-    fn test_viewport(
-        &mut self,
-        size: exact_engine_api::Viewport,
-        edges: exact_engine_api::SafeAreaInsets,
-    ) -> Verdict {
-        self.0.test_viewport(size, edges)
+    fn test_viewport(&mut self, sample: exact_engine_api::ViewportSample) -> Verdict {
+        self.0.test_viewport(sample)
     }
     fn dispatch_type(
         &mut self,

@@ -499,14 +499,7 @@ mod tests {
         .unwrap();
         std::fs::write(dir.path().join("app.contract"), src).unwrap();
         let out = dir.path().join("out");
-        let built = crate::build(&crate::Build {
-            app: dir.path().into(),
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let html = crate::tests::publish(dir.path(), &out);
         // Five static sized/unsized raster images receive width="1200" height="800"; dynamic & viewBox-SVG omit it.
         assert_eq!(
             html.matches("width=\"1200\" height=\"800\"").count(),
@@ -612,12 +605,6 @@ mod tests {
         )
         .unwrap();
         let out = dir.path().join("out");
-        let built = crate::build(&crate::Build {
-            app: dir.path().into(),
-            out,
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        crate::tests::publish(dir.path(), &out);
     }
 }

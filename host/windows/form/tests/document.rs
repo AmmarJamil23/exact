@@ -67,6 +67,44 @@ fn seeded_other_writer_keeps_its_version_and_the_draft() {
 }
 
 #[test]
+fn seeded_recovery_moves_the_writer_only_after_publishing_a_new_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let old = folder.path().join("Walk.md");
+    let taken = folder.path().join("Taken.md");
+    let new = folder.path().join("Walk お茶.md");
+    fs::write(&old, "A").unwrap();
+    let (mut form, mut input) = open(&old).unwrap();
+    let draft = "☕".repeat(32_768);
+    form.edit(input.replace(0..1, &draft).unwrap().unwrap())
+        .unwrap();
+    fs::write(&old, "external").unwrap();
+    assert!(form.save_document().is_err());
+    fs::write(&taken, &draft).unwrap();
+    assert!(
+        form.save_document_as(&taken).is_err(),
+        "adopted an existing file"
+    );
+    assert!(!folder.path().join("Taken.md.exact-lock").exists());
+    assert!(form.save_document_as(&new.with_extension("txt")).is_err());
+    let (other, _) = open(&new).unwrap();
+    assert!(form.save_document_as(&new).is_err(), "ignored a live lease");
+    assert!(!new.exists());
+    assert!(open(&old).is_err(), "lost the original lease");
+    assert!(form.save_document().is_err(), "forgot the conflict");
+    drop(other);
+    form.save_document_as(&new).unwrap();
+    assert_eq!(fs::read_to_string(&new).unwrap(), draft);
+    assert!(open(&new).is_err(), "no lease on the new note");
+    assert!(open(&old).is_ok(), "kept the old lease");
+    form.edit(input.replace(0..0, "Now ").unwrap().unwrap())
+        .unwrap();
+    form.save_document().unwrap();
+    assert_eq!(fs::read_to_string(&old).unwrap(), "external");
+    assert_eq!(fs::read_to_string(&taken).unwrap(), draft);
+    assert_eq!(fs::read_to_string(&new).unwrap(), format!("Now {draft}"));
+}
+
+#[test]
 fn seeded_new_file_cannot_displace_another_writers_note() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("New.md");

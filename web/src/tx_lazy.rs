@@ -499,6 +499,7 @@ fn build_lazy_door_body(
         "on(r,'keydown',e=>{if(e.key==='Enter'||e.key===' '||e.key.startsWith('Arrow'))wake();});"
     };
     let head = format!("{root_init}function _boot(_s,initUrl){{");
+    let native = crate::routes::NATIVE_LINK;
     let tail = format!(
         "}}let api,aw=0;const dirty=new Set(),q=[],ac=new AbortController(),sig={{capture:1,signal:ac.signal}},\
 on=(t,e,f)=>t.addEventListener(e,f,sig),\
@@ -523,7 +524,7 @@ on(r,'submit',e=>{{if(!e.target)return;e.preventDefault();e.stopPropagation();q.
 const nv=globalThis.navigation;\
 if(nv){{\
 on(nv,'navigate',e=>{{if(aw||!r.isConnected||!e.canIntercept||e.hashChange||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
-const a=e.sourceElement?.closest('a');if(a?.matches('[target],[download]'))return;\
+const a=e.sourceElement?.closest('a');if(a?.matches('{native}'))return;\
 const u=new URL(e.destination.url);if(u.origin!==location.origin)return;\
 const b=wake();if(b.nav)return b.nav(e);if(b.rl)e.intercept({{focusReset:'manual',scroll:'manual',handler:()=>b.rl(e,u,a)}});}});\
 on(nv,'currententrychange',e=>{{if(!aw&&e.navigationType==='traverse')wake().ec?.(e);}});\

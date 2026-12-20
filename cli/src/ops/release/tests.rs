@@ -41,7 +41,7 @@ component Clock
     std::fs::write(root.join("clock.contract"), clock).unwrap();
     std::fs::write(root.join("unrelated.contract"), app).unwrap();
     let mut steps = Vec::new();
-    migration_checklist(root, &mut steps).unwrap();
+    migration::migration_checklist(root, &mut steps).unwrap();
     let warnings: Vec<_> = steps
         .iter()
         .filter(|s| s.contains("type-child-resource"))
