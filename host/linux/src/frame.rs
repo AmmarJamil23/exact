@@ -238,18 +238,11 @@ pub(crate) fn fitted(rect: Rect, radii: Radii) -> Radii {
         .iter()
         .filter(|(side, sum)| sum > side)
         .min_by(|a, b| (i64::from(a.0) * i64::from(b.1)).cmp(&(i64::from(b.0) * i64::from(a.1))));
-    match over {
-        Some(&(side, sum)) => {
-            let (side, sum) = (i64::from(side.max(0)), i64::from(sum));
-            [tl, tr, br, bl].map(|(rx, ry)| {
-                (
-                    (i64::from(rx) * side / sum) as i32,
-                    (i64::from(ry) * side / sum) as i32,
-                )
-            })
-        }
-        None => [tl, tr, br, bl],
-    }
+    let Some(&(side, sum)) = over else {
+        return [tl, tr, br, bl];
+    };
+    let scale = |n| (i64::from(n) * i64::from(side.max(0)) / i64::from(sum)) as i32;
+    [tl, tr, br, bl].map(|(x, y)| (scale(x), scale(y)))
 }
 
 /// The columns of `rect` inside its rounded shape on row `y`.
