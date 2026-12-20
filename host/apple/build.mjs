@@ -1252,8 +1252,9 @@ async function main(args, lockHeld = false) {
       // ExactNumerals uses SwiftUI only on iOS/tvOS; the Mac has no linked numerals presenter.
       const launchCapabilities = ios ? swiftCapabilities : swiftCapabilities.filter(name => name !== 'ExactNumerals');
       assertCapabilityFrameworks(executable, gallery ? [...launchCapabilities, 'ExactSnapshot'] : launchCapabilities, [...appleLaunchFrameworks(destination, p), ...(gallery ? ['SwiftUI', 'WidgetKit'] : [])]);
-      stripped = stripProductionExecutable(executable, { production, ipa });
-      if (stripped && !ipa) console.log(`host/apple: symbols: ${p === 'ExactClip' ? resolve(paths.products, relative(binDir, stripped.dsym)) : p === product ? resolve(paths.products, basename(stripped.dsym)) : `${basename(stripped.dsym)}, beside the host product`} (${(stripped.saved / 1048576).toFixed(1)} MB off the executable)`);
+      const image = stripProductionExecutable(executable, { production, ipa, primary: p === product });
+      if (p === product) stripped = image;
+      if (image && !ipa) console.log(`host/apple: symbols: ${p === product || p === 'ExactClip' ? resolve(paths.products, relative(binDir, image.dsym)) : `${basename(image.dsym)}, beside the host product`} (${(image.saved / 1048576).toFixed(1)} MB off the executable)`);
     }
     if (launchPartsDir) { auditLaunchParts(launchPartsObjects(swiftBinDir), launchMods, read); }
   } finally { releaseSwift(); }

@@ -336,7 +336,7 @@ export function assembleIOS({intents, shared, library, moduleLibraries = [], pac
   const companion = watch && appProfile ? watchProfiles({ app, udid: ph?.udid, like: appProfile }) : [];
   for (const [assembled, kind] of bundles) {
     const id = kind === 'host' ? `${app.id}.host` : kind === 'clip' ? clip.id : app.id, executable = kind === 'host' ? 'ExactHostIOS' : kind === 'clip' ? clip.executable : paths.executable;
-    const keptSymbols = ipa || kind !== 'host' ? symbols : resolve(binDir, `${executable}.dSYMs`);
+    const keptSymbols = kind === 'host' ? resolve(binDir, `${executable}.dSYMs`) : symbols;
     const signingProfile = appProfile ? (kind === 'app' ? appProfile : profiles[kind]()) : null;
     const controls = kind === 'app' && !tv ? offeredControls(bakedCompat, 'ios') : [];
     // An extension without widgets or activities (an alarm's countdown, controls) takes the app's team's profile for its id.

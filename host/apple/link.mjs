@@ -25,9 +25,8 @@ export function stripForDistribution(executable, dsym, { strip = true, sourceDsy
   return { dsym, saved: before - statSync(executable).size };
 }
 /** Embedded products name a dSYM outside their shipped bundle. */
-export function stripProductionExecutable(executable, { production, ipa = null, dsym = ipa ? `${ipa.replace(/\.ipa$/, '')}.dSYM` : `${executable}.dSYM`, sourceDsym = null, strip = true }) {
-  if (!production) return null;
-  return stripForDistribution(executable, dsym, { sourceDsym, strip });
+export function stripProductionExecutable(executable, { production, ipa, primary = true, dsym = `${ipa && primary ? ipa.replace(/\.ipa$/, '') : executable}.dSYM`, ...options }) {
+  return production ? stripForDistribution(executable, dsym, options) : null;
 }
 
 /** Production compiler policy (LLP 1047.001 D9). tvOS shares host.ios. */

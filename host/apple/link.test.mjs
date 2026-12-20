@@ -13,7 +13,7 @@ import { resolveApp } from '../../scripts/app.mjs';
 import { receiptChanges } from '../../scripts/agent-launch.mjs';
 import { need, notApplicable } from '../../scripts/coverage.mjs';
 import { appleArtifacts } from './build.mjs';
-import { assertCapabilityFrameworks, assertLinkedSdk, compiledTargets, deploymentTargets, iosSimulatorTarget, loadedDylibs, recordMinimumOS } from './link.mjs';
+import { stripProductionExecutable, assertCapabilityFrameworks, assertLinkedSdk, compiledTargets, deploymentTargets, iosSimulatorTarget, loadedDylibs, recordMinimumOS } from './link.mjs';
 import { composedModule, moduleSeam, moduleLibraryLinkArgs, systemFrameworks, packageCompiler, rosterProbe, rosterProbeMain, lockSwiftPackages } from './compose.mjs';
 import { placeMacDylibs } from './bundle.mjs';
 import { keepRoster, keptRoster, probeDigest } from './arms.mjs';
@@ -683,18 +683,23 @@ test('a live watch entry in an app with TypeScript reaches the bake', async () =
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+function run(command, args) {
+  const r = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 32 << 20 });
+  assert.equal(r.status, 0, `${command}: ${r.error ?? r.stderr}`);
+  return r;
+}
+
+function uuid(path) {
+  const id = /UUID: ([A-F0-9-]+)/.exec(run('dwarfdump', ['--uuid', path]).stdout)?.[1];
+  assert.ok(id, `missing UUID in ${path}`);
+  return id;
+}
+
 test.skipIf(process.platform !== 'darwin')('production share extensions keep source dSYMs outside their signed bundles', async () => {
   const { packageShareExtension } = await import('./extensions.mjs');
   const { plistFile } = await import('./assets.mjs');
-  const { useXcode } = await import('./devices.mjs');
   useXcode();
   const dir = mkdtempSync(join(tmpdir(), 'exact-share-symbols-'));
-  const run = (command, args) => {
-    const r = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 32 << 20 });
-    assert.equal(r.status, 0, `${command}: ${r.error ?? r.stderr}`);
-    return r;
-  };
-  const uuid = path => /UUID: ([A-F0-9-]+)/.exec(run('dwarfdump', ['--uuid', path]).stdout)?.[1];
   try {
     for (const platform of ['ios', 'macos']) for (const production of [false, true]) {
       const directory = join(dir, `${platform}-${production}`), bundle = join(directory, 'Fixture.app');
@@ -718,7 +723,6 @@ test.skipIf(process.platform !== 'darwin')('production share extensions keep sou
       if (production) {
         assert.doesNotMatch(names, /^[0-9a-f]+ [a-z] /m, 'local symbols are stripped');
         const dsym = join(symbols, 'ExactShare.appex.dSYM');
-        assert.ok(uuid(binary));
         assert.equal(uuid(dsym), uuid(binary));
         assert.match(run('dwarfdump', ['--show-sources', dsym]).stdout, /(^|\/)ShareInbox\.swift$/m);
       } else {
@@ -735,15 +739,8 @@ test.skipIf(process.platform !== 'darwin')('widget and watch packaging strips pr
   const { packageWidgets, packageAlarmExtension } = await import('./widgets.mjs');
   const { packageWatch } = await import('./watch.mjs');
   const { plistFile, wrapFramework } = await import('./assets.mjs');
-  const { useXcode } = await import('./devices.mjs');
   useXcode();
   const dir = mkdtempSync(join(tmpdir(), 'exact-widget-symbols-'));
-  const run = (command, args) => {
-    const r = spawnSync(command, args, { encoding: 'utf8' });
-    assert.equal(r.status, 0, `${command}: ${r.stderr}`);
-    return r;
-  };
-  const uuid = path => /UUID: ([A-F0-9-]+)/.exec(run('dwarfdump', ['--uuid', path]).stdout)?.[1];
   try {
     const source = join(dir, 'fixture.c');
     writeFileSync(source, 'static int local_value = 42; int answer(void) { return local_value; } int main(void) { return answer() != 42; }');
@@ -793,7 +790,7 @@ test.skipIf(process.platform !== 'darwin')('widget and watch packaging strips pr
           assert.match(names, new RegExp(` T _${required}$`, 'm'));
           assert.equal(/ _local_value$/m.test(names), !production);
           assert.equal(existsSync(dsym), production);
-          if (production) { assert.ok(uuid(binary)); assert.equal(uuid(dsym), uuid(binary)); }
+          if (production) assert.equal(uuid(dsym), uuid(binary));
           assert.ok(!existsSync(`${binary}.dSYM`));
         };
         check(binary, join(symbols, 'ExactWidgets.appex.dSYM'), 'main');
@@ -836,16 +833,9 @@ test.skipIf(process.platform !== 'darwin')('production Mac bundles keep Rust ima
   const { assembleMac } = await import('./bundle.mjs');
   const { codeDigest, plistFile, wrapFramework } = await import('./assets.mjs');
   const { placeAppleArtifact } = await import('./build.mjs');
-  const { useXcode } = await import('./devices.mjs');
   const { createHash } = await import('node:crypto');
   useXcode();
   const dir = mkdtempSync(join(tmpdir(), 'exact-mac-symbols-'));
-  const run = (command, args) => {
-    const r = spawnSync(command, args, { encoding: 'utf8' });
-    assert.equal(r.status, 0, `${command}: ${r.stderr}`);
-    return r;
-  };
-  const uuid = path => /UUID: ([A-F0-9-]+)/.exec(run('dwarfdump', ['--uuid', path]).stdout)?.[1];
   try {
     const source = join(dir, 'fixture.c'), object = join(dir, 'fixture.o'), dylib = join(dir, 'fixture.dylib');
     writeFileSync(source, 'static int local_value = 42; int answer(void) { return local_value; } int main(void) { return answer() != 42; }');
@@ -908,7 +898,7 @@ int main(int argc, char **argv) {
         } else assert.equal(/ _local_value$/m.test(names), !production);
         const dsym = join(symbols, `${name}.dSYM`);
         assert.equal(existsSync(dsym), production);
-        if (production) { assert.ok(uuid(binary)); assert.equal(uuid(dsym), uuid(binary)); }
+        if (production) assert.equal(uuid(dsym), uuid(binary));
       }
       run('codesign', ['--verify', '--deep', '--strict', bundle]);
     }
@@ -1274,20 +1264,26 @@ test('outside production trust the SDK compiles for iOS 17.0, and the app keeps 
   assert.equal(deploymentTargets({ manifest: { host: { macos: { minimumOS: '15' } } } }).macos, '15.0');
 });
 
+test('archiving with --host keeps the app and sample host symbols separate', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'exact-archive-')), ipa = join(dir, 'App.1.ipa');
+  try {
+    for (const name of ['Book', 'ExactHostIOS']) {
+      const sourceDsym = join(dir, 'linked.dSYM');
+      writeFileSync(sourceDsym, name);
+      stripProductionExecutable(join(dir, name), { production: true, ipa, primary: name === 'Book', sourceDsym, strip: false });
+    }
+    assert.equal(readFileSync(join(dir, 'App.1.dSYM'), 'utf8'), 'Book');
+    assert.equal(readFileSync(join(dir, 'ExactHostIOS.dSYM'), 'utf8'), 'ExactHostIOS');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test.skipIf(process.platform !== 'darwin' || !['clang', 'codesign', 'sips', 'dsymutil', 'nm'].every(tool => Bun.which(tool))).each([false, true])('production iOS bundles keep symbols and owning privacy declarations (disk-space service: %s)', async diskService => {
   useXcode();
   const { createHash } = await import('node:crypto');
   const { assembleIOS } = await import('./bundle.mjs');
-  const { stripProductionExecutable } = await import('./link.mjs');
-  const { shippedReceipt, copyAppleGpuProducts } = await import('./build.mjs');
-  const { entitlements } = await import('./build.mjs');
+  const { shippedReceipt, copyAppleGpuProducts, entitlements } = await import('./build.mjs');
   const { wrapFramework, signedGpuProduct, codeDigest, plistFile } = await import('./assets.mjs');
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-ios-package-'));
-  const run = (cmd, args) => {
-    const r = spawnSync(cmd, args, { encoding: 'utf8' });
-    assert.equal(r.status, 0, `${cmd}: ${r.stderr}`);
-    return r;
-  };
   try {
     const source = resolve(dir, 'module.c'), executable = resolve(dir, 'Fixture'), dylib = resolve(dir, 'module.dylib');
     writeFileSync(source, '#include <sys/stat.h>\nstatic int local_value = 42; int answer(void){struct stat s; stat(".", &s); return local_value;} int main(void){return answer()!=42;}\n');
@@ -1393,8 +1389,6 @@ test.skipIf(process.platform !== 'darwin' || !['clang', 'codesign', 'sips', 'dsy
       assert.equal(codeDigest(clipBytes), codeDigest(readFileSync(device ? bin : clipBin)), 'the clip uses its platform executable, including when the parent is named ExactClip');
       assert.equal(codeDigest(readFileSync(resolve(bundle, 'ExactClip'))), codeDigest(readFileSync(bin)));
       if (symbols) {
-        const uuid = path => /UUID: ([A-F0-9-]+)/.exec(run('dwarfdump', ['--uuid', path]).stdout)?.[1];
-        assert.ok(uuid(symbols.dsym));
         assert.equal(uuid(symbols.dsym), uuid(resolve(bundle, 'ExactClip')));
         assert.equal(uuid(symbols.dsym), uuid(resolve(bundle, 'AppClips/Clip.app/Clip')));
       }
@@ -1411,12 +1405,13 @@ test.skipIf(process.platform !== 'darwin' || !['clang', 'codesign', 'sips', 'dsy
           assert.match(names, / T _answer$/m);
           assert.equal(/ _local_value$/m.test(names), preserved, `${name} symbol policy`);
           const symbols = resolve(result.frameworkSymbols.dir, `${name}.framework.dSYM`);
-          assert.equal(/UUID: ([A-F0-9-]+)/.exec(run('dwarfdump', ['--uuid', symbols]).stdout)?.[1], /UUID: ([A-F0-9-]+)/.exec(run('dwarfdump', ['--uuid', binary]).stdout)?.[1]);
+          assert.equal(uuid(symbols), uuid(binary));
         }
         const packageBinary = resolve(bundle, 'Frameworks/FixtureLibrary.framework/FixtureLibrary');
         assert.equal(codeDigest(readFileSync(packageBinary)), codeDigest(readFileSync(resolve(library.placed, library.link))), 'the package library keeps its linker output');
         assert.equal(codeDigest(readFileSync(resolve(bundle, 'Frameworks/ExactGpu.framework/ExactGpu'))), codeDigest(readFileSync(gpuSource)), 'the baked GPU digest is preserved');
         assert.ok(existsSync(resolve(result.frameworkSymbols.dir, 'ExactGpu.framework.dSYM')));
+        assert.ok(existsSync(resolve(binDir, 'ExactHostIOS.dSYMs/ExactGpu.framework.dSYM')));
       } else {
         assert.equal(result.frameworkSymbols.count, 0);
         for (const [loose] of pairs) assert.match(run('nm', ['-a', resolve(bundle, 'Frameworks', loose)]).stdout, / _local_value$/m);
