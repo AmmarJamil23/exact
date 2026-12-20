@@ -5,10 +5,11 @@ import { resolve } from 'node:path';
 import { suiteBrowser } from '../../scripts/agent-launch.mjs';
 import { stageRuntime } from './tests/stand-ins.mjs';
 
-for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) {
+for (const storage of ['available', 'absent', 'refused', 'unopened', 'unprepared', 'full']) {
+  const retry = storage === 'unprepared' || storage === 'unopened';
   test(storage === 'available' ? 'picked files follow equal-size writes and deletion with a fixed storage clock'
     : storage === 'full' ? 'a file input cancels the entire selection when its last file does not fit'
-    : storage === 'unprepared' ? 'when the directory cannot be created the pick stays viewable and the next pick retries'
+    : retry ? `a pick stays viewable and the next pick retries when app storage is ${storage}`
     : `picked files remain viewable when app storage is ${storage}`, async () => {
     const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
@@ -27,7 +28,7 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
       const result = await page.evaluate(async storage => {
         Date.now = () => 1000;
         const appId = 'picker-url-test', dir = 'app:/tmp/picked', path = dir + '/notes.txt';
-        const failAt = { unprepared: dir, full: path }[storage];
+        const failAt = { unopened: 'app:/tmp', unprepared: dir, full: path }[storage];
         let refused = false;
         if (failAt) {
           const put = IDBObjectStore.prototype.put;
@@ -35,6 +36,7 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
             if (value.path !== failAt) return put.call(this, value, ...args);
             IDBObjectStore.prototype.put = put;
             refused = true;
+            if (storage === 'unopened') return this.transaction.abort();
             throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
           };
         }
@@ -92,24 +94,22 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
           return { held, revoked: await fetch(url).then(() => false, () => true) };
         };
         const original = await picker.appURL(path);
-        const result = {
-          sent, fallback: picked.has(path), original: await readURL(original),
-          cached: await picker.appURL(path) === original,
-          missing: await picker.appURL(dir + '/missing.txt'), readers: await readers(),
-        };
-        if (storage !== 'available' && storage !== 'unprepared') return result;
+        const result = { sent, fallback: picked.has(path), original: await readURL(original),
+          cached: await picker.appURL(path) === original, missing: await picker.appURL(dir + '/missing.txt'),
+          readers: await readers() };
+        if (!failAt && storage !== 'available') return result;
         const { storageKey } = await import('/storage-environment.js');
         const { createFileStore } = await import('/storage-fs.js');
         const store = createFileStore(storageKey(appId));
         try {
-          if (storage === 'unprepared') {
+          if (failAt) {
             // A second tab can make a pick before this tab retries.
             const other = dir + '/other.txt', kept = 'app:/data/kept.txt';
             await store.mkdir(dir);
             await store.writeFile(other, new TextEncoder().encode('stored'));
             await picker.answer(8, [{ name: 'retry.txt', bytes: btoa('retry') }]);
             await store.copyFile(dir + '/retry.txt', kept);
-            return { ...result, directoryRefused: refused, otherFile: await readURL(await picker.appURL(other)),
+            return { ...result, refused, otherFile: await readURL(await picker.appURL(other)),
               kept: new TextDecoder().decode(await store.readFile(kept)) };
           }
           const before = await store.stat(path);
@@ -144,10 +144,10 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
       const retired = { held: true, revoked: true };
       expect(result).toEqual({
         sent: [[7, 26, 'app:/tmp/picked/notes.txt\tnotes.txt\ttext/plain\t8\t\t\t'],
-          ...(storage === 'unprepared' ? [[8, 26, 'app:/tmp/picked/retry.txt\tretry.txt\ttext/plain\t5\t\t\t']] : [])],
+          ...(retry ? [[8, 26, 'app:/tmp/picked/retry.txt\tretry.txt\ttext/plain\t5\t\t\t']] : [])],
         original: 'original', cached: true, missing: '', fallback: storage !== 'available',
         readers: { direct: 'original', page: 'original', shared: 'original', gpu: 'original', share: 'share: shared' },
-        ...(storage === 'unprepared' ? { directoryRefused: true, otherFile: 'stored', kept: 'retry' } : {}),
+        ...(retry ? { refused: true, otherFile: 'stored', kept: 'retry' } : {}),
         ...(storage === 'available' ? { sameMetadata: true, stored: 'replaced', updated: 'replaced', cachedUpdate: true,
           originalRetired: retired, recreated: 'recreate', updatedRetired: retired, deleted: '', recreatedRetired: retired,
           updatedReaders: { direct: 'replaced', page: 'replaced', shared: 'replaced', gpu: 'replaced', share: 'share: shared' },
