@@ -405,8 +405,12 @@ component App:
 "#,
     );
     let steps = r#"test "read":
+  before data
   answer source "load" with "Ready"
   answer call "normalize" with "BAR"
+  expect text "label" == ""
+  answer source "load" with "Later"
+  clock data
   expect text "label" == "Ready"
   tap "run"
   expect text "result" == "BAR"
@@ -415,22 +419,19 @@ component App:
   expect text "result" == "BAZ"
   expect no failures
 "#;
-    write("app.test.contract", steps);
-    let outcome = exact_test(&dir.0, "app.test.contract");
-    assert_eq!(
-        failures(&outcome),
-        [("read".into(), vec![])],
-        "{:?}",
-        outcome.findings
-    );
-    write("app.test.contract", &steps.replacen("\"BAR\"", "123", 1));
-    assert!(exact_test(&dir.0, "app.test.contract")
-        .findings
-        .iter()
-        .any(|d| d.message.contains("answer call")));
-    write("app.test.contract", &steps.replace("normalize", "unknown"));
-    assert!(exact_test(&dir.0, "app.test.contract")
-        .findings
-        .iter()
-        .any(|d| d.message.contains("unknown")));
+    let run = |source: &str| {
+        write("app.test.contract", source);
+        exact_test(&dir.0, "app.test.contract")
+    };
+    let outcome = run(steps);
+    assert_eq!(outcome.text, "1 tests, 0 failed", "{:?}", outcome.findings);
+    let hits = &outcome.result["tests"][0]["injected"];
+    assert_eq!(hits.as_array().unwrap().len(), 3);
+    for (from, to, expected) in [
+        (r#""BAR""#, "123", "answer call"),
+        ("normalize", "unknown", "unknown"),
+    ] {
+        let bad = run(&steps.replacen(from, to, 1));
+        assert!(bad.findings.iter().any(|d| d.message.contains(expected)));
+    }
 }
