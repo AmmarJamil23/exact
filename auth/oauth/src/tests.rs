@@ -217,6 +217,8 @@ fn user_info_binds_a_standard_bearer_to_the_configured_provider() {
     assert_eq!(reply.0.subject, "alice");
     assert_eq!(reply.0.issuer, "https://issuer.test");
     for profile in [
+        r#"["alice",null]"#,
+        r#"{"sub":"alice","iss":null}"#,
         r#"{"sub":"alice","iss":"https://other.test"}"#,
         r#"{"sub":"alice","sub":"bob"}"#,
         r#"{"sub":"fixture-access"}"#,
@@ -225,8 +227,14 @@ fn user_info_binds_a_standard_bearer_to_the_configured_provider() {
     ] {
         assert!(user_info(token, profile.as_bytes()).is_err());
     }
-    let conflict = br#"{"access_token":"fixture-access","token_type":"Bearer","subject":"bob"}"#;
-    assert!(user_info(conflict, br#"{"sub":"alice"}"#).is_err());
+    for (field, value) in [("subject", "bob"), ("iss", ""), ("sub", "")] {
+        let token = format!(
+            r#"{{"access_token":"fixture-access","token_type":"Bearer","{field}":"{value}"}}"#
+        );
+        assert!(user_info(token.as_bytes(), br#"{"sub":"alice"}"#).is_err());
+    }
+    let array = br#"["fixture-access",null,"alice","https://issuer.test",null,"Bearer"]"#;
+    assert!(TokenResponse::from_json(array).is_err());
     let bad = br#"{"access_token":"fixture-access\n","token_type":"Bearer"}"#;
     assert!(TokenResponse::with_user_info(bad, "https://issuer.test", |_| unreachable!()).is_err());
 }

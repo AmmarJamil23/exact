@@ -1,4 +1,4 @@
-use crate::{config::parse_endpoint, AuthError};
+use crate::{config::parse_endpoint, AuthError, AuthError::InvalidTokenResponse};
 use serde::Deserialize;
 use std::{borrow::Cow, time::Duration};
 use ureq::tls::{RootCerts, TlsConfig};
@@ -13,12 +13,20 @@ pub struct TokenResponse(pub(crate) TokenFields, pub(crate) Option<Duration>);
 pub(crate) struct TokenFields {
     pub(crate) access_token: String,
     pub(crate) refresh_token: Option<String>,
-    #[serde(default, alias = "sub")]
+    #[serde(default, alias = "sub", deserialize_with = "claim")]
     pub(crate) subject: String,
-    #[serde(default, alias = "iss")]
+    #[serde(default, alias = "iss", deserialize_with = "claim")]
     pub(crate) issuer: String,
     pub(crate) expires_in: Option<u64>,
     token_type: String,
+}
+
+// Only an omitted identity field can take its default from the provider.
+fn claim<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    (!value.is_empty())
+        .then_some(value)
+        .ok_or_else(|| serde::de::Error::custom("empty identity"))
 }
 
 impl TokenResponse {
@@ -35,17 +43,18 @@ impl TokenResponse {
         #[derive(Deserialize)]
         struct Profile {
             sub: String,
-            iss: Option<String>,
+            #[serde(default, deserialize_with = "claim")]
+            iss: String,
         }
         let mut reply = Self::bearer(body)?;
         if !reply.issuer.is_empty() && reply.issuer != issuer {
             return Err(AuthError::IssuerMismatch);
         }
         let profile: Profile = bounded(&fetch(&reply.access_token)?)?;
-        if profile.iss.as_deref().is_some_and(|iss| iss != issuer)
+        if !profile.iss.is_empty() && profile.iss != issuer
             || !reply.subject.is_empty() && reply.subject != profile.sub
         {
-            return Err(AuthError::InvalidTokenResponse);
+            return Err(InvalidTokenResponse);
         }
         reply.subject = profile.sub;
         reply.issuer = issuer.to_owned();
@@ -55,26 +64,20 @@ impl TokenResponse {
     fn bearer(body: &[u8]) -> Result<TokenFields, AuthError> {
         let reply: TokenFields = bounded(body)?;
         let bearer = reply.access_token.trim_end_matches('=');
+        let allowed = |c: u8| c.is_ascii_alphanumeric() || b"-._~+/".contains(&c);
         let ok = reply.token_type.eq_ignore_ascii_case("Bearer")
             && !bearer.is_empty()
-            && bearer
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-._~+/".contains(&c))
-            && !reply.refresh_token.as_ref().is_some_and(String::is_empty);
-        ok.then_some(reply).ok_or(AuthError::InvalidTokenResponse)
+            && bearer.bytes().all(allowed)
+            && reply.refresh_token.as_deref() != Some("");
+        ok.then_some(reply).ok_or(InvalidTokenResponse)
     }
 
     fn checked(reply: TokenFields) -> Result<Self, AuthError> {
-        let ok = !reply.subject.is_empty()
-            && !reply.issuer.is_empty()
-            && !contains_credential(
-                &reply.issuer,
-                &reply.subject,
-                &reply.access_token,
-                reply.refresh_token.as_deref(),
-            );
-        ok.then_some(Self(reply, None))
-            .ok_or(AuthError::InvalidTokenResponse)
+        let (iss, sub) = (&reply.issuer, &reply.subject);
+        let refresh = reply.refresh_token.as_deref();
+        let named = !sub.is_empty() && !iss.is_empty();
+        let ok = named && !contains_credential(iss, sub, &reply.access_token, refresh);
+        ok.then_some(Self(reply, None)).ok_or(InvalidTokenResponse)
     }
 
     /// The access token's lifetime in seconds, as the provider gave it.
@@ -116,10 +119,11 @@ impl AsRef<str> for BorrowStr<'_> {
 }
 
 fn bounded<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, AuthError> {
-    if body.len() > BODY_LIMIT as usize {
-        return Err(AuthError::InvalidTokenResponse);
+    // Serde also accepts positional arrays for structs. Providers must name the fields.
+    if body.len() > BODY_LIMIT as usize || !body.trim_ascii_start().starts_with(b"{") {
+        return Err(InvalidTokenResponse);
     }
-    serde_json::from_slice(body).map_err(|_| AuthError::InvalidTokenResponse)
+    serde_json::from_slice(body).map_err(|_| InvalidTokenResponse)
 }
 
 // Flattening requires an object and decodes every field. Only a well-formed
@@ -206,7 +210,7 @@ fn post(endpoint: &Url, form: &str, host: Option<&str>) -> Result<TokenResponse,
         .read_to_vec();
     match (response.status().is_success(), body) {
         (true, Ok(body)) => TokenResponse::from_json(&body),
-        (true, Err(_)) => Err(AuthError::InvalidTokenResponse),
+        (true, Err(_)) => Err(InvalidTokenResponse),
         (false, body) => Err(TokenResponse::refusal(status, &body.unwrap_or_default())),
     }
 }
