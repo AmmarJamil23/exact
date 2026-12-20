@@ -555,18 +555,22 @@ fn a_childs_task_reads_the_gate_key_delay_and_live_props_of_its_use() {
     let mut r = boot(
         r#"component App:
   state amount = 3
+  state ready = false
   action tick:
     amount = 9
   view:
     Clock(step=amount)
 component Clock(step: number):
-  state delay = 100
+  state version = 1
   state n = 0
+  derive ready = n == 0
+  derive generation = version
+  derive delay = version * 100
   action tick:
     n = n + step
   action restart:
-    delay = delay + 100
-  task refresh when n == 0 key=delay:
+    version = version + 1
+  task refresh when ready key=generation:
     after(delay, tick)
   view:
     text(n.toString(), testId="clock", press=restart, role="button")

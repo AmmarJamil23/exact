@@ -22,9 +22,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 const MAX_DERIVE_DEPTH: usize = 100;
 const MAX_DERIVE_NODES: usize = 4_096;
 
-/// The derives reachable from `c`'s view, states, or actions, each with
-/// its resolved expression. Dependencies also remain available to lowering
-/// as shared bodies when nothing outside another derive reads them.
+/// Resolve derives read outside other derives and keep their dependencies
+/// available to lowering as shared bodies.
 pub fn resolved_derives(c: &Component) -> Result<Vec<(&Binding, Expr)>, SyntaxError> {
     let mut indices = HashMap::with_capacity(c.derives.len());
     for (i, derive) in c.derives.iter().enumerate() {
@@ -871,20 +870,20 @@ pub(super) fn stmt_reads<'a>(body: &'a [Stmt], out: &mut BTreeSet<&'a str>) {
     }
 }
 
-/// Every name written in the component's view, states, actions and
-/// resources (their arguments, gates and lists): the derives any of them
-/// may read.
+/// Names that can make a child derive reachable.
 fn read_outside_derives<'c>(
     c: &'c Component,
     indices: &HashMap<&'c str, usize>,
 ) -> BTreeSet<&'c str> {
-    fn nodes<'a>(view: &'a [Node], out: &mut BTreeSet<&'a str>) {
-        for e in Node::walk(view).flat_map(Node::exprs) {
-            expr_reads(e, out);
+    let mut out = BTreeSet::new();
+    for e in Node::walk(&c.view).flat_map(Node::exprs) {
+        expr_reads(e, &mut out);
+    }
+    for t in &c.tasks {
+        for e in t.gate.iter().chain(&t.key).chain([&t.timer.0]) {
+            expr_reads(e, &mut out);
         }
     }
-    let mut out = BTreeSet::new();
-    nodes(&c.view, &mut out);
     for b in c.states.iter().chain(&c.provides) {
         expr_reads(&b.expr, &mut out);
     }
