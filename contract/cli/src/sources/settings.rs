@@ -40,6 +40,7 @@ fn resolve<'a>(
     app: &Path,
     keys: impl Iterator<Item = &'a str>,
     mut policy: Option<&mut ActivePolicy>,
+    mut observe: impl FnMut(&Path),
 ) -> Result<BTreeMap<String, Option<String>>, String> {
     let mut values = BTreeMap::new();
     for name in keys {
@@ -54,6 +55,7 @@ fn resolve<'a>(
             break;
         }
         let entry = app.join(file);
+        observe(&entry);
         let path = match entry.canonicalize() {
             Ok(path) if path.starts_with(app) && path.is_file() => path,
             Err(_) if crate::cx::missing_file_key(&entry).is_some() => continue,
@@ -73,6 +75,22 @@ fn resolve<'a>(
         }
     }
     Ok(values)
+}
+
+impl super::GraphBase {
+    pub(crate) fn cargo_graph(self) -> super::SourceGraph {
+        let mut graph = self.tail();
+        for name in self.sources.api_bases.keys() {
+            println!("cargo:rerun-if-env-changed={name}");
+        }
+        let files = self.sources.api_files;
+        // Cargo checks the target time. The directory records a switch to an older file.
+        if files.iter().any(|p| p.is_symlink()) && !crate::bake_manages_package() {
+            graph.consulted.push(self.app_root);
+        }
+        graph.consulted.extend(files);
+        graph
+    }
 }
 
 impl crate::SourceMap {
@@ -97,6 +115,7 @@ impl crate::SourceMap {
             self.compiled_app_root(),
             keys.into_keys().filter(|key| !bases.contains_key(*key)),
             None,
+            |_| {},
         )?;
         values.extend(bases.iter().map(|(k, v)| (k.clone(), Some(v.clone()))));
         Ok(values)
@@ -154,7 +173,11 @@ impl Loader<'_, '_> {
         if let Some(paths) = &mut self.cx.observed_paths {
             paths.extend(FILES.map(|file| root.join(file)));
         }
-        let values = resolve(root, reads.keys().copied(), self.cx.policy.as_mut()).map_err(fail)?;
+        let files = &mut self.sources.api_files;
+        files.push(root.join("app.json"));
+        let observe = |path: &Path| files.push(path.to_owned());
+        let policy = self.cx.policy.as_mut();
+        let values = resolve(root, reads.keys().copied(), policy, observe).map_err(fail)?;
         for (key, value) in values {
             let Some(value) = value.filter(|s| valid_base(s)) else {
                 return Err(vec![name_error(

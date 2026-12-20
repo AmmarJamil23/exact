@@ -796,58 +796,40 @@ pub fn fix_uses(path: &Path) -> Result<(Vec<WrittenUses>, Vec<CompileError>), Ve
     Ok((written, Vec::new()))
 }
 
-/// For a build script: `cargo:rerun-if-changed` for every source compiling
-/// `path` reads, and each package's `package.json` (LLP 1091 D10), so an
-/// edit to a used file or a library rebuilds the plan, not only an edit to
-/// the root.
+/// Ask Cargo to rebuild on changes to sources, packages (LLP 1091 D10)
+/// and the settings that select request origins (LLP 1218.000 D4).
 pub fn rerun_if_changed(path: &Path) {
-    // The builder also detects restored bytes whose mtime predates the bake.
     println!("cargo:rerun-if-env-changed=EXACT_BAKE_INPUTS");
     println!("cargo:rerun-if-env-changed=EXACT_BAKE_PACKAGE_DIR");
-    println!("cargo:rerun-if-changed={}", path.display());
-    let graph = source_graph(path);
-    for source in &graph.sources {
-        if source.path.is_absolute() {
-            println!("cargo:rerun-if-changed={}", source.path.display());
-        }
+    let watch = |path: &Path| println!("cargo:rerun-if-changed={}", path.display());
+    watch(path);
+    let graph = source_graph_base(path).map_or_else(|refused| refused, GraphBase::cargo_graph);
+    for source in graph.sources.iter().filter(|s| s.path.is_absolute()) {
+        watch(&source.path);
     }
-    // Cargo reruns a script whose path is missing on every build. The bake
-    // builder tracks its selected package's optional designs by existence;
-    // a linked bake records them before Cargo. Dependencies and direct Cargo
-    // watch the existing parent so an unchanged package stays warm.
     let managed = bake_manages_package();
-    for consulted in graph.consulted.iter().filter(|path| path.exists()) {
-        println!("cargo:rerun-if-changed={}", consulted.display());
-    }
-    // A nearer `node_modules` an install could create or fill: installing
-    // edits the `package.json` and lockfile beside it, which exist.
-    for consulted in graph.consulted.iter().filter(|path| !path.exists()) {
-        // A package design or bundled SVG image not there yet.
-        if consulted
-            .extension()
-            .is_some_and(|e| e == "forma" || e.eq_ignore_ascii_case("svg"))
+    for input in graph.consulted {
+        if input.exists() {
+            watch(&input);
+        } else if input.ends_with(".env.local")
+            || input
+                .extension()
+                .is_some_and(|e| e == "forma" || e.eq_ignore_ascii_case("svg"))
         {
-            println!(
-                "cargo:metadata=exact-optional-input={}",
-                consulted.display()
-            );
+            // Cargo reruns every time for a missing file. The bake tracks its
+            // existence directly. Outside that bake, watch the nearest directory.
+            println!("cargo:metadata=exact-optional-input={}", input.display());
             if !managed {
-                if let Some(dir) = consulted.ancestors().skip(1).find(|dir| dir.is_dir()) {
-                    println!("cargo:rerun-if-changed={}", dir.display());
+                if let Some(dir) = input.ancestors().find(|dir| dir.is_dir()) {
+                    watch(dir);
                 }
             }
-            continue;
-        }
-        let Some(modules) = consulted
-            .ancestors()
-            .find(|a| a.file_name().is_some_and(|n| n == "node_modules"))
-        else {
-            continue;
-        };
-        for file in ["package.json", "bun.lock", "package-lock.json"] {
-            let beside = modules.with_file_name(file);
-            if beside.is_file() {
-                println!("cargo:rerun-if-changed={}", beside.display());
+        } else if let Some(modules) = input.ancestors().find(|a| a.ends_with("node_modules")) {
+            for file in ["package.json", "bun.lock", "package-lock.json"] {
+                let beside = modules.with_file_name(file);
+                if beside.is_file() {
+                    watch(&beside);
+                }
             }
         }
     }

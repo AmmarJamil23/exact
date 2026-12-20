@@ -51,7 +51,7 @@ thread_local! {
     pub(crate) static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Sources {
     pub(crate) allow_web_options: bool,
     /// Watch plans share GUI lowering but have their own root and tools.
@@ -80,6 +80,8 @@ pub(crate) struct Sources {
     pub(crate) manifest: Option<crate::Manifest>,
     pub(crate) fetch_grants: Option<Box<crate::grants::FetchGrants>>,
     pub(crate) manifest_bytes: Vec<u8>,
+    /// File probes for Cargo only. Publication records the selected values.
+    api_files: Vec<PathBuf>,
     pub(crate) api_bases: std::collections::BTreeMap<String, String>,
     pub(crate) package_admission: Vec<crate::module_targets::SavedPackage>,
     pub(crate) linked_locals: std::collections::BTreeSet<String>,
@@ -719,34 +721,11 @@ impl<'a, 'b> Loader<'a, 'b> {
             manifest_root: app_root,
             root_given: path.to_path_buf(),
             sources: Sources {
-                allow_web_options: false,
-                watch_entry: false,
                 paths: vec![first],
                 origins: vec![Origin::App],
                 digests: vec![digest(src)],
-                homes: Vec::new(),
                 texts: vec![src.into()],
-                manifest: None,
-                fetch_grants: None,
-                manifest_bytes: Vec::new(),
-                api_bases: Default::default(),
-                package_admission: Vec::new(),
-                linked_locals: Default::default(),
-                absent_package_designs: HashSet::new(),
-                endorsed: HashMap::new(),
-                admission_importer: PathBuf::new(),
-                admission_root: PathBuf::new(),
-                admitted_watch: None,
-                entry_names: HashMap::new(),
-                views: Default::default(),
-                #[cfg(test)]
-                declaration_opens: 0,
-                app_design_source: None,
-                imports: Vec::new(),
-                packages: Vec::new(),
-                consulted: Vec::new(),
-                motion: Vec::new(),
-                var_fallbacks: Vec::new(),
+                ..Sources::default()
             },
             active: vec![root_key.to_path_buf()],
             units: Vec::new(),
