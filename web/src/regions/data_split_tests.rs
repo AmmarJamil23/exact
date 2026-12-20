@@ -1192,6 +1192,7 @@ component App:
   state open = false
   derive page = top(nav).name
   derive tool = page.endsWith("Results") ? page.slice(0, -7) : page
+  derive display = open ? "other" : "home"
   derive valuation = page == "research" || page == "appraisal"
   action toggle:
     open = !open
@@ -1215,6 +1216,9 @@ component App:
             20,
         ),
         (r#"tool == "bulk""#, "Batch", 20),
+        (r#"open && page == "generator""#, "Late", 20),
+        (r#"display == "other" && "extra" == page"#, "Reversed", 20),
+        (r#"open && display == "other""#, "Mutable", 20),
         (r#"open || top(nav).name == "extra""#, "Either", 20),
         (r#"page == "home" || open"#, "Unrestricted", 20),
         (r#"page != "bulkResults""#, "Common", 320),
@@ -1234,7 +1238,7 @@ component App:
     let group = "$group:appraisal+research";
     assert_eq!(
         reading.views,
-        BTreeSet::from(["bulkResults".into(), group.into()])
+        BTreeSet::from(["bulkResults", "extra", "generator", group].map(String::from))
     );
     let regions = &result.result["regions"];
     let read = |url: &str| std::fs::read_to_string(out.join(url.trim_start_matches('/'))).unwrap();
@@ -1243,7 +1247,7 @@ component App:
     assert_eq!(shared.matches("Valuation workspace").count(), 320);
     assert_eq!(shared.matches("Details workspace").count(), 20);
     let runtime = read(regions["continuation"].as_str().unwrap());
-    for marker in ["Unrestricted", "Small group", "Either"] {
+    for marker in ["Unrestricted", "Small group", "Either", "Mutable"] {
         assert!(runtime.contains(&format!("{marker} workspace")), "{marker}");
     }
     assert!(!runtime.contains("Valuation workspace") && !runtime.contains("Details workspace"));
