@@ -640,30 +640,24 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
     ctx: *mut c_void,
     emit: Option<ExactReorderRowEmit>,
 ) {
-    if raw.is_null() {
-        return;
-    }
-    let Some(emit) = emit else {
+    let (Some(held), Some(emit)) = (raw.cast::<Held>().as_ref(), emit) else {
         return;
     };
-    let scene = &(*raw.cast::<Held>()).scene;
+    let scene = &held.scene;
     // A row's frame is relative to its card. The gesture uses list coordinates.
-    let slot = |mut id, list| {
+    let slot = |id, list| {
         let node = &scene.item(id)?.node;
-        let mut y = node.y;
-        loop {
-            id = scene.parent(id)?;
-            if id == list {
-                return Some((y, node.height));
-            }
-            y += scene.item(id)?.node.y;
+        let (mut y, mut parent) = (node.y, scene.parent(id)?);
+        while parent != list {
+            y += scene.item(parent)?.node.y;
+            parent = scene.parent(parent)?;
         }
+        Some((y, node.height))
     };
     for (row, text) in scene.rows::<exact_scene::Reorder>().values() {
-        let (row_y, row_height) = if row.role == 1 {
-            slot(row.row_node, row.parent_list).unwrap_or_default()
-        } else {
-            (row.first_y, 0.0)
+        let (row_y, row_height) = match row.role {
+            1 => slot(row.row_node, row.parent_list).unwrap_or_default(),
+            _ => (row.first_y, 0.0),
         };
         let out = ExactReorderRow {
             node: row.node,
