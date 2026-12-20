@@ -1,5 +1,5 @@
 # One-off test for #6819. Keep the workflow out of the merge.
-name: Read the screen while the row lifts on iOS 27.1
+name: Check which view covers the pressed row on iOS 27.1
 
 on:
   push:
@@ -51,17 +51,17 @@ jobs:
           cd "$RUNNER_TEMP/exact2"
           bun install --frozen-lockfile
           bun -e 'import "./scripts/duo/hinge.mjs"'
-      - name: Read the cover display in both apps
+      - name: Hold the same row on each build
         run: |
           SIMCTL_TOOL=$(xcrun --find simctl)
           export SIMCTL_TOOL
           test -x "$SIMCTL_TOOL"
           python3 "$RUNNER_TEMP/checks/phone/display.py"
-      - name: Keep the full video and each step’s frame
+      - name: Keep the gestures, screens and view order
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: row-on-screen
+          name: row-menu-layers
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3

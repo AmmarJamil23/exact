@@ -12,6 +12,16 @@ final class Preview: XCTestCase {
 
   private func visit(_ name: String, _ row: String) throws {
     let app = XCUIApplication(bundleIdentifier: "org.example." + name)
+    if let path = ProcessInfo.processInfo.environment["ROW_PROBE"] {
+      app.launchEnvironment["DYLD_INSERT_LIBRARIES"] = path
+    }
+    func gesture(_ target: XCUICoordinate, _ action: String, hold: Bool = false) {
+      let point = target.screenPoint
+      func time() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+      let before = time(), wall = Date().timeIntervalSince1970, start = time()
+      if hold { target.press(forDuration: 1) } else { target.tap() }
+      print("Gesture \(action) \(before) \(wall) \(start) \(time()) \(point.x) \(point.y)")
+    }
     app.launch()
     defer { app.terminate() }
     let frame = app.frame
@@ -19,18 +29,18 @@ final class Preview: XCTestCase {
     print("Preview \(name) \(row) in \(frame)")
     // First cancel the menu. A long press must leave the route and mark count alone.
     try read(app, "Marks 0 Aimed 0", as: "Initial")
-    try read(app, row, as: "Before").press(forDuration: 1)
+    gesture(try read(app, row, as: "Before"), "Before", hold: true)
     let actions = try read(app, "Open Entry", as: "Menu")
     let corner = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.92))
     print("Cancel at \(corner.screenPoint), action at \(actions.screenPoint)")
-    corner.tap()
+    gesture(corner, "Cancel")
     try read(app, "Marks 0 Aimed 1", as: "Cancelled", excluding: "Open Entry")
 
     // Then invoke a menu item and check that an ordinary tap still follows the link.
-    try read(app, row, as: "Restored").press(forDuration: 1)
-    try read(app, "Open Entry", as: "Reopened").tap()
+    gesture(try read(app, row, as: "Restored"), "Restored", hold: true)
+    gesture(try read(app, "Open Entry", as: "Reopened"), "Reopened")
     try read(app, "Marks 1 Aimed 2", as: "Marked", excluding: "Open Entry")
-    try read(app, row, as: "Link").tap()
+    gesture(try read(app, row, as: "Link"), "Link")
     try read(app, "Detail page", as: "Destination")
   }
 

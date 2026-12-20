@@ -75,11 +75,15 @@ def build(folder, source):
 CTL = [os.environ["SIMCTL_TOOL"]] if "SIMCTL_TOOL" in os.environ else ["xcrun", "simctl"]
 
 
+def device_name():
+    return f"Rows {os.environ.get('GITHUB_RUN_ID', 'test')} {os.getpid()}"
+
+
 @contextmanager
 def iphone(name, version, device_type="iPhone-17"):
     pin = {"runtime": "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-"),
            "device_type": "com.apple.CoreSimulator.SimDeviceType." + device_type}
-    device = sp.check_output([*CTL, "create", f"Preview {os.getpid()}",
+    device = sp.check_output([*CTL, "create", device_name(),
                               pin["device_type"], pin["runtime"]], text=True).strip()
     uuid.UUID(device)
     try:
