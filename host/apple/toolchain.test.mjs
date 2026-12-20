@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import * as appleToolchain from './toolchain.mjs';
-import { appleCommand, crossSdk, ipaZip, experimental, spawn as appleSpawn, spawnSync as appleSpawnSync, swiftDebugInfo, swiftOptimization, swiftOptimizationKey } from './toolchain.mjs';
+import { appleCommand, crossSdk, stageIpa, experimental, spawn as appleSpawn, spawnSync as appleSpawnSync, swiftDebugInfo, swiftOptimization, swiftOptimizationKey } from './toolchain.mjs';
 import { widgetReload } from './widgets.mjs';
 import { appleComposition } from './link.mjs';
 import { createHash } from 'node:crypto';
@@ -229,23 +229,21 @@ test.skipIf(process.platform === 'win32')('Linux Apple Cargo resolves the LLVM o
   }
 }));
 
-test('portable IPA packaging retains the Payload root, executable modes and relative symlinks', () => {
-  const root = mkdtempSync(resolve(tmpdir(), "exact IPA's "));
-  try {
-    const app = resolve(root, 'Payload/Fixture.app'); mkdirSync(resolve(app, 'Frameworks'), { recursive: true });
-    const executable = resolve(app, 'Fixture'); writeFileSync(executable, 'fixture executable'); chmodSync(executable, 0o755);
-    symlinkSync('../Fixture', resolve(app, 'Frameworks/fixture-link'));
-    const archive = resolve(root, 'out/Fixture.ipa'); mkdirSync(resolve(root, 'out'));
-    const result = spawnSync(...appleCommand('ditto', ipaZip(resolve(root, 'Payload'), archive), { encoding: 'utf8' }, 'linux'));
-    expect(result.status).toBe(0);
-    const extracted = resolve(root, 'unpacked'); mkdirSync(extracted);
-    expect(spawnSync('unzip', ['-q', archive, '-d', extracted]).status).toBe(0);
-    expect(readFileSync(resolve(extracted, 'Payload/Fixture.app/Fixture'), 'utf8')).toBe('fixture executable');
-    expect(readlinkSync(resolve(extracted, 'Payload/Fixture.app/Frameworks/fixture-link'))).toBe('../Fixture');
-    expect(spawnSync('/bin/test', ['-x', resolve(extracted, 'Payload/Fixture.app/Fixture')]).status).toBe(0);
-    expect(() => appleCommand('ditto', ['--unknown'], {}, 'linux')).toThrow('unsupported portable archive');
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
+test('portable IPA packaging keeps this build’s executable, mode and relative symlinks after unlocking', () => fixture(({ root }) => {
+  const app = resolve(root, 'Fixture.app'), executable = resolve(app, 'Fixture'), archive = resolve(root, 'out/Fixture.ipa');
+  mkdirSync(resolve(app, 'Frameworks'), { recursive: true });
+  writeFileSync(executable, 'first', { mode: 0o755 });
+  symlinkSync('../Fixture', resolve(app, 'Frameworks/fixture-link'));
+  const args = stageIpa(app, archive, root, () => writeFileSync(executable, 'second'));
+  expect(readFileSync(executable, 'utf8')).toBe('second');
+  expect(spawnSync(...appleCommand('ditto', args, {}, 'linux')).status).toBe(0);
+  const extracted = resolve(root, 'unpacked/Payload/Fixture.app');
+  expect(spawnSync('unzip', ['-q', archive, '-d', resolve(root, 'unpacked')]).status).toBe(0);
+  expect(readFileSync(resolve(extracted, 'Fixture'), 'utf8')).toBe('first');
+  expect(readlinkSync(resolve(extracted, 'Frameworks/fixture-link'))).toBe('../Fixture');
+  expect(spawnSync('/bin/test', ['-x', resolve(extracted, 'Fixture')]).status).toBe(0);
+  expect(() => appleCommand('ditto', ['--unknown'], {}, 'linux')).toThrow('unsupported portable archive');
+}));
 
 function fixture(run) {
   const root = mkdtempSync(resolve(tmpdir(), "exact cross sdk's "));

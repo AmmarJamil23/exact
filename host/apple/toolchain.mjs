@@ -1,6 +1,6 @@
 // Apple compiler invocations on Linux use xtool's installed Darwin Swift SDK.
 import { spawn as systemSpawn, spawnSync as systemSpawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, resolve, sep } from 'node:path';
@@ -16,12 +16,18 @@ export function appleLLVMTool(name, env = process.env) {
   return dir + (dir.endsWith('/') || dir.endsWith(sep) ? '' : '/') + name;
 }
 
-/** `EXACT_EXPERIMENTAL=1` turns on the Apple build's experimental features; each says where it applies. With any other
- *  value, or unset, a build is byte for byte the one it is without them. */
-/** `ditto`'s arguments for an .ipa: `Payload` zipped with no resource forks or extended attributes. Kept,
- * they would be AppleDouble files (in `__MACOSX` with `--sequesterRsrc`), which Xcode's export leaves out. */
+// Omit resource forks and extended attributes so the IPA has no __MACOSX entries, like Xcode's export.
 export const ipaZip = (payload, ipa) => ['-c', '-k', '--norsrc', '--keepParent', payload, ipa];
+export function stageIpa(bundle, ipa, work, release) {
+  const payload = resolve(work, 'Payload');
+  cpSync(bundle, resolve(payload, basename(bundle)), { recursive: true, verbatimSymlinks: true });
+  release(); // The next build can now replace the published bundle while ditto reads our copy.
+  mkdirSync(dirname(ipa), { recursive: true });
+  rmSync(ipa, { force: true });
+  return ipaZip(payload, ipa);
+}
 
+// Without this opt-in, experimental Apple features must leave the build byte for byte unchanged.
 export const experimental = (env = process.env) => env.EXACT_EXPERIMENTAL === '1';
 /** The optimization the Swift a build compiles itself (app modules, packages, extensions) takes. Experimental: `-Onone`
  *  in a `--development` archive, a build to iterate on rather than ship, since an optimized whole-module compile runs
