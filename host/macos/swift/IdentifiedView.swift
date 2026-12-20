@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 /// Track direct assignments too so row updates need no native identifier lookup.
 class SceneIdentifiedView: NSView {
@@ -82,50 +83,25 @@ let macDeviceRGB = CGColorSpaceCreateDeviceRGB()
   return macDeviceRGB
 }
 
-// Session-owned debounced post-burst idle trimmer. Cancelled on every commit and on deinit.
-@MainActor final class MacIdleTrimSchedule {
-  private var work: DispatchWorkItem?
-  deinit { work?.cancel() }
-  func cancel() {
-    work?.cancel()
-    work = nil
-  }
-  func arm(delay: TimeInterval, _ body: @escaping @MainActor () -> Void) {
-    work?.cancel()
-    let item = DispatchWorkItem { MainActor.assumeIsolated { body() } }
-    work = item
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-  }
+func compactMacDict<K, V>(_ values: inout [K: V], floor: Int) {
+  guard values.capacity > max(floor, values.count * 4) else { return }
+  var compact = [K: V](minimumCapacity: values.count)
+  for (key, value) in values { compact[key] = value }
+  values = compact
 }
 
-func compactMacDict<K: Hashable, V>(_ d: inout [K: V], floor: Int = 128) {
-  guard d.capacity > max(floor, d.count * 4) else { return }
-  var next = d.isEmpty ? [:] : [K: V](minimumCapacity: d.count)
-  for (k, v) in d { next[k] = v }
-  d = next
-}
-func compactMacSet<T: Hashable>(_ s: inout Set<T>, floor: Int = 128) {
-  guard s.capacity > max(floor, s.count * 4) else { return }
-  var next = s.isEmpty ? Set<T>() : Set<T>(minimumCapacity: s.count)
-  for x in s { next.insert(x) }
-  s = next
-}
-func compactMacArray<T>(_ a: inout [T], floor: Int = 64) {
-  guard a.capacity > max(floor, a.count * 4) else { return }
-  var next: [T] = []
-  if !a.isEmpty {
-    next.reserveCapacity(a.count)
-    next.append(contentsOf: a)
-  }
-  a = next
+func compactMacSet<T>(_ values: inout Set<T>, floor: Int) {
+  guard values.capacity > max(floor, values.count * 4) else { return }
+  var compact = Set<T>(minimumCapacity: values.count)
+  compact.formUnion(values)
+  values = compact
 }
 
-@MainActor @inline(__always) func macScrollActivityActive<T: NSView>(_: T) -> Bool { false }
-@MainActor @inline(__always) func trimMacScrollReports<T: NSView>(_: T) {}
-@MainActor @inline(__always) func trimMacImageCaches<T: NSView>(_: T) {}
-@MainActor @inline(__always) func trimMacFontCaches<T: NSView>(_: T) {}
-@MainActor @inline(__always) func trimMacDialogCaches<T: NSView>(_: T) {}
-@MainActor @inline(__always) func trimMacWorkspaceCaches<T: NSView>(_: T) {}
-@MainActor @inline(__always) func trimMacMaterialCaches<T: NSView>(_: T) {}
-@MainActor @inline(__always) func compactMacFieldMaterials<T>(_: inout T, floor: Int) {}
-@MainActor @inline(__always) func compactMacFades<T>(_: T, floor: Int) {}
+func compactMacArray<T>(_ values: inout [T], floor: Int) {
+  guard values.capacity > max(floor, values.count * 4) else { return }
+  values = values.map { $0 }
+}
+
+func releaseMacAllocatorPages() {
+  DispatchQueue.global(qos: .utility).async { _ = Darwin.malloc_zone_pressure_relief(nil, 0) }
+}

@@ -87,7 +87,6 @@ func includeMacOwners(
   private static let limit = 128
   private static let defaultBorder = CALayer().borderColor
   fileprivate var boxes: [SceneBoxView] = [], labels: [SceneTextView] = [], glyphs: [NSView] = []
-  private var idleTrim: MacIdleTrimSchedule?
 
   var isEmpty: Bool { boxes.isEmpty && labels.isEmpty && glyphs.isEmpty }
 
@@ -95,14 +94,6 @@ func includeMacOwners(
     (type(of: view) == SceneBoxView.self && boxes.count < Self.limit)
       || (view is SceneTextView && labels.count < Self.limit)
       || (isMacGlyphTextView(view) && glyphs.count < Self.limit)
-  }
-
-  mutating func drain() { (boxes, labels, glyphs) = ([], [], []) }
-  func cancelIdleTrim() { idleTrim?.cancel() }
-  mutating func armIdleTrim(delay: TimeInterval, _ body: @escaping @MainActor () -> Void) {
-    let schedule = idleTrim ?? MacIdleTrimSchedule()
-    if idleTrim == nil { idleTrim = schedule }
-    schedule.arm(delay: delay, body)
   }
 
   mutating func save(_ view: NSView) {
@@ -238,7 +229,6 @@ extension SessionView {
   }
 
   func apply(_ revision: Revision) throws {
-    retiredViews.cancelIdleTrim()
     try autoreleasepool { try applyRevisionBody(revision) }
   }
 
@@ -425,10 +415,9 @@ extension SessionView {
     let detachedRecycled = detachMacRecycledViews(recyclePlan)
     let retiring = whole ? views.keys.filter { snapshot.node($0) == nil } : removed
     let recycle = (!retiring.isEmpty || !retiredViews.isEmpty) && rowRecycleAllowed
-    if !recycle && !retiredViews.isEmpty { retiredViews.drain() }
+    if !recycle && !retiredViews.isEmpty { retiredViews = MacRetiredViews() }
     let batchRetire = retiring.count > 1
-    let canPool =
-      batchRetire && recycle && (whole ? !snapshot.all.isEmpty : !revision.nodes.isEmpty)
+    let canPool = batchRetire && recycle && !revision.nodes.isEmpty
     var pool = MacRetirePool()
     var lockedViews = Set<ObjectIdentifier>()
     if canPool {
@@ -822,27 +811,25 @@ extension SessionView {
       if !title.isEmpty, window.title != title { window.title = title }
     }
     if retiring.count >= 64 { compactSessionTables(floor: 128) }
-    if retiring.count >= 32 || !retiredViews.isEmpty { scheduleMacIdleTrim() }
+    if idleTrim != nil || retiring.count >= 32 || !retiredViews.isEmpty { scheduleMacIdleTrim() }
   }
 
   func performMacIdleTrim() {
+    idleTrim = nil
     guard !retired else { return }
-    if macScrollActivityActive(self) {
-      scheduleMacIdleTrim()
-      return
-    }
+    guard trimMacScrollReports(self) else { return scheduleMacIdleTrim() }
     autoreleasepool {
-      retiredViews.drain()
+      retiredViews = MacRetiredViews()
       updateFonts = MacUpdateFonts()
       compactSessionTables(floor: 64)
-      trimMacScrollReports(self)
       trimMacImageCaches(self)
       trimMacFontCaches(self)
       trimMacDialogCaches(self)
       trimMacWorkspaceCaches(self)
       trimMacMaterialCaches(self)
     }
-    _ = Darwin.malloc_zone_pressure_relief(nil, 0)
+    // Worker windows already return allocator pages after three quiet seconds.
+    if !macCoreOffMain { releaseMacAllocatorPages() }
   }
 
   @discardableResult

@@ -1681,6 +1681,7 @@ dependencies = [
  "contract",
  "contract-lower",
  "contract-syntax",
+ "exact-android-tool",
  "exact-apple-stamp",
  "exact-apple-tool",
  "exact-core-eval",

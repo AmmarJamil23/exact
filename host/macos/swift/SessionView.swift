@@ -20,6 +20,7 @@ final class SessionView: SessionViewBase {
   lazy var buttonBezels = MacButtonBezels()
   var views: [UInt32: NSView] = [:]
   var retiredViews = MacRetiredViews()
+  var idleTrim: Timer?
   var updateFonts = MacUpdateFonts()
   var batchRecycleAllowed: Bool?
   var testIdSlots: [UInt32: UInt32] = [:]
@@ -140,6 +141,8 @@ final class SessionView: SessionViewBase {
     scrollReports.cancel()
     fieldStorage = nil
     boxShadowHostStorage = nil
+    idleTrim?.invalidate()
+    idleTrim = nil
     retiredViews = MacRetiredViews()
     updateFonts = MacUpdateFonts()
     glassBackdrops = MacGlassBackdrops()

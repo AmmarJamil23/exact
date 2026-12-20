@@ -79,14 +79,15 @@ fn bundled_bytecode_uses_mapped_file_pages_and_no_process_globals_exist() {
 
     let applier = include_str!("../swift/Applier.swift");
     assert!(applier.contains("try autoreleasepool { try applyRevisionBody(revision) }"));
-    assert!(applier.contains("Darwin.malloc_zone_pressure_relief(nil, 0)"));
+    assert!(applier.contains("releaseMacAllocatorPages()"));
     assert!(applier.contains("if control.onPress == nil"));
     assert!(applier.contains("if linkText.onPress == nil"));
 
+    let identified = include_str!("../swift/IdentifiedView.swift");
+    assert!(identified.contains("Darwin.malloc_zone_pressure_relief(nil, 0)"));
+
     let workspace = include_str!("../swift/Workspace.swift");
-    assert!(
-        workspace.contains("(childLists, indices, selected, rows) = ([:], [:], IndexSet(), [])")
-    );
+    assert!(workspace.contains("childLists = [:]") && workspace.contains("if !rows.isEmpty"));
 
     let dialogs = include_str!("../swift/Dialogs.swift");
     assert!(
@@ -198,29 +199,7 @@ final class SceneScrollView: NSScrollView {{
   compactMacArray(&arr, floor: 32)
   precondition(arr.count == 10 && arr.capacity < peakArrCap / 2)
 
-  // 2. MacIdleTrimSchedule debounces, cancels on hot commit, and cancels on deinit.
-  var fired = 0
-  do {{
-    let sched = MacIdleTrimSchedule()
-    sched.arm(delay: 0.02) {{ fired += 1 }}
-    sched.cancel()
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-    precondition(fired == 0, "cancelled idle trim must not fire")
-
-    sched.arm(delay: 0.02) {{ fired += 1 }}
-    sched.arm(delay: 0.02) {{ fired += 10 }}
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
-    precondition(fired == 10, "re-armed idle trim must replace prior work item")
-
-    // Deinit must cancel pending work.
-    var ephemeral: MacIdleTrimSchedule? = MacIdleTrimSchedule()
-    ephemeral?.arm(delay: 0.02) {{ fired += 100 }}
-    ephemeral = nil
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-    precondition(fired == 10, "deinit must cancel pending idle trim")
-  }}
-
-  // 3. DeferredDisplays releases NSHashTable even when all deferred weak views died.
+  // 2. DeferredDisplays releases NSHashTable even when all deferred weak views died.
   let scroll = SceneScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
   let doc = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 4000))
   scroll.documentView = doc

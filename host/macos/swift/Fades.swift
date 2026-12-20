@@ -221,5 +221,3 @@
     CATransaction.commit()
   }
 }
-
-@MainActor func compactMacFades(_ fades: MacFades, floor: Int) { fades.compact(floor: floor) }

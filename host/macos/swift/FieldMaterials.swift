@@ -45,7 +45,3 @@
     background.configure(material, row: row, radius: CGFloat(paint?.top_left_x ?? 0), active: false)
   }
 }
-
-@MainActor func compactMacFieldMaterials(_ materials: inout MacFieldMaterials, floor: Int) {
-  materials.compact(floor: floor)
-}

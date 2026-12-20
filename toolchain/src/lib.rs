@@ -142,11 +142,11 @@ fn compress_archive(raw: &[u8], limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn gz_builder() -> GzBuilder {
+    GzBuilder::new().mtime(0).operating_system(255)
+}
 fn gzip(bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut g = GzBuilder::new()
-        .mtime(0)
-        .operating_system(255)
-        .write(Vec::new(), Compression::best());
+    let mut g = gz_builder().write(Vec::new(), Compression::best());
     g.write_all(bytes).map_err(io)?;
     g.finish().map_err(io)
 }
@@ -241,15 +241,18 @@ fn pack_component_inner(
             .collect(),
     };
     validate_manifest_structure(&manifest)?;
-    let mut tar = tar::Builder::new(Vec::new());
     let mut sizes = BTreeMap::new();
     let manifest_bytes = serde_json::to_vec(&manifest).map_err(io)?;
     files.insert("manifest.json".into(), (manifest_bytes, false));
+    let cap: usize = files
+        .values()
+        .map(|(b, _)| 512 + b.len().next_multiple_of(512))
+        .sum();
+    let mut tar = tar::Builder::new(Vec::with_capacity(cap + 1024));
     for (name, (bytes, exec)) in files {
-        sizes.insert(
-            name.clone(),
-            (bytes.len() as u64, gzip(&bytes)?.len() as u64),
-        );
+        let mut gz = gz_builder().read(&bytes[..], Compression::best());
+        let compressed = std::io::copy(&mut gz, &mut std::io::sink()).map_err(io)?;
+        sizes.insert(name.clone(), (bytes.len() as u64, compressed));
         append(&mut tar, &name, &bytes, exec)?;
     }
     let raw = tar.into_inner().map_err(io)?;
@@ -278,7 +281,7 @@ fn unpack(bytes: &[u8], expected: &str, target: &str) -> Result<(Manifest, Files
             "archive bytes differ from app.json",
         ));
     }
-    let mut raw = Vec::new();
+    let mut raw = Vec::with_capacity(bytes.len().saturating_mul(2).min(LIMIT as usize));
     MultiGzDecoder::new(bytes)
         .take(LIMIT + 1)
         .read_to_end(&mut raw)
@@ -293,6 +296,7 @@ fn unpack(bytes: &[u8], expected: &str, target: &str) -> Result<(Manifest, Files
             "expected a complete bounded tar archive",
         ));
     }
+    let mm = |m: &str| refuse("toolchain.manifest-mismatch", m);
     let mut tar = tar::Archive::new(&raw[..]);
     let mut files = Files::new();
     for entry in tar
@@ -307,43 +311,37 @@ fn unpack(bytes: &[u8], expected: &str, target: &str) -> Result<(Manifest, Files
         }
         let mode = entry.header().mode().map_err(io)?;
         if ![0o644, 0o755].contains(&mode) {
-            return Err(refuse("toolchain.manifest-mismatch", "unexpected mode"));
+            return Err(mm("unexpected mode"));
         }
-        let mut content = Vec::new();
+        let mut content =
+            Vec::with_capacity(entry.header().size().unwrap_or(0).min(16 << 20) as usize);
         entry.read_to_end(&mut content).map_err(io)?;
         if files.len() >= 4096 || files.insert(name, (content, mode == 0o755)).is_some() {
-            return Err(refuse(
-                "toolchain.manifest-mismatch",
-                "duplicate or excess entry",
-            ));
+            return Err(mm("duplicate or excess entry"));
         }
     }
+    drop(raw);
     // The archive's own manifest bytes stay among the files: an entry holds them as they are.
     let (manifest, _) = files
         .remove_entry("manifest.json")
         .map(|(_, listed)| listed)
-        .ok_or_else(|| refuse("toolchain.manifest-mismatch", "missing manifest"))?;
+        .ok_or_else(|| mm("missing manifest"))?;
     let m: Manifest =
         serde_json::from_slice(&manifest).map_err(|e| refuse("toolchain.manifest-mismatch", e))?;
     validate_manifest(&m, target)?;
     files.insert("manifest.json".into(), (manifest, false));
     if m.files.len() + 1 != files.len() {
-        return Err(refuse(
-            "toolchain.manifest-mismatch",
-            "version, commit, target or file set differs",
-        ));
+        return Err(mm("version, commit, target or file set differs"));
     }
     for (name, file) in &m.files {
-        let (b, x) = files
-            .get(name)
-            .ok_or_else(|| refuse("toolchain.manifest-mismatch", name))?;
+        let (b, x) = files.get(name).ok_or_else(|| mm(name))?;
         if !safe(name)
             || name == ".complete.json"
             || file.bytes != b.len() as u64
             || file.sha256 != digest(b)
             || file.executable != *x
         {
-            return Err(refuse("toolchain.manifest-mismatch", name));
+            return Err(mm(name));
         }
     }
     Ok((m, files))
@@ -662,10 +660,18 @@ fn settle(directory: &Path, hash: &str, target: &str, verify: bool) -> Result<ca
     })?;
     let manifest_sha256 = digest(&files["manifest.json"].0);
     let stamps = cache::check_manifest(directory, &pinned)?;
+    let mut buf = [0u8; 64 * 1024];
     for (name, (expected, _)) in files {
         release::observe("hash", "installed", expected.len());
-        if fs::read(directory.join(&name)).map_err(|e| cache::unread(name.as_ref(), e))? != expected
-        {
+        let unread = |e| cache::unread(name.as_ref(), e);
+        let mut f = fs::File::open(directory.join(&name)).map_err(unread)?;
+        let mut rest = expected.as_slice();
+        while let n @ 1.. = f.read(&mut buf).map_err(unread)? {
+            rest = rest
+                .strip_prefix(&buf[..n])
+                .ok_or_else(|| cache::differs(&name, "differs in bytes"))?;
+        }
+        if !rest.is_empty() {
             return Err(cache::differs(&name, "differs in bytes"));
         }
     }

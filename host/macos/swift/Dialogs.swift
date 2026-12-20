@@ -142,7 +142,9 @@ final class MacDialogHost {
   var inputWindow: NSWindow? {
     stack.last.flatMap { openAlerts[$0.node]?.window ?? host?.views[$0.node]?.window }
   }
-  func requestCloseTopmost() { if let top = stack.last { requestCloseDialog(top.node) } }
+  func requestCloseTopmost() {
+    if let top = stack.last { requestCloseDialog(top.node) }
+  }
 
   func containsDescendant(_ nodeId: UInt32, in snapshot: Snapshot) -> Bool {
     guard openDialogCount > 0 else { return false }

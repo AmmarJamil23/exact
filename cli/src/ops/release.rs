@@ -24,7 +24,7 @@ use exact_delivery::{
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_op::{Outcome, Request};
 use exact_toolchain_api::{
-    plan_host_target, DistributionProfile, HostEnvironment, ReleasePlatform, Target,
+    plan_host_target, DistributionProfile, HostBuildMode, HostEnvironment, ReleasePlatform, Target,
     BETA_OS_SUPPORT_POLICY, STABILITY_INVENTORY, TARGET,
 };
 use serde_json::json;
@@ -69,6 +69,20 @@ fn current_target() -> Target {
     Target::parse(TARGET).unwrap_or(Target::MacArm64)
 }
 
+/// Keep the platform refusal distinct from a missing build tool. Installed
+/// Android builders supply prebuilt libraries and need no local Rust toolchain.
+fn plan_host(platform: ReleasePlatform) -> exact_toolchain_api::Result<HostBuildMode> {
+    let mode = plan_host_target(current_target(), platform, detect_host_env(platform))?;
+    #[cfg(unix)]
+    if platform == ReleasePlatform::Android {
+        let from_source = std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
+        exact_android_tool::hybrid_preflight(from_source).map_err(|reason| {
+            exact_toolchain_api::Refusal::new("setup.missing-android-prerequisite", reason)
+        })?;
+    }
+    Ok(mode)
+}
+
 fn host_unavailable(refusal: exact_toolchain_api::Refusal) -> Outcome {
     Outcome::refused(vec![Diagnostic::new(
         ids::BUILD_HOST_UNAVAILABLE,
@@ -94,7 +108,7 @@ pub fn setup(request: &Request) -> Outcome {
         ("linux", ReleasePlatform::Linux),
         ("android", ReleasePlatform::Android),
     ] {
-        let row = match plan_host_target(host, platform, detect_host_env(platform)) {
+        let row = match plan_host(platform) {
             Ok(mode) => {
                 let mode = json!(mode);
                 let tag = mode
@@ -632,7 +646,7 @@ fn build_mobile(
         return build_ios(request, profile, false);
     }
     if !ios && !request.flag("plan") && !request.cwd.join("app.contract").is_file() {
-        if let Err(e) = plan_host_target(current_target(), platform, detect_host_env(platform)) {
+        if let Err(e) = plan_host(platform) {
             return host_unavailable(e);
         }
     }
@@ -681,7 +695,7 @@ fn build_mobile(
     let local_apk = !ios && (profile == DistributionProfile::Direct || app_drop);
     let plan = request.flag("plan");
     let mut blockers = Vec::new();
-    let mode = plan_host_target(current_target(), platform, detect_host_env(platform));
+    let mode = plan_host(platform);
     let mut root = None;
     if !local_apk {
         blockers.push(missing.to_owned());

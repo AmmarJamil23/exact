@@ -153,6 +153,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         "enum MacBoxBorder { static func suppress(_ layer: CAShapeLayer) -> CAShapeLayer { layer } }",
         &scroll,
         include_str!("../swift/InspectorReader.swift"),
+        include_str!("../swift/IdentifiedView.swift"),
         include_str!("../swift/ScrollReports.swift"),
         include_str!("../swift/StripReader.swift"),
         include_str!("../swift/DeferredDisplays.swift"),

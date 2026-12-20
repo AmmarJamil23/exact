@@ -75,7 +75,6 @@ final class MacImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecke
   }
 
   func compact() { lock.withLock { compactLocked() } }
-
   private func compactLocked() {
     compactMacDict(&buffers, floor: 32)
     compactMacDict(&responses, floor: 32)
@@ -184,21 +183,24 @@ final class MacImageLoader {
   private var oldest, newest: Entry?
   private var decodedBytes = 0
   private let decodedLimit: Int
-  private var pressure: DispatchSourceMemoryPressure?
+  private let pressure: DispatchSourceMemoryPressure
   var originOverride = ""
 
   init(decodedLimit: Int = 48 * 1024 * 1024) {
     self.decodedLimit = max(1, decodedLimit)
-    let src = DispatchSource.makeMemoryPressureSource(
+    pressure = DispatchSource.makeMemoryPressureSource(
       eventMask: [.warning, .critical], queue: .main)
-    src.setEventHandler { [weak self, weak src] in
-      guard let self, let src else { return }
-      let critical = src.data.contains(.critical)
-      self.trimDecoded(to: critical ? 0 : self.decodedLimit / 4)
-      if critical { _ = Darwin.malloc_zone_pressure_relief(nil, 0) }
+    pressure.setEventHandler { [weak self] in
+      guard let self else { return }
+      self.trimForPressure(self.pressure.data)
     }
-    src.resume()
-    pressure = src
+    pressure.resume()
+  }
+
+  func trimForPressure(_ event: DispatchSource.MemoryPressureEvent) {
+    let critical = event.contains(.critical)
+    trimDecoded(to: critical ? 0 : decodedLimit / 4)
+    if critical { releaseMacAllocatorPages() }
   }
 
   private func remoteSession() -> URLSession {
@@ -214,7 +216,7 @@ final class MacImageLoader {
   }
 
   deinit {
-    pressure?.cancel()
+    pressure.cancel()
     session?.invalidateAndCancel()
   }
 
@@ -490,15 +492,15 @@ final class MacImageLoader {
   // another size using the same bytes before it returns.
   private func decodeNextWaiterGroup(url: URL, flight: Flight) {
     guard flights[url] === flight else { return }
-    let work = flight.lock.withLock { () -> (Data, Flight.Waiter?, Bool)? in
+    let work = flight.lock.withLock { () -> (Data, Flight.Waiter?)? in
       guard !flight.decoding, let data = flight.data else { return nil }
-      guard let first = flight.waiters.values.first else { return (data, nil, true) }
-      flight.decoding = true
-      return (data, first, false)
+      let first = flight.waiters.values.first
+      flight.decoding = first != nil
+      return (data, first)
     }
-    guard let (data, maybeFirst, empty) = work else { return }
+    guard let (data, maybeFirst) = work else { return }
     guard let first = maybeFirst else {
-      if empty && flights[url] === flight { flights.removeValue(forKey: url) }
+      flights.removeValue(forKey: url)
       return
     }
     let targetKey = first.key

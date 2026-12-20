@@ -77,22 +77,24 @@ final class MacScrollReports {
   }
 
   @MainActor func trimForIdle() {
-    if textImages?.active == false { textImages = nil }
-    if deferredDocuments.isEmpty && deferredDocuments.capacity > 16 { deferredDocuments = [:] }
-    if pending.isEmpty && pending.capacity > 16 { pending = [:] }
-    if quiet.isEmpty && quiet.capacity > 16 { quiet = [:] }
-    if due.isEmpty && due.capacity > 16 { due = [:] }
-    if answers.isEmpty && answers.capacity > 16 { answers = [] }
+    textImages = nil
+    compactMacDict(&deferredDocuments, floor: 16)
+    compactMacDict(&pending, floor: 16)
+    compactMacDict(&quiet, floor: 16)
+    compactMacDict(&due, floor: 16)
+    compactMacArray(&answers, floor: 16)
   }
 }
 
-@MainActor func macScrollActivityActive(_ host: SessionView) -> Bool {
-  guard let r = host.scrollReportsStorage as? MacScrollReports else { return false }
-  return !r.pending.isEmpty || !r.due.isEmpty || r.textImages?.active == true
-}
-
-@MainActor func trimMacScrollReports(_ host: SessionView) {
-  (host.scrollReportsStorage as? MacScrollReports)?.trimForIdle()
+@MainActor func trimMacScrollReports(_ host: SessionView) -> Bool {
+  let reports = host.scrollReportsStorage as? MacScrollReports
+  // A held knob can have no pending report until the next clip movement.
+  guard reports?.pending.isEmpty != false, reports?.due.isEmpty != false,
+    reports?.textImages?.active != true,
+    !host.views.values.contains(where: { ($0 as? SceneScrollView)?.isLiveScrolling == true })
+  else { return false }
+  reports?.trimForIdle()
+  return true
 }
 
 @discardableResult

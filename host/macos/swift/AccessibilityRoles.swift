@@ -39,12 +39,19 @@ extension SessionView {
     compactMacSet(&hiddenByScene, floor: floor)
     compactMacDict(&testIds, floor: floor)
     compactMacDict(&testIdSlots, floor: floor)
-    compactMacFieldMaterials(&fieldMaterials, floor: floor)
-    compactMacFades(fades, floor: floor)
+    fieldMaterials.compact(floor: floor)
+    fades.compact(floor: floor)
   }
 
-  func scheduleMacIdleTrim(delay: TimeInterval = 2.0) {
-    retiredViews.armIdleTrim(delay: delay) { [weak self] in self?.performMacIdleTrim() }
+  func scheduleMacIdleTrim() {
+    let delay = 2.0
+    if let idleTrim {
+      idleTrim.fireDate = Date(timeIntervalSinceNow: delay)
+      return
+    }
+    idleTrim = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated { self?.performMacIdleTrim() }
+    }
   }
 }
 

@@ -1,3 +1,22 @@
+struct MacFades {
+  func compact(floor: Int) {}
+  func retire(_ h: SessionView, _ s: Snapshot, _ r: [UInt32], _ w: Bool, _ c: (UInt32) -> Bool) {}
+  func apply(_ h: SessionView, _ s: Snapshot, _ u: [UInt32]) {}
+}
+
+func trimMacDialogCaches(_ host: SessionView) {}
+func trimMacWorkspaceCaches(_ host: SessionView) {}
+func trimMacFontCaches(_ host: SessionView) {}
+func trimMacImageCaches(_ host: SessionView) {}
+func trimMacMaterialCaches(_ host: SessionView) {}
+
+struct MacFieldMaterials {
+  func compact(floor: Int) {}
+  subscript(_ id: UInt32) -> NSView? { nil }
+  func place(_ v: NSView, _ n: ExactSceneNode, _ s: Snapshot) {}
+  func remove(_ id: UInt32) {}
+}
+
 @MainActor
 private func checkLiveRecycleAndRetiredSubtreeLeaves() {
   let win = NSWindow(
@@ -257,4 +276,73 @@ final class ReferenceDrawShadowView: NSView {
       }
     }
   }
+}
+
+@MainActor private func checkIdleTrim() {
+  let host = SessionView(frame: NSMakeRect(0, 0, 320, 240))
+  host.session = Unmanaged.passUnretained(host).toOpaque()
+  var revision: UInt64 = 0
+  let ids = Array(UInt32(2)..<258)
+  func apply(_ mounted: [UInt32]) {
+    try! host.apply(
+      makeRevision(&revision, whole: true, roots: [1]) { _, add in
+        add(1, .box, 0, 0, 0, 320, 240, mounted)
+        for id in mounted { add(id, .button, 0, 0, 0, 40, 20, []) }
+      })
+  }
+  apply(ids)
+  let peak = host.views.capacity
+  precondition(host.views[2] is SceneControlView)
+  apply([])
+  precondition(host.views.capacity < peak && host.retiredViews.isEmpty)
+  host.scrollReports.textImages = MacRowImages()
+  let trim = host.idleTrim!
+  let before = Date()
+  trim.fireDate = .distantPast
+  apply([])
+  precondition(host.idleTrim === trim && trim.fireDate > before, "a commit lost the pending trim")
+
+  let list = SceneScrollView(nodeId: 3, frame: host.bounds)
+  host.views[3] = list
+  list.host = host
+  list.isLiveScrolling = true
+  trim.fire()
+  precondition(host.scrollReports.textImages != nil, "trim ran during a live gesture")
+  list.isLiveScrolling = false
+  host.idleTrim!.fire()
+  precondition(host.scrollReports.textImages == nil && host.idleTrim == nil)
+  apply([])
+  precondition(host.idleTrim == nil, "an ordinary commit armed an idle timer")
+
+  list.updateExtent(CGSize(width: 320, height: 2000))
+  autoreleasepool {
+    for _ in 0..<20 {
+      let label = SceneIdentifiedView(frame: NSMakeRect(0, 1500, 80, 20))
+      list.flippedDoc.addSubview(label)
+      precondition(deferMacScrollText(label))
+      label.removeFromSuperview()
+    }
+  }
+  precondition(list.deferredDisplays != nil && list.deferredDisplays!.allObjects.isEmpty)
+  list.flushDeferredDisplays()
+  precondition(list.deferredDisplays == nil, "dead weak entries kept the display table alive")
+
+  var dict = Dictionary(uniqueKeysWithValues: (0..<2000).map { ($0, $0) })
+  var set = Set(dict.keys)
+  var array = Array(0..<2000)
+  let keep = Array(0..<50)
+  for i in 50..<2000 {
+    dict.removeValue(forKey: i)
+    set.remove(i)
+  }
+  array.removeLast(1950)
+  compactMacDict(&dict, floor: 64)
+  compactMacSet(&set, floor: 64)
+  compactMacArray(&array, floor: 64)
+  precondition(dict.capacity < 200 && dict.count == 50 && keep.allSatisfy { dict[$0] == $0 })
+  precondition(set.capacity < 200 && set == Set(keep))
+  precondition(array.capacity < 200 && array == keep)
+  dict.removeAll(keepingCapacity: true)
+  compactMacDict(&dict, floor: 0)
+  precondition(dict.capacity == 0)
 }

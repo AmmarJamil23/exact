@@ -19,6 +19,7 @@ use exact_layout::{
     LeafSizing, LengthValue, MeasureLeaf, MinMaxSizes, NodeKey, Poll, Rounding, Shaper as _,
     SimpleTree, Solver, SolverRegistry,
 };
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -47,37 +48,52 @@ struct TextLeaf {
     text: String,
     paragraph: Paragraph,
     reserved: [LayoutUnit; 2],
+    intrinsic: Cell<Option<((f32, f32), (f32, f32, Option<f32>))>>,
 }
 
 impl MeasureLeaf for TextLeaf {
     fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
         let mono = Monospace::default();
         let runs = [TextRun::new(&self.text, self.paragraph.strut)];
-        let min_m = mono.measure(&runs, &self.paragraph, AxisOffer::MinContent);
-        let max_m = mono.measure(&runs, &self.paragraph, AxisOffer::MaxContent);
-        let offer = known[0].map_or(AxisOffer::MaxContent, |w| AxisOffer::Definite(from_unit(w)));
-        let m = mono.measure(&runs, &self.paragraph, offer);
+        let ((min_w, min_h), (max_w, max_h, max_base)) =
+            self.intrinsic.get().unwrap_or_else(|| {
+                let min_m = mono.measure(&runs, &self.paragraph, AxisOffer::MinContent);
+                let max_m = mono.measure(&runs, &self.paragraph, AxisOffer::MaxContent);
+                let v = (
+                    (min_m.width, min_m.height),
+                    (max_m.width, max_m.height, max_m.first_baseline),
+                );
+                self.intrinsic.set(Some(v));
+                v
+            });
+        let (m_width, m_height, m_base) = match known[0] {
+            None => (max_w, max_h, max_base),
+            Some(w) => {
+                let m = mono.measure(&runs, &self.paragraph, AxisOffer::Definite(from_unit(w)));
+                (m.width, m.height, m.first_baseline)
+            }
+        };
         let width = |w| px(w).max(self.reserved[0]);
         let height = |h| px(h).max(self.reserved[1]);
         let size = [
-            known[0].unwrap_or_else(|| width(m.width)),
-            known[1].unwrap_or_else(|| height(m.height)),
+            known[0].unwrap_or_else(|| width(m_width)),
+            known[1].unwrap_or_else(|| height(m_height)),
         ];
         Ok(LeafMetrics {
             size,
             has_natural_size: true,
             contributions: [
                 MinMaxSizes {
-                    min_content: width(min_m.width),
-                    max_content: width(max_m.width),
+                    min_content: width(min_w),
+                    max_content: width(max_w),
                 },
                 MinMaxSizes {
-                    min_content: height(max_m.height),
-                    max_content: height(min_m.height),
+                    min_content: height(max_h),
+                    max_content: height(min_h),
                 },
             ],
             ratio: None,
-            baseline: m.first_baseline.map(px),
+            baseline: m_base.map(px),
         })
     }
 }
@@ -401,6 +417,7 @@ fn make_leaf(tree: &StyleTree, node: &StyleNodeRef<'_>) -> Rc<dyn MeasureLeaf> {
                 text,
                 paragraph,
                 reserved,
+                intrinsic: Cell::new(None),
             })
         }
         NodeType::TextInput => {
@@ -418,6 +435,7 @@ fn make_leaf(tree: &StyleTree, node: &StyleNodeRef<'_>) -> Rc<dyn MeasureLeaf> {
                     text,
                     paragraph,
                     reserved: [LayoutUnit::ZERO; 2],
+                    intrinsic: Cell::new(None),
                 })
             } else {
                 Rc::new(FixedLeaf {
