@@ -128,9 +128,7 @@ test("push's Android configuration is the path of google-services.json, never re
     assert.deepEqual(packageConfig(app, 'android', { extensions, release: true }).get('push'), { googleServices: 'ci/firebase.json' });
 }));
 
-test('only the selected interface supplies an implementation and configuration when basenames match', () => {
-  const app = mkdtempSync(resolve(tmpdir(), 'exact-package-scopes-'));
-  try {
+test('only the selected interface supplies an implementation and configuration when basenames match', withPackages([], app => {
     for (const scope of ['a', 'b']) {
       const dir = resolve(app, `node_modules/@${scope}/swatch`);
       cpSync(resolve(import.meta.dir, '../packages/fixtures/swatch'), dir, { recursive: true });
@@ -142,11 +140,12 @@ test('only the selected interface supplies an implementation and configuration w
       json.config = { web: { key: { type: 'string', required: true } } };
       writeFileSync(path, JSON.stringify(json));
     }
-    // A package can export a provider for another interface on the same host.
+    // The first export serves another interface. The second is an alternative for this one.
     const a = resolve(app, 'node_modules/@a/swatch'), manifest = resolve(a, 'package.json');
     cpSync(resolve(app, 'node_modules/@b/swatch/android'), resolve(a, 'other'), { recursive: true });
+    cpSync(resolve(a, 'android'), resolve(a, 'alternate'), { recursive: true });
     const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
-    pkg.exports = { './other': './other/exact.json', ...pkg.exports };
+    pkg.exports = { './a': './other/exact.json', './second': './alternate/exact.json', ...pkg.exports };
     writeFileSync(manifest, JSON.stringify(pkg));
     writeFileSync(resolve(app, 'app.json'), JSON.stringify({ packages: { '@a/swatch': { web: { key: 'selected' } } } }));
     writeFileSync(resolve(app, 'app.contract'), 'component App\n  view\n    a-box tint="red"\n');
@@ -156,8 +155,7 @@ test('only the selected interface supplies an implementation and configuration w
     assert.ok(appleImplementations(app, 'macos', extensions)[0].sources.every(p => p.includes('/@a/swatch/')));
     assert.ok(webImplementations(app, extensions).get('swatch').includes('/@a/swatch/'));
     assert.deepEqual([...packageConfig(app, 'web', { extensions })], [['swatch', { key: 'selected' }]]);
-  } finally { rmSync(app, { recursive: true, force: true }); }
-});
+}));
 
 test('geofencing and background declare start=load for Android and Apple composition', withPackages(['geofencing', 'background'], (app, extensions) => {
     writeFileSync(resolve(app, 'app.contract'), 'component App\n  view\n    text "plain"\n');

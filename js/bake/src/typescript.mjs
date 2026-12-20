@@ -1149,10 +1149,9 @@ function modulePackages(app) {
   return out;
 }
 
-/** The implementation bound to interface `iface` for `target` (LLP 1133.001
- * D4): the one `app.json` names for the target, else the app's one direct
- * dependency that implements it there, else the one the interface carries;
- * `null` for none. Each choice is checked against the interface's version. */
+/** LLP 1133.001 D4: app.json wins (null opts out), then the app's one direct
+ * provider, then the first carried provider in the native compiler's UTF-8
+ * export order. Check the chosen provider against the interface version. */
 export function implementationFor(app, iface, target) {
   const read=(path)=>{ try { return JSON.parse(readFileSync(path,'utf8')); } catch { return null; } };
   const located=(name)=>{
@@ -1181,7 +1180,8 @@ export function implementationFor(app, iface, target) {
   const dependencies = read(join(dir, 'package.json'))?.dependencies ?? {};
   const deps=Object.keys(dependencies).filter(n=>n!==iface.name).map(located).filter(covers);
   if (deps.length>1) throw new Error(`bake-implementation-ambiguous: ${deps.map(d=>d.name).join(' and ')} each implement ${iface.name} for ${target}; name one in app.json: "implementations": { "${iface.name}": { "${target}": "${deps[0].name}" } }`);
-  const selected = deps[0] ?? iface.implementations.find(covers);
+  const selected = deps[0] ?? iface.implementations.filter(covers)
+    .sort((a, b) => Buffer.from(a.name).compare(Buffer.from(b.name)))[0];
   return selected ? checked(selected) : null;
 }
 
