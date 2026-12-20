@@ -1,6 +1,38 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn selectable_label_names_the_wrap_conflict_and_accepts_the_repair() {
+    let label = r#"text "Copy this" user-select="text" font-family="monospace""#;
+    let anywhere = r#" overflow-wrap="anywhere""#;
+    let check = |s: &str| run("exact check ios", &[("app.contract", s.as_bytes())]).0;
+    for (body, at) in [
+        (format!("column{anywhere}:\n      {label}"), (4, 24)),
+        (format!("{label}{anywhere}"), (3, 22)),
+    ] {
+        let app = format!("component App:\n  view:\n    {body}\n");
+        let refused = check(&app);
+        let error = finding(&refused, "value.style.user_select").unwrap();
+        let range = error.range.as_ref().unwrap();
+        assert_eq!((range.line, range.column), at);
+        let rule = &error
+            .related
+            .first()
+            .expect("missing wrap declaration")
+            .range;
+        assert_eq!(&app[rule.start..rule.end], "overflow-wrap");
+        let repair = r#"overflow-wrap="break-word""#;
+        for term in [anywhere.trim(), repair] {
+            assert!(error.message.contains(term), "{error:?}");
+        }
+        let fixed = check(
+            &app.replace(anywhere, "")
+                .replace(label, &format!("{label} {repair}")),
+        );
+        assert_eq!(fixed.exit_code, 0, "{:?}", fixed.findings);
+    }
+}
+
+#[test]
 fn intersect_refusal_points_to_an_admitted_list_edge() {
     let source = r#"component App:
   state count = 10

@@ -2,6 +2,7 @@
 //! structured edits and P15 editor grammar generation (`LLP 1209.009` D3, `LLP 1223.003` D2).
 
 use contract::PortCompiled::{Collection, Ordinary};
+use exact_apple_tool::admit::check_ios_plan;
 use exact_core_plan::{AdmissionHost, AdmissionSite};
 use exact_diag::{ids, Applicability, Diagnostic, FileEdit, Fix, Id, Range, Replacement};
 use exact_op::{Outcome, Request};
@@ -338,12 +339,9 @@ pub(super) fn check_source(
             .and_then(Result::err);
         let mut gaps = None;
         if host != "linux" && (preview || host == "ios" || !is_origin) {
-            let mut admission_sites = admit::Sites::new();
-            let column = if host == "ios" {
-                exact_core_plan::StyleColumn::Ios
-            } else {
-                exact_core_plan::StyleColumn::Web
-            };
+            use exact_core_plan::StyleColumn::{Ios, Web};
+            let mut sites = admit::Sites::new();
+            let column = if host == "ios" { Ios } else { Web };
             let links = if preview {
                 let accounts = is_origin && plan.needs_account_classification();
                 exact_core_plan::Links {
@@ -365,13 +363,10 @@ pub(super) fn check_source(
                 _ => AdmissionHost::CURRENT,
             };
             let admission = links.admit_on(admission_host, &plan, |id, key| {
-                admission_sites
-                    .entry(key.to_owned())
-                    .or_default()
-                    .insert(id);
+                sites.entry(key.to_owned()).or_default().insert(id);
             });
             match admission {
-                Ok(adm) if !adm.missing.is_empty() => gaps = Some((adm.missing, admission_sites)),
+                Ok(adm) if !adm.missing.is_empty() => gaps = Some((adm.missing, sites)),
                 Err(err) => {
                     error_count += 1;
                     findings.push(Diagnostic::new(ids::CHECK_FINDING, err.to_string()));
@@ -385,12 +380,7 @@ pub(super) fn check_source(
             // Prepared archives supply their own Info.plist, checked at export.
             let from_source = request.verb == "check"
                 || (request.verb == "build" && request.string("store-input").is_none());
-            match exact_apple_tool::admit::check_ios_plan(
-                &plan,
-                app_dir,
-                is_origin,
-                engine_admitted,
-            ) {
+            match check_ios_plan(&plan, app_dir, is_origin, engine_admitted) {
                 Err(errors) => ios_refusals = errors,
                 Ok(omitted) if from_source => {
                     for key in omitted {

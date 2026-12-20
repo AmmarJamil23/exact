@@ -1143,30 +1143,26 @@ fn ios_style_findings_locate_only_refused_declarations() {
     let app = br#"component App:
   view:
     column:
-      text "Plain" user-select="none"
+      text "Plain" user-select="none" overflow-wrap="anywhere" font-family="monospace"
       text "Selectable" user-select="text"
       button "Act" user-select="none"
       button "Second" user-select="text"
 "#;
     let (out, _) = run("exact check ios", &[("app.contract", app)]);
-    let finding = out
-        .findings
-        .iter()
-        .find(|f| f.actual.as_deref() == Some("value.style.user_select"))
-        .unwrap_or_else(|| panic!("missing style refusal: {:?}", out.findings));
-    let locations = finding
+    let key = "value.style.user_select";
+    let error = finding(&out, key).unwrap();
+    assert!(!error.message.contains("break-word"));
+    assert_eq!(
+        finding_sites(&out, key),
+        [("app.contract", 6), ("app.contract", 7)]
+    );
+    for r in error
         .range
         .iter()
-        .chain(finding.related.iter().map(|loc| &loc.range))
-        .map(|r| (r.line, &app[r.start..r.end]))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        locations,
-        [
-            (6, b"user-select".as_slice()),
-            (7, b"user-select".as_slice())
-        ]
-    );
+        .chain(error.related.iter().map(|loc| &loc.range))
+    {
+        assert_eq!(&app[r.start..r.end], b"user-select");
+    }
 }
 
 #[test]
