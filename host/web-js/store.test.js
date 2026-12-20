@@ -110,15 +110,23 @@ test("failed secret writes cannot overwrite a later realm's rotation", async () 
   const disk = new Map([['exact.secret.token', 'old']]); let fail = true;
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: k => disk.get(k) ?? null,
     setItem: (k, v) => { if (fail) throw new Error('quota'); disk.set(k, v); }, removeItem: k => disk.delete(k) } });
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: async (_name, work) => work() } } });
+  const key = 'exact.secret.token', published = [];
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    locks: { request: async (_name, work) => work() },
+    storage: { async persisted() {
+      if (!published.length) { disk.set(key, 'another-realm'); Store.peer('token', 'another-realm'); }
+      published.push(disk.get(key));
+      return false;
+    } },
+  } });
   Store.map = new Map([['token', 'old']]); Store.writes = []; Store.pending.clear();
   try {
     Store.writes.push(['token', 'ordinary-stale']); Store.persist();
-    disk.set('exact.secret.token', 'another-realm');
-    Store.peer('token', 'another-realm');
     fail = false; await Store.persist();
-    expect(disk.get('exact.secret.token')).toBe('another-realm');
-    expect(Store.get('token')).toBe('another-realm');
+    expect([disk.get(key), Store.get('token')]).toEqual(['another-realm', 'another-realm']);
+    fail = true; Store.writes.push(['token', 'current']); Store.persist();
+    fail = false; await Store.persist();
+    expect(published.at(-1)).toBe('current');
     await expect(Store.exclusive('token', async () => { fail = true; Store.writes.push(['token', 'rotated-A']); })).rejects.toThrow('persisted');
     expect(Store.pending.size).toBe(0);
     disk.set('exact.secret.token', 'rotated-B'); disk.delete('exact.exclusive.exact.secret.token'); fail = false; Store.persist();
