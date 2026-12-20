@@ -862,6 +862,10 @@ fn lifting_reuses_the_roots_expanded_action_body() {
         let (expanded, errors) = super::calls::lift(called, true, Default::default());
         assert!(errors.is_empty());
         assert_eq!(expanded.root.actions[1].body.as_ptr(), body, "{view}");
+        let (app, bodies, errors) = super::expand_selective(&file, &["Child".into()].into(), true);
+        assert!(errors.is_empty());
+        assert!(bodies[0].actions.is_empty());
+        assert_eq!(app.root.actions, expanded.root.actions);
     }
 }
 

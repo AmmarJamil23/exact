@@ -246,13 +246,13 @@ pub fn expand_file(file: &File) -> (Cow<'_, File>, Vec<SyntaxError>) {
 
 /// Lift the result of [`expand_file`] after checking the children.
 pub fn lift(
-    called: Cow<'_, File>,
+    mut called: Cow<'_, File>,
     capture_callers: bool,
     unexpanded: BTreeSet<String>,
 ) -> (super::Expanded, Vec<SyntaxError>) {
     let compiled = (!unexpanded.is_empty()).then_some(&unexpanded);
     let (mut expanded, errors) =
-        super::expand_prepared(called, capture_callers, false, compiled, None);
+        super::expand_prepared(&mut called, capture_callers, false, compiled, None);
     expanded.unexpanded = unexpanded;
     (expanded, errors)
 }

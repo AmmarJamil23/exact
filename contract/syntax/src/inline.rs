@@ -315,10 +315,9 @@ pub fn expand_selective_sites(
     sites: Option<&BTreeSet<(String, crate::Span)>>,
     capture_callers: bool,
 ) -> (Expanded, Vec<Component>, Vec<SyntaxError>) {
-    let (called, called_errors) = calls::expand_file(file);
-    let mut called = called.into_owned();
+    let (mut called, mut errors) = calls::expand_file(file);
     let (body_instances, body_errors) =
-        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, capture_callers);
+        vnext::inline_non_compiled_body_uses(called.to_mut(), compiled, sites, capture_callers);
     let records = record_constructors(&called);
     let declarations: BTreeMap<_, _> = file
         .components
@@ -327,22 +326,20 @@ pub fn expand_selective_sites(
         .filter(|c| compiled.contains(&c.name))
         .map(|c| (c.name.as_str(), c))
         .collect();
-    for c in called.components.iter_mut().skip(1) {
+    for c in called.to_mut().components.iter_mut().skip(1) {
         if compiled.contains(&c.name) {
             calls::hygiene(&mut c.actions, &records);
             ascribe_use_args(&mut c.view, file, &declarations);
         }
     }
-    let source = Cow::Borrowed(&called);
-    let (mut expanded, mut errors) =
-        expand_prepared(source, capture_callers, false, Some(compiled), sites);
+    let (mut expanded, root_errors) =
+        expand_prepared(&mut called, capture_callers, false, Some(compiled), sites);
     expanded.body_instances = body_instances;
     ascribe_use_args(&mut expanded.root.view, file, &declarations);
     calls::hygiene(&mut expanded.root.actions, &records);
-    let mut all = called_errors;
-    all.extend(body_errors);
-    all.append(&mut errors);
-    (expanded, called.components, all)
+    errors.extend(body_errors);
+    errors.extend(root_errors);
+    (expanded, called.into_owned().components, errors)
 }
 
 fn ascribe_use_args(nodes: &mut [Node], file: &File, declarations: &BTreeMap<&str, &Component>) {
@@ -420,30 +417,21 @@ fn expand_with_sites(
 ) -> (Expanded, Vec<SyntaxError>) {
     // Same-component calls first, each in its own component's scope (LLP
     // 1089 D7): lifting then substitutes caller and callee alike.
-    let (called, mut called_errors) = calls::expand_file(file);
+    let (mut called, mut called_errors) = calls::expand_file(file);
     let (expanded, mut errors) =
-        expand_prepared(called, capture_callers, typed_props, compiled, None);
+        expand_prepared(&mut called, capture_callers, typed_props, compiled, None);
     called_errors.append(&mut errors);
     (expanded, called_errors)
 }
 
 fn expand_prepared(
-    mut called: Cow<'_, File>,
+    called: &mut Cow<'_, File>,
     capture_callers: bool,
     typed_props: bool,
     compiled: Option<&BTreeSet<String>>,
     compiled_sites: Option<&BTreeSet<(String, crate::Span)>>,
 ) -> (Expanded, Vec<SyntaxError>) {
-    // Child actions are appended after the root's own actions (LLP 1268.000).
-    let actions = match &mut called {
-        Cow::Owned(file) => file
-            .components
-            .first_mut()
-            .map(|c| std::mem::take(&mut c.actions)),
-        Cow::Borrowed(_) => None,
-    };
-    let file = &*called;
-    let Some(source) = file.components.first() else {
+    if called.components.is_empty() {
         return (
             Expanded::default(),
             vec![SyntaxError {
@@ -452,7 +440,14 @@ fn expand_prepared(
                 span: crate::Span::point(1, 1),
             }],
         );
+    }
+    // Move expanded calls into the root before appending child actions (LLP 1268.000).
+    let actions = match called {
+        Cow::Owned(f) => std::mem::take(&mut f.components[0].actions),
+        Cow::Borrowed(f) => f.components[0].actions.clone(),
     };
+    let file = called.as_ref();
+    let source = &file.components[0];
     // Expansion replaces the view; retain only the root declarations here.
     let mut root = Component {
         name: source.name.clone(),
@@ -465,7 +460,7 @@ fn expand_prepared(
         derives: source.derives.clone(),
         resources: source.resources.clone(),
         mutations: source.mutations.clone(),
-        actions: actions.unwrap_or_else(|| source.actions.clone()),
+        actions,
         tasks: source.tasks.clone(),
         sequences: source.sequences.clone(),
         tools: source.tools.clone(),

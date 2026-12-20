@@ -36,9 +36,9 @@ pub(super) fn inline_non_compiled_body_uses(
         }
         let body = c.clone();
         let root = std::mem::replace(&mut called.components[0], body);
-        let source = Cow::Borrowed(&*called);
+        let mut source = Cow::Borrowed(&*called);
         let (sub_ex, mut sub_err) =
-            expand_prepared(source, capture_callers, false, Some(compiled), sites);
+            expand_prepared(&mut source, capture_callers, false, Some(compiled), sites);
         called.components[0] = root;
         let c = &mut called.components[idx];
         if sub_err.is_empty()
