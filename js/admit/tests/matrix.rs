@@ -747,6 +747,9 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
         check("function head<T extends string[]>(a: T) { return (a as string[])[0]; }").passed()
     );
     assert!(check(src).passed());
+    assert!(check("class Parser { process(x: string) {} }").passed());
+    assert!(check("const schema = { with(n: number) {} };").passed());
+    assert!(!check("class Parser { process(x: string = process) {} }").passed());
     let indexed = src.replace("return result", "return [result[key]]");
     for input in [indexed.as_str(), "a![key]"] {
         let [key]: [Finding; 1] = check(input).findings.try_into().unwrap();

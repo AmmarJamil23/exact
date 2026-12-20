@@ -100,10 +100,13 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
     for node in nodes.iter() {
         let parent = || nodes.parent_kind(node.id());
         let span = match node.kind() {
-            AstKind::MethodDefinition(m)
-                if !m.computed && (!typed || m.key.is_specific_id("constructor")) =>
+            AstKind::MethodDefinition(m) if !m.computed => m.key.span(),
+            AstKind::ObjectProperty(p)
+                if !p.computed
+                    && !p.key.is_specific_id("constructor")
+                    && (p.method || p.kind.is_accessor()) =>
             {
-                m.key.span()
+                p.key.span()
             }
             AstKind::UnaryExpression(op) if op.operator.is_typeof() => {
                 let span = op.argument.without_parentheses().span();
@@ -142,13 +145,6 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
                 if id.name == "constructor" && matches!(parent(), AstKind::FormalParameter(_)) =>
             {
                 id.span
-            }
-            AstKind::ObjectProperty(p)
-                if !p.computed
-                    && !p.key.is_specific_id("constructor")
-                    && (p.method || p.kind.is_accessor()) =>
-            {
-                p.key.span()
             }
             AstKind::ExportSpecifier(spec) if spec.exported.name() == "crypto" => {
                 spec.exported.span()
