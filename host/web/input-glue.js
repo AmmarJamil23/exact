@@ -1,4 +1,4 @@
-import { navigation, navigationRoots, treeWatch, clickFromInput, suppressPointerClick, capturePointer, recapturePointer, holdsPointerCapture, releaseCapturedPointer, reconcileCapturedClick, focusStack, openLayers, viewChildren, knowsPopoverOpen, withOpenPopovers, linkDestination, getAttr, menuRowFocusable } from './navigation.js';
+import { navigation, navigationRoots, treeWatch, clickFromInput, suppressPointerClick, capturePointer, recapturePointer, holdsPointerCapture, releaseCapturedPointer, reconcileCapturedClick, focusStack, openLayers, viewChildren, knowsPopoverOpen, withOpenPopovers, linkDestination, getAttr, matchesEl, menuRowFocusable } from './navigation.js';
 import { dragEvent, installPreGlueDropGuard } from './drag-in.js';
 import { performShortcut, replayShortcuts, replayMenuKeys, removalRecovery, radioGroup, radiosOf, radioUsable, roveAllowed, rove, radioStops, radioArrow, openMenuButton, watchMenuHover } from './shortcut-keys.js';
 // Input-only glue: loaded after the baked first pixel, independently of data readiness.
@@ -42,7 +42,7 @@ function pointerLine(el, e, lifted = false, button = e.button ?? -1) {
  * eligible tab, or its first eligible tab. While a member has focus, Tab leaves the group in either direction, including from an
  * authored exclusion or an aria-disabled member. */
 const MENUS = '[role="menu"], [data-exact-chooser]', ROVES = `[role="tablist"], ${MENUS}`;
-const roversOf = group => [...group.querySelectorAll(group.matches(MENUS) ? 'button, a[href], [role^="menuitem"]' : '[role="tab"]')].filter(el => el.closest(ROVES) === group);
+const roversOf = (group, menu = matchesEl(group, MENUS)) => [...Element.prototype.querySelectorAll.call(group, menu ? 'button, a[href], [role^="menuitem"]' : '[role="tab"]')].filter(el => el.closest(ROVES) === group);
 // The open menu on top: the last to open (navigation.js stamps `exactOpened`), which is the top layer's order and not
 // the document's (a chooser a menu's row opens stands over the menu, wherever each is written).
 const topMenu = root => (knowsPopoverOpen() ? [...root.querySelectorAll(`:is(${MENUS}):popover-open`)] : []).sort((a, b) => (a.exactOpened ?? 0) - (b.exactOpened ?? 0)).at(-1);
@@ -57,12 +57,12 @@ function roveArrow(root, event) {
   const el = event.target, key = event.key, within = el?.closest?.(ROVES);
   if (!/^(Arrow(Up|Down|Left|Right)|Home|End)$/.test(key) || !el || !(root.contains(el) || el === document.body)) return false;
   const top = /^(Arrow(Up|Down)|Home|End)$/.test(key) && !el?.matches?.("input, textarea, select, [contenteditable]") ? topMenu(root) : null;
-  const open = top && (top.contains(el) ? top.hasAttribute("data-exact-quiet") : within ? within.matches(MENUS) : /^Arrow/.test(key)) ? top : null; // in it with no highlight yet (menu-rows.js), or into it from a menu beneath it or by an arrow from outside
+  const open = top && (top.contains(el) ? top.hasAttribute("data-exact-quiet") : within ? matchesEl(within, MENUS) : /^Arrow/.test(key)) ? top : null; // in it with no highlight yet (menu-rows.js), or into it from a menu beneath it or by an arrow from outside
   const group = open ?? within;
   if (!group || !root.contains(group)) return false;
-  const menu = group.matches(MENUS), all = roversOf(group);
+  const menu = matchesEl(group, MENUS), all = roversOf(group, menu);
   if (!open && !all.includes(el)) return false;
-  const vertical = menu || group.getAttribute("aria-orientation") === "vertical" || group.hasAttribute("data-exact-sidebar-tabs"), rtl = getComputedStyle(group).direction === "rtl";
+  const vertical = menu || matchesEl(group, '[aria-orientation="vertical"], [data-exact-sidebar-tabs]'), rtl = getComputedStyle(group).direction === "rtl";
   const step = (vertical ? { ArrowDown: 1, ArrowUp: -1 } : { ArrowRight: rtl ? -1 : 1, ArrowLeft: rtl ? 1 : -1 })[key];
   // Only a relative step starts from the focused member even if disabled.
   const live = all.filter(item => step && !open && item === el || radioUsable(item) && (!menu || menuRowFocusable(item)));

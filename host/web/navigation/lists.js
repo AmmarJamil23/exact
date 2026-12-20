@@ -1,5 +1,5 @@
 // Prototype accessors so `<form>` controls named after DOM properties cannot shadow them in browser walks.
-let hasEl, hasFn, getEl, getFn, matchEl, matchFn, childEl, childrenGet;
+let hasEl, hasFn, getEl, getFn, childEl, childrenGet;
 let parentElCtor, parentElGet, parentNodeCtor, parentNodeGet, nodeTypeCtor, nodeTypeGet;
 export const hasAttr = (el, name) => {
   if (!el) return false;
@@ -19,15 +19,8 @@ export const getAttr = (el, name) => {
   }
   return el.getAttribute?.(name) ?? null;
 };
-const matchesEl = (el, sel) => {
-  if (!el) return false;
-  const E = globalThis.Element;
-  if (E && el instanceof E) {
-    if (matchEl !== E) { matchEl = E; matchFn = E.prototype?.matches ?? null; }
-    if (matchFn) return matchFn.call(el, sel);
-  }
-  return !!el.matches?.(sel);
-};
+export const matchesEl = (el, sel) => globalThis.Element?.prototype?.matches && el instanceof Element
+  ? Element.prototype.matches.call(el, sel) : typeof el?.matches === "function" && el.matches(sel);
 export const parentEl = (el) => {
   if (!el) return null;
   const N = globalThis.Node;

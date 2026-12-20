@@ -1,6 +1,6 @@
 // Declared `aria-keyshortcuts` matching, layer selection, and WAI-ARIA radio-group keyboard handling for input-glue.js.
 // Tree-shaken when `SHORTCUTS` or `RADIO_GROUPS` is rewritten false on the JS target (left-out.test.mjs).
-import { clickFromInput, inertAncestor, live, knowsPopoverOpen, menuRowFocusable, openLayers, openPopover, shortcutKeyboard, getAttr, viewChildren, viewParent } from "./navigation.js";
+import { clickFromInput, inertAncestor, live, knowsPopoverOpen, menuRowFocusable, openLayers, openPopover, shortcutKeyboard, getAttr, matchesEl, viewChildren, viewParent } from "./navigation.js";
 
 const shortcutKeys = /* @__PURE__ */ new Set([
   "Enter", "Tab", "Escape", "Backspace", "Delete", "Insert",
@@ -50,12 +50,12 @@ function physicalKeys(e, editing, altGraph) {
 
 export function performShortcut(event, root, inertAncestor, backButton, focus = document.activeElement) {
   const path = event.composedPath?.() ?? [];
-  const editing = path.some(el => el?.isContentEditable || el?.matches?.(EDITING));
+  const editing = path.some(el => el?.isContentEditable || matchesEl(el, EDITING));
   // Windows/Linux AltGr arrives as AltGraph or Control+Alt without Meta.
   const altGraph = event.getModifierState?.("AltGraph") === true
     || (event.ctrlKey && event.altKey && !event.metaKey && shortcutKeyboard() !== 1);
   if (!event.metaKey && !event.ctrlKey && !event.altKey && arrowKeys.has(event.key)) {
-    const onArrowControl = el => el?.matches?.(ARROW_CONTROL) || el?.closest?.("[role=menu],[role=menubar]") != null;
+    const onArrowControl = el => matchesEl(el, ARROW_CONTROL) || el?.closest?.("[role=menu],[role=menubar]") != null;
     if (onArrowControl(focus) || path.some(onArrowControl)) return false;
   }
   // A field being typed into keeps every key but Escape and, without AltGraph, a chord with Meta or Control (`matches`),

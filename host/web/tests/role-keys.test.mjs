@@ -1,9 +1,6 @@
 import { hostFixtureFile as readFileSync, serveFixture, fixturePage } from './glue-fixture.mjs';
-// LLP 1166.000 D2 and D6 in a real browser: the cases the kernel answers for keys, Tab stops and removals
-// (kernel/tables/role-key-cases.json, which kernel/tests/it/role_keys.rs runs) put to the web's own
-// implementation, the input piece both web targets load (input-glue.js). Each case's tree is plain DOM under the
-// root the piece watches, as radio-group.test.mjs mounts its group, and the keys are real ones (CDP key events), so
-// the browser's own focus rules and Tab order apply.
+// LLP 1166.000 D2 and D6. Both web targets use input-glue.js. Drive it with CDP key events on the same
+// trees as kernel/tests/it/role_keys.rs so the browser applies its focus rules and Tab order.
 // A node's `visibility`, like its `direction`, is its inline style.
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -32,6 +29,8 @@ const page = withLook(readFileSync(resolve(WEB, 'index.html'), 'utf8')).match(/<
   // What a key did: each press in the root (recorded before any listener; a link's navigation is held back), and
   // whether a listener consumed the key (read after them all).
   window.pressed = [];
+  window.errors = [];
+  addEventListener('error', e => errors.push(e.message));
   addEventListener('click', e => { if (root.contains(e.target)) { pressed.push(e.target.id); e.preventDefault(); } }, true);
   addEventListener('keydown', e => { window.consumed = e.defaultPrevented; });
   // A case's node as the hosts write one: its tag, \`role\`, literal attributes and \`direction\`. \`hidden\` is
@@ -114,6 +113,7 @@ check('each key case moves the focus and presses as the kernel answers', () => i
     if (!Bun.deepEquals(got, want)) differ.push(`${c.name}: got ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`);
   }
   expect(differ).toEqual([]);
+  expect(await evaluate('errors')).toEqual([]);
 }), 120000);
 
 // A Tab-stop case, as a person finds the stop: with nothing in the group focused, Tab from the button before it and
