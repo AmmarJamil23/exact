@@ -746,7 +746,7 @@ To switch servers without editing Contract, add `"env": ["API_BASE_URL"]` to `ap
 
 A child inside a `for` row can't own a request. Keep the child in the loop and declare a resource over the same ordered list in the root. Each unique key identifies a request. The index picks its answer at the row's current position. Removing a key cancels its request and drops its answer.
 
-A calendar removes the selected day from its nearby days. Capture the preview **before** changing the date. If a pager reports that date again, skip the lookup because the day has already left the list. Keep the preview in Contract state. Native TypeScript calls start with fresh module state.
+A calendar removes the selected day from its nearby days. Capture the preview **before** changing the date. If a pager reports that date again, skip the lookup because the day has already left the list. Keep the preview in Contract state. Each one-shot TypeScript call on a native host starts with fresh module state.
 
 ```contract
 type Day = { account: string, date: string, title: string }
