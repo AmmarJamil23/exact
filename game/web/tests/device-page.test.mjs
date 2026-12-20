@@ -212,7 +212,7 @@ const seeds = {
   mouseCapture: ["if (!phase) absolute = !owns() && (!playing() || event.pointerType !== 'mouse');", 'if (!phase) absolute = !owns();'],
   emptyPointerType: ["listen(canvas, 'pointerdown', e => { pressedBy = e.pointerType || ''; });", "listen(canvas, 'pointerdown', e => { pressedBy = e.pointerType || 'mouse'; });"],
   oneContact: ['resting() || (contacts.size && !contacts.has(e.pointerId))', 'resting()'],
-  keyTarget: ['const { onError: _, keyTarget: __, ...workerOptions } = options;', 'const { onError: _, ...workerOptions } = options;'],
+  keyTarget: ['keyTarget, ...workerOptions', '...workerOptions'],
   typing: ['if (BRIDGE && outside(event))', 'if (false)'],
   editor: ["'focusin'", "'ignored'"],
   control: ["    if (ours(event)) event.preventDefault();\n    if (!down) return releaseKey(", "    if (!event.ctrlKey) event.preventDefault();\n    if (!down) return releaseKey("],
@@ -339,11 +339,11 @@ async function unlockedModules(game) {
 const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lock|motion|wheel|wants)/i;
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
-    host: 'a56cf6bf9b5ea73bef3f0d50ed9fecc2743d8d9a394e6cbdbdabdf2d131a430a',
+    host: 'cd8e4256b1a422583f5a8bdb9965c914959eb319cdfeba86e0a47d41ea4a67b5',
     worker: 'c939ee6c5a968c8b45496b6be2f5def3aaeb50716a8f00958586442946e48880',
   }],
   ['device page', { devices: true, startText: '{}' }, {
-    host: 'fa81271548b72ad8f8fbb81dacbeb5bb302530473da7663f63e65e90afca2954',
+    host: '45110af9c3ec3b9dc6a78c93ddfadd21c7983f1f42c3cb3dae280556308fc11b',
     worker: 'a4531fdc0bb9a39b79b6958ccc7e5d7a3ca3f0125e9464775e992b388f89e384',
   }],
 ]) {
@@ -372,7 +372,9 @@ async function closingDuringRequest(mutate) {
   const page = await devicePage({ pointerLock: true, mutate });
   page.canvas.requestPointerLock = () => {};
   page.canvas.dispatch('click');
-  await page.game.close();
+  const closing = page.game.close();
+  assert.equal(page.game.close(), closing);
+  await closing;
   page.doc.pointerLockElement = page.canvas;
   page.doc.dispatch('pointerlockchange');
   assert.equal(page.doc.pointerLockElement, null);

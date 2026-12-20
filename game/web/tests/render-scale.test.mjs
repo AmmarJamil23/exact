@@ -163,7 +163,7 @@ test('device and pointerLock pageSeams compose cleanly with renderScale in host.
   for (const game of [{ devices: true, startText: '{}' }, { devices: true, pointerLock: true, wheel: true, startText: '{}' }]) {
     const emitted = { './host.mjs': hostSource, './worker.mjs': workerSource };
     pageSeams(emitted, game);
-    assert(emitted['./host.mjs'].includes('delete workerOptions.maxPixelRatio;'));
+    assert(emitted['./host.mjs'].includes('maxPixelRatio, renderScale, keyTarget, '));
   }
 });
 
@@ -213,7 +213,7 @@ for (const dpr of [1, 2]) test(`layout follows the accepted scale at DPR ${dpr}`
 // W1 seeded mutation refusals: breaking each invariant must fail the suite.
 for (const [name, from, to] of [
   ['ignores maxPixelRatio/renderScale in size()', 'Math.min(devicePixelRatio, s.max) * s.factor', 'devicePixelRatio'],
-  ['leaks maxPixelRatio/renderScale into workerOptions', 'delete workerOptions.maxPixelRatio; delete workerOptions.renderScale;', ''],
+  ['leaks maxPixelRatio/renderScale into workerOptions', 'maxPixelRatio, renderScale, ', ''],
   ['accepts renderScale > 4', '|| factor > 4', ''],
   ['commits scale before worker accepts resize', 'resizing = true;', 'resizing = true; Object.assign(scaled, chosen);'],
   ['omits live resize on renderScale()', "await request('resize', { facts: nextFacts });", 'await Promise.resolve();'],

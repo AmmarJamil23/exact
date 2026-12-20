@@ -107,9 +107,7 @@ export async function open(canvas, options = {}) {
     const action = keys[event.code]; if (!action) return; event.preventDefault();
     if (!event.repeat && !held.has(event.code)) { const already = [...held].some(code => keys[code] === action); held.add(event.code); if (BRIDGE) { if (buttons.has(action)) return; } if (!already) postInput({ name: 'Pressed', 0: action }, event); }
   });
-  const releaseKey = (code, e, action = keys[code]) => {
-    if (held.delete(code) && ![...held].some(c => keys[c] === action) && (!BRIDGE || !buttons.has(action))) postInput({ name: 'Released', 0: action }, e);
-  };
+  const releaseKey = (code, e, action = keys[code]) => held.delete(code) && ![...held].some(c => keys[c] === action) && (!BRIDGE || !buttons.has(action)) && postInput({ name: 'Released', 0: action }, e);
   listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keyup', e => { if (held.has(e.code)) { e.preventDefault(); releaseKey(e.code, e); } });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusin', e => { if (editing(e.target)) for (const code of held) releaseKey(code, e); });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusout', event => { if (!(options.keyTarget ?? canvas).contains(event.relatedTarget)) release(event); }); else listen(canvas, 'blur', release); listen(window, 'blur', release);
@@ -128,8 +126,7 @@ export async function open(canvas, options = {}) {
   });
   /* PAGE_KEYS_END */
   const size = (s = scaled) => { const box = canvas.getBoundingClientRect(); return { width: box.width, height: box.height, ratio: Math.min(devicePixelRatio, s.max) * s.factor }; };
-  const { onError: _, ...workerOptions } = options;
-  delete workerOptions.maxPixelRatio; delete workerOptions.renderScale;
+  const { onError, maxPixelRatio, renderScale, ...workerOptions } = options;
   if (BRIDGE) { delete workerOptions.onPublish; delete workerOptions.onMessage; delete workerOptions.keyTarget; workerOptions.bridge = [!!(options.onPublish || (EMBED && options.onPacket)), !!options.onMessage, !!(EMBED && options.onPacket)]; }
   if (EMBED) { delete workerOptions.onPacket; delete workerOptions.signal; delete workerOptions.keyTarget; }
   workerOptions.origin = performance.timeOrigin;
@@ -229,9 +226,7 @@ export async function open(canvas, options = {}) {
       SOUND && (gate.closed = true); abort.abort(); observer.disconnect(); media.removeEventListener('change', ratioChanged);
       return closing = Promise.resolve().then(async () => {
         try {
-          const ending = [request('stop')];
-          SOUND && ending.push(gate.heard?.close());
-          const results = await Promise.allSettled(ending), failed = results.find(r => r.status === 'rejected');
+          const failed = (await Promise.allSettled([request('stop'), SOUND && gate.heard?.close()])).find(r => r.status === 'rejected');
           if (failed) throw failed.reason;
         }
         finally { worker.terminate(); for (const p of pending.values()) p.reject(Error('session closed; fix: open a new game')); pending.clear(); /* PAGE_STORE_CLOSE */ }

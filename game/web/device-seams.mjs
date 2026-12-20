@@ -242,7 +242,7 @@ export function deviceSeams(sources, game) {
     const bridgeRestore = "if (BRIDGE && ['load', 'restore', 'rewind'].includes(name)) reconcile();";
     own.push(
       ['./host.mjs', "request('input', { kind: { name: down ? 'Pressed' : 'Released', 0: name }, at: performance.now() })", `request('device', { event: { ${game.pointerLock ? 'world, ' : ''}name: 'Action', 0: name, 1: down }, at: performance.now() })`],
-      ['./host.mjs', 'const { onError: _, ...workerOptions } = options;', `const { onError: _, keyTarget: __, ${game.pointerLock ? 'onPointerLockLost: ___, ' : ''}...workerOptions } = options;`],
+      ['./host.mjs', '...workerOptions } = options;', `keyTarget, ${game.pointerLock ? 'onPointerLockLost, ' : ''}...workerOptions } = options;`],
       ['./worker.mjs', 'let chain = Promise.resolve();', PHYSICAL + (game.touch ? TOUCH_WORKER : '') + (game.gamepad ? `\nconst pads = new Map(), padCalls = ${JSON.stringify(PAD_CALLS)};
 const reportInput = error => {
   if (!error.bytes || wasm.panicked(pointer)) throw error;
@@ -266,7 +266,7 @@ const reportInput = error => {
   if (game.pointerLock || game.wheel || game.gamepad) own.push(
     ['./host.mjs', 'if (fatal) failed = true;', 'if (fatal) { failed = true; abort.abort(); }'],
     ['./host.mjs', "if (closing && type !== 'stop')", "if (failed) return type === 'stop' ? resolve() : reject(Object.assign(Error('worker stopped; fix: reopen the game'), {reported:true}));\n    if (closing && type !== 'stop')"],
-    ['./host.mjs', "request('stop')];", "request('stop').catch(e => { if (!e.reported) throw e; })];"],
+    ['./host.mjs', "[request('stop')", "[request('stop').catch(e => { if (!e.reported) throw e; })"],
   );
   if (game.pointerLock || game.wheel) own.push(
     ['./host.mjs', "if (data.type === 'failure')", "if (data.type === 'pointerWanted') return want(data.value, data.world);\n    if (data.type === 'failure')"],
