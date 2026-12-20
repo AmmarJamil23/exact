@@ -647,11 +647,21 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
         return;
     };
     let scene = &(*raw.cast::<Held>()).scene;
+    // A row's frame is relative to its card. The gesture uses list coordinates.
+    let slot = |mut id, list| {
+        let node = &scene.item(id)?.node;
+        let mut y = node.y;
+        loop {
+            id = scene.parent(id)?;
+            if id == list {
+                return Some((y, node.height));
+            }
+            y += scene.item(id)?.node.y;
+        }
+    };
     for (row, text) in scene.rows::<exact_scene::Reorder>().values() {
         let (row_y, row_height) = if row.role == 1 {
-            scene
-                .item(row.row_node)
-                .map_or((0.0, 0.0), |item| (item.node.y, item.node.height))
+            slot(row.row_node, row.parent_list).unwrap_or_default()
         } else {
             (row.first_y, 0.0)
         };

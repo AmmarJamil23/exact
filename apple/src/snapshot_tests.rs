@@ -571,10 +571,77 @@ fn gesture_reorder_sync_reads_only_through_visitor_never_casting_held() {
     }
 }
 
+#[cfg(exact_native)]
+fn reorder_item(
+    node: u32,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    children: Vec<u32>,
+) -> exact_scene::Item {
+    exact_scene::Item {
+        node: exact_scene::Node {
+            node,
+            generation: 1,
+            kind: exact_scene::Kind::Box as u32,
+            x,
+            y,
+            width,
+            height,
+            ..Default::default()
+        },
+        children,
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn snapshot_visit_reorders_measures_from_the_list() {
+    use exact_scene::{Producer, Reorder, Tables};
+    unsafe extern "C" fn collect(
+        ctx: *mut c_void,
+        row: *const ExactReorderRow,
+        _: *const u8,
+        _: usize,
+    ) {
+        *ctx.cast::<(f32, f32)>() = ((*row).row_y, (*row).row_height);
+    }
+
+    // The list starts 17 points down. A fixed section and a header precede this card.
+    let mut tables = Tables {
+        roots: vec![1],
+        items: vec![
+            reorder_item(1, 0., 17., 320., 360., vec![2]),
+            reorder_item(2, 0., 90., 320., 230., vec![3]),
+            reorder_item(3, 0., 32., 320., 180., vec![4]),
+            reorder_item(4, 0., 60., 320., 60., vec![]),
+        ],
+        ..Default::default()
+    };
+    tables
+        .sides
+        .reorders
+        .insert(4, (Reorder::new(4, 1, 1, 4, 0, 1, 0, 0.), "Beta".into()));
+    let revision = Producer::new(1, 1)
+        .unwrap()
+        .walked(tables)
+        .unwrap()
+        .unwrap();
+    let mut slot = (0f32, 0f32);
+    unsafe {
+        let snap = exact_snapshot_create();
+        assert!(exact_snapshot_apply(snap, (&raw const revision).cast()));
+        exact_snapshot_visit_reorders(snap, (&raw mut slot).cast(), Some(collect));
+        exact_snapshot_free(snap);
+    }
+    assert_eq!(slot, (182., 60.));
+}
+
 #[cfg(all(exact_native, feature = "gestures"))]
 #[test]
 fn session_snapshot_visit_reorders_syncs_empty_and_populated_scenes() {
-    use exact_scene::{Item, Kind, Node, Producer, Reorder, Tables};
+    use exact_scene::{Producer, Reorder, Tables};
     extern "C" fn query_list(_ctx: *mut c_void, list: u32, out: *mut f64) -> bool {
         let g = unsafe { core::slice::from_raw_parts_mut(out, 9) };
         let x = if list == 30 { 360. } else { 0. };
@@ -590,15 +657,7 @@ fn session_snapshot_visit_reorders_syncs_empty_and_populated_scenes() {
     let empty = producer
         .walked(Tables {
             roots: vec![1],
-            items: vec![Item {
-                node: Node {
-                    node: 1,
-                    generation: 1,
-                    kind: Kind::Box as u32,
-                    ..Default::default()
-                },
-                children: vec![],
-            }],
+            items: vec![reorder_item(1, 0., 0., 0., 0., vec![])],
             ..Default::default()
         })
         .unwrap()
@@ -614,134 +673,29 @@ fn session_snapshot_visit_reorders_syncs_empty_and_populated_scenes() {
     let mut tables = Tables {
         roots: vec![10, 30],
         items: vec![
-            Item {
-                node: Node {
-                    node: 10,
-                    generation: 1,
-                    kind: Kind::Box as u32,
-                    width: 320.0,
-                    height: 200.0,
-                    ..Default::default()
-                },
-                children: vec![11, 12],
-            },
-            Item {
-                node: Node {
-                    node: 11,
-                    generation: 1,
-                    kind: Kind::Box as u32,
-                    y: 0.0,
-                    width: 320.0,
-                    height: 44.0,
-                    ..Default::default()
-                },
-                children: vec![21],
-            },
-            Item {
-                node: Node {
-                    node: 12,
-                    generation: 1,
-                    kind: Kind::Box as u32,
-                    y: 44.0,
-                    width: 320.0,
-                    height: 44.0,
-                    ..Default::default()
-                },
-                children: vec![22],
-            },
-            Item {
-                node: Node {
-                    node: 21,
-                    generation: 1,
-                    kind: Kind::Box as u32,
-                    width: 24.0,
-                    height: 24.0,
-                    ..Default::default()
-                },
-                children: vec![],
-            },
-            Item {
-                node: Node {
-                    node: 22,
-                    generation: 1,
-                    kind: Kind::Box as u32,
-                    width: 24.0,
-                    height: 24.0,
-                    ..Default::default()
-                },
-                children: vec![],
-            },
+            reorder_item(10, 0., 0., 320., 200., vec![11, 12]),
+            reorder_item(11, 0., 0., 320., 44., vec![21]),
+            reorder_item(12, 0., 44., 320., 44., vec![22]),
+            reorder_item(21, 0., 0., 24., 24., vec![]),
+            reorder_item(22, 0., 0., 24., 24., vec![]),
+            reorder_item(30, 360., 0., 320., 200., vec![]),
         ],
         ..Default::default()
     };
-    tables.items.push(Item {
-        node: Node {
-            node: 30,
-            generation: 1,
-            kind: Kind::Box as u32,
-            x: 360.,
-            width: 320.,
-            height: 200.,
-            ..Default::default()
-        },
-        children: vec![],
-    });
-    tables.sides.reorders.insert(
+    let parts = &mut tables.sides.reorders;
+    parts.insert(
         30,
-        (
-            Reorder {
-                node: 30,
-                role: 0,
-                first_y: 67.5,
-                id_len: 4,
-                ..Default::default()
-            },
-            "doneboard".into(),
-        ),
+        (Reorder::new(30, 0, 0, 0, 0, 0, 4, 67.5), "doneboard".into()),
     );
-    tables.sides.reorders.insert(
+    parts.insert(
         10,
-        (
-            Reorder {
-                node: 10,
-                role: 0,
-                index: 2,
-                id_len: 4,
-                ..Default::default()
-            },
-            "listboard".into(),
-        ),
+        (Reorder::new(10, 0, 0, 0, 0, 2, 4, 0.), "listboard".into()),
     );
-    for (node, idx, key) in [(11u32, 0, "first"), (12, 1, "second")] {
-        tables.sides.reorders.insert(
-            u64::from(node),
-            (
-                Reorder {
-                    node,
-                    role: 1,
-                    parent_list: 10,
-                    row_node: node,
-                    index: idx,
-                    ..Default::default()
-                },
-                key.into(),
-            ),
-        );
-    }
-    for (handle, row_node) in [(21u32, 11), (22, 12)] {
-        tables.sides.reorders.insert(
-            u64::from(handle),
-            (
-                Reorder {
-                    node: handle,
-                    role: 2,
-                    parent_list: 10,
-                    row_node,
-                    ..Default::default()
-                },
-                String::new(),
-            ),
-        );
+    for (index, node, handle, key) in [(0, 11, 21, "first"), (1, 12, 22, "second")] {
+        let row = Reorder::new(node, 1, 10, node, 0, index, 0, 0.);
+        let grip = Reorder::new(handle, 2, 10, node, 0, 0, 0, 0.);
+        parts.insert(u64::from(node), (row, key.into()));
+        parts.insert(u64::from(handle), (grip, String::new()));
     }
     let populated = producer.walked(tables).unwrap().unwrap();
 
