@@ -742,17 +742,13 @@ fn other_kinds(
 }
 
 fn looks_like_length(v: &str) -> bool {
-    let v = v.trim();
-    // A bare zero is a length (`0px`).
-    if v.parse::<f64>().is_ok_and(|n| n == 0.0) {
-        return true;
+    use crate::css::Item;
+    match crate::css::parse(v).as_deref() {
+        Ok([Item::Number(n)]) => *n == 0.0,
+        Ok([Item::Percent(_)]) => true,
+        Ok(items) => crate::measure::inferred(items, &|_| false).is_some(),
+        Err(_) => false,
     }
-    ["px", "rem", "em", "%"].iter().any(|u| {
-        v.strip_suffix(u)
-            .is_some_and(|n| n.trim().parse::<f64>().is_ok())
-    }) || v
-        .split_once('(')
-        .is_some_and(|(name, _)| name.eq_ignore_ascii_case("calc"))
 }
 
 /// The role overrides the mapped tokens mean, each offered alone; none
