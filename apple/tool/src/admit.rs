@@ -65,6 +65,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("prop.navigationDetent", "set `navigationDetent` on a dialog sheet or declare `detents` on the modal route"),
         ("prop.navigationGrabber", "set `navigationGrabber` on a dialog sheet or the keyed root of a sheet route"),
         ("prop.refreshing-target", "attach `refreshing=` only on `<scroll>` or `<list>` nodes"),
+        ("value.style.visibility", r#"To reserve space for a label, put `visibility="hidden"` on an independent, noninteractive `text` leaf. The parent’s background and border stay visible."#),
     ] {
         if raw.contains(key) {
             return (Some(key.into()), Some(hint.into()));
@@ -75,15 +76,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
 
 /// The iOS archive omits the scene colour table, even when the build host has one.
 #[cfg(test)]
-pub(crate) fn ios_links(
-    plan: &Plan,
-    images: bool,
-    tier2: bool,
-    native_hints: bool,
-    scene_admission: bool,
-) -> Result<String, String> {
-    exact_core_link::emit_uikit(plan, images, tier2, native_hints, scene_admission)
-}
+pub(crate) use exact_core_link::emit_uikit as ios_links;
 
 pub(crate) fn paint_sites(
     plan: &Plan,

@@ -1,6 +1,73 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn paste_refusal_distinguishes_text_edits_from_image_attachments() {
+    let app = br#"component App:
+  state v = ""
+  action edit(value: string):
+    v = value
+  action pasted:
+    v = "pasted"
+  view:
+    textarea value=v input=edit paste=pasted aria-label="Note"
+"#;
+    let files = &[("app.contract", app.as_slice())];
+    assert_eq!(run("exact check", files).0.exit_code, 0);
+    let (out, _) = run("exact check ios", files);
+    let error = finding(&out, "handlers.event.paste").unwrap();
+    let range = error.range.as_ref().unwrap();
+    assert_eq!((range.line, range.column), (8, 33));
+    for term in ["input=", "image/*", "change=", "paste"] {
+        assert!(error.message.contains(term), "{error:?}");
+    }
+    let picker = br#"component App:
+  state v = ""
+  action edit(value: string):
+    v = value
+  action picked(files: Picked[]):
+    v = "picked"
+  view:
+    column:
+      textarea value=v input=edit aria-label="Note"
+      input type="file" accept="image/*" multiple change=picked aria-label="Attach images"
+"#;
+    let (out, _) = run("exact check ios", &[("app.contract", picker)]);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+}
+
+#[test]
+fn selectable_label_names_the_wrap_conflict_and_accepts_the_repair() {
+    let label = r#"text "Copy this" user-select="text" font-family="monospace""#;
+    let anywhere = r#" overflow-wrap="anywhere""#;
+    let check = |s: &str| run("exact check ios", &[("app.contract", s.as_bytes())]).0;
+    for (body, at) in [
+        (format!("column{anywhere}:\n      {label}"), (4, 24)),
+        (format!("{label}{anywhere}"), (3, 22)),
+    ] {
+        let app = format!("component App:\n  view:\n    {body}\n");
+        let refused = check(&app);
+        let error = finding(&refused, "value.style.user_select").unwrap();
+        let range = error.range.as_ref().unwrap();
+        assert_eq!((range.line, range.column), at);
+        let rule = &error
+            .related
+            .first()
+            .expect("missing wrap declaration")
+            .range;
+        assert_eq!(&app[rule.start..rule.end], "overflow-wrap");
+        let repair = r#"overflow-wrap="break-word""#;
+        for term in [anywhere.trim(), repair] {
+            assert!(error.message.contains(term), "{error:?}");
+        }
+        let fixed = check(
+            &app.replace(anywhere, "")
+                .replace(label, &format!("{label} {repair}")),
+        );
+        assert_eq!(fixed.exit_code, 0, "{:?}", fixed.findings);
+    }
+}
+
+#[test]
 fn intersect_refusal_points_to_an_admitted_list_edge() {
     let source = r#"component App:
   state count = 10
@@ -289,4 +356,63 @@ export const grants = "net.fetch https://api.example.test";"#;
     let plain = b"component App:\n  view:\n    text \"Ready\"\n";
     let (out, _) = run("exact check ios", &[("app.contract", plain), files[1]]);
     assert!(out.findings.is_empty(), "{:?}", out.findings);
+}
+
+#[test]
+fn account_plan_reports_each_refused_use_instead_of_the_collection() {
+    let app = include_str!("../../../contract/tests/fixtures/account/app.contract").replace(
+        "text profile.subject",
+        r#"text profile.subject user-select="text" overflow-wrap="anywhere""#,
+    );
+    let manifest = include_bytes!("../../../contract/tests/fixtures/account/app.json").as_slice();
+    let check = |s: &str| {
+        let files = [("app.contract", s.as_bytes()), ("app.json", manifest)];
+        run("exact check ios", &files).0
+    };
+    let both = app.replace("column:", "column id=\"status\":").replace(
+        "  action signIn:",
+        "  action signIn:\n    openURL(\"https://example.com/\", \"status\")",
+    );
+    let refused = check(&both);
+    assert_eq!(refused.exit_code, 1);
+    for (key, token) in [
+        ("value.style.user_select", "user-select"),
+        ("command.openURL.reply", "openURL"),
+    ] {
+        let issue = finding(&refused, key).unwrap_or_else(|| panic!("{:?}", refused.findings));
+        let range = issue.range.as_ref().unwrap();
+        assert_eq!(&both[range.start..range.end], token);
+    }
+    assert_eq!(check(&app.replace("anywhere", "break-word")).exit_code, 0);
+}
+
+#[test]
+fn hidden_box_repair_points_to_the_text_leaf() {
+    let check = |container: &str, label: &str| {
+        let app = format!(
+            r#"component App:
+  view:
+    column:
+      column position="absolute" width=10 height=1{container}:
+        text "Gap"{label}
+      text "Today"
+"#
+        );
+        run("exact check ios", &[("app.contract", app.as_bytes())]).0
+    };
+    let hidden = r#" visibility="hidden""#;
+    let out = check(hidden, "");
+    let key = "value.style.visibility";
+    assert_eq!(finding_sites(&out, key), [("app.contract", 4)]);
+    let hint = finding(&out, key)
+        .unwrap()
+        .expected
+        .as_deref()
+        .expect("visibility repair");
+    assert!(
+        hint.contains(hidden.trim()) && hint.contains("`text`") && hint.contains("border"),
+        "{hint}"
+    );
+    let fixed = check("", hidden);
+    assert_eq!(fixed.exit_code, 0, "{:?}", fixed.findings);
 }

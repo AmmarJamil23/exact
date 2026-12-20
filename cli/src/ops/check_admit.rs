@@ -154,6 +154,26 @@ fn module_consequence(
         .is_some_and(|row| missing(plan.sources[row.source.0 as usize].name))
 }
 
+fn selection_wrap(plan: &Plan, sites: &BTreeSet<AdmissionSite>) -> Option<usize> {
+    use exact_core_plan::{ancestor_nodes, selectable_text, tier2_text_promotions};
+    let wraps: BTreeSet<_> = tier2_text_promotions(plan, &Default::default())
+        .into_iter()
+        .filter_map(|s| (s.property == "overflow_wrap").then_some(s.node))
+        .collect();
+    if wraps.is_empty() {
+        return None;
+    }
+    sites.iter().find_map(|site| match *site {
+        AdmissionSite::NodeBinding(id, _) if selectable_text::<{ u32::MAX }>(plan, id) => {
+            ancestor_nodes(plan, Some(id), None)
+                .into_iter()
+                .find(|n| wraps.contains(&n.0))
+                .map(|n| n.0 as usize)
+        }
+        _ => None,
+    })
+}
+
 /// Emit ranged per-construct diagnostics for a `core-plan` admission refusal.
 pub(super) fn push_admission_missing(
     ctx: &AdmissionContext<'_>,
@@ -174,14 +194,17 @@ pub(super) fn push_admission_missing(
         if key == "modules.send" && module.is_some() {
             continue;
         }
-        let ranges = match admission_sites.get(key) {
+        let sites = admission_sites.get(key);
+        let ranges = match sites {
             Some(ids) => mapped_ranges(ctx, &sources, ids),
             None => ranges_for_key(ctx, &sources, key),
         };
-        let hint = if key == "regions.container"
-            && !ranges.is_empty()
-            && !admission_sites.contains_key(key)
-        {
+        let wrap = sites
+            .filter(|_| ctx.host == "ios" && key == "value.style.user_select")
+            .and_then(|ids| selection_wrap(ctx.plan, ids));
+        let hint = if wrap.is_some() {
+            Some(r#"For native selection on a standalone label, remove `overflow-wrap="anywhere"` from the label and its containers. To wrap long words, try `overflow-wrap="break-word"` on the selectable label. This can increase its minimum width."#.into())
+        } else if key == "regions.container" && !ranges.is_empty() && sites.is_none() {
             Some("Wrap the root `svg` in a `column`. The conditional selects whole drawings and needs a stable parent.".into())
         } else {
             guidance_for(key).or_else(|| binding_repair(key).map(String::from))
@@ -193,7 +216,11 @@ pub(super) fn push_admission_missing(
             msg.push_str("; fix: ");
             msg.push_str(h);
         }
-        let finding = host_finding(msg, Some(key.clone()), hint, ranges);
+        let mut finding = host_finding(msg, Some(key.clone()), hint, ranges);
+        if let Some(range) = wrap.and_then(|i| host_style_range(ctx, &sources, i, "overflow_wrap"))
+        {
+            finding = finding.related(range, "This wrapping rule prevents native text selection.");
+        }
         if let Some((ids, root)) = &mut module {
             if module_consequence(ctx.plan, key, admission_sites, ids) {
                 root.consequences.push(finding);
@@ -347,17 +374,12 @@ fn ranges_for_key(
         };
         return sites.into_iter().filter_map(to_range).collect();
     }
-    let style = key
-        .strip_prefix("style.")
-        .or_else(|| key.strip_prefix("value.style."))
-        .and_then(style_id_by_key)
-        .map(|id| (BindingKind::Style, id as u16));
-    let binding = style.or_else(|| {
-        let name = key
-            .strip_prefix("prop.")
-            .or_else(|| key.strip_prefix("value.prop."))?;
-        prop_id_by_key(name).map(|id| (BindingKind::Prop, id))
-    });
+    let name = key.strip_prefix("value.").unwrap_or(key);
+    let binding = match name.split_once('.') {
+        Some(("style", s)) => style_id_by_key(s).map(|id| (BindingKind::Style, id as u16)),
+        Some(("prop", s)) => prop_id_by_key(s).map(|id| (BindingKind::Prop, id)),
+        _ => None,
+    };
     if let Some((kind, wire)) = binding {
         let ids = ctx
             .plan
@@ -436,62 +458,49 @@ fn mapped_ranges(
     sources: &BTreeMap<&Path, &str>,
     ids: &BTreeSet<AdmissionSite>,
 ) -> Vec<Range> {
+    use AdmissionSite::*;
+    let plan = ctx.plan;
+    let map = ctx.map;
+    let node = |index| map.node(index).map(|(file, (span, _))| (file, span));
+    let binding = |index, id| {
+        let b = plan.binding(id);
+        map.binding_source(index, b.kind, b.id)
+            .or_else(|| node(index))
+    };
     let mut sites = BTreeSet::new();
-    let binding_source = |index: usize, id| {
-        let binding = ctx.plan.binding(id);
-        ctx.map
-            .binding_source(index, binding.kind, binding.id)
-            .or_else(|| ctx.map.node(index).map(|(file, (span, _))| (file, span)))
-    };
-    let node_source = |node: exact_plan::NodesId| {
-        ctx.map
-            .node(node.0 as usize)
-            .map(|(file, (span, _))| (file, span))
-    };
-    for row in ids {
-        match row {
-            AdmissionSite::Node(node) => sites.extend(node_source(*node)),
-            AdmissionSite::Handler(node, handler) => sites.extend(
-                ctx.map
-                    .handler_source(node.0 as usize, ctx.plan.handler(*handler).event)
-                    .or_else(|| node_source(*node)),
-            ),
-            AdmissionSite::ModuleSource(_) | AdmissionSite::Send(_) => {}
-            AdmissionSite::Resource(id) => sites.extend(ctx.map.resource_source(*id)),
-            AdmissionSite::NodeBinding(node, id) => {
-                sites.extend(binding_source(node.0 as usize, *id))
-            }
-            AdmissionSite::Binding(_) => {}
-        }
-    }
-    if ids
-        .iter()
-        .any(|row| matches!(row, AdmissionSite::ModuleSource(_) | AdmissionSite::Send(_)))
-    {
-        sites.extend(call_sites(ctx, all_actions(ctx.plan), |ins, name| {
-            ids.contains(&AdmissionSite::ModuleSource(name))
-                || (ins.op == Opcode::Send && ids.contains(&AdmissionSite::Send(name)))
-        }));
-        for (index, resource) in ctx.plan.resources.iter().enumerate() {
-            if ids.contains(&AdmissionSite::ModuleSource(resource.source)) {
+    let mut calls = false;
+    let mut shared = false;
+    for &site in ids {
+        match site {
+            Node(n) => sites.extend(node(n.0 as usize)),
+            NodeBinding(n, b) => sites.extend(binding(n.0 as usize, b)),
+            Resource(id) => sites.extend(map.resource_source(id)),
+            Handler(n, h) => {
+                let i = n.0 as usize;
                 sites.extend(
-                    ctx.map
-                        .resource_source(exact_plan::ResourcesId(index as u32)),
+                    map.handler_source(i, plan.handler(h).event)
+                        .or_else(|| node(i)),
                 );
             }
+            ModuleSource(_) | Send(_) => calls = true,
+            Binding(_) => shared = true,
         }
     }
-    if ids
-        .iter()
-        .any(|row| matches!(row, AdmissionSite::Binding(_)))
-    {
-        for (idx, node) in ctx.plan.nodes.iter().enumerate() {
-            for id in node
-                .bindings
-                .iter()
-                .filter(|id| ids.contains(&AdmissionSite::Binding(*id)))
-            {
-                sites.extend(binding_source(idx, id));
+    if calls {
+        sites.extend(call_sites(ctx, all_actions(plan), |ins, name| {
+            ids.contains(&ModuleSource(name))
+                || (ins.op == Opcode::Send && ids.contains(&Send(name)))
+        }));
+        for (i, resource) in plan.resources.iter().enumerate() {
+            if ids.contains(&ModuleSource(resource.source)) {
+                sites.extend(map.resource_source(exact_plan::ResourcesId(i as u32)));
+            }
+        }
+    }
+    if shared {
+        for (i, n) in plan.nodes.iter().enumerate() {
+            for id in n.bindings.iter().filter(|id| ids.contains(&Binding(*id))) {
+                sites.extend(binding(i, id));
             }
         }
     }

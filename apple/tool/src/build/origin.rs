@@ -30,17 +30,7 @@ pub(super) fn compile(
     target: Target<'_>,
     compiler_error: impl Fn(Vec<CompileError>) -> Failure,
 ) -> Result<(Plan, SourceMap)> {
-    compile_in(None, source, target, compiler_error)
-}
-
-pub(super) fn compile_in(
-    session: Option<&mut contract::CompileSession>,
-    source: &Path,
-    target: Target<'_>,
-    compiler_error: impl Fn(Vec<CompileError>) -> Failure,
-) -> Result<(Plan, SourceMap)> {
-    compile_for_build_in(session, source, target, false, compiler_error)
-        .map(|(compiled, _)| compiled)
+    compile_for_build(source, target, false, compiler_error).map(|(compiled, _)| compiled)
 }
 
 pub(super) fn compile_for_build(
@@ -112,15 +102,13 @@ pub(super) fn admit_engine(
 }
 
 /// Apply the ordinary standalone iOS build's collection selection to the editor's compiled source.
-pub fn admit_ios_collection(
+pub fn select_ios_collection(
     source: &Path,
     compiled: CompiledCollection,
 ) -> Result<(Plan, SourceMap)> {
     let app = compiled.directory.clone();
-    let (mapped, origin) =
-        select_collection(source, Target::Standalone(&app, false), compiled, false)?;
-    admit_engine(&mapped.0, Some(&origin)).map_err(|why| refusal(source, origin.range, why))?;
-    Ok(mapped)
+    select_collection(source, Target::Standalone(&app, false), compiled, false)
+        .map(|(mapped, _)| mapped)
 }
 
 pub(super) fn select_collection(
@@ -213,11 +201,12 @@ impl Origin {
     }
 
     pub(super) fn window_refusal(self, source: &Path) -> Failure {
-        refusal(
-            source,
-            self.range,
-            "Ordinary Apple builds do not yet carry origin collections. Notebook is the only product supported by the Apple qualification build.".into(),
-        )
+        let repair = "Add `partition account keep-sealed` after `order`, read `exactAccount()` in the root component \
+            and configure `oauth2-pkce` under `auth` in `app.json`. Without sign-in, manage your own storage in an app-owned module.";
+        let message =
+            format!("Ordinary iOS apps need a signed-in account for origin collections. {repair}");
+        let finding = diagnostic(source, self.range, message).expected(repair);
+        Failure::Findings(vec![finding])
     }
 }
 
@@ -235,21 +224,21 @@ pub fn collection_declaration_range(map: &SourceMap) -> Option<Range> {
     })
 }
 
+fn diagnostic(source: &Path, range: Option<Range>, message: String) -> Diagnostic {
+    let mut finding =
+        Diagnostic::new(crate::failure::CHECK_FAILED, message).lost("No Apple app was built.");
+    if range.is_none() {
+        finding.message = format!("{}: {}", source.display(), finding.message);
+    }
+    finding.range = range;
+    finding
+}
+
 fn refusal(source: &Path, range: Option<Range>, message: String) -> Failure {
-    let message = if range.is_some() {
-        message
-    } else {
-        format!("{}: {message}", source.display())
-    };
-    let diagnostic = Diagnostic::new(crate::failure::CHECK_FAILED, message)
-        .lost("No Apple app was built.")
-        .fix(Fix::command(
-            "Use an Apple toolchain that carries this collection on the selected product",
-            Applicability::None,
-            std::env::args(),
-        ));
-    Failure::Findings(vec![match range {
-        Some(range) => diagnostic.range(range),
-        None => diagnostic,
-    }])
+    let fix = Fix::command(
+        "Use an Apple toolchain that carries this collection on the selected product",
+        Applicability::None,
+        std::env::args(),
+    );
+    Failure::Findings(vec![diagnostic(source, range, message).fix(fix)])
 }

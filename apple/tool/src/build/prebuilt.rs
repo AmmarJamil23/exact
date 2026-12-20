@@ -750,10 +750,11 @@ pub(super) fn stamp_with_session<'a>(
         );
     }
     let plan_started = Instant::now();
-    let (plan, map) = origin::compile_in(
+    let ((plan, map), _) = origin::compile_for_build_in(
         compile_session,
         source,
         origin::Target::Resident,
+        false,
         |errors| {
             Failure::Admission(
                 errors
