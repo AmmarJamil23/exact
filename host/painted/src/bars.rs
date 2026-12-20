@@ -446,17 +446,14 @@ impl<D: DataSource> Host<D> {
                     .next()
             });
         let mut wanted: BTreeMap<ViewId, HostCover> = BTreeMap::new();
-        // Where a shell shows the top layer in windows of its own (D10), a
-        // popover is never the page's: it takes no room there, as the web
-        // gives a closed one none. In the page's flow it took its rows'
-        // height, which Shelf's row menu took of the list above it.
+        // Closed popovers take no room in the page. A dialog already has
+        // no box when closed and needs its own box when opened as a modal.
         if self.navigation.top_layer && kernel.has_prop(PropId::Popover) {
             let popovers = kernel.preorder_where(&self.runner.roots(), |_, props| {
                 props.str(PropId::Popover).is_some()
+                    && props.str(PropId::SemanticTag) != Some("dialog")
             });
-            // A closed one that holds a shown one (the menu a shell shows in
-            // its own window, with a tooltip written in it) keeps its box,
-            // out of flow and never drawn, for the shown one to lie in.
+            // Keep the ancestors a shown popover needs for layout.
             let shown = &self.navigation.shown_popovers;
             let holders: BTreeSet<ViewId> = (shown.iter())
                 .flat_map(|id| std::iter::successors(Some(*id), |id| kernel.node(*id)?.parent))

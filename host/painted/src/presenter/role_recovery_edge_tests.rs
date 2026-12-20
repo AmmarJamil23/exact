@@ -1019,11 +1019,9 @@ fn top_layer_dialog_under_hidden_ancestor_recovers_focus() {
     assert_eq!(p.focus(), Some(id(&p, "b")));
     p.key_down(" ", 2.);
     p.run_commands(|| ());
-    assert_eq!(
-        p.focus(),
-        Some(id(&p, "c")),
-        "open dialog under hidden outer container must recover to C"
-    );
+    let c = id(&p, "c");
+    assert_eq!(p.host.route_visibility(c), (false, false));
+    assert_eq!(p.focus(), Some(c), "the remaining tab must receive focus");
 }
 
 use super::super::pump::held_work_tests::Held as HeldRequests;
