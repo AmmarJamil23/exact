@@ -116,3 +116,27 @@ fn data_bake_cannot_turn_a_viewport_declaration_into_a_store_reader() {
     assert_eq!(plan.resources[0], before);
     platform_row(&Plan::new(&plan), &plan.resources[0]).unwrap();
 }
+
+#[test]
+fn web_wrapper_is_present_before_the_first_page_sample() {
+    let source = r#"type Page = { onLine: bool, platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    column:
+      if page.platform == "web" && pending(page) && !current(page) && !page.onLine:
+        text "Web" testId="web"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut plan = Plan::new(&plan);
+    let document = plan.boot("/").unwrap();
+    assert_eq!(document.find_views_by_test_id("web").len(), 1);
+    let page = document.resource("page").unwrap();
+    let name = plan.resources[0].name.0;
+    plan.facts.viewport_bake.insert(name, (page.clone(), false));
+    let adoption = page_platform(&plan, &plan.resources[0]).unwrap();
+    assert!(adoption.contains(&format!(
+        "value:{},enabled:true,pending:true",
+        value(page).unwrap()
+    )));
+}
