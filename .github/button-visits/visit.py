@@ -107,19 +107,33 @@ def main():
     OUT.mkdir()
     ready=apps()
     logged(OUT/"compile.log",*COMMAND,"-destination","generic/platform=iOS Simulator","build-for-testing",timeout=300)
-    ios,=[r for r in json.loads(read(*SIM,"list","runtimes","-j"))["runtimes"]
-          if r["version"]=="27.2" and r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
-          and r["isAvailable"] and "arm64" in r["supportedArchitectures"]]
-    runtime=ios["identifier"]
-    write(OUT/"runtime.json",dict(os=runtime,model=PHONE,build=ios["buildversion"],xcode=read("xcodebuild","-version"),
-        revision=os.environ["GITHUB_SHA"],driver=sha(HERE/"Observe.swift"),commits={k:copies.PINS[k]["source"] for k in ("stock","fixed")}))
+    runtime="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+    inventory=json.loads(read(*SIM,"list","runtimes","-j"))["runtimes"]
+    installed=[r for r in inventory if r["version"]=="27.2" and r["identifier"]==runtime
+               and r["isAvailable"] and "arm64" in r["supportedArchitectures"]]
+    write(OUT/"installed.json",installed)
+    assert installed
+
+    def booted(unit):
+        # Read the OS that booted. A runner can list the same runtime twice.
+        value=read(*SIM,"getenv",unit,"SIMULATOR_ROOT")
+        root=Path(value)
+        assert root.is_absolute() and len(root.parts)>2
+        info=plistlib.loads((root/"System/Library/CoreServices/SystemVersion.plist").read_bytes())
+        build=info["ProductBuildVersion"]
+        assert info["ProductVersion"]=="27.2" and build in {r["buildversion"] for r in installed}
+        return build
     used={uuid.UUID(d["udid"]) for group in devices().values() for d in group}
     errors={}
     with fresh_phone(OUT/"template",runtime,used) as template:
+        build=booted(template)
+        write(OUT/"runtime.json",dict(os=runtime,model=PHONE,build=build,xcode=read("xcodebuild","-version"),
+            revision=os.environ["GITHUB_SHA"],driver=sha(HERE/"Observe.swift"),commits={k:copies.PINS[k]["source"] for k in ("stock","fixed")}))
         logged(OUT/"shutdown.log",*SIM,"shutdown",template,timeout=300)
         for category in ("accessibility-extra-large","large"):
             dest=OUT/category
             with fresh_phone(dest,runtime,used,template) as unit:
+                assert booted(unit)==build
                 logged(dest/"size.log",*SIM,"ui",unit,"content_size",category,timeout=120)
                 height="native"
                 for role in ("native","stock","fixed","stock-copy","fixed-copy"):
