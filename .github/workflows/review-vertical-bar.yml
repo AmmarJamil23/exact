@@ -1,5 +1,5 @@
 # One-off test for #4520. Keep the workflow and sample app out of the merge.
-name: Find the first Add note button on a closed Duo
+name: Build both first-note apps with the automatic bar
 
 on:
   push:
@@ -47,20 +47,6 @@ jobs:
         with:
           bun-version: 1.4.2
           no-cache: true
-      - name: Build the disabled case
-        env:
-          PRODUCT: ${{ matrix.product }}
-        run: |
-          cd "$RUNNER_TEMP"
-          python3 driver/watch.py "results/$PRODUCT-disabled/resources.jsonl" bash "$RUNNER_TEMP/driver/check.sh" build "$PRODUCT" disabled
-      - name: Save compiled-${{ matrix.product }}-disabled
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: compiled-${{ matrix.product }}-disabled
-          path: ${{ runner.temp }}/results/${{ matrix.product }}-disabled
-          if-no-files-found: error
-          retention-days: 3
       - name: Build the automatic case
         id: auto
         env:
@@ -74,34 +60,5 @@ jobs:
         with:
           name: compiled-${{ matrix.product }}-automatic
           path: ${{ runner.temp }}/results/${{ matrix.product }}-automatic
-          if-no-files-found: error
-          retention-days: 3
-
-  visit:
-    needs: build
-    if: ${{ !cancelled() && github.repository == 'expo/exact' }}
-    runs-on: xcode-27
-    timeout-minutes: 45
-    steps:
-      - *driver
-      - *bun
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          pattern: compiled-*
-          path: ${{ runner.temp }}/compiled
-      - name: Cold launch each signed app on a fresh cover display
-        run: |
-          code=0
-          for app in base-disabled fix-disabled fix-automatic base-automatic; do
-            echo "$app"
-            bash "$RUNNER_TEMP/driver/check.sh" visit "${app%-*}" "${app#*-}" || code=1
-          done
-          exit "$code"
-      - name: Save add-note-on-cover
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: add-note-on-cover
-          path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3

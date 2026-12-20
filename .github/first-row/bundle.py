@@ -20,6 +20,7 @@ def call(*args):
 
 
 def inventory(bundle, expected):
+    bundle = bundle.resolve(strict=True)
     info = plistlib.loads((bundle / "Info.plist").read_bytes())
     require(info["CFBundleIdentifier"] == expected, "Wrong app")
     platforms = info.get("CFBundleSupportedPlatforms")
