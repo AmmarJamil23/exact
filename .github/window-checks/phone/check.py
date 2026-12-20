@@ -91,7 +91,10 @@ def iphone(name, version, device_type="iPhone-17"):
         run(*CTL, "bootstatus", device, "-b", timeout=360)
         yield device
     finally:
-        run(*CTL, "delete", device, timeout=120)
+        try:
+            sp.run([*CTL, "shutdown", device], timeout=120, check=False)
+        finally:
+            run(*CTL, "delete", device, timeout=240)
 
 
 def capture(device, folder, bundle, identifier):

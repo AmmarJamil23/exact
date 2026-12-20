@@ -1,5 +1,5 @@
 # One-off test for #6819. Keep the workflow out of the merge.
-name: Check which view covers the pressed row on iOS 27.1
+name: Find the view above the pressed row on iOS 27.1
 
 on:
   push:

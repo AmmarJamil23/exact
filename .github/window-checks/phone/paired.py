@@ -47,11 +47,39 @@ def pack(src, dest):
     return dict(bytes=src.stat().st_size, sha256=original)
 
 
+def viewer(device, dest):
+    url = f"devices://device/open?id={device}"
+    info = {}
+    try:
+        def command(*args):
+            return sp.run(args, check=True, capture_output=True, text=True, timeout=30).stdout.strip()
+        import plistlib
+        app = Path(command(WINDOW, "--resolve", url))
+        info["path"] = str(app)
+        if app.name.lower().replace(" ", "") not in ("devicehub.app", "devices.app", "simulator.app"):
+            return None
+        command("codesign", "--verify", "-R", "anchor apple", app)
+        bundle = plistlib.loads((app/"Contents/Info.plist").read_bytes())["CFBundleIdentifier"]
+        require(bundle, "Missing viewer ID")
+        info["bundle"] = bundle
+        command("open", "-a", app, url)
+        return bundle
+    except (sp.SubprocessError, OSError, ValueError, KeyError) as error:
+        info["error"] = str(error)
+        return None
+    finally:
+        write(dest/"viewer.json", info)
+
+
 @contextmanager
-def host_window(name, dest):
+def host_window(name, dest, bundle):
+    if bundle is None:
+        write(dest/"capture.json", dict(skipped=True, reason="No viewer. See viewer.json."))
+        yield
+        return
     with TemporaryDirectory() as tmp, (dest/"capture.txt").open("xb") as stderr:
         window = Path(tmp)
-        with sp.Popen([WINDOW, name], cwd=window, stdin=sp.PIPE, stdout=sp.PIPE, stderr=stderr) as proc:
+        with sp.Popen([WINDOW, name, bundle], cwd=window, stdin=sp.PIPE, stdout=sp.PIPE, stderr=stderr) as proc:
             ready = False
             skipped = False
             try:

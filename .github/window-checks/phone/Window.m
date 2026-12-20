@@ -6,7 +6,7 @@
 
 // The filter selects just our named Simulator window. Store changed frames
 // losslessly, without IOSurface padding. Log the clock even for idle frames.
-static NSString *const simulator = @"com.apple.iphonesimulator";
+static NSString *simulator;
 static size_t width, height, bytes;
 static unsigned images;
 static double tickSeconds;
@@ -127,7 +127,16 @@ static void findWindow(NSString *name, int attempts) {
 
 int main(int argc, char **argv) {
   @autoreleasepool {
-    FRONT_CHECK(argc == 2);
+    FRONT_CHECK(argc == 3);
+    if (!strcmp(argv[1], "--resolve")) {
+      NSURL *device = [NSURL URLWithString:[NSString stringWithUTF8String:argv[2]]];
+      NSURL *viewer = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:device];
+      if (!viewer) return 77;
+      puts(viewer.fileSystemRepresentation);
+      return 0;
+    }
+    simulator = [NSString stringWithUTF8String:argv[2]];
+    FRONT_CHECK(simulator.length);
     if (!CGPreflightScreenCaptureAccess()) {
       fputs("No screen recording access\n", stderr);
       return 77;

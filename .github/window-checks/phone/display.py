@@ -11,7 +11,7 @@ from check import CTL, RESULTS, gestures, iphone, prepare_gestures, run, write
 from watch import fold_cover, hinge_tool, products, require, sha
 
 
-from paired import LAYERS, WINDOW, build, host_window, pack
+from paired import LAYERS, WINDOW, build, host_window, pack, viewer
 from check import device_name
 
 
@@ -24,7 +24,7 @@ def size(png):
     return struct.unpack(">II", png[16:24])
 
 
-def trial(device, flags, bounds, app, dest, variant):
+def trial(device, flags, bounds, app, dest, variant, bundle):
     app_id = "org.example.rows"
     def container(kind):
         return Path(sp.check_output([*CTL, "get_app_container", device, app_id, kind], text=True).strip())
@@ -52,7 +52,7 @@ def trial(device, flags, bounds, app, dest, variant):
             env["TEST_RUNNER_ROW_PROBE"] = str(path)
         write(dest/"visit.json", dict(executable=expected, probe=probe, screen=bounds, started=clock()))
         try:
-            with host_window(device_name(), dest):
+            with host_window(device_name(), dest, bundle):
                 gestures(device, flags, folder=dest, first=True, film=variant == "recorded",
                          drive=lambda *a, **kw: run(*a, **kw, env=env, timeout=480))
         finally:
@@ -97,8 +97,7 @@ def main():
     write(RESULTS/"measuring-tools.json", {p.name: sha(p.read_bytes()) for p in (LAYERS, WINDOW)})
     with iphone("paired", "27.1", "iPhone-Duo") as device:
         # Bring forward only this runner's synthetic phone.
-        simulator = Path(os.environ["DEVELOPER_DIR"])/"Applications/Simulator.app"
-        run("open", "-a", simulator, "--args", "-CurrentDeviceUDID", device)
+        bundle = viewer(device, RESULTS)
         flags = fold_cover(device, RESULTS, helper)
         bounds = size((RESULTS / "cover.png").read_bytes())
         require(bounds[0] < bounds[1], "Cover is sideways")
@@ -107,7 +106,7 @@ def main():
                 dest = RESULTS / f"{arm}-{variant}"
                 try:
                     print(dest.name, flush=True)
-                    trial(device, flags, bounds, apps[arm], dest, variant)
+                    trial(device, flags, bounds, apps[arm], dest, variant, bundle)
                 except Exception:
                     traceback.print_exc()
                     errors[dest.name] = traceback.format_exc()
