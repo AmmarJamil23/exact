@@ -642,7 +642,18 @@ pub fn bake_platform(
     compile: impl FnOnce(&[CapturedModule]) -> Result<Vec<u8>, String>,
     validate: impl FnOnce(&[u8]) -> Result<BTreeSet<(ShaderKey, [u8; 32])>, String>,
 ) -> Result<(Vec<u8>, [u8; 32]), String> {
-    let captured = spec.with_assets(|s| capture_shaders_inner(s, caps, format))?;
+    spec.with_assets(|s| bake_asset_platform(s, caps, format, compile, validate))
+}
+
+/// Like [`bake_platform`], with producers and a world that borrow the same assets.
+pub fn bake_asset_platform(
+    spec: &AssetBakeSpec<'_>,
+    caps: Capabilities,
+    format: Format,
+    compile: impl FnOnce(&[CapturedModule]) -> Result<Vec<u8>, String>,
+    validate: impl FnOnce(&[u8]) -> Result<BTreeSet<(ShaderKey, [u8; 32])>, String>,
+) -> Result<(Vec<u8>, [u8; 32]), String> {
+    let captured = capture_shaders_inner(spec, caps, format)?;
     let manifest = compile(&captured.modules)?;
     if validate(&manifest)? != captured.expected_pairs() {
         return Err(format!(

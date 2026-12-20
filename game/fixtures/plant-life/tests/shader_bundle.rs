@@ -284,9 +284,27 @@ fn plant_life_textured_dual_family_assets_and_model_shaders_verify_end_to_end() 
     );
     let textured_expected =
         capture_shaders_with_assets(&textured_spec, target).expect("capture textured");
+    // The package borrows the same catalogue and selects its own texture family.
+    let caps = target.capabilities() | Capabilities::TEXTURE_COMPRESSION_ASTC;
+    let (_, baked) = ShaderKeys::decode(&textured.bundle).unwrap();
+    let (bundle, digest) = exact_game_bake::bake_asset_platform(
+        &textured_spec,
+        caps,
+        target.target_format(),
+        |modules| {
+            assert!(modules == textured_expected.modules);
+            Ok(baked.to_vec())
+        },
+        |manifest| {
+            assert!(manifest == baked);
+            Ok(textured_expected.expected_pairs())
+        },
+    )
+    .unwrap();
+    assert_eq!(digest, textured.bundle_sha256);
     let verified = verify_bundle_with_captured(
         "plant-life",
-        &textured.bundle,
+        &bundle,
         &textured_expected,
         target,
         validator.as_ref(),
