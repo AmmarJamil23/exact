@@ -849,6 +849,20 @@ fn gated_device_fact_is_lifted_per_instance_and_hoisted_refreshes_rewrite() {
 }
 
 #[test]
+fn lifting_an_only_component_reuses_its_expanded_action_body() {
+    let file = crate::parse(
+        "component App\n  state n = 0\n  action inc\n    n = n + 1\n  action tap\n    inc()\n  view\n    text n.toString()\n",
+    )
+    .unwrap();
+    let (called, errors) = super::calls::expand_file(&file);
+    assert!(errors.is_empty());
+    let body = called.components[0].actions[1].body.as_ptr();
+    let (expanded, errors) = super::calls::lift(called, true, Default::default());
+    assert!(errors.is_empty());
+    assert_eq!(expanded.root.actions[1].body.as_ptr(), body);
+}
+
+#[test]
 fn an_oversized_dispatcher_is_explained_before_any_body_is_copied() {
     let mut src = String::from("component App\n  state n = 0\n  action move(by: number)\n");
     src += &"    n = by\n".repeat(61);

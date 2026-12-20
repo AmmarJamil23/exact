@@ -20,6 +20,7 @@ use crate::ast::{
 };
 use crate::notfound::{implicit_notfound, implicit_notfound_view};
 use crate::parser::SyntaxError;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -332,8 +333,9 @@ pub fn expand_selective_sites(
             ascribe_use_args(&mut c.view, file, &declarations);
         }
     }
+    let source = Cow::Borrowed(&called);
     let (mut expanded, mut errors) =
-        expand_prepared(&called, capture_callers, false, Some(compiled), sites);
+        expand_prepared(source, capture_callers, false, Some(compiled), sites);
     expanded.body_instances = body_instances;
     ascribe_use_args(&mut expanded.root.view, file, &declarations);
     calls::hygiene(&mut expanded.root.actions, &records);
@@ -420,18 +422,27 @@ fn expand_with_sites(
     // 1089 D7): lifting then substitutes caller and callee alike.
     let (called, mut called_errors) = calls::expand_file(file);
     let (expanded, mut errors) =
-        expand_prepared(&called, capture_callers, typed_props, compiled, None);
+        expand_prepared(called, capture_callers, typed_props, compiled, None);
     called_errors.append(&mut errors);
     (expanded, called_errors)
 }
 
 fn expand_prepared(
-    file: &File,
+    mut called: Cow<'_, File>,
     capture_callers: bool,
     typed_props: bool,
     compiled: Option<&BTreeSet<String>>,
     compiled_sites: Option<&BTreeSet<(String, crate::Span)>>,
 ) -> (Expanded, Vec<SyntaxError>) {
+    // With no children, lifting needs the expanded actions only in the
+    // result. Keep the original declarations for child uses (LLP 1268.000).
+    let actions = match &mut called {
+        Cow::Owned(file) if file.components.len() == 1 => {
+            Some(std::mem::take(&mut file.components[0].actions))
+        }
+        _ => None,
+    };
+    let file = &*called;
     let Some(source) = file.components.first() else {
         return (
             Expanded::default(),
@@ -454,7 +465,7 @@ fn expand_prepared(
         derives: source.derives.clone(),
         resources: source.resources.clone(),
         mutations: source.mutations.clone(),
-        actions: source.actions.clone(),
+        actions: actions.unwrap_or_else(|| source.actions.clone()),
         tasks: source.tasks.clone(),
         sequences: source.sequences.clone(),
         tools: source.tools.clone(),

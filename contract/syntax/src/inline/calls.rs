@@ -244,6 +244,20 @@ pub fn expand_file(file: &File) -> (Cow<'_, File>, Vec<SyntaxError>) {
     (out, errors)
 }
 
+/// Lift the result of [`expand_file`] after checking the children. The type
+/// checker can give up the expanded file when there are no children.
+pub fn lift(
+    called: Cow<'_, File>,
+    capture_callers: bool,
+    unexpanded: BTreeSet<String>,
+) -> (super::Expanded, Vec<SyntaxError>) {
+    let compiled = (!unexpanded.is_empty()).then_some(&unexpanded);
+    let (mut expanded, errors) =
+        super::expand_prepared(called, capture_callers, false, compiled, None);
+    expanded.unexpanded = unexpanded;
+    (expanded, errors)
+}
+
 /// Resolve every marked prop and inject call in the lifted `actions`, in
 /// place: the owner's statements, run where the call stands.
 pub(super) fn resolve(
