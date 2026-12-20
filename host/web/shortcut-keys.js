@@ -200,14 +200,10 @@ export function radioArrow(root, event) {
   return true;
 }
 
-/** LLP 1166.000 D6, as Kernel::role_recovery_order and role_recover. A disappearing
- * member can no longer tell us its neighbours. Keep the order across this update
- * only, and check the surviving group and members again after host commands. */
+/** LLP 1166.000 D6: keep the old order and recheck survivors after host commands. */
 export function removalRecovery(root, groupOf) {
   let intent = 0, watchedId;
-  // A focus handler can commit again, even leaving the body focused by the
-  // time the outer commit resumes. An explicit blur of the removed node wins too.
-  // A target can blur itself during focus, before the browser delivers focusin.
+  // A focus handler can blur its target or commit again before focusin.
   document.addEventListener("focus", () => intent++, true);
   return {
     focusIntent(name, args) {
@@ -233,7 +229,9 @@ export function removalRecovery(root, groupOf) {
         if (modal && !modal.contains(group)) return;
         const current = new Set(members(group));
         for (const el of order) {
-          if (!current.has(el) || !eligible(el) || !menuRowFocusable(el)) continue;
+          if (!current.has(el) || !eligible(el)) continue;
+          if (role === "tablist" || role === "radiogroup") rove(current, el);
+          else if (!menuRowFocusable(el)) continue;
           el.focus();
           if (before !== intent || document.activeElement !== document.body) break;
         }
