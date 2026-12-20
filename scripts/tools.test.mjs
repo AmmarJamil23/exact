@@ -3,7 +3,7 @@ import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -313,7 +313,7 @@ test.skipIf(process.platform === 'win32')('exact contract forma serve asks for t
   } finally { m.done(); }
 });
 
-test('a set match is rehashed before it can displace a fresh debug compiler', () => {
+test('replacing an input at the same size and mtime invalidates a set with or without a debug compiler', () => {
   mkdirSync(resolve(ROOT, 'target'), { recursive: true });
   const dir = mkdtempSync(resolve(ROOT, 'target', 'exact-input-'));
   const input = resolve(dir, 'source.rs'), file = `target/${basename(dir)}/source.rs`;
@@ -323,13 +323,13 @@ test('a set match is rehashed before it can displace a fresh debug compiler', ()
   try {
     const debug = debugCompiler(m.env.HOME, 'contract', input), before = statSync(input);
     assert.equal(fromSet('contract', 'built', m.env)?.path, m.bin('contract'));
-    const stamp = JSON.parse(readFileSync(resolve(m.env.CARGO_TARGET_DIR, 'tools/contract.json'), 'utf8'));
-    assert.equal(stamp.entry, dirname(m.bin('contract')));
-    writeFileSync(input, 'new');
+    assert.equal(JSON.parse(readFileSync(resolve(m.env.CARGO_TARGET_DIR, 'tools/contract.json'), 'utf8')).entry, dirname(m.bin('contract')));
+    writeFileSync(input + '.next', 'new');
+    renameSync(input + '.next', input);
     utimesSync(input, before.atime, before.mtime);
-    assert.equal(statSync(input).mtimeMs, before.mtimeMs);
-    assert.equal(statSync(input).size, before.size);
-    assert.equal(compilerFrom('contract', `${debug}-absent`, m.env)?.path, m.bin('contract'));
+    const { mtimeMs, size } = statSync(input);
+    assert.deepEqual([mtimeMs, size], [before.mtimeMs, before.size]);
+    assert.equal(compilerFrom('contract', `${debug}-absent`, m.env), null);
     assert.deepEqual(compilerFrom('contract', debug, m.env), { path: debug, set: null });
     assert.equal(compilerFrom('contract', `${debug}-absent`, m.env, { rehash: true }), null);
   } finally { m.done(); rmSync(dir, { recursive: true, force: true }); }
