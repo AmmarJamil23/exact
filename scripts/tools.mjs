@@ -62,7 +62,8 @@ const short = (commit) => commit?.slice(0, 12) ?? 'an unknown commit';
 /** Whether this machine cannot build exact2's Rust: no `cargo`, or not the pinned toolchain (D5). */
 export function rustMissing(env = process.env) {
   if (!cargoOnPath({ ...env }, home(env))) return true;
-  return !existsSync(resolve(env.RUSTUP_HOME ?? resolve(home(env), '.rustup'), 'toolchains', `${pin()}-${hostTriple()}`));
+  const bin = resolve(env.RUSTUP_HOME ?? resolve(home(env), '.rustup'), 'toolchains', `${pin()}-${hostTriple()}`, 'bin');
+  return !Bun.which(resolve(bin, 'cargo' + EXE)) || !Bun.which(resolve(bin, 'rustc' + EXE));
 }
 
 /** Whether a fetched set may run here: only where Rust is missing, or where `EXACT_TOOLS_ORIGIN` names an origin;

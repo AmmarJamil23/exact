@@ -18,22 +18,23 @@ import { EXE } from './paths.mjs';
 const pin = Bun.TOML.parse(readFileSync(resolve(ROOT, 'rust-toolchain.toml'), 'utf8')).toolchain.channel;
 const sha = (text) => createHash('sha256').update(text).digest('hex');
 
-/** A machine: a HOME whose cache holds the sets `sets` describes, and whether it has Rust (a `cargo` on PATH and the
- * pinned toolchain). */
-function machine(sets, { rust, crates = ['contract'] }) {
+function machine(sets, { rust, crates = ['contract'], suffix = '' }) {
   const home = mkdtempSync(resolve(tmpdir(), 'exact-tools-')), bin = resolve(home, 'bin');
   const cache = resolve(home, '.cache/exact/tools', hostTriple());
   mkdirSync(bin);
   if (rust) {
-    writeFileSync(resolve(bin, process.platform === 'win32' ? 'cargo.exe' : 'cargo'), '', { mode: 0o755 });
-    mkdirSync(resolve(home, '.rustup/toolchains', `${pin}-${hostTriple()}`), { recursive: true });
+    const pinned = resolve(home, '.rustup/toolchains', `${pin}-${hostTriple()}`, 'bin');
+    mkdirSync(pinned, { recursive: true });
+    for (const tool of [resolve(bin, 'cargo'), resolve(pinned, 'cargo'), resolve(pinned, 'rustc')])
+      writeFileSync(tool + EXE, '', { mode: 0o755 });
   }
   sets.forEach(({ source, inputs, commit, verifiedBuild = source === 'built' }, i) => {
     const dir = resolve(cache, `set${i}`);
     mkdirSync(dir, { recursive: true });
     const products = Object.fromEntries(crates.map(crate => {
-      writeFileSync(resolve(dir, crate), '', { mode: 0o755 });
-      return [crate, { file: crate, crate, inputs, closure: lockClosure(ROOT, crate), workspace: sha(JSON.stringify(workspaceManifest(ROOT))) }];
+      const file = crate + suffix;
+      writeFileSync(resolve(dir, file), '', { mode: 0o755 });
+      return [crate, { file, crate, inputs, closure: lockClosure(ROOT, crate), workspace: sha(JSON.stringify(workspaceManifest(ROOT))) }];
     }));
     writeFileSync(resolve(dir, 'manifest.json'), JSON.stringify({ version: 1, triple: hostTriple(), commit, source, ...(verifiedBuild ? { verifiedBuild } : {}), built: i, products }));
   });
@@ -771,10 +772,15 @@ test('web setup accepts a complete matching tool set for a Contract app and keep
 }, 60000);
 
 test('a fetched compiler needs matching inputs and either missing Rust or an explicit origin other than none', () => {
-  for (const [rust, origin, taken] of [[true, undefined, false], [true, 'https://tools.example', true], [false, undefined, true], [false, 'none', false]]) {
+  for (const [rust, origin, taken, missing] of [
+    [true, undefined, false], [true, 'https://tools.example', true], [false, undefined, true], [false, 'none', false],
+    [true, undefined, true, 'cargo'], [true, undefined, true, 'rustc'], [true, 'none', false, 'rustc'],
+  ]) {
     const m = machine([ours, [], null, [null]].map(inputs => ({ source: 'fetched', inputs })), { rust });
     try {
-      assert.equal(fromSets('contract', { ...m.env, EXACT_TOOLS_ORIGIN: origin })?.path, taken ? m.bin('contract') : undefined, `rust ${rust}, origin ${origin}`);
+      if (missing) rmSync(resolve(m.env.RUSTUP_HOME, 'toolchains', `${pin}-${hostTriple()}`, 'bin', missing + EXE));
+      const env = origin ? { ...m.env, EXACT_TOOLS_ORIGIN: origin } : m.env;
+      assert.equal(fromSets('contract', env)?.path, taken ? m.bin('contract') : undefined, `rust ${rust}, origin ${origin}, missing ${missing}`);
     } finally { m.done(); }
   }
 }, 60000);
@@ -800,10 +806,6 @@ function onWindows(arch, run) {
 }
 
 for (const [arch, triple] of [['x64', 'x86_64-pc-windows-msvc'], ['arm64', 'aarch64-pc-windows-msvc']]) {
-  test(`Windows ${arch} uses rustup's host triple`, () => onWindows(arch, () => {
-    assert.equal(hostTriple(), triple);
-  }));
-
   test(`Windows ${arch} finds Cargo on Path and in CARGO_HOME`, () => onWindows(arch, () => {
     const home = mkdtempSync(resolve(tmpdir(), 'exact-windows-cargo-'));
     const first = resolve(home, 'empty'), bin = resolve(home, '.cargo/bin');
@@ -822,24 +824,17 @@ for (const [arch, triple] of [['x64', 'x86_64-pc-windows-msvc'], ['arm64', 'aarc
   }));
 
   test(`Windows ${arch} recognizes installed Rust and uses its tool-set cache`, () => onWindows(arch, () => {
-    const home = mkdtempSync(resolve(tmpdir(), 'exact-windows-rust-'));
-    const bin = resolve(home, '.cargo/bin'), toolchain = resolve(home, '.rustup/toolchains', `${pin}-${triple}`);
-    mkdirSync(bin, { recursive: true }); mkdirSync(toolchain, { recursive: true });
-    writeFileSync(resolve(bin, 'cargo.exe'), '', { mode: 0o755 });
-    const env = { USERPROFILE: home, Path: bin };
+    assert.equal(hostTriple(), triple);
+    const m = machine([{ source: 'built', inputs: ours }], { rust: true, suffix: '.exe' });
+    const env = { USERPROFILE: m.env.HOME, Path: m.env.PATH };
     try {
       assert.equal(rustMissing(env), false);
-      const dir = resolve(home, '.cache/exact/tools', triple, 'windows');
-      mkdirSync(dir, { recursive: true });
-      const product = { file: 'contract.exe', crate: 'contract', inputs: ours, closure: lockClosure(ROOT, 'contract'), workspace: sha(JSON.stringify(workspaceManifest(ROOT))) };
-      writeFileSync(resolve(dir, 'contract.exe'), '');
-      writeFileSync(resolve(dir, 'manifest.json'), JSON.stringify({ triple, source: 'built', products: { contract: product } }));
-      assert.equal(fromSet('contract', 'built', env)?.path, resolve(dir, 'contract.exe'));
-      rmSync(toolchain, { recursive: true });
+      assert.equal(fromSet('contract', 'built', env)?.path, m.bin('contract.exe'));
+      rmSync(m.env.RUSTUP_HOME, { recursive: true });
       assert.equal(rustMissing(env), true);
-      rmSync(dir, { recursive: true });
+      rmSync(m.cache, { recursive: true });
       assert.ok(new RustMissing('exact-filesystem', env).message.includes(triple));
-    } finally { rmSync(home, { recursive: true, force: true }); }
+    } finally { m.done(); }
   }));
 }
 

@@ -1252,8 +1252,8 @@ test.skipIf(process.platform === 'win32')("the setup report's Rust row and exact
   const pin = Bun.TOML.parse(readFileSync(resolve(import.meta.dir, '../rust-toolchain.toml'), 'utf8')).toolchain.channel;
   inDir((brew) => {
     writeFileSync(resolve(brew, 'cargo'), `#!/bin/sh\necho 'error: no such command: \`+${pin}\`' >&2\nexit 101\n`, { mode: 0o755 });
-    const proxy = resolve(brew, 'proxy'), rustup = resolve(brew, '.rustup');
-    mkdirSync(proxy); mkdirSync(resolve(rustup, 'toolchains', `${pin}-${hostTriple()}`), { recursive: true });
+    const rustup = resolve(brew, '.rustup'), proxy = resolve(rustup, 'toolchains', `${pin}-${hostTriple()}`, 'bin');
+    mkdirSync(proxy, { recursive: true });
     for (const tool of ['cargo', 'rustup', 'rustc']) writeFileSync(resolve(proxy, tool), `#!/bin/sh\necho '${tool} ${pin}'\n`, { mode: 0o755 });
     const env = { ...process.env, PATH: `${brew}:${proxy}:${process.env.PATH}` };
     assert.equal(spawnSync(resolve(proxy, 'cargo'), [`+${pin}`, '--version'], { env }).status, 0);
