@@ -280,11 +280,16 @@ fn seeded_a_dash_within_rounding_of_a_corner_takes_no_join() {
     let corner = 31.000_002;
     let path = Measured::polyline(&[[0., 8.], [corner, 8.], [34., -2.]], false);
     let between = |path: &Measured, t: Transform| {
-        let mut run = path
+        let mut run = match path
             .walk([0.; 2])
             .segment(31., 31.25, t, &mut Meter::unlimited())
-            .unwrap();
-        tidy(&mut run, t);
+            .unwrap()
+        {
+            Segment::Empty => vec![],
+            Segment::Dot(p) => vec![p],
+            Segment::Run(points) => points,
+        };
+        tidy_with(&mut run, teeny_of(t));
         run
     };
     let dash = |scale: f32| between(&path, Transform([scale, 0., 0., scale, 0., 0.]));

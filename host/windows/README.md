@@ -9,6 +9,22 @@ for the build, tests and file transfers. Wait on Windows. Interactive
 tests need the signed-in desktop and run one at a time. Record
 [private desktop and foreground results separately](../../llp/1197-the-windows-host-in-exact3.rfc.md#d7-native-windows-msvc-ci-by-capability-class-and-m3-platform-order).
 
+## Answer a Contract resource in a packaged app
+
+Embed the trusted plan in the product. Give each window an implementation
+of [Calls](../linux/src/host.rs) and declare the function names it answers
+in [Sources](src/lib.rs). Pass both the plan and the provider to
+`exact_windows::run_with_calls`. The loose-plan runner has no provider.
+
+Copy the arguments a worker needs before returning from `call`.
+Move the `Answer` to the worker and call `give` once with the result
+or an error. The window wakes when the answer arrives. The provider
+owns any permission to access files. A string in a plan cannot grant
+that permission. Keep the provider separate from any plan loader.
+
+[Test without a window](tests/window.rs) with `Display::with_calls`.
+Deliver `Input::Tick` when the wake callback fires.
+
 ## Open a Markdown note
 
 Build the [Notes document](../../apps/notes/document/app.contract) on Windows.

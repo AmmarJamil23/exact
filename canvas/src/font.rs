@@ -16,6 +16,7 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::str::Chars;
 
 /// `fontVariantCaps`'s values; the list's `caps` operand is the index.
 pub const CAPS: [&str; 7] = [
@@ -79,10 +80,35 @@ pub const GENERIC: [&str; 13] = [
     "fangsong",
 ];
 
+/// Chrome treats these generic families as keywords in the font shorthand.
+const GENERIC_KEYWORDS: [&str; 7] = [
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "math",
+];
+
+/// A reserved word can stand alone as a family name only in quotes.
+const RESERVED: [&str; 7] = [
+    "inherit",
+    "initial",
+    "unset",
+    "revert",
+    "revert-layer",
+    "revert-rule",
+    "default",
+];
+
 /// The size relative units resolve against: a detached canvas's default
 /// font, which is what Chrome uses for `em`, `rem`, `%`, `larger` and
 /// `smaller` on a canvas outside a document (LLP 1056 §8.2).
 pub const BASE_SIZE: f64 = 10.0;
+
+/// Chrome caps the resolved size before measuring, drawing or reading it back.
+const MAX_SIZE: f64 = 10000.0;
 
 /// A canvas font: the `font` shorthand's result, with `fontStretch` and
 /// `fontVariantCaps` (which the shorthand also sets) folded in.
@@ -103,20 +129,14 @@ pub struct Font {
     pub size: f64,
     /// The family list, unquoted, in order.
     pub families: Vec<String>,
+    /// Indices of named faces spelled like generic keywords, in list order.
+    pub quoted_generics: Vec<usize>,
 }
 
 impl Default for Font {
     /// `10px sans-serif`.
     fn default() -> Self {
-        Font {
-            style: 0,
-            weight: 400,
-            fractional_weight: false,
-            stretch: 100.0,
-            caps: 0,
-            size: 10.0,
-            families: vec!["sans-serif".into()],
-        }
+        Self::with_families(vec!["sans-serif".into()])
     }
 }
 
@@ -154,6 +174,19 @@ pub(crate) fn push_number(out: &mut String, value: f64) {
 }
 
 impl Font {
+    fn with_families(families: Vec<String>) -> Self {
+        Font {
+            style: 0,
+            weight: 400,
+            fractional_weight: false,
+            stretch: 100.0,
+            caps: 0,
+            size: BASE_SIZE,
+            families,
+            quoted_generics: Vec::new(),
+        }
+    }
+
     /// Chrome's serialisation: `[italic] [weight] [small-caps] <size>px
     /// <families>`, `bold` for 700, nothing for the defaults and for
     /// `fontStretch` (Chrome omits it).
@@ -174,11 +207,12 @@ impl Font {
         }
         push_number(&mut s, self.size);
         s.push_str("px ");
-        for (i, f) in self.families.iter().enumerate() {
+        let mut quoted = self.quoted_generics.iter().copied().peekable();
+        for (i, family) in self.families.iter().enumerate() {
             if i > 0 {
                 s.push_str(", ");
             }
-            push_quoted_family(&mut s, f);
+            write_family(&mut s, family, quoted.next_if_eq(&i).is_some());
         }
         s
     }
@@ -190,60 +224,139 @@ impl Font {
     }
 }
 
-fn push_quoted_family(out: &mut String, f: &str) {
-    let plain = !f.is_empty()
-        && !f.starts_with(|c: char| c.is_ascii_digit())
-        && f.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii());
-    if plain {
-        out.push_str(f);
-    } else {
-        out.push('"');
-        for ch in f.chars() {
-            if ch == '"' {
-                out.push_str("\\\"");
-            } else {
-                out.push(ch);
-            }
-        }
-        out.push('"');
-    }
+fn name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii()
 }
 
-fn tokens(s: &str) -> Option<Vec<&str>> {
-    // Whitespace-separated slices, with quoted strings and `/` / `,` kept whole.
-    let mut out = Vec::with_capacity(8);
-    let mut chars = s.char_indices();
-    let mut start: Option<usize> = None;
-    while let Some((i, c)) = chars.next() {
+fn ident_start(word: &str) -> bool {
+    word.strip_prefix('-')
+        .unwrap_or(word)
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_ascii_digit())
+}
+
+fn write_family(out: &mut String, name: &str, quoted_generic: bool) {
+    if !quoted_generic
+        && !name.starts_with("--")
+        && ident_start(name)
+        && name.chars().all(name_char)
+        && !RESERVED.iter().any(|kw| name.eq_ignore_ascii_case(kw))
+    {
+        out.push_str(name);
+        return;
+    }
+    out.push('"');
+    for c in name.chars() {
         match c {
-            '"' | '\'' => {
-                start.get_or_insert(i);
-                loop {
-                    let (_, d) = chars.next()?;
-                    if d == c {
-                        break;
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\0'..='\x1f' | '\x7f' => {
+                let _ = write!(out, "\\{:x} ", c as u32);
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn css_space(c: char) -> bool {
+    matches!(c, ' ' | '\n' | '\t')
+}
+
+/// Consume an escape after its backslash (CSS Syntax 3 §4.3.7).
+fn escape(chars: &mut Chars<'_>) -> char {
+    let mut code = 0;
+    for i in 0..6 {
+        let Some(digit) = chars.clone().next().and_then(|c| c.to_digit(16)) else {
+            if i == 0 {
+                return chars.next().unwrap_or(char::REPLACEMENT_CHARACTER);
+            }
+            break;
+        };
+        chars.next();
+        code = 16 * code + digit;
+    }
+    if chars.as_str().starts_with(css_space) {
+        chars.next();
+    }
+    char::from_u32(code)
+        .filter(|&c| c != '\0')
+        .unwrap_or(char::REPLACEMENT_CHARACTER)
+}
+
+/// Append a CSS string or one identifier of an unquoted name.
+fn push_word(out: &mut String, word: &str) -> Option<()> {
+    let mut chars = word.chars();
+    let quote = if word.starts_with(['"', '\'']) {
+        chars.next()
+    } else if ident_start(word) {
+        None
+    } else {
+        return None;
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quote.is_some() && chars.as_str().is_empty() => break,
+            '\\' if chars.as_str().starts_with('\n') => {
+                quote?;
+                chars.next();
+            }
+            '\\' => out.push(escape(&mut chars)),
+            _ if Some(c) == quote => break,
+            _ if quote.is_some() || name_char(c) => out.push(c),
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+fn tokens(mut s: &str) -> Option<Vec<&str>> {
+    let mut out = Vec::with_capacity(8);
+    while !s.is_empty() {
+        if let Some(comment) = s.strip_prefix("/*") {
+            s = comment.split_once("*/").map_or("", |(_, tail)| tail);
+            continue;
+        }
+        let mut chars = s.chars();
+        match chars.next()? {
+            c if css_space(c) => {
+                s = chars.as_str().trim_start_matches(css_space);
+                continue;
+            }
+            '/' | ',' => {}
+            quote @ ('"' | '\'') => {
+                // A string can also end at EOF (CSS Syntax 3 §4.3.5).
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\n' => return None,
+                        '\\' => {
+                            escape(&mut chars);
+                        }
+                        _ if c == quote => break,
+                        _ => {}
                     }
                 }
             }
-            c if c.is_whitespace() => {
-                if let Some(a) = start.take() {
-                    out.push(&s[a..i]);
+            mut c => loop {
+                if c == '\\' {
+                    escape(&mut chars);
                 }
-            }
-            '/' | ',' => {
-                if let Some(a) = start.take() {
-                    out.push(&s[a..i]);
+                let Some(next) = chars.clone().next() else {
+                    break;
+                };
+                if css_space(next) || matches!(next, '/' | ',' | '"' | '\'') {
+                    break;
                 }
-                out.push(&s[i..i + 1]);
-            }
-            _ => {
-                start.get_or_insert(i);
-            }
+                c = next;
+                chars.next();
+            },
         }
-    }
-    if let Some(a) = start {
-        out.push(&s[a..]);
+        let rest = chars.as_str();
+        out.push(&s[..s.len() - rest.len()]);
+        s = rest;
     }
     Some(out)
 }
@@ -322,82 +435,59 @@ fn font_size(t: &str) -> Option<f64> {
     (v >= 0.0).then_some(v)
 }
 
-fn families(toks: &[&str]) -> Option<Vec<String>> {
-    let mut out = Vec::with_capacity(2);
-    let mut cur: Vec<&str> = Vec::new();
-    let mut quoted: Option<&str> = None;
-    let mut finish = |cur: &mut Vec<&str>, quoted: &mut Option<&str>| -> Option<()> {
-        if let Some(q) = quoted.take() {
-            if !cur.is_empty() {
+fn families(toks: &[&str], font: &mut Font) -> Option<()> {
+    for words in toks.split(|&t| t == ",") {
+        let (first, rest) = words.split_first()?;
+        let len = first.len() + rest.iter().map(|w| 1 + w.len()).sum::<usize>();
+        let mut name = String::with_capacity(len);
+        push_word(&mut name, first)?;
+        let generic = GENERIC_KEYWORDS
+            .iter()
+            .any(|kw| name.eq_ignore_ascii_case(kw));
+        if first.starts_with(['"', '\'']) {
+            if !rest.is_empty() {
                 return None;
             }
-            out.push(q.to_string());
-            return Some(());
-        }
-        if cur.is_empty() {
+            if generic {
+                font.quoted_generics.push(font.families.len());
+            }
+        } else if generic || name.eq_ignore_ascii_case("-webkit-body") {
+            if !rest.is_empty() {
+                return None;
+            }
+            name.make_ascii_lowercase();
+        } else if rest.is_empty() && RESERVED.iter().any(|kw| name.eq_ignore_ascii_case(kw)) {
             return None;
-        }
-        for w in cur.iter() {
-            if w.starts_with(|c: char| c.is_ascii_digit())
-                || ["inherit", "initial", "unset", "default", "revert"]
-                    .iter()
-                    .any(|kw| w.eq_ignore_ascii_case(kw))
-            {
-                return None;
-            }
-        }
-        if cur.len() == 1 {
-            let word = cur[0];
-            if let Some(&generic) = GENERIC.iter().find(|g| word.eq_ignore_ascii_case(g)) {
-                out.push(generic.to_string());
-            } else {
-                out.push(word.to_string());
-            }
         } else {
-            let name = cur.join(" ");
-            if let Some(&generic) = GENERIC.iter().find(|g| name.eq_ignore_ascii_case(g)) {
-                out.push(generic.to_string());
-            } else {
-                out.push(name);
+            for word in rest {
+                if word.starts_with(['"', '\'']) {
+                    return None;
+                }
+                name.push(' ');
+                push_word(&mut name, word)?;
             }
         }
-        cur.clear();
-        Some(())
-    };
-    for &t in toks {
-        if t == "," {
-            finish(&mut cur, &mut quoted)?;
-            continue;
-        }
-        if t.starts_with('"') || t.starts_with('\'') {
-            if !cur.is_empty() || quoted.is_some() || t.len() < 2 {
-                return None;
-            }
-            quoted = Some(t[1..].strip_suffix(&t[..1])?);
-            continue;
-        }
-        if quoted.is_some() || t == "/" {
-            return None;
-        }
-        cur.push(t);
+        font.families.push(name);
     }
-    finish(&mut cur, &mut quoted)?;
-    Some(out)
+    Some(())
 }
 
 /// Parse the CSS `font` shorthand as a canvas `font` assignment does, or
 /// `None` when it does not parse (the assignment is then ignored).
 pub fn parse(input: &str) -> Option<Font> {
-    let toks = tokens(input.trim())?;
-    let mut font = Font {
-        style: 0,
-        weight: 400,
-        fractional_weight: false,
-        stretch: 100.0,
-        caps: 0,
-        size: 10.0,
-        families: Vec::new(),
+    // CSS Syntax 3 §3.3 normalizes newlines and NUL before tokenization.
+    let normalized;
+    let input = if input.contains(['\r', '\x0c', '\0']) {
+        normalized = input
+            .replace("\r\n", "\n")
+            .replace(['\r', '\x0c'], "\n")
+            .replace('\0', "\u{fffd}");
+        &normalized
+    } else {
+        input
     };
+    let toks = tokens(input)?;
+    let mut font = Font::with_families(Vec::with_capacity(2));
     let (mut style, mut variant, mut weight, mut stretch) = (false, false, false, false);
     let mut i = 0;
     // Up to four optional properties, in any order, each at most once.
@@ -457,7 +547,7 @@ pub fn parse(input: &str) -> Option<Font> {
         }
         break;
     }
-    font.size = font_size(*toks.get(i)?)?;
+    font.size = font_size(*toks.get(i)?)?.min(MAX_SIZE);
     i += 1;
     if toks.get(i).copied() == Some("/") {
         let &lh = toks.get(i + 1)?;
@@ -466,7 +556,7 @@ pub fn parse(input: &str) -> Option<Font> {
         }
         i += 2;
     }
-    font.families = families(toks.get(i..)?)?;
+    families(&toks[i..], &mut font)?;
     Some(font)
 }
 
@@ -784,5 +874,57 @@ mod tests {
         assert!((m.hanging_baseline + 0.15625).abs() < 1e-9);
         assert!((m.ideographic_baseline + 10.15625).abs() < 1e-9);
         assert!((m.actual_bounding_box_right - (24.080078125 - 23.0146484375 / 2.0)).abs() < 1e-9);
+    }
+
+    /// CSS Fonts 4 §2.1.1's family names, read back as Chrome 159 writes them.
+    #[test]
+    fn family_names_are_read_and_written_as_chrome_does() {
+        for (families, want) in [
+            // Bare when one identifier, unless only its quotes keep it a name.
+            (
+                "'Arial', -a, _1, é, 'UI-Serif'",
+                Some("Arial, -a, _1, é, UI-Serif"),
+            ),
+            (
+                "SERIF, 'Serif', 'Math', 'inherit', 'Revert-Layer', 'default'",
+                Some(r#"serif, "Serif", "Math", "inherit", "Revert-Layer", "default""#),
+            ),
+            ("--a, '-1a', '-', ''", Some(r#""--a", "-1a", "-", """#)),
+            // A string ends at its quote or the input's end.
+            ("'Open Sans", Some(r#""Open Sans""#)),
+            (r"'a\'b'", Some(r#""a'b""#)),
+            (r#""a\\b""#, Some(r#""a\\b""#)),
+            (r"'\62 c', a\.b", Some(r#"bc, "a.b""#)),
+            (r"\31 a, -\31 x, a\ b", Some(r#""1a", "-1x", "a b""#)),
+            // A keyword is refused alone, and a generic one before other words.
+            (
+                "a inherit, inherit a, x serif, ui-serif x",
+                Some(r#""a inherit", "inherit a", "x serif", "ui-serif x""#),
+            ),
+            ("inherit", None),
+            ("revert-layer", None),
+            ("serif x", None),
+            ("a.b", None),
+            ("a!b", None),
+            ("3d", None),
+            ("-1a", None),
+            ("-", None),
+            ("'a'b", None),
+            ("'a'µ", None),
+            ("a'b'", None),
+            ("'a' 'b'", None),
+        ] {
+            let got = parse(&format!("12px {families}")).map(|f| f.serialize());
+            let want = want.map(|w| format!("12px {w}"));
+            assert_eq!(got, want, "{families}");
+        }
+    }
+
+    #[test]
+    fn a_size_is_held_to_ten_thousand_pixels() {
+        let font = parse(r"2000em 'serif', a\.b").unwrap();
+        assert_eq!(font.size, 10000.0);
+        assert_eq!(font.family_list(), "serif,a.b");
+        assert_eq!(parse("9999.5px a").unwrap().size, 9999.5);
     }
 }

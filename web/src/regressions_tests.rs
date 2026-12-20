@@ -1236,3 +1236,23 @@ fn translate_transition_prints_as_css() {
     );
     assert!(!html.contains("<script"), "{html}");
 }
+
+#[test]
+fn retain_focus_on_a_container_marks_the_container_and_installs_the_listener() {
+    let (_dir, req) = fixture(
+        r#"component App:
+  state n = 0
+  action go:
+    n = n + 1
+  view:
+    column retainFocus=true:
+      button press=go:
+        text "Go"
+"#,
+    );
+    let result = build(&req);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    assert!(html.contains(r#"<div data-k="n0" data-exact-retain-focus"#));
+    assert!(html.contains("'[data-exact-retain-focus]'"), "{html}");
+}

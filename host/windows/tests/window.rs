@@ -139,6 +139,76 @@ fn refused(plan: exact_plan::Plan, reason: &str) {
 }
 
 #[test]
+fn seeded_directory_answer_wakes_only_its_linked_display() {
+    use exact_plan::Value;
+    use exact_windows::{Answer, Calls, Sources};
+    use std::sync::mpsc::{channel, Sender};
+
+    struct Folder(Sender<Answer>);
+    impl Calls for Folder {
+        fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
+            assert_eq!(name, "folder");
+            assert!(args.is_empty());
+            self.0.send(answer).unwrap();
+        }
+    }
+    impl Sources for Folder {
+        const NAMES: &'static [&'static str] = &["folder"];
+    }
+    let source = r#"type Folder = { name: string }
+component App:
+  resource root = folder() as shape Folder else empty()
+  view:
+    text (pending(root) ? "Opening" : root.name) testId="name"
+"#;
+    let plan = contract::compile(source).unwrap();
+    refused(plan.clone(), "folder");
+    let (tx, answers) = channel();
+    let (waker, wakes) = channel();
+    let mut display = Display::with_calls(
+        plan.clone(),
+        Folder(tx.clone()),
+        (320, 240),
+        96,
+        move || {
+            waker.send(()).unwrap();
+        },
+    )
+    .unwrap();
+    let show = |f, _| Ok(f);
+    display.dispatch(Expose, show).unwrap();
+    assert_eq!(display.host.text("name").unwrap(), "Opening");
+    let answer = answers.try_recv().unwrap();
+    std::thread::spawn(move || answer.give(Ok(Value::record(vec![Value::str("Sketches")]))))
+        .join()
+        .unwrap();
+    wakes.try_recv().expect("worker stayed asleep");
+    let mut painted = false;
+    display
+        .dispatch(Tick, |f, _| {
+            painted = true;
+            Ok(f)
+        })
+        .unwrap();
+    assert!(painted);
+    assert_eq!(display.host.text("name").unwrap(), "Sketches");
+    display
+        .dispatch(Tick, |_, _| panic!("idle repaint"))
+        .unwrap();
+    let closed = Display::with_calls(plan, Folder(tx.clone()), (320, 240), 96, || {
+        panic!("an answer woke a closed window")
+    })
+    .unwrap();
+    let late = answers.try_recv().unwrap();
+    drop(closed);
+    late.give(Ok(Value::record(vec![Value::str("Retired")])));
+    assert_eq!(display.host.text("name").unwrap(), "Sketches");
+    let wrong = contract::compile(&source.replace("folder()", "other()")).unwrap();
+    assert!(Display::with_calls(wrong, Folder(tx), (320, 240), 96, || {}).is_err());
+    assert!(answers.try_recv().is_err());
+}
+
+#[test]
 fn seeded_unlinked_sources_and_images_are_refused_at_boot() {
     let source = r#"type Word = { word: string }
 component App:

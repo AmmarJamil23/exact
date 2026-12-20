@@ -556,6 +556,21 @@ component A:
     column class=Card:
       text "a"
 ---
+== type-class-limit
+style A:
+  opacity=0.5
+component App:
+  state on = false
+  view:
+    text "x" class=(on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : none)
+---
+== type-condition
+style A:
+  opacity=0.5
+component App:
+  view:
+    text "x" class=(true ? A : 1 ? A : none)
+---
 == type-class-name
 component A:
   view:

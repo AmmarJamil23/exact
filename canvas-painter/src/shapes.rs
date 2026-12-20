@@ -26,16 +26,19 @@ pub fn dot(
 
 /// Split the zero-length subpaths (with a segment, or closed) out of
 /// user-space centerlines, as the points where they draw their caps.
-pub(crate) fn zero_length(contours: Vec<Contour>) -> (Vec<Contour>, Vec<Point>) {
-    let (mut rest, mut dots) = (vec![], vec![]);
-    for c in contours {
+pub(crate) fn zero_length(mut contours: Vec<Contour>) -> (Vec<Contour>, Vec<Point>) {
+    let mut dots = Vec::new();
+    contours.retain(|c| {
         let same = c.points.iter().all(|p| *p == c.points[0]);
         match c.points.first() {
-            Some(&p) if same && (c.closed || c.points.len() > 1) => dots.push(p),
-            _ => rest.push(c),
+            Some(&p) if same && (c.closed || c.points.len() > 1) => {
+                dots.push(p);
+                false
+            }
+            _ => true,
         }
-    }
-    (rest, dots)
+    });
+    (contours, dots)
 }
 
 /// A path's contours as a path of line segments.
@@ -57,10 +60,6 @@ pub(crate) fn polyline(contours: &[Contour]) -> Path {
 }
 
 /// Flatten an axis-aligned rectangle under `t` into a device-space polyline path.
-/// Fast-paths rectangles whose mapped corners lie inside the painter's `±2^20`
-/// device box, avoiding intermediate `Path`, `Vec<Contour>`, and `Vec<Point>`
-/// allocations while matching `Path::rect(x, y, w, h).flatten_within(t, left)`
-/// bit-for-bit.
 pub(crate) fn flatten_rect(
     x: f32,
     y: f32,
@@ -70,24 +69,23 @@ pub(crate) fn flatten_rect(
     left: &mut Allowance,
 ) -> Result<Path, Exhausted> {
     const LIMIT: f32 = 1_048_576.;
-    let corners = [
+    let c = [
         t.map_point([x, y]),
         t.map_point([x + w, y]),
         t.map_point([x + w, y + h]),
         t.map_point([x, y + h]),
     ];
-    if corners.iter().flatten().all(|v| v.abs() <= LIMIT) {
+    if c.iter().flatten().all(|v| v.abs() <= LIMIT) {
         left.take(4)?;
         let mut p = Path::new();
-        p.move_to(corners[0][0], corners[0][1])
-            .line_to(corners[1][0], corners[1][1])
-            .line_to(corners[2][0], corners[2][1])
-            .line_to(corners[3][0], corners[3][1])
+        p.move_to(c[0][0], c[0][1])
+            .line_to(c[1][0], c[1][1])
+            .line_to(c[2][0], c[2][1])
+            .line_to(c[3][0], c[3][1])
             .close();
         return Ok(p);
     }
-    let contours = Path::rect(x, y, w, h).flatten_within(t, left)?;
-    Ok(polyline(&contours))
+    Ok(polyline(&Path::rect(x, y, w, h).flatten_within(t, left)?))
 }
 
 /// The pixels an aliased clear of rectangle `r` under `t` selects, as the
@@ -108,7 +106,6 @@ pub(crate) fn aliased(
     };
     let fdot6 = |v: f32| (f64::from(v) * 64. + 0.5).floor() as i64;
     let points: Vec<[i64; 2]> = rect.points.iter().map(|p| p.map(fdot6)).collect();
-    // Each edge: first row, the row past its last, x there, slope.
     let mut edges = vec![];
     for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
         let ([x0, y0], [x1, y1]) = if a[1] <= b[1] { (a, b) } else { (b, a) };

@@ -3804,6 +3804,7 @@ grow = [
   [28, "Rasterize DirectWrite labels at client resolution and commit the input scale with the presented frame (LLP 1197 D1, D3)."],
   [283, "Present ordered DirectWrite layouts on the D3D11 back buffer and retain them through expose and retry (LLP 1197 D3, D4)."],
   [16, "Share the DirectWrite measurer and text format with Windows forms (LLP 1197 D3)."],
+  [89, "Bind a packaged Windows display to its declared application functions and wake it for asynchronous answers (LLP 1197 D1)."],
 ]
 
 [[piece]]

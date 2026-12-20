@@ -1,55 +1,53 @@
 //! The development host runtime: the host template of a development page, its reply hook,
 //! and the omitted-style and member-target hooks it places in that template.
 use super::*;
+use std::fmt::Write;
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
 pub(super) fn mutation_sends(plan: &Plan) -> Checked<(bool, bool)> {
     use exact_plan::{bytecode::instructions, StrId};
-
-    let module = &plan.facts.app_module;
-    let mut any_send = false;
-    let mut app_send = false;
+    let (module, mut any_send, mut app_send) = (&plan.facts.app_module, false, false);
     for action in &plan.actions {
-        let ops = instructions(plan.code(action.body))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("{error:?}"))?;
-        let mut sends = ops.iter().filter(|op| op.op == Opcode::Send).peekable();
-        if sends.peek().is_none() {
-            continue;
+        let (mut has_send, mut has_app, mut has_mut) = (false, false, false);
+        for step in instructions(plan.code(action.body)) {
+            let op = step.map_err(|error| format!("{error:?}"))?;
+            if op.op == Opcode::Send {
+                has_send = true;
+                has_app |=
+                    module.enabled() && module.has_source(plan.str(StrId(op.args[1] as u32)));
+            } else if op.op == Opcode::StoreSlot {
+                has_mut |= plan.mutations.iter().any(|m| m.slot.0 == op.args[0] as u32);
+            }
         }
-        any_send = true;
-        app_send |= module.enabled()
-            && sends.any(|op| module.has_source(plan.str(StrId(op.args[1] as u32))));
-        if ops.iter().any(|op| {
-            op.op == Opcode::StoreSlot
-                && plan.mutations.iter().any(|m| m.slot.0 == op.args[0] as u32)
-        }) {
-            return Err("mutation actions cannot mix sends and mutation assignments; put the assignment in a separate action".into());
+        if has_send {
+            any_send = true;
+            app_send |= has_app;
+            if has_mut {
+                return Err("mutation actions cannot mix sends and mutation assignments; put the assignment in a separate action".into());
+            }
         }
     }
     Ok((any_send, app_send))
 }
 
 pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> Checked<String> {
-    let window = crate::window_mode::enabled(plan);
-    let blur = plan.facts.route_blur.get();
-    let modes = crate::mode::retained(plan);
+    let (window, blur, modes) = (
+        crate::window_mode::enabled(plan),
+        plan.facts.route_blur.get(),
+        crate::mode::retained(plan),
+    );
     let leaves = modes && crate::leaf_updates::enabled(plan);
-    let previous = if window {
-        "hostStamp?.rows"
+    let (previous, result) = if window {
+        ("hostStamp?.rows", "rows")
     } else {
-        "hostStamp"
+        ("hostStamp", "stamp")
     };
-    let result = if window { "rows" } else { "stamp" };
     let (commit, prepared, finish) = if window {
-        // A redirect can install the final view's stamp inside hostCommit.
-        let finish = if blur {
-            "};if(mode)mode.present??=present;else present();\n"
-        } else {
-            "};if(mode)mode.present=present;else present();\n"
-        };
-        ("  const mode=modeTurn,rowsAtCommit=prepared;hostCommit();\n  const present=(tuple=modeTuple)=>{\n", "rowsAtCommit", finish)
+        (
+            "  const mode=modeTurn,rowsAtCommit=prepared;hostCommit();\n  const present=(tuple=modeTuple)=>{\n",
+            "rowsAtCommit",
+            if blur { "};if(mode)mode.present??=present;else present();\n" } else { "};if(mode)mode.present=present;else present();\n" },
+        )
     } else if blur {
-        // The outer call sees the final rows after history accepts the redirect.
         (
             "  hostCommit();if(routeBlur.field)return;\n",
             "prepared",
@@ -59,46 +57,44 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         ("  hostCommit();\n", "prepared", "")
     };
     let (mut stamp, selection) = if modes {
-        (if leaves {
-            format!("  const leaves=Array.from(leafPaint,([node,row])=>[node,hostModeEntries.get(node._row),row]);\n{commit}  const changed=hostModeChanged(leaves), next=hostModeStamp({prepared},{previous},true);\n  const {result}=changed&&next==={previous}?{{...next}}:next;\n")
-        } else {
-            format!("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n{commit}  const {result}=hostModeStamp({prepared},{previous},clean);\n")
-        }, "      const entry=hostSites[n.dataset.site],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n")
+        (
+            if leaves {
+                format!("  const leaves=Array.from(leafPaint,([node,row])=>[node,hostModeEntries.get(node._row),row]);\n{commit}  const changed=hostModeChanged(leaves), next=hostModeStamp({prepared},{previous},true);\n  const {result}=changed&&next==={previous}?{{...next}}:next;\n")
+            } else {
+                format!("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n{commit}  const {result}=hostModeStamp({prepared},{previous},clean);\n")
+            },
+            "      const entry=hostSites[n.dataset.site],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n",
+        )
     } else {
-        // Lazy rows share all source items and keys. Stamp each owner once per commit.
-        let stamp = if census.list_windows.lazy {
+        let s = if census.list_windows.lazy {
             "const owners=new Map(),stamp=JSON.stringify(prepared,(k,v)=>{if(k==='_w'&&typeof v?.emit==='function'){if(owners.has(v))return owners.get(v);owners.set(v,owners.size);}return v;});"
         } else {
             "const stamp=JSON.stringify(prepared);"
         };
-        let stamp = if !window && blur {
-            format!("{commit}  {stamp}\n")
-        } else {
-            format!("  {stamp}\n{commit}")
-        };
-        (stamp,
-         "      const entry=hostSites[n.dataset.site],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")
+        (
+            if !window && blur { format!("{commit}  {s}\n") } else { format!("  {s}\n{commit}") },
+            "      const entry=hostSites[n.dataset.site],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n",
+        )
     };
     if window {
         stamp.push_str("  const stamp=rows===hostStamp?.rows&&tuple===hostStamp.mode?hostStamp:{rows,mode:tuple};\n");
     }
-    let revision =
-        format!("  if(stamp!==hostStamp){{hostStamp=stamp;hostAdvance();}}\n{finish}}};\n");
-    let mut runtime = include_str!("host-dev-start.js").to_owned();
-    runtime.push_str(&stamp);
-    runtime.push_str(&revision);
-    runtime.push_str(include_str!("host-edit.js"));
-    runtime.push_str(include_str!("host-dev.js"));
-    runtime.push_str(selection);
+    let mut runtime = String::with_capacity(32 * 1024);
+    for part in [
+        include_str!("host-dev-start.js"),
+        &stamp,
+        &format!("  if(stamp!==hostStamp){{hostStamp=stamp;hostAdvance();}}\n{finish}}};\n"),
+        include_str!("host-edit.js"),
+        include_str!("host-dev.js"),
+        selection,
+    ] {
+        runtime.push_str(part);
+    }
     let components = !plan.component_uses.is_empty();
-    let callers = |template| {
-        crate::routes::select_template(
-            template,
-            "mounted-caller",
-            components && census.session_selection,
-        )
+    let callers = |t| {
+        crate::routes::select_template(t, "mounted-caller", components && census.session_selection)
     };
-    runtime.push_str(&crate::routes::select_template(
+    let style_js = crate::routes::select_template(
         &crate::routes::select_template(
             &callers(include_str!("host-dev-style.js")),
             "selection",
@@ -109,7 +105,8 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         ),
         "token-links",
         !plan.theme.is_empty() || census.paint.is_some(),
-    ));
+    );
+    runtime.push_str(&style_js);
     runtime.push_str(if census.session_selection {
         "  mounted:(sites,elements=[...r.querySelectorAll('[data-site]')])=>elements."
     } else {
@@ -136,12 +133,12 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         });
         runtime.push_str(include_str!("host-mode-stamp-end.js"));
         runtime.push_str(include_str!("host-mode-trace.js"));
-        let tuple = if census.sites.iter().any(|site| site.get("tuple").is_some()) {
+        let tuple = if census.sites.iter().any(|s| s.get("tuple").is_some()) {
             "hostSites[node.dataset.site].tuple??"
         } else {
             ""
         };
-        runtime.push_str(&format!("    const node=nodes[row.node], tuple={tuple}node.closest('[data-exact-mode]')?.dataset.exactMode;\n"));
+        let _ = writeln!(runtime, "    const node=nodes[row.node], tuple={tuple}node.closest('[data-exact-mode]')?.dataset.exactMode;");
         runtime.push_str(include_str!("host-mode.js"));
     }
     if crate::resource::sources::keyed(plan) {
@@ -164,11 +161,13 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
             runtime.push_str(include_str!("host-edit-layout.js"));
         }
     }
-    Ok(runtime
+    let mut compact = String::with_capacity(runtime.len());
+    runtime
         .lines()
         .map(str::trim)
-        .filter(|line| !line.starts_with("//"))
-        .collect())
+        .filter(|l| !l.starts_with("//"))
+        .for_each(|l| compact.push_str(l));
+    Ok(compact)
 }
 
 const STYLE_LOOKUP: &str = "const nodes=[...r.querySelectorAll('[data-site]')],number=n=>nodes.indexOf(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);\n    const first=numeric&&Number(numeric[1])<=0xffffffff?nodes[Number(numeric[1])]:this.node(id);";
@@ -196,14 +195,7 @@ fn omitted_style_runtime(base: &str) -> Checked<String> {
 
 pub(super) fn host_reply(template: &str, reply_cause: bool) -> Checked<String> {
     let reply = if reply_cause {
-        concat!(
-            "(ticket,reply)=>{let refusal;reply.refused=error=>{refusal=error;};",
-            "const replied=complete(capabilities.find(c=>c.ticket===ticket),reply);",
-            "const commit=replied==='CommitRefused';",
-            "if(!commit&&(replied!=='ReplyRefused'||!refusal))return replied;",
-            "const error=commit?(refusal??turn.error):refusal;",
-            "return {[commit?'reply_commit_refused':'reply_refused']:{cause:error.message??JSON.stringify(error)}};}"
-        )
+        "(ticket,reply)=>{let refusal;reply.refused=error=>{refusal=error;};const replied=complete(capabilities.find(c=>c.ticket===ticket),reply);const commit=replied==='CommitRefused';if(!commit&&(replied!=='ReplyRefused'||!refusal))return replied;const error=commit?(refusal??turn.error):refusal;return {[commit?'reply_commit_refused':'reply_refused']:{cause:error.message??JSON.stringify(error)}};}"
     } else {
         "(ticket,reply)=>complete(capabilities.find(c=>c.ticket===ticket),reply)"
     };
@@ -255,7 +247,6 @@ pub(super) fn checkpoint(
         ),
         None => ("", ""),
     };
-    // Without the request fields the preceding slot or control already ends in a comma.
     let locals = if local {
         locals.trim_start_matches(',')
     } else {
@@ -273,7 +264,6 @@ pub(super) fn checkpoint(
 }
 
 pub(super) fn page_request_template(plan: &Plan, writes: bool, managed: bool) -> String {
-    // Host-managed pages and writes that can land later need the scheduler.
     let scheduled = managed
         || crate::admission::auth::declared(plan)
         || plan
@@ -292,18 +282,15 @@ pub(super) fn local_request_rows(plan: &Plan) -> Checked<()> {
     let source = plan
         .fetches
         .first()
-        .map(|row| plan.sources[row.source.0 as usize].name)
-        .or_else(|| plan.resources.first().map(|row| row.name))
+        .map(|r| plan.sources[r.source.0 as usize].name)
+        .or_else(|| plan.resources.first().map(|r| r.name))
         .or_else(|| {
             plan.mutations
                 .first()
-                .map(|row| plan.slots[row.slot.0 as usize].name)
+                .map(|r| plan.slots[r.slot.0 as usize].name)
         });
     if let Some(name) = source {
-        return Err(format!(
-            "Local continuation omits request delivery for {}; select the request delivery template",
-            plan.str(name)
-        ));
+        return Err(format!("Local continuation omits request delivery for {}; select the request delivery template", plan.str(name)));
     }
     Ok(())
 }
@@ -368,15 +355,15 @@ pub(super) fn route_turn(
     data_module: bool,
 ) -> Checked<String> {
     let hook = crate::active::events::replace_once;
-    let (prepare_hook, gates) = if local {
-        ("/*route.prepare*/", "")
-    } else if crate::resource::sources::keyed(plan) {
-        ("gates();", "gates();")
-    } else {
-        ("gates();", "routeGates();")
+    let (prepare_hook, gates) = match (local, crate::resource::sources::keyed(plan)) {
+        (true, _) => ("/*route.prepare*/", ""),
+        (false, true) => ("gates();", "gates();"),
+        (false, false) => ("gates();", "routeGates();"),
     };
-    let commit = crate::routes::commit_body(plan, true);
-    let blur = plan.facts.route_blur.get();
+    let (commit, blur) = (
+        crate::routes::commit_body(plan, true),
+        plan.facts.route_blur.get(),
+    );
     let paint = if blur {
         "function routePaint(){patch(r,prepared);}"
     } else {
@@ -385,8 +372,6 @@ pub(super) fn route_turn(
     runtime = hook(&runtime, prepare_hook, gates)?;
     if blur && (!local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan))
     {
-        // Only the enclosing turn can release requests, timers and persisted writes.
-        // A successful blur supplies the timer keys and delays for the final view.
         let (outer, nested) = if plan.timers.is_empty() {
             ("", "")
         } else {
@@ -413,13 +398,10 @@ pub(super) fn route_turn(
             &format!("}}else{{{nested}{jobs}verdict='Accepted';}}/*mode.accept*/"),
         )?;
     }
-    // History can refuse a write after the new rows are visible. The platform
-    // sampler already repaints on refusal unless a field can join the turn.
     let snapshot = if blur
         || crate::routes::defers_until_stamp(plan, data_module)
             && !crate::resource::sources::platforms(plan)
     {
-        // A refused change must leave the field mounted for the following blur.
         let restore_rows = if blur {
             "if(saved?.rows&&prepared!==saved.rows){prepared=saved.rows;if(!routeBlur.field)patch(r,saved.rows);}"
         } else {
@@ -435,27 +417,21 @@ pub(super) fn route_turn(
         "return {navigation:nav,slots:read(),"
     };
     if !plan.facts.embed_non_doc.get() && crate::regions::redirects(plan) {
-        // The address already changed. Give it a fresh turn while the failed
-        // handler still returns refusal to the queue that owns its commands.
         runtime = hook(
             &runtime,
             "turn.error=error;",
-            concat!(
-                "if(traversing==='refused'){",
-                "traversing='arrived';console.error(error);",
-                "routeInput(routeAddress()+location.hash,null);verdict='CommitRefused';}",
-                "turn.error=error;",
-            ),
+            "if(traversing==='refused'){traversing='arrived';console.error(error);routeInput(routeAddress()+location.hash,null);verdict='CommitRefused';}turn.error=error;",
         )?;
     }
     if runtime.matches("commitView();").count() != 1 {
         return Err("a routed turn must call commitView(); exactly once".into());
     }
+    let commit_fn = format!("{paint}function commitView(){{{commit}}}");
     for (anchor, replacement) in [
         ("return {slots:read(),", snapshot),
         (
             "function commitView(){patch(r,prepared);}",
-            &format!("{paint}function commitView(){{{commit}}}"),
+            commit_fn.as_str(),
         ),
         (
             "restore(saved.slots);",
@@ -479,43 +455,146 @@ pub(super) fn draft(runtime: &str) -> Checked<String> {
     )
 }
 
+pub(crate) fn replace_many(src: &str, pairs: &[(&str, &str)], once: bool) -> Option<String> {
+    let mut spans = Vec::new();
+    for &(n, r) in pairs.iter().filter(|(n, _)| !n.is_empty()) {
+        if once {
+            if let Some(s) = src.find(n) {
+                spans.push((s, s + n.len(), r));
+            }
+        } else {
+            spans.extend(src.match_indices(n).map(|(s, _)| (s, s + n.len(), r)));
+        }
+    }
+    if spans.is_empty() {
+        return None;
+    }
+    spans.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let (mut out, mut cursor) = (String::with_capacity(src.len()), 0);
+    for (s, e, r) in spans {
+        if s >= cursor {
+            out.push_str(&src[cursor..s]);
+            out.push_str(r);
+            cursor = e;
+        }
+    }
+    out.push_str(&src[cursor..]);
+    Some(out)
+}
+
+pub(super) fn push_host_style_schema(plan: &Plan, js: &mut String) {
+    use exact_kernel_style::StyleId::{self as S, *};
+    const GATED: [S; 10] = [
+        Animation,
+        ClipPath,
+        Filter,
+        Rotate,
+        BackdropFilter,
+        LocalInsetTop,
+        LocalInsetRight,
+        LocalInsetBottom,
+        LocalInsetLeft,
+        BackgroundImage,
+    ];
+    type Row = (&'static str, String, Option<String>, u16, bool);
+    static ENTRIES: std::sync::OnceLock<Vec<Row>> = std::sync::OnceLock::new();
+    let entries = ENTRIES.get_or_init(|| {
+        let (defaults, mut raw) = (exact_kernel_style::StyleProps::default(), String::new());
+        let mut rows: Vec<Row> = S::ALL
+            .into_iter()
+            .map(|id| {
+                raw.clear();
+                exact_kernel_style::row_json::row_json(id, defaults.get(id), &mut raw);
+                let val: serde_json::Value = serde_json::from_str(&raw).expect("schema JSON");
+                let name = id.name();
+                let css = crate::projection::STYLES
+                    .iter()
+                    .rfind(|(s, ..)| *s == id && !crate::provenance::site_css(*s))
+                    .map(|&(_, c, _)| {
+                        if name.replace('_', "-") == c {
+                            "true".into()
+                        } else {
+                            quote(c)
+                        }
+                    });
+                let gate = if GATED.contains(&id) {
+                    id as u16 + 1
+                } else if id == Transition {
+                    u16::MAX
+                } else {
+                    0
+                };
+                (
+                    name,
+                    crate::sanitize::escape_inline_script(&val.to_string()),
+                    css,
+                    gate,
+                    id.inherited(),
+                )
+            })
+            .collect();
+        rows.sort_unstable_by_key(|r| r.0);
+        rows
+    });
+    let mut bound = [0u64; 4];
+    for b in plan.view_bindings() {
+        if b.kind == exact_plan::BindingKind::Style && (b.id as usize) < 256 {
+            bound[b.id as usize >> 6] |= 1u64 << (b.id & 63);
+        }
+    }
+    let transition = plan.facts.transition_css.get();
+    js.push_str("const hostStyleSchema={");
+    for (idx, (name, val, css, gate, inherited)) in entries.iter().enumerate() {
+        let sep = if idx > 0 { "," } else { "" };
+        let ok = *gate == 0
+            || *gate == u16::MAX && transition
+            || *gate != u16::MAX
+                && (bound[(*gate as usize - 1) >> 6] & (1u64 << ((*gate - 1) & 63))) != 0;
+        let _ = write!(js, "{sep}\"{name}\":[{val}");
+        if let Some(c) = css.as_deref().filter(|_| ok) {
+            let _ = write!(js, ",{c}");
+        } else if *inherited {
+            js.push_str(",null");
+        }
+        js.push_str(if *inherited { ",true]" } else { "]" });
+    }
+    js.push_str("};");
+}
+
 pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String> {
     if crate::resource::sources::carried(plan, f) {
         return crate::resource::sources::request(plan, f);
     }
-    let params = plan
-        .fetch_parts(f.params)
-        .map(|(name, _)| name)
-        .collect::<Vec<_>>();
-    let body = if plan.str(f.body).is_empty() {
-        "''".into()
-    } else {
+    let (mut out, mut body, has_body) = (
         format!(
-            "JSON.stringify({{{}}})",
-            params
-                .iter()
-                .enumerate()
-                .map(|(i, name)| format!("{}:args[{i}]", quote(name)))
-                .collect::<Vec<_>>()
-                .join(",")
-        )
-    };
-    Ok(format!(
-        "args=>({{method:{},url:{},body:{body},headers:{}}})",
-        quote(plan.str(f.method)),
-        params
-            .iter()
-            .enumerate()
-            .fold(quote(plan.str(f.url)), |url, (i, name)| format!(
-                "{url}.replaceAll({},encode(args[{i}]))",
-                quote(&format!("{{{name}}}"))
-            )),
-        if plan.str(f.body).is_empty() {
-            "[['Accept','application/json']]"
-        } else {
-            "[['Accept','application/json'],['Content-Type','application/json']]"
+            "args=>({{method:{},url:{}",
+            quote(plan.str(f.method)),
+            quote(plan.str(f.url))
+        ),
+        String::new(),
+        !plan.str(f.body).is_empty(),
+    );
+    for (i, (name, _)) in plan.fetch_parts(f.params).enumerate() {
+        let _ = write!(
+            out,
+            ".replaceAll({},encode(args[{i}]))",
+            quote(&format!("{{{name}}}"))
+        );
+        if has_body {
+            let _ = write!(
+                body,
+                "{}{}:args[{i}]",
+                if i > 0 { "," } else { "" },
+                quote(name)
+            );
         }
-    ))
+    }
+    let _ = if has_body {
+        write!(out, ",body:JSON.stringify({{{body}}}),headers:[['Accept','application/json'],['Content-Type','application/json']]}})")
+    } else {
+        write!(out, ",body:'',headers:[['Accept','application/json']]}})")
+    };
+    Ok(out)
 }
 
 #[cfg(test)]
