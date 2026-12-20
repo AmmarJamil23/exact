@@ -16,6 +16,7 @@ rustup toolchain install 1.100.1 --profile minimal --no-self-update \
   --target wasm32-unknown-unknown --target aarch64-apple-ios-sim --component rustfmt --component clippy --component llvm-tools
 rustc -Vv >>"$out/host.txt"
 export EXACT="$PWD" EXACT_FEEDBACK=0
+bun install --frozen-lockfile
 driver="$RUNNER_TEMP/driver"
 app="$RUNNER_TEMP/row-visit"
 test ! -e "$app"
