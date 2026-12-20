@@ -35,6 +35,7 @@ function bridgingHarness(prefix) {
   const run = (cwd, command, ...args) => {
     const result = spawnSync(command, args, { cwd, encoding: 'utf8' });
     expect(result.status, result.stderr).toBe(0);
+    return result.stdout;
   };
   const git = (repo, ...args) => run(repo, 'git', '-c', 'init.defaultBranch=main', '-c', 'user.name=Exact Test', '-c', 'user.email=exact@example.invalid', ...args);
   const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
@@ -1032,33 +1033,29 @@ test('deploy uses the real cache path and refuses either path inside the app rep
   expect(cache(root)).toBeNull();
 });
 
-test('sourcePaths escapes glob characters in app directory names (#2884)', () => {
-  const repo = mkdtempSync(join(fixture, 'glob-root-'));
-  const git = (...args) => {
-    const res = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
-    expect(res.status, res.stderr).toBe(0);
-    return res.stdout;
-  };
-  const bracketDir = join(repo, 'apps/demo[1]');
-  const siblingDir = join(repo, 'apps/demo1');
-  mkdirSync(join(bracketDir, 'target'), { recursive: true });
-  mkdirSync(join(bracketDir, 'dist.stage-a1'), { recursive: true });
-  mkdirSync(join(siblingDir, 'target'), { recursive: true });
-  mkdirSync(join(siblingDir, 'dist.stage-a1'), { recursive: true });
-  writeFileSync(join(bracketDir, 'app.contract'), 'component App\n  view\n    text "A"\n');
-  writeFileSync(join(bracketDir, 'target/out.txt'), 'artifact\n');
-  writeFileSync(join(bracketDir, 'dist.stage-a1/app.js'), 'staged\n');
-  writeFileSync(join(siblingDir, 'target/keep.txt'), 'source\n');
-  writeFileSync(join(siblingDir, 'dist.stage-a1/keep.js'), 'source\n');
-  git('init', '-q');
-  git('add', '-A');
-  const app = { dir: bracketDir, workspace: bracketDir, manifest: { game: true } };
+test('deploy scopes output globs to the app and checks edits to captured files (#2884, #4587)', () => {
+  const { root: repo, git, write, compiler } = bridgingHarness('glob-root-');
+  const dir = join(repo, 'apps/demo[1]'), sibling = join(repo, 'apps/demo1');
+  const app = { name: 'test', dir, workspace: dir, manifest: { game: true } };
+  write(join(dir, 'app.contract'), 'component App\n  view\n    text "A"\n');
+  write(join(dir, 'target/out.txt'), 'artifact\n');
+  write(join(dir, 'dist.stage-a1/app.contract.d.ts'), 'staged\n');
+  write(join(sibling, 'target/keep.txt'), 'source\n');
+  write(join(sibling, 'dist.stage-a1/keep.js'), 'source\n');
+  git(repo, 'init', '-q');
+  write(join(dir, 'dist.stage-'), 'source');
+  git(repo, 'add', '-A');
   const { pathspec } = sourcePaths(repo, app, repo);
-  const listed = git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...pathspec).split('\0').filter(Boolean);
+  const listed = git(repo, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...pathspec).split('\0').filter(Boolean);
   expect(listed).not.toContain('apps/demo[1]/target/out.txt');
-  expect(listed).not.toContain('apps/demo[1]/dist.stage-a1/app.js');
+  expect(listed).not.toContain('apps/demo[1]/dist.stage-a1/app.contract.d.ts');
   expect(listed).toContain('apps/demo1/target/keep.txt');
   expect(listed).toContain('apps/demo1/dist.stage-a1/keep.js');
+  git(repo, '--literal-pathspecs', 'rm', '--cached', 'apps/demo[1]/target/out.txt');
+  git(repo, 'commit', '-qm', 'fixture');
+  write(join(dir, 'dist.stage-a1/app.contract.d.ts'), 'edited\n');
+  expect(() => snapshotOf(app, { compiler }, repo)).toThrow('M  apps/demo[1]/dist.stage-a1/app.contract.d.ts');
+  expect(listed).toContain('apps/demo[1]/dist.stage-');
 });
 
 test('snapshotOf captures a third-repository file: package that supplies only a GPU surface', () => {
