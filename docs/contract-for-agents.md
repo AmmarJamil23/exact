@@ -2775,10 +2775,11 @@ const kept = (store: Store, user?: string): Session | null => {
 
 // One Auth (GoTrue) call that answers a session, kept with its expiry on the app's clock.
 async function auth(store: Store, now: number, path: string, body: object, user?: string, jwt = KEY): Promise<Session> {
-  const res = await fetch(`${PROJECT}/auth/v1/${path}`, { method: 'POST', body: JSON.stringify(body),
+  const send = () => fetch(`${PROJECT}/auth/v1/${path}`, { method: 'POST', body: JSON.stringify(body),
     headers: { apikey: KEY, Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' } });
-  // A proxy may send an empty or plain-text refusal. Only a lost reply warrants another POST.
-  const out = res.ok ? await res.json() : await res.json().catch(() => null);
+  // Retry a lost refresh reply once, before parsing or saving the rotated token.
+  const res = await ('refresh_token' in body ? send().catch(send) : send());
+  const out = await res.json().catch(() => null);
   if (!res.ok) throw new AuthError(res.status, typeof out?.error_code === 'string' ? out.error_code : '', out?.msg ?? out?.message ?? `Auth answered ${res.status}`);
   if (!Number.isSafeInteger(out?.expires_in) || out.expires_in <= 0 ||
       typeof out.access_token !== 'string' || !/^[\w.~+/-]+=*$/.test(out.access_token) ||
@@ -2798,11 +2799,9 @@ export const signInAnonymously = (store: Store, now: number) =>
 // minutes, so the minute tick reaches a five-minute token in time.
 const due = (s: Session | null, now?: number): s is Session => s !== null && now !== undefined
   && s.expires_at * 1000 - now <= Math.min(300_000, s.expires_in * 250);
-// Retry a lost reply once inside Auth's reuse interval.
 async function refresh(store: Store, s: Session, now: number): Promise<Session | null> {
-  const ask = () => auth(store, now, 'token?grant_type=refresh_token', { refresh_token: s.refresh_token }, s.user.id);
   try {
-    return await ask().catch((e: unknown) => { if (e instanceof AuthError) throw e; return ask(); });
+    return await auth(store, now, 'token?grant_type=refresh_token', { refresh_token: s.refresh_token }, s.user.id);
   } catch (e) {
     if (!(e instanceof AuthError) || e.status === 429 || e.status >= 500 || !ENDED.includes(e.code)) throw e;
     store.forget(SESSION);

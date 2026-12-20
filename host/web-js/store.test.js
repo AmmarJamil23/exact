@@ -967,7 +967,7 @@ test('the Supabase recipe reads the current session and retries only a lost refr
   await apple(0, true);
   expect(JSON.parse(shared).user.id).toBe('b');
   shared = kept('expired');
-  for (const [status, body] of [[429, 'Slow down'], [502, ''], [200, 'null'], [503, '{"error_code":"session_expired"}']]) {
+  for (const [status, body] of [[429, 'Slow down'], [502, ''], [200, 'null'], [200, 'Bad gateway'], [503, '{"error_code":"session_expired"}']]) {
     requests.length = 0;
     reply = () => new Response(body, { status });
     await expect(session(store, 3600000)).rejects.toMatchObject({ status });
@@ -977,6 +977,12 @@ test('the Supabase recipe reads the current session and retries only a lost refr
   reply = () => requests.length === 1 ? Promise.reject(Error('lost')) : Response.json({ error_code: 'session_expired' }, { status: 400 });
   expect(await session(store, 3600000)).toBeNull();
   expect([requests.length, shared]).toEqual([2, null]);
+  requests.length = 0;
+  shared = kept('expired');
+  reply = () => Response.json(fresh);
+  store.set = () => { throw Error('save refused'); };
+  await expect(session(store, 3600000)).rejects.toThrow('save refused');
+  expect(requests).toHaveLength(1);
 });
 
 test('the web-session recipe selects cookies or native storage at run time', async () => {
