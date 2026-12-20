@@ -1061,17 +1061,11 @@ pub(super) fn inspect<const SELECT: u32>(
                 count(format!("value.prop.{name}"), site);
             }
         }
-        let portable = host == AdmissionHost::Portable
-            && matches!(
-                links.style_column,
-                Some(crate::StyleColumn::Web | crate::StyleColumn::Ios)
-            );
-        if host != AdmissionHost::UIKit
-            && !portable
-            && n.handlers
-                .iter()
-                .any(|h| p.handler(h).event == EventKind::Reorderdrop)
-        {
+        use crate::StyleColumn::{Ios, Web};
+        let portable =
+            host == AdmissionHost::Portable && matches!(links.style_column, Some(Web | Ios));
+        let drop = |h| p.handler(h).event == EventKind::Reorderdrop;
+        if host != AdmissionHost::UIKit && !portable && n.handlers.iter().any(drop) {
             count("list.section-reorder".into(), AdmissionSite::Node(id));
         }
         use EventKind::{Reachend, Reachstart};

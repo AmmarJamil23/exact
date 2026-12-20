@@ -619,8 +619,14 @@ export async function mountMotion(root, options = {}) {
       records.get(el) === record && el.getAttribute('data-k') === key && el.getAttribute('data-transformdragfor') === target.id &&
       target.contains(el) && target.getAttribute('data-k') === targetKey && clip.getAttribute('data-k') === clipKey);
   }/*}else{*//*}photo*/
-  function update(el) {
-    /*order{*/if (el.getAttribute('data-reorderfor')) {
+  /*mixed{*/function hasDropHandler(grip) {
+    for (let el=grip.parentElement; el && el!==root; el=el.parentElement) {
+      if (el.id===grip.dataset.reorderfor) return !!el.$reorderdrop;
+    }
+    return false;
+  }
+  /*}else{*//*}mixed*/function update(el) {
+    /*order{*/if (el.getAttribute('data-reorderfor')/*mixed{*/ && hasDropHandler(el)/*}else{*//*}mixed*/) {
       if (!el.hasAttribute('role')) el.setAttribute('role','button');
       if (!el.hasAttribute('tabindex')) el.tabIndex = 0;
     }/*}else{*//*}order*/
@@ -793,7 +799,7 @@ function bindReorder(w, root) {
       drag.x=e.clientX;
       drag.y=e.clientY;
     }
-    /*sections{*/if (drag.card && (grip.parentElement!==row || row.parentElement!==drag.card ||
+    /*sections{*/if (drag.card && (!grip.getClientRects().length || grip.parentElement!==row || row.parentElement!==drag.card ||
         drag.card.parentElement!==drag.section || drag.section.parentElement!==from)) return stop();
     /*}else{*//*}sections*/if (!root.contains(grip) || key(row)!==item || grip.dataset.reorderfor!==from.id ||
         (from.dataset.reordergroup||'')!==group || grip.closest('[inert],:disabled,[aria-disabled="true"]')) return stop();

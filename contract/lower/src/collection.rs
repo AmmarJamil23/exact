@@ -243,6 +243,9 @@ fn reorder_section<'a>(attrs: &[Attr], sections: &'a [Node]) -> Option<&'a Node>
     let id = literal(attrs, "id")
         .and_then(string)
         .filter(|s| !s.is_empty())?;
+    if literal(attrs, "reorderFor").is_some() {
+        return None;
+    }
     let mut each = None;
     let mut grips = 0;
     let mut loops = 0;
@@ -264,7 +267,7 @@ fn reorder_section<'a>(attrs: &[Attr], sections: &'a [Node]) -> Option<&'a Node>
             match node {
                 Node::Each { .. } => loops += 1,
                 Node::Element { tag, attrs, .. } if tag != "list" && tag != "section" => {
-                    grips += usize::from(literal(attrs, "reorderFor").is_some());
+                    grips += attrs.iter().filter(|a| a.name == "reorderFor").count();
                 }
                 _ => return None,
             }
@@ -283,13 +286,35 @@ fn reorder_section<'a>(attrs: &[Attr], sections: &'a [Node]) -> Option<&'a Node>
     (tag == "row" && loops == 1 && grips == 1 && children.iter().any(matching_grip)).then_some(each)
 }
 
-pub(super) fn name_section_grip(rows: &mut [Node]) {
-    use contract_syntax::TemplatePart;
+pub(super) fn check_section(attrs: &[Attr], rows: &[Node]) -> Result<(), LowerError> {
+    if let Some(a) = literal(attrs, "reorderFor") {
+        return err(
+            "lower-reorder-collection",
+            "Remove `reorderFor` from the section. Put it on one box inside the repeated row.",
+            a.span,
+        );
+    }
+    let [Node::Each { body, .. }] = rows else {
+        return Ok(());
+    };
+    if let [Node::Element { attrs, .. }] = body.as_slice() {
+        if let Some(a) = attrs
+            .iter()
+            .find(|a| matches!(a.name.as_str(), "delete" | "role" | "press" | "aria-hidden"))
+        {
+            return err("lower-reorder-collection", format!("Remove `{}` from the reorderable row. Keep the row passive so its grip stays reachable.", a.name), a.span);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn name_section_grip(rows: &mut [Node]) -> Result<(), LowerError> {
+    use contract_syntax::{BinOp, TemplatePart};
     let [Node::Each { key, body, .. }] = rows else {
-        return;
+        return Ok(());
     };
     let [Node::Element { children, .. }] = body.as_mut_slice() else {
-        return;
+        return Ok(());
     };
     let title = children
         .iter()
@@ -302,25 +327,76 @@ pub(super) fn name_section_grip(rows: &mut [Node]) {
         .unwrap_or(key)
         .clone();
     for node in children {
-        let Node::Element { attrs, span, .. } = node else {
+        let Node::Element {
+            tag, attrs, span, ..
+        } = node
+        else {
             continue;
         };
-        if literal(attrs, "reorderFor").is_some() && literal(attrs, "aria-label").is_none() {
-            attrs.push(Attr {
-                name: "aria-label".into(),
-                value: Expr::Template(
-                    vec![
-                        TemplatePart::Text("Reorder ".into()),
-                        TemplatePart::Expr(title),
-                    ],
-                    *span,
-                ),
-                span: *span,
-                written: crate::IMPLIED,
-            });
-            break;
+        if literal(attrs, "reorderFor").is_none() {
+            continue;
         }
+        if tag != "box" {
+            return err(
+                "lower-reorder-collection",
+                format!(
+                    "Move `reorderFor` from the `{tag}` to a direct `box` inside the repeated row."
+                ),
+                *span,
+            );
+        }
+        if let Some(a) = literal(attrs, "aria-labelledby") {
+            return err("lower-reorder-collection", "Replace `aria-labelledby` on the grip with `aria-label` or omit it to use the row name.", a.span);
+        }
+        if let Some(a) = attrs.iter().find(|a| {
+            matches!(a.name.as_str(), "aria-hidden" | "press" | "tabindex")
+                || a.name == "role" && string(a) != Some("button")
+        }) {
+            return err("lower-reorder-collection", format!("Remove `{}` from the grip. Reordering supplies its button role and keyboard actions.", a.name), a.span);
+        }
+        let span = *span;
+        let implied = |name: &str, value| Attr {
+            name: name.into(),
+            value,
+            span,
+            written: crate::IMPLIED,
+        };
+        if literal(attrs, "role").is_none() {
+            attrs.push(implied("role", Expr::Str("button".into(), span)));
+        }
+        let fallback = Expr::Template(
+            vec![
+                TemplatePart::Text("Reorder ".into()),
+                TemplatePart::Expr(title),
+            ],
+            span,
+        );
+        if let Some(label) = attrs.iter_mut().find(|a| a.name == "aria-label") {
+            if let Some(name) = string(label) {
+                if name.trim().is_empty() {
+                    label.value = fallback;
+                }
+                return Ok(());
+            }
+            let trimmed = Expr::Call("trim".into(), vec![label.value.clone()], span);
+            let blank = Expr::Binary(
+                BinOp::Eq,
+                Box::new(trimmed),
+                Box::new(Expr::Str(String::new(), span)),
+                span,
+            );
+            label.value = Expr::Ternary(
+                Box::new(blank),
+                Box::new(fallback),
+                Box::new(label.value.clone()),
+                span,
+            );
+        } else {
+            attrs.push(implied("aria-label", fallback));
+        }
+        break;
     }
+    Ok(())
 }
 
 impl LowerError {
@@ -507,7 +583,7 @@ impl Lowerer<'_> {
                 children.first()
             } else if grouped {
                 let Some(each) = reorder_section(attrs, children) else {
-                    return err("lower-reorder-collection", "Give the grouped list a literal `id`. Use one section with one string-keyed `for` whose `row` contains a single grip with `reorderFor` naming the list. Keep the other sections fixed and do not nest sections. To disable reordering, remove `reorderdrop` and `reorderFor`.", drop.span);
+                    return err("lower-reorder-collection", "Give the grouped list a literal `id`. Use one section with one string-keyed `for` whose `row` contains a single direct `box` with `reorderFor` naming the list. Keep the other sections fixed and do not nest sections. To disable reordering, remove `reorderdrop` and `reorderFor`.", drop.span);
                 };
                 if self.profile == super::Profile::Terminal {
                     return Err(LowerError::section_reorder("terminal", span));

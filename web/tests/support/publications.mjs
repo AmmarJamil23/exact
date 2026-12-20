@@ -352,6 +352,53 @@ fn quad(x: string) -> string = x + x + x + x
         }
       }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
     });
+    test(`grouped reorder cancels a hidden grip and skips handlerless lists (dev=${dev})`, async () => {
+      const source = `component App:
+  state rows = ["Alpha", "Beta"]
+  state hidden = false
+  state result = "Ready"
+  action hide():
+    hidden = true
+  action drop(item: string, before: string?):
+    result = "Moved"
+  view:
+    column:
+      button "Hide" press=hide
+      list id="items" height=220 listStyle="inset-grouped" reorderdrop=drop:
+        section:
+          for item in rows key=item:
+            row height=60:
+              box display=(hidden ? "none" : "flex") reorderFor="items" aria-label=("Move " + item) width=44 height=44
+              text item
+      text result testId="status"
+      list id="other" height=180 listStyle="inset-grouped":
+        section:
+          for v in rows key=v:
+            row:
+              box reorderFor="other" width=44 height=44
+              text v
+`;
+      const {result,out} = build(`hidden-grip-${dev}`,source,dev);
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
+      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
+        await page.goto(url.href);
+        const grip = page.getByRole('button',{name:'Move Alpha'});
+        await grip.hover();
+        const beta = await page.getByRole('button',{name:'Move Beta'}).boundingBox();
+        await page.mouse.down();
+        await page.mouse.move(beta.x+10,beta.y+42,{steps:10});
+        expect(await grip.getAttribute('aria-pressed')).toBe('true');
+        await page.getByText('Hide',{exact:true}).evaluate(button=>button.click());
+        await grip.waitFor({state:'hidden'});
+        await page.mouse.up();
+        expect({
+          status:await page.getByTestId('status').textContent(),
+          order:await page.locator('#items section').textContent(),
+          previews:await page.locator('#items').evaluate(el=>el.querySelectorAll('[aria-pressed=true]').length),
+          controls:await page.locator('#other [role=button],#other [tabindex]').count(),
+        }).toEqual({status:'Ready',order:'AlphaBeta',previews:0,controls:0});
+      }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
+    });
     test(`grouped reorder stays inside the keyed card (dev=${dev})`, async () => {
       const source = `component App:
   state rows = ["Alpha", "Beta", "Gamma"]
@@ -371,13 +418,19 @@ fn quad(x: string) -> string = x + x + x + x
           header:
             text "Agents"
           for name in rows key=name:
-            row height=60:
-              box reorderFor="pins" touch-action="none" width=44 height=44
-              text name
+            Choice(name)
         section:
           row:
             text "Below"
       text result
+component Choice(name: string):
+  view:
+    row height=60:
+      Grip()
+      text name
+component Grip():
+  view:
+    box reorderFor="pins" aria-label="" touch-action="none" width=44 height=44
 `;
       const {result,out} = build(`section-order-${dev}`,source,dev);
       expect(result.exitCode,result.stdout.toString()).toBe(0);

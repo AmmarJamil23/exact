@@ -136,12 +136,12 @@ fn reorder_drop_validates_payload_single_and_cross_list_in_core_engine() {
 fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
     let plan = contract::compile(
         r#"component App:
-  state rows = ["a", "b", "c"]
+  state rows = ["a", "b", "c", "d"]
   state log = ""
   action drop(item: string, before: string?, ev: ReorderEvent):
     let b = match before { case some(v) => v, case none => "end" }
     log = `${item}->${b}:${ev.from}->${ev.to}`
-    rows = ["c", "a"]
+    rows = ["c", "d", "a"]
   view:
     column:
       list id="items" listStyle="inset-grouped" reorderdrop=drop height=400:
@@ -153,7 +153,7 @@ fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
             text "Agents"
           for x in rows key=x:
             row height=60:
-              box reorderFor="items" aria-disabled=(x == "b") disabled=(x == "c") width=44 height=44
+              box reorderFor="items" display=(x == "d" && log != "" ? "none" : "flex") aria-disabled=(x == "b") disabled=(x == "c") width=44 height=44
               text x
         section:
           row:
@@ -223,9 +223,9 @@ fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
         )
     };
     let (list, keys) = sync(&mut engine, &mut scene);
-    assert_eq!(keys, ["a", "b", "c"]);
+    assert_eq!(keys, ["a", "b", "c", "d"]);
     let rows = scene.rows::<exact_scene::Reorder>();
-    assert_eq!(rows.len(), 7);
+    assert_eq!(rows.len(), 9);
     assert_eq!(
         rows.values()
             .filter(|(r, _)| r.role == 2 && r.flags != 0)
@@ -256,7 +256,7 @@ fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
         Verdict::Accepted
     );
     let (list, keys) = sync(&mut engine, &mut scene);
-    assert_eq!(keys, ["c", "a"]);
+    assert_eq!(keys, ["c", "d", "a"]);
     assert!(scene
         .tables()
         .sides
@@ -266,6 +266,7 @@ fn grouped_reorder_uses_only_current_rows_in_the_keyed_section() {
     for payload in [
         r#"["a","b","items","items"]"#,
         r#"["b","c","items","items"]"#,
+        r#"["d","c","items","items"]"#,
     ] {
         assert_eq!(send(&mut engine, list, payload), Verdict::Dropped);
     }
@@ -304,17 +305,50 @@ fn handlerless_grouped_list_publishes_no_reorder_controls() {
 }
 
 #[test]
-fn grouped_reorder_names_unlabelled_grips() {
-    let scene = first_scene(SECTION);
-    let rows = scene.rows::<exact_scene::Reorder>();
-    let mut count = 0;
-    for (grip, _) in rows.values().filter(|(r, _)| r.role == 2) {
-        let key = &scene.row::<exact_scene::Reorder>(grip.row_node).unwrap().1;
-        assert_eq!(
-            scene.row::<exact_scene::Label>(grip.node).unwrap().1,
-            format!("Reorder {key}")
-        );
-        count += 1;
+fn grouped_reorder_names_grips_without_overriding_the_authored_label() {
+    for (attr, title) in [
+        (r#"aria-label="""#, "Reorder"),
+        ("", "Reorder"),
+        (r#"aria-label=(item == "a" ? " " : "")"#, "Reorder"),
+        ("aria-label=`Move ${item}`", "Move"),
+    ] {
+        let scene =
+            first_scene(&SECTION.replace("box reorderFor", &format!("box {attr} reorderFor")));
+        let rows = scene.rows::<exact_scene::Reorder>();
+        let mut count = 0;
+        for (grip, _) in rows.values().filter(|(r, _)| r.role == 2) {
+            let key = &scene.row::<exact_scene::Reorder>(grip.row_node).unwrap().1;
+            assert_eq!(
+                scene.row::<exact_scene::Label>(grip.node).unwrap().1,
+                format!("{title} {key}")
+            );
+            assert_eq!(scene.role(grip.node), Some(exact_scene::Role::Button));
+            count += 1;
+        }
+        assert_eq!(count, 2);
     }
-    assert_eq!(count, 2);
+}
+
+#[test]
+fn inlined_section_row_and_grip_keep_their_identity() {
+    let (list, _) = SECTION
+        .split_once("            row:\n              box")
+        .unwrap();
+    let scene = first_scene(&format!(
+        r#"{list}            Choice(item)
+component Choice(item: string):
+  view:
+    row:
+      Grip()
+      text item
+component Grip():
+  view:
+    box reorderFor="items" width=44 height=44
+"#
+    ));
+    let rows = scene.rows::<exact_scene::Reorder>();
+    assert_eq!(rows.values().filter(|(r, _)| r.role == 2).count(), 2);
+    for (grip, _) in rows.values().filter(|(r, _)| r.role == 2) {
+        assert_eq!(scene.parent(grip.node), Some(grip.row_node));
+    }
 }

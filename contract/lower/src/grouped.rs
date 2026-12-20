@@ -456,6 +456,9 @@ fn section(
         );
     }
     let rows = &children[head..children.len() - tail];
+    if list.reorder {
+        crate::collection::check_section(attrs, rows)?;
+    }
     if let Some(stray) = rows.iter().find_map(stray_label) {
         return err(
             "lower-grouped-list",
@@ -707,7 +710,7 @@ fn section(
         .map(|r| over(r, &mut styled))
         .collect::<Result<Vec<_>, _>>()?;
     if list.reorder {
-        crate::collection::name_section_grip(&mut body);
+        crate::collection::name_section_grip(&mut body)?;
     }
     let mut out: Vec<Node> = children[..head].iter().map(|h| label(h, false)).collect();
     out.push(Node::Element {

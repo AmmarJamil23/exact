@@ -1015,7 +1015,7 @@ public func exactUIKitGroupedInsets(
             out.push_str(
                 r#"@MainActor func hasReorderGrips(_ scroll: SceneScroll) -> Bool {
   guard let host = scroll.host else { return false }
-  return GestureSessionHost.hasGrips(in: host, list: UInt32(scroll.tag))
+  return GestureSessionHost.existing(host)?.initialScrollReported.contains(UInt32(scroll.tag)) == true
 }
 "#,
             );

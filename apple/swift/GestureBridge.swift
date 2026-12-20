@@ -164,7 +164,7 @@ final class GestureSessionHost {
   private var overlayContainer: UIView?
   private var autoScrollListId: UInt32?
   private var lastTickTime: Double = 0
-  private var initialScrollReported: Set<UInt32> = []
+  private(set) var initialScrollReported: Set<UInt32> = []
 
   private init(_ host: SessionView) {
     sessionView = host
@@ -172,24 +172,20 @@ final class GestureSessionHost {
     raw = exact_gesture_session_create()
   }
 
+  static func existing(_ host: SessionView) -> GestureSessionHost? {
+    objc_getAssociatedObject(host, gestureSessionAssocKey) as? GestureSessionHost
+  }
+
   static func forHost(_ host: SessionView) -> GestureSessionHost {
-    if let existing = objc_getAssociatedObject(host, gestureSessionAssocKey) as? GestureSessionHost
-    {
-      return existing
-    }
+    if let current = existing(host) { return current }
     let created = GestureSessionHost(host)
     objc_setAssociatedObject(
       host, gestureSessionAssocKey, created, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return created
   }
 
-  static func hasGrips(in view: SessionView, list: UInt32) -> Bool {
-    let host = objc_getAssociatedObject(view, gestureSessionAssocKey) as? GestureSessionHost
-    return host?.initialScrollReported.contains(list) == true
-  }
-
   static func closeHost(_ host: SessionView) {
-    if let h = objc_getAssociatedObject(host, gestureSessionAssocKey) as? GestureSessionHost {
+    if let h = existing(host) {
       h.close()
       objc_setAssociatedObject(host, gestureSessionAssocKey, nil, .OBJC_ASSOCIATION_ASSIGN)
     }
@@ -198,9 +194,9 @@ final class GestureSessionHost {
   func register(_ bridge: ExactGestureBridge) { bridges[bridge.nodeId] = bridge }
 
   static func sample(in view: SessionView, for id: UInt32) -> ExactGestureBridge.Sample? {
-    guard let host = objc_getAssociatedObject(view, gestureSessionAssocKey) as? GestureSessionHost,
-      let bridge = host.bridges[UInt64(id)], bridge.targetDepth == 0
-    else { return nil }
+    guard let bridge = existing(view)?.bridges[UInt64(id)], bridge.targetDepth == 0 else {
+      return nil
+    }
     return bridge.sample(now: CACurrentMediaTime())
   }
 
@@ -439,7 +435,6 @@ final class GestureSessionHost {
         view.addGestureRecognizer(rec)
       }
       rec.isEnabled = !disabled
-      view.isAccessibilityElement = true
       reorderRecognizers[h64] = rec
       updateHandleActions(view: view, handleNode: h64, disabled: disabled)
     }

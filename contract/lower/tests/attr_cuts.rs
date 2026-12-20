@@ -412,9 +412,7 @@ fn a_lists_projection_is_its_list_style() {
     }
 }
 
-#[test]
-fn grouped_reorder_requires_one_keyed_section_and_a_matching_grip() {
-    let source = r#"component App:
+const GROUPED: &str = r#"component App:
   state rows = ["a", "b"]
   state moved = ""
   action drop(item: string, before: string?):
@@ -430,6 +428,10 @@ fn grouped_reorder_requires_one_keyed_section_and_a_matching_grip() {
             box reorderFor="items" width=44 height=44
             text item
 "#;
+
+#[test]
+fn grouped_reorder_requires_one_keyed_section_and_a_matching_grip() {
+    let source = GROUPED;
     compile(source, false).unwrap();
     let (_, keyed) = source.split_at(source.rfind("      section:").unwrap());
     for invalid in [
@@ -446,6 +448,58 @@ fn grouped_reorder_requires_one_keyed_section_and_a_matching_grip() {
         let errors = compile(&invalid, false).unwrap_err();
         assert!(errors[0].id.starts_with("lower-reorder-"), "{errors:?}");
     }
+}
+
+#[test]
+fn grouped_reorder_refuses_unreachable_or_ambiguous_grips_at_the_declaration() {
+    let source = GROUPED.replace(
+        "  view:",
+        "  action remove(id: string):\n    rows = rows.filter(k => k != id)\n  view:",
+    );
+    let mut admitted = Vec::new();
+    for (original, changed, marker) in [
+        (
+            "row:\n            box",
+            "row delete=remove(item):\n            box",
+            "delete",
+        ),
+        (
+            "row:\n            box",
+            r#"row role="button":
+            box"#,
+            "role",
+        ),
+        ("section:", r#"section reorderFor="items":"#, "reorderFor"),
+        (
+            "box reorderFor",
+            r#"box aria-labelledby=`move-${item}` reorderFor"#,
+            "aria-labelledby",
+        ),
+        (
+            "box reorderFor",
+            r#"link href="/" aria-label="Link" reorderFor"#,
+            "link",
+        ),
+    ] {
+        let invalid = source.replacen(original, changed, 1);
+        assert_ne!(source, invalid);
+        let Err(errors) = compile(&invalid, false) else {
+            admitted.push(marker);
+            continue;
+        };
+        let error = &errors[0];
+        assert_eq!(error.id, "lower-reorder-collection", "{error:?}");
+        assert!(
+            invalid
+                .lines()
+                .nth(error.span.line as usize - 1)
+                .unwrap()
+                .contains(marker),
+            "{error:?}"
+        );
+        assert!(error.message.contains(marker), "{error:?}");
+    }
+    assert!(admitted.is_empty(), "unexpectedly admitted {admitted:?}");
 }
 
 /// The press fixtures moved from `-exact-press-scale` to `:active` `scale`,
