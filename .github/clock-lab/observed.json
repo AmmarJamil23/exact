@@ -1,0 +1,105 @@
+{
+  "old": {
+    "verdict": "findings",
+    "exit_code": 1,
+    "tests": [
+      {
+        "carrier_asks": 0,
+        "failures": [
+          "expected text \"A\" to be \"1\", got Some(\"0\")"
+        ],
+        "injected": [],
+        "inputs": [
+          "open /",
+          "clock +1000"
+        ],
+        "name": "only A ticks when the page switch is off"
+      },
+      {
+        "carrier_asks": 0,
+        "failures": [
+          "expected text \"B\" to be \"0\", got Some(\"10\")"
+        ],
+        "injected": [],
+        "inputs": [
+          "open /",
+          "press flip",
+          "clock +1000",
+          "clock +0",
+          "clock +0"
+        ],
+        "name": "turning the page on leaves clock B off"
+      },
+      {
+        "carrier_asks": 0,
+        "failures": [
+          "expected text \"B\" to be \"0\", got Some(\"10\")"
+        ],
+        "injected": [],
+        "inputs": [
+          "open /",
+          "press flip",
+          "clock +1000",
+          "clock +0",
+          "clock +0",
+          "clock +1000",
+          "clock +0",
+          "clock +0",
+          "press resetB",
+          "press resetA",
+          "clock +1000",
+          "clock +0",
+          "clock +0"
+        ],
+        "name": "each child resets on its own"
+      }
+    ]
+  },
+  "new": {
+    "verdict": "pass",
+    "exit_code": 0,
+    "tests": [
+      {
+        "carrier_asks": 0,
+        "failures": [],
+        "injected": [],
+        "inputs": [
+          "open /",
+          "clock +1000",
+          "clock +0"
+        ],
+        "name": "only A ticks when the page switch is off"
+      },
+      {
+        "carrier_asks": 0,
+        "failures": [],
+        "injected": [],
+        "inputs": [
+          "open /",
+          "press flip",
+          "clock +1000",
+          "clock +0"
+        ],
+        "name": "turning the page on leaves clock B off"
+      },
+      {
+        "carrier_asks": 0,
+        "failures": [],
+        "injected": [],
+        "inputs": [
+          "open /",
+          "press flip",
+          "clock +1000",
+          "clock +0",
+          "clock +1000",
+          "clock +0",
+          "press resetB",
+          "press resetA",
+          "clock +1000",
+          "clock +0"
+        ],
+        "name": "each child resets on its own"
+      }
+    ]
+  }
+}

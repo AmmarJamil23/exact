@@ -1,0 +1,140 @@
+# Test each product checkout without this workflow in its tree.
+name: Test the clocks on two compiler bases
+on:
+  push:
+    branches: [checks/clocks-on-ios-056e3a]
+    paths: [.github/workflows/see-the-clocks.yml, '.github/clock-lab/**']
+permissions: {}
+jobs:
+  gate:
+    if: github.repository == 'expo/exact'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 190
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - check: clock-doc
+            base: '87c80e3584665d1544849cf787f7a0a0f30a4dc5'
+            base_tree: '0e555558ea78467fa8fcd48a8615df43b4efc933'
+            product: '1d95fd29007864c1ed141d341411e6a97791861e'
+            product_tree: 'e80a7503f34b58e9c0154e97b866175222014871'
+          - check: clocks
+            base: '318e91c83c92a653d2049b53cd9274f67922bf85'
+            base_tree: '5087c4015fb3c05f39da93f537b9f1d29d665c75'
+            product: '1d95fd29007864c1ed141d341411e6a97791861e'
+            product_tree: 'e80a7503f34b58e9c0154e97b866175222014871'
+    env:
+      HARNESS: a386536628e09f8e253462d8da8861943ea979bf
+      PRODUCT: ${{ matrix.product }}
+      PRODUCT_TREE: ${{ matrix.product_tree }}
+      BASE: ${{ matrix.base }}
+      BASE_TREE: ${{ matrix.base_tree }}
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Read the pinned recipe
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/receipts"
+          git log -1 --format='%H %T %s' FETCH_HEAD >"$RUNNER_TEMP/receipts/recipe.txt"
+          git fetch -q origin "$HARNESS"
+          test "$(git rev-parse FETCH_HEAD)" = "$HARNESS"
+          git show FETCH_HEAD:.github/field-review/gate.sh >"$RUNNER_TEMP/check.sh"
+          git log -1 --format='%H %T' FETCH_HEAD >"$RUNNER_TEMP/receipts/harness.txt"
+          sha256sum "$RUNNER_TEMP/check.sh" >>"$RUNNER_TEMP/receipts/harness.txt"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare the Linux build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev \
+            spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --component clippy --component rustfmt --component llvm-tools \
+            --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
+          JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.1.12297006" </dev/null
+      - name: Run the cold and warm gates
+        run: bash "$RUNNER_TEMP/check.sh"
+      - name: Keep each verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.check }}-gate
+          path: ${{ runner.temp }}/receipts
+          if-no-files-found: error
+          retention-days: 5
+  on-mac:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 190
+    name: Mac · ${{ matrix.arm }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arm: [before, after, current, join]
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      GIT_OPTIONAL_LOCKS: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      EXACT_FEEDBACK: '0'
+      MAC: cb39b0c7d810c278dce5138f0128601729ff4c14
+      RELEASE: 81a67c5b47d59a2cfa50ff03dab36ca90cf7a615
+    steps:
+      - name: Get the signed-release recipe
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$GITHUB_SHA" 074ca7f1eabc9a0bcdd22411cdc574cb00e620de "$MAC" "$RELEASE"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          d="$RUNNER_TEMP/clock-lab"
+          mkdir "$d" "$RUNNER_TEMP/results"
+          git log -1 --format='%H %T %s' "$GITHUB_SHA" >"$RUNNER_TEMP/results/recipe"
+          git archive "$GITHUB_SHA:.github/clock-lab" | tar -xf - -C "$d"
+          git archive "$MAC:.github/window-checks" appkit.py ts-tools.sh phone/check.py | tar -xf - -C "$d"
+          git show "$RELEASE:.github/page-lift/build.py" >"$d/phone/build.py"
+          pin=$(jq -er --arg arm '${{ matrix.arm }}' '.[$arm][0]' "$d/revisions.json")
+          tree=$(jq -er --arg arm '${{ matrix.arm }}' '.[$arm][1]' "$d/revisions.json")
+          git fetch -q origin "$pin"
+          test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          git switch -q --detach "$pin"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
+          test -z "$(git status --porcelain)"
+          test "$(git merge-tree --write-tree 074ca7f1eabc9a0bcdd22411cdc574cb00e620de 1d95fd29007864c1ed141d341411e6a97791861e)" = 44319375cb3ec97cb15d53949feea28042c2e5df
+          (cd "$d/app" && shasum -a256 -c "$d/inputs.sha")
+          echo "PYTHONPATH=$d/phone:$d" >>"$GITHUB_ENV"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare Exact's tools
+        id: tools
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+            --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+          bash "$RUNNER_TEMP/clock-lab/ts-tools.sh"
+          { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
+      - name: Run the cost test, play the clock cases, and sign the release pair
+        run: python3 "$RUNNER_TEMP/clock-lab/see.py" '${{ matrix.arm }}'
+      - name: Keep the apps and test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: clock-on-mac-${{ matrix.arm }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
+          retention-days: 3

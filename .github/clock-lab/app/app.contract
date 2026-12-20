@@ -1,0 +1,39 @@
+component App:
+  state beats = 0
+  action pulse:
+    beats = beats + 1
+  task heartbeat mount:
+    every(1000, pulse)
+  state running = false
+  action flip:
+    running = !running
+  view:
+    column width="100%" height="100%" box-sizing="border-box" padding-top=64 padding-left=16 padding-right=16 gap=24 background-color="-exact-background":
+      text "Two clocks" font-size=32 font-weight=700
+      box display="flex" gap=12:
+        Clock(id="A", step=1, enabled=true)
+        Clock(id="B", step=10, enabled=false)
+      text "Only A should tick. Both clocks should ignore the page switch."
+      text (running ? "Page switch on" : "Page switch off") font-size=22 testId="page"
+      button (running ? "Turn page off" : "Turn page on") press=flip testId="flip" buttonStyle="bordered"
+      text `Page ticks ${beats}` color="-exact-secondary-label" testId="elapsed"
+
+component Clock:
+  props:
+    id: string
+    step: number
+    enabled: bool
+  derive running = enabled
+  state n = 0
+  action tick:
+    n = n + step
+  action reset:
+    n = 0
+  task refresh when running:
+    every(1000, tick)
+  view:
+    column flex=1 gap=8 padding=12 border-radius=16 align-items="center" background-color="-exact-secondary-background":
+      text `Clock ${id}` font-size=20 font-weight=600
+      text `${n}` font-size=36 testId=id
+      text (enabled ? "On" : "Off")
+      button `Reset ${id}` press=reset testId=`reset${id}` buttonStyle="bordered"

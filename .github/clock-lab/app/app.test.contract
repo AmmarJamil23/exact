@@ -1,0 +1,25 @@
+test "only A ticks when the page switch is off":
+  clock +1000
+  expect text "elapsed" == "Page ticks 1"
+  expect text "A" == "1"
+  expect text "B" == "0"
+
+test "turning the page on leaves clock B off":
+  tap "flip"
+  clock +1000
+  expect text "page" == "Page switch on"
+  expect text "elapsed" == "Page ticks 1"
+  expect text "A" == "1"
+  expect text "B" == "0"
+
+test "each child resets on its own":
+  tap "flip"
+  clock +2000
+  tap "resetB"
+  expect text "A" == "2"
+  expect text "B" == "0"
+  tap "resetA"
+  expect text "A" == "0"
+  clock +1000
+  expect text "A" == "1"
+  expect text "B" == "0"
