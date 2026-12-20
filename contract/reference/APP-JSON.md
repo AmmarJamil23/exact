@@ -235,7 +235,9 @@ After the policy, you can add `optional` to let the user choose whether to prote
 
 The list maps each device grant to its iOS usage keys and Android permissions. Host support depends on the operation. For a package such as `@exact/media`, follow its [module capability requirements](#module-capabilities) even when a device line names the same hardware.
 
-For a line marked `<key>`, supply a key from the base strings table so the purpose can be translated.
+For a [local iOS provider](../../modules/AUTHORING.md#ask-for-access) that requires `device.health-read`, `device.health-write` or `device.photos-add`, put the bare name in `app.json` under `grants` and the purpose text under `apple.permissions` using the corresponding iOS key below.
+
+For a line marked `<key>` in a data module, supply a key from the base strings table so the purpose can be translated.
 
 ```ts
 export const grants = 'device.geolocation-approximate locationPurpose';

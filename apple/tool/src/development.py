@@ -112,6 +112,8 @@ def grants(profile, required, device, now):
             require(isinstance(grant, str) and permits(grant, value), field)
         elif key == "aps-environment":
             require(value == grant == "development", field)
+        elif key == "com.apple.developer.healthkit":
+            require(value is True and grant is True, field)
         elif key == "get-task-allow":
             require(value is True, field)
         elif key in ("keychain-access-groups", "com.apple.developer.associated-domains"):

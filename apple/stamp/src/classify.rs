@@ -284,7 +284,7 @@ pub(crate) fn classify_and_compile(
         req.development_host.map(|dev| dev.manifest.sdk.clone()),
     )?;
     let local = packages.values().any(|id| id.starts_with("local/"));
-    let entitlements = Entitlements::new(
+    let mut entitlements = Entitlements::new(
         &manifest,
         &plist.bundle_id,
         req.sdk,
@@ -292,6 +292,9 @@ pub(crate) fn classify_and_compile(
         local || exact_core_link::plan_uses_native_views(&plan),
         account,
     );
+    entitlements.healthkit = local
+        && exact_module_schema::local::ios_healthkit_for_plan(req.app_dir, &plan, &manifest.json)
+            .map_err(|e| StampError::new("stamp.invalid-manifest", e))?;
     let stampable = flavor == Flavor::Development && reasons.is_empty();
     let build_mode = plan_ios_build_mode(
         req.host_target,

@@ -21,6 +21,7 @@ pub struct Packages {
     pub(in crate::build) legacy: Vec<PathBuf>,
     pub(super) legacy_root: Option<PathBuf>,
     pub purposes: BTreeMap<String, String>,
+    pub(in crate::build) healthkit: bool,
     background_modes: BTreeSet<String>,
     pub(super) routes: BTreeMap<String, String>,
     pub callbacks: BTreeSet<String>,
@@ -244,6 +245,8 @@ fn resolve_packages(
         }
         let access = provider.access;
         result.temporary_files |= provider.temporary_files;
+        result.healthkit |=
+            target == Target::Ios && access.names.iter().any(|g| local::requires_healthkit(g));
         result.purposes.extend(access.purposes);
         result.background_modes.extend(access.background_modes);
         result.callbacks.extend(access.schemes);
@@ -515,6 +518,9 @@ impl Packages {
 
     pub(in crate::build) fn apply_plist(&self, opts: &mut exact_apple_stamp::plist::PlistOptions) {
         opts.usage_descriptions.extend(self.purposes.clone());
+        if self.healthkit {
+            local::add_ios_companions(&mut opts.usage_descriptions);
+        }
         opts.add_background_modes(self.background_modes.iter().cloned());
         opts.authentication_schemes = self.callbacks.iter().cloned().collect();
         for scheme in self.url_schemes() {

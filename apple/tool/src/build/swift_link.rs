@@ -979,6 +979,7 @@ fn link_and_finalize(
         ctx.own.packages.views || ctx.own.packages.calls,
         ctx.origin.is_some_and(|origin| origin.account.is_some()),
     );
+    entitlements.healthkit = ctx.own.packages.healthkit;
     if ctx.own.packages.push_notifications() {
         entitlements.enable_push(simulator || development);
     }

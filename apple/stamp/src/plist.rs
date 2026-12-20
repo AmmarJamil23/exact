@@ -423,6 +423,14 @@ fn phone_orientations(word: Option<&str>) -> &'static [&'static str] {
     }
 }
 
+fn manifest_strings(value: &serde_json::Value) -> impl Iterator<Item = &str> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+}
+
 impl PlistOptions {
     /// Apply the app's iOS preferences in both linked and stamped bundles.
     pub fn with_app_preferences(mut self, manifest: &contract::Manifest) -> Self {
@@ -455,12 +463,7 @@ impl PlistOptions {
     /// Register the schemes a schema-checked app manifest declares in `host.ios.urlSchemes`
     /// after the ones already set, once each (schemes are case-insensitive, RFC 3986 §3.1).
     pub fn with_url_schemes(mut self, manifest: &contract::Manifest) -> Self {
-        let declared = manifest.json["host"]["ios"]["urlSchemes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str);
-        for scheme in declared {
+        for scheme in manifest_strings(&manifest.json["host"]["ios"]["urlSchemes"]) {
             self.add_url_scheme(scheme);
         }
         self
@@ -490,13 +493,8 @@ impl PlistOptions {
     /// Declare the schemes `open_url.schemes` lets `openURL` open. The UIKit opener reads
     /// them back from the bundle, so a stamped host needs no build of its own.
     pub fn with_open_url_schemes(mut self, manifest: &contract::Manifest) -> Self {
-        self.query_schemes = manifest
-            .json
-            .pointer("/open_url/schemes")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(str::to_owned))
+        self.query_schemes = manifest_strings(&manifest.json["open_url"]["schemes"])
+            .map(str::to_owned)
             .collect();
         self
     }
@@ -738,6 +736,12 @@ pub struct Entitlements {
     associated_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     aps_environment: Option<String>,
+    #[serde(
+        default,
+        rename = "com.apple.developer.healthkit",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub healthkit: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain_access_groups: Vec<String>,
 }
@@ -767,24 +771,22 @@ impl Entitlements {
             team: "$(TeamIdentifier)".into(),
             get_task_allow: device && development,
             aps_environment: None,
-            associated_domains: manifest.json["host"]["ios"]["associatedDomains"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect(),
+            healthkit: false,
+            associated_domains: manifest_strings(
+                &manifest.json["host"]["ios"]["associatedDomains"],
+            )
+            .map(str::to_owned)
+            .collect(),
         }
     }
 
     pub fn enable_push(&mut self, development: bool) {
-        self.aps_environment = Some(
-            if development {
-                "development"
-            } else {
-                "production"
-            }
-            .into(),
-        );
+        let environment = if development {
+            "development"
+        } else {
+            "production"
+        };
+        self.aps_environment = Some(environment.into());
     }
 
     // The device profile supplies the two identity entitlements. Simulator
@@ -804,6 +806,9 @@ impl Entitlements {
         }
         if let Some(environment) = &self.aps_environment {
             w.str_entry("aps-environment", environment);
+        }
+        if self.healthkit {
+            w.bool_entry("com.apple.developer.healthkit", true);
         }
         w.str_array("keychain-access-groups", &self.keychain_access_groups);
         format!("{PLIST_HEADER}\n<dict>\n{}</dict>\n</plist>\n", w.0)
@@ -1029,12 +1034,7 @@ pub(crate) fn options_from_manifest(
         Some("dark") => Some("Dark".into()),
         _ => None,
     };
-    let category = manifest.json["categories"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str())
-        .find_map(apple_category);
+    let category = manifest_strings(&manifest.json["categories"]).find_map(apple_category);
     let game_mode = ios["gameMode"]
         .as_bool()
         .unwrap_or_else(|| category.as_deref().is_some_and(|c| c.contains("games")));

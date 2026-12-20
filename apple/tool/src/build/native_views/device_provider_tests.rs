@@ -88,6 +88,91 @@ fn selects_each_device_provider_and_purpose() {
     installed(|_, _| {});
 }
 
+#[test]
+fn seeded_ios_device_purposes_follow_the_selected_providers() {
+    use exact_apple_stamp::plist::{render_info_plist, PlistOptions};
+    const READ: &str = "NSHealthShareUsageDescription";
+    const WRITE: &str = "NSHealthUpdateUsageDescription";
+    const ADD: &str = "NSPhotoLibraryAddUsageDescription";
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let entry = app.join("app.contract");
+    fs::write(&entry, "component App:\n  view:\n    text \"Workouts\"\n").unwrap();
+    let mut manifest = serde_json::json!({
+        "app":{"name":"Workouts","id":"org.example.workouts"},
+        "packages":["local/history","local/timer","local/export"],
+        "grants":["device.health-read","device.health-write","device.photos-add"],
+        "apple":{"permissions":{(READ):"  Read workouts. ",(WRITE):"Log workouts.",(ADD):"Save a chart."}}
+    });
+    for (slug, grant) in [
+        ("history", "device.health-read"),
+        ("timer", "device.health-write"),
+        ("export", "device.photos-add"),
+    ] {
+        let root = app.join("modules").join(slug);
+        fs::create_dir_all(root.join("ios")).unwrap();
+        fs::write(root.join("ios/Provider.swift"), "").unwrap();
+        fs::write(
+            root.join("module.contract"),
+            format!("module:\n  requires {grant}\n  async run() -> string\n"),
+        )
+        .unwrap();
+    }
+    let compile = |doc: &serde_json::Value| {
+        fs::write(app.join("app.json"), doc.to_string()).unwrap();
+        contract::compile_path(&entry).unwrap()
+    };
+    for (link, descriptions) in [
+        (
+            vec!["local/history"],
+            vec![(READ, "Read workouts."), (WRITE, "Read workouts.")],
+        ),
+        (
+            vec!["local/timer"],
+            vec![(READ, "Log workouts."), (WRITE, "Log workouts.")],
+        ),
+        (vec!["local/export"], vec![(ADD, "Save a chart.")]),
+        (
+            vec!["local/history", "local/timer", "local/export"],
+            vec![
+                (READ, "Read workouts."),
+                (WRITE, "Log workouts."),
+                (ADD, "Save a chart."),
+            ],
+        ),
+    ] {
+        manifest["link"] = serde_json::json!(link);
+        let plan = compile(&manifest);
+        let packages = ios(&plan, app).unwrap();
+        assert_eq!(packages.healthkit, link != ["local/export"]);
+        let mut actual = PlistOptions::minimal("org.example.workouts", "Workouts");
+        let mut expected = actual.clone();
+        for (key, text) in descriptions {
+            expected.usage_descriptions.insert(key.into(), text.into());
+        }
+        packages.apply_plist(&mut actual);
+        assert_eq!(
+            render_info_plist(&actual),
+            render_info_plist(&expected),
+            "{link:?}"
+        );
+        assert!(!packages.needs_capture_permission());
+    }
+    let plan = compile(&manifest);
+    assert!(crate::admit::check_ios_plan(&plan, app, false, true)
+        .unwrap()
+        .is_empty());
+    for key in [READ, WRITE, ADD] {
+        let mut invalid = manifest.clone();
+        invalid["apple"]["permissions"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        let refused = crate::admit_ios_plan(&compile(&invalid), app, false).unwrap_err();
+        assert_eq!(refused[0].key, Some(format!("apple.permissions.{key}")));
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "hourly: compiles the installed Swift device providers"]

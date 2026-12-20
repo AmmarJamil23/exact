@@ -313,6 +313,37 @@ class Products(unittest.TestCase):
                     release.distribution(self.root, meta)
                 source["get-task-allow"] = False
 
+    def test_healthkit_follows_the_archived_provider_through_signing(self):
+        root, meta, app, info = self.unsigned_archive()
+        manifest = self.app / "app.json"
+        config = json.loads(manifest.read_bytes())
+        config["grants"] = ["device.health-read"]
+        manifest.write_bytes(release.encode(config))
+        self.declare_apple_purposes(meta, {"NSHealthShareUsageDescription": "Read workouts."})
+        info.update(NSHealthShareUsageDescription="Read workouts.",
+                    NSHealthUpdateUsageDescription="Read workouts.")
+        (app / "Info.plist").write_bytes(release.plistlib.dumps(info))
+        self.assertNotIn("healthkit", self.preview(root, meta))
+        receipt = app / "ExactModules.json"
+        receipt.write_bytes(release.encode({"grants": [{"kind": "capability", "name": "device.health-read"}]}))
+        plan = self.preview(root, meta)
+        self.assertIs(plan.get("healthkit"), True)
+        key = "com.apple.developer.healthkit"
+        grants = {"application-identifier": "T.dev.exact.shop",
+                  "com.apple.developer.team-identifier": "T", "get-task-allow": False}
+        profile = dict(TeamIdentifier=["T"], UUID="U", Entitlements=grants,
+                       ExpirationDate=release.datetime.datetime(2099, 1, 1))
+        with patch.dict(release.os.environ, dict(EXACT_APPLE_TEAM="T", EXACT_APPLE_PROFILE="U")):
+            with self.assertRaisesRegex(ValueError, key):
+                release.profile_grants(profile, plan)
+            profile["Entitlements"] = {**grants, key: True}
+            self.assertIs(release.profile_grants(profile, plan)[key], True)
+            self.assertNotIn(key, release.profile_grants(profile, meta))
+            with patch.object(release, "read_profile", return_value=profile), \
+                 patch.object(release, "run", return_value=release.plistlib.dumps(grants)), \
+                 self.assertRaisesRegex(ValueError, key):
+                release.distribution(app, plan)
+
     def test_distribution_certificate_uses_the_common_name(self):
         for label in ("Apple Distribution", "iPhone Distribution"):
             subject = f"subject=\n    CN={label}: Example (T)\n    OU=T"

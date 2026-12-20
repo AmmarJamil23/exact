@@ -131,6 +131,9 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
         return Err("the installed module host cannot present Tier-2 text".into());
     }
     let mut packages = native_views::local::ios(plan, app)?;
+    if packages.healthkit != entitlements.healthkit {
+        return Err("HealthKit selection changed during the build. Rebuild the app.".into());
+    }
     if packages.receipt.is_none() {
         use exact_module_schema::{local, Target};
         let record = local::inspect(app, plan, Target::Ios)?;

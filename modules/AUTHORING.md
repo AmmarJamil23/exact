@@ -534,6 +534,22 @@ On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
 
+For a local Swift provider on iOS, put the same bare capability name in
+`module.contract` and the app's `grants`. For example, pair
+`requires device.photos-add` with `"device.photos-add"` in `grants`.
+Write the purpose text directly in `app.json` under `apple.permissions`.
+
+| Capability | Purpose key |
+| --- | --- |
+| `device.photos-add` | `NSPhotoLibraryAddUsageDescription` |
+| `device.health-read` | `NSHealthShareUsageDescription` |
+| `device.health-write` | `NSHealthUpdateUsageDescription` |
+
+Saving a photo this way requests only add access. Either HealthKit grant
+requests `com.apple.developer.healthkit` for signing. If the selected
+providers need only one direction, the build uses its purpose for both
+HealthKit keys. If they need both, supply a separate purpose for each.
+
 Changing a selected purpose requires a new native release.
 
 Run `exact check ios` to see which keys in `apple.permissions` the selected

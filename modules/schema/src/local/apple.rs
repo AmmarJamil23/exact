@@ -1,5 +1,6 @@
 //! Project only the app approvals used by a selected Apple provider.
 use super::*;
+use exact_plan_analysis::device::{Device, DEVICES};
 
 const NOTIFICATIONS: &str = "@exact/notifications";
 const SCHEDULE: &str = "scheduleLocal";
@@ -63,6 +64,62 @@ impl From<String> for AppleAccessError {
 
 const RECORDING: &str = "geolocation.background-updates";
 const PURPOSE: &str = "NSLocationWhenInUseUsageDescription";
+
+fn ios_device(grant: &str) -> Option<&'static Device> {
+    let name = grant.strip_prefix("device.")?;
+    match name {
+        "health-read" | "health-write" | "photos-add" => DEVICES.iter().find(|d| d.name == name),
+        _ => None,
+    }
+}
+
+/// Fill a missing companion only after merging all selected providers.
+pub fn add_ios_companions(purposes: &mut BTreeMap<String, String>) {
+    for row in DEVICES {
+        let Some(key) = row.companion else { continue };
+        if let Some(text) = row.ios.iter().find_map(|k| purposes.get(*k)).cloned() {
+            purposes.entry(key.into()).or_insert(text);
+        }
+    }
+}
+
+pub fn requires_healthkit(grant: &str) -> bool {
+    ios_device(grant).is_some_and(|d| {
+        d.ios_entitlements
+            .contains(&"com.apple.developer.healthkit")
+    })
+}
+
+/// The installed host checks the profile before compiling the Swift providers.
+/// Inspect only selected interfaces. No SDK or provider source is needed here.
+pub fn ios_healthkit_for_plan(
+    app: &Path,
+    plan: &exact_plan::Plan,
+    manifest: &Value,
+) -> Result<bool, String> {
+    let approved = manifest["grants"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .filter_map(Value::as_str)
+            .any(requires_healthkit)
+    });
+    if !approved {
+        return Ok(false);
+    }
+    for id in plan
+        .package_extensions()
+        .into_values()
+        .filter(|id| provider_interface(id).starts_with("local/"))
+    {
+        let schema = interface(app, id)?;
+        if schema.slices[0].grants.iter().any(
+            |grant| matches!(grant, GrantSpec::Capability { name } if requires_healthkit(name)),
+        ) {
+            apple_access(app, id, Target::Ios, &schema.slices[0].grants).map_err(|e| e.message)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 pub(super) fn check_recording(grants: &[GrantSpec], target: Target) -> Result<(), String> {
     let requires = |key| {
@@ -198,6 +255,12 @@ pub fn apple_access(
                 if target == Target::Ios =>
             {
                 return Err(format!("{id} cannot request {name} on iOS. Use geolocation for When In Use location only.").into());
+            }
+            _ if target == Target::Ios => {
+                let Some(row) = ios_device(name) else {
+                    continue;
+                };
+                row.ios[0]
             }
             _ => continue,
         };

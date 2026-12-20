@@ -268,6 +268,15 @@ class Signing(Identity):
             with self.assertRaisesRegex(dev.Refusal, push):
                 dev.grants(dict(self.profile, Entitlements=allowed),
                            {**REQUIRED, push: requested}, None, self.now)
+        health = "com.apple.developer.healthkit"
+        required = {**REQUIRED, health: True}
+        allowed = self.profile["Entitlements"]
+        profile = dict(self.profile, Entitlements={**allowed, health: True})
+        self.assertIs(dev.grants(profile, required, None, self.now)[health], True)
+        for extra in [{}, {health: False}, {health: 1}]:
+            with self.assertRaisesRegex(dev.Refusal, health):
+                dev.grants(dict(self.profile, Entitlements={**allowed, **extra}),
+                           required, None, self.now)
 
     def test_leaf(self):
         # Only the test admits a self-signed leaf from this private keychain.

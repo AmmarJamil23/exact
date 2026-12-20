@@ -197,7 +197,9 @@ is available.
 
 If you prepare the input with `ios` and the app's `grants` include
 `notifications.push`, the profile must set `aps-environment` to
-`production`. With `ios-archive`, the imported app already carries
+`production`. A linked provider that reads or writes HealthKit data
+also needs `com.apple.developer.healthkit` in the distribution profile.
+With `ios-archive`, the imported app already carries
 its signed entitlements.
 
 Set `out` to the absolute path of the directory containing the approved
