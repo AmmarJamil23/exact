@@ -25,6 +25,27 @@ pub struct Cache {
 }
 
 impl Cache {
+    pub fn report(mode: &str) -> io::Result<(serde_json::Value, String)> {
+        let cache = Self::local();
+        let trace = cache.as_ref().and_then(Self::last_trace);
+        let (products, bytes, invalid) = cache.map_or(Ok((0, 0, 0)), |c| c.inspect(mode))?;
+        let missing = "No recorded lookup. Set EXACT_CACHE_TRACE=1 when building.";
+        let detail = match mode {
+            "verify" => format!(", {invalid} invalid"),
+            "why" => format!("\n{}", trace.as_deref().unwrap_or(missing)),
+            _ => String::new(),
+        };
+        let text = format!("{products} native build products, {bytes} bytes{detail}");
+        let invalid = (mode == "verify").then_some(invalid);
+        let result = serde_json::json!({
+            "last_trace": trace,
+            "products": products,
+            "bytes": bytes,
+            "invalid": invalid,
+        });
+        Ok((result, text))
+    }
+
     pub fn new(root: PathBuf, budget: u64) -> Self {
         Self { root, budget }
     }
