@@ -113,27 +113,34 @@ fn document_regions_and_scroll_extents_keep_clipped_ports_stationary() {
     assert_ne!(seed_app_margin, margin_method);
 
     let seed_fractional_clipped = extents.replacen(
-        "guard scroll.maximumZoomScale == 1, let owner = snapshot.node(id), width <= owner.frame.width",
-        "guard scroll.maximumZoomScale == 1, rowWidth == 0, let owner = snapshot.node(id), width <= owner.frame.width",
+        "if plain || initial != nil, raw.width <= owner.frame.width",
+        "if plain, raw.width <= owner.frame.width",
         1,
     );
     assert_ne!(seed_fractional_clipped, extents);
 
     let seed_authored_margin = extents.replacen(
-        "port -= inset.left + inset.right - appliedScrollMarginWidth(self, id)",
-        "port -= inset.left + inset.right",
+        "inset.left + inset.right - (margin.left + margin.right)",
+        "inset.left + inset.right",
         1,
     );
     assert_ne!(seed_authored_margin, extents);
 
     let seed_late_plain = viewport_src.replacen(
-        "if after.left != before.left || after.right != before.right || marginChanged {\n          refitScrollWidth(self, scroll, id)\n        }",
+        "if after != before || marginChanged {\n          refitScrollSize(self, scroll, id, stripOnly: false)\n        }",
         "",
         1,
     );
     assert_ne!(seed_late_plain, viewport_src);
 
-    let variants: [(&str, &str, &str, &str, &str, &str, bool, &str); 6] = [
+    let seed_late_band = viewport_src.replacen(
+        "refitScrollSize(host, self, id, stripOnly: true)",
+        "_ = (host, id)",
+        1,
+    );
+    assert_ne!(seed_late_band, viewport_src);
+
+    let variants: [(&str, &str, &str, &str, &str, &str, bool, &str); 7] = [
         (
             "clean",
             &fold_src,
@@ -183,6 +190,16 @@ fn document_regions_and_scroll_extents_keep_clipped_ports_stationary() {
             margin_method,
             false,
             "authored D5.1 margins lost horizontal travel",
+        ),
+        (
+            "seed_late_band",
+            &fold_src,
+            &seed_late_band,
+            extents,
+            refit,
+            margin_method,
+            false,
+            "late inset allowed vertical travel",
         ),
         (
             "seed_late_plain",
