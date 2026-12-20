@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::io::Cursor;
+use std::io::{self, BufReader, Read};
 
 use contract::agent_manifest::{agent_manifest, mcp_progressive_tools, AgentManifest};
 use exact_agent_mcp::{
@@ -793,9 +793,18 @@ fn seeded_malformed_and_oversized_frames_fail_closed() {
     );
     assert_eq!(still_uninit["error"]["code"], -32002);
 
-    // 2. serve_stdio handles an oversized (>64 KiB) frame cleanly, drains to newline, and serves the next frame.
-    let mut stream = String::new();
-    stream.push_str(&"x".repeat(MAX_FRAME_BYTES + 2048));
+    // Interrupt a read while discarding the oversized frame, after its bounded prefix.
+    struct InterruptOnce(bool);
+    impl Read for InterruptOnce {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if std::mem::take(&mut self.0) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(0)
+        }
+    }
+
+    let mut stream = "x".repeat(MAX_FRAME_BYTES + 2048);
     stream.push('\n');
     stream.push_str("{not valid json\n");
     stream.push_str(r#"{"jsonrpc":"1.0","id":2,"method":"ping"}"#);
@@ -816,8 +825,10 @@ fn seeded_malformed_and_oversized_frames_fail_closed() {
     stream.push('\n');
 
     let mut out = Vec::new();
+    let (head, tail) = stream.as_bytes().split_at(MAX_FRAME_BYTES + 1024);
+    let input = head.chain(InterruptOnce(true)).chain(tail);
     session
-        .serve_stdio(Cursor::new(stream.as_bytes()), &mut out)
+        .serve_stdio(BufReader::new(input), &mut out)
         .unwrap();
     let lines: Vec<Value> = String::from_utf8(out)
         .unwrap()

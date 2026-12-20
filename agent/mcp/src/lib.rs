@@ -926,7 +926,7 @@ pub(crate) fn serve_jsonl_stdio<R: BufRead, W: Write>(
         };
         if len > MAX_FRAME_BYTES {
             if !ended {
-                drain_to_newline(&mut reader)?;
+                reader.skip_until(b'\n')?;
             }
             let err = jsonrpc_error(
                 Value::Null,
@@ -952,21 +952,6 @@ pub(crate) fn serve_jsonl_stdio<R: BufRead, W: Write>(
         }
     }
     Ok(())
-}
-
-pub(crate) fn drain_to_newline<R: BufRead>(reader: &mut R) -> io::Result<()> {
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return Ok(());
-        }
-        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-            reader.consume(pos + 1);
-            return Ok(());
-        }
-        let n = available.len();
-        reader.consume(n);
-    }
 }
 
 pub(crate) fn push_json_item_len(acc: usize, empty: bool, len: usize) -> usize {
