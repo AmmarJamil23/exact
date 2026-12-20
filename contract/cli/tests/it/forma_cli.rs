@@ -113,7 +113,10 @@ fn a_refused_dark_scope_does_not_create_a_design() {
     let dir = app("css-scope", DESIGN);
     let file = dir.join("app.forma");
     std::fs::remove_file(&file).unwrap();
-    let output = import_css(&dir, ":root { --ink: #111111; } .dark { --ink: #eeeeee; }");
+    let output = import_css(
+        &dir,
+        ":root { --ink: #111111; } .dark { --ink: #eeeeee; } @theme { --color-sky: #99ccff; }",
+    );
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(!file.try_exists().unwrap());
     assert!(output.stdout.is_empty(), "{output:?}");
@@ -121,6 +124,10 @@ fn a_refused_dark_scope_does_not_create_a_design() {
     assert!(
         report.contains("--ink")
             && report.contains(".dark")
+            && report.contains("--color-sky")
+            && report.contains("@theme")
+            && report.matches("forma import shadcn").count() == 1
+            && report.matches("forma import tailwind").count() == 1
             && report.contains("nothing written")
             && report.contains("@media (prefers-color-scheme: dark)"),
         "{report}"
