@@ -1,0 +1,48 @@
+# One-off test for #1375. Keep the workflow and sample app out of the merge.
+name: Build the 40-row board at the release tag
+
+on:
+  push:
+    branches: [checks/first-data-reply-056e3a]
+    paths: [.github/workflows/review-first-row.yml, '.github/first-row/**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - name: Read the sample app and driver
+        run: |
+          mkdir "$RUNNER_TEMP/results"
+          git clone --quiet --no-checkout --single-branch --filter=blob:none --no-tags \
+            https://github.com/expo/exact.git .
+          git fetch --quiet origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cp -R .github/first-row "$RUNNER_TEMP/driver"
+          git log -1 --format='%H %T %s' >"$RUNNER_TEMP/results/driver.txt"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.2
+          no-cache: true
+      - name: Verify the same inputs and build the signed app
+        run: bash "$RUNNER_TEMP/driver/check.sh"
+      - name: Keep the app and the build log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: station-at-exact2-final
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
+          retention-days: 3
