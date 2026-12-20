@@ -13,9 +13,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
 
 export const SERVICE = 'https://exact.appdrop.app';
-/** Never source: the app's build outputs and dependencies, at its top level (client.py's SKIP). */
-const SKIP = new Set(['node_modules', '.exact', 'target', 'dist', '.git']);
 const SDK_PATCH = '.exact-sdk.patch', MAX_PATCH = 8 * 1024 * 1024;
+const SKIP = new Set(['node_modules', '.exact', 'target', 'dist', '.git', SDK_PATCH]);
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/, BUILD_ID = /^[A-Za-z0-9._-]+$/;
 /** Each service's own token and pending login, so a token goes only to the service that issued it: Exact Build's in
  *  ~/.exact-build-token, another's (EXACT_BUILD_URL) in a file named by a digest of its URL. */
@@ -191,11 +190,15 @@ export function appFiles(dir) {
   };
   const walk = (at, rel) => {
     for (const entry of readdirSync(at).sort()) {
-      if ((!rel && (SKIP.has(entry) || entry === SDK_PATCH)) || entry.endsWith('.ipa')) continue;
+      if ((!rel && SKIP.has(entry)) || entry.endsWith('.ipa')) continue;
       const path = resolve(at, entry), info = lstatSync(path), inner = rel ? `${rel}/${entry}` : entry;
       if (info.isSymbolicLink()) add(inner, Buffer.from(readlinkSync(path)), '120000');
-      else if (info.isDirectory()) walk(path, inner);
       else if (info.isFile()) add(inner, readFileSync(path), info.mode & 0o111 ? '100755' : '100644');
+      else if (info.isDirectory()) {
+        // Skip an archive's symbols alongside its IPA. A framework can ship its own dSYM.
+        const symbols = /^(.*)\.dSYMs?$/s.exec(entry);
+        if (!symbols || !lstatSync(resolve(at, `${symbols[1]}.ipa`), { throwIfNoEntry: false })?.isFile()) walk(path, inner);
+      }
     }
   };
   walk(dir, '');

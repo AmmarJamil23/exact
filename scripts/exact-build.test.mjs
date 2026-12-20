@@ -81,6 +81,13 @@ test.skipIf(!Bun.which('npx') || !Bun.which('node'))('share signs in, builds on 
     writeFileSync(resolve(appdrop, 'package.json'), JSON.stringify({ name: 'appdrop-stand-in', version: '1.0.0', bin: { 'appdrop-stand-in': 'cli.js' } }));
     writeFileSync(resolve(appdrop, 'cli.js'), `#!/usr/bin/env node\nconst fs = require('fs');\nfs.writeFileSync(${JSON.stringify(resolve(scratch, 'uploaded'))}, String(fs.statSync(process.argv[2]).size));\nfs.writeFileSync(${JSON.stringify(resolve(scratch, 'uploaded-args'))}, JSON.stringify(process.argv.slice(3)));\nconsole.log(JSON.stringify({ url: 'https://appdrop.app/d/abc123', revision: 1 }));\n`, { mode: 0o755 });
     createApp(app);
+    const archive = resolve(app, 'archives');
+    mkdirSync(resolve(archive, 'Input.framework.ipa'), { recursive: true });
+    writeFileSync(resolve(archive, 'v1.2.ipa'), 'previous release');
+    for (const dir of ['v1.2.dSYM', 'v1.2.dSYMs/Kit.framework.dSYM', 'Input.framework.dSYM']) {
+      mkdirSync(resolve(archive, dir), { recursive: true });
+      writeFileSync(resolve(archive, dir, 'symbols'), dir);
+    }
     const manifest = JSON.parse(readFileSync(resolve(app, 'app.json'), 'utf8'));
     writeFileSync(resolve(app, 'app.json'), JSON.stringify({ ...manifest, deploy: { ...manifest.deploy, store: { ...manifest.deploy?.store, ios: '0' } } }, null, 2));
     // EXACT_VERSION, for an app.json that names no version: the local build's version, so the remote build's too.
@@ -128,6 +135,7 @@ test.skipIf(!Bun.which('npx') || !Bun.which('node'))('share signs in, builds on 
     expect(builds[0].query.updateGenesis).toBeUndefined();
     expect(builds[0].query.base).toBeUndefined();
     expect(Object.keys(builds[0].files)).toContain('shared/app.contract');
+    expect(Object.keys(builds[0].files).filter(path => path.startsWith('shared/archives/'))).toEqual(['shared/archives/Input.framework.dSYM/symbols']);
     expect(Object.keys(builds[0].files).some((path) => /^shared\/(\.exact|node_modules)\//.test(path))).toBe(false);
     expect(readFileSync(resolve(scratch, 'uploaded'), 'utf8').trim()).toBe(String(ipa.length));
     // The link is labelled with the version the build carries, EXACT_VERSION's for an app.json that names none
