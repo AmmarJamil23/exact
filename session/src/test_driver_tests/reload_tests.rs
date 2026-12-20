@@ -12,6 +12,7 @@ fn seeded_stored_settings_precede_initializers_and_reload_keeps_edits() {
     let full = format!("{}\\n", "ø".repeat((limit - 4) / 2));
     // Each saved number has 101 digits plus a separator.
     let numbers = vec!["1e100"; limit / 102 + 1].join(",");
+    let compact = vec!["1.0"; 65_536].join(",");
     let lines = "\\n".repeat(limit / 6 + 1);
     let bound = format!("{limit} bytes");
     let cases = [
@@ -33,6 +34,7 @@ fn seeded_stored_settings_precede_initializers_and_reload_keeps_edits() {
   state tags: string[1] = [] persist
   state values: number[] = [] persist
   state owner: string? = none persist
+  state total = values.length
   state initial = draft
   state edits = 0
   action edit(value: string):
@@ -45,6 +47,8 @@ fn seeded_stored_settings_precede_initializers_and_reload_keeps_edits() {
 test "previous account":
   stored draft "old note"
   stored tags ["work"]
+  stored values [{compact}]
+  expect state total == 65536
   expect state initial == "old note"
   expect state tags == ["work"]
 test "restore before initialization":

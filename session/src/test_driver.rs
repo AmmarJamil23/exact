@@ -8,7 +8,7 @@ use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
 use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, Viewport, DEFAULT_VIEWPORT};
 use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, TypeKind, Value};
-use exact_plan_observe::{decode, encode, PERSIST_LIMIT};
+use exact_plan_observe::{decode, encode, OBSERVED_MAX_BYTES, PERSIST_LIMIT};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -279,12 +279,10 @@ impl Case {
                 .iter()
                 .find(|s| s.persist && s.owner.is_none() && plan.str(s.name) == name)
                 .ok_or_else(|| format!("{at} needs a root state declared with `persist`"))?;
-            let decoded = if value.len() <= PERSIST_LIMIT {
-                decode(plan, row.ty, value.as_bytes())
-            } else {
-                exact_plan_observe::decode_observed(plan, row.ty, value, |_| {})
+            if value.len() > OBSERVED_MAX_BYTES {
+                return Err(format!("{at} input exceeds {OBSERVED_MAX_BYTES} bytes"));
             }
-            .ok_or_else(|| {
+            let decoded = decode(plan, row.ty, value.as_bytes()).ok_or_else(|| {
                 let ty = plan.type_(row.ty);
                 let name = plan.str(plan.type_(ty.elem.unwrap_or(row.ty)).name);
                 match (ty.kind, plan.list_maximum(row.ty)) {
