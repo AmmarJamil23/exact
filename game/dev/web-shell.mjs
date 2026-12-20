@@ -112,8 +112,9 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   const focused = document.activeElement === authorCanvas;
   authorCanvas.before(wrapper);
   wrapper.appendChild(authorCanvas);
-  const { width, height } = getComputedStyle(authorCanvas);
+  const { width, height, maxWidth } = getComputedStyle(authorCanvas);
   wrapper.style.width = width === '100%' ? '100%' : 'max-content';
+  if (maxWidth === '100%') wrapper.style.maxWidth = maxWidth;
   if (height === '100%') wrapper.style.height = height;
   wrapper.style.display = 'inline-grid';
   if (focused) authorCanvas.focus({ preventScroll: true });

@@ -801,18 +801,25 @@ export function createWebBuildLoop({
 
   async function runOnce() {
     let stage = 'snapshot';
+    let initialDigest;
     const timings = {};
     async function timed(run, key, limit) {
+      const part = key === 'compileMs' ? 'build' : 'schema';
       const started = performance.now();
       let result;
       try {
         const budget = limit ? { ...env, CARGO_BUILD_JOBS: String(limit) } : env;
         result = await run({ game, snapshotDir, env: budget });
-        if (!result?.ok) {
-          const part = key === 'compileMs' ? 'build' : 'schema';
-          throw new Error(result?.stderr || result?.message || `no output from ${part}`);
-        }
+        if (!result?.ok) throw new Error(result?.stderr || result?.message || `no output from ${part}`);
         return result;
+      } catch (error) {
+        // A repair can reach disk during either compiler before the first watcher notification.
+        if (initialDigest && !pending && !signal?.aborted) {
+          stage = 'snapshot';
+          pending = capture().digest !== initialDigest;
+          stage = part;
+        }
+        throw error;
       } finally {
         timings[key] = (timings[key] ?? 0) + (result?.[key] ?? Math.round(performance.now() - started));
       }
@@ -844,17 +851,9 @@ export function createWebBuildLoop({
         }
         built = wasm.value;
       } else {
-        const reconcile = firstCompile;
+        if (firstCompile) initialDigest = digest;
         firstCompile = false;
-        built = await timed(compileWasm, 'compileMs').catch(error => {
-          // A repair can reach disk before the first watcher notification.
-          if (reconcile && !pending && !signal?.aborted) {
-            stage = 'snapshot';
-            pending = capture().digest !== digest;
-            stage = 'build';
-          }
-          throw error;
-        });
+        built = await timed(compileWasm, 'compileMs');
       }
       if (pending || signal?.aborted) return;
       // The schema runs game code. Only run it for a current, successful build.

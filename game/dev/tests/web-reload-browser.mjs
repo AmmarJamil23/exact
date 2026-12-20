@@ -735,6 +735,21 @@ try {
     assert.deepEqual(await bounds(), [[next, next / ratio], [next, next / ratio]]);
     await hud.evaluate(() => window.__exactReload.close());
   }
+  // A game capped at the available width keeps its intrinsic size on a wider page.
+  await hud.evaluate(async () => {
+    document.body.style.width = '960px';
+    const canvas = document.querySelector('canvas');
+    canvas.width = 640;
+    canvas.height = 360;
+    canvas.style.cssText = 'width:auto;max-width:100%;height:auto';
+    const { open } = await import('./host.mjs');
+    await open(canvas);
+  });
+  assert.deepEqual(await bounds(), [[640, 360], [640, 360]]);
+  await hud.evaluate(() => { document.body.style.width = '320px'; });
+  await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.deepEqual(await bounds(), [[320, 180], [320, 180]]);
+  await hud.evaluate(() => window.__exactReload.close());
   // A centered game can stop growing before the enclosing page does.
   await hud.evaluate(async () => {
     document.body.style.width = '960px';
@@ -789,6 +804,7 @@ try {
     document.body.style.width = '300px';
     document.body.style.height = '150px';
     const canvas = document.querySelector('canvas');
+    canvas.width = 300;
     canvas.height = 150;
     canvas.style.width = canvas.style.height = 'auto';
     const { open } = await import('./host.mjs');
