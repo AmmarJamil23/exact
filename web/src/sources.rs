@@ -185,16 +185,7 @@ pub(crate) fn decode_reply(
                         Ok(if let Some(bytes) = plan.default_for_field(id) {
                             let literal = exact_plan::Value::from_bytes(bytes)
                                 .map_err(|_| "invalid field default")?;
-                            // Read app fields once, including getters (LLP 1198.001 D2).
-                            // JSON can only supply an own property.
-                            let read = match reply {
-                                Reply::Mutation => ",$app",
-                                Reply::Resource { app: true } | Reply::Page { app: true } => {
-                                    ",null"
-                                }
-                                _ => "",
-                            };
-                            format!("[{name},(v={})=>{child}{read}]", self::value(&literal)?)
+                            format!("[{name},(v={})=>{child}]", self::value(&literal)?)
                         } else if strict {
                             let optional = plan.type_(f.ty).kind == TypeKind::Option;
                             format!("[{name},v=>{child},{optional}]")
@@ -206,10 +197,17 @@ pub(crate) fn decode_reply(
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
+                let defaults = !plan.field_defaults.is_empty();
+                let read = match reply {
+                    Reply::Mutation => ",$app",
+                    Reply::Resource { app } | Reply::Page { app } if app && defaults => ",null",
+                    _ => "",
+                };
                 if page {
-                    format!("(charge({}),$record({value},[{fields}]))", row.fields.len)
+                    let count = row.fields.len;
+                    format!("(charge({count}),$record({value},[{fields}]{read}))")
                 } else if strict {
-                    format!("$record({value},[{fields}])")
+                    format!("$record({value},[{fields}]{read})")
                 } else if structured {
                     format!("[{fields}]")
                 } else {
@@ -235,7 +233,7 @@ pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> 
         format!("$pointer({value},{})", quote(pointer))
     }
 }
-const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',number:'a number',string:'a string',object:'an object'})[typeof v]}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(/*defaults{*/o!==null&&/*}else{*//*}defaults*/!Object.hasOwn(v,n)){/*defaults{*/if(o===undefined)return f();/*}else{*//*}defaults*/if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
+const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',number:'a number',string:'a string',object:'an object'})[typeof v]}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields/*defaults{*/,a/*}else{*//*}defaults*/){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(/*defaults{*/a!==null&&/*}else{*//*}defaults*/!Object.hasOwn(v,n)){/*defaults{*/if(o===undefined)return f();/*}else{*//*}defaults*/if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
 
 pub(crate) fn helpers(plan: &Plan) -> String {
     let decode = if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {

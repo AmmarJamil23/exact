@@ -135,7 +135,8 @@ component App:
         const save=value=>appMutationReply(entry,{{value}});
         assert.deepEqual(save(reply),{{value:['open',false,'note']}});
         assert.equal(calls,2);
-        const proxy=new Proxy({{status:'open'}},{{get:(v,k)=>k==='verified'||v[k]}});
+        const proxy=new Proxy({{}},{{get:(v,k)=>k==='status'?'open':k==='verified'||v[k]}});
+        assert.throws(()=>decode(proxy),/status/);
         assert.deepEqual(read(proxy),['open',true,'é']);
         assert.deepEqual(save(proxy),{{value:['open',true,'é']}});
         assert.equal(save({{status:'open',title:null}}).failure[0],'shape');
